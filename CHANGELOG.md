@@ -6,12 +6,73 @@ All notable changes to OffGrid are recorded here.
 
 ### Added
 
+- Full-bundle assembly stages now carry a sidecar lease that records their
+  owner and marks cleanly interrupted builds as abandoned. Before a build
+  checks free space, it reclaims bounded orphan stages: dead or abandoned
+  stages are eligible immediately, unleased stages wait for a one-day age
+  limit, and one cleanup pass removes at most 64 GiB. Stages referenced by a
+  journal or owned by another live build are preserved.
 - Recovery restore previews now include a stable plan ID, blockers and warnings,
   the planned safety snapshot, per-asset provenance, free-space estimates,
   latest-archive selection details, and platform/pyz diagnostics. Applying a
   restore with `--expect-plan` refuses when the destination or archive has
   changed since the preview, and unmanaged destinations now require explicit
   confirmation before replacement.
+- Offline voice conversations: `offgrid chat --voice-chat` speaks each reply and
+  records a microphone turn through Windows SAPI, a local OpenAI Whisper or
+  whisper.cpp installation, or a custom `--stt-command`. The built-in paths
+  keep audio in a private temporary directory, and no speech model is bundled.
+  `--listen` enables microphone input without spoken replies, and `/voice`
+  toggles it inside a chat.
+- Signed portable releases: `offgrid-release.json` records the version, tag,
+  creation time, artifact size and SHA-256, and the install-manifest digest;
+  `offgrid-release.json.sig` is a detached Ed25519 signature over the exact
+  manifest bytes. The key is pinned in `offgrid/release_keys.py` rather than
+  fetched at verification time. `scripts/sign_release.py` signs a built zip and
+  `scripts/verify_release.py` is the standalone checker; both are included in
+  the portable bundle and the installation. The release workflow refuses to
+  publish without `OFFGRID_RELEASE_KEY`, signs after the install manifest
+  check, verifies the signature, and attaches both files. See
+  `docs/RELEASE_CHECKLIST.md` for the one-time key setup.
+- First-run setup no longer requires the 3B model download. It defaults to a
+  pinned Qwen2.5-Coder 0.5B GGUF (about 0.4 GB), offers the 3B model as a
+  choice, accepts an existing Ollama/LM Studio/OpenAI-compatible address on
+  localhost, and can prepare Studio immediately with no model configured.
+- The Studio Home tab now opens with three fixed safe-outcome recipes: freezer
+  too warm, porch light at sunset, and leak sensor wet. Each card names the
+  target home and entity, shows a plain-language preview, and can enable one
+  bounded automation through Home Assistant's configuration API. The target is
+  checked again when Enable is pressed so a stale card cannot silently use a
+  different home. When more than one device can satisfy a recipe, its card asks
+  for the target home and exact entity ID instead of silently choosing the
+  first match, so duplicate friendly names across homes or within one home stay
+  distinguishable. Each card shows the automation as **active**, **missing**,
+  or **unverified**, with the time of the latest check. Loading the Home tab
+  reconciles every fixed recipe against Home Assistant: a definite missing
+  automation clears its local record so the card can be enabled again, while an
+  unreachable or unreadable Home Assistant keeps the record and displays
+  **unverified** instead of falsely claiming the automation is active. New
+  automations carry an `OffGrid recipe: <id>` ownership marker, and enabling or
+  removing one first checks that marker so a foreign automation with the same
+  stable ID is never overwritten or deleted. Active recipe cards now have a
+  **Remove** button that deletes only the owned automation and clears its local
+  record; conflicts and unreachable homes leave both untouched. The MVP has no
+  recipe editor or arbitrary automation surface; enabled cards are recorded
+  privately and stable automation IDs prevent duplicates.
+- Studio keyed access now uses a local sign-in page instead of a `?key=` URL, so
+  the access key is not left in browser history or referrers. Browser sessions
+  get a separate random HttpOnly, SameSite cookie with a 30-minute idle timeout,
+  an 8-hour maximum, explicit **Log out** revocation, and per-client login rate
+  limiting. The CLI can read the key from a private `--access-key-file` or
+  prompt for it when binding a non-loopback interface; loopback Studio without
+  a key and keyed LAN access keep working, and Bearer API clients are unchanged.
+- A Windows launcher CI job executes the public `OffGrid.bat` with system
+  Python removed, checks the missing-layout and private-runtime route messages,
+  and stubs the bootstrap so it downloads neither a runtime nor model weights.
+- Portable-release CI extracts the shipped zip on Linux, macOS and Windows,
+  then runs the public launcher with Python removed from PATH. It downloads the
+  private runtime, waits for the real setup page, and verifies it stops at the
+  `needs-model` state without downloading the starter model.
 - Bounded, process-local caches for expensive library and memory searches.
   Repeated identical queries skip the semantic scan; library changes are
   detected with a file-stat snapshot, memory writes clear recall/rejection
@@ -27,6 +88,13 @@ All notable changes to OffGrid are recorded here.
   migration; no manual command is needed. The memory store also reuses a
   bounded pool of four connections with WAL and a busy timeout; writes remain
   serialized while reads can overlap.
+- Guided Home Assistant setup now has a dry-run preview before it saves
+  anything. It lists the exact entities that would be added, their read-only or
+  controllable access, the policy effect, and the files that would be written;
+  nothing is enabled until the user confirms. Afterward, one click undoes the
+  most recent guided connection, restoring the previous registry and removing
+  its token. Undo refuses to overwrite a registry or token edited after the
+  connection.
 - Round-robin load balancing across multiple OpenAI-compatible model endpoints:
   `--endpoints URL[,URL...]`, repeatable `--endpoints` flags, the
   `endpoints` config field and `OFFGRID_ENDPOINTS`. Each model call starts at
@@ -94,6 +162,29 @@ All notable changes to OffGrid are recorded here.
 
 ### Fixed
 
+- The full-bundle builder now refuses to commit a staged build when a requested
+  model or runtime is missing, leaving an existing destination untouched instead
+  of replacing it with a partial bundle.
+- Full-bundle builds now run one strict staged-tree verification pass that hashes
+  every app file, runtime and model, and rejects unexpected files before the
+  destination is touched. The resulting report is reused by the transaction so
+  large assets are not hashed again during the commit.
+- First-run setup now takes an operating-system lock scoped to the OffGrid
+  folder, so a second setup window cannot download or replace the engine and
+  runtime underneath the first. The installed llama.cpp runtime also carries
+  a fingerprint of the release and binary it was installed from; an unmarked
+  or altered runtime is treated as incomplete and reinstalled instead of being
+  started.
+- Studio now matches Host headers for scoped IPv6 bind addresses by
+  normalizing the RFC 6874 `%25` zone separator only for IPv6. IPv4
+  authorities such as `127.0.0.1%00` are still refused.
+- Studio now rejects non-loopback clients when no access key is configured,
+  even if they spoof a loopback `Host` header. CLI startup now accepts a private
+  key file or an interactive prompt for a non-loopback bind.
+- Guided Home Assistant token files are resolved and rechecked inside the
+  workspace before status, read, write or undo. A symlinked `.offgrid` directory
+  or token file that escapes the workspace is refused before credentials are
+  read or written.
 - The website quickstart no longer forces horizontal scrolling on narrow
   phones; its grid can shrink, code blocks scroll inside their cards, and the
   hero glow is contained at 320 px.

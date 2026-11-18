@@ -1,0 +1,21 @@
+# offgrid-tree-v1 digests for the pinned private Python runtime.
+#
+# These values cover the exact python-build-standalone archives selected by
+# launch/bootstrap.sh and launch/bootstrap.ps1.  Regenerate them whenever the
+# pinned release or any launcher asset changes with:
+#   python3 scripts/reproducible_python_tree_digests.py --repo . --write
+# Keep the keys in the uname-based form used by the launchers.
+#
+# The tree excludes .offgrid-runtime.json, .pyc/.pyo files and __pycache__.
+# On Windows, CPython marks .exe/.bat/.cmd/.com files executable, matching
+# os.stat(); the other regular files are recorded as "-".
+#
+# These are the canonical archive trees. A full-bundle build dereferences file
+# symlinks for exFAT and rewrites this table with the one flattened digest it
+# actually ships, so every installed bundle has exactly one expected digest.
+darwin-arm64 e01a5db448f5a6769eaf6788fae98573d03811c5883a5c3ddf3065f1ba19bb6a
+darwin-x64 a8370d2b512830f5a8b3dd95d614c7b0beb3e4d96655a068d603ebb455b2ed34
+linux-arm64 36ad56b254fd2cb7e1da7f4dde06a5df4ba01c9934e6233031bea022e74649c4
+linux-x64 a1c4dc15aa1ea1dabd0498a0e415346ed8092765d00e22a88612fd15e4880cc3
+windows-arm64 9380bc69829ebdc963247f2d121e52247c768ed444eff8f0d920373655249f6d
+windows-x64 a1743b5dc3055fb69809ea4169d45264ec7b17b46be34ad41a7411801e283fc9

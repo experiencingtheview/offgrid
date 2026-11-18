@@ -12,16 +12,36 @@
   const install = document.getElementById("install");
   const open = document.getElementById("open");
   const retry = document.getElementById("retry");
+  const defer = document.getElementById("defer");
+  const modelOptions = document.getElementById("model-options");
   const recheck = document.getElementById("recheck");
+  const endpoint = document.getElementById("endpoint");
+  const connect = document.getElementById("connect");
   const workspace = document.getElementById("workspace");
+  const diagnostics = document.getElementById("diagnostics");
+  const diagnosticsSummary = document.getElementById("diagnostics-summary");
+  const diagnosticsChecks = document.getElementById("diagnostics-checks");
+  const diagnosticsReport = document.getElementById("diagnostics-report");
+  const diagnosticsRecheck = document.getElementById("diagnostics-recheck");
+  const copyDiagnostics = document.getElementById("copy-diagnostics");
+  const copyStatus = document.getElementById("copy-status");
 
   let redirecting = false;
   let busy = false;
+  let selectedModel = null;
+  let modelChoices = [];
+  let modelFingerprint = "";
+  let lastPreflight = "";
+  let lastStage = "";
+  let copyTimer = 0;
 
-  async function api(path, method) {
+  async function api(path, method, payload) {
     const response = await fetch(path, {
       method: method || "GET",
-      headers: { Accept: "application/json" },
+      headers: payload
+        ? { Accept: "application/json", "Content-Type": "application/json" }
+        : { Accept: "application/json" },
+      body: payload ? JSON.stringify(payload) : undefined,
       cache: "no-store",
     });
     const body = await response.json().catch(() => ({}));
@@ -33,9 +53,11 @@
   }
 
   function titleFor(status) {
+    if (status.deferred) return "OffGrid can open without a model";
     const messages = {
       checking: "Checking this computer…",
-      "needs-model": "One free download is needed",
+      preflight: "This computer needs attention",
+      "needs-model": "Choose your starter model",
       preparing: "Getting things ready…",
       engine: "Downloading the AI engine…",
       downloading: "Downloading the AI model…",
@@ -46,13 +68,148 @@
     return messages[status.stage] || "Working on it…";
   }
 
+  function statusWord(status) {
+    return {
+      pass: "Passed",
+      warn: "Warning",
+      fail: "Problem",
+      skip: "Not applicable",
+    }[status] || "Checked";
+  }
+
+  function markFor(status) {
+    return {
+      pass: "✓",
+      warn: "!",
+      fail: "×",
+      skip: "–",
+    }[status] || "?";
+  }
+
+  function renderDiagnostics(preflight) {
+    if (!preflight) {
+      diagnostics.hidden = true;
+      lastPreflight = "";
+      return;
+    }
+    diagnostics.hidden = false;
+    diagnosticsSummary.textContent = preflight.summary || "";
+    const fingerprint = JSON.stringify(preflight);
+    if (fingerprint === lastPreflight) return;
+    lastPreflight = fingerprint;
+    diagnosticsReport.textContent = preflight.report || "";
+    diagnosticsChecks.textContent = "";
+
+    const checks = Array.isArray(preflight.checks) ? preflight.checks : [];
+    checks.forEach((check) => {
+      const state = String(check.status || "skip").toLowerCase();
+      const item = document.createElement("li");
+      item.className = "diagnostics-check " + state;
+
+      const mark = document.createElement("span");
+      mark.className = "diagnostics-mark";
+      mark.textContent = markFor(state);
+      mark.setAttribute("aria-label", statusWord(state));
+
+      const body = document.createElement("div");
+      const title = document.createElement("strong");
+      title.textContent = check.label || "Check";
+      const detail = document.createElement("span");
+      detail.className = "diagnostics-detail";
+      detail.textContent = check.detail || "";
+      body.appendChild(title);
+      body.appendChild(detail);
+      if (check.fix) {
+        const fix = document.createElement("span");
+        fix.className = "diagnostics-fix";
+        fix.textContent = "Fix: " + check.fix;
+        body.appendChild(fix);
+      }
+      item.appendChild(mark);
+      item.appendChild(body);
+      diagnosticsChecks.appendChild(item);
+    });
+  }
+
+  function updateInstallLabel() {
+    const choice = modelChoices.find((item) => item.key === selectedModel) || modelChoices[0];
+    install.textContent = choice
+      ? "Download " + choice.label + " · " + choice.size
+      : "Download starter model";
+  }
+
+  function renderModelChoices(status) {
+    const models = Array.isArray(status.models) ? status.models : [];
+    if (!models.length) return;
+    modelChoices = models;
+    const fingerprint = JSON.stringify(models.map((item) => [
+      item.key, item.label, item.size, item.note,
+    ]));
+    if (fingerprint !== modelFingerprint) {
+      modelFingerprint = fingerprint;
+      modelOptions.textContent = "";
+      const legend = document.createElement("p");
+      legend.className = "model-choices-hint";
+      legend.textContent = "Choose one model to download:";
+      modelOptions.appendChild(legend);
+      models.forEach((spec) => {
+        const label = document.createElement("label");
+        label.className = "model-option";
+        const input = document.createElement("input");
+        input.type = "radio";
+        input.name = "starter-model";
+        input.value = spec.key;
+        input.addEventListener("change", () => {
+          if (!input.checked) return;
+          selectedModel = spec.key;
+          updateInstallLabel();
+          api("/api/model", "POST", { model: spec.key })
+            .then(render)
+            .catch(showError);
+        });
+        const body = document.createElement("span");
+        const title = document.createElement("strong");
+        title.textContent = spec.label;
+        const detail = document.createElement("small");
+        detail.textContent = spec.size + " · " + spec.note;
+        body.appendChild(title);
+        body.appendChild(detail);
+        label.appendChild(input);
+        label.appendChild(body);
+        modelOptions.appendChild(label);
+      });
+    }
+    if (!selectedModel || !models.some((item) => item.key === selectedModel)) {
+      selectedModel = status.model_key || models[0].key;
+    }
+    const working = ["preparing", "engine", "downloading", "loading"].includes(status.stage);
+    modelOptions.querySelectorAll("input[name=starter-model]").forEach((input) => {
+      input.checked = input.value === selectedModel;
+      input.disabled = busy || Boolean(status.ready) || working;
+    });
+    updateInstallLabel();
+  }
+
+  function showError(error) {
+    errorBox.hidden = false;
+    errorBox.textContent = String(error.message || error);
+  }
+
   function render(status) {
     statusTitle.textContent = titleFor(status);
     statusText.textContent = status.message || "";
     statusDot.className = "status-dot";
     if (status.stage === "ready") statusDot.classList.add("ready");
-    if (status.stage === "error") statusDot.classList.add("error");
+    if (status.stage === "error" || status.stage === "preflight") {
+      statusDot.classList.add("error");
+    }
     if (status.workspace) workspace.textContent = status.workspace;
+    renderModelChoices(status);
+    renderDiagnostics(status.preflight);
+    if (status.stage === "preflight" && lastStage !== "preflight") {
+      diagnostics.open = true;
+    }
+    lastStage = status.stage || "";
 
     const progress = status.progress || {};
     const total = Number(progress.total) || 0;
@@ -76,12 +233,19 @@
 
     const isReady = Boolean(status.ready && status.studio_url);
     const isError = status.stage === "error";
+    const isBlocked = status.stage === "preflight";
+    const working = ["preparing", "engine", "downloading", "loading"].includes(status.stage);
     errorBox.hidden = !isError;
     errorBox.textContent = isError ? (status.error || status.message || "Please try again.") : "";
-    install.hidden = isReady || isError || busy || ["preparing", "engine", "downloading", "loading"].includes(status.stage);
-    open.hidden = !isReady;
+    install.hidden = isReady || isError || isBlocked || busy || working;
+    modelOptions.hidden = isReady || working;
+    open.hidden = !isReady && !status.studio_url;
+    defer.hidden = isReady || working || Boolean(status.deferred);
     retry.hidden = !isError;
     recheck.disabled = busy;
+    diagnosticsRecheck.disabled = busy;
+    endpoint.disabled = busy || working;
+    connect.disabled = busy || working;
 
     if (isReady && !redirecting) {
       redirecting = true;
@@ -104,6 +268,8 @@
       errorBox.hidden = false;
       errorBox.textContent = "Close this page and run OffGrid again. The local setup service may have stopped.";
       install.hidden = true;
+      modelOptions.hidden = true;
+      defer.hidden = true;
       retry.hidden = true;
       return null;
     }
@@ -115,30 +281,69 @@
     install.disabled = true;
     install.textContent = "Starting setup…";
     try {
-      render(await api("/api/install", "POST"));
+      render(await api("/api/install", "POST", selectedModel ? { model: selectedModel } : {}));
     } catch (error) {
-      errorBox.hidden = false;
-      errorBox.textContent = String(error.message || error);
+      showError(error);
       retry.hidden = false;
       install.hidden = true;
     } finally {
       busy = false;
       install.disabled = false;
-      install.textContent = "Set up OffGrid · about 2 GB";
+      updateInstallLabel();
     }
   }
 
   async function recheckServers() {
+    if (busy) return;
     busy = true;
     recheck.disabled = true;
+    diagnosticsRecheck.disabled = true;
     try {
       render(await api("/api/recheck", "POST"));
     } catch (error) {
-      errorBox.hidden = false;
-      errorBox.textContent = String(error.message || error);
+      showError(error);
     } finally {
       busy = false;
       recheck.disabled = false;
+      diagnosticsRecheck.disabled = false;
+    }
+  }
+
+  async function deferModel() {
+    if (busy) return;
+    busy = true;
+    defer.disabled = true;
+    install.disabled = true;
+    try {
+      render(await api("/api/defer", "POST"));
+    } catch (error) {
+      showError(error);
+    } finally {
+      busy = false;
+      defer.disabled = false;
+      install.disabled = false;
+    }
+  }
+
+  async function connectEndpoint() {
+    if (busy) return;
+    const value = endpoint.value.trim();
+    if (!value) {
+      showError(new Error("Enter the address of your local model server, such as 127.0.0.1:11434/v1."));
+      endpoint.focus();
+      return;
+    }
+    busy = true;
+    connect.disabled = true;
+    endpoint.disabled = true;
+    try {
+      render(await api("/api/connect", "POST", { endpoint: value }));
+    } catch (error) {
+      showError(error);
+    } finally {
+      busy = false;
+      connect.disabled = false;
+      endpoint.disabled = false;
     }
   }
 
@@ -154,9 +359,70 @@
     }
   }
 
+  function setCopyStatus(message) {
+    copyStatus.textContent = message;
+    window.clearTimeout(copyTimer);
+    copyTimer = window.setTimeout(() => {
+      copyStatus.textContent = "";
+    }, 5000);
+  }
+
+  function selectReport() {
+    diagnosticsReport.focus();
+    const selection = window.getSelection();
+    if (!selection) return;
+    const range = document.createRange();
+    range.selectNodeContents(diagnosticsReport);
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
+
+  function legacyCopy(text) {
+    const area = document.createElement("textarea");
+    area.className = "copy-fallback";
+    area.value = text;
+    area.setAttribute("readonly", "");
+    document.body.appendChild(area);
+    area.select();
+    let copied = false;
+    try {
+      copied = document.execCommand("copy");
+    } catch (error) {
+      copied = false;
+    }
+    area.remove();
+    return copied;
+  }
+
+  async function copyReport() {
+    const text = diagnosticsReport.textContent || "";
+    if (!text) {
+      setCopyStatus("The diagnostics report is not ready yet.");
+      return;
+    }
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+      } else if (!legacyCopy(text)) {
+        throw new Error("clipboard unavailable");
+      }
+      setCopyStatus("Diagnostics copied.");
+    } catch (error) {
+      selectReport();
+      setCopyStatus("Press Ctrl+C or Command+C to copy the selected report.");
+    }
+  }
+
   install.addEventListener("click", installModel);
   retry.addEventListener("click", installModel);
+  defer.addEventListener("click", deferModel);
   recheck.addEventListener("click", recheckServers);
+  diagnosticsRecheck.addEventListener("click", recheckServers);
+  connect.addEventListener("click", connectEndpoint);
+  endpoint.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") connectEndpoint();
+  });
+  copyDiagnostics.addEventListener("click", copyReport);
   open.addEventListener("click", openStudio);
 
   refresh();

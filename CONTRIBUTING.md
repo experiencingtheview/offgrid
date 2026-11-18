@@ -22,6 +22,11 @@ tests use a scripted OpenAI-compatible server on localhost.
   (CI covers both).
 - New behavior has a focused test. Security and permission changes need a test
   that would fail without the fix.
+- Tree-digest changes pass `python3 -m unittest tests.test_tree_digest_launchers`
+  on Linux and macOS. macOS CI runs the shared fixture against the BSD
+  `stat`, `readlink`, and `shasum` tools. On Windows, run that test with
+  `OFFGRID_TEST_POWERSHELL` set to the `powershell.exe` path that
+  `launch\offgrid.bat` invokes; CI runs this under Windows PowerShell 5.1.
 - No new runtime dependency, telemetry, hidden network call, or broad filesystem
   access.
 - User-facing changes update `README.md` and, when notable, `CHANGELOG.md`.

@@ -7,7 +7,9 @@ destination must be either the previous or the newly staged install and must
 still pass the real health check.
 """
 
+import json
 import os
+import shutil
 import tempfile
 import unittest
 import zipapp
@@ -455,3 +457,403 @@ class InstallCrashPointTests(unittest.TestCase):
             destination,
             allowed={"# source old\n", "# source new\n"},
         )
+
+    def _prepare_swap_recovery(self, name):
+        """Create a journal whose previous tree has already been moved aside."""
+        new, destination = self._directory_install(name)
+        paths = install_transaction.transaction_paths(
+            destination, "recovery-crash"
+        )
+        paths.root.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(new, paths.stage)
+        old_state = json.loads(
+            (destination / install_transaction.STATE_NAME).read_text(
+                encoding="utf-8"
+            )
+        )
+        manifest = install_manifest.load_manifest(
+            destination / install_manifest.MANIFEST_NAME
+        )
+        os.replace(destination, paths.previous)
+        install_transaction._write_journal(
+            paths,
+            {
+                "schema": install_transaction.JOURNAL_SCHEMA,
+                "transaction_id": "recovery-crash",
+                "status": "swapping",
+                "kind": "directory",
+                "destination": str(destination),
+                "staging": str(paths.stage),
+                "previous": str(paths.previous),
+                "previous_install": {
+                    "install_id": old_state["install_id"]
+                },
+                "manifest_digest": install_manifest.manifest_digest(manifest),
+            },
+        )
+        return paths, destination
+
+    def test_recovery_restart_after_replace_crash(self):
+        paths, destination = self._prepare_swap_recovery("recovery-replace")
+        real_replace = install_transaction.os.replace
+
+        def crash_after_replace(source, target):
+            real_replace(source, target)
+            raise KeyboardInterrupt("simulated death during recovery")
+
+        with patch.object(
+            install_transaction.os,
+            "replace",
+            side_effect=crash_after_replace,
+        ):
+            with self.assertRaises(KeyboardInterrupt):
+                install_transaction._recover_interrupted(destination)
+
+        self.assertTrue(paths.journal.exists())
+        install_transaction._recover_interrupted(destination)
+        self._assert_directory_runnable(
+            destination, allowed={"# source old\n"}
+        )
+        self.assertFalse(paths.journal.exists())
+        events = install_transaction._read_journal_audit(paths)
+        self.assertIn(
+            "recovery-completed", [event.get("event") for event in events]
+        )
+
+    def test_recovery_restart_after_stage_remove_crash(self):
+        paths, destination = self._prepare_swap_recovery("recovery-remove")
+        real_remove = install_transaction._remove_path
+
+        def crash_after_stage_remove(path):
+            real_remove(path)
+            if path == paths.stage:
+                raise KeyboardInterrupt("simulated death during recovery")
+
+        with patch.object(
+            install_transaction,
+            "_remove_path",
+            side_effect=crash_after_stage_remove,
+        ):
+            with self.assertRaises(KeyboardInterrupt):
+                install_transaction._recover_interrupted(destination)
+
+        self.assertTrue(paths.journal.exists())
+        install_transaction._recover_interrupted(destination)
+        self._assert_directory_runnable(
+            destination, allowed={"# source old\n"}
+        )
+        self.assertFalse(paths.journal.exists())
+
+    def _prepare_candidate_recovery(self, name):
+        """Create a journal whose candidate is activated and needs a state write."""
+        new, destination = self._directory_install(name)
+        paths = install_transaction.transaction_paths(
+            destination, "recovery-crash"
+        )
+        paths.root.mkdir(parents=True, exist_ok=True)
+        old_state = json.loads(
+            (destination / install_transaction.STATE_NAME).read_text(
+                encoding="utf-8"
+            )
+        )
+        old_manifest = install_manifest.load_manifest(
+            destination / install_manifest.MANIFEST_NAME
+        )
+        os.replace(destination, paths.previous)
+        shutil.copytree(new, destination)
+        manifest = install_manifest.load_manifest(
+            destination / install_manifest.MANIFEST_NAME
+        )
+        digest = install_manifest.manifest_digest(manifest)
+        install_transaction._write_state(
+            destination,
+            install_transaction._state_payload(
+                destination,
+                manifest,
+                transaction_id="recovery-crash",
+                install_id="candidate",
+                previous={
+                    "install_id": old_state["install_id"],
+                    "manifest_digest": install_manifest.manifest_digest(
+                        old_manifest
+                    ),
+                },
+                status="committed",
+            ),
+        )
+        install_transaction._write_journal(
+            paths,
+            {
+                "schema": install_transaction.JOURNAL_SCHEMA,
+                "transaction_id": "recovery-crash",
+                "status": "committing",
+                "kind": "directory",
+                "destination": str(destination),
+                "staging": str(paths.stage),
+                "previous": str(paths.previous),
+                "previous_install": {
+                    "install_id": old_state["install_id"],
+                    "manifest_digest": install_manifest.manifest_digest(
+                        old_manifest
+                    ),
+                },
+                "manifest_digest": digest,
+                "install_id": "candidate",
+            },
+        )
+        return paths, destination
+
+    def test_recovery_restart_after_candidate_state_write_crash(self):
+        paths, destination = self._prepare_candidate_recovery(
+            "recovery-candidate-state"
+        )
+        real_state = install_transaction._write_state
+
+        def crash_after_state_write(path, payload, name=None):
+            real_state(path, payload, name) if name is not None else real_state(
+                path, payload
+            )
+            raise KeyboardInterrupt("simulated death during recovery")
+
+        with patch.object(
+            install_transaction,
+            "_write_state",
+            side_effect=crash_after_state_write,
+        ):
+            with self.assertRaises(KeyboardInterrupt):
+                install_transaction._recover_interrupted(destination)
+
+        self.assertTrue(paths.journal.exists())
+        install_transaction._recover_interrupted(destination)
+        self._assert_directory_runnable(
+            destination, allowed={"# source new\n"}
+        )
+        self.assertFalse(paths.journal.exists())
+
+    def test_recovery_restart_after_journal_cleanup_crash(self):
+        paths, destination = self._prepare_swap_recovery("recovery-cleanup")
+
+        def crash_before_cleanup(current_paths):
+            raise KeyboardInterrupt("simulated death during recovery")
+
+        with patch.object(
+            install_transaction,
+            "_finish_recovery",
+            side_effect=crash_before_cleanup,
+        ):
+            with self.assertRaises(KeyboardInterrupt):
+                install_transaction._recover_interrupted(destination)
+
+        self.assertTrue(paths.journal.exists())
+        install_transaction._recover_interrupted(destination)
+        self._assert_directory_runnable(
+            destination, allowed={"# source old\n"}
+        )
+        self.assertFalse(paths.journal.exists())
+
+    def _prepare_file_swap_recovery(self, name):
+        """Create a file journal whose previous pyz has already been moved aside."""
+        new, destination, old, _ = self._pyz_install(name)
+        paths = install_transaction.transaction_paths(
+            destination, "recovery-crash"
+        )
+        paths.root.mkdir(parents=True, exist_ok=True)
+        stage_root = paths.stage / "root"
+        stage_root.mkdir(parents=True)
+        shutil.copy2(new, stage_root / destination.name)
+        manifest = install_transaction._pyz_manifest(
+            stage_root, destination.name
+        )
+        old_state = json.loads(
+            (paths.state_dir / install_transaction.STATE_NAME).read_text(
+                encoding="utf-8"
+            )
+        )
+        os.replace(paths.state_dir, paths.previous_state_dir)
+        os.replace(destination, paths.previous)
+        install_transaction._write_journal(
+            paths,
+            install_transaction._journal_payload(
+                paths,
+                status="swapping",
+                kind="file",
+                manifest_digest=install_manifest.manifest_digest(manifest),
+                install_id="candidate",
+                artifact=manifest.get("artifact") or {},
+                previous={"install_id": old_state["install_id"]},
+                manifest_path=str(
+                    paths.state_dir / install_manifest.MANIFEST_NAME
+                ),
+            ),
+        )
+        return paths, destination
+
+    def _prepare_file_candidate_recovery(self, name):
+        """Create a file journal whose candidate is activated and needs a state write."""
+        new, destination, old, _ = self._pyz_install(name)
+        paths = install_transaction.transaction_paths(
+            destination, "recovery-crash"
+        )
+        paths.root.mkdir(parents=True, exist_ok=True)
+        stage_root = paths.stage / "root"
+        stage_root.mkdir(parents=True)
+        shutil.copy2(new, stage_root / destination.name)
+        manifest = install_transaction._pyz_manifest(
+            stage_root, destination.name
+        )
+        digest = install_manifest.manifest_digest(manifest)
+        old_state = json.loads(
+            (paths.state_dir / install_transaction.STATE_NAME).read_text(
+                encoding="utf-8"
+            )
+        )
+        old_manifest = install_manifest.load_manifest(
+            paths.state_dir / install_manifest.MANIFEST_NAME
+        )
+        previous = {
+            "install_id": old_state["install_id"],
+            "manifest_digest": install_manifest.manifest_digest(old_manifest),
+        }
+        os.replace(paths.state_dir, paths.previous_state_dir)
+        os.replace(destination, paths.previous)
+        os.replace(stage_root / destination.name, destination)
+        paths.state_dir.mkdir()
+        shutil.copy2(
+            stage_root / install_manifest.MANIFEST_NAME,
+            paths.state_dir / install_manifest.MANIFEST_NAME,
+        )
+        install_transaction._write_state(
+            paths.state_dir,
+            install_transaction._state_payload(
+                destination,
+                manifest,
+                transaction_id="recovery-crash",
+                install_id="candidate",
+                previous=previous,
+                status="committed",
+            ),
+        )
+        install_transaction._write_journal(
+            paths,
+            install_transaction._journal_payload(
+                paths,
+                status="committing",
+                kind="file",
+                manifest_digest=digest,
+                install_id="candidate",
+                artifact=manifest.get("artifact") or {},
+                previous=previous,
+                manifest_path=str(
+                    paths.state_dir / install_manifest.MANIFEST_NAME
+                ),
+            ),
+        )
+        return paths, destination
+
+    def test_file_recovery_restart_after_replace_crash(self):
+        paths, destination = self._prepare_file_swap_recovery(
+            "pyz-recovery-replace"
+        )
+        real_replace = install_transaction.os.replace
+
+        def crash_after_replace(source, target, *args, **kwargs):
+            result = real_replace(source, target, *args, **kwargs)
+            if _same_path(target, destination):
+                raise KeyboardInterrupt("simulated death during recovery")
+            return result
+
+        with patch.object(
+            install_transaction.os,
+            "replace",
+            side_effect=crash_after_replace,
+        ):
+            with self.assertRaises(KeyboardInterrupt):
+                install_transaction._recover_interrupted(destination)
+
+        self.assertTrue(paths.journal.exists())
+        install_transaction._recover_interrupted(destination)
+        self._assert_pyz_runnable(
+            destination, allowed={"# source old\n"}
+        )
+        self.assertFalse(paths.journal.exists())
+        events = install_transaction._read_journal_audit(paths)
+        self.assertIn(
+            "recovery-completed", [event.get("event") for event in events]
+        )
+
+    def test_file_recovery_restart_after_stage_remove_crash(self):
+        paths, destination = self._prepare_file_swap_recovery(
+            "pyz-recovery-remove"
+        )
+        real_remove = install_transaction._remove_path
+
+        def crash_after_stage_remove(path):
+            real_remove(path)
+            if path == paths.stage:
+                raise KeyboardInterrupt("simulated death during recovery")
+
+        with patch.object(
+            install_transaction,
+            "_remove_path",
+            side_effect=crash_after_stage_remove,
+        ):
+            with self.assertRaises(KeyboardInterrupt):
+                install_transaction._recover_interrupted(destination)
+
+        self.assertTrue(paths.journal.exists())
+        install_transaction._recover_interrupted(destination)
+        self._assert_pyz_runnable(
+            destination, allowed={"# source old\n"}
+        )
+        self.assertFalse(paths.journal.exists())
+
+    def test_file_recovery_restart_after_candidate_state_write_crash(self):
+        paths, destination = self._prepare_file_candidate_recovery(
+            "pyz-recovery-candidate-state"
+        )
+        real_state = install_transaction._write_state
+
+        def crash_after_state_write(root, payload, name=None):
+            if name is None:
+                real_state(root, payload)
+            else:
+                real_state(root, payload, name)
+            raise KeyboardInterrupt("simulated death during recovery")
+
+        with patch.object(
+            install_transaction,
+            "_write_state",
+            side_effect=crash_after_state_write,
+        ):
+            with self.assertRaises(KeyboardInterrupt):
+                install_transaction._recover_interrupted(destination)
+
+        self.assertTrue(paths.journal.exists())
+        install_transaction._recover_interrupted(destination)
+        self._assert_pyz_runnable(
+            destination, allowed={"# source new\n"}
+        )
+        self.assertFalse(paths.journal.exists())
+
+    def test_file_recovery_restart_after_journal_cleanup_crash(self):
+        paths, destination = self._prepare_file_swap_recovery(
+            "pyz-recovery-cleanup"
+        )
+
+        def crash_before_cleanup(current_paths):
+            raise KeyboardInterrupt("simulated death during recovery")
+
+        with patch.object(
+            install_transaction,
+            "_finish_recovery",
+            side_effect=crash_before_cleanup,
+        ):
+            with self.assertRaises(KeyboardInterrupt):
+                install_transaction._recover_interrupted(destination)
+
+        self.assertTrue(paths.journal.exists())
+        install_transaction._recover_interrupted(destination)
+        self._assert_pyz_runnable(
+            destination, allowed={"# source old\n"}
+        )
+        self.assertFalse(paths.journal.exists())

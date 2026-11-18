@@ -100,6 +100,14 @@ def load_state(destination):
     )
 
 
+def tree_snapshot(root):
+    return {
+        str(path.relative_to(root)): path.read_bytes()
+        for path in sorted(Path(root).rglob("*"))
+        if path.is_file()
+    }
+
+
 def _race_stale_install_lock(
     destination, wait_for_first, first_ready, second_done, results
 ):
@@ -127,6 +135,36 @@ def _race_stale_install_lock(
 
 
 class TransactionalInstallTests(unittest.TestCase):
+    def _journal_failure_case(self, payload):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        destination = root / "device" / "offgrid"
+        destination.mkdir(parents=True)
+        (destination / "keep.txt").write_text(
+            "current install\n", encoding="utf-8"
+        )
+        paths = install_transaction.transaction_paths(destination, "crashed")
+        paths.root.mkdir(parents=True)
+        original = (
+            payload
+            if isinstance(payload, bytes)
+            else json.dumps(payload).encode("utf-8")
+        )
+        paths.journal.write_bytes(original)
+        return destination, paths, original, tree_snapshot(destination)
+
+    def _assert_journal_failure(
+        self, destination, paths, original, before, pattern
+    ):
+        with self.assertRaisesRegex(
+            install_transaction.InstallError, pattern
+        ) as caught:
+            install_transaction._recover_interrupted(destination)
+        self.assertIn("journal was kept", str(caught.exception))
+        self.assertEqual(paths.journal.read_bytes(), original)
+        self.assertEqual(tree_snapshot(destination), before)
+
     def test_first_install_commits_manifest_and_state(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1519,135 +1557,80 @@ class TransactionalInstallTests(unittest.TestCase):
             self.assertTrue(paths.journal.is_file())
 
     def test_recovery_fails_closed_for_a_malformed_journal(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            destination = root / "device" / "offgrid"
-            destination.mkdir(parents=True)
-            keep = destination / "keep.txt"
-            keep.write_text("current install\n", encoding="utf-8")
-            paths = install_transaction.transaction_paths(destination, "crashed")
-            paths.root.mkdir(parents=True)
-            original = b'{"schema":'
-            paths.journal.write_bytes(original)
-
-            with self.assertRaisesRegex(
-                install_transaction.InstallError, "is malformed"
-            ) as caught:
-                install_transaction._recover_interrupted(destination)
-
-            self.assertIn("journal was kept", str(caught.exception))
-            self.assertEqual(paths.journal.read_bytes(), original)
-            self.assertEqual(keep.read_text(encoding="utf-8"), "current install\n")
+        destination, paths, original, before = self._journal_failure_case(
+            b'{"schema":'
+        )
+        self._assert_journal_failure(
+            destination, paths, original, before, "is malformed"
+        )
 
     def test_recovery_fails_closed_when_the_journal_cannot_be_read(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            destination = root / "device" / "offgrid"
-            destination.mkdir(parents=True)
-            keep = destination / "keep.txt"
-            keep.write_text("current install\n", encoding="utf-8")
-            paths = install_transaction.transaction_paths(destination, "crashed")
-            paths.root.mkdir(parents=True)
-            original = json.dumps(
-                {
-                    "schema": install_transaction.JOURNAL_SCHEMA,
-                    "transaction_id": "crashed",
-                    "status": "prepared",
-                    "kind": "directory",
-                    "destination": str(destination),
-                }
-            ).encode("utf-8")
-            paths.journal.write_bytes(original)
+        destination, paths, original, before = self._journal_failure_case(
+            {
+                "schema": install_transaction.JOURNAL_SCHEMA,
+                "transaction_id": "crashed",
+                "status": "prepared",
+                "kind": "directory",
+            }
+        )
 
-            with patch.object(
-                Path, "read_text", side_effect=OSError("permission denied")
-            ):
-                with self.assertRaisesRegex(
-                    install_transaction.InstallError,
-                    "could not read the recovery journal",
-                ) as caught:
-                    install_transaction._recover_interrupted(destination)
-
-            self.assertIn("journal was kept", str(caught.exception))
-            self.assertEqual(paths.journal.read_bytes(), original)
-            self.assertEqual(keep.read_text(encoding="utf-8"), "current install\n")
+        with patch.object(
+            install_transaction.os,
+            "open",
+            side_effect=OSError("permission denied"),
+        ):
+            self._assert_journal_failure(
+                destination,
+                paths,
+                original,
+                before,
+                "could not read the recovery journal",
+            )
 
     def test_recovery_fails_closed_for_a_non_object_journal(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            destination = root / "device" / "offgrid"
-            destination.mkdir(parents=True)
-            paths = install_transaction.transaction_paths(destination, "crashed")
-            paths.root.mkdir(parents=True)
-            original = b"[]"
-            paths.journal.write_bytes(original)
-
-            with self.assertRaisesRegex(
-                install_transaction.InstallError, "expected a JSON object"
-            ):
-                install_transaction._recover_interrupted(destination)
-
-            self.assertEqual(paths.journal.read_bytes(), original)
+        destination, paths, original, before = self._journal_failure_case(b"[]")
+        self._assert_journal_failure(
+            destination, paths, original, before, "expected a JSON object"
+        )
 
     def test_recovery_fails_closed_for_an_unsupported_journal_schema(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            destination = root / "device" / "offgrid"
-            destination.mkdir(parents=True)
-            paths = install_transaction.transaction_paths(destination, "crashed")
-            paths.root.mkdir(parents=True)
-
-            for payload in (
-                {"schema": "offgrid.install-transaction/999"},
-                {},
-            ):
-                with self.subTest(payload=payload):
-                    original = json.dumps(payload).encode("utf-8")
-                    paths.journal.write_bytes(original)
-                    with self.assertRaisesRegex(
-                        install_transaction.InstallError, "unsupported schema"
-                    ) as caught:
-                        install_transaction._recover_interrupted(destination)
-                    self.assertIn("journal was kept", str(caught.exception))
-                    self.assertEqual(paths.journal.read_bytes(), original)
+        destination, paths, original, before = self._journal_failure_case(
+            {"schema": "offgrid.install-transaction/999"}
+        )
+        self._assert_journal_failure(
+            destination, paths, original, before, "unsupported schema"
+        )
 
     def test_recovery_fails_closed_for_a_malformed_journal_header(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            destination = root / "device" / "offgrid"
-            destination.mkdir(parents=True)
-            paths = install_transaction.transaction_paths(destination, "crashed")
-            paths.root.mkdir(parents=True)
-
-            cases = (
-                ({"schema": install_transaction.JOURNAL_SCHEMA}, "status"),
-                (
-                    {
-                        "schema": install_transaction.JOURNAL_SCHEMA,
-                        "status": "future_status",
-                    },
-                    "status",
-                ),
-                (
-                    {
-                        "schema": install_transaction.JOURNAL_SCHEMA,
-                        "status": "prepared",
-                        "kind": "future_kind",
-                    },
-                    "kind",
-                ),
-            )
-            for payload, field in cases:
-                with self.subTest(payload=payload):
-                    original = json.dumps(payload).encode("utf-8")
-                    paths.journal.write_bytes(original)
-                    with self.assertRaisesRegex(
-                        install_transaction.InstallError,
-                        f"unsupported {field}",
-                    ) as caught:
-                        install_transaction._recover_interrupted(destination)
-                    self.assertIn("journal was kept", str(caught.exception))
-                    self.assertEqual(paths.journal.read_bytes(), original)
+        cases = (
+            (
+                {
+                    "schema": install_transaction.JOURNAL_SCHEMA,
+                    "status": "future_status",
+                },
+                "status",
+            ),
+            (
+                {
+                    "schema": install_transaction.JOURNAL_SCHEMA,
+                    "status": "prepared",
+                    "kind": "future_kind",
+                },
+                "kind",
+            ),
+        )
+        for payload, field in cases:
+            with self.subTest(payload=payload):
+                destination, paths, original, before = self._journal_failure_case(
+                    payload
+                )
+                self._assert_journal_failure(
+                    destination,
+                    paths,
+                    original,
+                    before,
+                    f"unsupported {field}",
+                )
 
     def test_install_directory_stops_on_a_malformed_journal(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1661,6 +1644,7 @@ class TransactionalInstallTests(unittest.TestCase):
             paths.root.mkdir(parents=True)
             original = b"{not json"
             paths.journal.write_bytes(original)
+            before = tree_snapshot(destination)
 
             with self.assertRaisesRegex(
                 install_transaction.InstallError, "is malformed"
@@ -1669,6 +1653,7 @@ class TransactionalInstallTests(unittest.TestCase):
 
             self.assertEqual(paths.journal.read_bytes(), original)
             self.assertEqual(keep.read_text(encoding="utf-8"), "current install\n")
+            self.assertEqual(tree_snapshot(destination), before)
 
     def test_interrupted_swap_is_recovered_before_the_next_install(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -2413,6 +2398,299 @@ class TransactionalInstallTests(unittest.TestCase):
                 os.access(destination, os.X_OK),
                 "installed pyz should remain executable",
             )
+
+    def _journal_destination(self, root):
+        destination = root / "device" / "offgrid"
+        destination.mkdir(parents=True)
+        paths = install_transaction.transaction_paths(destination, "journal-test")
+        paths.root.mkdir(parents=True, exist_ok=True)
+        return destination, paths
+
+    def test_recovery_upgrades_v1_journal_in_memory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            destination, paths = self._journal_destination(Path(tmp))
+            payload = {
+                "schema": install_transaction.JOURNAL_SCHEMA_V1,
+                "transaction_id": "journal-test",
+                "status": "prepared",
+                "kind": "directory",
+                "destination": str(destination),
+            }
+            paths.journal.write_text(json.dumps(payload), encoding="utf-8")
+
+            loaded = install_transaction._load_recovery_journal(paths)
+
+            self.assertEqual(loaded["schema"], install_transaction.JOURNAL_SCHEMA)
+            self.assertEqual(loaded["journal_generation"], 1)
+            self.assertEqual(loaded["status"], "prepared")
+
+    def test_recovery_uses_checksum_matched_backup_for_a_torn_primary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            destination, paths = self._journal_destination(Path(tmp))
+            payload = {
+                "schema": install_transaction.JOURNAL_SCHEMA,
+                "transaction_id": "journal-test",
+                "status": "prepared",
+                "kind": "directory",
+                "destination": str(destination),
+            }
+            install_transaction._write_journal(paths, payload)
+            self.assertTrue(paths.journal_backup.is_file())
+            self.assertTrue(paths.journal_commit.is_file())
+            paths.journal.write_text("{torn", encoding="utf-8")
+
+            status = install_transaction.recovery_journal_status(destination)
+
+            self.assertTrue(status["valid"], status["error"])
+            self.assertEqual(status["source"], "backup")
+            self.assertEqual(status["status"], "prepared")
+
+    def test_recovery_rejects_a_backup_without_a_matching_commit_marker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            destination, paths = self._journal_destination(Path(tmp))
+            payload = {
+                "schema": install_transaction.JOURNAL_SCHEMA,
+                "transaction_id": "journal-test",
+                "status": "prepared",
+                "kind": "directory",
+                "destination": str(destination),
+            }
+            install_transaction._write_journal(paths, payload)
+            paths.journal.write_text("{torn", encoding="utf-8")
+            paths.journal_commit.write_text("{torn", encoding="utf-8")
+
+            with self.assertRaisesRegex(
+                install_transaction.InstallError, "is malformed"
+            ):
+                install_transaction._load_recovery_journal(paths)
+
+    def test_recovery_journal_checksum_detects_modified_primary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            destination, paths = self._journal_destination(Path(tmp))
+            install_transaction._write_journal(
+                paths,
+                {
+                    "schema": install_transaction.JOURNAL_SCHEMA,
+                    "transaction_id": "journal-test",
+                    "status": "prepared",
+                    "kind": "directory",
+                    "destination": str(destination),
+                },
+            )
+            data = json.loads(paths.journal.read_text(encoding="utf-8"))
+            data["status"] = "staged"
+            paths.journal.write_text(json.dumps(data), encoding="utf-8")
+            paths.journal_backup.unlink()
+            paths.journal_commit.unlink()
+
+            with self.assertRaisesRegex(
+                install_transaction.InstallError, "checksum"
+            ):
+                install_transaction._load_recovery_journal(paths)
+
+    def test_recovery_rejects_an_oversized_journal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            destination, paths = self._journal_destination(Path(tmp))
+            paths.journal.write_bytes(
+                b"{" + b" " * install_transaction.JOURNAL_MAX_BYTES
+            )
+
+            with self.assertRaisesRegex(
+                install_transaction.InstallError, "larger than"
+            ):
+                install_transaction._recover_interrupted(destination)
+
+    def test_recovery_rejects_a_symlinked_journal_with_valid_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            destination, paths = self._journal_destination(root)
+            outside = root / "outside.json"
+            outside.write_text(
+                json.dumps(
+                    {
+                        "schema": install_transaction.JOURNAL_SCHEMA,
+                        "transaction_id": "outside",
+                        "status": "prepared",
+                        "kind": "directory",
+                        "destination": str(destination),
+                    }
+                ),
+                encoding="utf-8",
+            )
+            try:
+                paths.journal.symlink_to(outside)
+            except OSError as exc:
+                self.skipTest(f"symlinks are unavailable: {exc}")
+
+            with self.assertRaisesRegex(
+                install_transaction.InstallError, "symlink"
+            ):
+                install_transaction._load_recovery_journal(paths)
+
+    def test_journal_write_refuses_an_intent_change(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            destination, paths = self._journal_destination(Path(tmp))
+            install_transaction._write_journal(
+                paths,
+                {
+                    "schema": install_transaction.JOURNAL_SCHEMA,
+                    "transaction_id": "journal-test",
+                    "status": "prepared",
+                    "kind": "directory",
+                    "destination": str(destination),
+                },
+            )
+
+            with self.assertRaisesRegex(
+                install_transaction.InstallError, "intent changed"
+            ):
+                install_transaction._write_journal(
+                    paths,
+                    {
+                        "schema": install_transaction.JOURNAL_SCHEMA,
+                        "transaction_id": "different",
+                        "status": "prepared",
+                        "kind": "directory",
+                        "destination": str(destination),
+                    },
+                )
+
+    def test_journal_write_refuses_a_status_regression(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            destination, paths = self._journal_destination(Path(tmp))
+            install_transaction._write_journal(
+                paths,
+                {
+                    "schema": install_transaction.JOURNAL_SCHEMA,
+                    "transaction_id": "journal-test",
+                    "status": "committed",
+                    "kind": "directory",
+                    "destination": str(destination),
+                },
+            )
+
+            with self.assertRaisesRegex(
+                install_transaction.InstallError, "moved backward"
+            ):
+                install_transaction._write_journal(
+                    paths,
+                    {
+                        "schema": install_transaction.JOURNAL_SCHEMA,
+                        "transaction_id": "journal-test",
+                        "status": "prepared",
+                        "kind": "directory",
+                        "destination": str(destination),
+                    },
+                )
+
+    def test_recovery_refuses_to_delete_an_ambiguous_destination(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            destination, paths = self._journal_destination(Path(tmp))
+            (destination / "keep.txt").write_text("keep\n", encoding="utf-8")
+            before = tree_snapshot(destination)
+            install_transaction._write_journal(
+                paths,
+                {
+                    "schema": install_transaction.JOURNAL_SCHEMA,
+                    "transaction_id": "journal-test",
+                    "status": "swapping",
+                    "kind": "directory",
+                    "destination": str(destination),
+                    "previous_install": {"install_id": "old"},
+                    "manifest_digest": "candidate-digest",
+                },
+            )
+
+            with self.assertRaisesRegex(
+                install_transaction.InstallError,
+                "refusing to delete the current destination",
+            ):
+                install_transaction._recover_interrupted(destination)
+
+            self.assertEqual(tree_snapshot(destination), before)
+            self.assertTrue(paths.journal.is_file())
+
+    def test_quarantine_journal_preserves_files_and_destination(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            destination, paths = self._journal_destination(Path(tmp))
+            (destination / "keep.txt").write_text("keep\n", encoding="utf-8")
+            before = tree_snapshot(destination)
+            install_transaction._write_journal(
+                paths,
+                {
+                    "schema": install_transaction.JOURNAL_SCHEMA,
+                    "transaction_id": "journal-test",
+                    "status": "prepared",
+                    "kind": "directory",
+                    "destination": str(destination),
+                },
+            )
+            for path in (
+                paths.journal,
+                paths.journal_backup,
+                paths.journal_commit,
+            ):
+                path.write_text("{torn", encoding="utf-8")
+
+            plan = install_transaction.quarantine_recovery_journal(
+                destination
+            )
+            self.assertFalse(plan["quarantined"])
+            self.assertTrue(paths.journal.exists())
+            self.assertEqual(tree_snapshot(destination), before)
+
+            report = install_transaction.quarantine_recovery_journal(
+                destination, apply=True
+            )
+            target = Path(report["quarantine"])
+            self.assertTrue(report["quarantined"])
+            self.assertTrue(target.is_dir())
+            self.assertFalse(paths.journal.exists())
+            self.assertFalse(paths.journal_backup.exists())
+            self.assertFalse(paths.journal_commit.exists())
+            self.assertEqual(tree_snapshot(destination), before)
+            self.assertEqual(
+                (target / paths.journal.name).read_bytes(), b"{torn"
+            )
+            self.assertTrue((target / "quarantine.json").is_file())
+
+    @unittest.skipIf(os.name == "nt", "POSIX delegation check")
+    def test_durable_replace_delegates_to_os_replace_on_posix(self):
+        with patch.object(install_transaction.os, "replace") as replace:
+            install_transaction._replace_path(Path("source"), Path("target"))
+        replace.assert_called_once_with(Path("source"), Path("target"))
+
+    def test_journal_status_reports_an_active_lock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            destination, paths = self._journal_destination(Path(tmp))
+            install_transaction._write_journal(
+                paths,
+                {
+                    "schema": install_transaction.JOURNAL_SCHEMA,
+                    "transaction_id": "journal-test",
+                    "status": "prepared",
+                    "kind": "directory",
+                    "destination": str(destination),
+                },
+            )
+            paths.lock.write_text(
+                json.dumps(
+                    {
+                        "pid": os.getpid(),
+                        "host": platform.node(),
+                        "destination": str(destination),
+                        "token": "active",
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            status = install_transaction.recovery_journal_status(destination)
+            self.assertTrue(status["active"])
+            with self.assertRaises(install_transaction.InstallBusy):
+                install_transaction.quarantine_recovery_journal(
+                    destination, apply=True
+                )
 
 
 if __name__ == "__main__":

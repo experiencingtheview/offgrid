@@ -1,5 +1,6 @@
 import json
 import os
+import platform
 import shutil
 import stat
 import tempfile
@@ -686,6 +687,134 @@ class RecoveryArchiveTests(unittest.TestCase):
             install_transaction.recovery_archive_path(target, 1).exists()
         )
 
+    def test_unmanaged_destination_requires_confirmation_and_reports_file_fates(
+        self,
+    ):
+        archive = self.root / "recovery-unmanaged-confirm"
+        recovery.write_recovery_archive(
+            self.source,
+            archive,
+            reason="unmanaged confirmation",
+            transaction_id="tx-unmanaged-confirm",
+        )
+        target = self.root / "unmanaged-confirm"
+        target.mkdir()
+        shutil.copytree(self.source / "models", target / "models")
+        shutil.copytree(self.source / "runtime", target / "runtime")
+        (target / ".offgrid").mkdir()
+        (target / ".offgrid" / "session-token").write_text(
+            "private", encoding="utf-8"
+        )
+        (target / "offgrid").mkdir()
+        (target / "offgrid" / "cli.py").write_text(
+            "# existing app\n", encoding="utf-8"
+        )
+        (target / "notes.txt").write_text("existing notes\n", encoding="utf-8")
+        before = tree_snapshot(target)
+
+        plan = recovery.recovery_restore_plan(archive, target)
+
+        self.assertFalse(plan.ready)
+        self.assertEqual(plan.lineage, "unmanaged")
+        self.assertTrue(plan.confirmation_required)
+        self.assertFalse(plan.confirmation_supplied)
+        self.assertIn("explicit confirmation", " ".join(plan.blockers))
+        actions = {item.path: item.action for item in plan.affected_files}
+        self.assertEqual(actions["offgrid/cli.py"], "replace")
+        self.assertEqual(actions["LICENSE"], "create")
+        self.assertEqual(actions["notes.txt"], "remove")
+        self.assertIn(".offgrid/", plan.preserved_state)
+        self.assertIn("models/", plan.preserved_state)
+        self.assertIn("runtime/", plan.preserved_state)
+
+        with self.assertRaisesRegex(
+            recovery.RecoveryError, "explicit confirmation"
+        ):
+            recovery.restore_recovery_archive(archive, target)
+        self.assertEqual(tree_snapshot(target), before)
+
+        confirmed = recovery.recovery_restore_plan(
+            archive, target, confirm=True
+        )
+        self.assertTrue(confirmed.ready)
+        restored = recovery.restore_recovery_archive(
+            archive, target, confirm=True
+        )
+
+        self.assertEqual(restored.lineage, "unmanaged")
+        self.assertEqual(
+            (target / "offgrid" / "cli.py").read_text(encoding="utf-8"),
+            "print('app')\n",
+        )
+        self.assertFalse((target / "notes.txt").exists())
+        self.assertEqual(
+            (target / ".offgrid" / "session-token").read_text(encoding="utf-8"),
+            "private",
+        )
+        self.assertEqual((target / "models" / "model.gguf").read_bytes(), b"model")
+        self.assertEqual(
+            (target / "runtime" / "llama" / "llama-server").read_bytes(),
+            b"runtime",
+        )
+
+    def test_unknown_destination_requires_confirmation_and_preserves_state(
+        self,
+    ):
+        archive = self.root / "recovery-unknown-confirm"
+        recovery.write_recovery_archive(
+            self.source,
+            archive,
+            reason="unknown confirmation",
+            transaction_id="tx-unknown-confirm",
+        )
+        target = self.root / "unknown-confirm"
+        shutil.copytree(self.source, target)
+        (target / install_transaction.STATE_NAME).write_text(
+            "{not json", encoding="utf-8"
+        )
+        (target / "notes.txt").write_text("untracked notes\n", encoding="utf-8")
+        before = tree_snapshot(target)
+
+        plan = recovery.recovery_restore_plan(archive, target)
+
+        self.assertFalse(plan.ready)
+        self.assertEqual(plan.lineage, "unknown")
+        self.assertTrue(plan.confirmation_required)
+        self.assertIn("lineage is unknown", plan.lineage_reason)
+        self.assertIn("explicit confirmation", " ".join(plan.blockers))
+        actions = {item.path: item.action for item in plan.affected_files}
+        self.assertEqual(actions["offgrid/cli.py"], "unchanged")
+        self.assertEqual(actions["notes.txt"], "remove")
+        self.assertIn(".offgrid/", plan.preserved_state)
+        self.assertIn("models/", plan.preserved_state)
+        self.assertIn("runtime/", plan.preserved_state)
+
+        with self.assertRaisesRegex(
+            recovery.RecoveryError, "explicit confirmation"
+        ):
+            recovery.restore_recovery_archive(archive, target)
+        self.assertEqual(tree_snapshot(target), before)
+
+        confirmed = recovery.recovery_restore_plan(
+            archive, target, confirm=True
+        )
+        self.assertTrue(confirmed.ready)
+        restored = recovery.restore_recovery_archive(
+            archive, target, confirm=True
+        )
+
+        self.assertEqual(restored.lineage, "unknown")
+        self.assertFalse((target / "notes.txt").exists())
+        self.assertEqual(
+            (target / ".offgrid" / "session-token").read_text(encoding="utf-8"),
+            "private",
+        )
+        self.assertEqual((target / "models" / "model.gguf").read_bytes(), b"model")
+        self.assertEqual(
+            (target / "runtime" / "llama" / "llama-server").read_bytes(),
+            b"runtime",
+        )
+
     def test_restore_plan_describes_a_ready_destination_without_writing(self):
         archive = self.root / "recovery-plan"
         recovery.write_recovery_archive(
@@ -711,9 +840,6 @@ class RecoveryArchiveTests(unittest.TestCase):
         self.assertEqual(plan.reason, "archive verifies and the destination has its required assets")
         self.assertFalse(plan.file_restore)
         self.assertTrue(plan.overwrite)
-        self.assertFalse(plan.force)
-        self.assertFalse(plan.force_required)
-        self.assertIn("not required", plan.force_status)
         self.assertTrue(plan.drift)
         self.assertIn("offgrid/cli.py", " ".join(plan.drift))
         self.assertIn("models/", plan.preserved_state)
@@ -752,10 +878,10 @@ class RecoveryArchiveTests(unittest.TestCase):
         self.assertTrue(plan.ready)
         self.assertEqual(plan.plan_schema, recovery.PLAN_SCHEMA)
         self.assertRegex(plan.plan_id, r"^[0-9a-f]{32}$")
+        self.assertRegex(plan.archive_fingerprint, r"^[0-9a-f]{64}$")
         self.assertEqual(plan.blockers, ())
         self.assertTrue(plan.safety_snapshot)
         self.assertGreater(plan.safety_generation, 0)
-        self.assertTrue(plan.safety_snapshot_protected)
         self.assertFalse(Path(plan.safety_snapshot).exists())
         self.assertTrue(plan.destination_fingerprint.startswith("managed:"))
         self.assertGreater(plan.required_bytes, 0)
@@ -802,6 +928,10 @@ class RecoveryArchiveTests(unittest.TestCase):
 
         changed = recovery.recovery_restore_plan(archive, target)
 
+        self.assertEqual(changed.archive_fingerprint, plan.archive_fingerprint)
+        self.assertNotEqual(
+            changed.destination_fingerprint, plan.destination_fingerprint
+        )
         self.assertNotEqual(changed.plan_id, plan.plan_id)
         before = tree_snapshot(target)
         with self.assertRaisesRegex(recovery.RecoveryError, "plan changed"):
@@ -809,6 +939,59 @@ class RecoveryArchiveTests(unittest.TestCase):
                 archive, target, expect_plan=plan.plan_id
             )
         self.assertEqual(tree_snapshot(target), before)
+
+    def test_restore_plan_id_changes_when_archive_changes_at_the_same_path(self):
+        archive = self.root / "recovery-plan-archive-binding"
+        recovery.write_recovery_archive(
+            self.source,
+            archive,
+            reason="first reviewed archive",
+            transaction_id="tx-archive-binding",
+        )
+        plan = recovery.recovery_restore_plan(archive, self.source)
+        before = tree_snapshot(self.source)
+
+        recovery.write_recovery_archive(
+            self.source,
+            archive,
+            reason="replacement archive after review",
+            transaction_id="tx-archive-binding",
+            force=True,
+        )
+        changed = recovery.recovery_restore_plan(archive, self.source)
+
+        self.assertEqual(changed.archive, plan.archive)
+        self.assertNotEqual(changed.archive_fingerprint, plan.archive_fingerprint)
+        self.assertEqual(
+            changed.destination_fingerprint, plan.destination_fingerprint
+        )
+        self.assertNotEqual(changed.plan_id, plan.plan_id)
+        with self.assertRaisesRegex(recovery.RecoveryError, "plan changed"):
+            recovery.restore_recovery_archive(
+                archive, self.source, expect_plan=plan.plan_id
+            )
+        self.assertEqual(tree_snapshot(self.source), before)
+
+    def test_restore_plan_id_tracks_asset_source_not_confirmation(self):
+        archive = self.root / "recovery-plan-options"
+        recovery.write_recovery_archive(
+            self.source,
+            archive,
+            reason="plan options",
+            transaction_id="tx-plan-options",
+        )
+        target = self.root / "options-target"
+        shutil.copytree(self.source, target)
+        plan = recovery.recovery_restore_plan(archive, target)
+
+        confirmed = recovery.recovery_restore_plan(archive, target, confirm=True)
+        with_assets = recovery.recovery_restore_plan(
+            archive, target, asset_source=self.source
+        )
+
+        self.assertEqual(confirmed.plan_id, plan.plan_id)
+        self.assertNotEqual(with_assets.plan_id, plan.plan_id)
+        self.assertNotEqual(with_assets.asset_source, plan.asset_source)
 
     def test_restore_plan_id_changes_when_unmanaged_files_change(self):
         archive = self.root / "recovery-plan-unmanaged"
@@ -838,6 +1021,28 @@ class RecoveryArchiveTests(unittest.TestCase):
 
         self.assertNotEqual(changed.plan_id, plan.plan_id)
 
+    def test_plan_bound_apply_accepts_confirmation_after_preview(self):
+        archive = self.root / "recovery-plan-confirm"
+        recovery.write_recovery_archive(
+            self.source,
+            archive,
+            reason="plan confirmation",
+            transaction_id="tx-plan-confirm",
+        )
+        target = self.root / "confirm-target"
+        target.mkdir()
+        shutil.copytree(self.source / "models", target / "models")
+        shutil.copytree(self.source / "runtime", target / "runtime")
+
+        plan = recovery.recovery_restore_plan(archive, target)
+        self.assertFalse(plan.ready)
+
+        restored = recovery.restore_recovery_archive(
+            archive, target, confirm=True, expect_plan=plan.plan_id
+        )
+
+        self.assertTrue(restored.ok)
+
     def test_restore_accepts_a_matching_expected_plan(self):
         archive = self.root / "recovery-plan-match"
         recovery.write_recovery_archive(
@@ -859,7 +1064,7 @@ class RecoveryArchiveTests(unittest.TestCase):
         self.assertEqual(restored.safety_snapshot, plan.safety_snapshot)
         self.assertEqual(restored.safety_generation, plan.safety_generation)
 
-    def test_restore_plan_warns_about_low_free_space_without_changing_id(self):
+    def test_restore_plan_blocks_insufficient_free_space_without_changing_id(self):
         archive = self.root / "recovery-plan-space"
         recovery.write_recovery_archive(
             self.source,
@@ -881,9 +1086,236 @@ class RecoveryArchiveTests(unittest.TestCase):
         ):
             roomy = recovery.recovery_restore_plan(archive, target)
 
-        self.assertIn("low free space", " ".join(plan.warnings))
+        self.assertFalse(plan.ready)
+        self.assertIn("insufficient free space", " ".join(plan.blockers))
+        self.assertNotIn("insufficient free space", " ".join(plan.warnings))
+        self.assertTrue(roomy.ready)
         self.assertEqual(plan.plan_id, roomy.plan_id)
+
+    def test_restore_plan_warns_when_free_space_is_tight_without_changing_id(self):
+        archive = self.root / "recovery-plan-tight-space"
+        recovery.write_recovery_archive(
+            self.source,
+            archive,
+            reason="plan tight space",
+            transaction_id="tx-plan-tight-space",
+        )
+        target = self.root / "tight-space-target"
+        shutil.copytree(self.source, target)
+        baseline = recovery.recovery_restore_plan(archive, target)
+        self.assertGreater(baseline.required_bytes, 0)
+
+        with mock.patch(
+            "offgrid.recovery.shutil.disk_usage",
+            return_value=mock.Mock(free=baseline.required_bytes + 1),
+        ):
+            plan = recovery.recovery_restore_plan(archive, target)
+        with mock.patch(
+            "offgrid.recovery.shutil.disk_usage",
+            return_value=mock.Mock(
+                free=baseline.required_bytes
+                + recovery.LOW_FREE_SPACE_MARGIN
+                + 1
+            ),
+        ):
+            roomy = recovery.recovery_restore_plan(archive, target)
+
         self.assertTrue(plan.ready)
+        self.assertIn("low free space", " ".join(plan.warnings))
+        self.assertNotIn("insufficient free space", " ".join(plan.blockers))
+        self.assertEqual(plan.plan_id, roomy.plan_id)
+
+    def test_restore_plan_blocks_a_read_only_destination_mount(self):
+        if not hasattr(os, "statvfs"):
+            self.skipTest("statvfs is unavailable")
+        archive = self.root / "recovery-plan-read-only"
+        recovery.write_recovery_archive(
+            self.source,
+            archive,
+            reason="read-only destination",
+            transaction_id="tx-plan-read-only",
+        )
+        target = self.root / "read-only-target"
+        shutil.copytree(self.source, target)
+
+        with mock.patch("offgrid.recovery.READ_ONLY_MOUNT_FLAG", 1), mock.patch(
+            "offgrid.recovery.os.statvfs",
+            return_value=mock.Mock(f_flag=1),
+        ), mock.patch(
+            "offgrid.recovery.shutil.disk_usage",
+            return_value=mock.Mock(free=10_000_000),
+        ):
+            plan = recovery.recovery_restore_plan(archive, target)
+            readiness = recovery.recovery_readiness(archive, target)
+
+        self.assertFalse(plan.ready)
+        self.assertTrue(
+            any("read-only filesystem" in item for item in plan.blockers)
+        )
+        self.assertFalse(
+            any("read-only" in item for item in plan.warnings)
+        )
+        self.assertFalse(readiness.ready)
+        self.assertIn("read-only", readiness.reason)
+
+    def test_restore_plan_blocks_a_non_writable_destination(self):
+        archive = self.root / "recovery-plan-unwritable"
+        recovery.write_recovery_archive(
+            self.source,
+            archive,
+            reason="unwritable destination",
+            transaction_id="tx-plan-unwritable",
+        )
+        target = self.root / "unwritable-target"
+        shutil.copytree(self.source, target)
+        real_access = os.access
+
+        def access(path, mode):
+            if Path(path).resolve() == target.resolve():
+                return False
+            return real_access(path, mode)
+
+        with mock.patch(
+            "offgrid.recovery.os.access", side_effect=access
+        ):
+            plan = recovery.recovery_restore_plan(archive, target)
+
+        self.assertFalse(plan.ready)
+        self.assertIn("destination is not writable", " ".join(plan.blockers))
+
+    def test_restore_plan_blocks_a_non_writable_transaction_state(self):
+        archive = self.root / "recovery-plan-state"
+        recovery.write_recovery_archive(
+            self.source,
+            archive,
+            reason="unwritable state",
+            transaction_id="tx-plan-state",
+        )
+        target = self.root / "state-target"
+        shutil.copytree(self.source, target)
+        paths = install_transaction.transaction_paths(target)
+        paths.root.mkdir(parents=True, exist_ok=True)
+        real_access = os.access
+
+        def access(path, mode):
+            if Path(path).resolve() == paths.root.resolve():
+                return False
+            return real_access(path, mode)
+
+        with mock.patch(
+            "offgrid.recovery.os.access", side_effect=access
+        ):
+            plan = recovery.recovery_restore_plan(archive, target)
+
+        self.assertFalse(plan.ready)
+        self.assertIn(
+            "install transaction directory is not writable",
+            " ".join(plan.blockers),
+        )
+
+    def test_restore_plan_warns_about_a_recoverable_pending_journal(self):
+        archive = self.root / "recovery-plan-journal"
+        recovery.write_recovery_archive(
+            self.source,
+            archive,
+            reason="pending journal",
+            transaction_id="tx-plan-journal",
+        )
+        target = self.root / "journal-target"
+        shutil.copytree(self.source, target)
+        paths = install_transaction.transaction_paths(target)
+        paths.root.mkdir(parents=True, exist_ok=True)
+        install_transaction._write_journal(
+            paths,
+            {
+                "schema": install_transaction.JOURNAL_SCHEMA,
+                "transaction_id": "pending",
+                "status": "prepared",
+                "kind": "directory",
+                "destination": str(target),
+            },
+        )
+
+        plan = recovery.recovery_restore_plan(archive, target)
+
+        self.assertTrue(plan.ready)
+        self.assertIn(
+            "a pending install transaction journal exists",
+            " ".join(plan.warnings),
+        )
+        self.assertNotIn("pending install transaction journal", " ".join(plan.blockers))
+        self.assertTrue(paths.journal.is_file())
+
+    def test_restore_plan_blocks_while_another_install_holds_the_lock(self):
+        archive = self.root / "recovery-plan-active-lock"
+        recovery.write_recovery_archive(
+            self.source,
+            archive,
+            reason="active install",
+            transaction_id="tx-plan-active-lock",
+        )
+        target = self.root / "active-lock-target"
+        shutil.copytree(self.source, target)
+        paths = install_transaction.transaction_paths(target)
+        paths.root.mkdir(parents=True, exist_ok=True)
+        install_transaction._write_journal(
+            paths,
+            {
+                "schema": install_transaction.JOURNAL_SCHEMA,
+                "transaction_id": "active",
+                "status": "prepared",
+                "kind": "directory",
+                "destination": str(target),
+            },
+        )
+        paths.lock.write_text(
+            json.dumps(
+                {
+                    "pid": os.getpid(),
+                    "host": platform.node(),
+                    "destination": str(target),
+                    "token": "active",
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        plan = recovery.recovery_restore_plan(archive, target)
+
+        self.assertFalse(plan.ready)
+        self.assertIn(
+            "another install transaction is active",
+            " ".join(plan.blockers),
+        )
+
+    def test_restore_plan_blocks_a_malformed_pending_journal(self):
+        archive = self.root / "recovery-plan-bad-journal"
+        recovery.write_recovery_archive(
+            self.source,
+            archive,
+            reason="malformed journal",
+            transaction_id="tx-plan-bad-journal",
+        )
+        target = self.root / "bad-journal-target"
+        shutil.copytree(self.source, target)
+        paths = install_transaction.transaction_paths(target)
+        paths.root.mkdir(parents=True, exist_ok=True)
+        paths.journal.write_text("{not json", encoding="utf-8")
+
+        plan = recovery.recovery_restore_plan(archive, target)
+        readiness = recovery.recovery_readiness(archive, target)
+
+        self.assertFalse(plan.ready)
+        self.assertIn(
+            "pending install transaction journal cannot be reconciled",
+            " ".join(plan.blockers),
+        )
+        self.assertNotIn(
+            "a pending install transaction journal exists",
+            " ".join(plan.warnings),
+        )
+        self.assertFalse(readiness.ready)
+        self.assertIn("pending install transaction journal", readiness.reason)
 
     def test_restore_plan_rejects_a_destination_missing_required_assets(self):
         archive = self.root / "recovery-rejected-plan"
@@ -1073,7 +1505,6 @@ class RecoveryArchiveTests(unittest.TestCase):
         self.assertTrue(readiness.confirmation_required)
         self.assertFalse(plan.ready)
         self.assertEqual(plan.lineage, "newer")
-        self.assertTrue(plan.destination_newer)
         self.assertTrue(confirmed_plan.ready)
         with self.assertRaisesRegex(
             recovery.RecoveryError, "explicit confirmation"
@@ -1118,7 +1549,6 @@ class RecoveryArchiveTests(unittest.TestCase):
         self.assertTrue(readiness.confirmation_required)
         self.assertFalse(plan.ready)
         self.assertEqual(plan.lineage, "older")
-        self.assertTrue(plan.destination_older)
         with self.assertRaisesRegex(
             recovery.RecoveryError, "explicit confirmation"
         ):
@@ -1130,6 +1560,75 @@ class RecoveryArchiveTests(unittest.TestCase):
 
         self.assertTrue(restored.ok)
         self.assertEqual(restored.install_id, second_state["install_id"])
+
+    def test_lineage_preflight_detects_generations_beyond_the_immediate_predecessor(
+        self,
+    ):
+        first = make_install(self.root, "lineage-two-first")
+        destination = self.root / "device" / "offgrid"
+        install_transaction.install_directory(first, destination)
+        older_target = self.root / "older-two-target"
+        shutil.copytree(destination, older_target)
+        second = make_install(self.root, "lineage-two-second")
+        install_transaction.install_directory(second, destination, force=True)
+        third = make_install(self.root, "lineage-two-third")
+        install_transaction.install_directory(third, destination, force=True)
+        first_archive = install_transaction.recovery_archive_path(destination, 1)
+        third_archive = self.root / "third-generation-archive"
+        recovery.write_recovery_archive(
+            destination,
+            third_archive,
+            reason="third generation",
+            transaction_id="tx-third-archive",
+        )
+        first_state = json.loads(
+            (first_archive / install_transaction.STATE_NAME).read_text(
+                encoding="utf-8"
+            )
+        )
+
+        readiness = recovery.recovery_readiness(first_archive, destination)
+        plan = recovery.recovery_restore_plan(first_archive, destination)
+        confirmed = recovery.recovery_restore_plan(
+            first_archive, destination, confirm=True
+        )
+
+        self.assertFalse(readiness.ready)
+        self.assertEqual(readiness.lineage, "newer")
+        self.assertTrue(readiness.confirmation_required)
+        self.assertFalse(plan.ready)
+        self.assertEqual(plan.lineage, "newer")
+        self.assertTrue(confirmed.ready)
+        with self.assertRaisesRegex(
+            recovery.RecoveryError, "explicit confirmation"
+        ):
+            recovery.restore_recovery_archive(first_archive, destination)
+
+        restored = recovery.restore_recovery_archive(
+            first_archive, destination, confirm=True
+        )
+
+        self.assertEqual(restored.lineage, "newer")
+        self.assertEqual(restored.install_id, first_state["install_id"])
+
+        readiness = recovery.recovery_readiness(third_archive, older_target)
+        plan = recovery.recovery_restore_plan(third_archive, older_target)
+
+        self.assertFalse(readiness.ready)
+        self.assertEqual(readiness.lineage, "older")
+        self.assertTrue(readiness.confirmation_required)
+        self.assertFalse(plan.ready)
+        self.assertEqual(plan.lineage, "older")
+        with self.assertRaisesRegex(
+            recovery.RecoveryError, "explicit confirmation"
+        ):
+            recovery.restore_recovery_archive(third_archive, older_target)
+
+        restored = recovery.restore_recovery_archive(
+            third_archive, older_target, confirm=True
+        )
+
+        self.assertEqual(restored.lineage, "older")
 
     def test_lineage_preflight_requires_confirmation_for_a_different_lineage(self):
         archive = self.root / "lineage-archive"

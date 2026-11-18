@@ -38,13 +38,94 @@ declared range; even then, locks, covers, valves and climate controls are
 deliberately left out of the guided flow. Use the explicit registry below for
 those.
 
-**Connect selected devices** writes `.offgrid/devices.json` and a private
+Choose **Preview changes** before anything is saved. The preview lists the exact
+Home Assistant entities that would be added, whether each will be read-only,
+ask-first or controllable, the effect on the existing policy, and the files that
+would be written. It does not write a registry or token, and it does not enable
+control. **Connect these devices** performs the same changes only after you
+confirm the preview.
+
+**Connect these devices** writes `.offgrid/devices.json` and a private
 token file under `.offgrid/` (one per home, mode `0600` where the filesystem
 supports it). The token is not put in the registry, returned to the browser, or
 written to the audit log. Existing devices in the registry are preserved; an
 existing write policy is never widened by the wizard, and a guided connection
 that does not opt in stays read-only even when that policy allows writes. The
 next team run picks up the new devices automatically.
+
+After connecting, **Undo connection to <name>** removes only the most recent
+guided connection: it restores the exact previous registry and deletes that
+home's token. It refuses, changing nothing, when the registry or token was
+edited after the connection, so a later manual change is never overwritten. Add
+another home first if you need to keep the earlier connection; the first
+version keeps one undo step for the latest guided connection.
+
+### Safe outcome recipes
+
+The Home panel starts with three fixed outcomes above the connection form. Each
+card shows the target home and a preview of the one automation it would create;
+**Enable** writes that automation only. There is no recipe editor or free-form
+automation surface in this MVP.
+
+| Recipe | Trigger and action |
+|---|---|
+| Freezer too warm | A freezer temperature sensor above `8°F` (`-13°C`) for 10 minutes creates a persistent notification. |
+| Porch light at sunset | Home Assistant's sunset event turns on the selected porch light. |
+| Leak sensor wet | A moisture or leak binary sensor reporting `on` creates a persistent notification. |
+
+Each card repeats its target home in the preview and labels its button
+**Enable in <home>** once a target is chosen. When more than one device
+matches a recipe, the card asks for both the home and the exact entity ID,
+and shows that ID as a separate line, so duplicate friendly names across
+homes or within one home remain distinguishable. The target pair is checked
+again when the button is pressed; if the connected homes or entities have
+changed, the request is refused instead of enabling somewhere else. The porch
+card is available only when light control is allowed and the home's write
+policy is `auto`. An `ask` policy still requires a confirmation for every
+write, so it cannot drive an unattended sunset automation; `read-only` blocks
+writes entirely. Enabling the porch recipe creates a normal automation inside Home
+Assistant, so changing the policy or disconnecting later does not disable it;
+use the card's **Remove** button, or remove it in Home Assistant, to stop it.
+The other two recipes only create notifications and are available with any
+policy. Enabling a recipe posts a fixed automation to Home Assistant's
+configuration API, so the long-lived token must belong to an administrator.
+Automations use stable `offgrid_*` IDs, so an interrupted local record can
+safely be enabled again without creating a duplicate.
+
+Every new automation carries an `OffGrid recipe: <id>` line in its Home
+Assistant description. Before enabling, OffGrid reads the existing automation
+and refuses to overwrite one it cannot confirm belongs to that recipe.
+Automations created by older OffGrid versions, before the marker existed, are
+recognised by their exact `OffGrid:` alias. A conflicting automation is left
+untouched and the card explains the ownership conflict. **Remove** reads the
+current automation, verifies the same ownership marker again, deletes only that
+one automation, and clears its local record. If the automation is foreign,
+ambiguous, or unavailable, nothing is deleted. If Home Assistant is unreachable,
+the local record is kept so removal can be retried. The private
+`.offgrid/home-recipes.json` file (mode `0600`) records which cards are already
+enabled and the target URL; it never contains the token. Repointing a connection
+to another URL makes its old cards show as not enabled, but does not remove
+automations from the old Home Assistant.
+
+**Undo connection** only removes OffGrid's guided connection and token. It does
+not delete automations created by a recipe; use each card's **Remove** button,
+or remove those in Home Assistant, if you no longer want them. Each recipe card
+reports its automation state and when that state was last checked:
+
+- **Active** means Home Assistant returned the stable `offgrid_*` automation.
+- **Missing** means Home Assistant definitely does not have it. A local record
+  is cleared so the card can be enabled again.
+- **Unverified** means OffGrid could not check, for example because Home
+  Assistant is off, timed out, refused the token, or the target home is
+  ambiguous. The local record is kept rather than claiming the automation is
+  missing or active.
+
+Loading the Home tab performs these checks. When one home is connected, all
+three fixed automation IDs are checked, including recipes that have not been
+enabled yet. If a home has already failed, its remaining checks are skipped so
+an offline home costs one timeout instead of three. The displayed check time is
+the time of the latest attempt, so an unreachable Home Assistant still shows
+when OffGrid last tried.
 
 ## Safety first
 

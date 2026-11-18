@@ -37,15 +37,21 @@ API_URL = "https://api.github.com"
 RULESET_NAME = "Tests"
 REQUIRED_CHECKS = (
     "Full test suite (Python 3.9)",
+    "Full test suite (Python 3.10)",
     "Full test suite (Python 3.12)",
     "Installed wheel and portable bundle",
+    "Portable release setup on ubuntu-latest",
+    "Portable release setup on macos-latest",
+    "Portable release setup on windows-latest",
     "Wheel install on windows-latest",
     "Wheel install on macos-latest",
+    "macOS BSD tree digest parity",
+    "Windows PowerShell tree digest parity",
     "Desktop shortcut on Windows",
     "Desktop shortcut on macOS",
     "Desktop shortcut on Linux",
     "Windows launcher messages",
-    "Windows process-time recovery",
+    "Windows launcher without Python",
     "Windows one-click setup without Python",
     "Secret scanning",
 )

@@ -10,7 +10,9 @@ used by the double-click launchers:
 * otherwise, with one click, it downloads a small llama.cpp engine and a
   starter Qwen model into this OffGrid folder, verifies the model checksum, and
   starts them;
-* when the model answers it opens Studio, the actual chat interface.
+* it offers a tiny 0.5B starter or the 3B model, accepts an existing local
+  endpoint, and can prepare Studio without downloading a model at all;
+* when a model answers it opens Studio, the actual chat interface.
 
 Nothing is installed system-wide.  Nothing is sent anywhere except the two
 downloads the user explicitly starts.  The model and runtime stay in the
@@ -20,7 +22,6 @@ OffGrid folder, next to the launchers.
 from __future__ import annotations
 
 import atexit
-import hashlib
 import json
 import os
 import signal
@@ -31,31 +32,54 @@ import subprocess
 import sys
 import threading
 import time
-import urllib.error
 import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit, urlunsplit
 
-from . import __version__
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
+
+from . import __version__, preflight
 from .config import Config
+from .downloads import DownloadError, download as download_asset, sha256_file
 from .fullbundle import (
     MODELS,
+    RUNTIME_FINGERPRINT_NAME,
+    RUNTIME_FINGERPRINT_SCHEMA,
     platform_key,
     resolve_model,
     extract,
     flatten_binary_dir,
+    write_runtime_fingerprint,
 )
 from .providers import discover
 from .studio import StudioRunner, StudioServer
 from .workspace import Workspace
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
-STARTER_MODEL = "3b"
+STARTER_MODEL = "0.5b"
 DEFAULT_PORT = 8099
-MODEL_LABEL = "Qwen2.5-Coder 3B"
+ENGINE_FREE_BYTES = 1024 ** 3
+MODEL_CHOICES: Dict[str, Dict[str, Any]] = {
+    "0.5b": {
+        "label": "Qwen2.5-Coder 0.5B",
+        "size": "about 0.4 GB",
+        "required_bytes": 1024 ** 3,
+        "note": "fastest download; good for trying OffGrid and quick questions",
+    },
+    "3b": {
+        "label": "Qwen2.5-Coder 3B",
+        "size": "about 2 GB",
+        "required_bytes": 3 * 1024 ** 3,
+        "note": "better at multi-file code changes; needs more time and disk",
+    },
+}
+MODEL_LABEL = str(MODEL_CHOICES[STARTER_MODEL]["label"])
 UA = f"offgrid-easy/{__version__}"
 # Stable llama.cpp release used for the first run. These are the official
 # ggml-org CPU builds, pinned so setup does not depend on the GitHub API (which
@@ -78,6 +102,16 @@ PINNED_LLAMA = {
     )
     for key, name in _PINNED_LLAMA_ASSETS.items()
 }
+# SHA-256 digests for the immutable b9000 assets above.  Setup refuses to
+# install an engine when its platform has no pinned digest.
+PINNED_LLAMA_SHA256 = {
+    ("linux", "x64"): "4cd8ffbb0425c49c50b56ff6b3d0a9add9ad1ae469611b9edd038e20d6cdab36",
+    ("linux", "arm64"): "575bc6c6d7171475846b96476470612d1158870506fb52fd11cf0d9cceb511b4",
+    ("darwin", "arm64"): "e4531e819dd9fe4add199db998df55cf8bd20e18a67cbd1449b49409dc01c642",
+    ("darwin", "x64"): "82b81368266b6290509c221484df073624c5325239d6f375d60589fa760519bc",
+    ("windows", "x64"): "8294e287933d3212aa93a32e1ceb800722bede14d9692d405679d4ba77cf05db",
+    ("windows", "arm64"): "bdb73edd8b05b9d5a0ba860e98e312f5c8aa591300a851b6c2d7359a139536f3",
+}
 
 
 class EasyError(Exception):
@@ -91,6 +125,73 @@ def _human_bytes(value: int) -> str:
             return f"{size:.1f} {unit}" if unit != "B" else f"{int(size)} B"
         size /= 1024
     return f"{size:.1f} GB"
+
+
+INSTALL_LOCK_NAME = ".offgrid-install.lock"
+
+
+class InstallLock:
+    """An advisory lock shared by every setup process using this app folder."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = Path(path)
+        self._fd: Optional[int] = None
+
+    @property
+    def held(self) -> bool:
+        return self._fd is not None
+
+    def acquire(self) -> bool:
+        """Try to take the lock without waiting; return False when held."""
+        if self._fd is not None:
+            return True
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(
+                str(self.path),
+                os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0),
+                0o600,
+            )
+        except OSError as exc:
+            raise EasyError(
+                f"Setup could not create its install lock at {self.path}: {exc}"
+            ) from exc
+        try:
+            if os.name == "nt":
+                # Windows byte-range locks need a byte to lock, and the first
+                # process to create the file may leave it empty.
+                if os.fstat(fd).st_size == 0:
+                    os.write(fd, b"\0")
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            else:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            return False
+        self._fd = fd
+        return True
+
+    def release(self) -> None:
+        fd = self._fd
+        self._fd = None
+        if fd is None:
+            return
+        try:
+            if os.name == "nt":
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+        except OSError:
+            pass
+        try:
+            os.close(fd)
+        except OSError:
+            pass
 
 
 def _free_port(preferred: int) -> int:
@@ -123,6 +224,41 @@ def _probe(endpoint: str, timeout: float = 2.0) -> Tuple[bool, str]:
     return False, ""
 
 
+def _normalize_endpoint(value: str) -> str:
+    """Accept an address typed by a person and keep it on this computer."""
+    candidate = str(value or "").strip()
+    if not candidate:
+        raise EasyError(
+            "Enter the address of your local model server, such as "
+            "127.0.0.1:11434/v1."
+        )
+    if "://" not in candidate:
+        candidate = "http://" + candidate
+    try:
+        parsed = urlsplit(candidate)
+        host = (parsed.hostname or "").lower()
+        port = parsed.port
+    except ValueError as exc:
+        raise EasyError(
+            "That server address is not valid. Include the port, for example "
+            "127.0.0.1:11434/v1."
+        ) from exc
+    if parsed.scheme not in ("http", "https"):
+        raise EasyError("Use an http:// or https:// address for the local model server.")
+    if parsed.username or parsed.password:
+        raise EasyError("Remove the username and password from the server address.")
+    if host not in ("127.0.0.1", "localhost", "::1"):
+        raise EasyError(
+            "OffGrid only connects to a model server on this computer. "
+            "Use 127.0.0.1, localhost, or ::1."
+        )
+    if port is not None and not (1 <= port <= 65535):
+        raise EasyError("That server port is not valid.")
+    path = parsed.path.rstrip("/")
+    if not path:
+        path = "/v1"
+    return urlunsplit((parsed.scheme, parsed.netloc, path, "", ""))
+
 class EasyController:
     """State and one-click installation for the setup page."""
 
@@ -132,6 +268,7 @@ class EasyController:
         self.app_root = self._find_app_root()
         self._lock = threading.RLock()
         self._install_lock = threading.Lock()
+        self._install_lock_guard: Optional[InstallLock] = None
         self._studio_server: Optional[StudioServer] = None
         self._studio_thread: Optional[threading.Thread] = None
         self._child: Optional[subprocess.Popen[Any]] = None
@@ -146,6 +283,9 @@ class EasyController:
         self._source = ""
         self._server_url = ""
         self._studio_url = ""
+        self._preflight: Optional[preflight.PreflightReport] = None
+        self._selected_model = STARTER_MODEL
+        self._deferred = False
 
     # -- paths -----------------------------------------------------------
     def _find_app_root(self) -> Path:
@@ -172,6 +312,12 @@ class EasyController:
     def downloads_dir(self) -> Path:
         return self.app_root / ".downloads"
 
+    @property
+    def _install_file_lock(self) -> InstallLock:
+        if self._install_lock_guard is None:
+            self._install_lock_guard = InstallLock(self.app_root / INSTALL_LOCK_NAME)
+        return self._install_lock_guard
+
     def _model_path(self) -> Optional[Path]:
         try:
             files = sorted(self.models_dir.glob("*.gguf"))
@@ -183,21 +329,83 @@ class EasyController:
         names = ("llama-server.exe", "llama-server")
         for name in names:
             direct = self.runtime_dir / name
-            if direct.is_file():
+            if direct.is_file() and self._runtime_fingerprint_ok(direct):
                 return direct
         try:
             for name in names:
-                found = next(iter(self.runtime_dir.rglob(name)), None)
-                if found and found.is_file():
-                    return found
+                for found in self.runtime_dir.rglob(name):
+                    if found.is_file() and self._runtime_fingerprint_ok(found):
+                        return found
         except OSError:
             pass
         return None
+
+    def _runtime_fingerprint_ok(self, binary: Path) -> bool:
+        """Check that *binary* belongs to the complete installed runtime."""
+        os_name, arch = platform_key()
+        try:
+            payload = json.loads(
+                (self.runtime_dir / RUNTIME_FINGERPRINT_NAME).read_text(
+                    encoding="utf-8"
+                )
+            )
+        except (OSError, ValueError):
+            return False
+        if not isinstance(payload, dict):
+            return False
+        if payload.get("schema") != RUNTIME_FINGERPRINT_SCHEMA:
+            return False
+        if payload.get("platform") != f"{os_name}-{arch}":
+            return False
+        if not isinstance(payload.get("version"), str) or not payload["version"]:
+            return False
+        if not isinstance(payload.get("archive_sha256"), str):
+            return False
+        try:
+            return payload.get("binary_sha256") == sha256_file(binary)
+        except OSError:
+            return False
+
+    def _write_runtime_fingerprint(
+        self, binary: Path, directory: Optional[Path] = None
+    ) -> None:
+        os_name, arch = platform_key()
+        expected = PINNED_LLAMA_SHA256.get((os_name, arch), "")
+        if not expected:
+            raise EasyError(
+                "The AI engine for this computer has no pinned checksum, so its "
+                "runtime fingerprint cannot be recorded."
+            )
+        try:
+            write_runtime_fingerprint(
+                directory or self.runtime_dir,
+                binary,
+                platform=f"{os_name}-{arch}",
+                version=_PINNED_LLAMA_TAG,
+                archive_sha256=expected,
+            )
+        except OSError as exc:
+            raise EasyError(
+                "The AI engine was installed, but its runtime fingerprint could "
+                f"not be recorded: {exc}"
+            ) from exc
 
     # -- public state ----------------------------------------------------
     def status(self) -> Dict[str, Any]:
         with self._lock:
             percent = int(self._done * 100 / self._total) if self._total else 0
+            choice = MODEL_CHOICES.get(self._selected_model, MODEL_CHOICES[STARTER_MODEL])
+            models = []
+            for key, spec in MODEL_CHOICES.items():
+                models.append(
+                    {
+                        "key": key,
+                        "label": spec["label"],
+                        "size": spec["size"],
+                        "note": spec["note"],
+                        "selected": key == self._selected_model,
+                    }
+                )
             return {
                 "ready": self._ready,
                 "stage": self._stage,
@@ -208,9 +416,12 @@ class EasyController:
                 "studio_url": self._studio_url,
                 "workspace": str(self.workspace_root),
                 "app_folder": str(self.app_root),
-                "model": MODEL_LABEL,
-                "model_key": STARTER_MODEL,
-                "model_size": "about 2 GB",
+                "model": choice["label"],
+                "model_key": self._selected_model,
+                "model_size": choice["size"],
+                "deferred": self._deferred,
+                "models": models,
+                "preflight": self._preflight.as_dict() if self._preflight else None,
                 "progress": {
                     "done": self._done,
                     "total": self._total,
@@ -240,9 +451,11 @@ class EasyController:
     def _mark_ready(self, endpoint: str, source: str) -> str:
         with self._lock:
             self.config.endpoint = endpoint
+            self.config.model_deferred = False
             self._server_url = endpoint
             self._endpoint = endpoint
             self._source = source
+            self._deferred = False
             # Studio is part of readiness: if its port cannot be opened, do
             # not report a ready setup page that can never continue.
             self._ready = False
@@ -259,8 +472,48 @@ class EasyController:
         return studio
 
     # -- discovery / startup ---------------------------------------------
+    def _refresh_preflight(self) -> preflight.PreflightReport:
+        """Inspect this machine before setup is allowed to download anything."""
+        with self._lock:
+            choice = MODEL_CHOICES.get(self._selected_model, MODEL_CHOICES[STARTER_MODEL])
+        label = str(choice["label"])
+        required = ENGINE_FREE_BYTES + int(choice["required_bytes"])
+        try:
+            report = preflight.run(
+                self.app_root,
+                self.workspace_root,
+                downloads_dir=self.downloads_dir,
+                models_dir=self.models_dir,
+                runtime_dir=self.runtime_dir,
+                required_bytes=required,
+                model_label=label,
+                network=not self.config.offline,
+            )
+        except Exception as exc:  # noqa: BLE001 - never hide setup behind diagnostics
+            report = preflight.failed_report(
+                str(exc),
+                app_root=self.app_root,
+                workspace=self.workspace_root,
+                model_label=label,
+            )
+        with self._lock:
+            self._preflight = report
+        return report
+
+    def _show_preflight_block(self, report: preflight.PreflightReport) -> None:
+        self._set(
+            "preflight",
+            "This computer needs attention before setup downloads anything.",
+            error=report.summary,
+        )
+
     def check(self) -> Dict[str, Any]:
         """Look for a server or a previously downloaded local model."""
+        with self._lock:
+            if not self._ready:
+                self._deferred = False
+                if self._source == "deferred":
+                    self._source = ""
         self._set("checking", "Looking for an AI on this computer...")
         if _probe(self.config.resolved_endpoint())[0]:
             return self._mark_ready(self.config.resolved_endpoint(), "existing")
@@ -284,16 +537,19 @@ class EasyController:
                 return self.status()
             return self._mark_ready(endpoint, "download")
 
+        report = self._refresh_preflight()
+        if not report.ok:
+            self._show_preflight_block(report)
+            return self.status()
         self._set(
             "needs-model",
-            "No local AI found yet. Download the free starter model to continue.",
+            "No local AI found yet. Choose a starter model to download, or skip it for now.",
         )
         return self.status()
 
     def _start_model_server(self, model: Path, binary: Path) -> str:
-        preferred = 8089
         endpoint = ""
-        for port in (preferred, 8090, 8091, 8092):
+        for port in preflight.MODEL_PORTS:
             if _probe(f"http://127.0.0.1:{port}/v1")[0]:
                 return f"http://127.0.0.1:{port}/v1"
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
@@ -364,16 +620,77 @@ class EasyController:
         raise EasyError("the local AI took too long to start")
 
     # -- installation ----------------------------------------------------
-    def start_install(self) -> Dict[str, Any]:
-        """Kick off the one-button install, or report that it is already busy."""
+    def choose_model(self, model_key: Optional[str] = None) -> Dict[str, Any]:
+        """Remember which starter model the next download should use."""
+        key = str(model_key or "").strip()
+        if key not in MODEL_CHOICES:
+            raise EasyError("That model is not one of the starter choices.")
         with self._lock:
             if self._ready:
                 return self.status()
+            if self._install_lock.locked():
+                raise EasyError("Setup is already downloading a model. Wait for it to finish.")
+            if key != self._selected_model:
+                self._selected_model = key
+                # The old report described the old model's disk requirement.
+                self._preflight = None
+        return self.status()
+
+    def start_install(self, model_key: Optional[str] = None) -> Dict[str, Any]:
+        """Kick off the one-button install, or report that it is already busy."""
+        if model_key:
+            key = str(model_key).strip()
+            if key not in MODEL_CHOICES:
+                raise EasyError("That model is not one of the starter choices.")
+            with self._lock:
+                if self._ready:
+                    return self.status()
+                if self._install_lock.locked():
+                    return self.status()
+                changed = key != self._selected_model
+                self._selected_model = key
+                if changed:
+                    self._preflight = None
+                report = None if changed else self._preflight
+        else:
+            with self._lock:
+                if self._ready:
+                    return self.status()
+                report = self._preflight
+        if report is not None and not report.ok:
+            self._show_preflight_block(report)
+            return self.status()
         if not self._install_lock.acquire(blocking=False):
             return self.status()
-        self._set("preparing", "Getting the free starter AI ready...")
-        thread = threading.Thread(target=self._install_worker, daemon=True)
-        thread.start()
+        try:
+            file_lock_acquired = self._install_file_lock.acquire()
+        except Exception:
+            self._install_lock.release()
+            raise
+        if not file_lock_acquired:
+            self._install_lock.release()
+            self._set(
+                "error",
+                "Setup is already running in another OffGrid window.",
+                error="Wait for the other setup window to finish, then try again.",
+            )
+            return self.status()
+        with self._lock:
+            report = self._preflight
+            choice = MODEL_CHOICES.get(self._selected_model, MODEL_CHOICES[STARTER_MODEL])
+        if report is not None and not report.ok:
+            self._show_preflight_block(report)
+            self._install_file_lock.release()
+            self._install_lock.release()
+            return self.status()
+        self._set("preparing", f"Getting {choice['label']} ready...")
+        try:
+            thread = threading.Thread(target=self._install_worker, daemon=True)
+            thread.start()
+        except Exception:
+            self._install_file_lock.release()
+            self._install_lock.release()
+            raise
         return self.status()
 
     def _install_worker(self) -> None:
@@ -391,9 +708,13 @@ class EasyController:
                 ),
             )
         finally:
+            self._install_file_lock.release()
             self._install_lock.release()
 
     def _install_locked(self) -> None:
+        with self._lock:
+            model_key = self._selected_model
+        choice = MODEL_CHOICES.get(model_key, MODEL_CHOICES[STARTER_MODEL])
         # Re-check in case another server was started while the button was
         # clicked (for example, the user opened Ollama).
         if _probe(self.config.resolved_endpoint())[0]:
@@ -409,12 +730,22 @@ class EasyController:
         model = self._model_path()
         binary = self._llama_binary()
         if not (model and binary):
+            # This is the last moment before the first download starts.  Re-run
+            # the checks here as well: the page may have been open for a while,
+            # or another local server may have disappeared since it loaded.
+            report = self._refresh_preflight()
+            if not report.ok:
+                self._show_preflight_block(report)
+                return
             self._set("engine", "Downloading the local AI engine...")
+            self._require_free_space(ENGINE_FREE_BYTES, "AI engine")
             binary = self._ensure_runtime()
 
         if model is None:
-            self._require_free_space(3 * 1024 ** 3)
-            model = self._download_model()
+            self._require_free_space(
+                int(choice["required_bytes"]), f"{choice['label']} model"
+            )
+            model = self._download_model(model_key)
 
         self._set("loading", "Starting the AI for the first time...")
         endpoint = self._start_model_server(model, binary)
@@ -431,52 +762,81 @@ class EasyController:
                 "Install Ollama from ollama.com/download, start it, then click Check again."
             )
         url, name = resolved
+        sha256 = PINNED_LLAMA_SHA256.get((os_name, arch), "")
+        if not sha256:
+            raise EasyError(
+                "The AI engine for this computer has no pinned checksum, so OffGrid "
+                "will not install it. Install Ollama from ollama.com/download instead."
+            )
         archive = self.downloads_dir / name
-        self._download(url, archive, "", "Downloading the local AI engine")
+        self._download(url, archive, sha256, "Downloading the local AI engine")
         staging = self.runtime_dir.parent / "llama-tmp"
         if staging.exists():
             shutil.rmtree(staging, ignore_errors=True)
         try:
             extract(archive, staging)
         except Exception as exc:
-            # A truncated archive must not be reused on the next click.
-            try:
-                archive.unlink()
-            except OSError:
-                pass
+            # Keep the verified archive.  The next click can reuse it after the
+            # user frees space instead of downloading the engine again.
             shutil.rmtree(staging, ignore_errors=True)
-            raise EasyError("the AI engine download was incomplete; please try again") from exc
-        try:
-            archive.unlink()
-        except OSError:
-            pass
+            raise EasyError(
+                "The AI engine archive could not be unpacked. Check that the "
+                "OffGrid folder has enough free space, then try again; the "
+                "verified download will be reused."
+            ) from exc
         binary_name = "llama-server.exe" if os_name == "windows" else "llama-server"
         located = flatten_binary_dir(staging, binary_name)
         if not located:
-            raise EasyError("the downloaded AI engine did not contain llama-server")
-        if self.runtime_dir.exists():
-            shutil.rmtree(self.runtime_dir, ignore_errors=True)
-        wanted = self.runtime_dir
-        wanted.parent.mkdir(parents=True, exist_ok=True)
-        if staging.name == wanted.name or len(list(staging.iterdir())) == 1:
-            children = list(staging.iterdir())
-            if len(children) == 1 and children[0].is_dir():
-                shutil.move(str(children[0]), str(wanted))
-                shutil.rmtree(staging, ignore_errors=True)
-            else:
-                shutil.move(str(staging), str(wanted))
-        else:
-            shutil.move(str(staging), str(wanted))
-        found = self._llama_binary()
-        if not found:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise EasyError(
+                "The downloaded AI engine did not contain llama-server. The "
+                "verified archive was kept for another attempt; if this keeps "
+                "happening, install Ollama from ollama.com/download."
+            )
+        found = located
+        if not found.is_file():
+            shutil.rmtree(staging, ignore_errors=True)
             raise EasyError("the AI engine was downloaded but could not be found")
         try:
             found.chmod(found.stat().st_mode | 0o111)
         except OSError:
             pass
+        # Write the fingerprint inside the staging tree, so installing the
+        # runtime and publishing its fingerprint are one directory move.
+        self._write_runtime_fingerprint(found, directory=staging)
+        wanted = self.runtime_dir
+        wanted.parent.mkdir(parents=True, exist_ok=True)
+        backup = wanted.with_name(wanted.name + ".old")
+        if backup.exists():
+            shutil.rmtree(backup, ignore_errors=True)
+        had_runtime = wanted.exists()
+        try:
+            if had_runtime:
+                os.replace(wanted, backup)
+            os.replace(staging, wanted)
+        except OSError as exc:
+            if had_runtime and backup.exists() and not wanted.exists():
+                try:
+                    os.replace(backup, wanted)
+                except OSError:
+                    pass
+            shutil.rmtree(staging, ignore_errors=True)
+            raise EasyError(
+                "The AI engine could not be installed. Check that the OffGrid "
+                "folder has enough free space, then try again; the verified "
+                "download will be reused."
+            ) from exc
+        shutil.rmtree(backup, ignore_errors=True)
+        found = self._llama_binary()
+        if not found:
+            raise EasyError("the AI engine was installed but did not pass verification")
+        try:
+            archive.unlink()
+        except OSError:
+            pass
         return found
 
-    def _require_free_space(self, required: int) -> None:
+    def _require_free_space(self, required: int, label: str = "starter model") -> None:
         self.models_dir.mkdir(parents=True, exist_ok=True)
         try:
             free = shutil.disk_usage(self.models_dir).free
@@ -484,13 +844,17 @@ class EasyController:
             return
         if free < required:
             raise EasyError(
-                "There is not enough free disk space for the starter model. "
+                f"There is not enough free disk space for the {label}. "
                 f"OffGrid needs about {_human_bytes(required)} free; "
                 f"this folder has {_human_bytes(free)}. Free some space and try again."
             )
 
-    def _download_model(self) -> Path:
-        resolved = resolve_model(STARTER_MODEL, False)
+    def _download_model(self, model_key: Optional[str] = None) -> Path:
+        key = str(model_key or STARTER_MODEL)
+        if key not in MODEL_CHOICES:
+            key = STARTER_MODEL
+        choice = MODEL_CHOICES[key]
+        resolved = resolve_model(key, False)
         if not resolved:
             raise EasyError("the starter model is not available; try again later")
         url, name, spec = resolved
@@ -500,7 +864,7 @@ class EasyController:
             url,
             destination,
             str(spec.get("sha256") or ""),
-            f"Downloading {MODEL_LABEL}",
+            f"Downloading {choice['label']}",
         )
         if not destination.is_file() or destination.stat().st_size == 0:
             raise EasyError("the model download did not produce a model file")
@@ -515,59 +879,88 @@ class EasyController:
     ) -> None:
         """Download with a browser-visible progress bar and checksum check."""
         destination.parent.mkdir(parents=True, exist_ok=True)
-        if destination.is_file() and destination.stat().st_size > 0:
-            if not expected_sha256 or self._sha256(destination) == expected_sha256.lower():
-                self._set("downloading", f"{label} is already downloaded.", done=1, total=1)
-                return
-            destination.unlink()
-        part = destination.with_name(destination.name + ".part")
-        part.unlink(missing_ok=True)
-        request = urllib.request.Request(url, headers={"User-Agent": UA})
+
+        def report(done: int, total: Optional[int]) -> None:
+            self._set("downloading", label, done=done, total=total or 0)
+
         try:
-            response = urllib.request.urlopen(request, timeout=120)
-        except (urllib.error.URLError, OSError) as exc:
-            raise EasyError(
-                f"{label} could not be downloaded. Check the internet connection and retry."
-            ) from exc
-        total = 0
-        try:
-            header = response.headers.get("Content-Length")
-            if header:
-                total = int(header)
-        except ValueError:
-            total = 0
-        done = 0
-        self._set("downloading", label, done=0, total=total)
-        try:
-            with part.open("wb") as handle, response:
-                while True:
-                    chunk = response.read(1024 * 256)
-                    if not chunk:
-                        break
-                    handle.write(chunk)
-                    done += len(chunk)
-                    self._set("downloading", label, done=done, total=total)
-        except (OSError, urllib.error.URLError) as exc:
-            part.unlink(missing_ok=True)
-            raise EasyError(f"{label} stopped downloading: {exc}") from exc
-        if expected_sha256:
-            actual = self._sha256(part)
-            if actual.lower() != expected_sha256.lower():
-                part.unlink(missing_ok=True)
-                raise EasyError(
-                    "The downloaded model was damaged. Nothing was installed; "
-                    "please try the download again."
-                )
-        part.replace(destination)
-        self._set("downloading", f"{label} downloaded.", done=done, total=total or done)
+            download_asset(
+                url,
+                destination,
+                expected_sha256,
+                timeout=120,
+                progress=report,
+                user_agent=UA,
+            )
+        except DownloadError as exc:
+            raise EasyError(str(exc)) from exc
+        except OSError as exc:
+            raise EasyError(f"{label} could not be saved: {exc}") from exc
+        self._set("downloading", f"{label} downloaded.", done=1, total=1)
 
     @staticmethod
     def _sha256(path: Path) -> str:
-        digest = hashlib.sha256()
-        with path.open("rb") as handle:
-            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-                digest.update(chunk)
-        return digest.hexdigest()
+        return sha256_file(path)
+
+    def connect_endpoint(self, endpoint: str) -> Dict[str, Any]:
+        """Use an Ollama or other OpenAI-compatible server already running."""
+        with self._lock:
+            if self._ready:
+                return self.status()
+            if self._install_lock.locked():
+                raise EasyError("Setup is already downloading a model. Wait for it to finish.")
+        target = _normalize_endpoint(endpoint)
+        ok, name = _probe(target)
+        if not ok:
+            raise EasyError(
+                f"No OpenAI-compatible server answered at {target}. Start Ollama, "
+                "LM Studio, or llama-server, then try again."
+            )
+        with self._lock:
+            self.config.endpoint = target
+            self.config.endpoints = ()
+            if name:
+                self.config.model = name
+        self._mark_ready(target, "existing")
+        return self.status()
+
+    def defer_model(self) -> Dict[str, Any]:
+        """Open Studio without a model, so a large download is never forced."""
+        with self._lock:
+            if self._ready:
+                return self.status()
+            if self._install_lock.locked():
+                raise EasyError("Setup is already downloading a model. Wait for it to finish.")
+            self._deferred = True
+            self._source = "deferred"
+            self._ready = False
+            self._error = ""
+            self._stage = "loading"
+            self._message = "Opening OffGrid without a model..."
+            self._done = 0
+            self._total = 0
+            # Leave endpoint empty so Studio can still autodiscover a server
+            # if the user starts Ollama after skipping the download.
+            self.config.endpoint = ""
+            self.config.endpoints = ()
+            self.config.model = ""
+            self.config.model_deferred = True
+        try:
+            studio = self._start_studio()
+        except EasyError as exc:
+            self._set("error", "OffGrid could not open.", error=str(exc))
+            return self.status()
+        with self._lock:
+            # Keep readiness false so the setup page stays usable: the user can
+            # connect a server or download a model there, then click Open.
+            self._studio_url = studio
+            self._ready = False
+            self._stage = "deferred"
+            self._message = (
+                "Studio is ready to open without a model. You can also connect "
+                "a server or download a model here first."
+            )
+        return self.status()
 
     # -- Studio ----------------------------------------------------------
     def _start_studio(self) -> str:
@@ -589,8 +982,8 @@ class EasyController:
             return server.url
 
     def open_studio(self) -> str:
-        if not self._ready:
-            raise EasyError("the AI is not ready yet")
+        if not self._ready and not self._studio_url:
+            raise EasyError("the app is not ready yet")
         return self._start_studio()
 
     def close(self) -> None:
@@ -669,10 +1062,10 @@ class EasyServer:
         handler.send_header("X-Content-Type-Options", "nosniff")
         handler.send_header("Referrer-Policy", "no-referrer")
         handler.send_header(
-            "Content-Security-Policy",
-            "default-src 'none'; script-src 'self'; style-src 'self'; "
-            "img-src 'self' data:; base-uri 'none'; form-action 'none'; "
-            "frame-ancestors 'none'",
+                            "Content-Security-Policy",
+                "default-src 'none'; script-src 'self'; style-src 'self'; "
+                "img-src 'self' data:; connect-src 'self'; base-uri 'none'; "
+                "form-action 'none'; frame-ancestors 'none'",
         )
         handler.end_headers()
         if body:
@@ -746,10 +1139,46 @@ class EasyServer:
             length = int(handler.headers.get("Content-Length") or 0)
         except ValueError:
             length = 0
+        payload: Dict[str, Any] = {}
         if length:
-            handler.rfile.read(min(length, 65536))
+            raw = handler.rfile.read(min(length, 65536))
+            try:
+                decoded = json.loads(raw.decode("utf-8"))
+                if isinstance(decoded, dict):
+                    payload = decoded
+            except (UnicodeDecodeError, ValueError):
+                payload = {}
+        if path == "/api/model":
+            try:
+                self._json(handler, 200, self.controller.choose_model(payload.get("model")))
+            except EasyError as exc:
+                self._json(handler, 400, {"error": {"message": str(exc)}})
+            return
         if path == "/api/install":
-            self._json(handler, 202, self.controller.start_install())
+            try:
+                self._json(
+                    handler,
+                    202,
+                    self.controller.start_install(payload.get("model")),
+                )
+            except EasyError as exc:
+                self._json(handler, 400, {"error": {"message": str(exc)}})
+            return
+        if path == "/api/connect":
+            try:
+                self._json(
+                    handler,
+                    200,
+                    self.controller.connect_endpoint(payload.get("endpoint") or ""),
+                )
+            except EasyError as exc:
+                self._json(handler, 400, {"error": {"message": str(exc)}})
+            return
+        if path == "/api/defer":
+            try:
+                self._json(handler, 200, self.controller.defer_model())
+            except EasyError as exc:
+                self._json(handler, 409, {"error": {"message": str(exc)}})
             return
         if path == "/api/recheck":
             try:
