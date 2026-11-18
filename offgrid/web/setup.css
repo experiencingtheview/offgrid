@@ -267,6 +267,207 @@ summary:focus-visible {
   line-height: 1.6;
 }
 
+.skip-note {
+  margin: 0.55rem 0 0;
+  color: var(--muted);
+  font-size: 0.76rem;
+  line-height: 1.55;
+}
+
+.model-choices {
+  display: grid;
+  gap: 0.55rem;
+  margin-top: 1.15rem;
+}
+
+.model-choices-hint {
+  margin: 0;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 0.68rem;
+}
+
+.model-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.65rem;
+  padding: 0.65rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 0.55rem;
+  background: rgba(255, 255, 255, 0.02);
+  cursor: pointer;
+}
+
+.model-option:hover {
+  border-color: rgba(198, 243, 111, 0.45);
+}
+
+.model-option:has(input:checked) {
+  border-color: rgba(198, 243, 111, 0.65);
+  background: rgba(198, 243, 111, 0.06);
+}
+
+.model-option input {
+  flex: none;
+  margin: 0.18rem 0 0;
+  accent-color: var(--lime);
+}
+
+.model-option strong {
+  display: block;
+  color: var(--ink);
+  font-size: 0.86rem;
+}
+
+.model-option small {
+  display: block;
+  margin-top: 0.15rem;
+  color: var(--muted);
+  font-size: 0.74rem;
+  line-height: 1.45;
+}
+
+.diagnostics {
+  margin-top: 1.25rem;
+  border-top: 1px solid var(--line);
+  padding-top: 1rem;
+  color: var(--muted);
+  font-size: 0.84rem;
+}
+
+.diagnostics summary {
+  color: var(--ink);
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.diagnostics-summary {
+  margin-left: 0.4rem;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 0.68rem;
+  font-weight: 400;
+}
+
+.diagnostics-lede {
+  margin: 0.7rem 0 0.85rem;
+  color: #9bad9d;
+  font-size: 0.8rem;
+  line-height: 1.6;
+}
+
+.diagnostics-checks {
+  display: grid;
+  gap: 0.7rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.diagnostics-check {
+  display: grid;
+  grid-template-columns: 1.35rem minmax(0, 1fr);
+  gap: 0.55rem;
+  align-items: start;
+}
+
+.diagnostics-mark {
+  display: inline-grid;
+  place-items: center;
+  width: 1.2rem;
+  height: 1.2rem;
+  margin-top: 0.05rem;
+  border-radius: 50%;
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  font-weight: 700;
+}
+
+.diagnostics-check.pass .diagnostics-mark {
+  background: rgba(198, 243, 111, 0.13);
+  color: var(--lime);
+}
+
+.diagnostics-check.warn .diagnostics-mark {
+  background: rgba(240, 181, 109, 0.14);
+  color: var(--amber);
+}
+
+.diagnostics-check.fail .diagnostics-mark {
+  background: rgba(255, 158, 134, 0.14);
+  color: var(--red);
+}
+
+.diagnostics-check.skip .diagnostics-mark {
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--muted);
+}
+
+.diagnostics-check strong {
+  display: block;
+  color: var(--ink);
+  font-size: 0.82rem;
+}
+
+.diagnostics-detail,
+.diagnostics-fix {
+  display: block;
+  margin-top: 0.12rem;
+  color: #9bad9d;
+  font-size: 0.78rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.diagnostics-fix {
+  color: var(--amber);
+}
+
+.diagnostics-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+  margin-top: 0.95rem;
+}
+
+.copy-status {
+  color: var(--lime);
+  font-family: var(--mono);
+  font-size: 0.65rem;
+}
+
+.diagnostics-report {
+  max-height: 19rem;
+  margin: 0.9rem 0 0;
+  padding: 0.8rem;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  background: rgba(0, 0, 0, 0.24);
+  color: #c2d0c1;
+  font-family: var(--mono);
+  font-size: 0.66rem;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.diagnostics-report:focus-visible {
+  outline: 2px solid var(--lime);
+  outline-offset: 2px;
+}
+
+.copy-fallback {
+  position: fixed;
+  top: 0;
+  left: -9999px;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}
+
 .existing {
   margin-top: 1.25rem;
   border-top: 1px solid var(--line);
@@ -282,6 +483,46 @@ summary:focus-visible {
 }
 
 .existing p { margin: 0.65rem 0 0.75rem; }
+
+.endpoint-row {
+  display: grid;
+  gap: 0.4rem;
+  margin: 0.85rem 0 0;
+}
+
+.endpoint-row label {
+  color: var(--ink);
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.endpoint-row input {
+  width: 100%;
+  min-height: 2.55rem;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  background: rgba(0, 0, 0, 0.22);
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.82rem;
+}
+
+.endpoint-row input:focus-visible {
+  border-color: var(--lime);
+  outline: 2px solid rgba(198, 243, 111, 0.35);
+  outline-offset: 1px;
+}
+
+.endpoint-row .button {
+  justify-self: start;
+}
+
+.endpoint-hint {
+  margin: 0.55rem 0 0.75rem !important;
+  color: #839487 !important;
+  font-size: 0.73rem !important;
+}
 
 .workspace-note {
   margin: 1.4rem 0 0;

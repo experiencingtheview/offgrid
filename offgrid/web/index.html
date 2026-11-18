@@ -46,6 +46,8 @@
 			<div class="offgrid-actions">
 				<button id="offgrid-team-toggle" type="button" aria-expanded="false" aria-controls="offgrid-team">Team</button>
 				<button id="offgrid-home-toggle" type="button" aria-expanded="false" aria-controls="offgrid-home">Home</button>
+				<button id="offgrid-phone-toggle" type="button" aria-expanded="false" aria-controls="offgrid-phone">Phone</button>
+				<button id="offgrid-logout" type="button" hidden>Log out</button>
 			</div>
 			<div id="offgrid-summary" class="offgrid-summary offgrid-skeleton" role="status" aria-live="polite" aria-hidden="true">
 				<span class="offgrid-skeleton-line"></span>
@@ -59,12 +61,21 @@
 			</div>
 			<div id="offgrid-home" hidden>
 				<div class="offgrid-home-head">
-					<strong>Connect your home</strong>
+					<strong>What should happen?</strong>
 					<span id="offgrid-home-status" class="offgrid-home-status" role="status" aria-live="polite">checking</span>
 				</div>
-				<p class="offgrid-home-lede">Home Assistant keeps your devices on your own network. Connect it once here; no terminal or files to edit.</p>
+				<p class="offgrid-home-lede">Pick a safe outcome. OffGrid turns it into a Home Assistant automation using the devices you already have; nothing else is controlled.</p>
+				<div id="offgrid-home-recipes" class="offgrid-home-recipes">
+					<div class="offgrid-home-recipe-list" id="offgrid-home-recipe-list" aria-live="polite"></div>
+					<p id="offgrid-home-recipe-status" class="offgrid-home-recipe-status" role="status" aria-live="polite" hidden></p>
+				</div>
+				<div class="offgrid-home-connect-head">
+					<strong>Connect Home Assistant</strong>
+					<span>needed once</span>
+				</div>
 				<div id="offgrid-home-connected" class="offgrid-home-connected" hidden>
 					<div id="offgrid-home-connected-summary"></div>
+					<button id="offgrid-home-undo" type="button" class="offgrid-secondary" hidden>Undo this connection</button>
 					<button id="offgrid-home-add" type="button" class="offgrid-secondary">Add another home</button>
 				</div>
 				<form id="offgrid-home-form" class="offgrid-home-form">
@@ -90,13 +101,42 @@
 						<input id="offgrid-home-control" type="checkbox">
 						Allow OffGrid to switch lights, fans and simple switches, and set numbers
 					</label>
-					<p class="offgrid-home-hint">Read-only is the default. OffGrid will not control locks, covers, valves or climate from this guided setup.</p>
+					<p class="offgrid-home-hint">Read-only is the default. OffGrid will not control locks, covers, valves or climate from this guided setup. Preview the exact changes before anything is saved or enabled.</p>
 					<div class="offgrid-home-actions">
-						<button id="offgrid-home-save" type="button">Connect selected devices</button>
+						<button id="offgrid-home-save" type="button">Preview changes</button>
 						<button id="offgrid-home-back" type="button" class="offgrid-secondary">Back</button>
 					</div>
 				</div>
+				<div id="offgrid-home-preview" class="offgrid-home-preview" hidden>
+					<strong>Preview — nothing saved yet</strong>
+					<div id="offgrid-home-preview-summary" class="offgrid-home-preview-summary"></div>
+					<ul id="offgrid-home-preview-list" class="offgrid-home-preview-list"></ul>
+					<p id="offgrid-home-preview-note" class="offgrid-home-hint"></p>
+					<div class="offgrid-home-actions">
+						<button id="offgrid-home-confirm" type="button">Connect these devices</button>
+						<button id="offgrid-home-cancel" type="button" class="offgrid-secondary">Back to selection</button>
+					</div>
+				</div>
 				<p id="offgrid-home-success" class="offgrid-home-success" role="status" aria-live="polite" hidden></p>
+			</div>
+			<div id="offgrid-phone" hidden>
+				<div class="offgrid-phone-head">
+					<strong>Use your phone</strong>
+					<span id="offgrid-phone-status" class="offgrid-phone-status" role="status" aria-live="polite">not running</span>
+				</div>
+				<p class="offgrid-phone-lede">Scan a one-time code with your phone on the same Wi-Fi. The phone gets home status and only the safe controls enabled in Studio. No account or cloud service.</p>
+				<div id="offgrid-phone-pairing" class="offgrid-phone-pairing" hidden>
+					<div id="offgrid-phone-qr" class="offgrid-phone-qr" aria-label="Pairing QR code"></div>
+					<p class="offgrid-phone-hint">Or open this address on your phone:</p>
+					<code id="offgrid-phone-url" class="offgrid-phone-url"></code>
+					<p id="offgrid-phone-expiry" class="offgrid-phone-hint" role="status" aria-live="polite"></p>
+				</div>
+				<p id="offgrid-phone-error" class="offgrid-phone-error" role="alert" hidden></p>
+				<div class="offgrid-phone-actions">
+					<button id="offgrid-phone-start" type="button">Show pairing code</button>
+					<button id="offgrid-phone-stop" type="button" class="offgrid-secondary" hidden>Stop phone access</button>
+				</div>
+				<p class="offgrid-phone-hint">The QR code works once and expires after 10 minutes. On your phone, use Share or the browser menu → Add to Home Screen. If your firewall asks, allow OffGrid on private networks.</p>
 			</div>
 		</aside>
 	</body>

@@ -31,6 +31,13 @@ jobs:
       - name: Check the tag matches the version in offgrid/__init__.py
         run: python3 scripts/check_release_version.py "$TAG"
 
+      - name: Verify the Python runtime tree digest table
+        timeout-minutes: 10
+        run: python3 scripts/reproducible_python_tree_digests.py --repo .
+
+      - name: Derive SOURCE_DATE_EPOCH from the commit
+        run: python3 scripts/reproducible_portable.py --repo . --print-epoch >> "$GITHUB_ENV"
+
       - name: Build the portable bundle
         run: |
           python3 -m offgrid.cli distribute \
@@ -57,6 +64,50 @@ jobs:
               print(f"{len(infos)} entries, launchers executable")
           PY
 
+      - name: Verify the install manifest inside the archive
+        run: |
+          python3 - <<'PY'
+          from offgrid.install_manifest import verify_zip
+
+          report = verify_zip("dist/offgrid-portable.zip")
+          if not report.ok:
+              raise SystemExit(
+                  "install manifest verification failed:\n"
+                  + "\n".join(report.errors)
+              )
+          print(
+              f"install manifest verified: {report.checked_files} files, "
+              f"{report.checked_bytes} bytes"
+          )
+          PY
+
+      - name: Prove the portable ZIP and .pyz are reproducible
+        run: |
+          python3 scripts/reproducible_portable.py \
+            --repo . \
+            --expected-zip dist/offgrid-portable.zip
+
+      - name: Sign the release manifest
+        env:
+          OFFGRID_RELEASE_KEY: ${{ secrets.OFFGRID_RELEASE_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${OFFGRID_RELEASE_KEY:-}" ]; then
+            echo "OFFGRID_RELEASE_KEY is not configured; refusing to publish an unsigned release" >&2
+            exit 1
+          fi
+          key_file="$(mktemp)"
+          trap 'rm -f "$key_file"' EXIT
+          umask 077
+          printf '%s\n' "$OFFGRID_RELEASE_KEY" > "$key_file"
+          chmod 600 "$key_file"
+          python3 scripts/sign_release.py \
+            dist/offgrid-portable.zip \
+            --key "$key_file" \
+            --output-dir dist \
+            --tag "$TAG"
+          python3 scripts/verify_release.py dist/offgrid-portable.zip --json
+
       - name: Write the checksum a download can be verified against
         run: |
           cd dist
@@ -74,19 +125,29 @@ jobs:
           set -euo pipefail
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "updating the existing release $TAG"
-            gh release upload "$TAG" dist/offgrid-portable.zip dist/SHA256SUMS --clobber
+            gh release upload "$TAG" \
+              dist/offgrid-portable.zip \
+              dist/SHA256SUMS \
+              dist/offgrid-release.json \
+              dist/offgrid-release.json.sig \
+              --clobber
             gh release edit "$TAG" --notes-file dist/notes.md
           else
             target=()
             if ! git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
               target=(--target "$GITHUB_SHA")
             fi
-            gh release create "$TAG" dist/offgrid-portable.zip dist/SHA256SUMS "${target[@]}" \
+            gh release create "$TAG" \
+              dist/offgrid-portable.zip \
+              dist/SHA256SUMS \
+              dist/offgrid-release.json \
+              dist/offgrid-release.json.sig \
+              "${target[@]}" \
               --title "OffGrid $TAG" \
               --notes-file dist/notes.md
           fi
           gh release view "$TAG" --json tagName,assets,url
-          for asset in offgrid-portable.zip SHA256SUMS; do
+          for asset in offgrid-portable.zip SHA256SUMS offgrid-release.json offgrid-release.json.sig; do
             size=$(gh release view "$TAG" --json assets --jq ".assets[] | select(.name == \"$asset\") | .size")
             if [ -z "$size" ] || [ "$size" -le 0 ]; then
               echo "release $TAG has no $asset attached" >&2

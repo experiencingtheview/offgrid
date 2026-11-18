@@ -13,11 +13,29 @@ PORT="${OFFGRID_PORT:-8089}"
 BASE="http://127.0.0.1:$PORT/v1"
 
 # ---- python ---------------------------------------------------------------
+# The private runtime is shipped/downloaded code, so its canonical tree digest
+# must match the shipped per-platform value before any of it is executed.  The
+# verification is read-only and runs in the shell/PowerShell bootstrap helper.
+verify_private_runtime() {
+  if [ ! -f "$HERE/bootstrap.sh" ]; then
+    echo "OffGrid: bootstrap.sh is missing; cannot verify the private Python runtime." >&2
+    return 1
+  fi
+  sh "$HERE/bootstrap.sh" --verify-only "$ROOT/runtime/python"
+}
+
 PY=""
-if [ -x "$ROOT/runtime/python/bin/python3" ]; then
-  PY="$ROOT/runtime/python/bin/python3"
-elif [ -x "$ROOT/runtime/python/python.exe" ]; then
-  PY="$ROOT/runtime/python/python.exe"
+if [ -e "$ROOT/runtime/python" ] || [ -L "$ROOT/runtime/python" ]; then
+  if ! verify_private_runtime; then
+    echo "OffGrid: the private Python runtime failed its integrity check." >&2
+    echo "Delete the runtime/python folder and run OffGrid again." >&2
+    exit 1
+  fi
+  if [ -x "$ROOT/runtime/python/bin/python3" ]; then
+    PY="$ROOT/runtime/python/bin/python3"
+  elif [ -x "$ROOT/runtime/python/python.exe" ]; then
+    PY="$ROOT/runtime/python/python.exe"
+  fi
 elif command -v python3 >/dev/null 2>&1; then
   PY=$(command -v python3)
 elif command -v python >/dev/null 2>&1; then
@@ -33,6 +51,10 @@ if [ -z "$PY" ]; then
       exit 1
     fi
     if [ -x "$ROOT/runtime/python/bin/python3" ]; then
+      if ! verify_private_runtime; then
+        echo "OffGrid: the downloaded Python runtime failed its integrity check." >&2
+        exit 1
+      fi
       PY="$ROOT/runtime/python/bin/python3"
     fi
   fi
@@ -43,6 +65,10 @@ if [ -n "$PY" ] && ! "$PY" -c 'import sys; raise SystemExit(0 if sys.version_inf
   # a syntax error. Use the private runtime instead, exactly as if none existed.
   PY=""
   if [ -f "$HERE/bootstrap.sh" ] && sh "$HERE/bootstrap.sh" && [ -x "$ROOT/runtime/python/bin/python3" ]; then
+    if ! verify_private_runtime; then
+      echo "OffGrid: the downloaded Python runtime failed its integrity check." >&2
+      exit 1
+    fi
     PY="$ROOT/runtime/python/bin/python3"
   fi
 fi

@@ -59,7 +59,7 @@ OffGrid - a free, offline, multi-agent coding team on your own machine.
   offgrid sync [status|peers|serve|push|pull|run|schedule|export|import]  share accepted learning, reviewed locally
   offgrid security [review|map|watch|history|plan|encrypt|decrypt]   reviews, changes, encryption
   offgrid trust                                     what it promises and what it may do
-  offgrid protect [--kit|--check|--restore PATH|--verify PATH|--recover PATH|--recovery-status PATH|--recover-latest PATH|--quarantine-status PATH|--quarantine-cleanup PATH|--cleanup PATH]  continuity and recovery archives
+  offgrid protect [--kit|--check|--restore PATH|--verify PATH|--recover PATH|--recovery-status PATH|--recover-latest PATH|--journal-status PATH|--quarantine-journal PATH|--quarantine-status PATH|--quarantine-cleanup PATH|--cleanup PATH]  continuity and recovery archives
   offgrid lexicon [--json] [--strict]               the merged meaning vocabulary
   offgrid distribute [--wizard|--build|--list|--to|--check-drive]  build, check or copy a portable app
   offgrid desktop [install|remove|path]              put a shortcut on the desktop
@@ -764,10 +764,36 @@ def build_parser() -> argparse.ArgumentParser:
             "quarantine trees while retaining their metadata"
         ),
     )
+    protect_mode.add_argument(
+        "--journal-status",
+        dest="journal_status",
+        metavar="DESTINATION",
+        help=(
+            "show a pending install journal's validity, generation, lock "
+            "state and recent recovery audit events"
+        ),
+    )
+    protect_mode.add_argument(
+        "--quarantine-journal",
+        dest="quarantine_journal",
+        metavar="DESTINATION",
+        help=(
+            "plan preserving a malformed pending journal; with --apply and "
+            "--confirm move the journal and its fallback files aside"
+        ),
+    )
+    protect.add_argument(
+        "--journal-reason",
+        default="",
+        help="with --quarantine-journal: note stored in the quarantine metadata",
+    )
     protect.add_argument(
         "--apply",
         action="store_true",
-        help="with --quarantine-cleanup: actually remove selected old quarantines",
+        help=(
+            "with --quarantine-cleanup: actually remove selected old "
+            "quarantines; with --quarantine-journal: move the journal aside"
+        ),
     )
     protect_mode.add_argument(
         "--cleanup",
@@ -1839,6 +1865,25 @@ def _recovery_latest_selection(inventory: Any) -> dict:
     }
 
 
+def _print_restored_recovery(restored: Any, ui: UI, message: str) -> None:
+    """Print restore details with a path-only undo snapshot."""
+    ui.ok(f"{message} {restored.destination}")
+    ui.info(f"  install: {restored.install_id}")
+    ui.info(f"  version: {restored.version}")
+    ui.info(f"  archive: {restored.archive}")
+    if restored.asset_source:
+        ui.info(f"  assets reused from: {restored.asset_source}")
+    if getattr(restored, "lineage", ""):
+        ui.info(f"  lineage: {restored.lineage}")
+    if restored.safety_snapshot:
+        ui.info(f"  undo snapshot: {restored.safety_snapshot}")
+    else:
+        ui.warn(
+            "  undo snapshot: none (no reusable previous install was available)"
+        )
+    ui.info("  models and runtimes were left in place")
+
+
 def _print_restore_plan(plan: Any, ui: UI) -> None:
     """Print a read-only recovery restore plan."""
     ui.info(f"restore plan for {plan.destination}")
@@ -1855,19 +1900,27 @@ def _print_restore_plan(plan: Any, ui: UI) -> None:
         f"  mode: {'single-file pyz' if plan.file_restore else 'directory'}"
     )
     ui.info(f"  overwrite: {'yes' if plan.overwrite else 'no'}")
-    ui.info(f"  force: {plan.force_status}")
     if getattr(plan, "safety_snapshot", ""):
-        protection = (
-            "retained and protected"
-            if getattr(plan, "safety_snapshot_protected", False)
-            else "not protected"
-        )
         ui.info(
-            f"  safety snapshot: {plan.safety_snapshot} "
-            f"(generation {plan.safety_generation}, {protection})"
+            f"  undo snapshot: {plan.safety_snapshot} "
+            f"(generation {plan.safety_generation}, created during restore)"
         )
-    elif getattr(plan, "overwrite", False):
-        ui.warn("  safety snapshot: none (current destination is not reusable)")
+        undo_command = getattr(plan, "undo_command", "")
+        if undo_command:
+            ui.info(f"  undo: {undo_command}")
+        else:
+            ui.info(
+                "  undo: not available; restore the snapshot above with "
+                "offgrid protect --recover"
+            )
+    else:
+        reason = (
+            "current destination is not reusable"
+            if getattr(plan, "overwrite", False)
+            else "destination does not exist yet"
+        )
+        ui.warn(f"  undo snapshot: none ({reason})")
+        ui.info("  undo: not available; no safety snapshot will be created")
     blockers = list(getattr(plan, "blockers", ()))
     for blocker in blockers:
         ui.error(f"  blocker: {blocker}")
@@ -1912,7 +1965,9 @@ def _print_restore_plan(plan: Any, ui: UI) -> None:
     else:
         ui.info("  required assets: none")
 
-    if getattr(plan, "confirmation_required", False):
+    if getattr(plan, "confirmation_required", False) and not getattr(
+        plan, "confirmation_supplied", False
+    ):
         ui.warn(
             "  explicit confirmation required; pass --confirm (or --yes)"
         )
@@ -3439,6 +3494,8 @@ def cmd_protect(args: argparse.Namespace) -> int:
     recover_latest = getattr(args, "recover_latest", None)
     quarantine_status = getattr(args, "quarantine_status", None)
     quarantine_cleanup = getattr(args, "quarantine_cleanup", None)
+    journal_status = getattr(args, "journal_status", None)
+    quarantine_journal = getattr(args, "quarantine_journal", None)
     storage_cleanup = getattr(args, "storage_cleanup", None)
 
     if verify_archive is not None:
@@ -3477,6 +3534,104 @@ def cmd_protect(args: argparse.Namespace) -> int:
             ui.info(f"  files: {report.files} ({report.bytes} bytes)")
             if report.config_sanitized:
                 ui.info("  config.json is present and sanitized")
+        return 0
+
+    if journal_status is not None:
+        if not str(journal_status).strip():
+            ui.error("--journal-status requires an install destination")
+            return 2
+        conflicts = []
+        if getattr(args, "backup", []):
+            conflicts.append("--backup")
+        if getattr(args, "out", ""):
+            conflicts.append("--out")
+        if conflicts:
+            ui.error(
+                "--journal-status cannot be combined with "
+                + " or ".join(conflicts)
+                + "; journal inspection is read-only"
+            )
+            return 2
+        try:
+            status = install_transaction_module.recovery_journal_status(
+                Path(journal_status).expanduser()
+            )
+        except (install_transaction_module.InstallError, OSError) as exc:
+            ui.error(str(exc))
+            return 1
+        if args.json:
+            print(json.dumps(status, indent=2))
+        else:
+            ui.info(f"install journal for {status['destination']}")
+            if not status["present"]:
+                ui.info("  no pending journal")
+            elif status["valid"]:
+                ui.ok(
+                    f"  valid {status['kind']} journal, status "
+                    f"{status['status']}, generation {status['generation']}"
+                )
+                ui.info(f"  source: {status['source']}")
+                if status.get("action"):
+                    ui.info(f"  next recovery action: {status['action']}")
+            else:
+                ui.error(f"  journal cannot be reconciled: {status['error']}")
+            if status["active"]:
+                ui.warn("  another install currently holds the destination lock")
+            for event in status["audit"]:
+                ui.info(
+                    f"  audit {event.get('at', '')}: {event.get('event', '')} "
+                    f"{event.get('status', '')} {event.get('detail', '')}".rstrip()
+                )
+        return 0 if status["valid"] or not status["present"] else 1
+
+    if quarantine_journal is not None:
+        if not str(quarantine_journal).strip():
+            ui.error("--quarantine-journal requires an install destination")
+            return 2
+        conflicts = []
+        if getattr(args, "backup", []):
+            conflicts.append("--backup")
+        if sign_key_arg:
+            conflicts.append("--sign-key")
+        if getattr(args, "out", ""):
+            conflicts.append("--out")
+        if getattr(args, "model_out", ""):
+            conflicts.append("--model-out")
+        if conflicts:
+            ui.error(
+                "--quarantine-journal cannot be combined with "
+                + " or ".join(conflicts)
+            )
+            return 2
+        apply_journal = bool(getattr(args, "apply", False)) and not bool(
+            getattr(args, "dry_run", False)
+        )
+        if apply_journal and not confirm:
+            ui.error(
+                "--quarantine-journal --apply requires --confirm; this moves "
+                "the journal aside and unblocks the next install"
+            )
+            return 2
+        try:
+            report = install_transaction_module.quarantine_recovery_journal(
+                Path(quarantine_journal).expanduser(),
+                apply=apply_journal,
+                reason=str(getattr(args, "journal_reason", "") or ""),
+            )
+        except (install_transaction_module.InstallError, OSError) as exc:
+            ui.error(str(exc))
+            return 1
+        if args.json:
+            print(json.dumps(report, indent=2))
+        else:
+            action = "quarantined" if report["quarantined"] else "would quarantine"
+            ui.info(f"{action} {report['journal']} for {report['destination']}")
+            ui.info(f"  target: {report['quarantine']}")
+            ui.info(f"  files: {len(report['files'])}, bytes: {report['bytes']}")
+            if report["error"]:
+                ui.warn(f"  journal issue: {report['error']}")
+            if not report["quarantined"]:
+                ui.info("  nothing was changed; add --apply --confirm to move it")
         return 0
 
     if recovery_status is not None:
@@ -3564,7 +3719,6 @@ def cmd_protect(args: argparse.Namespace) -> int:
             plan = recovery_module.recovery_restore_plan(
                 inventory.latest_valid,
                 inventory.destination,
-                force=bool(args.force),
                 asset_source=asset_source,
                 confirm=confirm,
             )
@@ -3603,21 +3757,11 @@ def cmd_protect(args: argparse.Namespace) -> int:
         if args.json:
             print(json.dumps(restored.as_dict(), indent=2))
         else:
-            ui.ok(
-                "restored the latest valid recovery archive to "
-                f"{restored.destination}"
+            _print_restored_recovery(
+                restored,
+                ui,
+                "restored the latest valid recovery archive to",
             )
-            ui.info(f"  install: {restored.install_id}")
-            ui.info(f"  version: {restored.version}")
-            ui.info(f"  archive: {restored.archive}")
-            if restored.asset_source:
-                ui.info(f"  assets reused from: {restored.asset_source}")
-            if getattr(restored, "lineage", ""):
-                ui.info(f"  lineage: {restored.lineage}")
-            if restored.safety_snapshot:
-                ui.info(f"  safety snapshot: {restored.safety_snapshot}")
-                ui.info(f"  undo snapshot: {restored.safety_snapshot}")
-            ui.info("  models and runtimes were left in place")
         return 0
 
     if quarantine_status is not None:
@@ -3811,7 +3955,6 @@ def cmd_protect(args: argparse.Namespace) -> int:
             plan = recovery_module.recovery_restore_plan(
                 Path(recover_archive).expanduser(),
                 destination,
-                force=bool(args.force),
                 asset_source=asset_source,
                 confirm=confirm,
             )
@@ -3835,16 +3978,9 @@ def cmd_protect(args: argparse.Namespace) -> int:
         if args.json:
             print(json.dumps(restored.as_dict(), indent=2))
         else:
-            ui.ok(f"restored a verified recovery archive to {restored.destination}")
-            ui.info(f"  install: {restored.install_id}")
-            ui.info(f"  version: {restored.version}")
-            ui.info(f"  archive: {restored.archive}")
-            if restored.asset_source:
-                ui.info(f"  assets reused from: {restored.asset_source}")
-            if restored.safety_snapshot:
-                ui.info(f"  safety snapshot: {restored.safety_snapshot}")
-                ui.info(f"  undo snapshot: {restored.safety_snapshot}")
-            ui.info("  models and runtimes were left in place")
+            _print_restored_recovery(
+                restored, ui, "restored a verified recovery archive to"
+            )
         return 0
 
     if getattr(args, "check", False):

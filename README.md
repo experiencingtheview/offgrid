@@ -70,7 +70,7 @@ The interesting part is not the model — it is the **orchestration**. A 7B mode
 | **Researches online** | open-licensed source research only with `--online`; you approve every offline copy |
 | **Admits ignorance** | the honesty rule is in every prompt, every tool and the test suite |
 | **Portable** | pure Python 3.9+ standard library; build a USB bundle with a bundled runtime and model |
-| **Speaks** | final reports read aloud through the voice already on your machine; no cloud TTS |
+| **Talks** | speaks replies and, with local Whisper or Windows SAPI, listens to you for hands-free chat |
 | **Local devices** | read sensors and gauges, diagnose faults, and control lights, relays and thermostats through Home Assistant, HTTP or Modbus; read-only until you opt in |
 | **Signal hardware** | with a connected Flipper Zero, read RFID/NFC/iButton/IR and receive Sub-GHz; read-only except one explicitly authorized IR send |
 | **Safe-ish** | writes confined to the workspace, destructive commands refused or gated, shell policy per run |
@@ -107,22 +107,45 @@ python3 -m offgrid studio
 ```
 
 Start llama.cpp, Ollama or LM Studio first, exactly as for the terminal. The
-page is local-only by default. Binding to a LAN interface needs an access key
-(`offgrid studio --host 0.0.0.0 --access-key ...`); open the printed URL once
-and Studio sets an HttpOnly cookie for the session. Use `--auto` only when you
-want the team to run shell commands without asking; the normal command policy
-still refuses the dangerous ones. The interface is derived from llama.cpp
-(MIT); see `offgrid/web/NOTICE` and `offgrid/web/LICENSE.llama.cpp`.
+page is local-only by default. Binding to a LAN interface needs an access key;
+prefer a private file (`offgrid studio --host 0.0.0.0 --access-key-file
+.offgrid/studio.key`, mode `0600`), or use `--access-key` / the
+`OFFGRID_STUDIO_KEY` environment variable. Studio prints a plain URL and asks
+for the key on a local sign-in page: the key is never placed in the URL. The
+sign-in sets a separate random HttpOnly, SameSite session cookie with a
+30-minute idle timeout, an 8-hour maximum, and **Log out** revocation. Failed
+sign-ins are rate-limited per client address. Loopback Studio without a key
+still opens directly, and API clients may continue to use
+`Authorization: Bearer <key>`. Use `--auto` only when you want the team to run
+shell commands without asking; the normal command policy still refuses the
+dangerous ones. The interface is derived from llama.cpp (MIT); see
+`offgrid/web/NOTICE` and `offgrid/web/LICENSE.llama.cpp`.
 
 ## Property and rig control
 
 The same team can read a property's sensors and gauges and, when you explicitly
 allow it, switch lights, relays, pumps and thermostats. For Home Assistant, open
-the **Home** button in Studio and enter its local address and a long-lived
-access token: the guided setup tests the connection, lists supported entities,
-and writes the private registry and token file for you. It defaults to
-read-only, omits locks/covers/climate, and preserves existing devices and policy.
-Devices are declared in
+the **Home** button in Studio. The Home tab starts with three fixed safe-outcome
+recipes (freezer too warm, porch light at sunset, leak sensor wet), each with a
+plain-language preview and an Enable button. Each card also shows whether its
+automation is **active**, **missing**, or **unverified** in Home Assistant and
+when that state was last checked, including when Home Assistant is unreachable.
+OffGrid marks the automations it creates and refuses to overwrite or delete an
+automation it cannot confirm it owns; active cards have a **Remove** button that
+deletes only the managed automation and clears its local record. The guided
+setup below them tests
+the connection, lists supported entities, shows a dry-run preview of the exact
+devices and access it would add, and writes the private registry and token file
+only after you confirm. It defaults to read-only, omits locks/covers/climate, and
+preserves existing devices and policy. **Undo this connection** restores the
+previous registry and removes that connection's token; it refuses if either was
+edited afterward.
+For a phone on the same Wi-Fi, open **Phone** in Studio and show the one-time
+QR code. The separate local page has no cloud account, exposes only home status
+and the lights/fans/simple switches you enabled, and is revoked by **Stop phone
+access**. Its manifest and service worker make it installable where the browser
+allows it; a plain LAN URL may only offer an Add to Home Screen shortcut, while
+the full install prompt needs HTTPS. Devices are declared in
 `.offgrid/devices.json`; the agents get `devices_list`, `device_read`,
 `device_diagnose` and `device_set` tools. Three adapters cover most off-grid
 gear: Home Assistant (thousands of local integrations), direct HTTP JSON
@@ -209,9 +232,11 @@ With no arguments the launcher opens the one-click browser setup; if the folder
 has a bundled model server, it starts that first and goes straight to Studio.
 The same files are in `launch/` for scripts that already use that path. No
 Python, terminal or model server is needed for a fresh download: setup can
-fetch a private Python runtime, llama.cpp and the starter model into the
-folder. An installed copy can run `offgrid-launch`, which is the same entry
-point.
+fetch a private Python runtime, llama.cpp and a starter model into the folder.
+The browser setup defaults to the tiny Qwen2.5-Coder 0.5B (about 0.4 GB) and
+offers 3B for more capable code changes; you can also connect an existing
+Ollama/LM Studio server or open Studio without a model and add one later. An
+installed copy can run `offgrid-launch`, which is the same entry point.
 
 ### Check the setup in one step
 
@@ -310,17 +335,17 @@ If upstream has no prebuilt llama.cpp binary for your platform, the standalone b
 
 ### The download button on the website
 
-The project site is served through Cloudflare Workers, with the page and static assets cached at the edge for five minutes. The download button serves a copy of `offgrid-portable.zip` from the site itself, so it keeps working even when the GitHub release is stale or rate-limited. Unzip it and run `OffGrid.command` on macOS, `OffGrid.bat` on Windows, or `OffGrid.sh` on Linux. No Python, terminal or model server is needed: the launcher opens a local setup page, and one button downloads a private Python runtime when necessary, a llama.cpp engine and the free Qwen2.5-Coder 3B model. Setup then opens Studio, the browser app. Nothing is installed system-wide, no account is required, and no administrator rights are needed. The first run needs internet; after that the model and engine stay in the OffGrid folder and work offline.
+The project site is served through Cloudflare Workers, with the page and static assets cached at the edge for five minutes. The download button serves a copy of `offgrid-portable.zip` from the site itself, so it keeps working even when the GitHub release is stale or rate-limited. Unzip it and run `OffGrid.command` on macOS, `OffGrid.bat` on Windows, or `OffGrid.sh` on Linux. No Python, terminal or model server is needed: the launcher opens a local setup page, and one button downloads a private Python runtime when necessary, a llama.cpp engine and a starter model. Setup defaults to the free Qwen2.5-Coder 0.5B (about 0.4 GB), offers 3B as a larger choice, and can connect an existing Ollama/LM Studio server or open Studio without downloading a model. Setup then opens Studio, the browser app. Nothing is installed system-wide, no account is required, and no administrator rights are needed. The first run needs internet; after that the model and engine stay in the OffGrid folder and work offline.
 
 The release is built by `.github/workflows/release.yml` from the repository's own builder whenever a `v*` tag is pushed. The version is written once, in `offgrid/__init__.py`; the workflow refuses a tag that disagrees with it, then runs `unzip -t` and checks that the launchers are present and executable, so the asset a visitor gets is the one the tests saw. Dispatching the workflow with an existing tag re-publishes that release, which is the only reason to run it by hand. The release notes are that version's section in `CHANGELOG.md`, so the release page and the repository cannot drift apart, and a version with no changelog section is refused rather than published with empty notes.
 
-Both files are attached to the release. `SHA256SUMS` holds the zip's digest, so you can check what you downloaded before running it: put both files in one folder and run `sha256sum -c SHA256SUMS` (`shasum -a 256 -c SHA256SUMS` on macOS). Windows has no `sha256sum`; this PowerShell command exits non-zero when the zip does not match:
+The release attaches `offgrid-portable.zip`, `SHA256SUMS`, and the detached `offgrid-release.json` and `offgrid-release.json.sig` files. The detached manifest is the signed release record; `SHA256SUMS` remains a manual integrity check for the zip. Put the zip and checksum in one folder and run `sha256sum -c SHA256SUMS` (`shasum -a 256 -c SHA256SUMS` on macOS). Windows has no `sha256sum`; this PowerShell command exits non-zero when the zip does not match:
 
 ```powershell
 $w=(Select-String -Path .\SHA256SUMS -Pattern offgrid-portable.zip).Line.Split()[0]; if((Get-FileHash .\offgrid-portable.zip -Algorithm SHA256).Hash -ne $w){throw 'SHA-256 mismatch'}
 ```
 
-It takes the expected digest out of `SHA256SUMS`, hashes the zip and throws on a mismatch, so a bad download stops instead of being compared by eye. `Get-FileHash .\offgrid-portable.zip -Algorithm SHA256` on its own just prints the hash. The same manifest is served next to the site's zip, and the page reads it when it is served and shows the current digest beside the button, with the check command, so the page cannot advertise a digest for a different build. A **Copy** button next to the digest puts it on the clipboard, using one small same-origin script; where the clipboard API is unavailable it selects the digest so the keyboard shortcut works instead.
+It takes the expected digest out of `SHA256SUMS`, hashes the zip and throws on a mismatch, so a bad download stops instead of being compared by eye. `Get-FileHash .\offgrid-portable.zip -Algorithm SHA256` on its own just prints the hash. `scripts/verify_release.py` checks `offgrid-release.json` and `offgrid-release.json.sig` against the public key pinned in `offgrid/release_keys.py`; it never fetches a key and does not trust a website badge. The site serves a digest next to the zip for convenience, but a digest from the same site is only a corruption check, not publisher authentication. A **Copy** button next to the digest puts it on the clipboard, using one small same-origin script; where the clipboard API is unavailable it selects the digest so the keyboard shortcut works instead.
 
 ### Downloadable portable app and device install
 
@@ -330,7 +355,7 @@ For a small app you can copy to several machines or USB sticks, build a portable
 python3 -m offgrid.cli distribute --build dist/offgrid-portable.zip
 ```
 
-That writes `dist/offgrid-portable.zip` and `dist/offgrid-portable.pyz`. The archive contains the source, top-level launchers, launch scripts, bootstrap files, the single-file app and a `README-FIRST.txt`; it does not contain model weights or a Python runtime, so it stays small. On first launch it can download a private Python runtime and the AI engine into the folder if they are missing, then the starter model. Unzip it and double-click `OffGrid.command` or `OffGrid.bat`, or run `./OffGrid.sh` on Linux. On Windows, keep the black window open while setup downloads; if SmartScreen blocks the zip, right-click it, choose Properties, tick Unblock, then extract again.
+That writes `dist/offgrid-portable.zip` and `dist/offgrid-portable.pyz`. The archive contains the source, top-level launchers, launch scripts, bootstrap files, the single-file app and a `README-FIRST.txt`; it does not contain model weights or a Python runtime, so it stays small. On first launch it can download a private Python runtime and the AI engine into the folder if they are missing, then the starter model. Unzip it and double-click `OffGrid.command` or `OffGrid.bat`, or run `./OffGrid.sh` on Linux. On Windows, keep the black window open while setup downloads; if SmartScreen blocks the zip, right-click it, choose Properties, tick Unblock, then extract again. If setup still does not open, run `scripts\windows_diagnostics.bat` (no Python) and attach the ZIP it prints; see [Windows first-run diagnostics](docs/TROUBLESHOOTING.md#send-windows-first-run-diagnostics).
 
 The same command has a terminal wizard and a mounted-device installer:
 
@@ -368,7 +393,22 @@ offgrid chat --speak --voice Samantha
 
 macOS uses `say`; Windows uses SAPI through PowerShell; Linux uses `espeak-ng`, then `espeak`, then `festival`. On Linux install one first (`sudo apt install espeak-ng` on Debian/Ubuntu). `--voice` takes a name that engine understands: `say -v ?` on macOS, `espeak-ng --voices` on Linux, or a Windows voice such as `Microsoft Zira Desktop`.
 
-Only the final report is spoken, so tool calls and intermediate chatter stay quiet. Markdown is reduced to prose, code blocks are skipped, and long reports stop with a spoken note. Set `"speak": true` in configuration or `OFFGRID_SPEAK=1`; `OFFGRID_VOICE` selects the voice. Speech is output only: microphone input would need a local speech-to-text model, which this zero-dependency build does not bundle.
+For a hands-free conversation, `--voice-chat` enables both directions: it speaks each reply, records one microphone turn, transcribes it locally, and sends it to the team like typed input. There is no wake word. The built-in recognizers use no cloud speech service; a custom recognizer is your own program.
+
+```console
+offgrid chat --voice-chat
+offgrid chat --voice-chat --voice Samantha --stt-model /models/base.pt
+```
+
+**Listening.** Windows uses the built-in System.Speech dictation recognizer, so it needs no model. Linux and macOS use a local `whisper` or `whisper.cpp` installation plus `arecord`, `ffmpeg` or SoX to record. For example, install `ffmpeg` and `openai-whisper` with pipx, or build `whisper-cli` from whisper.cpp. A Whisper model must already be on disk for offline use; point `--stt-model` at the file (or use a name already in the local Whisper cache). `--stt-language` is optional. A turn ends after a short pause; `--listen-seconds` caps its maximum length at 8 seconds by default. `--listen` enables microphone input without spoken replies, and `/voice` toggles input inside chat.
+
+Any other local recognizer can be plugged in. `{audio}` is replaced with the recorded WAV path, or omit it if the command records by itself:
+
+```console
+offgrid chat --voice-chat --stt-command "/opt/my-stt --wav {audio}"
+```
+
+The command's stdout becomes your message. With the built-in paths, audio is written to a private temporary directory, transcribed locally, and deleted. A custom command receives that path when it includes `{audio}` and is responsible for what it does with it; review it before use. The microphone permission belongs to your OS; OffGrid cannot grant it for you. Set `"speak": true` and `"listen": true` in configuration, or use `OFFGRID_SPEAK=1`, `OFFGRID_VOICE_CHAT=1`, `OFFGRID_STT_COMMAND`, `OFFGRID_STT_MODEL`, `OFFGRID_STT_LANGUAGE` and `OFFGRID_LISTEN_SECONDS`. The build bundles no voice or speech model.
 
 ## Models that work well
 
@@ -376,6 +416,7 @@ Anything on an OpenAI-compatible local endpoint works: llama.cpp, Ollama, LM Stu
 
 | Model | Disk | RAM | Feels like |
 |---|---|---|---|
+| `Qwen2.5-Coder-0.5B` (Q4_K_M) | ~0.4 GB | 2 GB | tiny first-run starter; fastest way to try OffGrid |
 | `qwen2.5-coder:3b` | ~2 GB | 6 GB | fine for one-file changes and quick questions |
 | `qwen2.5-coder:7b` | ~4.7 GB | 10 GB | **default recommendation** — decent plans, reliable tool calls |
 | `Mellum2.1-12B-A2.5B-Thinking` (Q4_K_M) | ~8.1 GB | 16 GB | 12B total with ~2.5B active (MoE), Apache-2.0; the strongest laptop-class option, tuned for long agentic coding runs |
@@ -389,7 +430,7 @@ To run the Mellum model directly instead of through the bundle:
 llama-server -hf JetBrains/Mellum2.1-12B-A2.5B-Thinking-GGUF:Q4_K_M --port 8080 --jinja -c 8192
 ```
 
-The full-bundle builder names these `3b`, `7b`, `12b`, `14b`, `35b` and `80b`; `7b` remains the default. The `12b` option is JetBrains Mellum2.1 Thinking, an 8.1 GB MoE with 2.5B active parameters that is tuned for agentic coding: it explores a codebase, edits files and checks its own changes, and its ~10 GB working set fits a 16 GB laptop or a 12 GB GPU that cannot hold the 35B. The 35B model is a real, downloadable Qwen3.6 MoE model, not a renamed 7B: it needs a 32 GB machine and a fast disk, and it will be slower on CPU-only hardware. The **80B option is explicit opt-in**: it is not selected automatically, needs at least 64 GB RAM (96 GB recommended) and about 50 GB free, and is much slower when the machine has to page weights from disk.
+The full-bundle builder names these `0.5b`, `3b`, `7b`, `12b`, `14b`, `35b` and `80b`; `7b` remains its default. The browser first-run setup defaults to `0.5b` and offers `3b`. The `12b` option is JetBrains Mellum2.1 Thinking, an 8.1 GB MoE with 2.5B active parameters that is tuned for agentic coding: it explores a codebase, edits files and checks its own changes, and its ~10 GB working set fits a 16 GB laptop or a 12 GB GPU that cannot hold the 35B. The 35B model is a real, downloadable Qwen3.6 MoE model, not a renamed 7B: it needs a 32 GB machine and a fast disk, and it will be slower on CPU-only hardware. The **80B option is explicit opt-in**: it is not selected automatically, needs at least 64 GB RAM (96 GB recommended) and about 50 GB free, and is much slower when the machine has to page weights from disk.
 
 Coder-tuned models are strongly preferred: they follow tool schemas and JSON instructions much better than general chat models. On a CPU-only laptop expect roughly 5–12 tokens/second for the smaller models — a multi-step run takes a minute or two, not seconds. An 80B model can be far slower and disk-bound on a machine below its RAM recommendation.
 
@@ -416,9 +457,9 @@ offgrid hardware                             what this machine can do, and will 
 offgrid fleet [list|add|remove|ping|scan|serve] use your other devices' power
 offgrid sync [status|peers|serve|push|pull|run|schedule|export|import]  share accepted learning, reviewed locally
 offgrid security [review|map|watch|history|plan|encrypt|decrypt] reviews, changes, encryption
-offgrid protect [--kit|--check|--backup PATH|--restore PATH] continuity kit, backups, restore
+offgrid protect [--kit|--check|--backup PATH|--restore PATH|--verify PATH|--recover PATH] continuity kit, backups, recovery archives
 offgrid trust                                the promises, and the current posture
-offgrid protect [--kit|--check|--backup PATH] whose side it is on, and a household kit
+offgrid protect [--kit|--check|--backup PATH|--verify PATH|--recover PATH] whose side it is on, and a household kit
 offgrid lexicon [--json] [--strict]          the merged meaning vocabulary
 offgrid distribute [--wizard|--build|--list|--to|--check-drive]  build, check or copy a portable app
 offgrid desktop [install|remove|path]          put a shortcut on the desktop
@@ -466,6 +507,12 @@ Useful flags (all subcommands):
 --json              machine-readable result (run, improve and maintain)
 --speak             read the final response aloud (run and chat)
 --voice NAME        system voice for --speak
+--voice-chat        chat: speak replies and listen to the microphone for each turn
+--listen            chat: microphone input without spoken replies
+--stt-command CMD   chat: local speech-to-text command; {audio} becomes the WAV path
+--stt-model PATH    chat: local Whisper model name or file path
+--stt-language CODE chat: optional Whisper language code
+--listen-seconds N  chat: maximum length of one spoken turn (default: 8)
 --improve-when-idle chat: prepare a pending self-improvement request after a quiet period
 --idle-minutes N    chat: quiet minutes before that pass (default 15)
 --interval N        maintain: seconds between passes (default 3600)
@@ -900,6 +947,15 @@ broken deployment or changing code around the problem.
 health probe. The continuous form logs one report per pass to stdout (or one
 JSON object per line with `--json`) and stops with Ctrl-C.
 
+### Offline release mirror server
+
+The release mirror can run the same way on a hardware server with no internet:
+`scripts/offline_release_server.py` verifies the six pinned Python archives,
+repairs a stale or incomplete digest table when the local archives are valid,
+serves the mirror over a small LAN dashboard, and reports every finding and
+repair. It never downloads. See [docs/RELEASE_SERVER.md](docs/RELEASE_SERVER.md)
+for the layout, notification channels, and a systemd unit.
+
 ## Matching meaning, not just keywords
 
 Both memory and the offline library rank results with `offgrid/semantics.py`, a deliberate stand-in for embeddings that needs no model, no GPU and no network:
@@ -1104,6 +1160,8 @@ To make the copy, run `offgrid protect --backup /media/USB` against an existing 
 
 Restore the pair after a machine loss with `offgrid protect --restore /media/USB --workspace /path/to/project`. The restore verifies the manifest and, when present, the signature before touching a destination. It writes the kit to `.offgrid/continuity.md` and the model to `models/` by default; `--out` and `--model-out` choose other paths, and `--force` replaces existing files. A corrupted or unsigned-but-expected-signed backup is refused rather than partially restored.
 
+Installs keep one previous app snapshot in `.offgrid-install/*.recovery`. Verify it without changing anything with `offgrid protect --verify PATH`, then restore the previous app with `offgrid protect --recover PATH`. Recovery verifies every hash first and refuses a tampered archive, an unsafe destination, or a destination missing required models or runtimes. The app is replaced through the install transaction; models, runtimes and `.offgrid` state are left in place. Pass `--out PATH` to restore somewhere other than the captured destination. An existing install is replaced through the same lock, journal and rollback path; `--force` is accepted for compatibility.
+
 This is still software. It cannot owe allegiance, feel loyalty or protect anyone physically; the priority order and the kit are what that request can honestly become. The code refuses the line where loyalty would become harm.
 
 ## Trust and security, without the theatre
@@ -1198,7 +1256,7 @@ Defaults are fine. Override per project with `.offgrid.json` in the workspace, g
 }
 ```
 
-Environment: `OFFGRID_ENDPOINT`, `OFFGRID_MODEL`, `OFFGRID_API_KEY`, `OFFGRID_TEMPERATURE`, `OFFGRID_MAX_TOKENS`, `OFFGRID_MAX_TURNS`, `OFFGRID_PARALLEL`, `OFFGRID_COMMAND_POLICY`, `OFFGRID_VERIFY`, `OFFGRID_TIMEOUT`, `OFFGRID_OFFLINE=1`, `OFFGRID_NO_MEMORY=1`, `OFFGRID_COUNCIL=1`, `OFFGRID_COUNCIL_PUBLIC=1`, `OFFGRID_COUNCIL_MEMBERS`, `OFFGRID_LIBRARY`, `OFFGRID_RESEARCH_ONLINE=1`, `OFFGRID_RESEARCH_TIMEOUT`, `OFFGRID_RESEARCH_CACHE`, `OFFGRID_RESEARCH_CACHE_TTL`, `OFFGRID_RESEARCH_REFRESH=1`, `OFFGRID_ENDPOINTS`, `OFFGRID_FLEET=1`, `OFFGRID_FLEET_PORT`, `OFFGRID_FLEET_TOKEN`, `OFFGRID_SYNC_PEERS`, `OFFGRID_SYNC_PORT`, `OFFGRID_SYNC_ALLOW_HTTP=1`, `OFFGRID_SYNC_TOKEN`, `OFFGRID_HOUSEHOLD`, `OFFGRID_CARETAKER`, `OFFGRID_CARETAKER_HOUSEHOLD`, `OFFGRID_NO_SCALE=1`, `OFFGRID_CONTEXT`, `OFFGRID_COUNCIL_AUTO=0`, `OFFGRID_SPEAK=1`, `OFFGRID_VOICE`, `OFFGRID_IMPROVE_WHEN_IDLE=1`, `OFFGRID_IMPROVE_IDLE_MINUTES`, `OFFGRID_IMPROVE_RETENTION_DAYS`, `OFFGRID_IMPROVE_KEEP`, `OFFGRID_MAINTENANCE_INTERVAL`, `OFFGRID_MAINTENANCE_IMPROVE=1`, `NO_COLOR=1`.
+Environment: `OFFGRID_ENDPOINT`, `OFFGRID_MODEL`, `OFFGRID_API_KEY`, `OFFGRID_TEMPERATURE`, `OFFGRID_MAX_TOKENS`, `OFFGRID_MAX_TURNS`, `OFFGRID_PARALLEL`, `OFFGRID_COMMAND_POLICY`, `OFFGRID_VERIFY`, `OFFGRID_TIMEOUT`, `OFFGRID_OFFLINE=1`, `OFFGRID_NO_MEMORY=1`, `OFFGRID_COUNCIL=1`, `OFFGRID_COUNCIL_PUBLIC=1`, `OFFGRID_COUNCIL_MEMBERS`, `OFFGRID_LIBRARY`, `OFFGRID_RESEARCH_ONLINE=1`, `OFFGRID_RESEARCH_TIMEOUT`, `OFFGRID_RESEARCH_CACHE`, `OFFGRID_RESEARCH_CACHE_TTL`, `OFFGRID_RESEARCH_REFRESH=1`, `OFFGRID_STUDIO_KEY`, `OFFGRID_STUDIO_KEY_FILE`, `OFFGRID_ENDPOINTS`, `OFFGRID_FLEET=1`, `OFFGRID_FLEET_PORT`, `OFFGRID_FLEET_TOKEN`, `OFFGRID_SYNC_PEERS`, `OFFGRID_SYNC_PORT`, `OFFGRID_SYNC_ALLOW_HTTP=1`, `OFFGRID_SYNC_TOKEN`, `OFFGRID_HOUSEHOLD`, `OFFGRID_CARETAKER`, `OFFGRID_CARETAKER_HOUSEHOLD`, `OFFGRID_NO_SCALE=1`, `OFFGRID_CONTEXT`, `OFFGRID_COUNCIL_AUTO=0`, `OFFGRID_SPEAK=1`, `OFFGRID_VOICE`, `OFFGRID_IMPROVE_WHEN_IDLE=1`, `OFFGRID_IMPROVE_IDLE_MINUTES`, `OFFGRID_IMPROVE_RETENTION_DAYS`, `OFFGRID_IMPROVE_KEEP`, `OFFGRID_MAINTENANCE_INTERVAL`, `OFFGRID_MAINTENANCE_IMPROVE=1`, `NO_COLOR=1`.
 
 `-1` on `review_rounds`, `test_fix_rounds`, `review_passes`, `plan_candidates` and `quality_rounds` means "use the effort profile"; any explicit number wins over it. Verification auto-detects `pytest`, `cargo test`, `go test ./...` and `npm test`.
 
@@ -1231,7 +1289,7 @@ an in-memory database through Node's built-in `node:sqlite`.
 
 The suite runs the entire pipeline — planner, coder, tester, reviewer, lead, archivist, verification and the fix loop — against the packaged scripted server (`offgrid/fake_llm.py`), including the no-native-tools fallback path, plus memory ranking, council privacy gates, library indexing and the honesty contract. No downloads, no keys, no GPU.
 
-More documentation: [CONTRIBUTING.md](CONTRIBUTING.md) for development and packaging checks, [SECURITY.md](SECURITY.md) for the threat model and reporting route, [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) for common failures, and [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md) for a release audit.
+More documentation: [CONTRIBUTING.md](CONTRIBUTING.md) for development and packaging checks, [SECURITY.md](SECURITY.md) for the threat model and reporting route, [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) for common failures, [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md) for a release audit, and [docs/ROADMAP.md](docs/ROADMAP.md) for the install-integrity and runtime-update roadmap.
 
 ### Adding a tool
 
@@ -1274,7 +1332,7 @@ result, so a badge that stopped updating does not keep looking green.
 - Prebuilt llama.cpp builds are per-platform; a USB stick built on x86-64 Linux will not run on an Apple Silicon laptop. Run the builder once per platform, or install Ollama on the target.
 - The security review is a finite checklist, not a proof. It cannot see a secret computed at runtime, and it does not watch the network.
 - Full-disk encryption remains an OS operation. OffGrid encrypts chosen files and folders only, and cannot erase their plaintext.
-- `--speak` is output only. It uses the OS voice; microphone input needs a local speech-to-text model that is not bundled.
+- `--speak` is output only. It uses the OS voice. For microphone input, `--voice-chat` needs a local speech-to-text model; Windows SAPI is built in, while Linux and macOS need a local Whisper/whisper.cpp install, and no speech model is bundled.
 - Self-improvement is gated but still model-generated. Review the diff; snapshots cover only the files in the request and are not a substitute for git or a full backup.
 - The server maintenance loop is not a process supervisor and does not expose an HTTP service. Run it under systemd or your existing supervisor; it only prunes old terminal request snapshots and never applies code.
 

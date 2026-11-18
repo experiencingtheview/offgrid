@@ -202,6 +202,48 @@ if the app still refuses them, explicitly allow the extracted folder in Windows
 Security. Turning Smart App Control off is not reversible without resetting
 Windows, so try unblocking first.
 
+## Send Windows first-run diagnostics
+
+If `OffGrid.bat` does not reach the setup page, especially on a PC without
+Python, extract the whole zip and double-click:
+
+```console
+scripts\windows_diagnostics.bat
+```
+
+It writes a zip under `%TEMP%` and prints its path. Attach that zip to your
+report. It starts a setup run, records it, then stops that run so the log is
+complete; run `OffGrid.bat` again to continue setup. It records:
+
+- launcher and bootstrap stdout/stderr;
+- whether the setup page answered, its stage, message and error;
+- Mark-of-the-Web on the extracted launchers, and on the downloaded zip when
+  you pass it;
+- SmartScreen and Smart App Control settings;
+- whether `runtime\python\python.exe` appeared and can run.
+
+The diagnostic needs no Python and uploads nothing. It does not include the
+model or runtime. If you still have the downloaded zip, pass its path so its
+blocked state is recorded too:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\windows_diagnostics.ps1 -DownloadedZip "$env:USERPROFILE\Downloads\offgrid-portable.zip"
+```
+
+Add `-Unblock` to remove the Mark-of-the-Web from the zip and extracted files
+before trying setup; the report records the state before and after. The default
+setup wait is 5 minutes; add `-TimeoutSeconds 900` on a slow connection. If Windows
+blocks the diagnostic script itself, run this once from a Command Prompt in the
+extracted folder:
+
+```console
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Unblock-File -LiteralPath '.\scripts\windows_diagnostics.ps1'; & '.\scripts\windows_diagnostics.ps1'"
+```
+
+If the script cannot create the zip, attach the files in the folder it prints.
+If the setup window closes before the page opens, also run `OffGrid.bat` from a
+Command Prompt in the extracted folder and include that window's text.
+
 ## `--speak` is silent
 
 OffGrid uses a voice that is already installed; it does not bundle a TTS
@@ -223,7 +265,12 @@ Add-Type -AssemblyName System.Speech
 
 If `--voice` names a voice the engine does not have, the run continues and
 prints one warning. Omit `--voice` to use the system default. `--speak` only
-reads responses aloud; microphone input is not implemented.
+reads responses aloud. For microphone input, use `offgrid chat --voice-chat`:
+Windows uses the built-in System.Speech recognizer; Linux and macOS also need a
+local `whisper` or `whisper.cpp` command, a local model (`--stt-model`), and
+`arecord`, `ffmpeg` or SoX. A custom recognizer can be supplied with
+`--stt-command`; without one, chat falls back to the keyboard and reports the
+missing piece once.
 
 ## A self-improvement request is waiting or broke the workspace
 

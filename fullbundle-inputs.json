@@ -1,0 +1,96 @@
+{
+  "schema": "offgrid.fullbundle-inputs/1",
+  "description": "Synthetic, byte-pinned inputs for the full-bundle reproducibility gate. These are not production runtimes or model weights.",
+  "python": {
+    "linux-x64": {
+      "file": "python.tar.gz",
+      "path": "tests/fixtures/fullbundle/python.tar.gz",
+      "sha256": "28e97779a36d47673df39d0fe0b7ba4aac55dca96dbcf930568f96dabc505942",
+      "size": 124,
+      "version": "cpython-3.12-fixture"
+    },
+    "linux-arm64": {
+      "file": "python.tar.gz",
+      "path": "tests/fixtures/fullbundle/python.tar.gz",
+      "sha256": "28e97779a36d47673df39d0fe0b7ba4aac55dca96dbcf930568f96dabc505942",
+      "size": 124,
+      "version": "cpython-3.12-fixture"
+    },
+    "darwin-x64": {
+      "file": "python.tar.gz",
+      "path": "tests/fixtures/fullbundle/python.tar.gz",
+      "sha256": "28e97779a36d47673df39d0fe0b7ba4aac55dca96dbcf930568f96dabc505942",
+      "size": 124,
+      "version": "cpython-3.12-fixture"
+    },
+    "darwin-arm64": {
+      "file": "python.tar.gz",
+      "path": "tests/fixtures/fullbundle/python.tar.gz",
+      "sha256": "28e97779a36d47673df39d0fe0b7ba4aac55dca96dbcf930568f96dabc505942",
+      "size": 124,
+      "version": "cpython-3.12-fixture"
+    },
+    "windows-x64": {
+      "file": "python-windows.zip",
+      "path": "tests/fixtures/fullbundle/python-windows.zip",
+      "sha256": "fd9deb1bbbece437a266d6f62c6217df94fb6a270b38c49bbd487a03c5fdfac5",
+      "size": 154,
+      "version": "cpython-3.12-fixture"
+    }
+  },
+  "llama": {
+    "linux-x64": {
+      "file": "llama.zip",
+      "path": "tests/fixtures/fullbundle/llama.zip",
+      "sha256": "2d5b2ff5e88e18b8740010fe48a0cd941f353807803bb330c362346cab6309cf",
+      "size": 139,
+      "version": "llama.cpp-fixture"
+    },
+    "linux-arm64": {
+      "file": "llama.zip",
+      "path": "tests/fixtures/fullbundle/llama.zip",
+      "sha256": "2d5b2ff5e88e18b8740010fe48a0cd941f353807803bb330c362346cab6309cf",
+      "size": 139,
+      "version": "llama.cpp-fixture"
+    },
+    "darwin-x64": {
+      "file": "llama.zip",
+      "path": "tests/fixtures/fullbundle/llama.zip",
+      "sha256": "2d5b2ff5e88e18b8740010fe48a0cd941f353807803bb330c362346cab6309cf",
+      "size": 139,
+      "version": "llama.cpp-fixture"
+    },
+    "darwin-arm64": {
+      "file": "llama.zip",
+      "path": "tests/fixtures/fullbundle/llama.zip",
+      "sha256": "2d5b2ff5e88e18b8740010fe48a0cd941f353807803bb330c362346cab6309cf",
+      "size": 139,
+      "version": "llama.cpp-fixture"
+    },
+    "windows-x64": {
+      "file": "llama-windows.zip",
+      "path": "tests/fixtures/fullbundle/llama-windows.zip",
+      "sha256": "1e8fe4e7d279f147a53fc1c6a69be9b6f7c54f5c6087d38adc6af3a258527e5d",
+      "size": 156,
+      "version": "llama.cpp-fixture"
+    },
+    "windows-arm64": {
+      "file": "llama-windows.zip",
+      "path": "tests/fixtures/fullbundle/llama-windows.zip",
+      "sha256": "1e8fe4e7d279f147a53fc1c6a69be9b6f7c54f5c6087d38adc6af3a258527e5d",
+      "size": 156,
+      "version": "llama.cpp-fixture"
+    }
+  },
+  "models": {
+    "fixture": {
+      "file": "fixture.gguf",
+      "path": "tests/fixtures/fullbundle/fixture.gguf",
+      "sha256": "2ef9fa98d8c1f16cea08c52f1214eff079914b81d9f1915eb532aacf05975c43",
+      "size": 48,
+      "gb": 0.0001,
+      "ram": "any",
+      "note": "tiny deterministic GGUF for the reproducibility gate"
+    }
+  }
+}

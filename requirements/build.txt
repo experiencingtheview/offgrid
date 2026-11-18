@@ -1,0 +1,5 @@
+# Exact tools used by scripts/reproducible_wheel.py and the package CI job.
+# Keep these in sync with the version check in that script.
+build==1.4.4
+setuptools==80.9.0
+wheel==0.48.0

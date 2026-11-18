@@ -35,6 +35,7 @@ import json
 import os
 import platform
 import re
+import shlex
 import shutil
 import tempfile
 import uuid
@@ -57,6 +58,8 @@ MAX_REASON = 500
 MAX_RECOVERY_BYTES = 256 * 1024
 MAX_STATE_BYTES = 256 * 1024
 MAX_SUMS_BYTES = 8 * 1024 * 1024
+LOW_FREE_SPACE_MARGIN = 64 * 1024 * 1024
+READ_ONLY_MOUNT_FLAG = getattr(os, "ST_RDONLY", 0)
 CREATED_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 HASH_RE = re.compile(r"^[0-9a-f]{64}$")
 SUMS_RE = re.compile(r"^([0-9a-f]{64})  (.+)$")
@@ -256,8 +259,6 @@ class RecoveryRestoreReport:
     lineage: str = ""
     lineage_reason: str = ""
     confirmation_required: bool = False
-    destination_newer: bool = False
-    destination_older: bool = False
 
     @property
     def ok(self) -> bool:
@@ -280,8 +281,6 @@ class RecoveryRestoreReport:
             "lineage": self.lineage,
             "lineage_reason": self.lineage_reason,
             "confirmation_required": self.confirmation_required,
-            "destination_newer": self.destination_newer,
-            "destination_older": self.destination_older,
         }
 
 
@@ -297,8 +296,6 @@ class RecoveryReadinessReport:
     lineage: str = ""
     lineage_reason: str = ""
     confirmation_required: bool = False
-    destination_newer: bool = False
-    destination_older: bool = False
 
     @property
     def ok(self) -> bool:
@@ -314,8 +311,6 @@ class RecoveryReadinessReport:
             "lineage": self.lineage,
             "lineage_reason": self.lineage_reason,
             "confirmation_required": self.confirmation_required,
-            "destination_newer": self.destination_newer,
-            "destination_older": self.destination_older,
         }
         if self.report is not None:
             payload.update(
@@ -385,7 +380,6 @@ class RecoveryRestorePlan:
     reason: str
     file_restore: bool = False
     overwrite: bool = False
-    force: bool = False
     drift: Tuple[str, ...] = ()
     affected_files: Tuple[RestorePlanFile, ...] = ()
     preserved_state: Tuple[str, ...] = ()
@@ -394,17 +388,17 @@ class RecoveryRestorePlan:
     lineage: str = ""
     lineage_reason: str = ""
     confirmation_required: bool = False
-    destination_newer: bool = False
-    destination_older: bool = False
+    confirmation_supplied: bool = False
     report: Optional[RecoveryReport] = None
     plan_schema: str = PLAN_SCHEMA
     plan_id: str = ""
     blockers: Tuple[str, ...] = ()
     warnings: Tuple[str, ...] = ()
+    archive_fingerprint: str = ""
     destination_fingerprint: str = ""
     safety_snapshot: str = ""
     safety_generation: int = 0
-    safety_snapshot_protected: bool = False
+    undo_command: str = ""
     available_bytes: int = 0
     required_bytes: int = 0
     artifact_platform: str = ""
@@ -417,18 +411,8 @@ class RecoveryRestorePlan:
         return self.ready
 
     @property
-    def force_required(self) -> bool:
-        """Recovery replacement is transactional, so --force is optional."""
-
-        return False
-
-    @property
-    def force_status(self) -> str:
-        if not self.overwrite:
-            return "not needed"
-        if self.force:
-            return "supplied"
-        return "not required; existing destination will be replaced"
+    def safety_snapshot_planned(self) -> bool:
+        return bool(self.safety_snapshot)
 
     def as_dict(self) -> Dict[str, Any]:
         payload: Dict[str, Any] = {
@@ -440,9 +424,6 @@ class RecoveryRestorePlan:
             "destination": str(self.destination),
             "file_restore": self.file_restore,
             "overwrite": self.overwrite,
-            "force": self.force,
-            "force_required": self.force_required,
-            "force_status": self.force_status,
             "drift": list(self.drift),
             "affected_files": [item.as_dict() for item in self.affected_files],
             "preserved_state": list(self.preserved_state),
@@ -451,16 +432,17 @@ class RecoveryRestorePlan:
             "lineage": self.lineage,
             "lineage_reason": self.lineage_reason,
             "confirmation_required": self.confirmation_required,
-            "destination_newer": self.destination_newer,
-            "destination_older": self.destination_older,
+            "confirmation_supplied": self.confirmation_supplied,
             "plan_schema": self.plan_schema,
             "plan_id": self.plan_id,
             "blockers": list(self.blockers),
             "warnings": list(self.warnings),
+            "archive_fingerprint": self.archive_fingerprint,
             "destination_fingerprint": self.destination_fingerprint,
             "safety_snapshot": self.safety_snapshot,
+            "safety_snapshot_planned": self.safety_snapshot_planned,
             "safety_generation": self.safety_generation,
-            "safety_snapshot_protected": self.safety_snapshot_protected,
+            "undo_command": self.undo_command,
             "available_bytes": self.available_bytes,
             "required_bytes": self.required_bytes,
             "artifact_platform": self.artifact_platform,
@@ -488,34 +470,23 @@ class _RestoreLineage:
 
     relation: str
     reason: str
-    confirmation_required: bool
-    destination_newer: bool = False
-    destination_older: bool = False
-    archive_install_id: str = ""
-    destination_install_id: str = ""
-    archive_version: str = ""
-    destination_version: str = ""
-    archive_created: str = ""
-    destination_created: str = ""
 
+    @property
+    def confirmation_required(self) -> bool:
+        return self.relation not in {"absent", "same"}
 
-def _lineage_fields(lineage: Optional[_RestoreLineage]) -> Dict[str, Any]:
-    """Flatten a lineage decision for public reports and plans."""
-    if lineage is None:
+    def confirmation_blocker(self, confirm: bool) -> str:
+        """Return the failure message when confirmation is still required."""
+        if confirm or not self.confirmation_required:
+            return ""
+        return "restore requires explicit confirmation: " + self.reason
+
+    def as_fields(self) -> Dict[str, Any]:
         return {
-            "lineage": "",
-            "lineage_reason": "",
-            "confirmation_required": False,
-            "destination_newer": False,
-            "destination_older": False,
+            "lineage": self.relation,
+            "lineage_reason": self.reason,
+            "confirmation_required": self.confirmation_required,
         }
-    return {
-        "lineage": lineage.relation,
-        "lineage_reason": lineage.reason,
-        "confirmation_required": lineage.confirmation_required,
-        "destination_newer": lineage.destination_newer,
-        "destination_older": lineage.destination_older,
-    }
 
 
 @dataclass(frozen=True)
@@ -528,9 +499,13 @@ class _RestorePreflight:
     target: Path
     pyz: Path
     file_restore: bool
+    lineage: _RestoreLineage
     missing_assets: Tuple[str, ...] = ()
     asset_source: Optional[Path] = None
-    lineage: Optional[_RestoreLineage] = None
+    plan_blockers: Tuple[str, ...] = ()
+    plan_warnings: Tuple[str, ...] = ()
+    available_bytes: int = 0
+    required_bytes: int = 0
 
 
 def recovery_readiness(
@@ -542,12 +517,12 @@ def recovery_readiness(
 ) -> RecoveryReadinessReport:
     """Verify *archive* and report whether it can restore *destination*.
 
-    This is read-only. It performs the same destination, lineage and
-    required-asset checks that :func:`restore_recovery_archive` will perform,
-    including an optional explicit *asset_source*, without creating or
-    replacing anything.  When the destination is newer, older or from a
-    different install lineage, *confirm* must be true for the report to be
-    ready.
+    This is read-only. It performs the same destination, lineage, free-space,
+    writability, mount and pending-journal checks that
+    :func:`restore_recovery_archive` will perform, including an optional
+    explicit *asset_source*, without creating or replacing anything.  When the
+    destination is newer, older or from a different install lineage, *confirm*
+    must be true for the report to be ready.
     """
     archive_path = Path(archive).expanduser()
     target_hint = (
@@ -577,19 +552,16 @@ def recovery_readiness(
             f"{preflight.asset_source}"
         )
     lineage = preflight.lineage
-    ready = True
-    if lineage is not None and lineage.confirmation_required and not confirm:
-        ready = False
-        reason = (
-            "restore requires explicit confirmation: " + lineage.reason
-        )
+    blocker = lineage.confirmation_blocker(confirm)
+    if not blocker and preflight.plan_blockers:
+        blocker = preflight.plan_blockers[0]
     return RecoveryReadinessReport(
         archive=preflight.verified.path,
         destination=preflight.target,
-        ready=ready,
-        reason=reason,
+        ready=not blocker,
+        reason=blocker or reason,
         report=preflight.verified,
-        **_lineage_fields(lineage),
+        **lineage.as_fields(),
     )
 
 
@@ -597,7 +569,6 @@ def recovery_restore_plan(
     archive: Path,
     destination: Optional[Path] = None,
     *,
-    force: bool = False,
     asset_source: Optional[Path] = None,
     confirm: bool = False,
 ) -> RecoveryRestorePlan:
@@ -606,8 +577,10 @@ def recovery_restore_plan(
     The plan uses the same preflight as :func:`restore_recovery_archive`, so
     a rejected plan means the real restore would reject the destination too.
     An unmanaged, newer, older or different-lineage destination is reported as
-    not ready unless *confirm* is true.  Hashing and metadata inspection are
-    read-only.
+    not ready unless *confirm* is true.  Free space, destination and state
+    writability, read-only mounts and pending transaction journals are
+    inspected and reported separately as blockers and warnings.  Hashing and
+    metadata inspection are read-only.
     The returned ``plan_id`` can be supplied to
     :func:`restore_recovery_archive` as ``expect_plan`` to ensure the state
     reviewed by the operator is still the state being restored.
@@ -640,20 +613,19 @@ def recovery_restore_plan(
             ready=False,
             reason=str(exc),
             overwrite=target_hint.exists() or target_hint.is_symlink(),
-            force=force,
             asset_source=(
                 str(Path(asset_source).expanduser()) if asset_source else ""
             ),
             report=verified,
             blockers=(str(exc),),
+            confirmation_supplied=bool(confirm),
+            archive_fingerprint=(
+                _plan_archive_fingerprint(verified.path) if verified else ""
+            ),
         )
         return replace(plan, plan_id=_restore_plan_id(plan))
 
-    return _build_restore_plan(
-        preflight,
-        force=force,
-        confirm=confirm,
-    )
+    return _build_restore_plan(preflight, confirm=confirm)
 
 
 def _plan_archive_entries(
@@ -743,13 +715,14 @@ def _plan_affected_files(
         )
 
     if not preflight.file_restore:
+        planned = {item.path for item in result}
         current_manifest = _plan_current_manifest(target, False)
         if current_manifest is not None:
             for entry in current_manifest.get("files") or []:
                 if not isinstance(entry, dict):
                     continue
                 relative = str(entry.get("path") or "")
-                if not relative or relative in archived:
+                if not relative or relative in archived or relative in planned:
                     continue
                 result.append(
                     RestorePlanFile(
@@ -760,6 +733,42 @@ def _plan_affected_files(
                         executable=bool(entry.get("executable")),
                     )
                 )
+                planned.add(relative)
+        if preflight.lineage.relation in {"unmanaged", "unknown"}:
+            # Without usable install metadata there is no manifest to compare
+            # with, so enumerate the destination itself. Every existing path is
+            # either replaced by an archive entry, preserved as app state, or
+            # removed by the transaction's whole-tree activation. Show the last
+            # group explicitly instead of silently dropping it from the plan.
+            preserved_prefixes = (".offgrid/", "models/", "runtime/")
+            preserved_names = {
+                name
+                for name in ("config.json", "MODEL.txt")
+                if name not in archived
+            }
+            for path in sorted(target.rglob("*")):
+                relative = path.relative_to(target).as_posix()
+                if relative in archived or relative in planned:
+                    continue
+                if path.is_dir() and not path.is_symlink():
+                    continue
+                if relative.startswith(preserved_prefixes):
+                    continue
+                if relative in preserved_names:
+                    continue
+                try:
+                    size = path.lstat().st_size
+                except OSError:
+                    size = 0
+                result.append(
+                    RestorePlanFile(
+                        path=relative,
+                        action="remove",
+                        kind="symlink" if path.is_symlink() else "file",
+                        size=size,
+                    )
+                )
+                planned.add(relative)
     result.sort(key=lambda item: item.path)
     return tuple(result)
 
@@ -960,22 +969,42 @@ def _plan_drift(target: Path, file_restore: bool) -> Tuple[str, ...]:
     return tuple(report.errors)
 
 
-def _restore_plan_id(plan: RecoveryRestorePlan) -> str:
-    """Return a stable identifier for the reviewed plan content.
+def _plan_archive_fingerprint(root: Path) -> str:
+    """Hash the canonical archive inventory that was just verified.
 
-    Free-space numbers and the free-space warning are deliberately excluded:
-    available disk space changes constantly and must not make an otherwise
-    identical reviewed plan look stale.  Other warnings, blockers, hashes and
-    destination identity are included.
+    ``SHA256SUMS`` lists every other archive file and its digest, so the
+    canonicalized entries identify the archive contents independently of its
+    path.  Verification has already checked each listed file against them.
     """
-    payload = plan.as_dict()
-    payload.pop("plan_id", None)
-    payload.pop("available_bytes", None)
-    payload["warnings"] = [
-        warning
-        for warning in payload.get("warnings", [])
-        if not warning.startswith("low free space:")
-    ]
+    try:
+        entries = sorted(
+            f"{digest}  {relative}"
+            for digest, relative in _parse_sums(Path(root) / SUMS_NAME)
+        )
+    except (OSError, RecoveryError):
+        return "unreadable"
+    return hashlib.sha256("\n".join(entries).encode("ascii")).hexdigest()
+
+
+def _restore_plan_id(plan: RecoveryRestorePlan) -> str:
+    """Return a stable identifier for the restore the operator reviewed.
+
+    Only inputs that can change the restored result are included.  Confirmation
+    and --force are authorization flags, while free-space readings and other
+    diagnostics are volatile; none of them may make an otherwise identical
+    plan look stale.
+    """
+    payload = {
+        "plan_schema": plan.plan_schema,
+        "archive": str(plan.archive),
+        "archive_fingerprint": plan.archive_fingerprint,
+        "destination": str(plan.destination),
+        "destination_fingerprint": plan.destination_fingerprint,
+        "file_restore": plan.file_restore,
+        "asset_source": plan.asset_source,
+        "affected_files": [item.as_dict() for item in plan.affected_files],
+        "required_assets": [item.as_dict() for item in plan.required_assets],
+    }
     return hashlib.sha256(_json_bytes(payload)).hexdigest()[:32]
 
 
@@ -1045,7 +1074,7 @@ def _plan_destination_fingerprint(
 
 def _plan_safety_snapshot(
     preflight: _RestorePreflight,
-) -> Tuple[str, int, bool]:
+) -> Tuple[str, int]:
     """Return the safety snapshot a restore would create, if any."""
     from . import install_transaction
 
@@ -1055,10 +1084,26 @@ def _plan_safety_snapshot(
             file_restore=preflight.file_restore,
         )
     except (install_transaction.InstallError, OSError):
-        return "", 0, False
-    if not snapshot.path:
-        return "", 0, False
-    return snapshot.path, snapshot.generation, True
+        return "", 0
+    return snapshot.path, snapshot.generation
+
+
+def _undo_restore_command(snapshot: str, destination: Path) -> str:
+    """Return a shell-safe command that restores the planned snapshot."""
+    args = [
+        "offgrid",
+        "protect",
+        "--recover",
+        snapshot,
+        "--out",
+        str(destination),
+        "--force",
+        "--confirm",
+    ]
+    if os.name == "nt":
+        # cmd.exe and PowerShell both understand double-quoted arguments.
+        return " ".join('"' + arg.replace('"', '\\"') + '"' for arg in args)
+    return shlex.join(args)
 
 
 def _current_platform_slug() -> str:
@@ -1076,44 +1121,180 @@ def _current_platform_slug() -> str:
     return f"{system}-{machine}"
 
 
-def _plan_required_bytes(preflight: _RestorePreflight) -> int:
-    """Estimate staging plus safety-snapshot space for the plan."""
-    app_bytes = max(0, int(preflight.verified.bytes))
-    return app_bytes * 2
+def _nearest_existing_ancestor(path: Path) -> Optional[Path]:
+    """Return the closest existing path to *path*, or None at the root."""
+    try:
+        candidate = Path(path).expanduser()
+        if not candidate.is_absolute():
+            candidate = Path.cwd() / candidate
+        candidate = Path(os.path.abspath(str(candidate)))
+        while True:
+            if candidate.exists() or candidate.is_symlink():
+                return candidate
+            parent = candidate.parent
+            if parent == candidate:
+                return None
+            candidate = parent
+    except (OSError, RuntimeError, ValueError):
+        return None
 
 
-def _plan_feasibility_warnings(
-    preflight: _RestorePreflight,
-    *,
-    available_bytes: int,
-    required_bytes: int,
-) -> List[str]:
-    warnings: List[str] = []
-    if required_bytes > 0 and available_bytes > 0 and available_bytes < required_bytes:
-        warnings.append(
-            "low free space: restore may need about "
-            f"{required_bytes} bytes but only {available_bytes} are available"
+def _read_only_mount(path: Path) -> bool:
+    """Report whether the filesystem containing *path* is mounted read-only.
+
+    ``os.access`` can still report a directory as writable for a privileged
+    process on a read-only mount, so consult the mount flags when the platform
+    exposes them.
+    """
+    statvfs = getattr(os, "statvfs", None)
+    flag = int(READ_ONLY_MOUNT_FLAG or 0)
+    if statvfs is None or flag <= 0:
+        return False
+    probe = _nearest_existing_ancestor(path)
+    if probe is None:
+        return False
+    try:
+        return bool(int(statvfs(probe).f_flag) & flag)
+    except (AttributeError, OSError, TypeError, ValueError):
+        return False
+
+
+def _location_write_problem(path: Path, label: str) -> str:
+    """Return a blocker when *path* cannot be changed, otherwise empty."""
+    probe = _nearest_existing_ancestor(path)
+    if probe is None:
+        return f"{label} does not exist: {path}"
+    if _read_only_mount(path):
+        return f"{label} is on a read-only filesystem: {path}"
+    if probe.is_dir():
+        writable = os.access(probe, os.W_OK)
+    else:
+        writable = os.access(probe, os.W_OK) and os.access(
+            probe.parent, os.W_OK
         )
+    if not writable:
+        return f"{label} is not writable: {path}"
+    return ""
+
+
+def _storage_plan_checks(
+    target: Path,
+    file_restore: bool,
+    *,
+    app_bytes: int,
+) -> Tuple[List[str], List[str], int, int]:
+    """Check storage, mounts and interrupted transactions without writing."""
     from . import install_transaction
 
+    blockers: List[str] = []
+    warnings: List[str] = []
+
+    def add_blocker(message: str) -> None:
+        if message and message not in blockers:
+            blockers.append(message)
+
+    parent = target.parent
+    if not parent.exists():
+        add_blocker(f"destination parent does not exist: {parent}")
+    elif not parent.is_dir():
+        add_blocker(f"destination parent is not a directory: {parent}")
+    else:
+        add_blocker(_location_write_problem(parent, "destination parent"))
+    if target.exists() or target.is_symlink():
+        add_blocker(_location_write_problem(target, "destination"))
+
+    paths = None
     try:
-        journal = install_transaction.transaction_paths(
-            preflight.target
-        ).journal
-        if journal.exists() or journal.is_symlink():
-            warnings.append(
-                "a pending install transaction journal exists; the restore "
-                "will reconcile it before changing the destination"
+        paths = install_transaction.transaction_paths(target)
+    except (install_transaction.InstallError, OSError, ValueError) as exc:
+        add_blocker(f"could not inspect install transaction state: {exc}")
+
+    if paths is not None:
+        if paths.root.exists() or paths.root.is_symlink():
+            if not paths.root.is_dir():
+                add_blocker(
+                    "install transaction directory is not a directory: "
+                    f"{paths.root}"
+                )
+            else:
+                add_blocker(
+                    _location_write_problem(
+                        paths.root, "install transaction directory"
+                    )
+                )
+        if file_restore:
+            add_blocker(
+                _location_write_problem(
+                    paths.state_dir, "install state directory"
+                )
             )
-    except (install_transaction.InstallError, OSError, ValueError):
-        pass
-    return warnings
+            state_file = paths.state_dir / STATE_NAME
+        else:
+            state_file = target / STATE_NAME
+        if state_file.exists() or state_file.is_symlink():
+            add_blocker(
+                _location_write_problem(state_file, "install state file")
+            )
+
+        lock = paths.lock
+        if lock.exists() or lock.is_symlink():
+            if lock.is_symlink() or not install_transaction._stale_lock(lock):
+                add_blocker(
+                    "another install transaction is active for this "
+                    f"destination; wait for it to finish: {lock}"
+                )
+
+        journal = paths.journal
+        try:
+            if journal.exists() or journal.is_symlink():
+                try:
+                    payload = install_transaction._load_recovery_journal(paths)
+                    if payload is not None:
+                        validated = install_transaction._validated_recovery_journal(
+                            target, paths, payload
+                        )
+                        status = str(validated.get("status") or "unknown")
+                        warnings.append(
+                            "a pending install transaction journal exists "
+                            f"(status {status}); the restore will reconcile it "
+                            f"before changing the destination: {journal}"
+                        )
+                except install_transaction.InstallError as exc:
+                    add_blocker(
+                        "pending install transaction journal cannot be "
+                        f"reconciled: {exc}"
+                    )
+        except OSError as exc:
+            add_blocker(
+                f"could not inspect the pending install transaction: {exc}"
+            )
+
+    required_bytes = max(0, int(app_bytes)) * 2
+    available_bytes = 0
+    measured = False
+    try:
+        available_bytes = int(shutil.disk_usage(parent).free)
+        measured = True
+    except OSError as exc:
+        warnings.append(f"could not measure free space for {parent}: {exc}")
+    if measured and required_bytes > 0:
+        if available_bytes < required_bytes:
+            blockers.append(
+                "insufficient free space: restore may need about "
+                f"{required_bytes} bytes but only {available_bytes} are available"
+            )
+        elif available_bytes - required_bytes < LOW_FREE_SPACE_MARGIN:
+            warnings.append(
+                "low free space: restore may need about "
+                f"{required_bytes} bytes and only {available_bytes} are available; "
+                "keep extra room for the safety snapshot"
+            )
+    return blockers, warnings, available_bytes, required_bytes
 
 
 def _build_restore_plan(
     preflight: _RestorePreflight,
     *,
-    force: bool,
     confirm: bool,
 ) -> RecoveryRestorePlan:
     """Build the read-only plan shared by preview and apply validation."""
@@ -1137,19 +1318,12 @@ def _build_restore_plan(
     if missing_assets and asset_source_root is None:
         blockers.append(reason)
     lineage = preflight.lineage
-    if (
-        lineage is not None
-        and lineage.confirmation_required
-        and not confirm
-    ):
-        blockers.append(
-            "restore requires explicit confirmation: " + lineage.reason
-        )
-    if not os.access(target.parent, os.W_OK):
-        blockers.append(f"destination parent is not writable: {target.parent}")
-    if target.exists() and not preflight.file_restore:
-        if not os.access(target, os.W_OK):
-            blockers.append(f"destination is not writable: {target}")
+    blocker = lineage.confirmation_blocker(confirm)
+    if blocker:
+        blockers.append(blocker)
+    for storage_blocker in preflight.plan_blockers:
+        if storage_blocker not in blockers:
+            blockers.append(storage_blocker)
     ready = not blockers
     if blockers:
         reason = blockers[0]
@@ -1167,8 +1341,9 @@ def _build_restore_plan(
         artifact = {}
     artifact_platform = str(artifact.get("platform") or "")
     current_platform = _current_platform_slug()
-    safety_path, safety_generation, safety_protected = _plan_safety_snapshot(
-        preflight
+    safety_path, safety_generation = _plan_safety_snapshot(preflight)
+    undo_command = (
+        _undo_restore_command(safety_path, target) if safety_path else ""
     )
     existing_app_sha256 = ""
     existing_app_size = 0
@@ -1183,22 +1358,19 @@ def _build_restore_plan(
         except OSError:
             existing_app_size = 0
 
-    try:
-        available_bytes = int(shutil.disk_usage(target.parent).free)
-    except OSError:
-        available_bytes = 0
-    required_bytes = _plan_required_bytes(preflight)
+    available_bytes = preflight.available_bytes
+    required_bytes = preflight.required_bytes
 
-    warnings: List[str] = []
-    if lineage is not None and lineage.relation in {"unmanaged", "unknown"}:
+    warnings: List[str] = list(preflight.plan_warnings)
+    if lineage.relation in {"unmanaged", "unknown"}:
         warnings.append(
             "destination has no managed install metadata; existing app files "
             "may be replaced without an install-history safety check"
         )
-    if not safety_protected and target.exists():
+    if not safety_path and target.exists():
         warnings.append(
-            "restore will not create a recovery safety snapshot because the "
-            "current destination is not a reusable managed install"
+            "no recovery safety snapshot could be planned for this restore; "
+            "the current destination may not be a reusable managed install"
         )
     if (
         artifact_platform
@@ -1210,14 +1382,6 @@ def _build_restore_plan(
             f"archive targets {artifact_platform}, but this device is "
             f"{current_platform}"
         )
-    warnings.extend(
-        _plan_feasibility_warnings(
-            preflight,
-            available_bytes=available_bytes,
-            required_bytes=required_bytes,
-        )
-    )
-
     plan = RecoveryRestorePlan(
         archive=preflight.verified.path,
         destination=target,
@@ -1225,7 +1389,6 @@ def _build_restore_plan(
         reason=reason,
         file_restore=preflight.file_restore,
         overwrite=target.exists() or target.is_symlink(),
-        force=force,
         drift=_plan_drift(target, preflight.file_restore),
         affected_files=_plan_affected_files(preflight),
         preserved_state=_plan_preserved_state(
@@ -1238,21 +1401,23 @@ def _build_restore_plan(
         ),
         asset_source=str(asset_source_root or ""),
         report=preflight.verified,
+        confirmation_supplied=bool(confirm),
         blockers=tuple(blockers),
         warnings=tuple(warnings),
+        archive_fingerprint=_plan_archive_fingerprint(preflight.verified.path),
         destination_fingerprint=_plan_destination_fingerprint(
             target, preflight.file_restore
         ),
         safety_snapshot=safety_path,
         safety_generation=safety_generation,
-        safety_snapshot_protected=safety_protected,
+        undo_command=undo_command,
         available_bytes=available_bytes,
         required_bytes=required_bytes,
         artifact_platform=artifact_platform,
         current_platform=current_platform,
         existing_app_sha256=existing_app_sha256,
         existing_app_size=existing_app_size,
-        **_lineage_fields(lineage),
+        **lineage.as_fields(),
     )
     return replace(plan, plan_id=_restore_plan_id(plan))
 
@@ -2458,127 +2623,88 @@ def _current_install_metadata(
     return state, manifest, ""
 
 
-def _state_timestamp(state: Mapping[str, Any]) -> str:
-    return str(state.get("updated") or state.get("created") or "")
+def _recovery_generation(state: Mapping[str, Any]) -> Optional[int]:
+    """Return the committed install generation, or None when unavailable."""
+    try:
+        generation = int(state.get("recovery_generation") or 0)
+    except (TypeError, ValueError):
+        return None
+    return generation if generation >= 0 else None
+
+
+def _previous_install_id(state: Mapping[str, Any]) -> str:
+    previous = state.get("previous_install")
+    return (
+        str(previous.get("install_id") or "")
+        if isinstance(previous, Mapping)
+        else ""
+    )
 
 
 def _restore_lineage(
     root: Path,
-    payload: Mapping[str, Any],
-    manifest: Mapping[str, Any],
     target: Path,
     file_restore: bool,
 ) -> _RestoreLineage:
     """Compare destination install identity with the archived install.
 
-    A destination whose previous install is the archive is newer; a
-    destination that is the archive's previous install is older.  Other
-    install IDs are reported as a different lineage, with a timestamp-derived
-    newer/older hint when both states provide one.  Only same-install restores
-    avoid confirmation; an absent destination is a normal new install, while
-    an unmanaged or unknown destination requires explicit confirmation.
+    A destination whose previous install is the archive is newer; one that is
+    the archive's previous install is older. On one destination, recovery
+    generations extend that relation across two or more installs. Other
+    install IDs are a different lineage. Only a same-install restore avoids
+    confirmation; an absent destination is a normal new install, while an
+    unmanaged or unknown destination requires explicit confirmation.
     """
-    install = payload.get("install")
-    if not isinstance(install, Mapping):
-        install = {}
-    archive_id = str(install.get("install_id") or "")
-    archive_version = str(
-        install.get("version")
-        or (manifest.get("artifact") or {}).get("version")
-        or ""
-    )
-    archive_previous = payload.get("previous_install")
-    if not isinstance(archive_previous, Mapping):
-        archive_previous = {}
-    archive_previous_id = str(archive_previous.get("install_id") or "")
-    try:
-        archive_state = _load_state(root)[1]
-    except (RecoveryError, OSError):
-        archive_state = {}
-    if not archive_previous_id:
-        previous = archive_state.get("previous_install")
-        if isinstance(previous, Mapping):
-            archive_previous_id = str(previous.get("install_id") or "")
-    archive_created = _state_timestamp(archive_state)
+    _, archive_state, archive_id = _load_state(root)
+    archive_previous_id = _previous_install_id(archive_state)
+    archive_destination = str(archive_state.get("destination") or "")
 
     if not target.exists() and not target.is_symlink():
         return _RestoreLineage(
-            relation="absent",
-            reason="destination is absent",
-            confirmation_required=False,
-            archive_install_id=archive_id,
-            archive_version=archive_version,
-            archive_created=archive_created,
+            relation="absent", reason="destination is absent"
         )
 
-    state, current_manifest, problem = _current_install_metadata(
+    state, _manifest, problem = _current_install_metadata(
         target, file_restore
     )
-    if state is None or current_manifest is None:
+    if state is None:
         relation = "unmanaged" if problem == "unmanaged" else "unknown"
         reason = (
             "destination has no managed install metadata"
             if relation == "unmanaged"
             else f"destination lineage is unknown: {problem}"
         )
-        return _RestoreLineage(
-            relation=relation,
-            reason=reason,
-            confirmation_required=True,
-            archive_install_id=archive_id,
-            archive_version=archive_version,
-            archive_created=archive_created,
-        )
+        return _RestoreLineage(relation=relation, reason=reason)
 
     destination_id = str(state.get("install_id") or "")
-    destination_version = str(
-        (current_manifest.get("artifact") or {}).get("version") or ""
-    )
-    destination_created = _state_timestamp(state)
-    previous = state.get("previous_install")
-    destination_previous_id = (
-        str(previous.get("install_id") or "")
-        if isinstance(previous, Mapping)
-        else ""
-    )
-
+    destination = str(state.get("destination") or "")
+    destination_previous_id = _previous_install_id(state)
+    destination_generation = _recovery_generation(state)
+    archive_generation = _recovery_generation(archive_state)
     relation = "different-lineage"
-    destination_newer = False
-    destination_older = False
     if destination_id and destination_id == archive_id:
         relation = "same"
-        reason = "destination is the same install as the archive"
     elif destination_previous_id and destination_previous_id == archive_id:
         relation = "newer"
-        destination_newer = True
-        reason = "destination is newer than the archive"
     elif archive_previous_id and archive_previous_id == destination_id:
         relation = "older"
-        destination_older = True
-        reason = "destination is older than the archive"
-    else:
-        reason = "destination is from a different install lineage"
-        if destination_created and archive_created:
-            if destination_created > archive_created:
-                destination_newer = True
-                reason += "; destination is newer than the archive"
-            elif destination_created < archive_created:
-                destination_older = True
-                reason += "; destination is older than the archive"
-
-    return _RestoreLineage(
-        relation=relation,
-        reason=reason,
-        confirmation_required=relation in {"newer", "older", "different-lineage"},
-        destination_newer=destination_newer,
-        destination_older=destination_older,
-        archive_install_id=archive_id,
-        destination_install_id=destination_id,
-        archive_version=archive_version,
-        destination_version=destination_version,
-        archive_created=archive_created,
-        destination_created=destination_created,
-    )
+    elif (
+        destination
+        and destination == archive_destination
+        and destination_generation is not None
+        and archive_generation is not None
+    ):
+        if destination_generation > archive_generation:
+            relation = "newer"
+        elif destination_generation < archive_generation:
+            relation = "older"
+    reason = {
+        "same": "destination is the same install as the archive",
+        "newer": "destination is newer than the archive",
+        "older": "destination is older than the archive",
+        "different-lineage": "destination is from a different install lineage",
+    }[relation]
+    return _RestoreLineage(relation=relation, reason=reason)
 
 
 def _restore_preflight(
@@ -2655,8 +2781,13 @@ def _restore_preflight(
             "recovery archive contains a directory install; "
             f"destination is a file: {target}"
         )
-    lineage = _restore_lineage(
-        root, payload, manifest, target, file_restore
+    lineage = _restore_lineage(root, target, file_restore)
+    plan_blockers, plan_warnings, available_bytes, required_bytes = (
+        _storage_plan_checks(
+            target,
+            file_restore,
+            app_bytes=verified.bytes,
+        )
     )
     return _RestorePreflight(
         verified=verified,
@@ -2668,6 +2799,10 @@ def _restore_preflight(
         missing_assets=tuple(missing_assets),
         asset_source=asset_source_root,
         lineage=lineage,
+        plan_blockers=tuple(plan_blockers),
+        plan_warnings=tuple(plan_warnings),
+        available_bytes=available_bytes,
+        required_bytes=required_bytes,
     )
 
 
@@ -2864,7 +2999,7 @@ def restore_recovery_archive(
     pyz = preflight.pyz
     file_restore = preflight.file_restore
     lineage = preflight.lineage
-    plan = _build_restore_plan(preflight, force=force, confirm=confirm)
+    plan = _build_restore_plan(preflight, confirm=confirm)
     if expect_plan is not None:
         expected = str(expect_plan).strip()
         if not expected:
@@ -2874,16 +3009,19 @@ def restore_recovery_archive(
                 "recovery plan changed since it was reviewed; run the dry-run "
                 "preview again before restoring"
             )
-        if not plan.ready:
-            raise RecoveryError("recovery plan is not ready: " + plan.reason)
-    if (
-        lineage is not None
-        and lineage.confirmation_required
-        and not confirm
-    ):
+    # A plan blocker is never advisory.  Check it even when the caller did not
+    # supply --expect-plan, before any asset is materialized.
+    if not plan.ready:
+        raise RecoveryError("recovery plan is not ready: " + plan.reason)
+    transaction = install_transaction.transaction_paths(target)
+    if install_transaction._install_lock_active(transaction):
         raise RecoveryError(
-            "restore requires explicit confirmation: " + lineage.reason
+            "another install transaction is active for this destination; "
+            "wait for it to finish before restoring"
         )
+    blocker = lineage.confirmation_blocker(confirm)
+    if blocker:
+        raise RecoveryError(blocker)
 
     try:
         _materialize_recovery_assets(preflight)
@@ -2928,5 +3066,5 @@ def restore_recovery_archive(
         safety_snapshot=installed.recovery_bundle,
         safety_generation=installed.recovery_generation,
         asset_source=str(preflight.asset_source or ""),
-        **_lineage_fields(lineage),
+        **lineage.as_fields(),
     )

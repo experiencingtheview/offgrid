@@ -13,6 +13,8 @@ WORKFLOW = ROOT / ".github" / "workflows" / "release.yml"
 PYPROJECT = ROOT / "pyproject.toml"
 GUARD = ROOT / "scripts" / "check_release_version.py"
 ASSET = "offgrid-portable.zip"
+MANIFEST = "offgrid-release.json"
+SIGNATURE = "offgrid-release.json.sig"
 
 
 def _load_guard():
@@ -39,19 +41,74 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("gh release upload", self.workflow)
         for launcher in ("OffGrid.sh", "OffGrid.command", "OffGrid.bat"):
             self.assertIn(f'"{launcher}"', self.workflow)
+        self.assertIn(MANIFEST, self.workflow)
+        self.assertIn(SIGNATURE, self.workflow)
+
+    def test_the_release_uses_a_commit_derived_epoch_and_double_builds(self):
+        self.assertIn("--print-epoch", self.workflow)
+        self.assertIn('>> "$GITHUB_ENV"', self.workflow)
+        self.assertIn(
+            "scripts/reproducible_portable.py",
+            self.workflow,
+        )
+        self.assertIn("--expected-zip dist/offgrid-portable.zip", self.workflow)
+        self.assertLess(
+            self.workflow.index("--print-epoch"),
+            self.workflow.index("offgrid.cli distribute"),
+        )
+        self.assertLess(
+            self.workflow.index("--expected-zip dist/offgrid-portable.zip"),
+            self.workflow.index("scripts/sign_release.py"),
+        )
+
+    def test_the_release_verifies_the_install_manifest(self):
+        self.assertIn("verify_zip", self.workflow)
+        self.assertIn("install manifest verification failed", self.workflow)
+        self.assertIn("install manifest verified", self.workflow)
+        self.assertLess(
+            self.workflow.index("unzip -t"),
+            self.workflow.index("verify_zip"),
+        )
+        self.assertLess(
+            self.workflow.index("verify_zip"),
+            self.workflow.index("> SHA256SUMS"),
+        )
 
     def test_the_publish_step_confirms_what_it_attached(self):
         # `gh release view` has no `isLatest` field: asking for it fails the job
         # after the upload, so the check stays on fields that exist.
         self.assertNotIn("isLatest", self.workflow)
-        self.assertIn(f"for asset in {ASSET} SHA256SUMS; do", self.workflow)
+        self.assertIn(
+            f"for asset in {ASSET} SHA256SUMS {MANIFEST} {SIGNATURE}; do",
+            self.workflow,
+        )
         self.assertIn("has no $asset attached", self.workflow)
+
+    def test_the_release_requires_a_pinned_signature_before_uploading(self):
+        self.assertIn("scripts/sign_release.py", self.workflow)
+        self.assertIn("OFFGRID_RELEASE_KEY", self.workflow)
+        self.assertIn("scripts/verify_release.py", self.workflow)
+        self.assertIn("refusing to publish an unsigned release", self.workflow)
+        self.assertLess(
+            self.workflow.index("scripts/sign_release.py"),
+            self.workflow.index("scripts/verify_release.py"),
+        )
+        self.assertLess(
+            self.workflow.index("scripts/verify_release.py"),
+            self.workflow.index("gh release create"),
+        )
+        self.assertLess(
+            self.workflow.index("scripts/sign_release.py"),
+            self.workflow.index("> SHA256SUMS"),
+        )
 
     def test_the_checksum_file_is_written_and_checked(self):
         self.assertIn(f"sha256sum {ASSET} > SHA256SUMS", self.workflow)
         self.assertIn("sha256sum --check --strict SHA256SUMS", self.workflow)
-        # Both files travel together, so the checksum cannot describe another zip.
-        self.assertIn(f"dist/{ASSET} dist/SHA256SUMS", self.workflow)
+        # All release files travel together, so the checksum and signature
+        # cannot describe another build than the download.
+        for asset in (ASSET, "SHA256SUMS", MANIFEST, SIGNATURE):
+            self.assertIn(f"dist/{asset}", self.workflow)
         self.assertLess(
             self.workflow.index("> SHA256SUMS"),
             self.workflow.index("gh release create"),

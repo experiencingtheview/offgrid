@@ -2,6 +2,7 @@
 
 import io
 import json
+import shlex
 import shutil
 import tempfile
 import unittest
@@ -374,7 +375,6 @@ class RecoveryCliTests(unittest.TestCase):
         self.assertEqual(payload["archive"], str(archive.resolve()))
         self.assertEqual(payload["destination"], str(target.resolve()))
         self.assertTrue(payload["overwrite"])
-        self.assertFalse(payload["force_required"])
         self.assertEqual(payload["drift"], [])
         self.assertTrue(payload["affected_files"])
         self.assertTrue(
@@ -418,6 +418,203 @@ class RecoveryCliTests(unittest.TestCase):
             )
         )
         self.assertEqual(tree_snapshot(target), before)
+
+    def test_recover_dry_run_reports_safety_snapshot_and_undo_command(self):
+        destination, archive = install_and_archive(self.root)
+        before = tree_snapshot(destination)
+
+        code, output = run_cli(
+            self.root,
+            "--recover",
+            str(archive),
+            "--out",
+            str(destination),
+            "--confirm",
+            "--dry-run",
+            "--json",
+        )
+
+        self.assertEqual(code, 0, output)
+        payload = json.loads(output)
+        self.assertTrue(payload["safety_snapshot_planned"])
+        self.assertTrue(payload["safety_snapshot"])
+        self.assertGreater(payload["safety_generation"], 0)
+        self.assertTrue(payload["undo_command"])
+        self.assertFalse(Path(payload["safety_snapshot"]).exists())
+
+        code, output = run_cli(
+            self.root,
+            "--recover",
+            str(archive),
+            "--out",
+            str(destination),
+            "--confirm",
+            "--dry-run",
+        )
+
+        self.assertEqual(code, 0, output)
+        self.assertIn(
+            f"undo snapshot: {payload['safety_snapshot']} "
+            f"(generation {payload['safety_generation']}",
+            output,
+        )
+        undo_lines = [
+            line for line in output.splitlines() if line.strip().startswith("undo: ")
+        ]
+        self.assertEqual(len(undo_lines), 1, output)
+        argv = shlex.split(undo_lines[0].split("undo: ", 1)[1])
+        self.assertEqual(argv[:3], ["offgrid", "protect", "--recover"])
+        self.assertEqual(argv[3], payload["safety_snapshot"])
+        self.assertEqual(argv[4:6], ["--out", str(destination.resolve())])
+        self.assertEqual(argv[6:], ["--force", "--confirm"])
+        self.assertFalse(Path(payload["safety_snapshot"]).exists())
+        self.assertEqual(tree_snapshot(destination), before)
+
+    def test_recover_dry_run_reports_no_safety_snapshot(self):
+        source, archive = install_and_archive(self.root)
+        target = self.root / "dry-run-assets-only"
+        target.mkdir()
+        shutil.copytree(source / "models", target / "models")
+        shutil.copytree(source / "runtime", target / "runtime")
+        before = tree_snapshot(target)
+
+        code, output = run_cli(
+            self.root,
+            "--recover",
+            str(archive),
+            "--out",
+            str(target),
+            "--confirm",
+            "--dry-run",
+        )
+
+        self.assertEqual(code, 0, output)
+        self.assertIn(
+            "undo snapshot: none (current destination is not reusable)", output
+        )
+        self.assertIn(
+            "undo: not available; no safety snapshot will be created", output
+        )
+        self.assertNotIn("undo: offgrid protect --recover", output)
+        self.assertEqual(tree_snapshot(target), before)
+
+    def test_recover_dry_run_reports_unmanaged_file_fates(self):
+        source, archive = install_and_archive(self.root)
+        target = self.root / "dry-run-unmanaged"
+        target.mkdir()
+        shutil.copytree(source / "models", target / "models")
+        shutil.copytree(source / "runtime", target / "runtime")
+        (target / ".offgrid").mkdir()
+        (target / ".offgrid" / "session-token").write_text(
+            "private", encoding="utf-8"
+        )
+        (target / "offgrid").mkdir()
+        (target / "offgrid" / "cli.py").write_text(
+            "# existing app\n", encoding="utf-8"
+        )
+        (target / "notes.txt").write_text("existing notes\n", encoding="utf-8")
+        before = tree_snapshot(target)
+
+        code, output = run_cli(
+            self.root,
+            "--recover",
+            str(archive),
+            "--out",
+            str(target),
+            "--dry-run",
+            "--json",
+        )
+
+        self.assertEqual(code, 1, output)
+        payload = json.loads(output)
+        self.assertEqual(payload["lineage"], "unmanaged")
+        self.assertTrue(payload["confirmation_required"])
+        self.assertFalse(payload["confirmation_supplied"])
+        actions = {
+            item["path"]: item["action"] for item in payload["affected_files"]
+        }
+        self.assertEqual(actions["offgrid/cli.py"], "replace")
+        self.assertEqual(actions["notes.txt"], "remove")
+        self.assertIn(".offgrid/", payload["preserved_state"])
+        self.assertIn("models/", payload["preserved_state"])
+        self.assertIn("runtime/", payload["preserved_state"])
+        self.assertEqual(tree_snapshot(target), before)
+
+        code, output = run_cli(
+            self.root,
+            "--recover",
+            str(archive),
+            "--out",
+            str(target),
+            "--confirm",
+            "--dry-run",
+            "--json",
+        )
+
+        self.assertEqual(code, 0, output)
+        confirmed = json.loads(output)
+        self.assertTrue(confirmed["confirmation_supplied"])
+        self.assertEqual(tree_snapshot(target), before)
+
+    def test_recover_dry_run_separates_journal_warning_and_blocker(self):
+        destination, archive = install_and_archive(self.root)
+        paths = install_transaction.transaction_paths(destination)
+        paths.root.mkdir(parents=True, exist_ok=True)
+        install_transaction._write_journal(
+            paths,
+            {
+                "schema": install_transaction.JOURNAL_SCHEMA,
+                "transaction_id": "pending-dry-run",
+                "status": "prepared",
+                "kind": "directory",
+                "destination": str(destination),
+            },
+        )
+        before = tree_snapshot(destination)
+
+        code, output = run_cli(
+            self.root,
+            "--recover",
+            str(archive),
+            "--out",
+            str(destination),
+            "--dry-run",
+        )
+
+        self.assertEqual(code, 0, output)
+        self.assertIn(
+            "warning: a pending install transaction journal exists", output
+        )
+        self.assertNotIn(
+            "blocker: pending install transaction journal", output
+        )
+        self.assertEqual(tree_snapshot(destination), before)
+
+        for copy in (
+            paths.journal,
+            paths.journal_backup,
+            paths.journal_commit,
+        ):
+            copy.write_text("{not json", encoding="utf-8")
+        code, output = run_cli(
+            self.root,
+            "--recover",
+            str(archive),
+            "--out",
+            str(destination),
+            "--dry-run",
+        )
+
+        self.assertEqual(code, 1, output)
+        self.assertIn(
+            "blocker: pending install transaction journal cannot be reconciled",
+            output,
+        )
+        self.assertNotIn(
+            "warning: a pending install transaction journal exists", output
+        )
+        self.assertEqual(tree_snapshot(destination), before)
+        self.assertTrue(paths.journal.is_file())
 
     def test_recover_latest_dry_run_plans_without_restoring(self):
         destination, _archive = install_and_archive(self.root)
@@ -662,6 +859,26 @@ class RecoveryCliTests(unittest.TestCase):
             b"runtime bytes",
         )
 
+    def test_recover_without_a_reusable_install_warns_no_undo_snapshot(self):
+        destination, archive = install_and_archive(self.root)
+        target = self.root / "device" / "assets-only"
+        target.mkdir()
+        shutil.copytree(destination / "models", target / "models")
+        shutil.copytree(destination / "runtime", target / "runtime")
+
+        code, output = run_cli(
+            self.root,
+            "--recover",
+            str(archive),
+            "--out",
+            str(target),
+            "--confirm",
+        )
+
+        self.assertEqual(code, 0, output)
+        self.assertIn("undo snapshot: none", output)
+        self.assertIn("no reusable previous install", output)
+
     def test_pre_restore_safety_snapshot_survives_retention_and_status(self):
         bundles = [
             make_bundle(self.root, marker=f"retention-{index}")
@@ -700,6 +917,84 @@ class RecoveryCliTests(unittest.TestCase):
         entries = {entry["path"]: entry for entry in payload["archives"]}
         self.assertIn(str(snapshot), entries)
         self.assertTrue(entries[str(snapshot)]["valid"])
+
+    def test_pre_restore_safety_snapshot_remains_undoable_after_later_restore(
+        self,
+    ):
+        bundles = [
+            make_bundle(self.root, marker=f"later-restore-{index}")
+            for index in range(5)
+        ]
+        device = self.root / "device"
+        device.mkdir()
+        destination = device / "offgrid"
+        install_transaction.install_directory(bundles[0], destination)
+        install_transaction.install_directory(
+            bundles[1], destination, force=True
+        )
+
+        # This restore is the mistake. Its safety snapshot is the app that was
+        # live immediately beforehand.
+        restored = recovery.restore_recovery_archive(
+            install_transaction.recovery_archive_path(destination, 1),
+            destination,
+            confirm=True,
+        )
+        snapshot = Path(restored.safety_snapshot)
+        self.assertTrue(snapshot.is_dir())
+        self.assertIn(
+            "source later-restore-1",
+            (snapshot / "offgrid" / "cli.py").read_text(encoding="utf-8"),
+        )
+
+        # Later installs create enough recovery activity to prune the archive
+        # that was restored, while the safety snapshot must remain protected.
+        for bundle in bundles[2:]:
+            install_transaction.install_directory(
+                bundle, destination, force=True
+            )
+        self.assertFalse(
+            install_transaction.recovery_archive_path(destination, 1).exists()
+        )
+        self.assertTrue(snapshot.is_dir())
+
+        # Perform one more restore, then check that the original safety
+        # snapshot is still discoverable and restore-ready.
+        inventory = install_transaction.recovery_inventory(
+            destination, confirm=True
+        )
+        self.assertIsNotNone(inventory.latest_valid)
+        recovery.restore_recovery_archive(
+            inventory.latest_valid,
+            destination,
+            force=True,
+            confirm=True,
+        )
+
+        code, output = run_cli(
+            self.root,
+            "--recovery-status",
+            str(destination),
+            "--confirm",
+            "--json",
+        )
+        self.assertEqual(code, 0, output)
+        entries = {
+            entry["path"]: entry
+            for entry in json.loads(output)["archives"]
+        }
+        self.assertIn(str(snapshot), entries)
+        self.assertTrue(entries[str(snapshot)]["valid"])
+        self.assertTrue(entries[str(snapshot)]["ready"])
+
+        # The snapshot still undoes the mistaken restore after that activity.
+        recovery.restore_recovery_archive(
+            snapshot, destination, force=True, confirm=True
+        )
+        self.assertIn(
+            "source later-restore-1",
+            (destination / "offgrid" / "cli.py").read_text(encoding="utf-8"),
+        )
 
     def test_recovery_status_lists_retained_generations(self):
         destination, _archive = install_and_archive(self.root)
@@ -774,31 +1069,90 @@ class RecoveryCliTests(unittest.TestCase):
         self.assertTrue(payload["archives"][1]["valid"])
 
     def test_undo_output_prints_only_the_snapshot_path(self):
-        first = make_bundle(self.root, marker="first")
-        second = make_bundle(self.root, marker="second")
-        device = self.root / "device with spaces;touch-pwned"
-        destination = device / "offgrid"
+        for mode in ("recover", "recover-latest"):
+            with self.subTest(mode=mode):
+                first = make_bundle(self.root, marker=f"first-{mode}")
+                second = make_bundle(self.root, marker=f"second-{mode}")
+                device = self.root / f"device with spaces;touch-pwned-{mode}"
+                destination = device / "offgrid"
+                install_transaction.install_directory(first, destination)
+                install_transaction.install_directory(
+                    second, destination, force=True
+                )
+                archive = install_transaction.recovery_archive_path(
+                    destination, 1
+                )
+                transaction_root = install_transaction.transaction_paths(
+                    destination
+                ).root
+                before_archives = {
+                    item.name
+                    for item in transaction_root.glob("*.recovery-*")
+                }
+
+                if mode == "recover":
+                    args = (
+                        "--recover",
+                        str(archive),
+                        "--out",
+                        str(destination),
+                        "--confirm",
+                    )
+                else:
+                    args = ("--recover-latest", str(destination), "--confirm")
+                code, output = run_cli(self.root, *args)
+
+                self.assertEqual(code, 0, output)
+                self.assertNotIn("offgrid protect --recover", output)
+                self.assertNotIn("undo: offgrid", output)
+                undo_lines = [
+                    line
+                    for line in output.splitlines()
+                    if "undo snapshot: " in line
+                ]
+                self.assertEqual(len(undo_lines), 1, output)
+                undo_path = undo_lines[0].split("undo snapshot: ", 1)[1].strip()
+                self.assertIn(" ", undo_path)
+                self.assertIn(";", undo_path)
+                self.assertIn(str(device), undo_path)
+                # The whole value is exactly the snapshot directory, not a
+                # path followed by a shell command or another suggestion.
+                new_archives = (
+                    {
+                        item.name
+                        for item in transaction_root.glob("*.recovery-*")
+                    }
+                    - before_archives
+                )
+                self.assertEqual(len(new_archives), 1)
+                snapshot = transaction_root / next(iter(new_archives))
+                self.assertEqual(undo_path, str(snapshot))
+                self.assertTrue(snapshot.is_dir())
+
+    def test_recover_dry_run_distinguishes_supplied_confirmation(self):
+        first = make_bundle(self.root, marker="dry-confirm-first")
+        second = make_bundle(self.root, marker="dry-confirm-second")
+        destination = self.root / "device" / "offgrid"
         install_transaction.install_directory(first, destination)
         install_transaction.install_directory(second, destination, force=True)
         archive = install_transaction.recovery_archive_path(destination, 1)
-
-        code, output = run_cli(
-            self.root,
+        base = (
             "--recover",
             str(archive),
             "--out",
             str(destination),
-            "--confirm",
+            "--dry-run",
         )
 
+        code, output = run_cli(self.root, *base)
+        self.assertEqual(code, 1, output)
+        self.assertIn("explicit confirmation required", output)
+        self.assertNotIn("plan is ready", output)
+
+        code, output = run_cli(self.root, *base, "--confirm")
         self.assertEqual(code, 0, output)
-        self.assertIn("undo snapshot: ", output)
-        self.assertNotIn("offgrid protect --recover", output)
-        self.assertNotIn("undo: offgrid", output)
-        undo_line = next(
-            line for line in output.splitlines() if "undo snapshot: " in line
-        )
-        self.assertIn("device with spaces;touch-pwned", undo_line)
+        self.assertNotIn("explicit confirmation required", output)
+        self.assertIn("plan is ready", output)
 
     def test_recover_requires_confirmation_for_a_newer_destination(self):
         first = make_bundle(self.root, marker="first")
@@ -952,6 +1306,94 @@ class RecoveryCliTests(unittest.TestCase):
 
         self.assertEqual(code, 1, output)
         self.assertIn("symlink", output)
+
+    def test_recover_apply_refuses_a_malformed_journal_without_expect_plan(self):
+        destination, archive = install_and_archive(self.root)
+        paths = install_transaction.transaction_paths(destination)
+        paths.root.mkdir(parents=True, exist_ok=True)
+        paths.journal.write_text("{not json", encoding="utf-8")
+        before = tree_snapshot(destination)
+
+        code, output = run_cli(
+            self.root,
+            "--recover",
+            str(archive),
+            "--out",
+            str(destination),
+            "--confirm",
+        )
+
+        self.assertEqual(code, 1, output)
+        self.assertIn("recovery plan is not ready", output)
+        self.assertEqual(tree_snapshot(destination), before)
+        self.assertEqual(paths.journal.read_text(encoding="utf-8"), "{not json")
+
+    def test_journal_status_and_quarantine_cli(self):
+        destination, _archive = install_and_archive(self.root)
+        paths = install_transaction.transaction_paths(destination)
+        paths.root.mkdir(parents=True, exist_ok=True)
+        install_transaction._write_journal(
+            paths,
+            {
+                "schema": install_transaction.JOURNAL_SCHEMA,
+                "transaction_id": "cli-journal",
+                "status": "prepared",
+                "kind": "directory",
+                "destination": str(destination),
+            },
+        )
+        before = tree_snapshot(destination)
+
+        code, output = run_cli(
+            self.root, "--journal-status", str(destination), "--json"
+        )
+        self.assertEqual(code, 0, output)
+        status = json.loads(output)
+        self.assertTrue(status["valid"])
+        self.assertEqual(status["status"], "prepared")
+        self.assertEqual(status["source"], "primary")
+
+        for path in (
+            paths.journal,
+            paths.journal_backup,
+            paths.journal_commit,
+        ):
+            path.write_text("{torn", encoding="utf-8")
+
+        code, output = run_cli(
+            self.root,
+            "--quarantine-journal",
+            str(destination),
+            "--json",
+        )
+        self.assertEqual(code, 0, output)
+        plan = json.loads(output)
+        self.assertFalse(plan["quarantined"])
+        self.assertTrue(paths.journal.exists())
+        self.assertEqual(tree_snapshot(destination), before)
+
+        code, output = run_cli(
+            self.root,
+            "--quarantine-journal",
+            str(destination),
+            "--apply",
+        )
+        self.assertEqual(code, 2, output)
+        self.assertIn("--confirm", output)
+
+        code, output = run_cli(
+            self.root,
+            "--quarantine-journal",
+            str(destination),
+            "--apply",
+            "--confirm",
+            "--json",
+        )
+        self.assertEqual(code, 0, output)
+        report = json.loads(output)
+        self.assertTrue(report["quarantined"])
+        self.assertFalse(paths.journal.exists())
+        self.assertEqual(tree_snapshot(destination), before)
 
 
 if __name__ == "__main__":
