@@ -52,7 +52,31 @@ from . import install_manifest, recovery
 
 STATE_NAME = "install-state.json"
 STATE_SCHEMA = "offgrid.install-state/1"
-JOURNAL_SCHEMA = "offgrid.install-transaction/1"
+JOURNAL_SCHEMA_V1 = "offgrid.install-transaction/1"
+JOURNAL_SCHEMA = "offgrid.install-transaction/2"
+SUPPORTED_JOURNAL_SCHEMAS = frozenset({JOURNAL_SCHEMA_V1, JOURNAL_SCHEMA})
+JOURNAL_MAX_BYTES = 2 * 1024 * 1024
+JOURNAL_AUDIT_MAX_BYTES = 256 * 1024
+_JOURNAL_STATUS_RANK = {
+    "prepared": 0,
+    "staged": 1,
+    "swapping": 2,
+    "quarantining": 2,
+    "committing": 3,
+    "committed": 4,
+    "rolling_back": 5,
+    "rolled_back": 6,
+}
+_JOURNAL_ACTION_HINTS = {
+    "prepared": "discard the unused stage and finish cleanup",
+    "staged": "discard the unused stage and finish cleanup",
+    "swapping": "commit a verified candidate or restore the previous tree",
+    "quarantining": "restore the quarantined tree or finish the move",
+    "committing": "commit the activated candidate or restore the previous tree",
+    "committed": "prune the previous tree and finish cleanup",
+    "rolling_back": "restore the previous tree and finish cleanup",
+    "rolled_back": "remove the failed stage and finish cleanup",
+}
 _DIRECTORY_RECOVERY_STATUSES = frozenset(
     {
         "prepared",
@@ -460,6 +484,16 @@ class TransactionPaths:
     def lease(self) -> Path:
         """Sidecar lease that marks this stage as owned by an active build."""
         return stage_lease_path(self)
+
+    @property
+    def journal_backup(self) -> Path:
+        """Checksummed mirror used only for journal read fallback."""
+        return self.journal.with_name(f"{self.journal.name}.bak")
+
+    @property
+    def journal_commit(self) -> Path:
+        """Marker that makes a journal backup safe to fall back to."""
+        return self.journal.with_name(f"{self.journal.name}.commit")
 
 
 def _now() -> str:
@@ -906,21 +940,30 @@ def _cleanup_references(
         except (OSError, RuntimeError, ValueError):
             pass
 
-    journal_path = paths.journal
-    if journal_path.exists() or journal_path.is_symlink():
-        journal = _read_json(journal_path)
-        if journal is None:
+    journal_paths = (
+        paths.journal,
+        paths.journal_backup,
+        paths.journal_commit,
+    )
+    if any(path.exists() or path.is_symlink() for path in journal_paths):
+        try:
+            journal = _load_recovery_journal(paths)
+        except InstallError as exc:
             unknown = True
-            errors.append(f"could not read active journal: {journal_path}")
+            errors.append(f"could not read active journal: {exc}")
         else:
-            for field in (
-                "staging",
-                "previous",
-                "previous_state_dir",
-                "quarantine",
-                "quarantine_state_dir",
-            ):
-                add(journal.get(field))
+            if journal is None:
+                unknown = True
+                errors.append(f"could not read active journal: {paths.journal}")
+            else:
+                for field in (
+                    "staging",
+                    "previous",
+                    "previous_state_dir",
+                    "quarantine",
+                    "quarantine_state_dir",
+                ):
+                    add(journal.get(field))
 
     for state_path in (
         destination / STATE_NAME,
@@ -2304,9 +2347,88 @@ def prune_recovery_archives(
     )
 
 
+def _windows_flush_directory(path: Path) -> None:
+    """Best-effort FlushFileBuffers for a Windows directory handle.
+
+    Windows does not expose directories as ordinary files.  Opening with
+    FILE_FLAG_BACKUP_SEMANTICS and flushing the handle is the closest durable
+    equivalent; some filesystems reject it, so unsupported errors are ignored
+    just like the POSIX fallback below.  Renames also use MOVEFILE_WRITE_THROUGH.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.argtypes = (
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    )
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.FlushFileBuffers.argtypes = (wintypes.HANDLE,)
+    kernel32.FlushFileBuffers.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    share = 0x1 | 0x2 | 0x4  # FILE_SHARE_READ | WRITE | DELETE
+    handle = kernel32.CreateFileW(
+        str(path),
+        0,
+        share,
+        None,
+        3,  # OPEN_EXISTING
+        0x02000000,  # FILE_FLAG_BACKUP_SEMANTICS
+        None,
+    )
+    invalid = ctypes.c_void_p(-1).value
+    if handle in (None, invalid):
+        return
+    try:
+        kernel32.FlushFileBuffers(handle)
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _replace_path(source: Path, target: Path) -> None:
+    """Atomically replace *target* with *source*, with Windows write-through.
+
+    ``os.replace`` is atomic on POSIX and Windows, but Windows does not flush
+    the directory-entry update.  MOVEFILE_WRITE_THROUGH asks the filesystem to
+    do so before returning.  POSIX callers keep the normal os.replace path so
+    existing fault-injection tests and filesystem semantics are unchanged.
+    """
+    if os.name != "nt":
+        os.replace(source, target)
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.MoveFileExW.argtypes = (
+        wintypes.LPCWSTR,
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+    )
+    kernel32.MoveFileExW.restype = wintypes.BOOL
+    flags = 0x1 | 0x8  # MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH
+    if not kernel32.MoveFileExW(str(source), str(target), flags):
+        error = ctypes.get_last_error()
+        raise OSError(error, os.strerror(error), str(source), str(target))
+
+
 def _fsync_directory(path: Path) -> None:
     """Persist directory entries after a rename, create, or unlink."""
     if os.name == "nt":
+        try:
+            _windows_flush_directory(path)
+        except (AttributeError, OSError, TypeError, ValueError):
+            # MoveFileExW(MOVEFILE_WRITE_THROUGH) remains the primary
+            # durability mechanism when a directory handle cannot be flushed.
+            pass
         return
     flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
     descriptor = os.open(str(path), flags)
@@ -2759,7 +2881,7 @@ def _write_json_atomic(path: Path, payload: Mapping[str, Any], mode: int = 0o600
             os.chmod(temporary, mode)
         except OSError:
             pass
-        os.replace(temporary, path)
+        _replace_path(temporary, path)
         _fsync_directory(path.parent)
     except BaseException:
         try:
@@ -3638,16 +3760,140 @@ def _journal_payload(
     }
 
 
+def _journal_checksum(values: Mapping[str, Any]) -> str:
+    """Return a stable checksum for a journal payload."""
+    payload = {key: value for key, value in values.items() if key != "journal_checksum"}
+    encoded = json.dumps(
+        payload,
+        ensure_ascii=True,
+        separators=(",", ":"),
+        sort_keys=True,
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _journal_intent(values: Mapping[str, Any]) -> Dict[str, str]:
+    """Return the immutable identity fields of a transaction journal."""
+    return {
+        key: str(values.get(key) or "")
+        for key in (
+            "transaction_id",
+            "kind",
+            "destination",
+            "staging",
+            "previous",
+            "state_dir",
+            "previous_state_dir",
+            "install_id",
+        )
+    }
+
+
+def _check_journal_intent(
+    paths: TransactionPaths,
+    existing: Mapping[str, Any],
+    values: Mapping[str, Any],
+) -> None:
+    """Refuse a journal write that changes immutable transaction identity."""
+    expected = _journal_intent(values)
+    recorded = existing.get("intent")
+    if recorded is None:
+        recorded = _journal_intent(existing)
+    if not isinstance(recorded, Mapping):
+        raise _recovery_journal_error(
+            paths, f"the recovery journal at {paths.journal} has an invalid intent"
+        )
+    for key, value in expected.items():
+        if key not in recorded:
+            continue
+        if str(recorded.get(key) or "") != value:
+            raise _recovery_journal_error(
+                paths,
+                "the recovery journal intent changed "
+                f"({key}: {recorded.get(key)!r} -> {value!r})",
+            )
+
+
+def _check_journal_transition(
+    paths: TransactionPaths, old_status: str, new_status: str
+) -> None:
+    """Reject a journal rewrite that moves backward through recovery states."""
+    if not old_status or not new_status:
+        return
+    old_rank = _JOURNAL_STATUS_RANK.get(old_status)
+    new_rank = _JOURNAL_STATUS_RANK.get(new_status)
+    if old_rank is None or new_rank is None:
+        return
+    if new_rank < old_rank:
+        raise _recovery_journal_error(
+            paths,
+            "the recovery journal status moved backward "
+            f"({old_status!r} -> {new_status!r})",
+        )
+
+
+def _write_journal_commit(
+    paths: TransactionPaths, values: Mapping[str, Any]
+) -> Dict[str, Any]:
+    marker = {
+        "schema": f"{JOURNAL_SCHEMA}.commit",
+        "generation": int(values.get("journal_generation") or 0),
+        "checksum": str(values.get("journal_checksum") or ""),
+        "transaction_id": str(values.get("transaction_id") or ""),
+        "install_id": str(values.get("install_id") or ""),
+        "status": str(values.get("status") or ""),
+        "updated": str(values.get("updated") or ""),
+    }
+    _write_json_atomic(paths.journal_commit, marker, mode=0o600)
+    return marker
+
+
 def _write_journal(paths: TransactionPaths, payload: Mapping[str, Any]) -> None:
+    """Write a checksummed journal plus a committed fallback copy.
+
+    The backup is written first and a small commit marker records its exact
+    generation and checksum.  The primary slot is written last.  A reader can
+    therefore use the backup only when the marker proves it is the same
+    generation, never merely because the primary is damaged.  This keeps a
+    stale fallback from driving a destructive recovery decision.
+    """
     values = dict(payload)
-    existing = _read_json(paths.journal)
-    existing_created = str((existing or {}).get("created") or "")
-    if existing_created:
-        values["created"] = existing_created
-    elif not values.get("created"):
+    existing = _load_recovery_journal(paths)
+    if existing is not None:
+        _check_journal_intent(paths, existing, values)
+        existing_created = str(existing.get("created") or "")
+        if existing_created:
+            values["created"] = existing_created
+        generation = int(existing.get("journal_generation") or 0) + 1
+        previous_status = str(existing.get("status") or "")
+    else:
+        generation = 1
+        previous_status = ""
+    if not values.get("created"):
         values["created"] = _now()
+    values["schema"] = JOURNAL_SCHEMA
+    values["journal_generation"] = generation
+    values["journal_previous_status"] = previous_status
     values["updated"] = _now()
+    _check_journal_transition(
+        paths, previous_status, str(values.get("status") or "")
+    )
+    values["intent"] = _journal_intent(values)
+    values.pop("journal_checksum", None)
+    values["journal_checksum"] = _journal_checksum(values)
+    _write_json_atomic(paths.journal_backup, values, mode=0o600)
+    _write_journal_commit(paths, values)
     _write_json_atomic(paths.journal, values, mode=0o600)
+
+
+def _remove_journal_files(paths: TransactionPaths) -> None:
+    """Remove the journal and its fallback metadata in a safe order."""
+    for path in (paths.journal_commit, paths.journal_backup, paths.journal):
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+    _fsync_directory(paths.root)
 
 
 def _cleanup_root(paths: TransactionPaths) -> None:
@@ -3798,6 +4044,16 @@ def _journal_path(
     return str(resolved)
 
 
+def _recovery_journal_error(
+    paths: TransactionPaths, detail: str
+) -> InstallError:
+    """Build the fail-closed error shared by journal load and validation."""
+    return InstallError(
+        f"could not recover the interrupted install in {paths.destination}: "
+        f"{detail}; the journal was kept and the install was not changed"
+    )
+
+
 def _validated_recovery_journal(
     destination: Path,
     paths: TransactionPaths,
@@ -3866,6 +4122,29 @@ def _validated_recovery_journal(
         destination, paths, values.get("manifest_path"), "manifest_path",
         root_only=False, allow_manifest_name=True,
     )
+
+    kind = values.get("kind")
+    if kind in (None, "directory"):
+        allowed_statuses = _DIRECTORY_RECOVERY_STATUSES
+    elif kind == "file":
+        allowed_statuses = _FILE_RECOVERY_STATUSES
+    else:
+        raise _recovery_journal_error(
+            paths,
+            f"the recovery journal at {paths.journal} has unsupported kind "
+            f"{kind!r}",
+        )
+    status = values.get("status")
+    if status not in allowed_statuses:
+        raise _recovery_journal_error(
+            paths,
+            f"the recovery journal at {paths.journal} has unsupported status "
+            f"{status!r} for kind {kind or 'directory'!r}",
+        )
+    previous_status = str(values.get("journal_previous_status") or "")
+    if previous_status:
+        _check_journal_transition(paths, previous_status, str(status))
+    values["intent"] = _journal_intent(values)
     return values
 
 
@@ -3907,7 +4186,7 @@ def _recover_file_transaction(
             if destination.exists() and source_exists:
                 _remove_path(destination)
             if not destination.exists() and source_exists:
-                os.replace(source, destination)
+                _replace_path(source, destination)
                 if source == quarantine:
                     _remove_quarantine_metadata_for(paths, quarantine)
             state_source = (
@@ -3916,7 +4195,7 @@ def _recover_file_transaction(
             if state_dir.exists() and state_source.exists():
                 _remove_path(state_dir)
             if not state_dir.exists() and state_source.exists():
-                os.replace(state_source, state_dir)
+                _replace_path(state_source, state_dir)
             activated = journal.get("activated")
             had_current = journal.get("had_current")
             explicit_first_install = (
@@ -3947,6 +4226,19 @@ def _recover_file_transaction(
             staged_pyz = stage / "root" / destination.name
             if (
                 destination.exists()
+                and not stage.exists()
+                and _matches_journal_previous(
+                    state_dir / STATE_NAME, journal
+                )
+            ):
+                # A previous recovery restored the old file but crashed before
+                # removing the journal.  It is already the safe result.
+                _remove_path(stage)
+                _drop_journal_bundle(journal)
+                _finish_recovery(paths)
+                return
+            if (
+                destination.exists()
                 and not staged_pyz.exists()
                 and _recover_file_candidate_state(destination, paths, journal)
             ):
@@ -3968,7 +4260,7 @@ def _recover_file_transaction(
                 if quarantine_state.exists():
                     if state_dir.exists():
                         _remove_path(state_dir)
-                    os.replace(quarantine_state, state_dir)
+                    _replace_path(quarantine_state, state_dir)
                 _remove_path(stage)
                 _drop_journal_bundle(journal)
                 _finish_recovery(paths)
@@ -3979,28 +4271,41 @@ def _recover_file_transaction(
                 if previous_state.exists():
                     if state_dir.exists():
                         _remove_path(state_dir)
-                    os.replace(previous_state, state_dir)
+                    _replace_path(previous_state, state_dir)
                 elif quarantine_state.exists():
                     if state_dir.exists():
                         _remove_path(state_dir)
-                    os.replace(quarantine_state, state_dir)
+                    _replace_path(quarantine_state, state_dir)
                 _remove_path(stage)
                 _drop_journal_bundle(journal)
                 _finish_recovery(paths)
                 return
+            restore = previous if previous.exists() else quarantine
+            legacy_first_install = _journal_first_install_without_source(
+                journal, stage
+            )
             if destination.exists():
+                if (
+                    (restore is None or not restore.exists())
+                    and not legacy_first_install
+                ):
+                    raise _recovery_journal_error(
+                        paths,
+                        "the activated file has no surviving previous file to "
+                        "restore; refusing to delete the current destination",
+                    )
                 _remove_path(destination)
             if previous.exists():
-                os.replace(previous, destination)
+                _replace_path(previous, destination)
             elif quarantine is not None and quarantine.exists():
-                os.replace(quarantine, destination)
+                _replace_path(quarantine, destination)
                 _remove_quarantine_metadata_for(paths, quarantine)
             if state_dir.exists():
                 _remove_path(state_dir)
             if previous_state.exists():
-                os.replace(previous_state, state_dir)
+                _replace_path(previous_state, state_dir)
             elif quarantine_state.exists():
-                os.replace(quarantine_state, state_dir)
+                _replace_path(quarantine_state, state_dir)
             _remove_path(stage)
             _drop_journal_bundle(journal)
             _finish_recovery(paths)
@@ -4013,6 +4318,20 @@ def _recover_file_transaction(
             f"could not recover the interrupted file install {destination}: {exc}; "
             f"journal kept at {paths.journal}"
         ) from exc
+
+
+def _journal_first_install_without_source(
+    journal: Mapping[str, Any], stage: Path
+) -> bool:
+    """Return whether this journal can only describe an uncommitted first install."""
+    if journal.get("had_current") is False:
+        return True
+    return (
+        journal.get("had_current") is None
+        and not journal.get("previous_install")
+        and not journal.get("manifest_digest")
+        and not stage.exists()
+    )
 
 
 def _journal_quarantine(journal: Mapping[str, Any]) -> Optional[Path]:
@@ -4029,6 +4348,29 @@ def _drop_journal_bundle(journal: Mapping[str, Any]) -> None:
     path = _journal_bundle_path(journal)
     if path is not None and (path.exists() or path.is_symlink()):
         _remove_path(path)
+
+
+def _matches_journal_previous(
+    state_path: Path, journal: Mapping[str, Any]
+) -> bool:
+    """Return whether *state_path* identifies the journal's old install."""
+    previous = journal.get("previous_install")
+    if not isinstance(previous, Mapping):
+        return False
+    expected = str(previous.get("install_id") or "")
+    if not expected:
+        return False
+    state = _read_json(state_path)
+    if not state:
+        return False
+    if str(state.get("install_id") or "") != expected:
+        return False
+    if str(state.get("status") or "") != "committed":
+        return False
+    expected_digest = str(previous.get("manifest_digest") or "")
+    if expected_digest and str(state.get("manifest_digest") or "") != expected_digest:
+        return False
+    return True
 
 
 def _recover_candidate_state(
@@ -4077,11 +4419,276 @@ def _recover_candidate_state(
 
 
 def _finish_recovery(paths: TransactionPaths) -> None:
-    try:
-        paths.journal.unlink()
-    except FileNotFoundError:
-        pass
+    _remove_journal_files(paths)
     _cleanup_root(paths)
+
+
+def _read_limited_journal_text(
+    path: Path, paths: TransactionPaths, label: str
+) -> Optional[str]:
+    """Read one journal copy without following symlinks or huge files."""
+    if path.is_symlink():
+        raise _recovery_journal_error(
+            paths, f"the {label} at {path} is a symlink; refusing to follow it"
+        )
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        descriptor = os.open(str(path), flags)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        if path.is_symlink():
+            raise _recovery_journal_error(
+                paths, f"the {label} at {path} is a symlink; refusing to follow it"
+            ) from exc
+        raise _recovery_journal_error(
+            paths, f"could not read the {label} at {path}: {exc}"
+        ) from exc
+    try:
+        try:
+            info = os.fstat(descriptor)
+            if not stat.S_ISREG(info.st_mode):
+                raise _recovery_journal_error(
+                    paths, f"the {label} at {path} is not a regular file"
+                )
+            if info.st_size > JOURNAL_MAX_BYTES:
+                raise _recovery_journal_error(
+                    paths,
+                    f"the {label} at {path} is larger than {JOURNAL_MAX_BYTES} bytes",
+                )
+            with os.fdopen(descriptor, "rb") as handle:
+                descriptor = -1
+                raw = handle.read(JOURNAL_MAX_BYTES + 1)
+        except OSError as exc:
+            raise _recovery_journal_error(
+                paths, f"could not read the {label} at {path}: {exc}"
+            ) from exc
+    finally:
+        if descriptor >= 0:
+            os.close(descriptor)
+    try:
+        return raw.decode("utf-8")
+    except UnicodeError as exc:
+        raise _recovery_journal_error(
+            paths, f"the {label} at {path} is not valid UTF-8: {exc}"
+        ) from exc
+
+
+def _normalize_recovery_journal(
+    data: Mapping[str, Any], paths: TransactionPaths
+) -> Dict[str, Any]:
+    """Validate and migrate a journal in memory to the current schema."""
+    values = dict(data)
+    schema = values.get("schema")
+    if schema not in SUPPORTED_JOURNAL_SCHEMAS:
+        raise _recovery_journal_error(
+            paths,
+            f"the recovery journal at {paths.journal} has unsupported schema "
+            f"{schema!r}; supported schemas are {sorted(SUPPORTED_JOURNAL_SCHEMAS)!r}",
+        )
+    if schema == JOURNAL_SCHEMA_V1:
+        generation = 1
+        previous_status = ""
+    else:
+        generation = values.get("journal_generation", 1)
+        if isinstance(generation, bool) or not isinstance(generation, int) or generation < 1:
+            raise _recovery_journal_error(
+                paths,
+                f"the recovery journal at {paths.journal} has invalid generation "
+                f"{generation!r}",
+            )
+        previous_status = values.get("journal_previous_status", "")
+        if not isinstance(previous_status, str):
+            raise _recovery_journal_error(
+                paths,
+                f"the recovery journal at {paths.journal} has invalid previous status",
+            )
+    checksum = values.get("journal_checksum")
+    if checksum is not None:
+        if not isinstance(checksum, str) or not re.fullmatch(r"[0-9a-f]{64}", checksum):
+            raise _recovery_journal_error(
+                paths,
+                f"the recovery journal at {paths.journal} has an invalid checksum",
+            )
+        if checksum != _journal_checksum(values):
+            raise _recovery_journal_error(
+                paths,
+                f"the recovery journal at {paths.journal} failed its checksum",
+            )
+    expected_intent = _journal_intent(values)
+    recorded_intent = values.get("intent")
+    if recorded_intent is not None:
+        if not isinstance(recorded_intent, Mapping):
+            raise _recovery_journal_error(
+                paths,
+                f"the recovery journal at {paths.journal} has an invalid intent",
+            )
+        for key, value in expected_intent.items():
+            if key not in recorded_intent:
+                continue
+            if str(recorded_intent.get(key) or "") != value:
+                raise _recovery_journal_error(
+                    paths,
+                    "the recovery journal at "
+                    f"{paths.journal} has an intent mismatch ({key})",
+                )
+    values["schema"] = JOURNAL_SCHEMA
+    values["journal_generation"] = generation
+    values["journal_previous_status"] = previous_status
+    values["intent"] = expected_intent
+    return values
+
+
+def _decode_recovery_journal(
+    raw: str, path: Path, paths: TransactionPaths, label: str
+) -> Dict[str, Any]:
+    try:
+        data = json.loads(raw)
+    except ValueError as exc:
+        raise _recovery_journal_error(
+            paths, f"the {label} at {path} is malformed: {exc}"
+        ) from exc
+    if not isinstance(data, dict):
+        raise _recovery_journal_error(
+            paths,
+            f"the {label} at {path} is malformed: expected a JSON object, "
+            f"got {type(data).__name__}",
+        )
+    return _normalize_recovery_journal(data, paths)
+
+
+def _read_journal_commit_marker(
+    paths: TransactionPaths,
+) -> Optional[Dict[str, Any]]:
+    marker_path = paths.journal_commit
+    try:
+        raw = _read_limited_journal_text(
+            marker_path, paths, "recovery journal commit"
+        )
+    except InstallError:
+        return None
+    if raw is None:
+        return None
+    try:
+        marker = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(marker, dict):
+        return None
+    if marker.get("schema") != f"{JOURNAL_SCHEMA}.commit":
+        return None
+    return marker
+
+
+def _journal_commit_matches(
+    marker: Optional[Mapping[str, Any]], journal: Mapping[str, Any]
+) -> bool:
+    if marker is None:
+        return False
+    try:
+        generation = int(marker.get("generation") or 0)
+    except (TypeError, ValueError):
+        return False
+    return (
+        generation == int(journal.get("journal_generation") or 0)
+        and str(marker.get("checksum") or "")
+        == str(journal.get("journal_checksum") or "")
+        and str(marker.get("transaction_id") or "")
+        == str(journal.get("transaction_id") or "")
+        and str(marker.get("install_id") or "")
+        == str(journal.get("install_id") or "")
+    )
+
+
+def _load_recovery_journal_copy(
+    paths: TransactionPaths,
+) -> Tuple[Optional[Dict[str, Any]], str]:
+    """Load the newest journal copy proven by the commit marker."""
+    primary: Optional[Dict[str, Any]] = None
+    primary_error: Optional[InstallError] = None
+    primary_raw = _read_limited_journal_text(
+        paths.journal, paths, "recovery journal"
+    )
+    if primary_raw is not None:
+        try:
+            primary = _decode_recovery_journal(
+                primary_raw, paths.journal, paths, "recovery journal"
+            )
+        except InstallError as exc:
+            primary_error = exc
+
+    marker = _read_journal_commit_marker(paths)
+    backup: Optional[Dict[str, Any]] = None
+    backup_error: Optional[InstallError] = None
+    if marker is not None:
+        backup_raw = _read_limited_journal_text(
+            paths.journal_backup, paths, "recovery journal backup"
+        )
+        if backup_raw is not None:
+            try:
+                backup = _decode_recovery_journal(
+                    backup_raw,
+                    paths.journal_backup,
+                    paths,
+                    "recovery journal backup",
+                )
+            except InstallError as exc:
+                backup_error = exc
+        marker_generation = int(marker.get("generation") or 0)
+        primary_generation = (
+            int(primary.get("journal_generation") or 0) if primary else 0
+        )
+        if backup is None or not _journal_commit_matches(marker, backup):
+            if primary is not None:
+                if marker_generation < primary_generation:
+                    # The marker is a leftover from an older write; the
+                    # self-validating primary is newer and authoritative.
+                    return primary, "primary"
+                if (
+                    marker_generation == primary_generation
+                    and str(marker.get("checksum") or "")
+                    == str(primary.get("journal_checksum") or "")
+                ):
+                    return primary, "primary"
+                raise _recovery_journal_error(
+                    paths,
+                    "the recovery journal commit marker is newer or "
+                    "inconsistent with the primary and its backup is "
+                    f"unusable: {paths.journal_commit}",
+                )
+            if primary_error is not None:
+                raise primary_error
+            if backup_error is not None:
+                raise backup_error
+            raise _recovery_journal_error(
+                paths,
+                "the recovery journal commit marker has no matching backup: "
+                f"{paths.journal_commit}",
+            )
+        if primary is None:
+            return backup, "backup"
+        if marker_generation > primary_generation:
+            return backup, "backup"
+        if (
+            marker_generation == primary_generation
+            and str(marker.get("checksum") or "")
+            != str(primary.get("journal_checksum") or "")
+        ):
+            return backup, "backup"
+
+    if primary is not None:
+        return primary, "primary"
+    if primary_error is not None:
+        raise primary_error
+    if backup is not None:
+        raise _recovery_journal_error(
+            paths,
+            "the recovery journal backup is not covered by a matching "
+            f"commit marker: {paths.journal_commit}",
+        )
+    if backup_error is not None:
+        raise backup_error
+    return None, "absent"
 
 
 def _load_recovery_journal(paths: TransactionPaths) -> Optional[Dict[str, Any]]:
@@ -4091,67 +4698,229 @@ def _load_recovery_journal(paths: TransactionPaths) -> Optional[Dict[str, Any]]:
     journal: recovery may need to move or delete paths named by it. Fail closed
     and leave the journal in place for manual inspection.
     """
-    journal = paths.journal
+    return _load_recovery_journal_copy(paths)[0]
+
+
+def _journal_audit_path(paths: TransactionPaths) -> Path:
+    return paths.root / f"{paths.key}.journal-audit.jsonl"
+
+
+def _read_journal_audit(
+    paths: TransactionPaths, *, limit: int = 8
+) -> Tuple[Dict[str, Any], ...]:
+    """Read a bounded tail of the local recovery audit trail."""
+    path = _journal_audit_path(paths)
+    if path.is_symlink():
+        return ()
     try:
-        raw = journal.read_text(encoding="utf-8")
-    except FileNotFoundError as exc:
-        if journal.is_symlink():
-            raise InstallError(
-                f"could not recover the interrupted install in {paths.destination}: "
-                f"the recovery journal at {journal} is a dangling symlink; "
-                "the journal was kept and the install was not changed"
-            ) from exc
-        return None
-    except (OSError, UnicodeError) as exc:
-        raise InstallError(
-            f"could not recover the interrupted install in {paths.destination}: "
-            f"could not read the recovery journal at {journal}: {exc}; "
-            "the journal was kept and the install was not changed"
-        ) from exc
+        info = path.stat()
+        if info.st_size > JOURNAL_AUDIT_MAX_BYTES:
+            return ()
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (FileNotFoundError, OSError, UnicodeError):
+        return ()
+    records = []
+    for line in lines[-max(1, int(limit)):]:
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(record, dict):
+            records.append(record)
+    return tuple(records)
+
+
+def _record_journal_audit(
+    paths: TransactionPaths,
+    event: str,
+    *,
+    status: str = "",
+    generation: int = 0,
+    source: str = "",
+    detail: str = "",
+) -> None:
+    """Best-effort local diagnosis; never let auditing change recovery."""
+    if paths.root.is_symlink() or not paths.root.is_dir():
+        return
+    path = _journal_audit_path(paths)
+    if path.is_symlink():
+        return
     try:
-        data = json.loads(raw)
-    except ValueError as exc:
+        if path.exists() and path.stat().st_size > JOURNAL_AUDIT_MAX_BYTES:
+            path.unlink()
+        record = {
+            "at": _now(),
+            "event": str(event)[:80],
+            "status": str(status)[:80],
+            "generation": int(generation or 0),
+            "source": str(source)[:80],
+            "detail": str(detail)[:500],
+        }
+        with path.open("a", encoding="utf-8", newline="\n") as handle:
+            handle.write(json.dumps(record, sort_keys=True) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+    except (OSError, UnicodeError, TypeError, ValueError):
+        pass
+
+
+def _install_lock_active(paths: TransactionPaths) -> bool:
+    """Return whether a live local install lock currently covers *paths*."""
+    lock = paths.lock
+    if not lock.exists() and not lock.is_symlink():
+        return False
+    if lock.is_symlink():
+        return True
+    return not _stale_lock(lock)
+
+
+def recovery_journal_status(destination: Path) -> Dict[str, Any]:
+    """Return read-only diagnostics for a destination's pending journal."""
+    destination = _absolute(destination)
+    paths = transaction_paths(destination)
+    present = any(
+        path.exists() or path.is_symlink()
+        for path in (paths.journal, paths.journal_backup, paths.journal_commit)
+    )
+    payload: Dict[str, Any] = {
+        "destination": str(destination),
+        "journal": str(paths.journal),
+        "present": present,
+        "valid": False,
+        "source": "absent",
+        "status": "",
+        "kind": "",
+        "transaction_id": "",
+        "generation": 0,
+        "action": "",
+        "active": _install_lock_active(paths),
+        "error": "",
+        "audit": list(_read_journal_audit(paths)),
+    }
+    if not present:
+        return payload
+    try:
+        journal, source = _load_recovery_journal_copy(paths)
+        if journal is None:
+            payload["error"] = "journal files exist but no readable journal was found"
+            return payload
+        validated = _validated_recovery_journal(destination, paths, journal)
+    except InstallError as exc:
+        payload["error"] = str(exc)
+        return payload
+    payload.update(
+        {
+            "valid": True,
+            "source": source,
+            "status": str(validated.get("status") or ""),
+            "kind": str(validated.get("kind") or "directory"),
+            "transaction_id": str(validated.get("transaction_id") or ""),
+            "generation": int(validated.get("journal_generation") or 0),
+            "action": _JOURNAL_ACTION_HINTS.get(
+                str(validated.get("status") or ""), "inspect manually"
+            ),
+        }
+    )
+    return payload
+
+
+def quarantine_recovery_journal(
+    destination: Path,
+    *,
+    apply: bool = False,
+    reason: str = "operator requested journal quarantine",
+) -> Dict[str, Any]:
+    """Preserve a damaged journal and its fallback files without touching data.
+
+    A dry run is the default.  Applying creates a quarantine directory beside
+    the transaction files, moves the marker/backup/primary into it, records
+    hashes, and only then removes nothing else.  The destination is untouched.
+    """
+    destination = _absolute(destination)
+    paths = transaction_paths(destination)
+    files = [paths.journal_commit, paths.journal_backup, paths.journal]
+    present = [path for path in files if path.exists() or path.is_symlink()]
+    if not present:
+        raise InstallError(f"no recovery journal exists for {destination}")
+    if _install_lock_active(paths):
+        raise InstallBusy(
+            f"another install is already running for {destination}; refusing to "
+            "quarantine its journal"
+        )
+    symlinks = [path for path in present if path.is_symlink()]
+    if symlinks:
         raise InstallError(
-            f"could not recover the interrupted install in {paths.destination}: "
-            f"the recovery journal at {journal} is malformed: {exc}; "
-            "the journal was kept and the install was not changed"
+            "refusing to quarantine a symlinked journal; inspect it manually: "
+            + ", ".join(str(path) for path in symlinks)
+        )
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    target = paths.root / (
+        f"{paths.key}.journal-quarantine-{stamp}-{uuid.uuid4().hex[:8]}"
+    )
+    status = recovery_journal_status(destination)
+    payload: Dict[str, Any] = {
+        "destination": str(destination),
+        "journal": str(paths.journal),
+        "quarantine": str(target),
+        "dry_run": not apply,
+        "quarantined": False,
+        "bytes": 0,
+        "files": {},
+        "error": str(status.get("error") or ""),
+    }
+    for path in present:
+        try:
+            data = path.read_bytes()
+        except OSError as exc:
+            payload["error"] = f"could not read {path}: {exc}"
+            if apply:
+                raise InstallError(payload["error"]) from exc
+            continue
+        if len(data) > JOURNAL_MAX_BYTES:
+            payload["error"] = (
+                f"{path} is larger than {JOURNAL_MAX_BYTES} bytes; inspect "
+                "it manually instead of quarantining"
+            )
+            if apply:
+                raise InstallError(payload["error"])
+            continue
+        payload["bytes"] += len(data)
+        payload["files"][path.name] = {
+            "bytes": len(data),
+            "sha256": hashlib.sha256(data).hexdigest(),
+        }
+    if not apply:
+        return payload
+    try:
+        target.mkdir(parents=False, exist_ok=False)
+        # Disable fallback first, then preserve the backup, then the primary.
+        for path in present:
+            _replace_path(path, target / path.name)
+        _write_json_atomic(
+            target / "quarantine.json",
+            {
+                "schema": "offgrid.journal-quarantine/1",
+                "created": _now(),
+                "reason": str(reason)[:500],
+                "destination": str(destination),
+                "original_journal": str(paths.journal),
+                "status": status,
+                "files": payload["files"],
+            },
+            mode=0o600,
+        )
+        _fsync_directory(paths.root)
+    except OSError as exc:
+        raise InstallError(
+            f"could not quarantine the recovery journal at {paths.journal}: {exc}"
         ) from exc
-    if not isinstance(data, dict):
-        raise InstallError(
-            f"could not recover the interrupted install in {paths.destination}: "
-            f"the recovery journal at {journal} is malformed: expected a JSON "
-            f"object, got {type(data).__name__}; the journal was kept and the "
-            "install was not changed"
-        )
-    schema = data.get("schema")
-    if schema != JOURNAL_SCHEMA:
-        raise InstallError(
-            f"could not recover the interrupted install in {paths.destination}: "
-            f"the recovery journal at {journal} has unsupported schema "
-            f"{schema!r}; expected {JOURNAL_SCHEMA!r}; the journal was kept "
-            "and the install was not changed"
-        )
-    kind = data.get("kind")
-    if kind in (None, "", "directory"):
-        allowed_statuses = _DIRECTORY_RECOVERY_STATUSES
-    elif kind == "file":
-        allowed_statuses = _FILE_RECOVERY_STATUSES
-    else:
-        raise InstallError(
-            f"could not recover the interrupted install in {paths.destination}: "
-            f"the recovery journal at {journal} is malformed: unsupported "
-            f"kind {kind!r}; the journal was kept and the install was not "
-            "changed"
-        )
-    status = data.get("status")
-    if status not in allowed_statuses:
-        raise InstallError(
-            f"could not recover the interrupted install in {paths.destination}: "
-            f"the recovery journal at {journal} is malformed: unsupported "
-            f"status {status!r} for kind {kind or 'directory'!r}; the journal "
-            "was kept and the install was not changed"
-        )
-    return data
+    _record_journal_audit(
+        paths,
+        "journal-quarantined",
+        detail=f"{target} ({payload['bytes']} bytes)",
+    )
+    payload["quarantined"] = True
+    return payload
 
 
 def _recover_interrupted(destination: Path) -> None:
@@ -4163,10 +4932,43 @@ def _recover_interrupted(destination: Path) -> None:
     """
     destination = _absolute(destination)
     paths = transaction_paths(destination)
-    journal = _load_recovery_journal(paths)
-    if journal is None:
-        return
-    journal = _validated_recovery_journal(destination, paths, journal)
+    try:
+        journal = _load_recovery_journal(paths)
+        if journal is None:
+            return
+        journal = _validated_recovery_journal(destination, paths, journal)
+    except InstallError as exc:
+        _record_journal_audit(paths, "load-failed", detail=str(exc))
+        raise
+    _record_journal_audit(
+        paths,
+        "recovery-started",
+        status=str(journal.get("status") or ""),
+        generation=int(journal.get("journal_generation") or 0),
+    )
+    try:
+        _recover_interrupted_journal(destination, paths, journal)
+    except BaseException as exc:
+        _record_journal_audit(
+            paths,
+            "recovery-failed",
+            status=str(journal.get("status") or ""),
+            generation=int(journal.get("journal_generation") or 0),
+            detail=str(exc),
+        )
+        raise
+    _record_journal_audit(
+        paths,
+        "recovery-completed",
+        status=str(journal.get("status") or ""),
+        generation=int(journal.get("journal_generation") or 0),
+    )
+
+
+def _recover_interrupted_journal(
+    destination: Path, paths: TransactionPaths, journal: Mapping[str, Any]
+) -> None:
+    """Apply one validated journal; split out for audit wrapping."""
     if journal.get("kind") == "file":
         _recover_file_transaction(destination, paths, journal)
         return
@@ -4203,7 +5005,7 @@ def _recover_interrupted(destination: Path) -> None:
             if destination.exists() and source_exists:
                 _remove_path(destination)
             if not destination.exists() and source_exists:
-                os.replace(source, destination)
+                _replace_path(source, destination)
             activated = journal.get("activated")
             had_current = journal.get("had_current")
             explicit_first_install = (
@@ -4231,6 +5033,19 @@ def _recover_interrupted(destination: Path) -> None:
             return
         if status in ("swapping", "committing", "quarantining"):
             if (
+                destination.exists()
+                and not stage.exists()
+                and _matches_journal_previous(
+                    destination / STATE_NAME, journal
+                )
+            ):
+                # A previous recovery restored the old tree but crashed before
+                # removing the journal.  Keep it and finish cleanup.
+                _remove_path(stage)
+                _drop_journal_bundle(journal)
+                _finish_recovery(paths)
+                return
+            if (
                 status == "quarantining"
                 and destination.exists()
                 and not stage.exists()
@@ -4244,7 +5059,7 @@ def _recover_interrupted(destination: Path) -> None:
                 return
             restore = previous if previous.exists() else quarantine
             if not destination.exists() and restore is not None and restore.exists():
-                os.replace(restore, destination)
+                _replace_path(restore, destination)
                 if restore == quarantine:
                     _remove_quarantine_metadata_for(paths, quarantine)
                 _remove_path(stage)
@@ -4257,16 +5072,20 @@ def _recover_interrupted(destination: Path) -> None:
                     _remove_committed_backup(paths, journal)
                     _finish_recovery(paths)
                     return
+                if (
+                    (restore is None or not restore.exists())
+                    and not _journal_first_install_without_source(journal, stage)
+                ):
+                    raise _recovery_journal_error(
+                        paths,
+                        "the destination is not a verified candidate and no "
+                        "surviving previous tree is available; refusing to "
+                        "delete the current destination",
+                    )
                 _remove_path(destination)
-                if restore is not None and restore.exists():
-                    os.replace(restore, destination)
+                if restore is not None:
+                    _replace_path(restore, destination)
                     if restore == quarantine:
-                        _remove_quarantine_metadata_for(paths, quarantine)
-                elif quarantine is not None:
-                    # Never delete the current tree when the only surviving
-                    # source was the quarantine directory.
-                    if quarantine.exists():
-                        os.replace(quarantine, destination)
                         _remove_quarantine_metadata_for(paths, quarantine)
                 _remove_path(stage)
                 _drop_journal_bundle(journal)
@@ -4295,10 +5114,10 @@ def _activate_directory(
         if quarantine.exists() or quarantine.is_symlink():
             raise InstallError(f"quarantine path already exists: {quarantine}")
         if paths.destination.exists():
-            os.replace(paths.destination, quarantine)
+            _replace_path(paths.destination, quarantine)
     elif paths.destination.exists():
-        os.replace(paths.destination, paths.previous)
-    os.replace(paths.stage, paths.destination)
+        _replace_path(paths.destination, paths.previous)
+    _replace_path(paths.stage, paths.destination)
     _fsync_directory(paths.destination.parent)
     _fsync_directory(paths.root)
 
@@ -4326,15 +5145,13 @@ def _rollback_directory(
             # tree (or, for a first install, leave no destination at all).
             _remove_path(paths.destination)
         if restore.exists() and not paths.destination.exists():
-            os.replace(restore, paths.destination)
+            _replace_path(restore, paths.destination)
         _remove_path(paths.stage)
         release_stage_lease(paths)
         if recovery_bundle:
             _remove_recovery_bundle(recovery_bundle)
         if paths.journal.exists():
-            if journal is not None:
-                _write_journal(paths, journal)
-            paths.journal.unlink()
+            _remove_journal_files(paths)
         if quarantine:
             _remove_quarantine_metadata(paths)
         _cleanup_root(paths)
@@ -4605,7 +5422,7 @@ def install_directory(
                 pass
             try:
                 if journal_committed and _remove_committed_backup(paths):
-                    paths.journal.unlink()
+                    _remove_journal_files(paths)
             except OSError:
                 # The install is committed. Leave the journal for the next
                 # transaction to finish cleanup rather than rolling back a
@@ -4819,15 +5636,15 @@ def install_file(
                         f"{paths.quarantine_state_dir}"
                     )
                 if paths.state_dir.exists():
-                    os.replace(paths.state_dir, paths.quarantine_state_dir)
+                    _replace_path(paths.state_dir, paths.quarantine_state_dir)
                 if destination.exists():
-                    os.replace(destination, paths.quarantine)
+                    _replace_path(destination, paths.quarantine)
             else:
                 if paths.state_dir.exists():
-                    os.replace(paths.state_dir, paths.previous_state_dir)
+                    _replace_path(paths.state_dir, paths.previous_state_dir)
                 if destination.exists():
-                    os.replace(destination, paths.previous)
-            os.replace(staged_pyz, destination)
+                    _replace_path(destination, paths.previous)
+            _replace_path(staged_pyz, destination)
             swapped = True
             _fsync_directory(destination.parent)
             _fsync_directory(paths.root)
@@ -4872,7 +5689,7 @@ def install_file(
             try:
                 _remove_path(paths.stage)
                 if journal_committed and _remove_committed_backup(paths):
-                    paths.journal.unlink()
+                    _remove_journal_files(paths)
             except OSError:
                 pass
             _cleanup_root(paths)
@@ -4902,32 +5719,31 @@ def install_file(
                     _remove_path(destination)
                 if not destination.exists():
                     if paths.previous.exists():
-                        os.replace(paths.previous, destination)
+                        _replace_path(paths.previous, destination)
                     elif quarantine and Path(quarantine).exists():
-                        os.replace(Path(quarantine), destination)
+                        _replace_path(Path(quarantine), destination)
                 if swapped:
                     if paths.state_dir.exists():
                         _remove_path(paths.state_dir)
                     if paths.previous_state_dir.exists():
-                        os.replace(paths.previous_state_dir, paths.state_dir)
+                        _replace_path(paths.previous_state_dir, paths.state_dir)
                     elif quarantine and paths.quarantine_state_dir.exists():
-                        os.replace(paths.quarantine_state_dir, paths.state_dir)
+                        _replace_path(paths.quarantine_state_dir, paths.state_dir)
                 elif paths.previous_state_dir.exists():
                     if paths.state_dir.exists():
                         _remove_path(paths.state_dir)
-                    os.replace(paths.previous_state_dir, paths.state_dir)
+                    _replace_path(paths.previous_state_dir, paths.state_dir)
                 elif (
                     quarantine
                     and paths.quarantine_state_dir.exists()
                     and not paths.state_dir.exists()
                 ):
-                    os.replace(paths.quarantine_state_dir, paths.state_dir)
+                    _replace_path(paths.quarantine_state_dir, paths.state_dir)
                 _remove_path(paths.stage)
                 if recovery.path:
                     _remove_recovery_bundle(recovery.path)
                 if paths.journal.exists():
-                    _write_journal(paths, rollback_journal)
-                    paths.journal.unlink()
+                    _remove_journal_files(paths)
                 if quarantine:
                     _remove_quarantine_metadata(paths)
                 _cleanup_root(paths)

@@ -23,8 +23,9 @@
       <p class="eyebrow">ONE-TIME SETUP</p>
       <h1>Let’s get your AI running.</h1>
       <p class="lede">
-        OffGrid needs one free, local AI model. There is no account and no API key.
-        This page does the setup for you.
+        Choose a small starter model to download, connect a model server you
+        already run, or open OffGrid now and add a model later. There is no
+        account and no API key.
       </p>
 
       <section class="status" aria-live="polite" aria-atomic="true">
@@ -43,24 +44,63 @@
 
         <p id="error" class="error" role="alert" hidden></p>
 
+        <div id="model-options" class="model-choices" aria-label="Starter model choice">
+          <p class="model-choices-hint">Default: Qwen2.5-Coder 0.5B, about 0.4 GB.</p>
+        </div>
+
         <div class="actions">
-          <button id="install" class="button primary" type="button">Set up OffGrid · about 2 GB</button>
+          <button id="install" class="button primary" type="button">Set up OffGrid · about 0.4 GB</button>
           <button id="open" class="button primary" type="button" hidden>Open OffGrid</button>
           <button id="retry" class="button secondary" type="button" hidden>Try again</button>
+          <button id="defer" class="button secondary" type="button">Skip model for now</button>
         </div>
 
         <p class="fine-print">
-          The download is a local AI engine and the free Qwen2.5-Coder 3B model.
-          About 2 GB of disk and 6 GB of memory. You can close this page later;
-          OffGrid stays on this computer.
+          The tiny starter is about 0.4 GB; the 3B option is about 2 GB. Setup
+          checks free space before downloading and never sends your files to a
+          cloud service. You can close this page later; OffGrid stays on this
+          computer.
+        </p>
+        <p class="skip-note">
+          No model yet? Choose “Skip model for now” to prepare Studio without a
+          download, then click “Open OffGrid”. Chat waits until you connect a
+          model server or download a model later on this page.
         </p>
       </section>
+
+      <details id="diagnostics" class="diagnostics" hidden>
+        <summary>
+          Setup diagnostics
+          <span id="diagnostics-summary" class="diagnostics-summary"></span>
+        </summary>
+        <p class="diagnostics-lede">
+          These checks run on this computer before setup downloads anything. You
+          can copy the report below without including any model data or proxy
+          credentials.
+        </p>
+        <ul id="diagnostics-checks" class="diagnostics-checks"></ul>
+        <div class="diagnostics-actions">
+          <button id="copy-diagnostics" class="button small secondary" type="button">Copy diagnostics</button>
+          <button id="diagnostics-recheck" class="button small secondary" type="button">Check again</button>
+          <span id="copy-status" class="copy-status" role="status" aria-live="polite"></span>
+        </div>
+        <pre id="diagnostics-report" class="diagnostics-report" tabindex="0"></pre>
+      </details>
 
       <details class="existing">
         <summary>I already have Ollama, LM Studio, or llama.cpp</summary>
         <p>
-          Start it first, then ask OffGrid to look again. OffGrid finds servers on
-          localhost automatically and will not use a cloud service.
+          Start it first, then enter its address or ask OffGrid to look again.
+          OffGrid only connects to a server on this computer and will not use a
+          cloud service.
+        </p>
+        <div class="endpoint-row">
+          <label for="endpoint">Server address (include /v1)</label>
+          <input id="endpoint" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="127.0.0.1:11434/v1">
+          <button id="connect" class="button small secondary" type="button">Use this server</button>
+        </div>
+        <p class="endpoint-hint">
+          Ollama: 127.0.0.1:11434/v1. LM Studio: 127.0.0.1:1234/v1.
         </p>
         <button id="recheck" class="button small secondary" type="button">Check again</button>
       </details>

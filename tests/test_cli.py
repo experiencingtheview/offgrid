@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -51,19 +52,76 @@ class CliTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def run_cli(self, *args, timeout=90):
+    def run_cli(self, *args, timeout=90, input_text=None, env_extra=None):
         env = dict(os.environ)
         env["PYTHONPATH"] = str(REPO_ROOT)
         env["NO_COLOR"] = "1"
+        if env_extra:
+            env.update(env_extra)
+        run_kwargs = {
+            "cwd": str(self.root),
+            "env": env,
+            "capture_output": True,
+            "text": True,
+            "timeout": timeout,
+        }
+        if input_text is None:
+            run_kwargs["stdin"] = subprocess.DEVNULL
+        else:
+            run_kwargs["input"] = input_text
         return subprocess.run(
             [sys.executable, "-m", "offgrid", *args],
-            cwd=str(self.root),
-            env=env,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
+            **run_kwargs,
         )
+
+    def _fake_posix_speech(self):
+        if os.name != "posix":
+            self.skipTest("the fake local speech helper needs POSIX shell scripts")
+        bin_dir = self.root / "fake-voice-bin"
+        bin_dir.mkdir()
+        log = self.root / "spoken.txt"
+        script = "#!/bin/sh\n/bin/cat >> " + shlex.quote(str(log)) + "\n"
+        for name in ("espeak-ng", "say"):
+            path = bin_dir / name
+            path.write_text(script, encoding="utf-8")
+            path.chmod(0o755)
+        return bin_dir, log
+
+    def _fake_stt_command(self):
+        script = self.root / "fake-stt.py"
+        counter = self.root / "fake-stt-count"
+        script.write_text(
+            "import sys\n"
+            "from pathlib import Path\n"
+            "counter = Path(sys.argv[1])\n"
+            "count = int(counter.read_text()) if counter.exists() else 0\n"
+            "counter.write_text(str(count + 1))\n"
+            "print('create hello.py' if count == 0 else '/quit')\n",
+            encoding="utf-8",
+        )
+        command = " ".join(
+            shlex.quote(part)
+            for part in (sys.executable, str(script), str(counter))
+        )
+        return command, counter
+
+    def _voice_chat_args(self, model):
+        return [
+            "chat",
+            "--voice-chat",
+            "--endpoint",
+            model.url,
+            "--model",
+            "fake",
+            "--auto",
+            "--effort",
+            "fast",
+            "--workspace",
+            str(self.root),
+            "--no-color",
+            "--listen-seconds",
+            "1",
+        ]
 
     def test_run_json_mode(self):
         model = serve(script())
@@ -114,7 +172,25 @@ class CliTests(unittest.TestCase):
         proc = self.run_cli("studio", "--help")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("--access-key", proc.stdout)
+        self.assertIn("--access-key-file", proc.stdout)
         self.assertIn("--no-open", proc.stdout)
+
+    @unittest.skipIf(os.name != "posix", "POSIX permission check")
+    def test_studio_access_key_file_refuses_a_public_file(self):
+        path = self.root / "studio.key"
+        path.write_text("private-key\n", encoding="utf-8")
+        os.chmod(path, 0o644)
+        proc = self.run_cli(
+            "studio",
+            "--access-key-file",
+            str(path),
+            "--host",
+            "0.0.0.0",
+            "--no-open",
+        )
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertIn("not private", proc.stderr)
+        self.assertNotIn("private-key", proc.stdout + proc.stderr)
 
     def test_devices_command_lists_a_registry_and_exposes_safety_flags(self):
         (self.root / ".offgrid").mkdir()
@@ -346,6 +422,55 @@ class CliTests(unittest.TestCase):
         )
         self.assertNotIn("api_key", payload["config"])
         self.assertNotIn("fleet_token", payload["config"])
+
+    def test_doctor_json_reports_verified_runtime_identity(self):
+        model = serve([])
+        self.addCleanup(model.stop)
+        from offgrid import runtime_identity
+
+        expected = {}
+        for kind in ("python", "llama"):
+            runtime = self.root / "runtime" / kind
+            runtime.mkdir(parents=True)
+            if kind == "python":
+                binary = runtime / "bin" / "python3"
+                binary.parent.mkdir()
+                binary.write_bytes(b"fake python")
+                binary.chmod(0o755)
+            else:
+                binary = runtime / "llama-server"
+                binary.write_bytes(b"fake llama")
+            payload = runtime_identity.build_fingerprint(
+                runtime,
+                kind=kind,
+                platform="linux-x64",
+                version="3.12.16" if kind == "python" else "b9000",
+                created="2026-01-01T00:00:00Z",
+                installation_id=f"{kind}-local",
+            )
+            runtime_identity.write_fingerprint(runtime, payload)
+            expected[kind] = payload["runtime_id"]
+
+        proc = self.run_cli(
+            "doctor", "--json", "--endpoint", model.url, "--no-color"
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+        payload = json.loads(proc.stdout)
+        report = payload["runtime_identity"]
+        for kind in ("python", "llama"):
+            runtime = report["runtimes"][kind]
+            self.assertTrue(runtime["recorded"])
+            self.assertTrue(runtime["verified"])
+            self.assertEqual(runtime["runtime_id"], expected[kind])
+        # There is no install-manifest.json in this temporary workspace, so
+        # the combined identity is unavailable even though both runtimes are.
+        self.assertEqual(report["identity_id"], "")
+
+        human = self.run_cli("doctor", "--endpoint", model.url, "--no-color")
+        self.assertEqual(human.returncode, 0, human.stderr + human.stdout)
+        self.assertIn("runtime python  3.12.16 verified", human.stdout)
+        self.assertIn("runtime llama   b9000 verified", human.stdout)
+        self.assertIn("identity    incomplete", human.stdout)
 
     def test_doctor_json_without_lexicon_warnings_is_clean(self):
         model = serve([])
@@ -642,6 +767,51 @@ class CliTests(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 1)
         self.assertIn("no rejection ledger entry matches", proc.stderr + proc.stdout)
+
+
+    def test_chat_voice_chat_runs_voiced_turn_and_speaks_the_reply(self):
+        bin_dir, spoken_log = self._fake_posix_speech()
+        stt_command, counter = self._fake_stt_command()
+        model = serve(script())
+        self.addCleanup(model.stop)
+
+        proc = self.run_cli(
+            *self._voice_chat_args(model),
+            "--stt-command",
+            stt_command,
+            env_extra={
+                "PATH": str(bin_dir) + os.pathsep + os.environ.get("PATH", "")
+            },
+        )
+
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+        self.assertTrue((self.root / "hello.py").is_file())
+        self.assertIn("voice input: custom speech command", proc.stdout)
+        self.assertIn("you (voice)> create hello.py", proc.stdout)
+        self.assertIn("Created hello.py.", proc.stdout)
+        self.assertTrue(spoken_log.is_file())
+        self.assertIn("Created hello.py.", spoken_log.read_text(encoding="utf-8"))
+        self.assertEqual(counter.read_text(encoding="utf-8").strip(), "2")
+
+    def test_chat_voice_chat_falls_back_to_keyboard_without_a_recognizer(self):
+        bin_dir, spoken_log = self._fake_posix_speech()
+        model = serve(script())
+        self.addCleanup(model.stop)
+
+        proc = self.run_cli(
+            *self._voice_chat_args(model),
+            input_text="create hello.py\n/quit\n",
+            env_extra={"PATH": str(bin_dir)},
+        )
+
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+        self.assertTrue((self.root / "hello.py").is_file())
+        self.assertIn("no offline microphone recognizer found", proc.stdout)
+        self.assertIn("using the keyboard", proc.stdout)
+        self.assertIn("describe what you want", proc.stdout)
+        self.assertIn("Created hello.py.", proc.stdout)
+        self.assertTrue(spoken_log.is_file())
+        self.assertIn("Created hello.py.", spoken_log.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

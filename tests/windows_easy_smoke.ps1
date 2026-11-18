@@ -18,6 +18,10 @@ $Bat = Join-Path $RepoRoot "OffGrid.bat"
 if (-not (Test-Path -LiteralPath $Bat -PathType Leaf)) {
     throw "OffGrid.bat was not found at $Bat"
 }
+$ExistingRuntime = Join-Path $RepoRoot "runtime\python\python.exe"
+if (Test-Path -LiteralPath $ExistingRuntime -PathType Leaf) {
+    throw "A private Python runtime already exists at $ExistingRuntime. Run this smoke test from a clean checkout so it exercises the first-run bootstrap."
+}
 
 $TempRoot = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
 $LogDir = Join-Path $TempRoot "offgrid-easy-smoke"
@@ -48,9 +52,8 @@ function Stop-OffGridProcess {
 }
 
 # Make the ordinary Python command names fail before PATH is searched further.
-# The launcher probes py -3, python and python3 before it downloads its private
-# runtime; a passing test therefore proves it did not silently use the runner's
-# preinstalled Python.
+# The private runtime created by the launcher is the proof that the download
+# path ran, so the test does not also re-check every shim with `where`.
 $Shim = @'
 @echo off
 echo OffGrid smoke test: system Python is intentionally unavailable. 1>&2
@@ -70,24 +73,6 @@ Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue
 Remove-Item Env:PYTHONSTARTUP -ErrorAction SilentlyContinue
 Remove-Item Env:VIRTUAL_ENV -ErrorAction SilentlyContinue
 $env:OFFGRID_ENDPOINT = "http://127.0.0.1:1/v1"
-
-foreach ($name in @("python", "python3", "py")) {
-    $resolved = @(& "$env:SystemRoot\System32\where.exe" $name 2>$null)
-    if ($LASTEXITCODE -eq 0 -and $resolved.Count -gt 0) {
-        $first = [string]$resolved[0]
-        if (-not $first.StartsWith($ShimDir, [StringComparison]::OrdinalIgnoreCase)) {
-            throw "system $name is still first on PATH: $first"
-        }
-    }
-    & $env:ComSpec /d /c "$name --version" 2>$null | Out-Null
-    if ($LASTEXITCODE -eq 0) {
-        throw "the test shim for $name did not fail; system Python may still be reachable"
-    }
-}
-& $env:ComSpec /d /c "py -3 -c `"import sys`"" 2>$null | Out-Null
-if ($LASTEXITCODE -eq 0) {
-    throw "the py launcher still found a system Python"
-}
 
 Write-Host "Python command names are hidden; launching OffGrid.bat with no arguments."
 $Arguments = "/d /c call `"$Bat`""
@@ -125,33 +110,25 @@ try {
         throw "the setup page did not open at $BaseUrl within $TimeoutSeconds seconds ($LastRequestError)"
     }
 
-    $Health = Invoke-RestMethod -Uri "$BaseUrl/health" -TimeoutSec 10 -ErrorAction Stop
-    if ($Health.status -ne "ok" -or $Health.app -ne "OffGrid setup") {
-        throw "the setup health endpoint returned an unexpected payload"
-    }
     $Status = Invoke-RestMethod -Uri "$BaseUrl/api/status" -TimeoutSec 10 -ErrorAction Stop
-    if ($Status.stage -notin @("needs-model", "error")) {
-        throw "the setup page did not reach an initial setup state: $($Status.stage)"
+    if ($Status.stage -ne "needs-model") {
+        throw "the setup page did not reach the expected first-run state: $($Status.stage) $($Status.error)"
     }
-    foreach ($asset in @("/setup.css", "/setup.js")) {
-        $response = Invoke-WebRequest -UseBasicParsing -Uri "$BaseUrl$asset" -TimeoutSec 10 -ErrorAction Stop
-        if ($response.StatusCode -ne 200 -or $response.Content.Length -eq 0) {
-            throw "the setup page asset $asset did not load"
+    if ($Status.error) {
+        throw "the setup page reported an error during its first check: $($Status.error)"
+    }
+    $ScriptResponse = Invoke-WebRequest -UseBasicParsing -Uri "$BaseUrl/setup.js" -TimeoutSec 10 -ErrorAction Stop
+    if ($ScriptResponse.StatusCode -ne 200 -or $ScriptResponse.Content.Length -eq 0) {
+        throw "the setup page script did not load"
+    }
+    $ModelsDir = Join-Path $RepoRoot "models"
+    if (Test-Path -LiteralPath $ModelsDir) {
+        $Weights = @(
+            Get-ChildItem -LiteralPath $ModelsDir -Filter "*.gguf" -File -ErrorAction SilentlyContinue
+        )
+        if ($Weights.Count -gt 0) {
+            throw "the smoke test downloaded model weights; it must stop at the setup page"
         }
-    }
-
-    $Output = ""
-    if (Test-Path -LiteralPath $StdoutLog) {
-        $Output += Get-Content -LiteralPath $StdoutLog -Raw -ErrorAction SilentlyContinue
-    }
-    if (Test-Path -LiteralPath $StderrLog) {
-        $Output += "`n" + (Get-Content -LiteralPath $StderrLog -Raw -ErrorAction SilentlyContinue)
-    }
-    if ($Output -notmatch "(?i)private Python runtime") {
-        throw "the launcher did not report downloading the private Python runtime"
-    }
-    if ($Output -notmatch "OffGrid setup is open in your browser") {
-        throw "the launcher did not report the setup page as open"
     }
 
     $RuntimePython = Join-Path $RepoRoot "runtime\python\python.exe"

@@ -1,4 +1,5 @@
 import gzip
+import http.client
 import json
 import os
 import tempfile
@@ -19,6 +20,8 @@ class FakeRunner:
     def __init__(self):
         self.tasks = []
         self.home_calls = []
+        self.phone_calls = []
+        self.phone_running = False
         self.config = types.SimpleNamespace(max_tokens=2048, temperature=0.2)
 
     def info(self):
@@ -53,6 +56,15 @@ class FakeRunner:
             "devices": [],
             "warnings": [],
             "token_present": False,
+            "recipes": [
+                {
+                    "id": "freezer-too-warm",
+                    "title": "Freezer too warm",
+                    "available": False,
+                    "enabled": False,
+                    "reason": "Connect a freezer temperature sensor to use this recipe.",
+                }
+            ],
             "defaults": {"url": "http://homeassistant.local:8123", "name": "home"},
         }
 
@@ -76,6 +88,28 @@ class FakeRunner:
             "truncated": False,
         }
 
+    def home_preview(self, url, token, name, entities, allow_control=False):
+        self.home_calls.append(("preview", url, token, name, entities, allow_control))
+        return {
+            "ok": True,
+            "dry_run": True,
+            "device": name,
+            "count": len(entities),
+            "entities": [{"entity_id": entities[0], "access": "read-only"}],
+            "policy": "read-only",
+            "changes": ["Add one device.", "Nothing is saved or enabled until you confirm."],
+            "writes": [".offgrid/devices.json"],
+        }
+
+    def home_undo(self):
+        self.home_calls.append(("undo",))
+        return {
+            "ok": True,
+            "device": "cabin",
+            "message": "Undid the guided connection to cabin.",
+            "status": self.home_status(),
+        }
+
     def home_connect(self, url, token, name, entities, allow_control=False):
         self.home_calls.append(("connect", url, token, name, entities, allow_control))
         return {
@@ -87,6 +121,63 @@ class FakeRunner:
             "message": "Connected.",
             "status": self.home_status(),
         }
+
+    def home_recipe_enable(self, recipe_id, expected_home=None, expected_entity=None):
+        self.home_calls.append(
+            ("recipe", recipe_id, expected_home, expected_entity)
+        )
+        return {
+            "ok": True,
+            "already_enabled": False,
+            "recipe": recipe_id,
+            "message": 'Enabled "' + recipe_id + '" in Home Assistant.',
+            "status": self.home_status(),
+        }
+
+    def home_recipe_remove(self, recipe_id, expected_home=None, expected_entity=None):
+        self.home_calls.append(
+            ("recipe-remove", recipe_id, expected_home, expected_entity)
+        )
+        return {
+            "ok": True,
+            "removed": True,
+            "already_removed": False,
+            "recipe": recipe_id,
+            "message": 'Removed "' + recipe_id + '" from Home Assistant.',
+            "status": self.home_status(),
+        }
+
+    def phone_status(self):
+        return {
+            "available": True,
+            "running": self.phone_running,
+            "address": "192.168.1.20" if self.phone_running else "",
+            "port": 8790 if self.phone_running else 0,
+            "url": "http://192.168.1.20:8790" if self.phone_running else "",
+            "paired": 1 if self.phone_running else 0,
+            "pairing": None,
+            "expires_in": 0,
+        }
+
+    def phone_pair(self):
+        self.phone_calls.append("pair")
+        self.phone_running = True
+        return {
+            "url": "http://192.168.1.20:8790/phone/pair?code=one-time",
+            "qr_svg": '<svg xmlns="http://www.w3.org/2000/svg"></svg>',
+            "expires_at": 2000000000,
+            "expires_in": 600,
+            "address": "192.168.1.20",
+            "port": 8790,
+        }
+
+    def phone_stop(self):
+        self.phone_calls.append("stop")
+        self.phone_running = False
+        return {"ok": True, "running": False, "paired": 0}
+
+    def phone_shutdown(self):
+        self.phone_running = False
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -135,6 +226,16 @@ class StudioTests(unittest.TestCase):
         self.assertIn('aria-live="polite"', text)
         self.assertIn('id="offgrid-home-toggle"', text)
         self.assertIn('id="offgrid-home"', text)
+        self.assertIn('id="offgrid-home-preview"', text)
+        self.assertIn('id="offgrid-home-undo"', text)
+        self.assertIn('id="offgrid-home-recipe-list"', text)
+        self.assertIn('id="offgrid-logout"', text)
+        self.assertIn("What should happen?", text)
+        self.assertIn("Preview changes", text)
+        self.assertIn("Preview — nothing saved yet", text)
+        self.assertIn('id="offgrid-phone-toggle"', text)
+        self.assertIn('id="offgrid-phone"', text)
+        self.assertIn("No account or cloud service", text)
         self.assertIn("Long-lived access token", text)
         self.assertIn("Read-only is the default", text)
         self.assertIn("./offgrid.min.css", text)
@@ -151,6 +252,17 @@ class StudioTests(unittest.TestCase):
         self.assertIn("offgrid-skeleton-shimmer", css)
         self.assertIn("prefers-reduced-motion", css)
         self.assertIn("offgrid-home-entities", css)
+        self.assertIn("offgrid-home-preview", css)
+        self.assertIn("offgrid-recipe", css)
+        self.assertIn("offgrid-recipe-target", css)
+        self.assertIn("offgrid-recipe-selection", css)
+        self.assertIn("offgrid-recipe-entity", css)
+        self.assertIn("offgrid-recipe-state", css)
+        self.assertIn("offgrid-recipe-state-active", css)
+        self.assertIn("offgrid-recipe-state-missing", css)
+        self.assertIn("offgrid-recipe-state-unverified", css)
+        self.assertIn("offgrid-recipe-remove", css)
+        self.assertIn("offgrid-phone", css)
 
         status, _, body = request(self.port, "/offgrid.min.js")
         self.assertEqual(status, 200)
@@ -158,6 +270,29 @@ class StudioTests(unittest.TestCase):
         self.assertIn('setAttribute("aria-busy"', script)
         self.assertIn('start a local model server to chat', script)
         self.assertIn("/v1/offgrid/home/scan", script)
+        self.assertIn("/v1/offgrid/home/preview", script)
+        self.assertIn("/v1/offgrid/home/undo", script)
+        self.assertIn("/v1/offgrid/home/recipes/enable", script)
+        self.assertIn("/v1/offgrid/home/recipes/remove", script)
+        self.assertIn("data-recipe-remove", script)
+        self.assertIn("Removing", script)
+        self.assertIn("/v1/offgrid/session", script)
+        self.assertIn("/v1/offgrid/logout", script)
+        self.assertIn("offgrid-logout", script)
+        self.assertIn("Signing out", script)
+        self.assertIn("Target home", script)
+        self.assertIn("data-recipe-home", script)
+        self.assertIn("data-recipe-entity", script)
+        self.assertIn("data-recipe-home-select", script)
+        self.assertIn("data-recipe-entity-select", script)
+        self.assertIn("automation_state", script)
+        self.assertIn("last_checked", script)
+        self.assertIn("offgrid-recipe-state", script)
+        self.assertIn("last checked ", script)
+        self.assertIn("not checked yet", script)
+        self.assertIn("Entity ID:", script)
+        self.assertIn("Undo connection to", script)
+        self.assertIn("/v1/offgrid/phone/pair", script)
         self.assertIn("long-lived access token", script.lower())
 
         # The readable sources are kept next to the generated minified files.
@@ -166,6 +301,22 @@ class StudioTests(unittest.TestCase):
         self.assertIn("if (loadingState === loading) return", source)
         self.assertIn("if (lastPanelMarkup === markup) return", source)
         self.assertIn("element.textContent !== value", source)
+        self.assertIn("pendingHome", source)
+        self.assertIn("renderHomePreview", source)
+        self.assertIn("renderHomeRecipes", source)
+        self.assertIn("renderHomeRecipes([]);", source)
+        self.assertIn("recipeAutomation", source)
+        self.assertIn("automation_state", source)
+        self.assertIn("last_checked", source)
+        self.assertIn("last checked ", source)
+        self.assertIn("not checked yet", source)
+        self.assertIn("removeButton", source)
+        self.assertIn("data-recipe-remove", source)
+        self.assertIn("The recipe could not be removed.", source)
+        self.assertIn("loadSession", source)
+        self.assertIn("requireLogin", source)
+        self.assertIn("updateRecipeSelection", source)
+        self.assertIn("entity_id", source)
         minified = (ROOT / "offgrid" / "web" / "offgrid.min.js").read_bytes()
         self.assertLess(len(minified), len((ROOT / "offgrid" / "web" / "offgrid.js").read_bytes()))
 
@@ -190,6 +341,46 @@ class StudioTests(unittest.TestCase):
         )
         self.assertNotIn("private-token", body.decode("utf-8"))
 
+    def test_phone_status_pairing_and_stop_endpoints(self):
+        status, _, body = request(self.port, "/v1/offgrid/phone")
+        self.assertEqual(status, 200)
+        self.assertFalse(json.loads(body)["running"])
+
+        status, _, body = request(
+            self.port, "/v1/offgrid/phone/pair", "POST", {}
+        )
+        self.assertEqual(status, 200)
+        payload = json.loads(body)
+        self.assertIn("qr_svg", payload)
+        self.assertIn("/phone/pair?code=one-time", payload["url"])
+        self.assertEqual(self.runner.phone_calls, ["pair"])
+
+        status, _, body = request(
+            self.port, "/v1/offgrid/phone/stop", "POST", {}
+        )
+        self.assertEqual(status, 200)
+        self.assertFalse(json.loads(body)["running"])
+        self.assertEqual(self.runner.phone_calls, ["pair", "stop"])
+
+    def test_phone_endpoints_need_the_studio_access_key(self):
+        server = StudioServer("127.0.0.1", 0, self.runner, api_key="secret")
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            status, _, _ = request(server.port, "/v1/offgrid/phone")
+            self.assertEqual(status, 401)
+            status, _, _ = request(
+                server.port,
+                "/v1/offgrid/phone/pair",
+                "POST",
+                {},
+                {"Authorization": "Bearer secret"},
+            )
+            self.assertEqual(status, 200)
+        finally:
+            server.stop()
+            thread.join(timeout=2)
+
     def test_home_connect_endpoint_and_readable_errors(self):
         status, _, body = request(
             self.port,
@@ -207,6 +398,81 @@ class StudioTests(unittest.TestCase):
         payload = json.loads(body)
         self.assertEqual(payload["device"], "cabin")
         self.assertEqual(self.runner.home_calls[-1][0], "connect")
+
+        status, _, body = request(
+            self.port,
+            "/v1/offgrid/home/preview",
+            "POST",
+            {
+                "url": "http://127.0.0.1:8123",
+                "token": "private-token",
+                "name": "cabin",
+                "entities": ["light.porch"],
+                "allow_control": False,
+            },
+        )
+        self.assertEqual(status, 200)
+        preview = json.loads(body)
+        self.assertTrue(preview["dry_run"])
+        self.assertEqual(self.runner.home_calls[-1][0], "preview")
+        self.assertNotIn("private-token", body.decode("utf-8"))
+
+        status, _, body = request(
+            self.port,
+            "/v1/offgrid/home/undo",
+            "POST",
+            {},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["device"], "cabin")
+        self.assertEqual(self.runner.home_calls[-1], ("undo",))
+
+        status, _, body = request(
+            self.port,
+            "/v1/offgrid/home/recipes/enable",
+            "POST",
+            {
+                "id": "freezer-too-warm",
+                "home": "cabin",
+                "entity": "sensor.freezer_temperature",
+            },
+        )
+        self.assertEqual(status, 200)
+        payload = json.loads(body)
+        self.assertEqual(payload["recipe"], "freezer-too-warm")
+        self.assertEqual(
+            self.runner.home_calls[-1],
+            (
+                "recipe",
+                "freezer-too-warm",
+                "cabin",
+                "sensor.freezer_temperature",
+            ),
+        )
+        self.assertNotIn("private-token", body.decode("utf-8"))
+
+        status, _, body = request(
+            self.port,
+            "/v1/offgrid/home/recipes/remove",
+            "POST",
+            {
+                "id": "freezer-too-warm",
+                "home": "cabin",
+                "entity": "sensor.freezer_temperature",
+            },
+        )
+        self.assertEqual(status, 200)
+        payload = json.loads(body)
+        self.assertTrue(payload["removed"])
+        self.assertEqual(
+            self.runner.home_calls[-1],
+            (
+                "recipe-remove",
+                "freezer-too-warm",
+                "cabin",
+                "sensor.freezer_temperature",
+            ),
+        )
 
         original = self.runner.home_scan
 
@@ -452,47 +718,583 @@ class StudioTests(unittest.TestCase):
         self.assertIn("application/json", json.loads(body)["error"]["message"])
         self.assertEqual(self.runner.tasks, [])
 
+    def test_cross_origin_get_is_refused(self):
+        status, _, body = request(
+            self.port,
+            "/v1/offgrid/home",
+            headers={"Origin": "http://evil.example"},
+        )
+        self.assertEqual(status, 403)
+        self.assertIn("cross-origin", json.loads(body)["error"]["message"])
+
+        status, _, _ = request(
+            self.port,
+            "/v1/offgrid/home",
+            headers={"Origin": f"http://127.0.0.1:{self.port}"},
+        )
+        self.assertEqual(status, 200)
+
+        status, _, _ = request(
+            self.port,
+            "/v1/offgrid/home",
+            headers={"Origin": f"http://127.0.0.1:{self.port + 1}"},
+        )
+        self.assertEqual(status, 403)
+
     def test_path_traversal_is_refused(self):
         status, _, body = request(self.port, "/..%2Foffgrid%2Fconfig.py")
         self.assertEqual(status, 404)
         self.assertNotIn(b"PRINCIPAL", body)
+
+    def test_security_headers_deny_framing_and_cross_origin_reads(self):
+        status, headers, _ = request(self.port, "/")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("X-Frame-Options"), "DENY")
+        self.assertEqual(
+            headers.get("Content-Security-Policy"), "frame-ancestors 'none'"
+        )
+        self.assertEqual(headers.get("Cross-Origin-Resource-Policy"), "same-origin")
+
+        status, headers, _ = request(self.port, "/v1/offgrid/home")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("X-Frame-Options"), "DENY")
+        self.assertEqual(
+            headers.get("Content-Security-Policy"), "frame-ancestors 'none'"
+        )
+
+        status, headers, _ = request(self.port, "/", headers={"If-None-Match": '"missing"'})
+        self.assertEqual(status, 200)
+        etag = headers.get("ETag")
+        self.assertTrue(etag)
+        status, headers, _ = request(self.port, "/", headers={"If-None-Match": etag})
+        self.assertEqual(status, 304)
+        self.assertEqual(headers.get("X-Frame-Options"), "DENY")
+        self.assertEqual(
+            headers.get("Content-Security-Policy"), "frame-ancestors 'none'"
+        )
+
+        status, headers, _ = request(self.port, "/", method="OPTIONS")
+        self.assertEqual(status, 204)
+        self.assertEqual(headers.get("X-Frame-Options"), "DENY")
+        self.assertEqual(
+            headers.get("Content-Security-Policy"), "frame-ancestors 'none'"
+        )
+
+    def test_unexpected_host_header_is_refused_before_the_runner(self):
+        payload = {"id": "freezer-too-warm"}
+        status, _, body = request(
+            self.port,
+            "/v1/offgrid/home/recipes/enable",
+            "POST",
+            payload,
+            headers={"Host": "evil.example", "Origin": "http://evil.example"},
+        )
+        self.assertEqual(status, 403)
+        self.assertIn("Host", json.loads(body)["error"]["message"])
+        self.assertEqual(self.runner.home_calls, [])
+
+        status, _, _ = request(
+            self.port, "/v1/offgrid/home", headers={"Host": "evil.example"}
+        )
+        self.assertEqual(status, 403)
+
+        status, _, _ = request(
+            self.port,
+            "/v1/offgrid/home",
+            headers={"Host": "127.0.0.1@evil.example"},
+        )
+        self.assertEqual(status, 403)
+
+        status, _, _ = request(
+            self.port,
+            "/v1/offgrid/home",
+            headers={"Host": "127.0.0.1%00"},
+        )
+        self.assertEqual(status, 403)
+
+    def test_remote_peer_without_key_cannot_spoof_a_loopback_host(self):
+        server = StudioServer("0.0.0.0", 0)
+        try:
+            handler = types.SimpleNamespace(
+                headers={"Host": f"127.0.0.1:{server.port}"},
+                client_address=("192.168.1.50", 51234),
+                close_connection=False,
+            )
+            # The Host check alone would accept this spoofed request.
+            self.assertTrue(server._host_allowed(handler))
+            sent = []
+            server._send_error = lambda _handler, code, message: sent.append(
+                (code, message)
+            )
+            self.assertFalse(server._require_host(handler))
+            self.assertTrue(handler.close_connection)
+            self.assertEqual(
+                sent, [(403, "remote Studio access requires an access key")]
+            )
+        finally:
+            server.httpd.server_close()
+
+        keyed = StudioServer("0.0.0.0", 0, api_key="secret")
+        try:
+            self.assertTrue(keyed._require_host(handler))
+        finally:
+            keyed.httpd.server_close()
+
+    def test_loopback_host_header_still_works(self):
+        status, _, _ = request(
+            self.port, "/health", headers={"Host": f"localhost:{self.port}"}
+        )
+        self.assertEqual(status, 200)
+
+    def test_url_encodes_a_scoped_ipv6_zone_separator(self):
+        server = StudioServer.__new__(StudioServer)
+        server.host = "fe80::1%eth0"
+        server.httpd = types.SimpleNamespace(
+            server_address=("fe80::1%eth0", 8099)
+        )
+        self.assertEqual(server.url, "http://[fe80::1%25eth0]:8099/")
+        host = urllib.parse.urlsplit(server.url).netloc
+        self.assertEqual(
+            StudioServer._host_name(host), "fe80::1%eth0"
+        )
+
+    def test_scoped_ipv6_host_matching_normalizes_only_ipv6_zones(self):
+        self.assertEqual(
+            StudioServer._host_name("[fe80::1%25eth0]:8099"), "fe80::1%eth0"
+        )
+        self.assertEqual(
+            StudioServer._host_name("[fe80::1%eth0]:8099"), "fe80::1%eth0"
+        )
+
+        server = StudioServer.__new__(StudioServer)
+        server.host = "fe80::1%eth0"
+        server.api_key = ""
+        for host in ("[fe80::1%25eth0]:8099", "[fe80::1%eth0]:8099"):
+            handler = types.SimpleNamespace(headers={"Host": host})
+            self.assertTrue(server._host_allowed(handler), host)
+
+        wrong_zone = types.SimpleNamespace(
+            headers={"Host": "[fe80::1%25eth1]:8099"}
+        )
+        self.assertFalse(server._host_allowed(wrong_zone))
+
+        # A percent escape on an IPv4 literal is not an IPv6 zone and must not
+        # be stripped into a loopback match.
+        self.assertEqual(StudioServer._host_name("127.0.0.1%00"), "127.0.0.1%00")
+        ipv4 = StudioServer.__new__(StudioServer)
+        ipv4.host = "127.0.0.1"
+        ipv4.api_key = ""
+        for host in ("127.0.0.1%00", "127.0.0.1%25eth0"):
+            handler = types.SimpleNamespace(headers={"Host": host})
+            self.assertFalse(ipv4._host_allowed(handler), host)
+
+    def test_scoped_ipv6_bind_zones_are_not_rfc6874_decoded(self):
+        # A bind address uses % literally, so this is interface "25eth0",
+        # not the RFC 6874 URI spelling of interface "eth0".
+        server = StudioServer.__new__(StudioServer)
+        server.host = "fe80::1%25eth0"
+        server.api_key = ""
+        for host in ("[fe80::1%25eth0]:8099", "[fe80::1%25]:8099"):
+            handler = types.SimpleNamespace(headers={"Host": host})
+            self.assertFalse(server._host_allowed(handler), host)
+        handler = types.SimpleNamespace(
+            headers={"Host": "[fe80::1%2525eth0]:8099"}
+        )
+        self.assertTrue(server._host_allowed(handler))
+
+        numeric = StudioServer.__new__(StudioServer)
+        numeric.host = "fe80::1%25"
+        numeric.api_key = ""
+        self.assertFalse(
+            numeric._host_allowed(
+                types.SimpleNamespace(headers={"Host": "[fe80::1%25]:8099"})
+            )
+        )
+        self.assertTrue(
+            numeric._host_allowed(
+                types.SimpleNamespace(
+                    headers={"Host": "[fe80::1%2525]:8099"}
+                )
+            )
+        )
+        self.assertEqual(StudioServer._host_name("[fe80::1%25]:8099"), "")
+
+    def test_keyed_lan_access_accepts_a_hostname_for_the_bind_address(self):
+        keyed = StudioServer.__new__(StudioServer)
+        keyed.host = "192.168.1.20"
+        keyed.api_key = "secret"
+        handler = types.SimpleNamespace(
+            headers={"Host": "studio.lan:8099"},
+            client_address=("192.168.1.50", 51234),
+        )
+        self.assertTrue(keyed._host_allowed(handler))
+        self.assertTrue(keyed._peer_allowed(handler))
+
+        keyless = StudioServer.__new__(StudioServer)
+        keyless.host = "192.168.1.20"
+        keyless.api_key = ""
+        self.assertFalse(keyless._host_allowed(handler))
+        self.assertFalse(keyless._peer_allowed(handler))
+
+    def test_login_redirect_helper_rejects_network_paths(self):
+        self.assertEqual(StudioServer._safe_local_path("//evil.example"), "/")
+        self.assertEqual(StudioServer._safe_local_path("https://evil.example"), "/")
+        self.assertEqual(StudioServer._safe_local_path("/\\evil.example"), "/")
+        self.assertEqual(StudioServer._safe_local_path("/c/abc"), "/c/abc")
 
     def test_unknown_api_is_json_404(self):
         status, _, body = request(self.port, "/v1/not-a-route")
         self.assertEqual(status, 404)
         self.assertIn("not found", json.loads(body)["error"]["message"])
 
-    def test_access_key_protects_the_api_and_can_set_a_cookie(self):
-        server = StudioServer("127.0.0.1", 0, FakeRunner(), api_key="secret")
+    def start_keyed(self, **options):
+        server = StudioServer(
+            "127.0.0.1", 0, FakeRunner(), api_key="secret", **options
+        )
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
+
+        def cleanup():
+            server.stop()
+            thread.join(timeout=2)
+
+        self.addCleanup(cleanup)
+        return server
+
+    def login_cookie(self, server, key="secret"):
+        status, headers, body = request(
+            server.port,
+            "/v1/offgrid/session",
+            "POST",
+            {"key": key},
+        )
+        self.assertEqual(status, 200, body)
+        set_cookie = headers.get("Set-Cookie", "")
+        self.assertIn("HttpOnly", set_cookie)
+        self.assertIn("SameSite=Strict", set_cookie)
+        self.assertIn("Max-Age=", set_cookie)
+        cookie = set_cookie.split(";", 1)[0]
+        self.assertTrue(cookie.startswith("offgrid_studio="))
+        self.assertNotIn("secret", cookie)
+        return cookie
+
+    def test_keyed_studio_uses_a_login_page_session_and_logout(self):
+        server = self.start_keyed()
+        opener = urllib.request.build_opener(NoRedirect)
         try:
-            status, _, body = request(server.port, "/v1/models")
-            self.assertEqual(status, 401)
-            self.assertIn("access key", json.loads(body)["error"]["message"])
+            opener.open(f"http://127.0.0.1:{server.port}/", timeout=10)
+        except urllib.error.HTTPError as exc:
+            self.assertEqual(exc.code, 302)
+            location = exc.headers.get("Location") or ""
+            self.assertTrue(location.startswith("/login"))
+            self.assertIsNone(exc.headers.get("Set-Cookie"))
+            self.assertEqual(exc.headers.get("X-Frame-Options"), "DENY")
+        else:
+            self.fail("an unauthorised keyed Studio page was served")
 
-            status, _, body = request(
-                server.port, "/v1/models", headers={"Authorization": "Bearer secret"}
+        status, _, body = request(server.port, "/login")
+        self.assertEqual(status, 200)
+        page = body.decode("utf-8")
+        self.assertIn("Access key", page)
+        self.assertIn('type="password"', page)
+        self.assertNotIn("secret", page)
+        self.assertNotIn("?key=", page)
+
+        status, _, body = request(server.port, "/v1/offgrid/session")
+        self.assertEqual(status, 200)
+        session = json.loads(body)
+        self.assertTrue(session["required"])
+        self.assertFalse(session["authenticated"])
+
+        status, _, body = request(server.port, "/v1/models")
+        self.assertEqual(status, 401)
+        self.assertIn("access key", json.loads(body)["error"]["message"])
+
+        status, headers, wrong_body = request(
+            server.port,
+            "/v1/offgrid/session",
+            "POST",
+            {"key": "wrong"},
+        )
+        self.assertEqual(status, 401)
+        self.assertIsNone(headers.get("Set-Cookie"))
+        self.assertNotIn("wrong", wrong_body.decode("utf-8"))
+
+        cookie = self.login_cookie(server)
+
+        status, _, body = request(
+            server.port, "/v1/models", headers={"Cookie": cookie}
+        )
+        self.assertEqual(status, 200)
+        self.assertIn("offgrid", body.decode("utf-8"))
+
+        status, _, body = request(
+            server.port, "/", headers={"Cookie": cookie}
+        )
+        self.assertEqual(status, 200)
+        self.assertIn("offgrid-badge", body.decode("utf-8"))
+
+        status, _, body = request(
+            server.port,
+            "/v1/offgrid/session",
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(status, 200)
+        session = json.loads(body)
+        self.assertTrue(session["authenticated"])
+        self.assertGreater(session["expires_in"], 0)
+
+        status, _, _ = request(
+            server.port,
+            "/v1/models",
+            headers={"Cookie": "offgrid_studio=secret"},
+        )
+        self.assertEqual(status, 401)
+
+        status, headers, _ = request(
+            server.port,
+            "/v1/offgrid/logout",
+            "POST",
+            {},
+            {"Cookie": cookie},
+        )
+        self.assertEqual(status, 200)
+        set_cookie = headers.get("Set-Cookie", "")
+        self.assertIn("Max-Age=0", set_cookie)
+        self.assertIn("offgrid_studio=", set_cookie)
+
+        status, _, _ = request(
+            server.port, "/v1/models", headers={"Cookie": cookie}
+        )
+        self.assertEqual(status, 401)
+        status, _, body = request(
+            server.port,
+            "/v1/offgrid/session",
+            headers={"Cookie": cookie},
+        )
+        self.assertEqual(status, 200)
+        self.assertFalse(json.loads(body)["authenticated"])
+
+        connection = http.client.HTTPConnection(
+            "127.0.0.1", server.port, timeout=10
+        )
+        try:
+            connection.request(
+                "GET",
+                "//evil.example/?key=secret",
+                headers={"Host": f"127.0.0.1:{server.port}"},
             )
-            self.assertEqual(status, 200)
+            response = connection.getresponse()
+            # The HTTP parser collapses the leading //; either a normal login
+            # redirect or a refusal is safe, but never an open redirect.
+            self.assertIn(response.status, (302, 401))
+            location = response.getheader("Location") or ""
+            self.assertNotIn("secret", location)
+            if location:
+                self.assertEqual(location, "/login")
+            response.read()
+        finally:
+            connection.close()
 
-            opener = urllib.request.build_opener(NoRedirect)
-            try:
-                opener.open(f"http://127.0.0.1:{server.port}/?key=secret", timeout=10)
-            except urllib.error.HTTPError as exc:
-                self.assertEqual(exc.code, 302)
-                self.assertIn("offgrid_studio", exc.headers["Set-Cookie"])
-                cookie = exc.headers["Set-Cookie"].split(";", 1)[0]
-            else:
-                self.fail("the login redirect was followed")
+    def test_url_access_keys_are_ignored_and_do_not_set_a_cookie(self):
+        server = self.start_keyed()
+        opener = urllib.request.build_opener(NoRedirect)
+        try:
+            opener.open(
+                f"http://127.0.0.1:{server.port}/?key=secret", timeout=10
+            )
+        except urllib.error.HTTPError as exc:
+            self.assertEqual(exc.code, 302)
+            self.assertEqual(exc.headers.get("Location"), "/login")
+            self.assertIsNone(exc.headers.get("Set-Cookie"))
+        else:
+            self.fail("a URL access key was accepted")
 
+    def test_loopback_without_an_access_key_still_runs_open(self):
+        status, _, body = request(self.port, "/v1/offgrid/session")
+        self.assertEqual(status, 200)
+        session = json.loads(body)
+        self.assertFalse(session["required"])
+        self.assertTrue(session["authenticated"])
+        status, _, body = request(self.port, "/")
+        self.assertEqual(status, 200)
+        self.assertIn("offgrid-badge", body.decode("utf-8"))
+
+    def test_idle_session_expires_and_only_that_session_is_revoked(self):
+        server = self.start_keyed(
+            session_idle_seconds=60, session_ttl_seconds=3600
+        )
+        clock = {"now": 1000.0}
+        server.sessions._clock = lambda: clock["now"]
+        first = self.login_cookie(server)
+        second = self.login_cookie(server)
+
+        status, _, _ = request(
+            server.port, "/v1/models", headers={"Cookie": first}
+        )
+        self.assertEqual(status, 200)
+        status, _, _ = request(
+            server.port,
+            "/v1/offgrid/logout",
+            "POST",
+            {},
+            {"Cookie": first},
+        )
+        self.assertEqual(status, 200)
+        status, _, _ = request(
+            server.port, "/v1/models", headers={"Cookie": first}
+        )
+        self.assertEqual(status, 401)
+        status, _, _ = request(
+            server.port, "/v1/models", headers={"Cookie": second}
+        )
+        self.assertEqual(status, 200)
+
+        clock["now"] += 61
+        status, _, body = request(
+            server.port,
+            "/v1/offgrid/session",
+            headers={"Cookie": second},
+        )
+        self.assertEqual(status, 200)
+        self.assertFalse(json.loads(body)["authenticated"])
+        status, _, _ = request(
+            server.port, "/v1/models", headers={"Cookie": second}
+        )
+        self.assertEqual(status, 401)
+
+        fresh = self.login_cookie(server)
+        status, _, _ = request(
+            server.port, "/v1/models", headers={"Cookie": fresh}
+        )
+        self.assertEqual(status, 200)
+        status, _, _ = request(
+            server.port,
+            "/v1/offgrid/logout",
+            "POST",
+            {},
+            {"Cookie": fresh},
+        )
+        self.assertEqual(status, 200)
+        status, _, _ = request(
+            server.port, "/v1/models", headers={"Cookie": fresh}
+        )
+        self.assertEqual(status, 401)
+
+    def test_absolute_session_lifetime_expires_even_when_active(self):
+        server = self.start_keyed(
+            session_idle_seconds=60, session_ttl_seconds=120
+        )
+        clock = {"now": 1000.0}
+        server.sessions._clock = lambda: clock["now"]
+        cookie = self.login_cookie(server)
+
+        for _ in range(2):
+            clock["now"] += 50
             status, _, _ = request(
                 server.port, "/v1/models", headers={"Cookie": cookie}
             )
             self.assertEqual(status, 200)
-        finally:
-            server.stop()
-            thread.join(timeout=2)
+        # The idle clock was refreshed, but the 120-second absolute limit
+        # still ends the session.
+        clock["now"] += 21
+        status, _, _ = request(
+            server.port, "/v1/models", headers={"Cookie": cookie}
+        )
+        self.assertEqual(status, 401)
+
+    def test_background_info_polling_does_not_extend_an_idle_session(self):
+        server = self.start_keyed(
+            session_idle_seconds=60, session_ttl_seconds=3600
+        )
+        clock = {"now": 1000.0}
+        server.sessions._clock = lambda: clock["now"]
+        cookie = self.login_cookie(server)
+
+        clock["now"] += 31
+        status, _, _ = request(
+            server.port, "/v1/offgrid/info", headers={"Cookie": cookie}
+        )
+        self.assertEqual(status, 200)
+        clock["now"] += 31
+        status, _, _ = request(
+            server.port, "/v1/models", headers={"Cookie": cookie}
+        )
+        self.assertEqual(status, 401)
+
+    def test_login_rate_limiting_blocks_retries_until_the_window_passes(self):
+        server = self.start_keyed(
+            login_max_attempts=2, login_window_seconds=60
+        )
+        clock = {"now": 1000.0}
+        server.login_limiter._clock = lambda: clock["now"]
+        for _ in range(2):
+            status, _, _ = request(
+                server.port,
+                "/v1/offgrid/session",
+                "POST",
+                {"key": "wrong"},
+            )
+            self.assertEqual(status, 401)
+        status, headers, body = request(
+            server.port,
+            "/v1/offgrid/session",
+            "POST",
+            {"key": "wrong"},
+        )
+        self.assertEqual(status, 429)
+        self.assertGreater(int(headers.get("Retry-After", "0")), 0)
+        self.assertIn("too many", body.decode("utf-8").lower())
+        status, _, _ = request(
+            server.port,
+            "/v1/offgrid/session",
+            "POST",
+            {"key": "secret"},
+        )
+        self.assertEqual(status, 429)
+
+        clock["now"] += 61
+        status, headers, _ = request(
+            server.port,
+            "/v1/offgrid/session",
+            "POST",
+            {"key": "secret"},
+        )
+        self.assertEqual(status, 200)
+        self.assertIn("offgrid_studio=", headers.get("Set-Cookie", ""))
+
+    def test_private_access_key_files_are_read_and_permissions_are_checked(self):
+        from offgrid.studio import StudioError, load_access_key_file
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "studio.key"
+            path.write_text("private-key\n", encoding="utf-8")
+            if os.name == "posix":
+                os.chmod(path, 0o600)
+            self.assertEqual(load_access_key_file(path), "private-key")
+
+            if os.name == "posix":
+                os.chmod(path, 0o644)
+                with self.assertRaises(StudioError) as caught:
+                    load_access_key_file(path)
+                self.assertIn("not private", str(caught.exception))
+
+                link = Path(directory) / "studio-link.key"
+                link.symlink_to(path)
+                with self.assertRaises(StudioError) as caught:
+                    load_access_key_file(link)
+                self.assertIn("symlink", str(caught.exception))
+
+            if os.name == "posix":
+                os.chmod(path, 0o600)
+            path.write_text("", encoding="utf-8")
+            with self.assertRaises(StudioError) as caught:
+                load_access_key_file(path)
+            self.assertIn("empty", str(caught.exception))
+
+            with self.assertRaises(StudioError) as caught:
+                load_access_key_file(Path(directory) / "missing.key")
+            self.assertIn("not found", str(caught.exception))
 
 
 class ReplyFormattingTests(unittest.TestCase):

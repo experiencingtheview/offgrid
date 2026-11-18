@@ -34,6 +34,21 @@ OffGrid is designed around these boundaries:
   logs, memory, security history, the continuity kit, baselines, and the sync
   token are set to `0600`. Windows uses the account's ACLs; the POSIX chmod
   calls are best-effort there.
+- **Studio sessions are explicit.** A keyed Studio asks for its access key on a
+  local sign-in page; the CLI can read that key from a private file. The key is
+  never put in a URL. The browser receives a separate random HttpOnly, SameSite
+  cookie, not the key itself. Sessions are process-local, so restarting Studio
+  signs everyone out; they expire after 30 minutes idle and 8 hours maximum,
+  **Log out** revokes the current session, and failed sign-ins are limited to
+  five per minute per client address. Loopback Studio without a key stays open;
+  a non-loopback bind still requires a key. API clients can authenticate with
+  `Authorization: Bearer` instead of a browser session.
+- **Phone access is a narrow, explicit local gateway.** It starts only when you
+  show a pairing code, accepts private/link-local clients only, uses a one-time
+  expiring code and an HttpOnly session cookie, and exposes home status plus an
+  allowlist of lights, fans and simple switches. It never forwards the Studio
+  API, access key or Home Assistant token. Sessions are stored as SHA-256 hashes
+  in `.offgrid/phone-sessions.json` (mode `0600` where supported).
 - **Reviewable code.** The runtime uses only the Python standard library and
   does not hide network calls behind a dependency.
 
@@ -43,6 +58,15 @@ OffGrid is designed around these boundaries:
   token, but model prompts and answers are not encrypted in transit. Use it only
   on a trusted private LAN. Do not port-forward it or expose it to an untrusted
   network. The token proves possession; it does not provide confidentiality.
+- **Keyed Studio is cleartext HTTP on the LAN.** The access key and the
+  HttpOnly session cookie protect the control surface, but they do not encrypt
+  traffic. Use a trusted private network, do not forward the Studio port, and
+  stop Studio when you no longer need it.
+- **Phone access is cleartext HTTP on the LAN.** The pairing code and session
+  cookie protect the small phone API, but they do not encrypt traffic. Use a
+  trusted Wi-Fi network, do not forward the phone port, and stop phone access
+  when you no longer need it. A plain HTTP LAN origin can usually be added to a
+  phone's Home Screen, but browsers reserve the full install prompt for HTTPS.
 - **Sync is explicit and quarantined.** `offgrid sync` shares accepted learning
   notes only; incoming notes are pending and cannot reach a prompt until a local
   human accepts them. Peers need a shared bearer token. Public peers require
@@ -67,6 +91,10 @@ OffGrid is designed around these boundaries:
 - **The security review is a checklist.** It cannot see a secret computed at
   runtime, and `security watch` observes this machine's connection table, not
   other devices or a phone tap.
+- **A paired phone is a trusted local device.** Anyone holding a paired phone
+  can read the selected home status and operate the enabled safe controls until
+  the session expires or you choose **Stop phone access**. Keep the phone's
+  screen lock on and revoke access if it is lost.
 
 ## Reproducible checks
 

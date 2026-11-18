@@ -15,6 +15,10 @@ set "BASE=http://127.0.0.1:%PORT%/v1"
 rem -- find a Python that actually runs --------------------------------------
 set "PY="
 set "PYARGS="
+if exist "%ROOT%\runtime\python" (
+  call :verify_private
+  if errorlevel 1 goto private_bad
+)
 if exist "%ROOT%\runtime\python\python.exe" (
   set "PY=%ROOT%\runtime\python\python.exe"
   goto check_python
@@ -53,8 +57,8 @@ if errorlevel 1 (
 goto python_ok
 
 :old_python
-echo OffGrid: the private Python runtime is older than 3.9.
-echo Check the internet connection and run OffGrid again.
+echo OffGrid: its private Python runtime could not start or is older than 3.9.
+echo Delete the runtime\python folder and run OffGrid again.
 goto fail
 
 :python_ok
@@ -118,6 +122,10 @@ set "BOOTSTRAPPED=1"
 echo OffGrid: first run needs a private Python runtime.
 echo It will be downloaded into this folder, not installed system-wide.
 call powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\launch\bootstrap.ps1"
+if exist "%ROOT%\runtime\python" (
+  call :verify_private
+  if errorlevel 1 goto private_bad
+)
 if exist "%ROOT%\runtime\python\python.exe" (
   set "PY=%ROOT%\runtime\python\python.exe"
   set "PYARGS="
@@ -133,6 +141,20 @@ echo choose Properties, tick Unblock, extract it again, and retry.
 echo.
 echo Advanced alternative: install Python from https://www.python.org/downloads/windows/
 echo and tick "Add python.exe to PATH". The Microsoft Store alias is not enough.
+goto fail
+
+:private_bad
+echo OffGrid: the private Python runtime failed its integrity check.
+echo Delete the runtime\python folder and run OffGrid again.
+goto fail
+
+:verify_private
+if not exist "%ROOT%\launch\bootstrap.ps1" (
+  echo OffGrid: launch\bootstrap.ps1 is missing; cannot verify the private Python runtime. 1>&2
+  exit /b 1
+)
+powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\launch\bootstrap.ps1" -VerifyOnly -RuntimePath "%ROOT%\runtime\python" >nul 2>&1
+exit /b %errorlevel%
 
 :fail
 echo.
