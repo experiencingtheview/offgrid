@@ -54,10 +54,10 @@ jobs:
 
           with zipfile.ZipFile("dist/offgrid-portable.zip") as archive:
               infos = {info.filename.rsplit("/", 1)[-1]: info for info in archive.infolist()}
-              for name in ("OffGrid.sh", "OffGrid.command", "OffGrid.bat", "README-FIRST.txt"):
+              for name in ("OffGrid.sh", "OffGrid.command", "OffGrid.bat", "README-FIRST.txt", "termux_setup.sh"):
                   if name not in infos:
                       raise SystemExit(f"release archive is missing {name}")
-              for name in ("OffGrid.sh", "OffGrid.command"):
+              for name in ("OffGrid.sh", "OffGrid.command", "termux_setup.sh"):
                   mode = infos[name].external_attr >> 16
                   if not mode & stat.S_IXUSR:
                       raise SystemExit(f"{name} is not executable in the archive")

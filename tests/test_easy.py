@@ -1,5 +1,8 @@
+import errno
+import http.client
 import io
 import json
+import os
 import tarfile
 import tempfile
 import threading
@@ -7,9 +10,21 @@ import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from unittest.mock import patch
 
-from offgrid.easy import PINNED_LLAMA, PINNED_LLAMA_SHA256, EasyServer
+from offgrid.config import Config
+from offgrid.easy import (
+    PINNED_LLAMA,
+    PINNED_LLAMA_SHA256,
+    EasyController,
+    EasyError,
+    InstallLock,
+    EasyServer,
+    _model_size_bytes,
+    _open_browser,
+)
 from offgrid.fullbundle import MODELS, extract
+from tests.http_wire import exchange, request_bytes
 
 
 class FakeController:
@@ -144,6 +159,9 @@ class EasyServerTests(unittest.TestCase):
             self.assertEqual(response.status, 200)
             self.assertEqual(payload["stage"], "needs-model")
             self.assertEqual(response.headers["Cache-Control"], "no-store")
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            self.request("/api/status", headers={"Host": "rebind.example"})
+        self.assertEqual(caught.exception.code, 403)
 
     def test_status_carries_the_copyable_preflight_report(self):
         self.controller._status["preflight"] = {
@@ -204,6 +222,29 @@ class EasyServerTests(unittest.TestCase):
             self.assertEqual(response.status, 200)
         self.assertEqual(self.controller.connect_calls, ["127.0.0.1:11434/v1"])
 
+    def test_malformed_json_and_chunked_bodies_do_not_start_install(self):
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            self.request(
+                "/api/install",
+                method="POST",
+                data=b"{not json",
+                headers={"Content-Type": "application/json"},
+            )
+        self.assertEqual(caught.exception.code, 400)
+        self.assertEqual(self.controller.install_calls, 0)
+
+        connection = http.client.HTTPConnection("127.0.0.1", self.server.port, timeout=5)
+        connection.putrequest("POST", "/api/install")
+        connection.putheader("Host", f"127.0.0.1:{self.server.port}")
+        connection.putheader("Content-Type", "application/json")
+        connection.putheader("Transfer-Encoding", "chunked")
+        connection.endheaders()
+        response = connection.getresponse()
+        body = response.read()
+        self.assertEqual(response.status, 400, body)
+        self.assertEqual(self.controller.install_calls, 0)
+        connection.close()
+
     def test_cross_origin_post_is_refused(self):
         with self.assertRaises(urllib.error.HTTPError) as caught:
             self.request(
@@ -213,6 +254,40 @@ class EasyServerTests(unittest.TestCase):
             )
         self.assertEqual(caught.exception.code, 403)
         self.assertEqual(self.controller.install_calls, 0)
+
+    def test_rebinding_host_post_is_refused(self):
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            self.request(
+                "/api/install",
+                method="POST",
+                headers={"Host": "attacker.example", "Origin": "http://attacker.example"},
+            )
+        self.assertEqual(caught.exception.code, 403)
+        self.assertEqual(self.controller.install_calls, 0)
+
+    def test_invalid_path_bytes_are_plain_400s(self):
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            self.request("/setup%00.js")
+        self.assertEqual(caught.exception.code, 400)
+
+    def test_malformed_absolute_url_path_is_a_clean_400_and_closes(self):
+        for method in ("GET", "POST"):
+            first = request_bytes(
+                self.server.port,
+                "http://[::1",
+                method=method,
+                body=b"{}" if method == "POST" else b"",
+                headers={"Content-Type": "application/json"}
+                if method == "POST"
+                else None,
+            )
+            second = request_bytes(self.server.port, "/health")
+            status, _, body, closed = exchange(
+                self.server.port, first + second
+            )
+            self.assertEqual(status, 400, body)
+            self.assertIn(b"invalid request path", body)
+            self.assertTrue(closed, f"{method} connection stayed open")
 
     def test_missing_paths_are_plain_404s(self):
         with self.assertRaises(urllib.error.HTTPError) as caught:
@@ -252,6 +327,130 @@ class EasyServerTests(unittest.TestCase):
         self.assertIn("Check again", page)
         self.assertIn("Copy diagnostics", page)
         self.assertNotIn("http://", page.split("<body", 1)[-1])
+
+
+class TermuxEngineTests(unittest.TestCase):
+    def setUp(self):
+        self.termux_env = {
+            "TERMUX_VERSION": "0.118.0",
+            "PREFIX": "/data/data/com.termux/files/usr",
+        }
+
+    def test_termux_uses_its_llama_server_without_downloading_the_desktop_engine(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            server = root / "bin" / "llama-server"
+            server.parent.mkdir()
+            server.write_text("#!/bin/sh\n", encoding="utf-8")
+            controller = EasyController(Config(), root / "work")
+            with patch.dict(os.environ, self.termux_env, clear=False):
+                with patch("offgrid.easy.shutil.which", return_value=str(server)):
+                    with patch.object(
+                        controller, "_runtime_fingerprint_ok", return_value=False
+                    ):
+                        self.assertEqual(controller._llama_binary(), server.resolve())
+                        self.assertEqual(controller._ensure_runtime(), server.resolve())
+            self.assertFalse((root / "runtime" / "llama").exists())
+
+    def test_termux_without_the_package_explains_the_install_instead_of_downloading(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            controller = EasyController(Config(), root / "work")
+            with patch.dict(os.environ, self.termux_env, clear=False):
+                with patch("offgrid.easy.shutil.which", return_value=None):
+                    with self.assertRaises(EasyError) as caught:
+                        controller._ensure_runtime()
+            message = str(caught.exception)
+            self.assertIn("pkg install python llama-cpp", message)
+            self.assertIn("desktop Linux engine", message)
+            self.assertFalse((root / "runtime" / "llama").exists())
+
+    def test_a_system_llama_server_is_not_used_outside_termux(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            server = root / "llama-server"
+            server.write_text("#!/bin/sh\n", encoding="utf-8")
+            controller = EasyController(Config(), root / "work")
+            with patch.dict(
+                os.environ, {"TERMUX_VERSION": "", "PREFIX": ""}, clear=False
+            ):
+                with patch("offgrid.easy.shutil.which", return_value=str(server)):
+                    with patch.object(
+                        controller, "_runtime_fingerprint_ok", return_value=False
+                    ):
+                        self.assertIsNone(controller._llama_binary())
+
+    def test_termux_install_lock_uses_private_home_storage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            controller = EasyController(Config(), root / "work")
+            with patch.dict(os.environ, self.termux_env, clear=False):
+                with patch("offgrid.easy.Path.home", return_value=root / "home"):
+                    lock = controller._install_file_lock
+            self.assertEqual(
+                lock.path, root / "home" / ".offgrid" / ".offgrid-install.lock"
+            )
+
+    def test_install_lock_falls_back_to_lockf_without_flock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = InstallLock(Path(tmp) / "install.lock")
+            with patch(
+                "offgrid.easy.fcntl.flock",
+                side_effect=OSError(errno.ENOSYS, "flock is not implemented"),
+            ):
+                with patch("offgrid.easy.fcntl.lockf") as lockf:
+                    self.assertTrue(lock.acquire())
+                    lock.release()
+            self.assertEqual(lockf.call_count, 2)
+
+    def test_termux_open_url_helper_is_preferred(self):
+        with patch.dict(os.environ, self.termux_env, clear=False):
+            with patch(
+                "offgrid.easy.shutil.which",
+                return_value="/data/data/com.termux/files/usr/bin/termux-open-url",
+            ):
+                with patch("offgrid.easy.subprocess.Popen") as popen:
+                    with patch("offgrid.easy.webbrowser.open") as browser:
+                        _open_browser("http://127.0.0.1:8099/")
+        popen.assert_called_once()
+        self.assertEqual(
+            popen.call_args.args[0],
+            [
+                "/data/data/com.termux/files/usr/bin/termux-open-url",
+                "http://127.0.0.1:8099/",
+            ],
+        )
+        browser.assert_not_called()
+
+
+class DiskBackedModelTests(unittest.TestCase):
+    def test_split_gguf_sizes_are_added_together(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            first = root / "model-00001-of-00002.gguf"
+            second = root / "model-00002-of-00002.gguf"
+            first.write_bytes(b"a" * 10)
+            second.write_bytes(b"b" * 15)
+            self.assertEqual(_model_size_bytes(first), 25)
+
+    @patch("offgrid.easy.hardware.ram_gb", return_value=16.0)
+    @patch("offgrid.easy._probe", return_value=(False, ""))
+    def test_model_larger_than_ram_needs_explicit_opt_in(self, _probe, _ram):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            model = root / "huge.gguf"
+            with model.open("wb") as handle:
+                handle.truncate(20 * 1024 ** 3)
+            binary = root / "llama-server"
+            binary.write_bytes(b"")
+            controller = EasyController(Config(), root / "work")
+            with self.assertRaises(EasyError) as caught:
+                controller._start_model_server(model, binary)
+        message = str(caught.exception)
+        self.assertIn("--allow-disk-model", message)
+        self.assertIn("16 GB", message)
+        self.assertTrue(controller._disk_backed)
+        self.assertEqual(controller.status()["model_context"], 2048)
 
 
 if __name__ == "__main__":

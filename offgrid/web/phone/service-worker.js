@@ -31,7 +31,11 @@ self.addEventListener("fetch", (event) => {
   if (request.method !== "GET") return;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin || !url.pathname.startsWith("/phone/")) return;
-  if (url.pathname.startsWith("/phone/api/") || url.pathname.startsWith("/phone/pair")) return;
+  if (
+    url.pathname.startsWith("/phone/api/") ||
+    url.pathname.startsWith("/phone/pair") ||
+    url.pathname.startsWith("/phone/secure")
+  ) return;
 
   event.respondWith(
     fetch(request)

@@ -47,7 +47,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from .config import Config
 from .hardware import Capability, probe
 from .models import Completion, Message
-from .providers import LocalProvider, ProviderError
+from .providers import LocalProvider, ProviderError, local_http_opener
 from .tools import (
     DESTRUCTIVE,
     FORBIDDEN,
@@ -61,6 +61,9 @@ from .tools import (
 DEFAULT_PORT = 8776
 BEACON = b"OFFGRID?/1"
 MAX_BODY = 8 * 1024 * 1024
+_METADATA_ADDRESSES = frozenset(
+    {"169.254.169.254", "100.100.100.200", "fd00:ec2::254"}
+)
 
 
 class FleetError(Exception):
@@ -70,9 +73,12 @@ class FleetError(Exception):
 def is_lan_url(url: str) -> bool:
     """True for loopback, private ranges and `.local` names. Never public IPs."""
     try:
-        host = urllib.parse.urlparse(url).hostname or ""
+        parsed = urllib.parse.urlparse(url)
     except ValueError:
         return False
+    if parsed.scheme not in ("http", "https"):
+        return False
+    host = parsed.hostname or ""
     if not host:
         return False
     if host.lower() in ("localhost", "::1"):
@@ -82,6 +88,11 @@ def is_lan_url(url: str) -> bool:
     except ValueError:
         # A LAN hostname (desk.local, thinkpad). Public DNS names are not peers.
         return host.endswith(".local") or "." not in host
+    mapped = getattr(address, "ipv4_mapped", None)
+    if mapped is not None:
+        address = mapped
+    if str(address) in _METADATA_ADDRESSES:
+        return False
     return address.is_private or address.is_loopback or address.is_link_local
 
 
@@ -96,8 +107,13 @@ def _post(url: str, payload: Dict[str, Any], token: str = "", timeout: int = 120
         method="POST",
     )
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            return json.loads(response.read().decode("utf-8", errors="replace"))
+        with local_http_opener().open(request, timeout=timeout) as response:
+            raw = response.read(MAX_BODY + 1)
+        if len(raw) > MAX_BODY:
+            raise FleetError("peer response was too large")
+        return json.loads(raw.decode("utf-8", errors="replace"))
+    except ProviderError as exc:
+        raise FleetError(str(exc)) from None
     except urllib.error.HTTPError as exc:
         detail = ""
         try:
@@ -117,8 +133,13 @@ def _get(url: str, token: str = "", timeout: int = 5) -> Dict[str, Any]:
         headers["Authorization"] = f"Bearer {token}"
     request = urllib.request.Request(url, headers=headers, method="GET")
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            return json.loads(response.read().decode("utf-8", errors="replace"))
+        with local_http_opener().open(request, timeout=timeout) as response:
+            raw = response.read(MAX_BODY + 1)
+        if len(raw) > MAX_BODY:
+            raise FleetError("peer response was too large")
+        return json.loads(raw.decode("utf-8", errors="replace"))
+    except ProviderError as exc:
+        raise FleetError(str(exc)) from None
     except urllib.error.HTTPError as exc:
         raise FleetError(f"HTTP {exc.code}") from None
     except (urllib.error.URLError, socket.timeout, TimeoutError) as exc:
@@ -250,12 +271,14 @@ class Fleet:
 
     def save(self) -> None:
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            self.path.write_text(
+            from .private import write_private_text
+
+            # Peer entries contain bearer tokens.  Use the no-follow private
+            # writer so a workspace symlink cannot redirect them elsewhere.
+            write_private_text(
+                self.path,
                 json.dumps({"peers": [peer.as_dict() for peer in self.peers]}, indent=2),
-                encoding="utf-8",
             )
-            os.chmod(self.path, 0o600)  # peer tokens live in here
         except OSError:
             pass
 
@@ -449,11 +472,11 @@ def load_or_create_token(config: Config) -> str:
         pass
     token = secrets.token_urlsafe(24)
     try:
-        from .private import ensure_private_dir, harden_file
+        from .private import write_private_text
 
-        ensure_private_dir(path.parent)
-        path.write_text(token + "\n", encoding="utf-8")
-        harden_file(path)
+        # O_NOFOLLOW inside write_private_text prevents a workspace symlink
+        # from redirecting the shared LAN token into another file.
+        write_private_text(path, token + "\n")
     except OSError:
         pass
     return token
@@ -655,8 +678,17 @@ class FleetServer:
         with self._lock:
             self._load += 1
         try:
-            with urllib.request.urlopen(request, timeout=self.config.request_timeout) as response:
-                data = json.loads(response.read().decode("utf-8", errors="replace"))
+            with local_http_opener().open(
+                request, timeout=self.config.request_timeout
+            ) as response:
+                raw = response.read(MAX_BODY + 1)
+            if len(raw) > MAX_BODY:
+                raise FleetError("local server response was too large")
+            data = json.loads(raw.decode("utf-8", errors="replace"))
+        except FleetError:
+            raise
+        except ProviderError as exc:
+            raise FleetError(str(exc)) from None
         except urllib.error.HTTPError as exc:
             detail = ""
             try:
@@ -666,6 +698,8 @@ class FleetServer:
             raise FleetError(f"local server said HTTP {exc.code}{': ' + detail if detail else ''}") from None
         except (urllib.error.URLError, socket.timeout, TimeoutError) as exc:
             raise FleetError(f"local server unreachable ({getattr(exc, 'reason', exc)})") from None
+        except ValueError:
+            raise FleetError("local server returned invalid JSON") from None
         finally:
             with self._lock:
                 self._load -= 1
@@ -766,6 +800,7 @@ class FleetServer:
 
         class Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
+            timeout = 20
 
             def log_message(self, *args: Any) -> None:  # keep the terminal clean
                 pass
@@ -787,17 +822,22 @@ class FleetServer:
             def do_POST(self) -> None:
                 path = self.path.rstrip("/")
                 if path not in ("/fleet/v1/chat/completions", "/fleet/v1/exec"):
+                    # An unread body must not become the next keep-alive request.
+                    self.close_connection = True
                     self._send(404, {"error": "not found"})
                     return
                 if not server._authorised(self.headers.get("Authorization")):
+                    self.close_connection = True
                     self._send(401, {"error": "a fleet token is required"})
                     return
                 try:
                     length = int(self.headers.get("Content-Length") or 0)
                 except ValueError:
+                    self.close_connection = True
                     self._send(400, {"error": "bad body length"})
                     return
                 if length <= 0 or length > MAX_BODY:
+                    self.close_connection = True
                     self._send(400, {"error": "bad body length"})
                     return
                 try:
@@ -828,8 +868,12 @@ class FleetServer:
                 except FleetError as exc:
                     self._send(502, {"error": str(exc)})
 
+        from . import immune
+
+        immune.protect(Handler)
         self._httpd = ThreadingHTTPServer((host, self.port), Handler)
         self._httpd.daemon_threads = True
+        immune.attach(self._httpd, Path(self.config.workspace or "."), "fleet")
         self.port = self._httpd.server_address[1]
         self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
         self._thread.start()

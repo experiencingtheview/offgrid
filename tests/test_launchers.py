@@ -51,6 +51,48 @@ class ShellLauncherTests(unittest.TestCase):
         self.assertIn("launch\\offgrid.bat", top)
         self.assertIn("Extract the whole zip", top)
 
+    @unittest.skipUnless(os.name == "posix", "Termux uses a POSIX shell")
+    def test_termux_launcher_installs_native_engine_and_starts_setup(self):
+        path = REPO_ROOT / "scripts" / "termux_setup.sh"
+        self.assertTrue(path.is_file())
+        self.assertTrue(os.access(path, os.X_OK))
+        text = path.read_text(encoding="utf-8")
+        for expected in (
+            "TERMUX_VERSION",
+            "pkg install -y python",
+            "pkg install -y llama-cpp",
+            "command -v llama-server",
+            "exec sh \"$ROOT/OffGrid.sh\"",
+        ):
+            self.assertIn(expected, text)
+        proc = subprocess.run(
+            ["sh", "-n", str(path)], capture_output=True, text=True, timeout=20
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    @unittest.skipUnless(os.name == "posix", "Termux uses a POSIX shell")
+    @unittest.skipIf(os.environ.get("TERMUX_VERSION"), "already inside Termux")
+    def test_termux_launcher_refuses_a_desktop_terminal(self):
+        env = dict(os.environ)
+        env.pop("TERMUX_VERSION", None)
+        env.pop("PREFIX", None)
+        proc = subprocess.run(
+            ["sh", str(REPO_ROOT / "scripts" / "termux_setup.sh")],
+            cwd=REPO_ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("inside Termux", proc.stderr)
+
+    def test_termux_shell_launcher_uses_the_system_engine(self):
+        launcher = (REPO_ROOT / "launch" / "offgrid.sh").read_text(encoding="utf-8")
+        self.assertIn("IS_TERMUX=0", launcher)
+        self.assertIn("*com.termux*", launcher)
+        self.assertIn('command -v llama-server', launcher)
+
     def test_bootstrap_files_validate_the_runtime(self):
         self.assertTrue((REPO_ROOT / "launch" / "bootstrap.sh").is_file())
         self.assertTrue((REPO_ROOT / "launch" / "bootstrap.ps1").is_file())

@@ -60,6 +60,7 @@ class PortableBuildTests(unittest.TestCase):
                 f"{prefix}/offgrid/fullbundle.py",
                 f"{prefix}/launch/offgrid.sh",
                 f"{prefix}/scripts/setup_usb.py",
+                f"{prefix}/scripts/termux_setup.sh",
                 f"{prefix}/scripts/windows_diagnostics.ps1",
                 f"{prefix}/scripts/windows_diagnostics.bat",
             ):

@@ -864,8 +864,12 @@ class ReleaseGuardServer:
         if self._httpd is not None:
             return
         self.refresh()
+        from . import immune
+
+        immune.protect(_Handler)
         httpd = ThreadingHTTPServer((self.host, self.port), _Handler)
         httpd.guard_app = self  # type: ignore[attr-defined]
+        immune.attach(httpd, self.guard.repo, "release")
         self._httpd = httpd
         self.port = int(httpd.server_address[1])
         self._thread = threading.Thread(target=httpd.serve_forever, daemon=True)

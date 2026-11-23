@@ -47,6 +47,7 @@ REQUIRED_CHECKS = (
     "Wheel install on macos-latest",
     "macOS BSD tree digest parity",
     "Windows PowerShell tree digest parity",
+    "Windows process-time recovery",
     "Desktop shortcut on Windows",
     "Desktop shortcut on macOS",
     "Desktop shortcut on Linux",
