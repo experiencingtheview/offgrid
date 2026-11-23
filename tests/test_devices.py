@@ -15,7 +15,7 @@ from unittest import mock
 
 from offgrid.agents import ALL_TOOLS, READ_TOOLS
 from offgrid.config import Config
-from offgrid.devices import DeviceManager
+from offgrid.devices import DeviceError, DeviceManager, _check_local_host
 from offgrid.orchestrator import Team
 from offgrid.providers import LocalProvider
 from offgrid.tools import ToolBox
@@ -561,6 +561,20 @@ class _ModbusServer(threading.Thread):
         self.socket.close()
 
 
+class DeviceAddressPolicyTests(unittest.TestCase):
+    def test_metadata_addresses_are_refused_even_with_public_opt_in(self) -> None:
+        for host in (
+            "169.254.169.254",
+            "100.100.100.200",
+            "fd00:ec2::254",
+            "::ffff:169.254.169.254",
+            "metadata.google.internal",
+        ):
+            with self.subTest(host=host):
+                with self.assertRaises(DeviceError):
+                    _check_local_host(host, 80, True)
+
+
 class ModbusTests(unittest.TestCase):
     def setUp(self) -> None:
         self.server = _ModbusServer()
@@ -634,6 +648,25 @@ class ModbusTests(unittest.TestCase):
         report = manager.diagnose("solar")
         self.assertTrue(report["ok"])
         self.assertGreaterEqual(report["warnings"], 0)
+
+    def test_public_modbus_host_requires_explicit_opt_in(self) -> None:
+        _write(
+            self.root,
+            {
+                "devices": [
+                    {
+                        "name": "remote-modbus",
+                        "adapter": "modbus",
+                        "host": "8.8.8.8",
+                        "port": 502,
+                        "points": {"value": {"register": 0, "data_type": "u16"}},
+                    }
+                ]
+            },
+        )
+        manager = DeviceManager(self.root, _config(self.root))
+        self.assertNotIn("remote-modbus", manager.devices)
+        self.assertTrue(any("public" in warning for warning in manager.warnings))
 
 
 if __name__ == "__main__":

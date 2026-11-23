@@ -34,6 +34,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence
 from .config import CONFIG_FILENAMES, Config
 from .memory import MemoryStore
 from .private import append_private_text, harden_file, write_private_text
+from .providers import ProviderError, local_http_opener
 
 VERSION = 1
 MAX_BODY = 4 * 1024 * 1024
@@ -359,13 +360,15 @@ def _request_json(
         method = "POST"
     request = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with local_http_opener().open(request, timeout=timeout) as response:
             raw = response.read(MAX_BODY + 1)
             if len(raw) > MAX_BODY:
                 raise SyncError("peer response was too large")
             decoded = json.loads(raw.decode("utf-8", errors="replace"))
     except SyncError:
         raise
+    except ProviderError as exc:
+        raise SyncError(str(exc)) from None
     except urllib.error.HTTPError as exc:
         detail = ""
         try:
@@ -550,6 +553,7 @@ class SyncServer:
 
         class Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
+            timeout = 20
 
             def log_message(self, *args: Any) -> None:
                 pass
@@ -563,7 +567,10 @@ class SyncServer:
                 self.wfile.write(blob)
 
             def _path(self) -> str:
-                return urllib.parse.urlparse(self.path).path.rstrip("/")
+                try:
+                    return urllib.parse.urlparse(self.path).path.rstrip("/")
+                except ValueError:
+                    return ""
 
             def do_GET(self) -> None:
                 if self._path() == INFO_PATH:
@@ -582,9 +589,12 @@ class SyncServer:
 
             def do_POST(self) -> None:
                 if self._path() != LEARNING_PATH:
+                    # Do not leave an unread body for the next keep-alive request.
+                    self.close_connection = True
                     self._send(404, {"error": "not found"})
                     return
                 if not server._authorised(self.headers.get("Authorization")):
+                    self.close_connection = True
                     self._send(401, {"error": "a sync token is required"})
                     return
                 try:
@@ -592,14 +602,17 @@ class SyncServer:
                 except ValueError:
                     length = 0
                 if length <= 0:
+                    self.close_connection = True
                     self._send(400, {"error": "bad body length"})
                     return
                 if length > MAX_BODY:
+                    self.close_connection = True
                     self._send(413, {"error": "body too large"})
                     return
                 try:
                     body = json.loads(self.rfile.read(length).decode("utf-8", errors="replace"))
                 except ValueError:
+                    self.close_connection = True
                     self._send(400, {"error": "invalid json"})
                     return
                 try:
@@ -607,8 +620,12 @@ class SyncServer:
                 except SyncError as exc:
                     self._send(400, {"error": str(exc)})
 
+        from . import immune
+
+        immune.protect(Handler)
         self._httpd = ThreadingHTTPServer((host, self.port), Handler)
         self._httpd.daemon_threads = True
+        immune.attach(self._httpd, Path(self.config.workspace or "."), "sync")
         self.port = self._httpd.server_address[1]
         self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
         self._thread.start()

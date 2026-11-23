@@ -108,11 +108,21 @@ fi
 
 MODEL=$(find "$ROOT/models" -maxdepth 1 -name '*.gguf' 2>/dev/null | head -n 1)
 SERVER=""
+IS_TERMUX=0
+if [ -n "${TERMUX_VERSION:-}" ]; then IS_TERMUX=1; fi
+case "${PREFIX:-}" in
+  *com.termux*) IS_TERMUX=1 ;;
+esac
 for candidate in "$ROOT/runtime/llama/llama-server" "$ROOT/runtime/llama/build/bin/llama-server"; do
   if [ -x "$candidate" ]; then SERVER="$candidate"; break; fi
 done
 if [ -z "$SERVER" ] && [ -d "$ROOT/runtime/llama" ]; then
   SERVER=$(find "$ROOT/runtime/llama" -name 'llama-server' -type f 2>/dev/null | head -n 1)
+fi
+if [ -z "$SERVER" ] && [ "$IS_TERMUX" = 1 ]; then
+  # Android cannot execute the glibc desktop engine. Termux's llama-cpp
+  # package installs a native Bionic llama-server under $PREFIX/bin.
+  SERVER=$(command -v llama-server 2>/dev/null || true)
 fi
 
 if [ -n "$MODEL" ] && [ -x "$SERVER" ] && [ -z "${OFFGRID_NO_SERVER:-}" ]; then

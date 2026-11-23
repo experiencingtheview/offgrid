@@ -140,12 +140,31 @@ only after you confirm. It defaults to read-only, omits locks/covers/climate, an
 preserves existing devices and policy. **Undo this connection** restores the
 previous registry and removes that connection's token; it refuses if either was
 edited afterward.
+The **Training** tab manages the local training suite without the CLI. It edits
+and saves the setup, runs one cycle, shows the last run's failed checks and the
+changes since the previous run, plots recent file and lesson counts, and lists
+pending `training:*` lessons with **Accept** and **Reject** buttons. It uses the
+same config file, workspace confinement, command policy and review gate as
+`offgrid training`; the panel is not a bypass.
 For a phone on the same Wi-Fi, open **Phone** in Studio and show the one-time
 QR code. The separate local page has no cloud account, exposes only home status
 and the lights/fans/simple switches you enabled, and is revoked by **Stop phone
 access**. Its manifest and service worker make it installable where the browser
 allows it; a plain LAN URL may only offer an Add to Home Screen shortcut, while
-the full install prompt needs HTTPS. Devices are declared in
+the full install prompt needs HTTPS. **AR field** on the phone page overlays the
+components and hardware found on this computer and the configured Wi-Fi devices
+on the phone camera. It is a network health HUD, not a physical locator: Wi-Fi
+discovery provides identity and readings, not a bearing, so the labels are not
+anchored to a wall or room. Tap a label to open a read-only diagnostic sheet
+with every point, range check, warning and endpoint; **All** lists everything,
+including components beyond the eight on-screen labels. The agent tools remain
+read-only there, and a phone cannot write to a device from AR. Browsers only
+allow a live camera from a secure origin, so a plain `http://192.168…` page
+shows **Take snapshot** (the phone's own camera intent) and offers **Enable
+live camera** when `openssl` is available. That starts an opt-in local HTTPS
+view on port 8791 with a private self-signed certificate; accept the browser's
+one-time warning, then allow camera access. The certificate and key stay in
+`.offgrid/phone-tls/` and are never sent to the phone. Devices are declared in
 `.offgrid/devices.json`; the agents get `devices_list`, `device_read`,
 `device_diagnose` and `device_set` tools. Three adapters cover most off-grid
 gear: Home Assistant (thousands of local integrations), direct HTTP JSON
@@ -357,6 +376,20 @@ python3 -m offgrid.cli distribute --build dist/offgrid-portable.zip
 
 That writes `dist/offgrid-portable.zip` and `dist/offgrid-portable.pyz`. The archive contains the source, top-level launchers, launch scripts, bootstrap files, the single-file app and a `README-FIRST.txt`; it does not contain model weights or a Python runtime, so it stays small. On first launch it can download a private Python runtime and the AI engine into the folder if they are missing, then the starter model. Unzip it and double-click `OffGrid.command` or `OffGrid.bat`, or run `./OffGrid.sh` on Linux. On Windows, keep the black window open while setup downloads; if SmartScreen blocks the zip, right-click it, choose Properties, tick Unblock, then extract again. If setup still does not open, run `scripts\windows_diagnostics.bat` (no Python) and attach the ZIP it prints; see [Windows first-run diagnostics](docs/TROUBLESHOOTING.md#send-windows-first-run-diagnostics).
 
+#### Android phones and tablets (Termux)
+
+Android cannot use the desktop Linux Python or llama.cpp downloads: Termux runs on Bionic, while those builds need glibc. Install **Termux from F-Droid** (the Play Store build is outdated), download and extract the portable zip, then run its installer from Termux:
+
+```console
+termux-setup-storage
+cd ~/storage/downloads/offgrid-0.1.0
+sh scripts/termux_setup.sh
+```
+
+The script installs Termux's `python` and `llama-cpp` packages, then opens the same browser setup. Setup downloads only the model into the OffGrid folder and starts the native Android `llama-server`; it deliberately does not fetch the incompatible desktop engine. The 0.5B starter needs about 2 GB of RAM, and 3B needs about 6 GB. Keep Termux open and the screen on during the first download. Inference is CPU-only, so expect phone-speed output rather than laptop speed. If the browser does not open automatically, copy the printed `http://127.0.0.1:...` address into Chrome.
+
+For a 64-bit ARM Linux device with glibc, such as Raspberry Pi OS 64-bit or Ubuntu/Debian ARM64, use the normal Linux `OffGrid.sh` launcher. The pinned ARM64 engine does not run on 32-bit systems. iOS does not provide this Python/llama.cpp runtime; use the **Phone** button in Studio to reach a model running on another machine on your LAN.
+
 The same command has a terminal wizard and a mounted-device installer:
 
 ```console
@@ -393,7 +426,7 @@ offgrid chat --speak --voice Samantha
 
 macOS uses `say`; Windows uses SAPI through PowerShell; Linux uses `espeak-ng`, then `espeak`, then `festival`. On Linux install one first (`sudo apt install espeak-ng` on Debian/Ubuntu). `--voice` takes a name that engine understands: `say -v ?` on macOS, `espeak-ng --voices` on Linux, or a Windows voice such as `Microsoft Zira Desktop`.
 
-For a hands-free conversation, `--voice-chat` enables both directions: it speaks each reply, records one microphone turn, transcribes it locally, and sends it to the team like typed input. There is no wake word. The built-in recognizers use no cloud speech service; a custom recognizer is your own program.
+For a hands-free conversation, `--voice-chat` enables both directions: it speaks each reply, records one microphone turn, transcribes it locally, and sends it to the team like typed input. If you have named models, start a turn with **“hey NAME”** to switch to that model; the rest of the turn is sent to it. The built-in recognizers use no cloud speech service; a custom recognizer is your own program. Voice input still starts only when chat is listening (`--voice-chat` or `--listen`), and a local speech-to-text engine is still required.
 
 ```console
 offgrid chat --voice-chat
@@ -409,6 +442,33 @@ offgrid chat --voice-chat --stt-command "/opt/my-stt --wav {audio}"
 ```
 
 The command's stdout becomes your message. With the built-in paths, audio is written to a private temporary directory, transcribed locally, and deleted. A custom command receives that path when it includes `{audio}` and is responsible for what it does with it; review it before use. The microphone permission belongs to your OS; OffGrid cannot grant it for you. Set `"speak": true` and `"listen": true` in configuration, or use `OFFGRID_SPEAK=1`, `OFFGRID_VOICE_CHAT=1`, `OFFGRID_STT_COMMAND`, `OFFGRID_STT_MODEL`, `OFFGRID_STT_LANGUAGE` and `OFFGRID_LISTEN_SECONDS`. The build bundles no voice or speech model.
+
+### Name each model and call it by name
+
+Names point at an OpenAI-compatible endpoint and, optionally, one model ID on
+that endpoint. They are saved in `.offgrid/models.json` in the workspace, and
+never leave the machine unless you explicitly allow a remote endpoint.
+
+```console
+offgrid models add Ada --url http://127.0.0.1:8080/v1 --model-id qwen2.5-coder-7b
+offgrid models add Grace --url http://127.0.0.1:8081/v1
+offgrid models names
+offgrid models rename Ada Writer
+offgrid models remove Grace
+```
+
+In Studio, open **Models** in the OffGrid badge, add a name and endpoint, then
+reload the page. The chat model menu is the bundled llama.cpp model selector;
+it lists each named model and the default OffGrid team. Choosing a name routes
+that chat to its endpoint and shows the name in the response; typing
+**“hey Ada, fix the parser”** in the chat box does the same. To name models
+without the mouse, use the `offgrid models` commands above and restart Studio.
+
+In terminal chat, `/models` lists the names and `/model NAME` switches the
+active team; `/model offgrid` returns to the default team. With `--voice-chat`
+or `--listen`, saying **“hey Ada, fix the parser”** switches to Ada for that
+turn; the wake phrase must be at the start. Names are case-insensitive, up to
+48 characters, and cannot be `offgrid`.
 
 ## Models that work well
 
@@ -434,6 +494,29 @@ The full-bundle builder names these `0.5b`, `3b`, `7b`, `12b`, `14b`, `35b` and 
 
 Coder-tuned models are strongly preferred: they follow tool schemas and JSON instructions much better than general chat models. On a CPU-only laptop expect roughly 5–12 tokens/second for the smaller models — a multi-step run takes a minute or two, not seconds. An 80B model can be far slower and disk-bound on a machine below its RAM recommendation.
 
+### Models larger than RAM
+
+OffGrid starts its local llama.cpp server with memory mapping, so a GGUF file
+larger than RAM can start without loading every weight at once. Setup now
+requires an explicit opt-in when the model is above 75% of reported RAM:
+
+```console
+offgrid easy --allow-disk-model
+```
+
+That mode uses a 2048-token context instead of 8192 to keep the KV cache small,
+and shows a warning when ready. It does not download a model: put a trusted
+`.gguf` in the `models/` folder first and verify where it came from.
+
+This is a last resort, not a speed setting. A 2.6 TB model on a 16 GB machine
+can keep less than 1% of its weights in RAM; a dense model reads nearly all of
+its weights for every token. Even on a fast NVMe SSD, expect minutes per token
+rather than tokens per second, sustained disk reads and SSD wear. A mechanical
+hard drive is far slower. Mixture-of-experts models can be much better because
+only some experts are active per token, but a 2.6-trillion-parameter model is
+still not practical on a 16 GB machine. Use `offgrid hardware` to see the RAM
+OffGrid detects.
+
 Models without native tool calling still work: OffGrid detects the refusal and falls back to a fenced-JSON tool protocol.
 
 ## Commands
@@ -443,7 +526,7 @@ offgrid run "fix the failing login test"     one-shot team run
 offgrid chat                                 interactive session
 offgrid demo                                 scripted end-to-end demo, no model needed
 offgrid doctor [--strict] [--json]          model setup, hardware and continuity readiness
-offgrid models                               models the server is serving
+offgrid models [list|names|add|remove|rename]   live models or friendly model names
 offgrid agents                               the team roster
 offgrid devices [list|read|set|diagnose]      sensors, gauges, lights and relays
 offgrid signals [status|info|read|scan|ir-send]  Flipper Zero signals, read-only except IR
@@ -456,7 +539,7 @@ offgrid council [members|ping|ask]           independent advisors
 offgrid hardware                             what this machine can do, and will run
 offgrid fleet [list|add|remove|ping|scan|serve] use your other devices' power
 offgrid sync [status|peers|serve|push|pull|run|schedule|export|import]  share accepted learning, reviewed locally
-offgrid security [review|map|watch|history|plan|encrypt|decrypt] reviews, changes, encryption
+offgrid security [review|map|watch|history|plan|sentinel|encrypt|decrypt] reviews, runtime defence, encryption
 offgrid protect [--kit|--check|--backup PATH|--restore PATH|--verify PATH|--recover PATH] continuity kit, backups, recovery archives
 offgrid trust                                the promises, and the current posture
 offgrid protect [--kit|--check|--backup PATH|--verify PATH|--recover PATH] whose side it is on, and a household kit
@@ -464,6 +547,7 @@ offgrid lexicon [--json] [--strict]          the merged meaning vocabulary
 offgrid distribute [--wizard|--build|--list|--to|--check-drive]  build, check or copy a portable app
 offgrid desktop [install|remove|path]          put a shortcut on the desktop
 offgrid improve [terminal|list|propose|show|approve|reject|restore|undo]  gated self-improvement
+offgrid training [setup|status|diagnose|run|history]  local software/hardware training with diagnostics
 offgrid maintain [--once] [--interval SECONDS] [--improve]  self-debug and housekeeping loop
 offgrid config                               the fully resolved configuration
 ```
@@ -839,6 +923,61 @@ Rules that are enforced, not just documented:
 - every push and pull, plus each scheduled pass, writes counts, peer, and error only to `.offgrid/sync.jsonl`; lesson text and the token are not logged;
 - `sync` only talks to the peers you list. There is no central account, discovery, relay, or telemetry; add every peer to every system that should update it.
 
+## Training on this machine and its software
+
+`offgrid training` is a local, repeatable training suite. It does not fine-tune model weights in the background; it measures the workspace and the machine, writes the evidence to a report, and turns what it proved into durable memory lessons. That keeps training inspectable, offline, and subject to the same review gate as everything else OffGrid learns.
+
+Set it up once, then diagnose or run it on a schedule:
+
+```console
+$ offgrid training setup --software . --software packages/lib --tests --test-command "python3 -m pytest -q"
+$ offgrid training status
+$ offgrid training diagnose            # one full report, no learning
+$ offgrid training run --once          # one cycle, lessons go to pending review
+$ offgrid training run --cycles 0 --interval 3600   # opt-in loop; Ctrl-C stops it
+$ offgrid training history
+```
+
+The setup is stored at `.offgrid/training/config.json` with private permissions and looks like this:
+
+```json
+{
+  "version": 1,
+  "software_paths": [".", "packages/lib"],
+  "hardware": true,
+  "run_tests": true,
+  "test_command": "python3 -m pytest -q",
+  "model_summary": true,
+  "accept_diagnostics": false,
+  "interval": 3600,
+  "max_files": 4000,
+  "keep_reports": 50,
+  "test_timeout": 300
+}
+```
+
+The same setup, last run, failures, since-last-run comparison, history trends and pending lessons are available in Studio's **Training** tab, so routine training does not need the CLI.
+
+Each saved report is compared with the previous report. `training status`, `training diagnose` and Studio show the result.
+
+- **Required failures** are counted separately from optional warnings: the count is the number of failed required checks in each run, followed by how many are new and fixed, and it is shown even when both counts are zero. They are identified by category and name, so a changed detail message does not make an ongoing failure look new. The new and fixed lists appear only when non-empty; the CLI shows up to six entries of each and Studio up to five, with a note for the remainder.
+- **Optional warnings** use the same count and new/fixed structure in a separate group. Their identity also includes detail, so same-named configuration warnings stay distinct and a changed warning is visible as a new/fixed pair. The warnings line is omitted when neither run reported a warning; two clean runs show no warnings line at all.
+- **Test duration** has four output forms. When both runs reported a duration, the line shows `previous -> current (delta or no change)`. When only the current run reported one, it shows that value and names the previous state: `previous run did not report a duration` if the previous run ran tests, or `previous run did not run tests` if it did not. When only the previous run reported one, it shows that value as `previous` and names the current state: `current run did not report a duration` if the current run ran tests, or `no test ran this time` if it did not. When neither run reported a duration, no duration line is shown, even if tests ran. This keeps "no duration reported" separate from "tests did not run".
+- **Zero deltas** are shown as `(no change)` rather than `+0` for duration, file counts, lesson counts and syntax counts, with the unchanged previous and current values still shown.
+
+Recognizable pytest and unittest failure lines are recorded as individual test cases, so the comparison can show new and fixed test cases instead of only a failed suite. When the previous run was unhealthy, the report also compares with the newest healthy run, showing what remains unresolved since the last all-required-pass state. Local alerts appear in the status, report and Studio for new required failures and, when both runs ran tests and passed them, for a duration increase of at least the larger of one second or 25% of the previous duration. They are stored locally and are never sent off the machine.
+
+Every cycle records software targets and file/language counts, project manifests, Python syntax errors, optional test exit status and output, the hardware tier with CPU/RAM/GPU/disk evidence, the optional device registry, local-model health, and memory counts. Each report is written to `.offgrid/training/runs/<id>.json`; `status` and `history` summarize recent runs, and a required failure such as a syntax error or a failed test exits `1`. Long-running cycles stay bounded: only the newest `keep_reports` reports (default 50) are retained, and a run says how many old reports it removed. `history` and `status` reconcile a private index against the report files instead of parsing every report, `training status` prints the active `keep_reports` and `test_timeout`, test output is streamed into a capped buffer, and a test command is stopped after `test_timeout` seconds (default 300).
+
+Safety and review rules:
+
+- `--software` targets must resolve inside the workspace; `..` and symlinks that escape it are refused. Training state and reports are confined the same way: an absolute or escaping `session_dir`, a symlinked `.offgrid`/`.offgrid/training` directory, or a symlinked training state file (`config.json`, `runs/` or `history.json`), is refused.
+- Tests are **opt-in**, and a configured command always passes through the same shell policy as an agent command. `ask` prompts (and refuses without a terminal), `deny`/`--no-shell` blocks execution, `--offline` refuses network commands, and forbidden or destructive commands are refused or need explicit approval. Editing or restoring `.offgrid/training/config.json` cannot bypass these checks.
+- Malformed setup values are reported, not silently coerced. `"run_tests": "false"` is read as false, nonsense values fall back to their defaults, NUL-byte paths are skipped or reported instead of crashing diagnostics, and a config written by a newer OffGrid is refused. The warnings appear in each report's `config_warnings` field, in saved report JSON, and in `training status` / `training status --json`.
+- Measured lessons from diagnostics are pending by default. `--accept-diagnostics` accepts only those measured lessons immediately; model-written reflective notes (`model_summary`) always wait for `offgrid memory review`.
+- `--no-hardware` keeps a training profile portable across machines; `--no-model-summary` makes a run fully deterministic and needs no model server.
+- `--refresh` ignores the hardware probe cache. Reports and config are written with private permissions and stay on this machine. If model summaries are enabled, the bounded diagnostic summary is sent to the configured model endpoint, so keep that endpoint on localhost (or use `--no-model-summary`) for a fully local run.
+
 ## Improving itself, with your approval
 
 Self-improvement is a proposal workflow, not an autonomous commit. `improve
@@ -1182,6 +1321,10 @@ offgrid security watch --review --install-timer --interval 300  install a system
   offgrid security watch --remove-timer           remove the periodic timer
   offgrid security watch --remove-service         remove the continuous service
 offgrid security history           every review, timestamped
+offgrid security sentinel         live request evidence, alerts, active blocks
+offgrid security sentinel --json  machine-readable evidence report
+offgrid security sentinel --block IP       contain one source for one hour
+offgrid security sentinel --unblock IP     remove an automatic or manual block
 offgrid security map               read-only map of this machine's connections
 offgrid security plan              the honest full-disk encryption route
 offgrid security encrypt PATH      one file or folder -> PATH.ogv
@@ -1189,6 +1332,8 @@ offgrid security decrypt FILE      restore it with the same passphrase
 ```
 
 The review is deterministic and offline: private keys, cloud/GitHub/Slack tokens, hard-coded credentials, passwords in URLs, world-readable fleet tokens, `.offgrid`/`.env` missing from `.gitignore`, public council members and remote endpoints. Findings are severity-ranked with the file, line and a fix; the secret itself is masked. Changed files are reviewed automatically at the end of every agent run and appended to `.offgrid/security.jsonl`; `--no-security-review` turns that off. The command exits `2` when a critical finding exists, so it can gate a script.
+
+Runtime immunity is the other half: Studio, phone, fleet, sync and first-run setup all feed a per-workspace sentinel. It records vulnerability probes, authentication failures, cross-origin attempts and request-rate spikes in `.offgrid/immune/` (private files, `0600` where supported), builds salted repeat-offender profiles, prints high-severity alerts, and contains hostile non-loopback sources with an application-layer `429` and an escalating, expiring block. Loopback is never auto-blocked, so an attack cannot lock the owner out. `offgrid security sentinel` shows active blocks, recent alerts and tracked sources; `--export PATH` writes a private JSON evidence report, and `--block`/`--unblock IP` let the owner contain or release a source. This is local defence, not retaliation: it never scans back, attacks an actor, or sends evidence anywhere.
 
 `security map` reads the OS connection table (`ss`, then `netstat`) and renders listeners and live connections as a tree, flagging wildcard listeners and traffic to public addresses. It does not scan other hosts, resolve names or open sockets, and it says so: process names usually need root, other devices are invisible, and without `ss`/`netstat` there is no map.
 
@@ -1202,7 +1347,7 @@ For a long-running review loop instead of a periodic timer, `offgrid security wa
 
 It will not encrypt the running system. Full-disk encryption is a pre-boot, platform operation (BitLocker, FileVault, LUKS); doing it live can leave the machine unbootable with no way back. `security plan` gives the supported route and the backup warning. For data, `encrypt` uses OpenSSL AES-256-CBC with a fresh salt and PBKDF2, adds an HMAC-SHA256 tag so a wrong passphrase or a modified file is caught before any plaintext is written, refuses system paths, the home directory, the workspace and anything inside it, and takes the passphrase from `--passphrase-env` or a TTY prompt, never from argv. It also says plainly that encrypting a file does not erase the plaintext.
 
-Limits: the review is a checklist, not a firewall or an antivirus; it cannot see a secret computed at runtime, and phrase-based checks can miss unusual wording. The connection map is a snapshot of this machine, not a history and not other devices. There is no key management beyond the passphrase: lose it and the data is gone.
+Limits: the review is a checklist, not a firewall or an antivirus; it cannot see a secret computed at runtime, and phrase-based checks can miss unusual wording. Runtime immunity sees requests after TCP reaches OffGrid, so it cannot stop packet floods, on-path traffic or attacks on other services; blocks can affect a shared NAT address, and logs are capped. The connection map is a snapshot of this machine, not a history and not other devices. There is no key management beyond the passphrase: lose it and the data is gone.
 
 ## Safety
 

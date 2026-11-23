@@ -15,6 +15,7 @@ from offgrid.memory import MemoryStore
 from offgrid.sync import (
     INFO_PATH,
     LEARNING_PATH,
+    MAX_BODY,
     SyncClient,
     SyncError,
     SyncServer,
@@ -26,6 +27,7 @@ from offgrid.sync import (
     validate_peer_url,
     write_export,
 )
+from tests.http_wire import exchange, request_bytes
 
 
 def get_json(url, token=""):
@@ -682,6 +684,52 @@ class ServerTests(unittest.TestCase):
         )
         self.assertEqual(status, 401)
         self.assertIn("token", body["error"])
+
+    def _pipelined_post(self, path, token="", headers=None):
+        post_headers = {"Content-Type": "application/json", **(headers or {})}
+        if token:
+            post_headers["Authorization"] = f"Bearer {token}"
+        first = request_bytes(
+            self.port,
+            path,
+            method="POST",
+            body=b'{"offgrid": 1, "version": 1, "lessons": []}',
+            headers=post_headers,
+        )
+        second = request_bytes(self.port, INFO_PATH)
+        return exchange(self.port, first + second)
+
+    def test_unknown_post_path_closes_without_parsing_the_body(self):
+        status, _, body, closed = self._pipelined_post("/sync/v1/not-a-route")
+        self.assertEqual(status, 404)
+        self.assertIn(b"not found", body)
+        self.assertTrue(closed)
+
+    def test_unauthorised_post_closes_without_reading_the_body(self):
+        status, _, body, closed = self._pipelined_post(LEARNING_PATH)
+        self.assertEqual(status, 401)
+        self.assertIn(b"token", body)
+        self.assertTrue(closed)
+
+    def test_bad_content_length_closes_before_the_body_is_parsed(self):
+        status, _, body, closed = self._pipelined_post(
+            LEARNING_PATH,
+            token="shared-secret",
+            headers={"Content-Length": "not-a-number"},
+        )
+        self.assertEqual(status, 400)
+        self.assertIn(b"bad body length", body)
+        self.assertTrue(closed)
+
+    def test_oversized_body_closes_before_reading_it(self):
+        status, _, body, closed = self._pipelined_post(
+            LEARNING_PATH,
+            token="shared-secret",
+            headers={"Content-Length": str(MAX_BODY + 1)},
+        )
+        self.assertEqual(status, 413)
+        self.assertIn(b"too large", body)
+        self.assertTrue(closed)
 
     def test_pull_imports_peer_notes_as_pending(self):
         other_root = self.root / "other"

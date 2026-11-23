@@ -9,10 +9,19 @@ import urllib.request
 from pathlib import Path
 
 from offgrid.config import Config
-from offgrid.fleet import Fleet, FleetError, FleetProvider, FleetServer, Peer, is_lan_url
+from offgrid.fleet import (
+    MAX_BODY,
+    Fleet,
+    FleetError,
+    FleetProvider,
+    FleetServer,
+    Peer,
+    is_lan_url,
+)
 from offgrid.models import Message
 from offgrid.providers import LocalProvider
 from tests.fake_llm import serve, text
+from tests.http_wire import exchange, request_bytes
 
 
 def get_json(url, timeout=5):
@@ -45,6 +54,11 @@ class LanAddressTests(unittest.TestCase):
         self.assertFalse(is_lan_url("http://8.8.8.8:8776"))
         self.assertFalse(is_lan_url("https://example.com"))
         self.assertFalse(is_lan_url("not a url"))
+        self.assertFalse(is_lan_url("file://localhost/etc/passwd"))
+        self.assertFalse(is_lan_url("http://169.254.169.254/latest/meta-data"))
+        self.assertFalse(
+            is_lan_url("http://[::ffff:169.254.169.254]/latest/meta-data")
+        )
 
 
 class PeerTests(unittest.TestCase):
@@ -153,6 +167,54 @@ class FleetServerTests(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as caught:
             get_json(self.base + "/nope")
         self.assertEqual(caught.exception.code, 404)
+
+    def _pipelined_post(self, path, token=None, headers=None):
+        post_headers = {"Content-Type": "application/json", **(headers or {})}
+        if token:
+            post_headers["Authorization"] = f"Bearer {token}"
+        first = request_bytes(
+            self.port,
+            path,
+            method="POST",
+            body=b'{"messages": [{"role": "user", "content": "hi"}]}',
+            headers=post_headers,
+        )
+        second = request_bytes(self.port, "/fleet/info")
+        return exchange(self.port, first + second)
+
+    def test_unknown_post_path_closes_without_parsing_the_body(self):
+        status, _, body, closed = self._pipelined_post("/fleet/not-a-route")
+        self.assertEqual(status, 404)
+        self.assertIn(b"not found", body)
+        self.assertTrue(closed)
+
+    def test_unauthorised_post_closes_without_reading_the_body(self):
+        status, _, body, closed = self._pipelined_post(
+            "/fleet/v1/chat/completions"
+        )
+        self.assertEqual(status, 401)
+        self.assertIn(b"token", body)
+        self.assertTrue(closed)
+
+    def test_bad_content_length_closes_before_the_body_is_parsed(self):
+        status, _, body, closed = self._pipelined_post(
+            "/fleet/v1/chat/completions",
+            token="secret",
+            headers={"Content-Length": "not-a-number"},
+        )
+        self.assertEqual(status, 400)
+        self.assertIn(b"bad body length", body)
+        self.assertTrue(closed)
+
+    def test_oversized_body_closes_before_reading_it(self):
+        status, _, body, closed = self._pipelined_post(
+            "/fleet/v1/chat/completions",
+            token="secret",
+            headers={"Content-Length": str(MAX_BODY + 1)},
+        )
+        self.assertEqual(status, 400)
+        self.assertIn(b"bad body length", body)
+        self.assertTrue(closed)
 
 
 class FleetProviderTests(unittest.TestCase):

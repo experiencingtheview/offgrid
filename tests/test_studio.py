@@ -10,8 +10,11 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from offgrid.config import Config
 from offgrid.home import HomeSetupError
-from offgrid.studio import StudioServer, _StaticAssetCache
+from offgrid.studio import StudioError, StudioRunner, StudioServer, _StaticAssetCache
+from offgrid.workspace import Workspace
+from tests.http_wire import exchange, request_bytes
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -21,6 +24,7 @@ class FakeRunner:
         self.tasks = []
         self.home_calls = []
         self.phone_calls = []
+        self.training_calls = []
         self.phone_running = False
         self.config = types.SimpleNamespace(max_tokens=2048, temperature=0.2)
 
@@ -179,6 +183,89 @@ class FakeRunner:
     def phone_shutdown(self):
         self.phone_running = False
 
+    def _training_payload(self, message=""):
+        return {
+            "available": True,
+            "config": {
+                "software_paths": ["."],
+                "hardware": False,
+                "run_tests": False,
+            },
+            "config_path": ".offgrid/training/config.json",
+            "config_warnings": [],
+            "last": None,
+            "comparison": None,
+            "healthy_baseline": None,
+            "history": [],
+            "pending": [],
+            "memory": {"total": 0, "pending": 0},
+            "running": False,
+            "message": message,
+        }
+
+    def training_status(self):
+        self.training_calls.append(("status",))
+        return self._training_payload()
+
+    def training_setup(self, body):
+        self.training_calls.append(("setup", body))
+        payload = self._training_payload("Training setup saved.")
+        payload["config"].update(body if isinstance(body, dict) else {})
+        return payload
+
+    def training_run(self):
+        self.training_calls.append(("run",))
+        payload = self._training_payload("Training cycle finished.")
+        payload["last"] = {
+            "id": "run-1",
+            "timestamp": 1,
+            "healthy": True,
+            "checks": [],
+            "software": {"files": 1, "tests": None},
+            "lessons": [],
+        }
+        payload["comparison"] = {
+            "available": True,
+            "previous_id": "run-0",
+            "new_failures": [],
+            "fixed_failures": [],
+            "test_failures": {
+                "previous": 0,
+                "current": 0,
+                "delta": 0,
+                "new": 0,
+                "fixed": 0,
+            },
+            "new_test_failures": [],
+            "fixed_test_failures": [],
+            "alerts": [],
+            "test_duration": {
+                "previous": 1.0,
+                "current": 1.2,
+                "delta": 0.2,
+            },
+            "files": {"previous": 0, "current": 1, "delta": 1},
+            "lessons": {"previous": 0, "current": 0, "delta": 0},
+            "syntax_errors": {
+                "previous": 0,
+                "current": 0,
+                "delta": 0,
+                "new": [],
+                "fixed": [],
+            },
+        }
+        payload["healthy_baseline"] = {
+            "available": True,
+            "previous_id": "healthy-0",
+            "new_failures": [],
+            "fixed_failures": [],
+        }
+        return payload
+
+    def training_lessons(self, action, ids):
+        self.training_calls.append(("lessons", action, ids))
+        return self._training_payload("Accepted 1 training lesson.")
+
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -200,6 +287,79 @@ def request(port, path, method="GET", payload=None, headers=None, body=None):
             return response.status, dict(response.headers), response.read()
     except urllib.error.HTTPError as exc:
         return exc.code, dict(exc.headers), exc.read()
+
+
+class StudioTrainingRunnerTests(unittest.TestCase):
+    """The real runner behind the training panel, without an HTTP server."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        (self.root / "app.py").write_text("value = 1\n", encoding="utf-8")
+        self.config = Config(
+            workspace=str(self.root),
+            memory=True,
+            color=False,
+            verbose=0,
+            command_policy="deny",
+        )
+        self.runner = StudioRunner(self.config, Workspace(str(self.root)))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_setup_run_and_lesson_review(self):
+        setup = self.runner.training_setup(
+            {
+                "software_paths": ["."],
+                "hardware": False,
+                "run_tests": False,
+                "model_summary": False,
+                "keep_reports": 2,
+                "test_timeout": 5,
+            }
+        )
+        self.assertTrue(setup["config_path"])
+        self.assertFalse(setup["config"]["hardware"])
+        self.assertEqual(setup["config"]["keep_reports"], 2)
+
+        result = self.runner.training_run()
+        self.assertTrue(result["last"]["healthy"], result["last"])
+        self.assertEqual(len(result["history"]), 1)
+        pending = result["pending"]
+        self.assertTrue(pending)
+        lesson_id = pending[0]["id"]
+
+        reviewed = self.runner.training_lessons("accept", [lesson_id])
+        self.assertTrue(reviewed["message"].startswith("Accepted"))
+        self.assertFalse(
+            any(item["id"] == lesson_id for item in reviewed["pending"])
+        )
+
+    def test_run_reports_pruned_reports(self):
+        self.runner.training_setup(
+            {
+                "software_paths": ["."],
+                "hardware": False,
+                "run_tests": False,
+                "model_summary": False,
+                "keep_reports": 1,
+                "test_timeout": 5,
+            }
+        )
+        first = self.runner.training_run()
+        self.assertEqual(first["last"]["pruned_reports"], 0)
+        second = self.runner.training_run()
+        self.assertEqual(second["last"]["pruned_reports"], 1)
+        self.assertIn("Removed 1 old report", second["message"])
+
+    def test_setup_rejects_non_boolean_values_and_escaping_paths(self):
+        with self.assertRaises(StudioError):
+            self.runner.training_setup({"hardware": "false"})
+        with self.assertRaises(StudioError):
+            self.runner.training_setup({"software_paths": [".."]})
+        with self.assertRaises(StudioError):
+            self.runner.training_setup({"interval": float("inf")})
 
 
 class StudioTests(unittest.TestCase):
@@ -224,6 +384,11 @@ class StudioTests(unittest.TestCase):
         self.assertIn('aria-busy="true"', text)
         self.assertIn("offgrid-skeleton-line", text)
         self.assertIn('aria-live="polite"', text)
+        self.assertIn('id="offgrid-training-toggle"', text)
+        self.assertIn('id="offgrid-training"', text)
+        self.assertIn('id="offgrid-training-form"', text)
+        self.assertIn("Run one cycle", text)
+        self.assertIn("Run the test command", text)
         self.assertIn('id="offgrid-home-toggle"', text)
         self.assertIn('id="offgrid-home"', text)
         self.assertIn('id="offgrid-home-preview"', text)
@@ -263,6 +428,10 @@ class StudioTests(unittest.TestCase):
         self.assertIn("offgrid-recipe-state-unverified", css)
         self.assertIn("offgrid-recipe-remove", css)
         self.assertIn("offgrid-phone", css)
+        self.assertIn("offgrid-training", css)
+        self.assertIn("offgrid-training-form", css)
+        self.assertIn("offgrid-training-trend", css)
+        self.assertIn("offgrid-training-lesson", css)
 
         status, _, body = request(self.port, "/offgrid.min.js")
         self.assertEqual(status, 200)
@@ -294,6 +463,13 @@ class StudioTests(unittest.TestCase):
         self.assertIn("Undo connection to", script)
         self.assertIn("/v1/offgrid/phone/pair", script)
         self.assertIn("long-lived access token", script.lower())
+        self.assertIn("/v1/offgrid/training", script)
+        self.assertIn("/v1/offgrid/training/setup", script)
+        self.assertIn("/v1/offgrid/training/run", script)
+        self.assertIn("/v1/offgrid/training/lessons", script)
+        self.assertIn("History trends", script)
+        self.assertIn("Pending lessons", script)
+        self.assertIn("data-training-lesson", script)
 
         # The readable sources are kept next to the generated minified files.
         source = (ROOT / "offgrid" / "web" / "offgrid.js").read_text(encoding="utf-8")
@@ -315,10 +491,96 @@ class StudioTests(unittest.TestCase):
         self.assertIn("The recipe could not be removed.", source)
         self.assertIn("loadSession", source)
         self.assertIn("requireLogin", source)
+        self.assertIn("loadTraining", source)
+        self.assertIn("renderTrainingLast", source)
+        self.assertIn("renderTrainingComparison", source)
+        self.assertIn("payload.comparison", source)
+        self.assertIn("Required failures ", source)
+        self.assertIn("Optional warnings ", source)
+        self.assertIn("new_warnings", source)
+        self.assertIn("fixed_warnings", source)
+        self.assertIn("offgrid-training-change-warning", source)
+        self.assertIn("previous_ran", source)
+        self.assertIn("current_ran", source)
+        self.assertIn("healthy_baseline", source)
+        self.assertIn("Since last healthy run", source)
+        self.assertIn("test_failures", source)
+        self.assertIn("new_test_failures", source)
+        self.assertIn("Test failures ", source)
+        self.assertIn("Local alert", source)
+        self.assertIn("run did not report a duration", source)
+        self.assertIn("current run did not report a duration", source)
+        self.assertIn("renderTrainingTrends", source)
+        self.assertIn("renderTrainingLessons", source)
+        self.assertIn("trainingState", source)
+        self.assertIn("data-training-lesson", source)
         self.assertIn("updateRecipeSelection", source)
         self.assertIn("entity_id", source)
         minified = (ROOT / "offgrid" / "web" / "offgrid.min.js").read_bytes()
         self.assertLess(len(minified), len((ROOT / "offgrid" / "web" / "offgrid.js").read_bytes()))
+
+    def test_training_comparison_guard_skips_empty_baseline(self):
+        source = (ROOT / "offgrid" / "web" / "offgrid.js").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("const hasTrainingComparison = (value) =>", source)
+        self.assertIn(
+            'Boolean(value) && typeof value === "object"', source
+        )
+        self.assertIn("Object.keys(value).length > 0", source)
+        guard = 'if (!hasTrainingComparison(comparison)) return "";'
+        self.assertIn(guard, source)
+        # An empty baseline must stop before the "no previous run" branch.
+        self.assertLess(
+            source.index(guard), source.index("if (!comparison.available)")
+        )
+        self.assertIn(
+            'renderTrainingComparison(baseline, "Since last healthy run")',
+            source,
+        )
+        minified = (ROOT / "offgrid" / "web" / "offgrid.min.js").read_text(
+            encoding="utf-8"
+        )
+        self.assertRegex(
+            minified, r"Object\.keys\([A-Za-z_$][\w$]*\)\.length>0"
+        )
+
+    def test_training_status_setup_run_and_lesson_endpoints(self):
+        status, _, body = request(self.port, "/v1/offgrid/training")
+        self.assertEqual(status, 200)
+        payload = json.loads(body)
+        self.assertTrue(payload["available"])
+        self.assertEqual(self.runner.training_calls[-1], ("status",))
+
+        status, _, body = request(
+            self.port,
+            "/v1/offgrid/training/setup",
+            "POST",
+            {"software_paths": ["."], "hardware": False},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["message"], "Training setup saved.")
+        self.assertEqual(self.runner.training_calls[-1][0], "setup")
+
+        status, _, body = request(
+            self.port, "/v1/offgrid/training/run", "POST", {}
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(body)["last"]["healthy"])
+        self.assertTrue(json.loads(body)["comparison"]["available"])
+        self.assertTrue(json.loads(body)["healthy_baseline"]["available"])
+        self.assertEqual(self.runner.training_calls[-1], ("run",))
+
+        status, _, body = request(
+            self.port,
+            "/v1/offgrid/training/lessons",
+            "POST",
+            {"action": "accept", "ids": [3]},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            self.runner.training_calls[-1], ("lessons", "accept", [3])
+        )
 
     def test_home_status_and_scan_endpoints(self):
         status, _, body = request(self.port, "/v1/offgrid/home")
@@ -746,12 +1008,30 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(status, 404)
         self.assertNotIn(b"PRINCIPAL", body)
 
+    def test_malformed_absolute_url_path_is_a_clean_400_and_closes(self):
+        for method in ("GET", "POST"):
+            first = request_bytes(
+                self.port,
+                "http://[::1",
+                method=method,
+                body=b"{}" if method == "POST" else b"",
+                headers={"Content-Type": "application/json"}
+                if method == "POST"
+                else None,
+            )
+            second = request_bytes(self.port, "/health")
+            status, _, body, closed = exchange(self.port, first + second)
+            self.assertEqual(status, 400, body)
+            self.assertIn(b"invalid request path", body)
+            self.assertTrue(closed, f"{method} connection stayed open")
+
     def test_security_headers_deny_framing_and_cross_origin_reads(self):
         status, headers, _ = request(self.port, "/")
         self.assertEqual(status, 200)
         self.assertEqual(headers.get("X-Frame-Options"), "DENY")
         self.assertEqual(
-            headers.get("Content-Security-Policy"), "frame-ancestors 'none'"
+            headers.get("Content-Security-Policy"),
+            "frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
         )
         self.assertEqual(headers.get("Cross-Origin-Resource-Policy"), "same-origin")
 
@@ -759,7 +1039,8 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(headers.get("X-Frame-Options"), "DENY")
         self.assertEqual(
-            headers.get("Content-Security-Policy"), "frame-ancestors 'none'"
+            headers.get("Content-Security-Policy"),
+            "frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
         )
 
         status, headers, _ = request(self.port, "/", headers={"If-None-Match": '"missing"'})
@@ -770,14 +1051,16 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(status, 304)
         self.assertEqual(headers.get("X-Frame-Options"), "DENY")
         self.assertEqual(
-            headers.get("Content-Security-Policy"), "frame-ancestors 'none'"
+            headers.get("Content-Security-Policy"),
+            "frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
         )
 
         status, headers, _ = request(self.port, "/", method="OPTIONS")
         self.assertEqual(status, 204)
         self.assertEqual(headers.get("X-Frame-Options"), "DENY")
         self.assertEqual(
-            headers.get("Content-Security-Policy"), "frame-ancestors 'none'"
+            headers.get("Content-Security-Policy"),
+            "frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
         )
 
     def test_unexpected_host_header_is_refused_before_the_runner(self):

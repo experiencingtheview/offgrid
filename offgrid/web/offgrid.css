@@ -76,7 +76,9 @@
 }
 
 #offgrid-team-toggle,
+#offgrid-models-toggle,
 #offgrid-home-toggle,
+#offgrid-training-toggle,
 #offgrid-phone-toggle,
 #offgrid-logout {
   flex: 1;
@@ -90,13 +92,17 @@
 }
 
 #offgrid-team-toggle:hover,
+#offgrid-models-toggle:hover,
 #offgrid-home-toggle:hover,
+#offgrid-training-toggle:hover,
 #offgrid-phone-toggle:hover {
   background: #27272a;
 }
 
 #offgrid-team-toggle[aria-expanded="true"],
+#offgrid-models-toggle[aria-expanded="true"],
 #offgrid-home-toggle[aria-expanded="true"],
+#offgrid-training-toggle[aria-expanded="true"],
 #offgrid-phone-toggle[aria-expanded="true"] {
   border-color: #ff8a3d;
   color: #ff8a3d;
@@ -110,7 +116,9 @@
 }
 
 #offgrid-team,
+#offgrid-models,
 #offgrid-home,
+#offgrid-training,
 #offgrid-phone {
   margin-top: 8px;
   padding-top: 6px;
@@ -118,7 +126,9 @@
 }
 
 #offgrid-team[hidden],
+#offgrid-models[hidden],
 #offgrid-home[hidden],
+#offgrid-training[hidden],
 #offgrid-phone[hidden],
 #offgrid-home-connected[hidden],
 #offgrid-home-form[hidden],
@@ -765,4 +775,464 @@
     animation: none;
     background: #34343b;
   }
+}
+
+#offgrid-models {
+  max-height: min(70vh, 560px);
+  overflow: auto;
+  padding-right: 2px;
+}
+
+#offgrid-models .offgrid-models-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+#offgrid-models .offgrid-models-status {
+  color: #a1a1aa;
+  font-size: 11px;
+}
+
+#offgrid-models .offgrid-models-lede {
+  margin: 4px 0 8px;
+  color: #a1a1aa;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+#offgrid-models .offgrid-models-list {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+#offgrid-models .offgrid-model {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid #3f3f46;
+  border-radius: 7px;
+  background: #1b1c21;
+}
+
+#offgrid-models .offgrid-model div {
+  min-width: 0;
+}
+
+#offgrid-models .offgrid-model strong,
+#offgrid-models .offgrid-model span {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+#offgrid-models .offgrid-model span,
+#offgrid-models .offgrid-model-empty {
+  color: #a1a1aa;
+  font-size: 11px;
+}
+
+#offgrid-models .offgrid-model-remove {
+  flex: 0 0 auto;
+  padding: 3px 8px;
+  border: 1px solid #52525b;
+  border-radius: 6px;
+  background: transparent;
+  color: #fca5a5;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+#offgrid-models .offgrid-model-remove:hover {
+  border-color: #f87171;
+}
+
+#offgrid-models .offgrid-model-form {
+  display: grid;
+  gap: 6px;
+}
+
+#offgrid-models .offgrid-model-form label {
+  display: grid;
+  gap: 3px;
+  color: #d4d4d8;
+  font-size: 11px;
+}
+
+#offgrid-models .offgrid-model-form label span {
+  color: #71717a;
+}
+
+#offgrid-models .offgrid-model-form input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 5px 7px;
+  border: 1px solid #3f3f46;
+  border-radius: 6px;
+  background: #18181b;
+  color: #f4f4f5;
+  font: inherit;
+  font-size: 12px;
+}
+
+#offgrid-models .offgrid-model-form button,
+#offgrid-models .offgrid-secondary {
+  padding: 5px 9px;
+  border: 1px solid #52525b;
+  border-radius: 6px;
+  background: #27272a;
+  color: #f4f4f5;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+#offgrid-models .offgrid-model-form button:hover,
+#offgrid-models .offgrid-secondary:hover {
+  border-color: #ff8a3d;
+}
+
+#offgrid-models .offgrid-models-error {
+  margin: 6px 0 0;
+  color: #fca5a5;
+  font-size: 11px;
+}
+
+#offgrid-models .offgrid-models-note {
+  margin: 6px 0;
+  color: #a1a1aa;
+  font-size: 11px;
+}
+
+#offgrid-models .offgrid-secondary {
+  margin-top: 4px;
+}
+
+/* training panel */
+#offgrid-training {
+  max-height: min(74vh, 620px);
+  overflow: auto;
+  padding-right: 2px;
+}
+
+#offgrid-training .offgrid-training-head,
+#offgrid-training .offgrid-training-section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+#offgrid-training .offgrid-training-status {
+  color: #a1a1aa;
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+#offgrid-training .offgrid-training-attention {
+  color: #fca5a5;
+}
+
+#offgrid-training .offgrid-training-lede {
+  margin: 4px 0 8px;
+  color: #a1a1aa;
+  font-size: 11px;
+}
+
+#offgrid-training .offgrid-training-form {
+  display: grid;
+  gap: 6px;
+}
+
+#offgrid-training .offgrid-training-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+#offgrid-training label {
+  display: grid;
+  gap: 3px;
+  color: #d4d4d8;
+  font-size: 11px;
+}
+
+#offgrid-training label span {
+  color: #71717a;
+  font-size: 10px;
+}
+
+#offgrid-training input[type="text"],
+#offgrid-training input[type="number"] {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 5px 7px;
+  border: 1px solid #3f3f46;
+  border-radius: 6px;
+  background: #18181b;
+  color: #f4f4f5;
+  font: inherit;
+  font-size: 12px;
+}
+
+#offgrid-training input:focus {
+  outline: none;
+  border-color: #ff8a3d;
+}
+
+#offgrid-training label.offgrid-training-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #d4d4d8;
+  font-size: 11px;
+}
+
+#offgrid-training .offgrid-training-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+#offgrid-training button {
+  padding: 5px 9px;
+  border: 1px solid #52525b;
+  border-radius: 6px;
+  background: #27272a;
+  color: #f4f4f5;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+#offgrid-training button:hover {
+  border-color: #ff8a3d;
+}
+
+#offgrid-training button:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+#offgrid-training button.offgrid-secondary {
+  background: #1f2127;
+}
+
+#offgrid-training .offgrid-training-error {
+  margin: 6px 0 0;
+  color: #fca5a5;
+  font-size: 11px;
+}
+
+#offgrid-training .offgrid-training-note {
+  margin: 6px 0 0;
+  color: #a1a1aa;
+  font-size: 11px;
+}
+
+#offgrid-training .offgrid-training-last,
+#offgrid-training .offgrid-training-trends,
+#offgrid-training .offgrid-training-lessons {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid #27272a;
+  display: grid;
+  gap: 6px;
+}
+
+#offgrid-training .offgrid-training-section-head strong {
+  font-size: 11px;
+}
+
+#offgrid-training .offgrid-training-section-head span,
+#offgrid-training .offgrid-training-meta {
+  color: #a1a1aa;
+  font-size: 10px;
+}
+
+#offgrid-training .offgrid-training-meta {
+  margin: 0;
+}
+
+#offgrid-training .offgrid-training-health {
+  margin: 0;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+#offgrid-training .offgrid-training-healthy {
+  color: #86efac;
+}
+
+#offgrid-training .offgrid-training-unhealthy {
+  color: #fca5a5;
+}
+
+#offgrid-training .offgrid-training-comparison {
+  display: grid;
+  gap: 5px;
+  padding-top: 6px;
+  border-top: 1px dashed #3f3f46;
+}
+
+#offgrid-training .offgrid-training-change {
+  padding: 4px 6px;
+  border-left: 2px solid #52525b;
+  background: #18181b;
+  font-size: 10px;
+}
+
+#offgrid-training .offgrid-training-change-new {
+  border-left-color: #fca5a5;
+}
+
+#offgrid-training .offgrid-training-change-fixed {
+  border-left-color: #86efac;
+}
+
+#offgrid-training .offgrid-training-change-warning {
+  border-left-color: #f59e0b;
+}
+
+#offgrid-training .offgrid-training-change strong,
+#offgrid-training .offgrid-training-change span,
+#offgrid-training .offgrid-training-change em {
+  display: block;
+}
+
+#offgrid-training .offgrid-training-change strong {
+  color: #f4f4f5;
+}
+
+#offgrid-training .offgrid-training-change span {
+  color: #d4d4d8;
+  overflow-wrap: anywhere;
+}
+
+#offgrid-training .offgrid-training-change em {
+  margin-top: 2px;
+  color: #a1a1aa;
+  font-style: normal;
+  overflow-wrap: anywhere;
+}
+
+#offgrid-training .offgrid-training-failures {
+  display: grid;
+  gap: 5px;
+}
+
+#offgrid-training .offgrid-training-failure {
+  padding: 5px 7px;
+  border: 1px solid #7f1d1d;
+  border-radius: 6px;
+  background: #2a1414;
+  font-size: 10px;
+}
+
+#offgrid-training .offgrid-training-failure.offgrid-training-warning {
+  border-color: #713f12;
+  background: #2a2112;
+}
+
+#offgrid-training .offgrid-training-failure strong,
+#offgrid-training .offgrid-training-failure span,
+#offgrid-training .offgrid-training-failure em {
+  display: block;
+}
+
+#offgrid-training .offgrid-training-failure strong {
+  color: #f4f4f5;
+}
+
+#offgrid-training .offgrid-training-failure span {
+  color: #d4d4d8;
+  overflow-wrap: anywhere;
+}
+
+#offgrid-training .offgrid-training-failure em {
+  margin-top: 2px;
+  color: #a1a1aa;
+  font-style: normal;
+}
+
+#offgrid-training .offgrid-training-ok,
+#offgrid-training .offgrid-training-empty {
+  margin: 0;
+  color: #86efac;
+  font-size: 10px;
+}
+
+#offgrid-training .offgrid-training-empty {
+  color: #71717a;
+}
+
+#offgrid-training .offgrid-training-trend {
+  display: grid;
+  grid-template-columns: 42px 1fr;
+  gap: 2px 6px;
+  align-items: center;
+  font-size: 10px;
+}
+
+#offgrid-training .offgrid-training-trend-state {
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+#offgrid-training .offgrid-training-trend-ok {
+  color: #86efac;
+}
+
+#offgrid-training .offgrid-training-trend-failed {
+  color: #fca5a5;
+}
+
+#offgrid-training .offgrid-training-bar {
+  width: 100%;
+  height: 6px;
+  border: 0;
+  border-radius: 999px;
+  background: #27272a;
+  color: #ff8a3d;
+}
+
+#offgrid-training .offgrid-training-trend-meta {
+  grid-column: 2;
+  color: #a1a1aa;
+}
+
+#offgrid-training .offgrid-training-lesson {
+  padding: 6px 7px;
+  border: 1px solid #3f3f46;
+  border-radius: 7px;
+  background: #1b1c21;
+}
+
+#offgrid-training .offgrid-training-lesson-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  color: #a1a1aa;
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+#offgrid-training .offgrid-training-lesson p {
+  margin: 4px 0 6px;
+  color: #e4e4e7;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+#offgrid-training .offgrid-training-lesson-actions {
+  display: flex;
+  gap: 5px;
 }

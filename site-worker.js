@@ -8,7 +8,7 @@ const DIGEST_TIMEOUT_MS = 3000;
 const EDGE_CACHE_SECONDS = 300;
 // Bump this when changing the rendered page or its cache behaviour so the
 // Worker cache starts from a fresh key instead of reusing an older entry.
-const CACHE_VERSION = "2026-11-14-4";
+const CACHE_VERSION = "2026-11-19-1";
 // Server-side cache inside one Worker isolate. The edge cache is shared across
 // isolates; this one avoids another asset read on the first miss in each isolate.
 let digestCache = { value: "", expires: 0 };

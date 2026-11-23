@@ -27,8 +27,11 @@ import ipaddress
 import json
 import os
 import secrets
+import shutil
 import socket
+import ssl
 import struct
+import subprocess
 import tempfile
 import threading
 import time
@@ -39,12 +42,20 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from . import ar
+from . import private
 from ._qrcodegen import QrCode
 from .devices import DeviceError, DeviceManager
 
 PHONE_DIR = Path(__file__).resolve().parent / "web" / "phone"
 DEFAULT_PORT = 8790
+SECURE_PORT = 8791
+TLS_DIRECTORY = ".offgrid/phone-tls"
+TLS_CERT_NAME = "phone.crt"
+TLS_KEY_NAME = "phone.key"
+TLS_META_NAME = "phone.json"
 PAIR_TTL = 10 * 60
+SECURE_TICKET_TTL = 5 * 60
 SESSION_TTL = 30 * 24 * 60 * 60
 MAX_SESSIONS = 8
 MAX_BODY = 8192
@@ -52,8 +63,9 @@ COOKIE_NAME = "offgrid_phone"
 SAFE_CONTROL_KINDS = ("light", "switch", "fan")
 DEFAULT_CSP = (
     "default-src 'self'; style-src 'self'; script-src 'self'; "
-    "img-src 'self' data:; connect-src 'self'; manifest-src 'self'; "
-    "base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+    "img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; "
+    "manifest-src 'self'; base-uri 'none'; form-action 'self'; "
+    "frame-ancestors 'none'"
 )
 
 CONTENT_TYPES = {
@@ -233,7 +245,8 @@ class PhoneSessionStore:
         self._load()
 
     def _load(self) -> None:
-        if not self.path.is_file():
+        if self.path.is_symlink() or not self.path.is_file():
+            # Never chmod or parse a path that a workspace can point elsewhere.
             return
         try:
             # Older or hand-created files should not stay world-readable just
@@ -358,6 +371,180 @@ class PhoneSessionStore:
                 pass
 
 
+def _tls_directory(root: Path) -> Path:
+    directory = Path(root) / TLS_DIRECTORY
+    try:
+        if directory.is_symlink():
+            raise PhoneError(
+                "The phone TLS folder is a symbolic link; remove it and try again.", 500
+            )
+        directory.mkdir(parents=True, exist_ok=True)
+        directory.chmod(0o700)
+    except OSError as exc:
+        raise PhoneError(f"OffGrid could not create its phone TLS folder: {exc}", 500) from exc
+    return directory
+
+
+def _require_owner_only_key(key: Path) -> None:
+    """Fail closed if a private TLS key is readable by another local user."""
+
+    private.harden_file(key)
+    if os.name != "posix":
+        return
+    try:
+        mode = key.stat().st_mode & 0o777
+    except OSError as exc:
+        raise PhoneError(f"The local TLS key could not be checked: {exc}", 500) from exc
+    if mode & 0o077:
+        raise PhoneError(
+            "The local TLS key is not private. Run: chmod 600 " + str(key), 500
+        )
+
+
+def _certificate_context(certificate: Path, key: Path) -> ssl.SSLContext:
+    """Load a hardened certificate context without starting a server."""
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    # The phone session cookie and the one-time ticket travel over this socket.
+    # Disable TLS compression and renegotiation where the interpreter supports
+    # them; the defaults are already modern, so this is defence in depth.
+    context.options |= getattr(ssl, "OP_NO_COMPRESSION", 0)
+    context.options |= getattr(ssl, "OP_NO_RENEGOTIATION", 0)
+    context.load_cert_chain(str(certificate), str(key))
+    return context
+
+
+def _url_host(host: str) -> str:
+    """Bracket an IPv6 literal so it can be placed in a URL."""
+    return f"[{host}]" if ":" in host and not host.startswith("[") else host
+
+
+def _private_lan_address(value: str) -> str:
+    try:
+        address = ipaddress.ip_address(str(value or "").strip())
+    except ValueError as exc:
+        raise PhoneError("The local phone address is not a valid IP address.", 500) from exc
+    if address.is_unspecified or address.is_multicast:
+        raise PhoneError("Secure phone access is limited to a private LAN address.", 400)
+    if address.is_loopback or address.is_link_local:
+        return str(address)
+    if address.is_reserved or not address.is_private:
+        raise PhoneError("Secure phone access is limited to a private LAN address.", 400)
+    return str(address)
+
+
+def ensure_phone_certificate(root: Path, address: str) -> Tuple[Path, Path]:
+    """Create or reuse a private self-signed certificate for the phone LAN IP.
+
+    This is opt-in for camera access.  The browser still shows its normal
+    self-signed certificate warning; the user must accept it before the camera
+    can be requested.  The key and certificate stay inside the private
+    ``.offgrid`` folder and are never sent to a browser by the API.
+    """
+    host = _private_lan_address(address)
+    directory = _tls_directory(root)
+    certificate = directory / TLS_CERT_NAME
+    key = directory / TLS_KEY_NAME
+    meta_path = directory / TLS_META_NAME
+    for path in (certificate, key, meta_path):
+        if path.is_symlink():
+            raise PhoneError(
+                "A phone TLS file is a symbolic link; remove it and try again.", 500
+            )
+    if certificate.is_file() and key.is_file():
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            created = float(meta.get("created") or 0)
+            if (
+                meta.get("address") == host
+                and time.time() - created < 25 * 24 * 60 * 60
+            ):
+                # Repair permissions left by an older version before loading.
+                for path in (certificate, meta_path):
+                    private.harden_file(path)
+                _require_owner_only_key(key)
+                _certificate_context(certificate, key)
+                return certificate, key
+        except (OSError, ValueError, TypeError, ssl.SSLError):
+            pass
+
+    openssl = shutil.which("openssl")
+    if not openssl:
+        raise PhoneError(
+            "Live camera needs a local HTTPS certificate, but openssl is not installed. "
+            "Use Take snapshot instead, or install openssl and try again.",
+            503,
+        )
+    config = directory / "openssl.cnf"
+    if config.is_symlink():
+        raise PhoneError(
+            "The phone TLS configuration is a symbolic link; remove it and try again.", 500
+        )
+    try:
+        private.write_private_text(
+            config,
+            "[req]\n"
+            "prompt = no\n"
+            "distinguished_name = dn\n"
+            "x509_extensions = v3\n"
+            "[dn]\n"
+            f"CN = {host}\n"
+            "[v3]\n"
+            f"subjectAltName = IP:{host}, DNS:localhost, IP:127.0.0.1\n"
+            "basicConstraints = CA:FALSE\n"
+            "keyUsage = digitalSignature, keyEncipherment\n"
+            "extendedKeyUsage = serverAuth\n",
+        )
+    except OSError as exc:
+        raise PhoneError(f"The local TLS configuration could not be written: {exc}", 500) from exc
+    try:
+        completed = subprocess.run(
+            [
+                openssl,
+                "req",
+                "-x509",
+                "-newkey",
+                "rsa:2048",
+                "-sha256",
+                "-days",
+                "30",
+                "-nodes",
+                "-keyout",
+                str(key),
+                "-out",
+                str(certificate),
+                "-config",
+                str(config),
+                "-extensions",
+                "v3",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise PhoneError(f"The local phone certificate could not be created: {exc}", 500) from exc
+    if completed.returncode != 0:
+        raise PhoneError(
+            "OpenSSL could not create the local phone certificate: "
+            + (completed.stderr or completed.stdout or "unknown error")[-200:].strip(),
+            500,
+        )
+    try:
+        _require_owner_only_key(key)
+        private.harden_file(certificate)
+        private.harden_file(config)
+        _certificate_context(certificate, key)
+        private.write_private_text(
+            meta_path,
+            json.dumps({"address": host, "created": time.time()}, indent=2) + "\n",
+        )
+    except (OSError, ssl.SSLError) as exc:
+        raise PhoneError(f"The local phone certificate could not be used: {exc}", 500) from exc
+    return certificate, key
+
+
 class PhoneGateway:
     """The small LAN server behind the phone page."""
 
@@ -368,6 +555,7 @@ class PhoneGateway:
         port: int = DEFAULT_PORT,
         bind_host: str = "0.0.0.0",
         address: Optional[str] = None,
+        secure_port: int = SECURE_PORT,
     ) -> None:
         self.root = Path(workspace).expanduser().resolve()
         self.config = config
@@ -377,10 +565,18 @@ class PhoneGateway:
         self.address = str(address or detect_lan_address()).strip()
         self._server: Optional[ThreadingHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
+        self._secure_server: Optional[ThreadingHTTPServer] = None
+        self._secure_thread: Optional[threading.Thread] = None
+        self._secure_port = int(secure_port or 0)
+        self._secure_code = ""
+        self._secure_expires = 0.0
+        self._secure_lock = threading.Lock()
         self._lock = threading.RLock()
         self._manager_lock = threading.Lock()
         self._manager: Optional[DeviceManager] = None
         self._manager_stamp: Optional[Tuple[int, int]] = None
+        self._ar_lock = threading.Lock()
+        self._ar_cache: Optional[Tuple[float, Dict[str, Any]]] = None
         self._pair_code = ""
         self._pair_expires = 0.0
         self._attempts: List[float] = []
@@ -408,7 +604,23 @@ class PhoneGateway:
     def url_base(self) -> str:
         if not self.address:
             return ""
-        return f"http://{self.address}:{self.port}"
+        return f"http://{_url_host(self.address)}:{self.port}"
+
+    @property
+    def secure_running(self) -> bool:
+        return self._secure_server is not None
+
+    @property
+    def secure_port(self) -> int:
+        if self._secure_server is not None:
+            return int(self._secure_server.server_address[1])
+        return self._secure_port
+
+    @property
+    def secure_url_base(self) -> str:
+        if not self.address or not self.secure_running:
+            return ""
+        return f"https://{_url_host(self.address)}:{self.secure_port}"
 
     def start(self) -> None:
         with self._lock:
@@ -430,6 +642,10 @@ class PhoneGateway:
                 ) from exc
             httpd.daemon_threads = True
             httpd.gateway = self  # type: ignore[attr-defined]
+            from . import immune
+
+            immune.protect(_PhoneHandler)
+            immune.attach(httpd, self.root, "phone")
             self._server = httpd
             self._thread = threading.Thread(
                 target=httpd.serve_forever, kwargs={"poll_interval": 0.5}, daemon=True
@@ -444,6 +660,22 @@ class PhoneGateway:
             self._thread = None
             self._pair_code = ""
             self._pair_expires = 0.0
+            secure_server = self._secure_server
+            secure_thread = self._secure_thread
+            self._secure_server = None
+            self._secure_thread = None
+            self._secure_code = ""
+            self._secure_expires = 0.0
+        for secure in (secure_server,):
+            if secure is not None:
+                try:
+                    secure.shutdown()
+                except Exception:
+                    pass
+                try:
+                    secure.server_close()
+                except Exception:
+                    pass
         if server is not None:
             try:
                 server.shutdown()
@@ -455,6 +687,8 @@ class PhoneGateway:
                 pass
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout=2.0)
+        if secure_thread is not None and secure_thread is not threading.current_thread():
+            secure_thread.join(timeout=2.0)
         if revoke:
             self.sessions.revoke_all()
         with self._manager_lock:
@@ -465,6 +699,8 @@ class PhoneGateway:
                     pass
             self._manager = None
             self._manager_stamp = None
+        with self._ar_lock:
+            self._ar_cache = None
 
     def summary(self) -> Dict[str, Any]:
         with self._lock:
@@ -476,6 +712,11 @@ class PhoneGateway:
                 "port": self.port,
                 "url": self.url_base if self.address else "",
                 "paired": self.sessions.count(),
+                "secure": {
+                    "running": self._secure_server is not None,
+                    "url": self.secure_url_base,
+                    "port": self.secure_port,
+                },
                 "pairing": pairing,
                 "expires_in": int(max(0, self._pair_expires - time.time()))
                 if pairing
@@ -501,6 +742,70 @@ class PhoneGateway:
             "address": self.address,
             "port": self.port,
         }
+
+    def _secure_ticket_locked(self) -> str:
+        if not self.secure_running or not self.address:
+            raise PhoneError("Secure phone access is not running.", 503)
+        self._secure_code = secrets.token_urlsafe(18)
+        self._secure_expires = time.time() + SECURE_TICKET_TTL
+        code = urllib.parse.quote(self._secure_code, safe="")
+        return f"{self.secure_url_base}/phone/secure?code={code}"
+
+    def start_secure(self) -> str:
+        """Start the opt-in HTTPS phone server and return a one-use entry URL."""
+        if not self.address:
+            raise PhoneError(
+                "OffGrid could not find this computer's local network address.", 503
+            )
+        with self._secure_lock:
+            if self._secure_server is None:
+                certificate, key = ensure_phone_certificate(self.root, self.address)
+                httpd = None
+                try:
+                    httpd = ThreadingHTTPServer(
+                        (self.bind_host, self._secure_port), _PhoneHandler
+                    )
+                    context = _certificate_context(certificate, key)
+                    httpd.socket = context.wrap_socket(httpd.socket, server_side=True)
+                except (OSError, ssl.SSLError) as exc:
+                    if httpd is not None:
+                        try:
+                            httpd.server_close()
+                        except Exception:
+                            pass
+                    raise PhoneError(
+                        f"Secure phone access could not start: {exc}", 503
+                    ) from exc
+                httpd.daemon_threads = True
+                httpd.gateway = self  # type: ignore[attr-defined]
+                from . import immune
+
+                immune.protect(_PhoneHandler)
+                immune.attach(httpd, self.root, "phone-secure")
+                self._secure_server = httpd
+                self._secure_port = int(httpd.server_address[1])
+                self._secure_thread = threading.Thread(
+                    target=httpd.serve_forever,
+                    kwargs={"poll_interval": 0.5},
+                    daemon=True,
+                )
+                self._secure_thread.start()
+            return self._secure_ticket_locked()
+
+    def claim_secure(self, code: Any) -> str:
+        supplied = str(code or "").strip()
+        with self._secure_lock:
+            if not supplied or not self._secure_code:
+                raise PhoneError("This secure-camera link is no longer valid.", 410)
+            if self._secure_expires <= time.time():
+                self._secure_code = ""
+                self._secure_expires = 0.0
+                raise PhoneError("This secure-camera link has expired. Try again.", 410)
+            if not hmac.compare_digest(supplied, self._secure_code):
+                raise PhoneError("That secure-camera link is not valid.", 403)
+            self._secure_code = ""
+            self._secure_expires = 0.0
+        return self.sessions.create()
 
     def pair(self) -> Dict[str, Any]:
         """Start the LAN server if needed and create a fresh one-time code."""
@@ -582,7 +887,7 @@ class PhoneGateway:
                 "controls_enabled": False,
                 "devices": [],
                 "controls": [],
-                "warnings": list(manager.warnings),
+                "warnings": [_safe_text(item) for item in manager.warnings[:24]],
                 "message": "Connect Home Assistant in Studio on your computer.",
                 "updated_at": int(time.time()),
             }
@@ -603,17 +908,17 @@ class PhoneGateway:
                 state = _on_state(reading.value) if reading and reading.ok else None
                 points.append(
                     {
-                        "name": point.name,
-                        "kind": point.kind,
-                        "unit": point.unit,
-                        "description": point.description,
+                        "name": _safe_text(point.name, 80),
+                        "kind": _safe_text(point.kind, 40),
+                        "unit": _safe_text(point.unit, 20),
+                        "description": _safe_text(point.description, 160),
                         "writable": bool(point.writable),
                         "dangerous": bool(point.dangerous),
                         "ok": bool(reading and reading.ok),
                         "value": _display_value(reading.value) if reading and reading.ok else "",
                         "state": state,
-                        "detail": str(reading.detail)[:160] if reading else "",
-                        "range": point.range_note(),
+                        "detail": _safe_text(reading.detail, 160) if reading else "",
+                        "range": _safe_text(point.range_note(), 80),
                     }
                 )
                 if (
@@ -624,10 +929,13 @@ class PhoneGateway:
                 ):
                     controls.append(
                         {
-                            "device": device.name,
-                            "point": point.name,
-                            "name": point.description or point.name.replace("_", " ").title(),
-                            "kind": point.kind,
+                            "device": _safe_text(device.name, 80),
+                            "point": _safe_text(point.name, 80),
+                            "name": _safe_text(
+                                point.description or point.name.replace("_", " ").title(),
+                                160,
+                            ),
+                            "kind": _safe_text(point.kind, 40),
                             "state": state,
                             "available": bool(
                                 reading and reading.ok and state is not None
@@ -636,8 +944,8 @@ class PhoneGateway:
                     )
             devices.append(
                 {
-                    "name": device.name,
-                    "adapter": device.adapter,
+                    "name": _safe_text(device.name, 80),
+                    "adapter": _safe_text(device.adapter, 40),
                     "points": points,
                 }
             )
@@ -661,10 +969,33 @@ class PhoneGateway:
             "controls_enabled": controls_enabled,
             "devices": devices,
             "controls": controls,
-            "warnings": list(manager.warnings),
-            "message": message,
+            "warnings": [_safe_text(item) for item in manager.warnings[:24]],
+            "message": _safe_text(message, 300),
             "updated_at": int(time.time()),
         }
+
+    def ar_snapshot(self) -> Dict[str, Any]:
+        """Return the read-only field inventory, with a short cache."""
+        now = time.monotonic()
+        with self._ar_lock:
+            cached = self._ar_cache
+            if cached is not None and now - cached[0] < 5.0:
+                return cached[1]
+        try:
+            manager = self._configured_manager()
+            payload = ar.snapshot(
+                self.root,
+                manager,
+                phone_address=self.address,
+                phone_port=self.port,
+            )
+        except Exception as exc:  # noqa: BLE001 - browser gets a readable error
+            raise PhoneError(
+                "AR diagnostics could not be built: " + _safe_text(exc, 160), 503
+            ) from exc
+        with self._ar_lock:
+            self._ar_cache = (now, payload)
+        return payload
 
     def control(self, device: Any, point: Any, value: Any) -> Dict[str, Any]:
         try:
@@ -700,10 +1031,14 @@ class PhoneGateway:
             raise PhoneError(str(exc), 400) from exc
         except Exception as exc:
             raise PhoneError(f"The control could not be sent: {exc}", 500) from exc
+        control_result = result.as_dict()
+        for key in ("value", "observed", "detail"):
+            if isinstance(control_result.get(key), str):
+                control_result[key] = _safe_text(control_result[key], 160)
         return {
             "ok": bool(result.ok),
-            "control": result.as_dict(),
-            "detail": result.detail,
+            "control": control_result,
+            "detail": _safe_text(result.detail, 160),
         }
 
     # -- request handling ------------------------------------------------
@@ -725,20 +1060,76 @@ class PhoneGateway:
         mapped = getattr(ip, "ipv4_mapped", None)
         if mapped is not None:
             ip = mapped
-        if ip.is_unspecified:
+        if ip.is_unspecified or ip.is_multicast:
             return False
-        return bool(ip.is_private or ip.is_loopback or ip.is_link_local)
+        if ip.is_loopback or ip.is_link_local:
+            return True
+        if ip.is_reserved:
+            return False
+        return bool(ip.is_private)
+
+    @staticmethod
+    def _host_name(value: str) -> str:
+        raw = str(value or "").strip()
+        if not raw or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+            return ""
+        try:
+            parsed = urllib.parse.urlsplit("//" + raw)
+            parsed.port  # force validation of a malformed port
+        except ValueError:
+            return ""
+        if (
+            parsed.username
+            or parsed.password
+            or parsed.path
+            or parsed.query
+            or parsed.fragment
+        ):
+            return ""
+        host = (parsed.hostname or "").lower().rstrip(".")
+        return host
+
+    def _host_allowed(self, handler: BaseHTTPRequestHandler) -> bool:
+        """Reject DNS-rebinding hosts; the phone URL always contains an IP."""
+        host = self._host_name(handler.headers.get("Host", ""))
+        if not host:
+            return False
+        if host == "localhost":
+            return True
+        try:
+            address = ipaddress.ip_address(host)
+        except ValueError:
+            return False
+        mapped = getattr(address, "ipv4_mapped", None)
+        if mapped is not None:
+            address = mapped
+        if address.is_loopback:
+            return True
+        try:
+            expected = ipaddress.ip_address(str(self.address or ""))
+        except ValueError:
+            return False
+        mapped = getattr(expected, "ipv4_mapped", None)
+        if mapped is not None:
+            expected = mapped
+        return address == expected
 
     def _same_origin(self, handler: BaseHTTPRequestHandler) -> bool:
         origin = handler.headers.get("Origin")
         if not origin:
             return True
         try:
-            origin_host = urllib.parse.urlparse(origin).netloc.lower()
+            parsed = urllib.parse.urlsplit(origin)
         except ValueError:
-            origin_host = ""
+            parsed = None
+        origin_host = parsed.netloc.lower() if parsed is not None else ""
         host = handler.headers.get("Host", "").lower()
-        if origin_host and origin_host == host:
+        if (
+            parsed is not None
+            and parsed.scheme.lower() in ("http", "https")
+            and origin_host
+            and origin_host == host
+        ):
             return True
         # The request body, if any, was not consumed.  Do not let it become
         # the next request line on a keep-alive connection.
@@ -746,15 +1137,47 @@ class PhoneGateway:
         self._send_error(handler, 403, "cross-origin requests are not allowed")
         return False
 
+    @staticmethod
+    def _clean_path(value: str) -> str:
+        path = urllib.parse.unquote(value or "/")
+        if not path or any(ord(ch) < 32 or ord(ch) == 127 for ch in path):
+            return ""
+        return path
+
     def handle_get(self, handler: BaseHTTPRequestHandler) -> None:
         if not self._client_allowed(getattr(handler, "client_address", ("", 0))[0]):
+            handler.close_connection = True
             self._send_error(handler, 403, "phone access is limited to this local network")
             return
-        parsed = urllib.parse.urlparse(handler.path)
-        path = urllib.parse.unquote(parsed.path or "/")
+        if not self._host_allowed(handler):
+            handler.close_connection = True
+            self._send_error(handler, 403, "unexpected Host header")
+            return
+        try:
+            parsed = urllib.parse.urlparse(handler.path)
+        except ValueError:
+            handler.close_connection = True
+            self._send_error(handler, 400, "invalid request path")
+            return
+        path = self._clean_path(parsed.path)
+        if not path:
+            handler.close_connection = True
+            self._send_error(handler, 400, "invalid request path")
+            return
         query = urllib.parse.parse_qs(parsed.query)
         if path == "/phone":
             self._redirect(handler, "/phone/")
+            return
+        if path == "/phone/secure":
+            try:
+                token = self.claim_secure((query.get("code") or [""])[0])
+            except PhoneError as exc:
+                self._send_pair_error(handler, exc.status, str(exc))
+                return
+            self._redirect(handler, "/phone/ar/", cookie=token, secure=True)
+            return
+        if path == "/phone/ar":
+            self._redirect(handler, "/phone/ar/")
             return
         if path == "/phone/pair":
             try:
@@ -766,6 +1189,12 @@ class PhoneGateway:
             return
         if path in ("/phone/", "/phone/index.html"):
             self._serve_static(handler, "index.html")
+            return
+        if path in ("/phone/ar", "/phone/ar/", "/phone/ar/index.html"):
+            self._serve_static(handler, "ar.html")
+            return
+        if path in ("/phone/ar.css", "/phone/ar.js"):
+            self._serve_static(handler, path.rsplit("/", 1)[-1])
             return
         if path == "/phone/icon-192.png":
             self._send(handler, 200, "image/png", phone_icon_png(192), cache="public, max-age=86400")
@@ -783,6 +1212,12 @@ class PhoneGateway:
                 except PhoneError as exc:
                     self._send_error(handler, exc.status, str(exc))
                 return
+            if path == "/phone/api/ar":
+                try:
+                    self._send_json(handler, 200, self.ar_snapshot())
+                except PhoneError as exc:
+                    self._send_error(handler, exc.status, str(exc))
+                return
             self._send_error(handler, 404, "not found")
             return
         relative = path[len("/phone/") :] if path.startswith("/phone/") else ""
@@ -793,18 +1228,52 @@ class PhoneGateway:
 
     def handle_post(self, handler: BaseHTTPRequestHandler) -> None:
         if not self._client_allowed(getattr(handler, "client_address", ("", 0))[0]):
+            handler.close_connection = True
             self._send_error(handler, 403, "phone access is limited to this local network")
+            return
+        if not self._host_allowed(handler):
+            handler.close_connection = True
+            self._send_error(handler, 403, "unexpected Host header")
             return
         if not self._same_origin(handler):
             return
-        path = urllib.parse.unquote(urllib.parse.urlparse(handler.path).path or "/")
-        if path != "/phone/api/control":
+        try:
+            parsed = urllib.parse.urlparse(handler.path)
+        except ValueError:
+            handler.close_connection = True
+            self._send_error(handler, 400, "invalid request path")
+            return
+        path = self._clean_path(parsed.path)
+        if not path:
+            handler.close_connection = True
+            self._send_error(handler, 400, "invalid request path")
+            return
+        if path not in ("/phone/api/control", "/phone/api/secure"):
             handler.close_connection = True
             self._send_error(handler, 404, "not found")
             return
         if not self._authorized(handler):
             handler.close_connection = True
             self._send_error(handler, 401, "pair this phone again from OffGrid Studio")
+            return
+        if path == "/phone/api/secure":
+            # This route starts a server and has no JSON body.  Closing after
+            # the response prevents an unread body becoming a second request.
+            handler.close_connection = True
+            try:
+                url = self.start_secure()
+            except PhoneError as exc:
+                self._send_error(handler, exc.status, str(exc))
+                return
+            self._send_json(
+                handler,
+                200,
+                {
+                    "ok": True,
+                    "url": url,
+                    "note": "Accept the local certificate warning once, then allow camera access.",
+                },
+            )
             return
         body = self._read_json(handler)
         if body is None:
@@ -824,6 +1293,7 @@ class PhoneGateway:
         handler.send_header("X-Content-Type-Options", "nosniff")
         handler.send_header("Referrer-Policy", "no-referrer")
         handler.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        handler.send_header("Permissions-Policy", "camera=(self), microphone=()")
 
     def _send(
         self,
@@ -898,7 +1368,11 @@ class PhoneGateway:
         )
 
     def _redirect(
-        self, handler: BaseHTTPRequestHandler, location: str, cookie: str = ""
+        self,
+        handler: BaseHTTPRequestHandler,
+        location: str,
+        cookie: str = "",
+        secure: bool = False,
     ) -> None:
         handler.send_response(302)
         handler.send_header("Location", location)
@@ -909,6 +1383,8 @@ class PhoneGateway:
             jar[COOKIE_NAME]["max-age"] = str(SESSION_TTL)
             jar[COOKIE_NAME]["httponly"] = True
             jar[COOKIE_NAME]["samesite"] = "Strict"
+            if secure:
+                jar[COOKIE_NAME]["secure"] = True
             handler.send_header("Set-Cookie", jar.output(header="").strip())
         handler.send_header("Content-Length", "0")
         handler.send_header("Cache-Control", "no-store")
@@ -916,10 +1392,10 @@ class PhoneGateway:
         handler.end_headers()
 
     def _serve_static(self, handler: BaseHTTPRequestHandler, relative: str) -> None:
-        candidate = (PHONE_DIR / relative).resolve()
         try:
+            candidate = (PHONE_DIR / relative).resolve()
             candidate.relative_to(PHONE_DIR)
-        except ValueError:
+        except (OSError, ValueError, RuntimeError):
             self._send_error(handler, 404, "not found")
             return
         if candidate.is_dir():
@@ -939,6 +1415,13 @@ class PhoneGateway:
         self._send(handler, 200, content_type, body, cache=cache)
 
     def _read_json(self, handler: BaseHTTPRequestHandler) -> Optional[Dict[str, Any]]:
+        if handler.headers.get("Transfer-Encoding"):
+            # Reject ambiguous framing before looking at Content-Length: a
+            # chunked request may have neither a length nor a JSON body, and
+            # any unread remainder must not become a second request.
+            handler.close_connection = True
+            self._send_error(handler, 400, "chunked request bodies are not supported")
+            return None
         content_type = (
             handler.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
         )
@@ -961,15 +1444,27 @@ class PhoneGateway:
             self._send_error(handler, 413, "request body is too large")
             return None
         raw = handler.rfile.read(length)
+        if len(raw) != length:
+            handler.close_connection = True
+            self._send_error(handler, 400, "request body ended early")
+            return None
         try:
             body = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, ValueError):
+            handler.close_connection = True
             self._send_error(handler, 400, "request body must be JSON")
             return None
         if not isinstance(body, dict):
+            handler.close_connection = True
             self._send_error(handler, 400, "request body must be a JSON object")
             return None
         return body
+
+
+def _safe_text(value: Any, limit: int = 240) -> str:
+    """Bounded, control-free text without credentials for phone responses."""
+
+    return ar._text(value, limit)
 
 
 def _display_value(value: Any) -> str:
@@ -981,8 +1476,7 @@ def _display_value(value: Any) -> str:
         return f"{value:.3f}".rstrip("0").rstrip(".")
     if value is None:
         return ""
-    text = str(value).replace("\r", " ").replace("\n", " ")
-    return text[:160]
+    return _safe_text(value, 160)
 
 
 def _on_state(value: Any) -> Optional[bool]:
@@ -1000,6 +1494,7 @@ def _on_state(value: Any) -> Optional[bool]:
 
 class _PhoneHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    timeout = 20
     server_version = "OffGridPhone"
     sys_version = ""
 

@@ -27,6 +27,27 @@ offgrid demo --no-color
 If that succeeds, the package and orchestration work; a failure is about the
 model server or your project.
 
+## Android says it cannot find a local AI engine
+
+Use Termux, not a desktop Linux terminal. Termux packages the Bionic Python and
+llama.cpp that Android can actually run:
+
+```console
+pkg install python llama-cpp
+cd /path/to/offgrid-0.1.0
+sh scripts/termux_setup.sh
+```
+
+The setup page deliberately refuses to download the desktop Linux engine on
+Android because it needs glibc. If `pkg install llama-cpp` says the package is
+missing, run `pkg update` first. If it is still unavailable, build llama.cpp for
+Android from the upstream instructions and make sure `llama-server` is on
+`PATH`; OffGrid uses the system `llama-server` in Termux.
+
+A 32-bit Android device is not supported. The 0.5B model is the practical
+choice below 6 GB of RAM; 3B needs about 6 GB. Keep Termux in the foreground
+and the screen on while the model downloads and while a reply is generated.
+
 ## The installed wheel builds an incomplete USB bundle
 
 This was a real defect before `0.1.0`: an installed wheel lacked `launch/`,

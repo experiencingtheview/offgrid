@@ -45,7 +45,9 @@
 			</div>
 			<div class="offgrid-actions">
 				<button id="offgrid-team-toggle" type="button" aria-expanded="false" aria-controls="offgrid-team">Team</button>
+				<button id="offgrid-models-toggle" type="button" aria-expanded="false" aria-controls="offgrid-models">Models</button>
 				<button id="offgrid-home-toggle" type="button" aria-expanded="false" aria-controls="offgrid-home">Home</button>
+				<button id="offgrid-training-toggle" type="button" aria-expanded="false" aria-controls="offgrid-training">Training</button>
 				<button id="offgrid-phone-toggle" type="button" aria-expanded="false" aria-controls="offgrid-phone">Phone</button>
 				<button id="offgrid-logout" type="button" hidden>Log out</button>
 			</div>
@@ -58,6 +60,29 @@
 					<span class="offgrid-skeleton-line"></span>
 					<span class="offgrid-skeleton-line"></span>
 				</div>
+			</div>
+			<div id="offgrid-models" hidden>
+				<div class="offgrid-models-head">
+					<strong>Model names</strong>
+					<span id="offgrid-models-status" class="offgrid-models-status" role="status" aria-live="polite">checking</span>
+				</div>
+				<p class="offgrid-models-lede">Give each local model a name. The chat model menu uses these names, and saying “hey NAME” in voice chat switches to it.</p>
+				<div id="offgrid-models-list" class="offgrid-models-list" aria-live="polite"></div>
+				<form id="offgrid-model-form" class="offgrid-model-form">
+					<label>Name
+						<input id="offgrid-model-name" type="text" maxlength="48" placeholder="Ada" autocomplete="off" spellcheck="false">
+					</label>
+					<label>Endpoint
+						<input id="offgrid-model-endpoint" type="url" value="http://127.0.0.1:8080/v1" autocomplete="off" spellcheck="false">
+					</label>
+					<label>Model ID <span>optional</span>
+						<input id="offgrid-model-id" type="text" placeholder="first loaded model" autocomplete="off" spellcheck="false">
+					</label>
+					<button id="offgrid-model-add" type="submit">Add named model</button>
+				</form>
+				<p id="offgrid-models-error" class="offgrid-models-error" role="alert" hidden></p>
+				<p id="offgrid-models-note" class="offgrid-models-note" role="status" aria-live="polite" hidden></p>
+				<button id="offgrid-models-reload" type="button" class="offgrid-secondary" hidden>Reload page to update the chat menu</button>
 			</div>
 			<div id="offgrid-home" hidden>
 				<div class="offgrid-home-head">
@@ -119,12 +144,56 @@
 				</div>
 				<p id="offgrid-home-success" class="offgrid-home-success" role="status" aria-live="polite" hidden></p>
 			</div>
+			<div id="offgrid-training" hidden>
+				<div class="offgrid-training-head">
+					<strong>Training</strong>
+					<span id="offgrid-training-status" class="offgrid-training-status" role="status" aria-live="polite">not checked</span>
+				</div>
+				<p class="offgrid-training-lede">Measure this workspace and machine, run the optional tests, and review what training learned.</p>
+				<form id="offgrid-training-form" class="offgrid-training-form">
+					<label>Software paths <span>comma-separated</span>
+						<input id="offgrid-training-paths" type="text" placeholder=". , packages/lib" autocomplete="off" spellcheck="false">
+					</label>
+					<div class="offgrid-training-row">
+						<label>Interval <span>seconds</span>
+							<input id="offgrid-training-interval" type="number" min="1" max="604800" step="1" value="3600">
+						</label>
+						<label>Max files
+							<input id="offgrid-training-max-files" type="number" min="100" max="50000" step="1" value="4000">
+						</label>
+					</div>
+					<div class="offgrid-training-row">
+						<label>Keep reports
+							<input id="offgrid-training-keep" type="number" min="1" max="10000" step="1" value="50">
+						</label>
+						<label>Test timeout <span>seconds</span>
+							<input id="offgrid-training-timeout" type="number" min="1" max="3600" step="1" value="300">
+						</label>
+					</div>
+					<label class="offgrid-training-check"><input id="offgrid-training-tests" type="checkbox"> Run the test command</label>
+					<label>Test command
+						<input id="offgrid-training-command" type="text" placeholder="python3 -m pytest -q" autocomplete="off" spellcheck="false">
+					</label>
+					<label class="offgrid-training-check"><input id="offgrid-training-hardware" type="checkbox" checked> Probe this machine's hardware</label>
+					<label class="offgrid-training-check"><input id="offgrid-training-model" type="checkbox" checked> Ask the local model for notes</label>
+					<label class="offgrid-training-check"><input id="offgrid-training-accept" type="checkbox"> Accept measured lessons immediately</label>
+					<div class="offgrid-training-actions">
+						<button id="offgrid-training-save" type="submit">Save setup</button>
+						<button id="offgrid-training-run" type="button" class="offgrid-secondary">Run one cycle</button>
+					</div>
+				</form>
+				<p id="offgrid-training-error" class="offgrid-training-error" role="alert" hidden></p>
+				<p id="offgrid-training-note" class="offgrid-training-note" role="status" aria-live="polite" hidden></p>
+				<div id="offgrid-training-last" class="offgrid-training-last" aria-live="polite"></div>
+				<div id="offgrid-training-trends" class="offgrid-training-trends" aria-live="polite"></div>
+				<div id="offgrid-training-lessons" class="offgrid-training-lessons" aria-live="polite"></div>
+			</div>
 			<div id="offgrid-phone" hidden>
 				<div class="offgrid-phone-head">
 					<strong>Use your phone</strong>
 					<span id="offgrid-phone-status" class="offgrid-phone-status" role="status" aria-live="polite">not running</span>
 				</div>
-				<p class="offgrid-phone-lede">Scan a one-time code with your phone on the same Wi-Fi. The phone gets home status and only the safe controls enabled in Studio. No account or cloud service.</p>
+				<p class="offgrid-phone-lede">Scan a one-time code with your phone on the same local network. The phone gets home status and only the safe controls enabled in Studio. No account or cloud service.</p>
 				<div id="offgrid-phone-pairing" class="offgrid-phone-pairing" hidden>
 					<div id="offgrid-phone-qr" class="offgrid-phone-qr" aria-label="Pairing QR code"></div>
 					<p class="offgrid-phone-hint">Or open this address on your phone:</p>

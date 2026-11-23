@@ -11,7 +11,7 @@ include CONTRIBUTING.md
 include SECURITY.md
 recursive-include docs *.md
 recursive-include launch *
-recursive-include scripts *.py *.ps1 *.bat
+recursive-include scripts *.py *.ps1 *.bat *.sh
 recursive-include tests *.py
 recursive-include tests/fixtures/fullbundle *
 recursive-include offgrid/web *

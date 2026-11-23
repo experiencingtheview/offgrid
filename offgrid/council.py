@@ -18,14 +18,16 @@ import re
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .config import Config
-from .providers import is_loopback
+from .providers import is_loopback, local_http_opener
 
 DEFAULT_TIMEOUT = 90
+MAX_RESPONSE = 4 * 1024 * 1024
 
 # Public, keyless, no sign-in. Every entry here was probed live before shipping;
 # anything that required a key or returned an error is deliberately absent
@@ -368,12 +370,21 @@ class Council:
         headers = {"Content-Type": "application/json", "User-Agent": "offgrid-council/0.1"}
         if member.api_key:
             headers["Authorization"] = f"Bearer {member.api_key}"
+        try:
+            parsed_endpoint = urllib.parse.urlsplit(member.endpoint)
+        except ValueError as exc:
+            raise RuntimeError("council endpoint is not a valid URL") from exc
+        if parsed_endpoint.scheme not in ("http", "https") or not parsed_endpoint.hostname:
+            raise RuntimeError("council endpoints must be http:// or https:// URLs")
         request = urllib.request.Request(
             member.endpoint, data=json.dumps(body).encode("utf-8"), headers=headers, method="POST"
         )
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
-                return json.loads(response.read().decode("utf-8", errors="replace"))
+            with local_http_opener().open(request, timeout=timeout) as response:
+                raw = response.read(MAX_RESPONSE + 1)
+            if len(raw) > MAX_RESPONSE:
+                raise RuntimeError("council response was too large")
+            return json.loads(raw.decode("utf-8", errors="replace"))
         except urllib.error.HTTPError as exc:
             detail = ""
             try:

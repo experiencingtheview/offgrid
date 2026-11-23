@@ -1,14 +1,17 @@
+import http.client
 import json
 import time
 import tempfile
 import threading
 import types
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.request
 from pathlib import Path
 
-from offgrid.phone import PhoneGateway, phone_icon_png, qr_svg
+from offgrid.phone import PhoneGateway, _url_host, phone_icon_png, qr_svg
+from tests.http_wire import exchange, request_bytes
 
 
 def _config(root: Path, **overrides):
@@ -307,6 +310,25 @@ class PhoneGatewayTests(unittest.TestCase):
         status, _, _ = request(self.port, "/phone/api/home", headers={"Cookie": cookie})
         self.assertEqual(status, 401)
 
+    def test_secure_camera_endpoint_requires_pairing_and_returns_https_ticket(self):
+        status, _, _ = request(self.port, "/phone/api/secure", "POST", {})
+        self.assertEqual(status, 401)
+        cookie = self._cookie()
+        with mock.patch.object(
+            self.gateway, "start_secure", return_value="https://192.168.1.20:8791/phone/secure?code=one"
+        ):
+            status, _, body = request(
+                self.port,
+                "/phone/api/secure",
+                "POST",
+                {},
+                {"Cookie": cookie},
+            )
+        data = json.loads(body)
+        self.assertEqual(status, 200)
+        self.assertTrue(data["url"].startswith("https://"))
+        self.assertIn("certificate", data["note"])
+
     def test_static_phone_page_has_installable_assets(self):
         status, headers, body = request(self.port, "/phone/")
         text = body.decode("utf-8")
@@ -314,6 +336,7 @@ class PhoneGatewayTests(unittest.TestCase):
         self.assertIn("OffGrid Home", text)
         self.assertIn('rel="manifest"', text)
         self.assertIn("No account, cloud service or telemetry", text)
+        self.assertIn("AR field", text)
         self.assertNotIn("unsafe-inline", headers["Content-Security-Policy"])
 
         status, headers, body = request(self.port, "/phone/manifest.webmanifest")
@@ -332,12 +355,87 @@ class PhoneGatewayTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn(b"offgrid-phone", body)
 
+    def test_ar_api_and_field_page_require_pairing(self):
+        status, _, _ = request(self.port, "/phone/api/ar")
+        self.assertEqual(status, 401)
+        status, _, _ = request(self.port, "/phone/ar/")
+        self.assertEqual(status, 200)
+
+        cookie = self._cookie()
+        status, headers, body = request(
+            self.port, "/phone/api/ar", headers={"Cookie": cookie}
+        )
+        self.assertEqual(status, 200)
+        self.assertIn("media-src", headers["Content-Security-Policy"])
+        data = json.loads(body)
+        self.assertEqual(data["app"], "OffGrid AR")
+        self.assertGreaterEqual(data["summary"]["components"], 6)
+        cabin = next(item for item in data["components"] if item["id"] == "device:cabin")
+        self.assertGreaterEqual(len(cabin["parts"]), 6)
+        self.assertNotIn(b"offgrid_phone", body)
+
+        status, headers, page = request(self.port, "/phone/ar/")
+        self.assertEqual(status, 200)
+        self.assertIn(b"AR Field", page)
+        self.assertIn("media-src", headers["Content-Security-Policy"])
+        status, _, script = request(self.port, "/phone/ar.js")
+        self.assertEqual(status, 200)
+        self.assertIn(b"navigator.mediaDevices.getUserMedia", script)
+        status, _, styles = request(self.port, "/phone/ar.css")
+        self.assertEqual(status, 200)
+        self.assertIn(b".ar-label", styles)
+
     def test_only_local_clients_are_allowed(self):
         self.assertFalse(self.gateway._client_allowed("8.8.8.8"))
         self.assertFalse(self.gateway._client_allowed("0.0.0.0"))
+        self.assertFalse(self.gateway._client_allowed("224.0.0.1"))
         self.assertTrue(self.gateway._client_allowed("127.0.0.1"))
         self.assertTrue(self.gateway._client_allowed("192.168.1.20"))
         self.assertTrue(self.gateway._client_allowed("::1"))
+
+    def test_foreign_host_and_control_bytes_are_refused(self):
+        status, _, _ = request(
+            self.port, "/phone/api/home", headers={"Host": "rebind.example"}
+        )
+        self.assertEqual(status, 403)
+        status, _, _ = request(self.port, "/phone/%00")
+        self.assertEqual(status, 400)
+
+    def test_malformed_absolute_url_path_is_a_clean_400_and_closes(self):
+        for method in ("GET", "POST"):
+            first = request_bytes(
+                self.port,
+                "http://[::1",
+                method=method,
+                body=b"{}" if method == "POST" else b"",
+                headers={"Content-Type": "application/json"}
+                if method == "POST"
+                else None,
+            )
+            second = request_bytes(self.port, "/phone/")
+            status, _, body, closed = exchange(self.port, first + second)
+            self.assertEqual(status, 400, body)
+            self.assertIn(b"invalid request path", body)
+            self.assertTrue(closed, f"{method} connection stayed open")
+
+    def test_chunked_control_body_is_refused_without_pipelining(self):
+        cookie = self._cookie()
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        connection.putrequest("POST", "/phone/api/control")
+        connection.putheader("Host", f"127.0.0.1:{self.port}")
+        connection.putheader("Cookie", cookie)
+        connection.putheader("Content-Type", "application/json")
+        connection.putheader("Transfer-Encoding", "chunked")
+        connection.endheaders()
+        response = connection.getresponse()
+        body = response.read()
+        self.assertEqual(response.status, 400, body)
+        self.assertIn("chunked", body.decode("utf-8").lower())
+        connection.close()
+
+    def test_ipv6_secure_url_is_bracketed(self):
+        self.assertEqual(self.gateway._host_name("[::1]:8790"), "::1")
+        self.assertEqual(_url_host("::1"), "[::1]")
 
     def test_qr_and_icon_are_self_contained(self):
         svg = qr_svg("http://192.168.1.20:8790/phone/pair?code=local")

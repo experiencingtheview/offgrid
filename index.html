@@ -3,12 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>OffGrid — a coding team that never leaves your machine</title>
-  <meta name="description" content="OffGrid is a free, offline, multi-agent coding team. One local model becomes a planner, coder, reviewer and tester — no account, API key or telemetry.">
+  <title>OffGrid — a local-first coding team</title>
+  <meta name="description" content="OffGrid is a free, local-first, multi-agent coding team. One local model becomes a planner, coder, reviewer and tester. Network features stay off until you opt in; no account or telemetry.">
   <meta name="theme-color" content="#0b0f0d">
   <meta property="og:type" content="website">
-  <meta property="og:title" content="OffGrid — a coding team that never leaves your machine">
-  <meta property="og:description" content="Free, offline, multi-agent coding. One local model. A whole team. No cloud required.">
+  <meta property="og:title" content="OffGrid — a local-first coding team">
+  <meta property="og:description" content="Free, local-first, multi-agent coding. One local model. A whole team. Network access is opt-in.">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/styles.min.css">
   <script src="/copy.min.js" defer fetchpriority="low"></script>
@@ -40,8 +40,8 @@
       <div class="wrap hero-grid">
         <div class="hero-copy">
           <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span> Free · offline · local-first</p>
-          <h1 id="hero-title">A coding team that <em>never leaves</em> your machine.</h1>
-          <p class="lede">OffGrid turns one local language model into a planner, coder, reviewer and tester. No account. No API key. No telemetry. Just your code, your hardware, and a team that finishes the work.</p>
+          <h1 id="hero-title">A coding team that <em>runs on</em> your machine.</h1>
+          <p class="lede">OffGrid turns one local language model into a planner, coder, reviewer and tester. No account or subscription. No telemetry. Just your code, your hardware, and a team that finishes the work.</p>
           <div class="hero-actions">
             <a class="button button-primary" href="/offgrid-portable.zip" download>Download OffGrid <span aria-hidden="true">↓</span></a>
             <a class="button button-ghost" href="#how">See how it works</a>
@@ -97,7 +97,7 @@
       <div class="wrap">
         <ul aria-label="OffGrid principles">
           <li><span aria-hidden="true">✓</span> No account</li>
-          <li><span aria-hidden="true">✓</span> No API key</li>
+          <li><span aria-hidden="true">✓</span> No API key required</li>
           <li><span aria-hidden="true">✓</span> No telemetry</li>
           <li><span aria-hidden="true">✓</span> No cloud required</li>
         </ul>
@@ -186,21 +186,21 @@
         <div class="section-head">
           <div>
             <p class="kicker">03 / What you get</p>
-            <h2 id="features-title">Nothing leaves home<br><em>to get the work done.</em></h2>
+            <h2 id="features-title">Local by default.<br><em>Network on your terms.</em></h2>
           </div>
-          <p class="section-intro">A local model, real files, real commands, durable memory and a conservative shell policy. The useful parts of a coding agent without the cloud dependency.</p>
+          <p class="section-intro">A local model, real files, real commands, durable memory and a conservative shell policy. Network features stay off until you choose them.</p>
         </div>
 
         <ul class="feature-grid">
           <li class="feature">
             <span class="feature-index" aria-hidden="true">01</span>
             <h3>Offline by default</h3>
-            <p>Loopback-only model endpoints unless you explicitly allow remote. <code>--offline</code> blocks network tools, package installs and remote git.</p>
+            <p>Loopback-only model endpoints unless you explicitly allow remote. Network features — remote endpoints, fleet, sync and public research — stay opt-in; <code>--offline</code> blocks network tools entirely.</p>
           </li>
           <li class="feature">
             <span class="feature-index" aria-hidden="true">02</span>
             <h3>No meter running</h3>
-            <p>Local weights, no account, no API key, no quota and no per-token bill. Your hardware is the only thing doing the work.</p>
+            <p>Local weights, no account, no required API key, no quota and no per-token bill. Your hardware does the work; an optional remote endpoint follows that provider's terms.</p>
           </li>
           <li class="feature">
             <span class="feature-index" aria-hidden="true">03</span>
@@ -221,6 +221,16 @@
             <span class="feature-index" aria-hidden="true">06</span>
             <h3>On your side</h3>
             <p>Workspace-confined writes, a gated destructive-command list and a fixed loyalty order carried by every agent prompt.</p>
+          </li>
+          <li class="feature">
+            <span class="feature-index" aria-hidden="true">07</span>
+            <h3>Field view on your phone</h3>
+            <p>Pair a phone on your local network. The camera page shows this computer and configured local devices as a read-only network HUD with readings and diagnostics — not a physical locator or a map. Simple lights, fans and switches work only when you enable them in Studio.</p>
+          </li>
+          <li class="feature">
+            <span class="feature-index" aria-hidden="true">08</span>
+            <h3>Grow locally</h3>
+            <p>Optionally pool computers with fleet, sync accepted lessons (new ones wait for review), or read Home Assistant, HTTP and Modbus devices. Every network feature is opt-in and has its own access rules.</p>
           </li>
         </ul>
       </div>
@@ -260,7 +270,7 @@
       <div class="wrap">
         <p class="kicker">Local-first by construction</p>
         <h2 id="closing-title">Your code. Your machine.<br><em>Your team.</em></h2>
-        <p class="closing-lede">Free to run. MIT licensed. No account, no cloud, no meter.</p>
+        <p class="closing-lede">Free to run. MIT licensed. No account, no cloud dependency, no meter.</p>
         <div class="hero-actions">
           <a class="button button-primary" href="/offgrid-portable.zip" download>Download OffGrid <span aria-hidden="true">↓</span></a>
           <a class="button button-ghost" href="#start">Read the quickstart</a>

@@ -76,6 +76,20 @@ setup. You can move the whole OffGrid folder to another drive or computer.
 After that, OffGrid opens its Studio chat page. Use the buttons and text box;
 there are no commands to memorise.
 
+Android phones and tablets
+--------------------------
+Android needs Termux (install it from F-Droid), not the desktop Python or
+engine downloads. In Termux, from this extracted folder, run:
+
+  sh scripts/termux_setup.sh
+
+The script installs Termux's Python and native llama.cpp packages, then opens
+the same browser setup. Setup downloads the model into this folder and uses
+Termux's llama-server. Keep Termux open while the model downloads. If the
+browser does not open, copy the printed http://127.0.0.1 address into Chrome.
+iOS does not support local models this way; use the Phone page to reach OffGrid
+running on another computer on your LAN.
+
 If something goes wrong
 -----------------------
 * Keep the black window open. It contains the full error if the browser page
@@ -413,6 +427,7 @@ def build_bundle(
             "launch/offgrid.command",
             "OffGrid.sh",
             "OffGrid.command",
+            "scripts/termux_setup.sh",
         ):
             candidate = staging / launcher
             if candidate.is_file():
@@ -847,6 +862,7 @@ def _mark_launchers_executable(destination: Path) -> None:
         "launch/offgrid.command",
         "OffGrid.sh",
         "OffGrid.command",
+        "scripts/termux_setup.sh",
         "offgrid.pyz",
     ):
         candidate = destination / name

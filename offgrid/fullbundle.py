@@ -653,7 +653,68 @@ def _safe_extract_tar(tf: tarfile.TarFile, destination: Path) -> None:
         if data_filter:
             tf.extract(member, root, filter="data")
         else:
+            # The data filter strips setuid, setgid and sticky bits.  Mirror
+            # that on 3.9-3.11, where extract() would otherwise preserve the
+            # archive's special mode bits on the destination machine.
+            member.mode &= 0o777
             tf.extract(member, root)
+
+
+def _safe_extract_zip(zf: zipfile.ZipFile, destination: Path) -> None:
+    """Extract a zip without trusting any member name or file type.
+
+    ``ZipFile.extractall`` happens to sanitize names in current CPython, but
+    that is an implementation detail and it still accepts duplicate entries.
+    Validate every member explicitly before writing it, and reject entries
+    that could create a link or special file.
+    """
+    root = destination.resolve()
+    seen = set()
+    for info in zf.infolist():
+        name = info.filename
+        if not name or "\x00" in name or "\\" in name:
+            raise FullBundleError(f"refusing unsafe zip entry: {name!r}")
+        clean = name[:-1] if name.endswith("/") else name
+        relative = PurePosixPath(clean)
+        if (
+            relative.is_absolute()
+            or not relative.parts
+            or any(part in ("", ".", "..") for part in relative.parts)
+            or re.match(r"^[A-Za-z]:", clean)
+            or relative.parts[0].endswith(":")
+        ):
+            raise FullBundleError(f"refusing unsafe zip entry: {name!r}")
+        key = relative.as_posix().casefold()
+        if key in seen:
+            raise FullBundleError(f"refusing duplicate zip entry: {name!r}")
+        seen.add(key)
+        if info.flag_bits & 0x1:
+            raise FullBundleError(f"refusing encrypted zip entry: {name!r}")
+        mode = info.external_attr >> 16
+        file_type = stat.S_IFMT(mode)
+        if file_type not in (0, stat.S_IFREG, stat.S_IFDIR):
+            raise FullBundleError(
+                f"refusing special file in zip archive: {name!r}"
+            )
+        target = (root / Path(*relative.parts)).resolve()
+        try:
+            target.relative_to(root)
+        except ValueError:
+            raise FullBundleError(
+                f"refusing zip entry outside the destination: {name!r}"
+            ) from None
+        if info.is_dir():
+            target.mkdir(parents=True, exist_ok=True)
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with zf.open(info) as source, target.open("wb") as output:
+            shutil.copyfileobj(source, output)
+        permissions = mode & 0o777
+        if permissions:
+            try:
+                target.chmod(permissions)
+            except OSError:
+                pass
 
 
 def extract(archive: Path, destination: Path) -> None:
@@ -661,7 +722,7 @@ def extract(archive: Path, destination: Path) -> None:
     name = archive.name.lower()
     if name.endswith(".zip"):
         with zipfile.ZipFile(archive) as zf:
-            zf.extractall(destination)
+            _safe_extract_zip(zf, destination)
     elif name.endswith((".tar.gz", ".tgz")):
         with tarfile.open(archive) as tf:
             _safe_extract_tar(tf, destination)

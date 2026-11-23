@@ -35,12 +35,29 @@ from typing import Any, Dict, List, Optional, Tuple
 from .agents import ROSTER, load_custom_agents
 from .config import Config
 from .home import HomeSetup, HomeSetupError
+from .model_names import (
+    ModelNameError,
+    ModelRegistry,
+    config_for_model,
+    load_registry,
+    parse_wake_phrase,
+)
 from .orchestrator import RunResult, Team
 from .phone import DEFAULT_PORT as PHONE_DEFAULT_PORT
 from .phone import PhoneError, PhoneGateway
 from .private import mode_of
 from .providers import ProviderError, open_provider
 from .session import SessionLog
+from .training import (
+    TrainingBusy,
+    TrainingConfig,
+    TrainingError,
+    TrainingSuite,
+    load_training_config,
+    normalize_training_paths,
+    save_training_config,
+    training_paths,
+)
 from .ui import UI
 from .workspace import Workspace
 
@@ -288,10 +305,12 @@ class StudioRunner:
         self.config = config
         self.workspace = workspace
         self._lock = threading.Lock()
-        self._team: Optional[Team] = None
+        self._teams: Dict[str, Team] = {}
+        self.models: ModelRegistry = load_registry(config, workspace.root)
         self._home_setup: Optional[HomeSetup] = None
         self._phone_gateway: Optional[PhoneGateway] = None
         self._phone_lock = threading.Lock()
+        self._training_lock = threading.Lock()
         self._session = SessionLog(workspace.root, config.session_dir)
         self.custom_agents, self.warnings = load_custom_agents(
             Path(workspace.root)
@@ -299,19 +318,20 @@ class StudioRunner:
         )
         self.ui = UI(config)
 
-    def _build_team(self) -> Team:
-        provider = open_provider(self.config)
+    def _build_team(self, config: Optional[Config] = None) -> Team:
+        config = config or self.config
+        provider = open_provider(config)
         ok, message = provider.health()
         if not ok:
             raise StudioError(message)
-        if self.config.fleet:
+        if config.fleet:
             from .fleet import Fleet, FleetProvider
 
-            provider = FleetProvider(provider, Fleet(self.config).load(), self.config)
+            provider = FleetProvider(provider, Fleet(config).load(), config)
         team = Team(
             provider,
             self.workspace,
-            self.config,
+            config,
             self.ui,
             memory=self._memory(),
             library=self._library(),
@@ -344,14 +364,25 @@ class StudioRunner:
 
         return Council(self.config)
 
-    def run(self, task: str) -> Dict[str, Any]:
+    def run(self, task: str, model: str = "") -> Dict[str, Any]:
         task = (task or "").strip()
         if not task:
             raise StudioError("empty message")
+        selected = str(model or "").strip()
+        config = self.config
+        key = ""
+        if selected and selected.casefold() != MODEL_ID:
+            entry = self.models.resolve(selected)
+            if entry is None:
+                raise StudioError(f"no model named '{selected}' is configured")
+            key = entry.name.casefold()
+            config = config_for_model(self.config, entry)
         with self._lock:
-            if self._team is None:
-                self._team = self._build_team()
-            result = self._team.run(task, verify_override=self.config.verify_command)
+            team = self._teams.get(key)
+            if team is None:
+                team = self._build_team(config)
+                self._teams[key] = team
+            result = team.run(task, verify_override=config.verify_command)
             self._session.record_run(result)
             return _reply(result)
 
@@ -411,6 +442,209 @@ class StudioRunner:
     ) -> Dict[str, Any]:
         return self._home().connect(
             url, token, name, entities, allow_control=allow_control
+        )
+
+    # -- training --------------------------------------------------------
+    def _training_pending(self) -> List[Dict[str, Any]]:
+        if not getattr(self.config, "memory", True):
+            return []
+        try:
+            store = self._memory()
+            if store is None:
+                return []
+            try:
+                rows = [
+                    item
+                    for item in store.pending(limit=500)
+                    if str(item.source or "").startswith("training:")
+                ]
+            finally:
+                store.close()
+        except Exception:  # noqa: BLE001 - a broken store must not hide setup/results
+            return []
+        return [
+            {
+                "id": item.id,
+                "kind": item.kind,
+                "text": item.text,
+                "source": item.source,
+                "confidence": item.confidence,
+                "created": item.created,
+            }
+            for item in rows
+        ]
+
+    def _training_snapshot(self, message: str = "") -> Dict[str, Any]:
+        suite = TrainingSuite(self.workspace, self.config)
+        status = suite.status()
+        lock_status = status.get("lock") or {}
+        last = suite.last_report()
+        payload: Dict[str, Any] = {
+            "available": True,
+            "config": status.get("config") or suite.training.as_dict(),
+            "config_path": status.get("config_path") or "",
+            "config_warnings": list(status.get("config_warnings") or []),
+            "last": last,
+            "comparison": (
+                last.get("comparison")
+                if last and isinstance(last.get("comparison"), dict)
+                else None
+            ),
+            "healthy_baseline": (
+                last.get("healthy_baseline")
+                if last and isinstance(last.get("healthy_baseline"), dict)
+                else None
+            ),
+            "history": suite.history(limit=12),
+            "pending": self._training_pending(),
+            "memory": status.get("memory") or {},
+            "running": bool(
+                lock_status.get("running") or self._training_lock.locked()
+            ),
+            "lock": lock_status,
+        }
+        if message:
+            payload["message"] = message
+        return payload
+
+    def training_status(self) -> Dict[str, Any]:
+        return self._training_snapshot()
+
+    @staticmethod
+    def _training_bool(body: Dict[str, Any], key: str, default: bool) -> bool:
+        if key not in body:
+            return default
+        value = body[key]
+        if not isinstance(value, bool):
+            raise StudioError(f"training {key} must be true or false")
+        return value
+
+    @staticmethod
+    def _training_number(
+        body: Dict[str, Any], key: str, cast: Any, default: Any
+    ) -> Any:
+        if key not in body:
+            return default
+        try:
+            value = cast(body[key])
+        except (TypeError, ValueError, OverflowError):
+            raise StudioError(f"training {key} is not a valid number") from None
+        if isinstance(value, float) and not math.isfinite(value):
+            raise StudioError(f"training {key} is not a valid number")
+        return value
+
+    def training_setup(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        body = body if isinstance(body, dict) else {}
+        paths = training_paths(self.workspace.root, self.config)
+        current, _ = load_training_config(paths.config)
+        raw_paths = body.get("software_paths", current.software_paths)
+        if isinstance(raw_paths, str):
+            raw_paths = [
+                part.strip() for part in raw_paths.replace("\n", ",").split(",")
+            ]
+        if not isinstance(raw_paths, (list, tuple)):
+            raise StudioError("training software_paths must be a list of paths")
+        try:
+            software_paths = normalize_training_paths(
+                self.workspace.root,
+                [str(item or "").strip() for item in raw_paths if str(item or "").strip()],
+            )
+        except TrainingError as exc:
+            raise StudioError(str(exc)) from None
+        test_command = body.get("test_command", current.test_command)
+        if not isinstance(test_command, str):
+            raise StudioError("training test_command must be text")
+        if "\x00" in test_command:
+            raise StudioError("training test_command contains a NUL byte")
+        try:
+            chosen = TrainingConfig(
+                software_paths=software_paths,
+                hardware=self._training_bool(body, "hardware", current.hardware),
+                run_tests=self._training_bool(
+                    body, "run_tests", current.run_tests
+                ),
+                test_command=test_command,
+                model_summary=self._training_bool(
+                    body, "model_summary", current.model_summary
+                ),
+                accept_diagnostics=self._training_bool(
+                    body, "accept_diagnostics", current.accept_diagnostics
+                ),
+                interval=self._training_number(
+                    body, "interval", float, current.interval
+                ),
+                max_files=self._training_number(
+                    body, "max_files", int, current.max_files
+                ),
+                keep_reports=self._training_number(
+                    body, "keep_reports", int, current.keep_reports
+                ),
+                test_timeout=self._training_number(
+                    body, "test_timeout", int, current.test_timeout
+                ),
+            ).normalized()
+            save_training_config(paths.config, chosen)
+        except (OSError, TypeError, ValueError, TrainingError) as exc:
+            raise StudioError(f"could not save training setup: {exc}") from None
+        return self._training_snapshot("Training setup saved.")
+
+    def training_run(self) -> Dict[str, Any]:
+        if not self._training_lock.acquire(blocking=False):
+            raise StudioError("training is already running")
+        try:
+            suite = TrainingSuite(self.workspace, self.config)
+            report = suite.run_once(
+                learn=True,
+                accept_diagnostics=suite.training.accept_diagnostics,
+            )
+        except TrainingBusy:
+            raise
+        except (TrainingError, OSError, ValueError) as exc:
+            raise StudioError(f"training could not run: {exc}") from None
+        finally:
+            self._training_lock.release()
+        message = "Training cycle finished."
+        if report.pruned_reports:
+            message += (
+                f" Removed {report.pruned_reports} old report(s) to honor "
+                f"keep_reports={report.config.keep_reports}."
+            )
+        return self._training_snapshot(message)
+
+    def training_lessons(self, action: Any, ids: Any) -> Dict[str, Any]:
+        action = str(action or "").strip().lower()
+        if action not in ("accept", "reject"):
+            raise StudioError("training lesson action must be accept or reject")
+        if not isinstance(ids, list):
+            raise StudioError("training lesson ids must be a list")
+        wanted: List[int] = []
+        for value in ids:
+            try:
+                wanted.append(int(value))
+            except (TypeError, ValueError):
+                raise StudioError("training lesson ids must be numbers") from None
+        if not wanted:
+            raise StudioError("choose at least one training lesson")
+        store = self._memory()
+        if store is None:
+            raise StudioError("training lessons need memory to be enabled")
+        try:
+            pending = {
+                item.id
+                for item in store.pending(limit=1000)
+                if str(item.source or "").startswith("training:")
+            }
+            allowed = [ident for ident in dict.fromkeys(wanted) if ident in pending]
+            if not allowed:
+                raise StudioError("no pending training lesson matched those ids")
+            changed = (
+                store.accept(allowed) if action == "accept" else store.reject(allowed)
+            )
+        finally:
+            store.close()
+        return self._training_snapshot(
+            f"{'Accepted' if action == 'accept' else 'Rejected'} "
+            f"{changed} training lesson(s)."
         )
 
     # -- local phone access ---------------------------------------------
@@ -482,7 +716,7 @@ class StudioRunner:
                 }
             )
         deferred = bool(getattr(self.config, "model_deferred", False))
-        warnings = list(self.warnings)
+        warnings = list(self.warnings) + list(self.models.warnings)
         if deferred:
             warnings.append(
                 "No model is configured yet. Start Ollama, LM Studio, or "
@@ -494,6 +728,7 @@ class StudioRunner:
             "workspace": str(self.workspace.root),
             "endpoint": "" if deferred else self.config.resolved_endpoint(),
             "model": "no model selected" if deferred else (self.config.model or "auto"),
+            "models": [entry.as_dict() for entry in self.models.entries],
             "deferred": deferred,
             "agents": agents,
             "custom_agents": len(self.custom_agents),
@@ -604,6 +839,7 @@ def _last_user_message(messages: Any) -> str:
 
 class _StudioHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    timeout = 20
     server_version = "OffGrid"
     sys_version = ""
 
@@ -667,6 +903,11 @@ class StudioServer:
         self.httpd = ThreadingHTTPServer((host, port), _StudioHandler)
         self.httpd.daemon_threads = True
         self.httpd.studio = self  # type: ignore[attr-defined]
+        from . import immune
+
+        immune.protect(_StudioHandler)
+        workspace = getattr(getattr(runner, "workspace", None), "root", None)
+        immune.attach(self.httpd, workspace, "studio")
 
     @property
     def port(self) -> int:
@@ -710,7 +951,10 @@ class StudioServer:
         """
 
         handler.send_header("X-Frame-Options", "DENY")
-        handler.send_header("Content-Security-Policy", "frame-ancestors 'none'")
+        handler.send_header(
+            "Content-Security-Policy",
+            "frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
+        )
         handler.send_header("Cross-Origin-Resource-Policy", "same-origin")
 
     @staticmethod
@@ -1114,10 +1358,10 @@ class StudioServer:
 
     def _serve_static(self, handler: BaseHTTPRequestHandler, path: str) -> None:
         relative = path.lstrip("/") or "index.html"
-        candidate = (WEB_DIR / relative).resolve()
         try:
+            candidate = (WEB_DIR / relative).resolve()
             candidate.relative_to(WEB_DIR)
-        except ValueError:
+        except (OSError, ValueError, RuntimeError):
             self._send_error(handler, 404, "not found")
             return
         if candidate.is_dir():
@@ -1161,8 +1405,17 @@ class StudioServer:
             return
         if not self._same_origin(handler):
             return
-        parsed = urllib.parse.urlparse(handler.path)
+        try:
+            parsed = urllib.parse.urlparse(handler.path)
+        except ValueError:
+            handler.close_connection = True
+            self._send_error(handler, 400, "invalid request path")
+            return
         path = urllib.parse.unquote(parsed.path or "/")
+        if not path or any(ord(ch) < 32 or ord(ch) == 127 for ch in path):
+            handler.close_connection = True
+            self._send_error(handler, 400, "invalid request path")
+            return
         if path in ("/v1/offgrid/session", "/v1/offgrid/auth"):
             self._send_json(handler, 200, self._session_info(handler))
             return
@@ -1183,6 +1436,34 @@ class StudioServer:
                     return
                 self._redirect_login(handler, path)
                 return
+        if path == "/v1/offgrid/training":
+            if not self._require_auth(handler):
+                return
+            if self.runner is None or not hasattr(self.runner, "training_status"):
+                self._send_error(handler, 503, "training is not available in this Studio")
+                return
+            try:
+                self._send_json(handler, 200, self.runner.training_status())
+            except (StudioError, TrainingError) as exc:
+                self._send_error(handler, 400, str(exc))
+            return
+        if path == "/v1/offgrid/models":
+            if not self._require_auth(handler):
+                return
+            if self.runner is None or not hasattr(self.runner, "models"):
+                self._send_error(handler, 503, "model names are not available in this Studio")
+                return
+            self._send_json(
+                handler,
+                200,
+                {
+                    "models": [
+                        entry.as_dict() for entry in self.runner.models.entries
+                    ],
+                    "warnings": list(self.runner.models.warnings),
+                },
+            )
+            return
         if path == "/v1/offgrid/phone":
             if not self._require_auth(handler):
                 return
@@ -1229,19 +1510,7 @@ class StudioServer:
                 self._send_json(
                     handler,
                     200,
-                    {
-                        "object": "list",
-                        "data": [
-                            {
-                                "id": MODEL_ID,
-                                "object": "model",
-                                "created": 0,
-                                "owned_by": "offgrid",
-                                "name": "OffGrid",
-                                "status": {"value": "loaded"},
-                            }
-                        ],
-                    },
+                    self._models_payload()
                 )
             else:
                 self._send_json(handler, 200, self.runner.info() if self.runner else {})
@@ -1250,6 +1519,39 @@ class StudioServer:
             self._send_error(handler, 404, "not found")
             return
         self._serve_static(handler, path)
+
+    def _models_payload(self) -> Dict[str, Any]:
+        """Describe the default model and every user-named model.
+
+        The bundled llama.cpp UI uses this as its selector.  A named entry's
+        id is the name the user chose, so selecting it sends that name back in
+        the chat request where ``StudioRunner`` can route it.
+        """
+        data: List[Dict[str, Any]] = []
+        entries = getattr(getattr(self.runner, "models", None), "entries", ())
+        for entry in entries:
+            data.append(
+                {
+                    "id": entry.name,
+                    "object": "model",
+                    "created": 0,
+                    "owned_by": "offgrid",
+                    "name": entry.name,
+                    "description": entry.model or "automatic",
+                    "status": {"value": "loaded"},
+                }
+            )
+        data.append(
+            {
+                "id": MODEL_ID,
+                "object": "model",
+                "created": 0,
+                "owned_by": "offgrid",
+                "name": "OffGrid",
+                "status": {"value": "loaded"},
+            }
+        )
+        return {"object": "list", "data": data}
 
     def _send_props(self, handler: BaseHTTPRequestHandler) -> None:
         config = getattr(self.runner, "config", None)
@@ -1308,8 +1610,17 @@ class StudioServer:
             return
         if not self._same_origin(handler):
             return
-        parsed = urllib.parse.urlparse(handler.path)
+        try:
+            parsed = urllib.parse.urlparse(handler.path)
+        except ValueError:
+            handler.close_connection = True
+            self._send_error(handler, 400, "invalid request path")
+            return
         path = urllib.parse.unquote(parsed.path or "/")
+        if not path or any(ord(ch) < 32 or ord(ch) == 127 for ch in path):
+            handler.close_connection = True
+            self._send_error(handler, 400, "invalid request path")
+            return
         if path in ("/login", "/v1/offgrid/session", "/v1/offgrid/login"):
             self._handle_login(handler)
             return
@@ -1319,6 +1630,77 @@ class StudioServer:
             "/logout",
         ):
             self._handle_logout(handler)
+            return
+        if path == "/v1/offgrid/models":
+            if not self._require_auth(handler):
+                return
+            body = self._read_json(handler)
+            if body is None:
+                return
+            if self.runner is None or not hasattr(self.runner, "models"):
+                self._send_error(handler, 503, "model names are not available in this Studio")
+                return
+            action = str(body.get("action") or "").strip().lower()
+            try:
+                if action == "add":
+                    entry = self.runner.models.add(
+                        body.get("name"), body.get("endpoint"), body.get("model")
+                    )
+                    message = f"Named model '{entry.name}' added."
+                elif action == "remove":
+                    if not self.runner.models.remove(str(body.get("name") or "")):
+                        self._send_error(handler, 404, "no model with that name")
+                        return
+                    message = "Named model removed."
+                else:
+                    self._send_error(handler, 400, "action must be add or remove")
+                    return
+            except ModelNameError as exc:
+                self._send_error(handler, 400, str(exc))
+                return
+            self._send_json(
+                handler,
+                200,
+                {
+                    "message": message,
+                    "models": [
+                        entry.as_dict() for entry in self.runner.models.entries
+                    ],
+                },
+            )
+            return
+        if path in (
+            "/v1/offgrid/training/setup",
+            "/v1/offgrid/training/run",
+            "/v1/offgrid/training/lessons",
+        ):
+            if not self._require_auth(handler):
+                return
+            body = self._read_json(handler)
+            if body is None:
+                return
+            if self.runner is None or not hasattr(self.runner, "training_setup"):
+                self._send_error(handler, 503, "training is not available in this Studio")
+                return
+            try:
+                if path.endswith("/setup"):
+                    result = self.runner.training_setup(body)
+                elif path.endswith("/run"):
+                    result = self.runner.training_run()
+                else:
+                    result = self.runner.training_lessons(
+                        body.get("action"), body.get("ids")
+                    )
+            except TrainingBusy as exc:
+                self._send_error(handler, 409, str(exc))
+                return
+            except (StudioError, TrainingError) as exc:
+                self._send_error(handler, 400, str(exc))
+                return
+            except Exception as exc:  # noqa: BLE001 - browser needs a readable error
+                self._send_error(handler, 500, f"training stopped: {exc}")
+                return
+            self._send_json(handler, 200, result)
             return
         if path in ("/models/load", "/models/unload"):
             if not self._require_auth(handler):
@@ -1414,6 +1796,9 @@ class StudioServer:
             self._send_json(handler, 200, result)
             return
         if path != "/v1/chat/completions":
+            # Nothing consumed this request's body; close rather than letting
+            # those bytes become the next request line.
+            handler.close_connection = True
             self._send_error(handler, 404, "not found")
             return
         if not self._require_auth(handler):
@@ -1425,13 +1810,40 @@ class StudioServer:
         if not task:
             self._send_error(handler, 400, "messages must contain a non-empty user message")
             return
+        selected_model = str(body.get("model") or "").strip()
+        registry = getattr(self.runner, "models", None)
+        if registry is not None:
+            wake_entry, wake_task = parse_wake_phrase(task, registry)
+            if wake_entry is not None:
+                selected_model = wake_entry.name
+                task = wake_task
+                if not task:
+                    self._send_error(
+                        handler, 400, "say what you want after the model name"
+                    )
+                    return
+        if selected_model.casefold() == MODEL_ID:
+            selected_model = ""
+        if (
+            selected_model
+            and self.runner is not None
+            and hasattr(self.runner, "models")
+            and self.runner.models.resolve(selected_model) is None
+        ):
+            self._send_error(handler, 400, f"no model named '{selected_model}' is configured")
+            return
+        response_model = selected_model or MODEL_ID
         request_id = "chatcmpl-" + uuid.uuid4().hex
         created = int(time.time())
         if bool(body.get("stream")):
-            self._stream(handler, task, request_id, created)
+            self._stream(handler, task, request_id, created, response_model, selected_model)
             return
         try:
-            reply = self.runner.run(task) if self.runner else None
+            reply = (
+                self.runner.run(task, model=selected_model)
+                if self.runner and selected_model
+                else self.runner.run(task) if self.runner else None
+            )
         except (StudioError, ProviderError) as exc:
             self._send_error(handler, 502, str(exc))
             return
@@ -1448,7 +1860,7 @@ class StudioServer:
                 "id": request_id,
                 "object": "chat.completion",
                 "created": created,
-                "model": MODEL_ID,
+                "model": response_model,
                 "choices": [
                     {
                         "index": 0,
@@ -1521,6 +1933,8 @@ class StudioServer:
         task: str,
         request_id: str,
         created: int,
+        model: str = MODEL_ID,
+        selected_model: str = "",
     ) -> None:
         handler.send_response(200)
         handler.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -1535,7 +1949,7 @@ class StudioServer:
                 "id": request_id,
                 "object": "chat.completion.chunk",
                 "created": created,
-                "model": MODEL_ID,
+                "model": model,
                 "choices": [
                     {
                         "index": 0,
@@ -1549,7 +1963,14 @@ class StudioServer:
 
         def work() -> None:
             try:
-                results.put(("ok", self.runner.run(task) if self.runner else None))
+                results.put(
+                    (
+                        "ok",
+                        self.runner.run(task, model=selected_model)
+                        if self.runner and selected_model
+                        else self.runner.run(task) if self.runner else None,
+                    )
+                )
             except BaseException as exc:  # noqa: BLE001 - reported to the browser
                 results.put(("error", exc))
 
@@ -1579,7 +2000,7 @@ class StudioServer:
                     "id": request_id,
                     "object": "chat.completion.chunk",
                     "created": created,
-                    "model": MODEL_ID,
+                    "model": model,
                     "choices": [
                         {
                             "index": 0,
@@ -1596,7 +2017,7 @@ class StudioServer:
                 "id": request_id,
                 "object": "chat.completion.chunk",
                 "created": created,
-                "model": MODEL_ID,
+                "model": model,
                 "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
                 "usage": usage,
             },

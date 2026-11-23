@@ -577,6 +577,14 @@ class ToolBox:
         return ToolResult(True, "\n".join(hits), {"matches": len(hits)})
 
     # -- shell -----------------------------------------------------------
+    def authorize(self, command: str) -> tuple:
+        """Check a command against the shell policy without running it.
+
+        Non-agent callers, such as the training suite, use this so a saved
+        command cannot skip the checks that ``run_command`` enforces.
+        """
+        return self._authorize(command)
+
     def run_command(self, command: str, timeout: int = DEFAULT_TIMEOUT, cwd: str = ".") -> ToolResult:
         allowed, reason = self._authorize(command)
         if not allowed:

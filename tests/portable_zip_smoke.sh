@@ -68,6 +68,7 @@ for relative in \
     launch/bootstrap.sh \
     launch/bootstrap.ps1 \
     scripts/setup_usb.py \
+    scripts/termux_setup.sh \
     scripts/windows_diagnostics.bat \
     scripts/windows_diagnostics.ps1
 do
@@ -82,6 +83,7 @@ for relative in \
     OffGrid.command \
     launch/offgrid.sh \
     launch/offgrid.command \
+    scripts/termux_setup.sh \
     offgrid.pyz
 do
     [ -x "$ROOT/$relative" ] || fail "not executable after extraction: $relative"

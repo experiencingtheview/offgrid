@@ -168,6 +168,483 @@ class CliTests(unittest.TestCase):
         for name in ("planner", "coder", "reviewer", "tester", "lead"):
             self.assertIn(name, proc.stdout)
 
+    def test_training_setup_and_diagnose_are_json_workflows(self):
+        (self.root / "app.py").write_text("def ok():\n    return 1\n", encoding="utf-8")
+        proc = self.run_cli(
+            "training",
+            "setup",
+            "--no-hardware",
+            "--no-model-summary",
+            "--keep-reports",
+            "5",
+            "--test-timeout",
+            "30",
+            "--json",
+            "--no-color",
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+        setup = json.loads(proc.stdout)
+        self.assertTrue(Path(setup["config_path"]).is_file())
+        self.assertEqual(setup["config"]["software_paths"], ["."])
+        self.assertEqual(setup["config"]["keep_reports"], 5)
+        self.assertEqual(setup["config"]["test_timeout"], 30)
+
+        proc = self.run_cli("training", "status", "--no-color")
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+        self.assertIn("keep_reports=5", proc.stdout)
+        self.assertIn("test_timeout=30s", proc.stdout)
+
+        proc = self.run_cli(
+            "training",
+            "diagnose",
+            "--json",
+            "--no-color",
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+        report = json.loads(proc.stdout)
+        self.assertTrue(report["healthy"])
+        self.assertEqual(report["software"]["files"], 1)
+        self.assertTrue(any(check["name"] == "python-syntax" for check in report["checks"]))
+
+    def test_training_diagnose_overrides_retention_and_timeout(self):
+        (self.root / "app.py").write_text(
+            "def ok():\n    return 1\n", encoding="utf-8"
+        )
+        proc = self.run_cli(
+            "training",
+            "setup",
+            "--no-hardware",
+            "--no-model-summary",
+            "--keep-reports",
+            "5",
+            "--test-timeout",
+            "30",
+            "--json",
+            "--no-color",
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+
+        first = self.run_cli(
+            "training",
+            "diagnose",
+            "--no-hardware",
+            "--no-model-summary",
+            "--keep-reports",
+            "1",
+            "--test-timeout",
+            "7",
+            "--json",
+            "--no-color",
+        )
+        self.assertEqual(first.returncode, 0, first.stderr + first.stdout)
+        report = json.loads(first.stdout)
+        self.assertEqual(report["config"]["keep_reports"], 1)
+        self.assertEqual(report["config"]["test_timeout"], 7)
+        self.assertEqual(report["pruned_reports"], 0)
+
+        second = self.run_cli(
+            "training",
+            "diagnose",
+            "--no-hardware",
+            "--no-model-summary",
+            "--keep-reports",
+            "1",
+            "--test-timeout",
+            "7",
+            "--json",
+            "--no-color",
+        )
+        self.assertEqual(second.returncode, 0, second.stderr + second.stdout)
+        report = json.loads(second.stdout)
+        self.assertEqual(report["config"]["keep_reports"], 1)
+        self.assertEqual(report["pruned_reports"], 1)
+        runs = self.root / ".offgrid" / "training" / "runs"
+        self.assertEqual(len(list(runs.glob("*.json"))), 1)
+
+    def test_training_diagnose_test_timeout_override_stops_slow_command(self):
+        command = shlex.join(
+            [sys.executable, "-c", "import time; time.sleep(5)"]
+        )
+        proc = self.run_cli(
+            "training",
+            "setup",
+            "--no-hardware",
+            "--no-model-summary",
+            "--tests",
+            "--test-command",
+            command,
+            "--json",
+            "--no-color",
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+
+        proc = self.run_cli(
+            "training",
+            "diagnose",
+            "--no-hardware",
+            "--no-model-summary",
+            "--test-timeout",
+            "1",
+            "--auto",
+            "--json",
+            "--no-color",
+        )
+        self.assertEqual(proc.returncode, 1, proc.stderr + proc.stdout)
+        report = json.loads(proc.stdout)
+        self.assertEqual(report["config"]["test_timeout"], 1)
+        tests = report["software"]["tests"]
+        self.assertTrue(tests["ran"])
+        self.assertEqual(tests["exit_code"], 124)
+        self.assertIn("timed out after 1 second", tests["reason"])
+
+    def test_training_run_reports_pruned_report_count(self):
+        (self.root / "app.py").write_text(
+            "def ok():\n    return 1\n", encoding="utf-8"
+        )
+        proc = self.run_cli(
+            "training",
+            "setup",
+            "--no-hardware",
+            "--no-model-summary",
+            "--keep-reports",
+            "1",
+            "--json",
+            "--no-color",
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+
+        first = self.run_cli(
+            "training", "run", "--json", "--no-color"
+        )
+        self.assertEqual(first.returncode, 0, first.stderr + first.stdout)
+        self.assertEqual(json.loads(first.stdout)["pruned_reports"], 0)
+
+        second = self.run_cli("training", "run", "--no-color")
+        self.assertEqual(second.returncode, 0, second.stderr + second.stdout)
+        self.assertIn("removed 1 old report(s)", second.stdout)
+        self.assertIn("keep_reports=1", second.stdout)
+
+    def test_training_comparison_prints_optional_warnings_separately(self):
+        import contextlib
+        import io
+
+        from offgrid.cli import _print_training_comparison
+
+        comparison = {
+            "available": True,
+            "previous_id": "previous-run",
+            "failures": {
+                "previous": 1,
+                "current": 2,
+                "delta": 1,
+                "new": 1,
+                "fixed": 0,
+            },
+            "warnings": {
+                "previous": 2,
+                "current": 1,
+                "delta": -1,
+                "new": 0,
+                "fixed": 1,
+            },
+            "new_failures": [
+                {
+                    "name": "required-new",
+                    "category": "software",
+                    "detail": "required detail",
+                }
+            ],
+            "fixed_failures": [],
+            "new_warnings": [],
+            "fixed_warnings": [
+                {
+                    "name": "warning-fixed",
+                    "category": "hardware",
+                    "detail": "warning detail",
+                }
+            ],
+        }
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            _print_training_comparison(comparison)
+        text = output.getvalue()
+
+        self.assertIn(
+            "failures    1 -> 2 (1 new, 0 fixed) (required)", text
+        )
+        self.assertIn(
+            "warnings    2 -> 1 (0 new, 1 fixed) (optional)", text
+        )
+        self.assertIn("new failure software · required-new", text)
+        self.assertIn("fixed warning hardware · warning-fixed", text)
+
+    def test_training_comparison_reports_duration_state_and_zero_delta(self):
+        import contextlib
+        import io
+
+        from offgrid.cli import _print_training_comparison
+
+        def render(duration):
+            comparison = {
+                "available": True,
+                "previous_id": "previous-run",
+                "failures": {
+                    "previous": 0,
+                    "current": 0,
+                    "delta": 0,
+                    "new": 0,
+                    "fixed": 0,
+                },
+                "files": {"previous": 3, "current": 3, "delta": 0},
+                "test_duration": duration,
+            }
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                _print_training_comparison(comparison)
+            return output.getvalue()
+
+        cases = [
+            (
+                {
+                    "previous": None,
+                    "current": 1.25,
+                    "delta": None,
+                    "previous_ran": False,
+                    "current_ran": True,
+                },
+                "duration    1.25s (previous run did not run tests)",
+            ),
+            (
+                {
+                    "previous": None,
+                    "current": 1.25,
+                    "delta": None,
+                    "previous_ran": True,
+                    "current_ran": True,
+                },
+                "duration    1.25s (previous run did not report a duration)",
+            ),
+            (
+                {
+                    "previous": 2.0,
+                    "current": None,
+                    "delta": None,
+                    "previous_ran": True,
+                    "current_ran": True,
+                },
+                "duration    2.00s previous; current run did not report a duration",
+            ),
+            (
+                {
+                    "previous": 2.0,
+                    "current": None,
+                    "delta": None,
+                    "previous_ran": True,
+                    "current_ran": False,
+                },
+                "duration    2.00s previous; no test ran this time",
+            ),
+        ]
+        for duration, expected in cases:
+            text = render(duration)
+            self.assertIn(expected, text)
+            self.assertIn("files       3 -> 3 (no change)", text)
+
+    def test_training_comparison_prints_test_cases_and_local_alerts(self):
+        import contextlib
+        import io
+
+        from offgrid.cli import _print_training_comparison
+
+        comparison = {
+            "available": True,
+            "previous_id": "previous-run",
+            "failures": {
+                "previous": 0,
+                "current": 0,
+                "delta": 0,
+                "new": 0,
+                "fixed": 0,
+            },
+            "warnings": {
+                "previous": 0,
+                "current": 0,
+                "delta": 0,
+                "new": 0,
+                "fixed": 0,
+            },
+            "test_failures": {
+                "previous": 1,
+                "current": 2,
+                "delta": 1,
+                "new": 1,
+                "fixed": 0,
+            },
+            "new_test_failures": [
+                {
+                    "path": "tests/test_a.py",
+                    "case": "test_two",
+                    "kind": "failure",
+                    "message": "boom",
+                }
+            ],
+            "fixed_test_failures": [],
+            "alerts": [
+                {
+                    "kind": "new_failure",
+                    "severity": "required",
+                    "title": "New required failure",
+                    "detail": "software · python-syntax: bad",
+                },
+                {
+                    "kind": "duration_regression",
+                    "severity": "warning",
+                    "title": "Test duration regression",
+                    "detail": "1.00s -> 2.00s (+1.00s, +100%)",
+                },
+            ],
+            "test_duration": {
+                "previous": 1.0,
+                "current": 2.0,
+                "delta": 1.0,
+                "previous_ran": True,
+                "current_ran": True,
+            },
+        }
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            _print_training_comparison(comparison)
+        text = output.getvalue()
+        self.assertIn("test cases  1 -> 2 (1 new, 0 fixed)", text)
+        self.assertIn("new test    tests/test_a.py::test_two: boom", text)
+        self.assertIn(
+            "alert       [required] New required failure: software · python-syntax: bad",
+            text,
+        )
+        self.assertIn("duration    1.00s -> 2.00s (+1s)", text)
+
+    def test_training_comparison_prints_healthy_baseline_label(self):
+        import contextlib
+        import io
+
+        from offgrid.cli import _print_training_comparison
+
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            _print_training_comparison(
+                {
+                    "available": True,
+                    "previous_id": "healthy-run",
+                    "failures": {
+                        "previous": 0,
+                        "current": 1,
+                        "delta": 1,
+                        "new": 1,
+                        "fixed": 0,
+                    },
+                },
+                "since healthy",
+            )
+        self.assertIn("since healthy  healthy-run", output.getvalue())
+
+    def test_training_diagnose_prints_since_last_run_comparison(self):
+        (self.root / "app.py").write_text(
+            "def ok():\n    return 1\n", encoding="utf-8"
+        )
+        setup = self.run_cli(
+            "training",
+            "setup",
+            "--no-hardware",
+            "--no-model-summary",
+            "--no-color",
+        )
+        self.assertEqual(setup.returncode, 0, setup.stderr + setup.stdout)
+
+        first = self.run_cli("training", "diagnose", "--no-color")
+        self.assertEqual(first.returncode, 0, first.stderr + first.stdout)
+        self.assertIn("no previous training report", first.stdout)
+
+        (self.root / "broken.py").write_text(
+            "def broken(:\n    pass\n", encoding="utf-8"
+        )
+        second = self.run_cli("training", "diagnose", "--no-color")
+        self.assertEqual(second.returncode, 1, second.stderr + second.stdout)
+        self.assertIn("since last", second.stdout)
+        self.assertIn("failures    0 -> 1 (1 new, 0 fixed)", second.stdout)
+        self.assertIn("files       1 -> 2 (+1)", second.stdout)
+        self.assertIn("syntax      0 -> 1 (+1)", second.stdout)
+        self.assertIn("broken.py:1", second.stdout)
+
+    def test_training_diagnose_offline_blocks_a_saved_test_command(self):
+        (self.root / "app.py").write_text("def ok():\n    return 1\n", encoding="utf-8")
+        proc = self.run_cli(
+            "training",
+            "setup",
+            "--no-hardware",
+            "--no-model-summary",
+            "--tests",
+            "--test-command",
+            "curl https://example.com",
+            "--json",
+            "--no-color",
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+
+        proc = self.run_cli(
+            "training",
+            "diagnose",
+            "--offline",
+            "--json",
+            "--no-color",
+        )
+        self.assertEqual(proc.returncode, 1, proc.stderr + proc.stdout)
+        report = json.loads(proc.stdout)
+        self.assertFalse(report["software"]["tests"]["ran"])
+        self.assertIn("offline", report["software"]["tests"]["reason"].lower())
+
+    def test_training_setup_refuses_an_absolute_session_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            outside = Path(tmp)
+            (self.root / ".offgrid.json").write_text(
+                json.dumps({"session_dir": str(outside)}), encoding="utf-8"
+            )
+            proc = self.run_cli("training", "setup", "--json", "--no-color")
+            self.assertEqual(proc.returncode, 2, proc.stderr + proc.stdout)
+            self.assertIn("relative", proc.stderr)
+            self.assertFalse((outside / "training").exists())
+
+    def test_training_setup_refuses_a_symlinked_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            outside = Path(tmp)
+            state = self.root / ".offgrid" / "training"
+            state.parent.mkdir(parents=True)
+            try:
+                state.symlink_to(outside, target_is_directory=True)
+            except (OSError, NotImplementedError) as exc:
+                self.skipTest(f"symlinks unavailable: {exc}")
+            proc = self.run_cli("training", "setup", "--json", "--no-color")
+            self.assertEqual(proc.returncode, 2, proc.stderr + proc.stdout)
+            self.assertIn("symlink", proc.stderr)
+            self.assertFalse((outside / "config.json").exists())
+
+    def test_training_status_json_reports_config_warnings(self):
+        state = self.root / ".offgrid" / "training"
+        state.mkdir(parents=True)
+        (state / "config.json").write_text("{not json", encoding="utf-8")
+        proc = self.run_cli("training", "status", "--json", "--no-color")
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+        data = json.loads(proc.stdout)
+        self.assertTrue(data["config_warnings"])
+        self.assertIn("could not read training config", data["config_warnings"][0])
+
+        proc = self.run_cli("training", "diagnose", "--json", "--no-color")
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+        report = json.loads(proc.stdout)
+        self.assertTrue(report["config_warnings"])
+        self.assertIn(
+            "could not read training config", report["config_warnings"][0]
+        )
+
     def test_studio_command_exposes_browser_options(self):
         proc = self.run_cli("studio", "--help")
         self.assertEqual(proc.returncode, 0, proc.stderr)

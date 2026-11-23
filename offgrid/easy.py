@@ -22,8 +22,10 @@ OffGrid folder, next to the launchers.
 from __future__ import annotations
 
 import atexit
+import errno
 import json
 import os
+import re
 import signal
 import platform
 import shutil
@@ -37,14 +39,14 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
-from urllib.parse import urlparse, urlsplit, urlunsplit
+from urllib.parse import unquote, urlparse, urlsplit, urlunsplit
 
 if os.name == "nt":
     import msvcrt
 else:
     import fcntl
 
-from . import __version__, preflight
+from . import __version__, hardware, preflight
 from .config import Config
 from .downloads import DownloadError, download as download_asset, sha256_file
 from .fullbundle import (
@@ -57,7 +59,7 @@ from .fullbundle import (
     flatten_binary_dir,
     write_runtime_fingerprint,
 )
-from .providers import discover
+from .providers import discover, local_http_opener
 from .studio import StudioRunner, StudioServer
 from .workspace import Workspace
 
@@ -65,6 +67,9 @@ WEB_DIR = Path(__file__).resolve().parent / "web"
 STARTER_MODEL = "0.5b"
 DEFAULT_PORT = 8099
 ENGINE_FREE_BYTES = 1024 ** 3
+MODEL_CONTEXT_DEFAULT = 8192
+MODEL_CONTEXT_DISK_BACKED = 2048
+DISK_BACKED_RAM_FRACTION = 0.75
 MODEL_CHOICES: Dict[str, Dict[str, Any]] = {
     "0.5b": {
         "label": "Qwen2.5-Coder 0.5B",
@@ -80,7 +85,54 @@ MODEL_CHOICES: Dict[str, Dict[str, Any]] = {
     },
 }
 MODEL_LABEL = str(MODEL_CHOICES[STARTER_MODEL]["label"])
+TERMUX_ENGINE_HINT = (
+    "Android needs the llama.cpp package from Termux. In Termux run "
+    "`pkg install python llama-cpp`, then open OffGrid again. OffGrid does "
+    "not download the desktop Linux engine because Android cannot run it."
+)
 UA = f"offgrid-easy/{__version__}"
+
+
+def _is_android_termux() -> bool:
+    """Return True when running inside Termux on Android.
+
+    Termux is the supported Android environment: it provides a Bionic Python
+    and its own llama.cpp package. Desktop Linux builds are not interchangeable
+    because they are linked against glibc.
+    """
+    return bool(os.environ.get("TERMUX_VERSION")) or "com.termux" in os.environ.get(
+        "PREFIX", ""
+    )
+
+
+def _termux_llama_server() -> Optional[Path]:
+    """Return Termux's installed llama-server, if there is one."""
+    if not _is_android_termux():
+        return None
+    found = shutil.which("llama-server")
+    return Path(found).resolve() if found else None
+
+
+def _open_browser(url: str) -> None:
+    """Open *url*, using Termux's URL helper when it is installed."""
+    if _is_android_termux():
+        opener = shutil.which("termux-open-url")
+        if opener:
+            try:
+                subprocess.Popen(
+                    [opener, url],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                return
+            except OSError:
+                pass
+    try:
+        webbrowser.open(url)
+    except Exception:
+        pass
+
+
 # Stable llama.cpp release used for the first run. These are the official
 # ggml-org CPU builds, pinned so setup does not depend on the GitHub API (which
 # rate-limits anonymous users) or on a build that a still-supported older
@@ -127,6 +179,32 @@ def _human_bytes(value: int) -> str:
     return f"{size:.1f} GB"
 
 
+def _model_size_bytes(model: Path) -> int:
+    """Return the size of a GGUF, including every shard when it is split."""
+    try:
+        size = model.stat().st_size
+    except OSError:
+        return 0
+    match = re.search(r"-(\d{5})-of-(\d{5})\.gguf$", model.name, re.IGNORECASE)
+    if not match:
+        return size
+    prefix = model.name[: match.start()]
+    pattern = f"{prefix}-*-of-{match.group(2)}.gguf"
+    try:
+        shards = [
+            path for path in model.parent.glob(pattern) if path.is_file()
+        ]
+    except OSError:
+        return size
+    total = 0
+    for shard in shards:
+        try:
+            total += shard.stat().st_size
+        except OSError:
+            continue
+    return total or size
+
+
 INSTALL_LOCK_NAME = ".offgrid-install.lock"
 
 
@@ -136,6 +214,7 @@ class InstallLock:
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
         self._fd: Optional[int] = None
+        self._lock_kind = ""
 
     @property
     def held(self) -> bool:
@@ -164,8 +243,25 @@ class InstallLock:
                     os.write(fd, b"\0")
                 os.lseek(fd, 0, os.SEEK_SET)
                 msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                self._lock_kind = "msvcrt"
             else:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    self._lock_kind = "flock"
+                except OSError as exc:
+                    # Android's shared storage and some FUSE mounts do not
+                    # implement flock. POSIX record locks (lockf) do work
+                    # there, so use them instead of reporting a false
+                    # "already running" setup.
+                    unsupported = {
+                        getattr(errno, name)
+                        for name in ("ENOSYS", "EOPNOTSUPP", "ENOTSUP", "EINVAL")
+                        if hasattr(errno, name)
+                    }
+                    if exc.errno not in unsupported:
+                        raise
+                    fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    self._lock_kind = "lockf"
         except OSError:
             try:
                 os.close(fd)
@@ -184,10 +280,13 @@ class InstallLock:
             if os.name == "nt":
                 os.lseek(fd, 0, os.SEEK_SET)
                 msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            elif self._lock_kind == "lockf":
+                fcntl.lockf(fd, fcntl.LOCK_UN)
             else:
                 fcntl.flock(fd, fcntl.LOCK_UN)
         except OSError:
             pass
+        self._lock_kind = ""
         try:
             os.close(fd)
         except OSError:
@@ -212,8 +311,11 @@ def _probe(endpoint: str, timeout: float = 2.0) -> Tuple[bool, str]:
     url = endpoint.rstrip("/") + "/models"
     try:
         request = urllib.request.Request(url, headers={"User-Agent": UA})
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            payload = json.loads(response.read().decode("utf-8", errors="replace"))
+        with local_http_opener().open(request, timeout=timeout) as response:
+            raw = response.read(2 * 1024 * 1024 + 1)
+        if len(raw) > 2 * 1024 * 1024:
+            return False, ""
+        payload = json.loads(raw.decode("utf-8", errors="replace"))
     except Exception:
         return False, ""
     entries = payload.get("data") if isinstance(payload, dict) else None
@@ -245,6 +347,8 @@ def _normalize_endpoint(value: str) -> str:
         ) from exc
     if parsed.scheme not in ("http", "https"):
         raise EasyError("Use an http:// or https:// address for the local model server.")
+    if parsed.query or parsed.fragment:
+        raise EasyError("Remove the query or fragment from the server address.")
     if parsed.username or parsed.password:
         raise EasyError("Remove the username and password from the server address.")
     if host not in ("127.0.0.1", "localhost", "::1"):
@@ -262,8 +366,15 @@ def _normalize_endpoint(value: str) -> str:
 class EasyController:
     """State and one-click installation for the setup page."""
 
-    def __init__(self, config: Config, workspace_root: Path) -> None:
+    def __init__(
+        self,
+        config: Config,
+        workspace_root: Path,
+        *,
+        allow_disk_model: bool = False,
+    ) -> None:
         self.config = config
+        self.allow_disk_model = bool(allow_disk_model)
         self.workspace_root = Path(workspace_root).expanduser().resolve()
         self.app_root = self._find_app_root()
         self._lock = threading.RLock()
@@ -286,6 +397,10 @@ class EasyController:
         self._preflight: Optional[preflight.PreflightReport] = None
         self._selected_model = STARTER_MODEL
         self._deferred = False
+        self._disk_backed = False
+        self._model_file_bytes = 0
+        self._model_context = MODEL_CONTEXT_DEFAULT
+        self._disk_warning = ""
 
     # -- paths -----------------------------------------------------------
     def _find_app_root(self) -> Path:
@@ -315,7 +430,12 @@ class EasyController:
     @property
     def _install_file_lock(self) -> InstallLock:
         if self._install_lock_guard is None:
-            self._install_lock_guard = InstallLock(self.app_root / INSTALL_LOCK_NAME)
+            path = self.app_root / INSTALL_LOCK_NAME
+            if _is_android_termux():
+                # /sdcard is a FUSE view; file locks may be unavailable there.
+                # Keep the lock beside Termux's private state instead.
+                path = Path.home() / ".offgrid" / INSTALL_LOCK_NAME
+            self._install_lock_guard = InstallLock(path)
         return self._install_lock_guard
 
     def _model_path(self) -> Optional[Path]:
@@ -326,6 +446,10 @@ class EasyController:
         return files[0] if files else None
 
     def _llama_binary(self) -> Optional[Path]:
+        if _is_android_termux():
+            # Never fall back to a copied desktop runtime on Android: those
+            # binaries are linked against glibc and fail under Bionic.
+            return _termux_llama_server()
         names = ("llama-server.exe", "llama-server")
         for name in names:
             direct = self.runtime_dir / name
@@ -419,6 +543,10 @@ class EasyController:
                 "model": choice["label"],
                 "model_key": self._selected_model,
                 "model_size": choice["size"],
+                "disk_backed": self._disk_backed,
+                "model_file_bytes": self._model_file_bytes,
+                "model_context": self._model_context,
+                "disk_warning": self._disk_warning,
                 "deferred": self._deferred,
                 "models": models,
                 "preflight": self._preflight.as_dict() if self._preflight else None,
@@ -450,6 +578,13 @@ class EasyController:
 
     def _mark_ready(self, endpoint: str, source: str) -> str:
         with self._lock:
+            if source != "download":
+                # A previous large local model must not mislabel an existing
+                # server as disk-backed.
+                self._disk_backed = False
+                self._model_file_bytes = 0
+                self._model_context = MODEL_CONTEXT_DEFAULT
+                self._disk_warning = ""
             self.config.endpoint = endpoint
             self.config.model_deferred = False
             self._server_url = endpoint
@@ -468,7 +603,13 @@ class EasyController:
         with self._lock:
             self._ready = True
             self._stage = "ready"
-            self._message = "OffGrid is ready."
+            if self._disk_backed:
+                self._message = (
+                    "OffGrid is ready. The model is disk-backed, so output may "
+                    "be very slow."
+                )
+            else:
+                self._message = "OffGrid is ready."
         return studio
 
     # -- discovery / startup ---------------------------------------------
@@ -477,7 +618,11 @@ class EasyController:
         with self._lock:
             choice = MODEL_CHOICES.get(self._selected_model, MODEL_CHOICES[STARTER_MODEL])
         label = str(choice["label"])
-        required = ENGINE_FREE_BYTES + int(choice["required_bytes"])
+        required = int(choice["required_bytes"])
+        if _termux_llama_server() is None:
+            # Termux supplies the engine as a package. Do not reserve space for
+            # an engine download that will never happen on Android.
+            required += ENGINE_FREE_BYTES
         try:
             report = preflight.run(
                 self.app_root,
@@ -564,6 +709,39 @@ class EasyController:
 
         logs = self.app_root / "logs"
         logs.mkdir(parents=True, exist_ok=True)
+        model_bytes = _model_size_bytes(model)
+        try:
+            ram_gb_value = float(hardware.ram_gb() or 0.0)
+        except (OSError, TypeError, ValueError):
+            ram_gb_value = 0.0
+        disk_backed = bool(
+            ram_gb_value > 0
+            and model_bytes
+            > ram_gb_value * DISK_BACKED_RAM_FRACTION * 1024 ** 3
+        )
+        self._disk_backed = disk_backed
+        self._model_file_bytes = model_bytes
+        self._model_context = (
+            MODEL_CONTEXT_DISK_BACKED if disk_backed else MODEL_CONTEXT_DEFAULT
+        )
+        self._disk_warning = ""
+        if disk_backed:
+            self._disk_warning = (
+                f"{model.name} is {_human_bytes(model_bytes)}, but this computer "
+                f"reports {ram_gb_value:g} GB RAM. It can only be streamed from "
+                "disk; expect very slow output and sustained disk reads."
+            )
+            if not self.allow_disk_model:
+                raise EasyError(
+                    self._disk_warning
+                    + " Re-run `offgrid easy --allow-disk-model` only if you "
+                    "accept that, preferably with an NVMe SSD. It may still "
+                    "fail to allocate. Use only a trusted GGUF file."
+                )
+            self._set(
+                "loading",
+                "Starting a disk-backed model. Expect very slow output...",
+            )
         log_handle = (logs / "llama.log").open("ab")
         command = [
             str(binary),
@@ -574,7 +752,7 @@ class EasyController:
             "--port",
             endpoint.rsplit(":", 1)[1].split("/", 1)[0],
             "-c",
-            "8192",
+            str(self._model_context),
             "--jinja",
         ]
         try:
@@ -737,8 +915,9 @@ class EasyController:
             if not report.ok:
                 self._show_preflight_block(report)
                 return
-            self._set("engine", "Downloading the local AI engine...")
-            self._require_free_space(ENGINE_FREE_BYTES, "AI engine")
+            if _termux_llama_server() is None:
+                self._set("engine", "Downloading the local AI engine...")
+                self._require_free_space(ENGINE_FREE_BYTES, "AI engine")
             binary = self._ensure_runtime()
 
         if model is None:
@@ -752,6 +931,11 @@ class EasyController:
         self._mark_ready(endpoint, "download")
 
     def _ensure_runtime(self) -> Path:
+        if _is_android_termux():
+            server = _termux_llama_server()
+            if server is not None:
+                return server
+            raise EasyError(TERMUX_ENGINE_HINT)
         os_name, arch = platform_key()
         # The pinned release is tried first: it is deterministic, needs no API
         # call and is known to load on Ubuntu 22.04 as well as current systems.
@@ -1010,6 +1194,7 @@ class EasyController:
 # ---------------------------------------------------------------------------
 class _EasyHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    timeout = 20
 
     def log_message(self, fmt: str, *args: Any) -> None:
         return
@@ -1029,6 +1214,12 @@ class EasyServer:
         self.httpd = ThreadingHTTPServer((host, port), _EasyHandler)
         self.httpd.daemon_threads = True
         self.httpd.easy = self  # type: ignore[attr-defined]
+        from . import immune
+
+        immune.protect(_EasyHandler)
+        immune.attach(
+            self.httpd, getattr(controller, "workspace_root", None), "easy"
+        )
 
     @property
     def port(self) -> int:
@@ -1062,7 +1253,7 @@ class EasyServer:
         handler.send_header("X-Content-Type-Options", "nosniff")
         handler.send_header("Referrer-Policy", "no-referrer")
         handler.send_header(
-                            "Content-Security-Policy",
+            "Content-Security-Policy",
                 "default-src 'none'; script-src 'self'; style-src 'self'; "
                 "img-src 'self' data:; connect-src 'self'; base-uri 'none'; "
                 "form-action 'none'; frame-ancestors 'none'",
@@ -1080,10 +1271,10 @@ class EasyServer:
         )
 
     def _static(self, handler: BaseHTTPRequestHandler, relative: str) -> None:
-        candidate = (WEB_DIR / relative).resolve()
         try:
+            candidate = (WEB_DIR / relative).resolve()
             candidate.relative_to(WEB_DIR)
-        except ValueError:
+        except (OSError, ValueError, RuntimeError):
             self._json(handler, 404, {"error": {"message": "not found"}})
             return
         if not candidate.is_file():
@@ -1104,18 +1295,51 @@ class EasyServer:
 
     @staticmethod
     def _same_origin(handler: BaseHTTPRequestHandler) -> bool:
+        # Reject DNS rebinding before comparing Origin.  A page on an
+        # attacker-controlled name can resolve that name to 127.0.0.1 and
+        # send a matching Origin and Host; the Host must still be loopback.
+        host_header = handler.headers.get("Host", "")
+        try:
+            hostname = (urlparse(f"//{host_header}").hostname or "").lower()
+        except ValueError:
+            handler.close_connection = True
+            return False
+        if hostname not in ("127.0.0.1", "localhost", "::1"):
+            handler.close_connection = True
+            return False
         origin = handler.headers.get("Origin", "")
         if not origin:
             return True
         try:
-            host = urlparse(origin).netloc
+            origin_host = urlparse(origin).netloc.lower()
         except ValueError:
+            handler.close_connection = True
             return False
-        return host == handler.headers.get("Host", "")
+        if origin_host == host_header.lower():
+            return True
+        # A refused POST may still have an unread body.  Never interpret that
+        # body as the start of another request on this keep-alive connection.
+        handler.close_connection = True
+        return False
 
     # -- routes ----------------------------------------------------------
     def handle_get(self, handler: BaseHTTPRequestHandler) -> None:
-        path = urlparse(handler.path).path or "/"
+        # Setup stays on loopback.  Rejecting a foreign Host here also stops a
+        # DNS-rebinding page from reading setup state or health over GET.
+        if not self._same_origin(handler):
+            self._json(handler, 403, {"error": {"message": "unexpected Host header"}})
+            return
+        try:
+            parsed = urlparse(handler.path)
+        except ValueError:
+            handler.close_connection = True
+            self._json(handler, 400, {"error": {"message": "invalid request path"}})
+            return
+        path = unquote(parsed.path or "/")
+        if "\x00" in path or any(ord(ch) < 32 or ord(ch) == 127 for ch in path):
+            handler.close_connection = True
+            self._json(handler, 400, {"error": {"message": "invalid request path"}})
+            return
         if path in ("/", "/setup"):
             self._static(handler, "setup.html")
             return
@@ -1130,24 +1354,67 @@ class EasyServer:
             return
         self._json(handler, 404, {"error": {"message": "not found"}})
 
+    def _read_payload(self, handler: BaseHTTPRequestHandler) -> Optional[Dict[str, Any]]:
+        """Read one bounded JSON object without leaving body bytes behind."""
+        if handler.headers.get("Transfer-Encoding"):
+            handler.close_connection = True
+            self._json(
+                handler, 400, {"error": {"message": "chunked request bodies are not supported"}}
+            )
+            return None
+        try:
+            length = int(handler.headers.get("Content-Length") or 0)
+        except ValueError:
+            handler.close_connection = True
+            self._json(handler, 400, {"error": {"message": "invalid Content-Length"}})
+            return None
+        if length < 0:
+            handler.close_connection = True
+            self._json(handler, 400, {"error": {"message": "invalid Content-Length"}})
+            return None
+        if length == 0:
+            return {}
+        if length > 65536:
+            handler.close_connection = True
+            self._json(handler, 413, {"error": {"message": "request body is too large"}})
+            return None
+        raw = handler.rfile.read(length)
+        if len(raw) != length:
+            handler.close_connection = True
+            self._json(handler, 400, {"error": {"message": "request body ended early"}})
+            return None
+        try:
+            decoded = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            handler.close_connection = True
+            self._json(handler, 400, {"error": {"message": "request body must be JSON"}})
+            return None
+        if not isinstance(decoded, dict):
+            handler.close_connection = True
+            self._json(
+                handler, 400, {"error": {"message": "request body must be a JSON object"}}
+            )
+            return None
+        return decoded
+
     def handle_post(self, handler: BaseHTTPRequestHandler) -> None:
         if not self._same_origin(handler):
             self._json(handler, 403, {"error": {"message": "cross-origin request refused"}})
             return
-        path = urlparse(handler.path).path
         try:
-            length = int(handler.headers.get("Content-Length") or 0)
+            parsed = urlparse(handler.path)
         except ValueError:
-            length = 0
-        payload: Dict[str, Any] = {}
-        if length:
-            raw = handler.rfile.read(min(length, 65536))
-            try:
-                decoded = json.loads(raw.decode("utf-8"))
-                if isinstance(decoded, dict):
-                    payload = decoded
-            except (UnicodeDecodeError, ValueError):
-                payload = {}
+            handler.close_connection = True
+            self._json(handler, 400, {"error": {"message": "invalid request path"}})
+            return
+        path = unquote(parsed.path or "/")
+        if "\x00" in path or any(ord(ch) < 32 or ord(ch) == 127 for ch in path):
+            handler.close_connection = True
+            self._json(handler, 400, {"error": {"message": "invalid request path"}})
+            return
+        payload = self._read_payload(handler)
+        if payload is None:
+            return
         if path == "/api/model":
             try:
                 self._json(handler, 200, self.controller.choose_model(payload.get("model")))
@@ -1203,9 +1470,12 @@ def run_easy(
     host: str = "127.0.0.1",
     port: int = DEFAULT_PORT,
     open_browser: bool = True,
+    allow_disk_model: bool = False,
 ) -> int:
     """Run the setup page, or Studio directly when a model is already ready."""
-    controller = EasyController(config, workspace_root)
+    controller = EasyController(
+        config, workspace_root, allow_disk_model=allow_disk_model
+    )
 
     def _stop_on_signal(_signum: int, _frame: Any) -> None:
         # A closed terminal sends SIGHUP/SIGTERM instead of Ctrl+C. Stop the
@@ -1234,10 +1504,7 @@ def run_easy(
             print("  OffGrid is ready.")
             print(f"  Open: {url}")
             if open_browser:
-                try:
-                    webbrowser.open(url)
-                except Exception:
-                    pass
+                _open_browser(url)
             print("  Keep this window open while you use OffGrid. Ctrl+C stops it.")
             try:
                 while True:
@@ -1254,10 +1521,7 @@ def run_easy(
         print(f"  If it did not open: {server.url}", flush=True)
         print("  No commands to type. Keep this window open while setup runs.")
         if open_browser:
-            try:
-                webbrowser.open(server.url)
-            except Exception:
-                pass
+            _open_browser(server.url)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

@@ -21,10 +21,29 @@ from .models import Completion, Message, ToolCall
 from .protocol import parse_text_tool_calls, strip_tool_blocks
 
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "0.0.0.0", "host.docker.internal"}
+MAX_RESPONSE = 8 * 1024 * 1024
 
 
 class ProviderError(Exception):
     """Something went wrong talking to the local model server."""
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Never follow a model-server redirect to another host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise ProviderError(f"HTTP endpoint attempted a redirect ({code})")
+
+
+def local_http_opener() -> urllib.request.OpenerDirector:
+    """An opener for local services: no environment proxy and no redirects.
+
+    Local model, home-automation and peer requests carry bearer tokens.  A
+    proxy inherited from ``HTTP_PROXY`` must not see those tokens, and an HTTP
+    redirect must not be able to move a request to another host.
+    """
+
+    return urllib.request.build_opener(_NoRedirect(), urllib.request.ProxyHandler({}))
 
 
 def is_loopback(endpoint: str) -> bool:
@@ -43,6 +62,22 @@ class LocalProvider:
         self.native_tools: Optional[bool] = config.native_tools
         self._probed = False
 
+        # An endpoint is not a general URL fetch: only HTTP(S) model servers
+        # are valid.  This matters most with --allow-remote, where a file:// or
+        # other urllib scheme would otherwise escape the loopback rule.
+        try:
+            parsed_endpoint = urllib.parse.urlparse(self.endpoint)
+        except ValueError as exc:
+            raise ProviderError("the model endpoint is not a valid URL") from exc
+        if parsed_endpoint.scheme not in ("http", "https") or not parsed_endpoint.hostname:
+            raise ProviderError("model endpoints must be http:// or https:// URLs")
+        if parsed_endpoint.username or parsed_endpoint.password:
+            raise ProviderError(
+                "do not put credentials in a model endpoint; set the API key separately"
+            )
+        if parsed_endpoint.query or parsed_endpoint.fragment:
+            raise ProviderError("model endpoints cannot contain a query or fragment")
+
         if not is_loopback(self.endpoint) and not config.allow_remote:
             raise ProviderError(
                 f"endpoint {self.endpoint} is not on this machine. OffGrid is offline by design; "
@@ -60,8 +95,13 @@ class LocalProvider:
             data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         request = urllib.request.Request(url, data=data, headers=headers, method="POST" if data else "GET")
         try:
-            with urllib.request.urlopen(request, timeout=timeout or self.config.request_timeout) as response:
-                body = response.read().decode("utf-8", errors="replace")
+            with local_http_opener().open(
+                request, timeout=timeout or self.config.request_timeout
+            ) as response:
+                raw = response.read(MAX_RESPONSE + 1)
+            if len(raw) > MAX_RESPONSE:
+                raise ProviderError("model server response is too large")
+            body = raw.decode("utf-8", errors="replace")
         except urllib.error.HTTPError as exc:
             detail = ""
             try:

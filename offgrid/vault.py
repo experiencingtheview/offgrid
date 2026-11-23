@@ -186,6 +186,9 @@ def _untar(data: bytes, dest: Path) -> None:
             archive.extractall(dest, members=members, filter="data")
         else:
             for member in members:
+                # Match the data filter on Python 3.9-3.11: never restore
+                # setuid, setgid or sticky bits from an archive.
+                member.mode &= 0o777
                 archive.extract(member, dest)
 
 

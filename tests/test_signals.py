@@ -42,6 +42,7 @@ class FakeFlipper(threading.Thread):
 
     def run(self) -> None:
         buffer = ""
+        last_char = ""
         self.ready.set()
         while not self.stop_event.is_set():
             try:
@@ -54,7 +55,14 @@ class FakeFlipper(threading.Thread):
             for char in data:
                 if char == "\x03":
                     self._prompt()
+                    last_char = char
                     continue
+                if char == "\n" and last_char == "\r":
+                    # A terminal sends CRLF for one Enter; do not treat the LF
+                    # as a second empty command and queue an extra prompt.
+                    last_char = char
+                    continue
+                last_char = char
                 if char not in "\r\n":
                     buffer += char
                     continue

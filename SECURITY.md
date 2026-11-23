@@ -31,9 +31,9 @@ OffGrid is designed around these boundaries:
   still refuses destructive commands and asks for approval on elevated or
   irreversible ones.
 - **Local state is private.** On POSIX, `.offgrid` is set to `0700` and session
-  logs, memory, security history, the continuity kit, baselines, and the sync
-  token are set to `0600`. Windows uses the account's ACLs; the POSIX chmod
-  calls are best-effort there.
+  logs, memory, security history, runtime immune evidence, the continuity kit,
+  baselines, and the sync token are set to `0600`. Windows uses the account's
+  ACLs; the POSIX chmod calls are best-effort there.
 - **Studio sessions are explicit.** A keyed Studio asks for its access key on a
   local sign-in page; the CLI can read that key from a private file. The key is
   never put in a URL. The browser receives a separate random HttpOnly, SameSite
@@ -49,6 +49,15 @@ OffGrid is designed around these boundaries:
   allowlist of lights, fans and simple switches. It never forwards the Studio
   API, access key or Home Assistant token. Sessions are stored as SHA-256 hashes
   in `.offgrid/phone-sessions.json` (mode `0600` where supported).
+- **Runtime immunity.** Studio, phone, fleet, sync and first-run setup report
+  request metadata to a per-workspace sentinel. It records vulnerability probes,
+  authentication failures, cross-origin attempts and request-rate spikes in
+  `.offgrid/immune` (private files, `0600` where supported), builds salted
+  repeat-offender profiles, raises alerts, and contains hostile non-loopback
+  sources with an application-layer `429` and an escalating, expiring block.
+  Loopback is never auto-blocked, so an attack cannot lock the owner out. Read
+  or administer it with `offgrid security sentinel` (`--block`, `--unblock`,
+  `--export`). This is containment on this machine, never retaliation.
 - **Reviewable code.** The runtime uses only the Python standard library and
   does not hide network calls behind a dependency.
 
@@ -88,6 +97,15 @@ OffGrid is designed around these boundaries:
   upstream artifacts if that matters to your threat model.
 - **No secure deletion.** Encrypting a chosen file or folder does not erase its
   plaintext. Full-disk encryption is an OS operation.
+- **Runtime immunity is application-layer, not a firewall.** It sees requests
+  after TCP reaches OffGrid, so it cannot stop packet floods, on-path traffic,
+  or attacks on other services. Blocks can affect a shared NAT address; remove
+  one with `offgrid security sentinel --unblock IP`. Evidence is capped at 5,000
+  events, 1,000 alerts and 500 offender profiles, with profiles older than 90
+  days pruned; it is local and is not uploaded anywhere. The sentinel contains
+  and alerts; it never scans back, retaliates or runs a remote counter-operation.
+  Behind a reverse proxy the sentinel sees the proxy's address, not the
+  original client; enforce authentication and rate limits at the proxy.
 - **The security review is a checklist.** It cannot see a secret computed at
   runtime, and `security watch` observes this machine's connection table, not
   other devices or a phone tap.
