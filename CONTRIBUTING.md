@@ -18,8 +18,8 @@ tests use a scripted OpenAI-compatible server on localhost.
 
 ## What to check before opening a pull request
 
-- `python3 -m unittest discover -s tests -t .` passes on Python 3.9 and 3.12
-  (CI covers both).
+- `python3 -m unittest discover -s tests -t .` passes on Python 3.9, 3.10 and
+  3.12 (CI covers all three).
 - New behavior has a focused test. Security and permission changes need a test
   that would fail without the fix.
 - Tree-digest changes pass `python3 -m unittest tests.test_tree_digest_launchers`

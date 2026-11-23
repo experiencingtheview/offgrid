@@ -4,11 +4,11 @@ import hashlib
 import importlib.util
 import re
 import unittest
-import zipfile
 
 from pathlib import Path
 
 from offgrid import __version__
+from offgrid.install_manifest import verify_zip
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = ROOT / ".github" / "workflows" / "release.yml"
@@ -142,8 +142,8 @@ class ReleaseWorkflowTests(unittest.TestCase):
             10 * 1024 * 1024,
             "the Sites uploader rejects site files over 10 MiB",
         )
-        with zipfile.ZipFile(site_zip) as archive:
-            self.assertIsNone(archive.testzip())
+        report = verify_zip(site_zip)
+        self.assertTrue(report.ok, "\n".join(report.errors))
         digest = hashlib.sha256(site_zip.read_bytes()).hexdigest()
         checksums = (ROOT / "public" / "SHA256SUMS").read_text(
             encoding="utf-8"
