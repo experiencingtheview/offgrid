@@ -7,7 +7,8 @@ Those are separate decisions for the maintainer.
 
 - [ ] Set the version in `offgrid/__init__.py` (the single source of truth).
 - [ ] Update `CHANGELOG.md` and the test count/commands in `README.md`.
-- [ ] `python3 -m unittest discover -s tests -t .` passes on Python 3.9 and 3.12.
+- [ ] `python3 -m unittest discover -s tests -t .` passes on Python 3.9, 3.10
+  and 3.12.
 - [ ] The wheel is built twice with the exact tools in
   `requirements/build.txt`, deterministically repacked, byte-identical, and
   installed offline in a clean virtual environment.
@@ -63,7 +64,7 @@ and result; do not mark a model tested because its dry-run planned correctly.
 
 ## Cross-platform
 
-- [ ] Ubuntu (Python 3.9 and 3.12) full suite.
+- [ ] Ubuntu (Python 3.9, 3.10 and 3.12) full suite.
 - [ ] Windows wheel install and `offgrid demo` or `offgrid --version`.
 - [ ] macOS wheel install and `offgrid --version`; Apple Silicon launcher check.
 - [ ] Portable bundle built on each target platform; do not reuse an x86-64
