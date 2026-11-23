@@ -34,6 +34,22 @@ class PrivatePermissionTests(unittest.TestCase):
             create_private_file(empty)
             self.assertEqual(stat.S_IMODE(empty.stat().st_mode), 0o600)
 
+    @unittest.skipUnless(hasattr(os, "symlink"), "symbolic links are unavailable")
+    def test_private_write_replaces_a_symlink_instead_of_following_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = root / ".offgrid"
+            ensure_private_dir(state)
+            victim = root / "victim.txt"
+            victim.write_text("do not change\n", encoding="utf-8")
+            target = state / "note.txt"
+            target.symlink_to(victim)
+            write_private_text(target, "private\n")
+            self.assertEqual(victim.read_text(encoding="utf-8"), "do not change\n")
+            self.assertFalse(target.is_symlink())
+            self.assertEqual(target.read_text(encoding="utf-8"), "private\n")
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+
     def test_memory_and_session_state_are_private(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

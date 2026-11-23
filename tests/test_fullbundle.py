@@ -3,6 +3,7 @@ import io
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -1243,6 +1244,80 @@ class FullBundleExtractionTests(unittest.TestCase):
             destination = root / "out"
             fullbundle.extract(archive, destination)
             self.assertEqual((destination / "pkg" / "file.txt").read_bytes(), payload)
+
+    def test_extracts_a_normal_zip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = root / "good.zip"
+            with zipfile.ZipFile(archive, "w") as zf:
+                zf.writestr("pkg/file.txt", "ok")
+            destination = root / "out"
+            fullbundle.extract(archive, destination)
+            self.assertEqual((destination / "pkg" / "file.txt").read_text(), "ok")
+
+    def test_refuses_unsafe_zip_entries(self):
+        for name in (
+            "../escape.txt",
+            "/absolute.txt",
+            "C:\\escape.txt",
+            "pkg\\escape.txt",
+        ):
+            with self.subTest(name=name):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    archive = root / "bad.zip"
+                    with zipfile.ZipFile(archive, "w") as zf:
+                        zf.writestr(name, "pwned")
+                    with self.assertRaises(fullbundle.FullBundleError):
+                        fullbundle.extract(archive, root / "out")
+                    self.assertFalse((root / "escape.txt").exists())
+
+    def test_refuses_symlink_zip_entry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = root / "symlink.zip"
+            with zipfile.ZipFile(archive, "w") as zf:
+                info = zipfile.ZipInfo("link")
+                info.external_attr = (stat.S_IFLNK | 0o777) << 16
+                zf.writestr(info, "../outside")
+            with self.assertRaises(fullbundle.FullBundleError):
+                fullbundle.extract(archive, root / "out")
+
+    def test_refuses_duplicate_zip_entry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = root / "duplicate.zip"
+            with zipfile.ZipFile(archive, "w") as zf:
+                zf.writestr("pkg/file.txt", "first")
+                zf.writestr("pkg/file.txt", "second")
+            with self.assertRaises(fullbundle.FullBundleError):
+                fullbundle.extract(archive, root / "out")
+
+    def test_strips_special_tar_modes_without_data_filter(self):
+        if os.name == "nt":
+            self.skipTest("POSIX mode bits are not meaningful on Windows")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = root / "setuid.tar.gz"
+            payload = b"ok"
+            with tarfile.open(archive, "w:gz") as tf:
+                info = tarfile.TarInfo("bin/tool")
+                info.mode = 0o4755
+                info.size = len(payload)
+                tf.addfile(info, io.BytesIO(payload))
+            saved = getattr(tarfile, "data_filter", None)
+            had_filter = hasattr(tarfile, "data_filter")
+            if had_filter:
+                del tarfile.data_filter
+            try:
+                destination = root / "out"
+                fullbundle.extract(archive, destination)
+            finally:
+                if had_filter:
+                    tarfile.data_filter = saved
+            mode = stat.S_IMODE((destination / "bin" / "tool").stat().st_mode)
+            self.assertFalse(mode & 0o7000)
+            self.assertTrue(mode & 0o700)
 
     def test_refuses_traversal_entry(self):
         self._assert_traversal_refused()

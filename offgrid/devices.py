@@ -39,6 +39,10 @@ ADAPTERS = ("homeassistant", "http", "modbus", "simulator")
 BOOL_KINDS = ("binary_sensor", "switch", "lock", "cover")
 NUMERIC_KINDS = ("sensor", "gauge", "number", "input_number", "climate")
 MAX_RESPONSE = 1024 * 1024
+_METADATA_HOSTS = frozenset({"metadata.google.internal"})
+_METADATA_ADDRESSES = frozenset(
+    {"169.254.169.254", "100.100.100.200", "fd00:ec2::254"}
+)
 _MISSING = object()
 
 
@@ -114,7 +118,25 @@ def _format_value(value: Any) -> str:
     return text if len(text) <= 160 else text[:157] + "..."
 
 
+def _is_metadata_address(value: Any) -> bool:
+    text = str(value or "").strip().lower().rstrip(".")
+    if text in _METADATA_HOSTS:
+        return True
+    try:
+        address = ipaddress.ip_address(text)
+    except ValueError:
+        return False
+    mapped = getattr(address, "ipv4_mapped", None)
+    if mapped is not None:
+        address = mapped
+    return str(address) in _METADATA_ADDRESSES
+
+
 def _check_local_host(host: str, port: int, allow_public: bool) -> None:
+    if _is_metadata_address(host):
+        raise DeviceError(
+            "cloud metadata addresses are not devices; choose the real LAN address"
+        )
     if allow_public:
         return
     try:
@@ -125,6 +147,10 @@ def _check_local_host(host: str, port: int, allow_public: bool) -> None:
         raise DeviceError(f"device host {host!r} did not resolve")
     for info in infos:
         address = str(info[4][0]).split("%", 1)[0]
+        if _is_metadata_address(address):
+            raise DeviceError(
+                "cloud metadata addresses are not devices; choose the real LAN address"
+            )
         try:
             ip = ipaddress.ip_address(address)
         except ValueError as exc:
@@ -140,13 +166,24 @@ def _check_local_host(host: str, port: int, allow_public: bool) -> None:
 
 
 def _validate_url(url: str, allow_public: bool) -> urllib.parse.SplitResult:
-    parsed = urllib.parse.urlsplit(str(url or "").strip())
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+    try:
+        parsed = urllib.parse.urlsplit(str(url or "").strip())
+        hostname = parsed.hostname
+        explicit_port = parsed.port
+        port = (
+            explicit_port
+            if explicit_port is not None
+            else (443 if parsed.scheme == "https" else 80)
+        )
+    except ValueError as exc:
+        raise DeviceError(f"device url is malformed: {exc}") from exc
+    if parsed.scheme not in ("http", "https") or not hostname:
         raise DeviceError("device url must be an http:// or https:// URL with a host")
     if parsed.username or parsed.password:
         raise DeviceError("do not put credentials in a device URL; enter the token separately")
-    port = parsed.port or (443 if parsed.scheme == "https" else 80)
-    _check_local_host(parsed.hostname, port, allow_public)
+    if not 1 <= port <= 65535:
+        raise DeviceError("device url has an invalid port")
+    _check_local_host(hostname, port, allow_public)
     return parsed
 
 
@@ -289,7 +326,11 @@ class _HttpClient:
             self.max_response = max(64 * 1024, min(int(max_response), 16 * MAX_RESPONSE))
         except (TypeError, ValueError):
             self.max_response = MAX_RESPONSE
-        self.opener = urllib.request.build_opener(_NoRedirect)
+        # Local home-automation tokens must not travel through an environment
+        # proxy, and a redirect must not move a device request to another host.
+        self.opener = urllib.request.build_opener(
+            _NoRedirect(), urllib.request.ProxyHandler({})
+        )
 
     def _target(self, path: str) -> str:
         raw = str(path or "/")
@@ -859,8 +900,19 @@ class DeviceManager:
             points[point.name] = point
         if adapter in ("homeassistant", "http") and not str(raw.get("url") or "").strip():
             raise DeviceError(f"device {name!r} needs a url")
-        if adapter == "modbus" and not str(raw.get("host") or "").strip():
-            raise DeviceError(f"device {name!r} needs a host")
+        if adapter == "modbus":
+            host = str(raw.get("host") or "").strip()
+            if not host:
+                raise DeviceError(f"device {name!r} needs a host")
+            try:
+                port = int(raw.get("port", 502))
+            except (TypeError, ValueError) as exc:
+                raise DeviceError(f"device {name!r} has an invalid Modbus port") from exc
+            if not 1 <= port <= 65535:
+                raise DeviceError(f"device {name!r} has an invalid Modbus port")
+            # Modbus has no URL validator of its own; apply the same local-host
+            # rule so a registry cannot turn Studio into a public-host probe.
+            _check_local_host(host, port, self.allow_public)
         return Device(name, adapter, points, dict(raw))
 
     def _parse_point(self, device: str, adapter: str, raw: Any) -> DevicePoint:

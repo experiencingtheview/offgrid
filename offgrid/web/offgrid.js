@@ -59,9 +59,45 @@
   const phoneStart = document.getElementById("offgrid-phone-start");
   const phoneStop = document.getElementById("offgrid-phone-stop");
 
+  const trainingPanel = document.getElementById("offgrid-training");
+  const trainingToggle = document.getElementById("offgrid-training-toggle");
+  const trainingStatus = document.getElementById("offgrid-training-status");
+  const trainingForm = document.getElementById("offgrid-training-form");
+  const trainingPaths = document.getElementById("offgrid-training-paths");
+  const trainingHardware = document.getElementById("offgrid-training-hardware");
+  const trainingTests = document.getElementById("offgrid-training-tests");
+  const trainingCommand = document.getElementById("offgrid-training-command");
+  const trainingModel = document.getElementById("offgrid-training-model");
+  const trainingAccept = document.getElementById("offgrid-training-accept");
+  const trainingInterval = document.getElementById("offgrid-training-interval");
+  const trainingMaxFiles = document.getElementById("offgrid-training-max-files");
+  const trainingKeep = document.getElementById("offgrid-training-keep");
+  const trainingTimeout = document.getElementById("offgrid-training-timeout");
+  const trainingSave = document.getElementById("offgrid-training-save");
+  const trainingRun = document.getElementById("offgrid-training-run");
+  const trainingError = document.getElementById("offgrid-training-error");
+  const trainingNote = document.getElementById("offgrid-training-note");
+  const trainingLast = document.getElementById("offgrid-training-last");
+  const trainingTrends = document.getElementById("offgrid-training-trends");
+  const trainingLessons = document.getElementById("offgrid-training-lessons");
+
+  const modelsPanel = document.getElementById("offgrid-models");
+  const modelsToggle = document.getElementById("offgrid-models-toggle");
+  const modelsStatus = document.getElementById("offgrid-models-status");
+  const modelsList = document.getElementById("offgrid-models-list");
+  const modelForm = document.getElementById("offgrid-model-form");
+  const modelName = document.getElementById("offgrid-model-name");
+  const modelEndpoint = document.getElementById("offgrid-model-endpoint");
+  const modelId = document.getElementById("offgrid-model-id");
+  const modelAdd = document.getElementById("offgrid-model-add");
+  const modelsError = document.getElementById("offgrid-models-error");
+  const modelsNote = document.getElementById("offgrid-models-note");
+  const modelsReload = document.getElementById("offgrid-models-reload");
+
   let loadingState = null;
   let lastPanelMarkup = "";
   let homeState = null;
+  let trainingState = null;
   let pendingHome = null;
   let phoneExpiryTimer = null;
 
@@ -77,6 +113,391 @@
 
   const setText = (element, value) => {
     if (element && element.textContent !== value) element.textContent = value;
+  };
+
+  const setModelsError = (message) => {
+    if (!modelsError) return;
+    setText(modelsError, message || "");
+    if (message) modelsError.removeAttribute("hidden");
+    else modelsError.setAttribute("hidden", "");
+  };
+
+  const setModelsNote = (message) => {
+    if (!modelsNote) return;
+    setText(modelsNote, message || "");
+    if (message) modelsNote.removeAttribute("hidden");
+    else modelsNote.setAttribute("hidden", "");
+  };
+
+  const setTrainingError = (message) => {
+    if (!trainingError) return;
+    setText(trainingError, message || "");
+    if (message) trainingError.removeAttribute("hidden");
+    else trainingError.setAttribute("hidden", "");
+  };
+
+  const setTrainingNote = (message) => {
+    if (!trainingNote) return;
+    setText(trainingNote, message || "");
+    if (message) trainingNote.removeAttribute("hidden");
+    else trainingNote.setAttribute("hidden", "");
+  };
+
+  const renderModels = (models) => {
+    if (!modelsList) return;
+    const entries = Array.isArray(models) ? models : [];
+    modelsList.innerHTML = entries.length
+      ? entries.map((entry) =>
+          '<article class="offgrid-model"><div><strong>' +
+          escape(entry.name) +
+          '</strong><span>' +
+          escape(entry.model || "automatic") +
+          " @ " +
+          escape(entry.endpoint) +
+          '</span></div><button type="button" class="offgrid-model-remove" data-model-remove="' +
+          escape(entry.name) +
+          '">Remove</button></article>'
+        ).join("")
+      : '<p class="offgrid-model-empty">No named models yet.</p>';
+  };
+
+  const trainingTime = (value) => {
+    const stamp = Number(value);
+    if (!Number.isFinite(stamp) || stamp <= 0) return "never";
+    const date = new Date(stamp * 1000);
+    return Number.isNaN(date.getTime()) ? "never" : date.toLocaleString();
+  };
+
+  const trainingMetric = (value) => {
+    if (value === null || value === undefined || value === "") return null;
+    const number = Number(value);
+    return Number.isFinite(number) ? number : null;
+  };
+
+  const trainingDuration = (value) => {
+    const number = trainingMetric(value);
+    return number === null ? "" : number.toFixed(2) + "s";
+  };
+
+  const trainingDelta = (value, unit) => {
+    const number = trainingMetric(value);
+    if (number === null || number === 0) return "";
+    const shown = Number.isInteger(number) ? String(number) : number.toFixed(2);
+    return (number > 0 ? "+" : "") + shown + unit;
+  };
+
+  const hasTrainingComparison = (value) =>
+    Boolean(value) && typeof value === "object" &&
+    Object.keys(value).length > 0;
+
+  const renderTrainingComparison = (comparison, title = "Since last run") => {
+    if (!hasTrainingComparison(comparison)) return "";
+    if (!comparison.available) {
+      return '<div class="offgrid-training-comparison">' +
+        '<p class="offgrid-training-empty">No previous training run to compare.</p>' +
+        "</div>";
+    }
+    const failures = comparison.failures || {};
+    const previousFailed = trainingMetric(failures.previous);
+    const currentFailed = trainingMetric(failures.current);
+    const failureLine = previousFailed !== null && currentFailed !== null
+      ? "Required failures " + previousFailed + " \u2192 " + currentFailed +
+        " (" + (trainingMetric(failures.new) || 0) + " new, " +
+        (trainingMetric(failures.fixed) || 0) + " fixed)"
+      : "";
+    const warnings = comparison.warnings || {};
+    const previousWarnings = trainingMetric(warnings.previous);
+    const currentWarnings = trainingMetric(warnings.current);
+    const warningLine = previousWarnings !== null && currentWarnings !== null &&
+      (previousWarnings > 0 || currentWarnings > 0 ||
+        (trainingMetric(warnings.new) || 0) > 0 ||
+        (trainingMetric(warnings.fixed) || 0) > 0)
+      ? "Optional warnings " + previousWarnings + " \u2192 " + currentWarnings +
+        " (" + (trainingMetric(warnings.new) || 0) + " new, " +
+        (trainingMetric(warnings.fixed) || 0) + " fixed)"
+      : "";
+    const testFailures = comparison.test_failures || {};
+    const previousTests = trainingMetric(testFailures.previous);
+    const currentTests = trainingMetric(testFailures.current);
+    const testFailureLine = previousTests !== null && currentTests !== null
+      ? "Test failures " + previousTests + " \u2192 " + currentTests +
+        " (" + (trainingMetric(testFailures.new) || 0) + " new, " +
+        (trainingMetric(testFailures.fixed) || 0) + " fixed)"
+      : "";
+    const duration = comparison.test_duration || {};
+    const previousDuration = trainingDuration(duration.previous);
+    const currentDuration = trainingDuration(duration.current);
+    const previousRan = duration.previous_ran === true;
+    const currentRan = duration.current_ran === true;
+    const durationLine = previousDuration && currentDuration
+      ? "Test time " + previousDuration + " \u2192 " + currentDuration +
+        " (" + (trainingDelta(duration.delta, "s") || "no change") + ")"
+      : currentDuration
+        ? "Test time " + currentDuration + " (previous " +
+          (previousRan ? "run did not report a duration" : "run did not run tests") + ")"
+        : previousDuration
+          ? "Test time " + previousDuration + " previous; " +
+            (currentRan ? "current run did not report a duration" : "no test ran this time")
+          : "";
+    const files = comparison.files || {};
+    const lessons = comparison.lessons || {};
+    const syntax = comparison.syntax_errors || {};
+    const counts = [];
+    if (trainingMetric(files.previous) !== null && trainingMetric(files.current) !== null) {
+      counts.push("Files " + files.previous + " \u2192 " + files.current +
+        " (" + (trainingDelta(files.delta, "") || "no change") + ")");
+    }
+    if (trainingMetric(lessons.previous) !== null && trainingMetric(lessons.current) !== null) {
+      counts.push("Lessons " + lessons.previous + " \u2192 " + lessons.current +
+        " (" + (trainingDelta(lessons.delta, "") || "no change") + ")");
+    }
+    if (trainingMetric(syntax.previous) !== null && trainingMetric(syntax.current) !== null) {
+      counts.push("Syntax " + syntax.previous + " \u2192 " + syntax.current +
+        " (" + (trainingDelta(syntax.delta, "") || "no change") + ")");
+    }
+    const failureRows = [];
+    const appendFailures = (items, label, tone) => {
+      (Array.isArray(items) ? items : []).slice(0, 5).forEach((item) => {
+        if (!item || typeof item !== "object") return;
+        const name = [item.category, item.name].filter(Boolean).join(" \xB7 ");
+        failureRows.push('<div class="offgrid-training-change ' + tone + '">' +
+          "<strong>" + escape(label) + "</strong><span>" +
+          escape(name) + "</span>" +
+          (item.detail ? "<em>" + escape(item.detail) + "</em>" : "") +
+          "</div>");
+      });
+      const extra = (Array.isArray(items) ? items : []).length - 5;
+      if (extra > 0) {
+        failureRows.push('<p class="offgrid-training-meta">' + escape(label) +
+          " " + extra + " more</p>");
+      }
+    };
+    appendFailures(comparison.new_failures, "New failure", "offgrid-training-change-new");
+    appendFailures(comparison.fixed_failures, "Fixed failure", "offgrid-training-change-fixed");
+    appendFailures(comparison.new_warnings, "New warning", "offgrid-training-change-warning");
+    appendFailures(comparison.fixed_warnings, "Fixed warning", "offgrid-training-change-fixed");
+    const appendTestFailures = (items, label, tone) => {
+      (Array.isArray(items) ? items : []).slice(0, 5).forEach((item) => {
+        if (!item || typeof item !== "object") return;
+        const identity = (item.path || "?") +
+          (item.case ? "::" + item.case : "");
+        failureRows.push('<div class="offgrid-training-change ' + tone + '">' +
+          "<strong>" + escape(label) + "</strong><span>" +
+          escape(identity) + "</span>" +
+          (item.message ? "<em>" + escape(item.message) + "</em>" : "") +
+          "</div>");
+      });
+      const extra = (Array.isArray(items) ? items : []).length - 5;
+      if (extra > 0) {
+        failureRows.push('<p class="offgrid-training-meta">' + escape(label) +
+          " " + extra + " more</p>");
+      }
+    };
+    appendTestFailures(
+      comparison.new_test_failures, "New test", "offgrid-training-change-new"
+    );
+    appendTestFailures(
+      comparison.fixed_test_failures, "Fixed test", "offgrid-training-change-fixed"
+    );
+    (Array.isArray(syntax.new) ? syntax.new : []).slice(0, 5).forEach((item) => {
+      if (!item || typeof item !== "object") return;
+      failureRows.push('<div class="offgrid-training-change offgrid-training-change-new">' +
+        "<strong>New syntax</strong><span>" + escape(item.path || "?") + ":" +
+        escape(item.line || 0) + "</span><em>" + escape(item.message || "") +
+        "</em></div>");
+    });
+    (Array.isArray(syntax.fixed) ? syntax.fixed : []).slice(0, 5).forEach((item) => {
+      if (!item || typeof item !== "object") return;
+      failureRows.push('<div class="offgrid-training-change offgrid-training-change-fixed">' +
+        "<strong>Fixed syntax</strong><span>" + escape(item.path || "?") + ":" +
+        escape(item.line || 0) + "</span><em>" + escape(item.message || "") +
+        "</em></div>");
+    });
+    const alertRows = [];
+    (Array.isArray(comparison.alerts) ? comparison.alerts : []).forEach((item) => {
+      if (!item || typeof item !== "object") return;
+      alertRows.push('<div class="offgrid-training-change offgrid-training-change-warning">' +
+        "<strong>Local alert \xB7 " + escape(item.title || "training regression") +
+        "</strong><span>" + escape(item.detail || "") + "</span></div>");
+    });
+    return '<div class="offgrid-training-comparison">' +
+      '<div class="offgrid-training-section-head"><strong>' + escape(title) +
+      '</strong><span>' + escape(comparison.previous_id || "previous run") +
+      "</span></div>" +
+      (failureLine ? '<p class="offgrid-training-meta">' + escape(failureLine) + "</p>" : "") +
+      (warningLine ? '<p class="offgrid-training-meta">' + escape(warningLine) + "</p>" : "") +
+      (testFailureLine && (previousRan || currentRan)
+        ? '<p class="offgrid-training-meta">' + escape(testFailureLine) + "</p>"
+        : "") +
+      (durationLine ? '<p class="offgrid-training-meta">' + escape(durationLine) + "</p>" : "") +
+      (counts.length ? '<p class="offgrid-training-meta">' + escape(counts.join(" \xB7 ")) + "</p>" : "") +
+      alertRows.join("") + failureRows.join("") + "</div>";
+  };
+
+  const renderTrainingLast = (last, comparison, baseline) => {
+    if (!trainingLast) return;
+    if (!last) {
+      trainingLast.innerHTML =
+        '<p class="offgrid-training-empty">No training cycle has run yet.</p>';
+      return;
+    }
+    const checks = Array.isArray(last.checks) ? last.checks : [];
+    const failed = checks.filter((check) => check && check.ok === false);
+    const required = failed.filter((check) => check.required !== false);
+    const software = last.software || {};
+    const tests = software.tests || null;
+    const testLine = tests && tests.ran
+      ? (tests.ok
+        ? "tests passed"
+        : "tests failed (exit " + escape(tests.exit_code) + ")")
+      : tests && tests.reason
+        ? "tests not run: " + escape(tests.reason)
+        : "tests not run";
+    const rows = failed.length
+      ? failed.map((check) => {
+          const warning = check.required === false;
+          return '<div class="offgrid-training-failure' +
+            (warning ? " offgrid-training-warning" : "") + '">' +
+            '<strong>' + escape(check.category || "check") + " · " +
+            escape(check.name || "") + "</strong>" +
+            '<span>' + escape(check.detail || "") + "</span>" +
+            (check.fix ? "<em>Fix: " + escape(check.fix) + "</em>" : "") +
+            "</div>";
+        }).join("")
+      : '<p class="offgrid-training-ok">No failed checks.</p>';
+    const lessons = Array.isArray(last.lessons) ? last.lessons.length : 0;
+    trainingLast.innerHTML =
+      '<div class="offgrid-training-section-head"><strong>Last run</strong><span>' +
+      escape(last.id || "") + " · " + escape(trainingTime(last.timestamp)) +
+      "</span></div>" +
+      '<p class="offgrid-training-meta">' +
+      escape(String(software.files || 0)) + " file(s) · " + lessons +
+      " lesson(s) · " + testLine + "</p>" +
+      '<p class="offgrid-training-health ' +
+      (required.length ? "offgrid-training-unhealthy" : "offgrid-training-healthy") +
+      '">' +
+      (required.length
+        ? required.length + " required failure(s)"
+        : "All required checks passed") + "</p>" +
+      renderTrainingComparison(comparison) +
+      renderTrainingComparison(baseline, "Since last healthy run") +
+      '<div class="offgrid-training-failures">' + rows + "</div>";
+  };
+
+  const renderTrainingTrends = (history) => {
+    if (!trainingTrends) return;
+    const items = (Array.isArray(history) ? history : []).slice(0, 10).reverse();
+    if (!items.length) {
+      trainingTrends.innerHTML =
+        '<p class="offgrid-training-empty">No history yet.</p>';
+      return;
+    }
+    const maxFiles = Math.max(
+      1,
+      ...items.map((row) => Number(row.software_files) || 0)
+    );
+    const rows = items.map((row) => {
+      const files = Number(row.software_files) || 0;
+      const lessons = Number(row.lessons) || 0;
+      const healthy = Boolean(row.healthy);
+      const test = row.test_ok === true
+        ? "tests ok"
+        : row.test_ok === false
+          ? "tests failed"
+          : "no test";
+      return '<div class="offgrid-training-trend">' +
+        '<span class="offgrid-training-trend-state ' +
+        (healthy
+          ? "offgrid-training-trend-ok"
+          : "offgrid-training-trend-failed") + '">' +
+        (healthy ? "ok" : "failed") + "</span>" +
+        '<progress class="offgrid-training-bar" value="' + files +
+        '" max="' + maxFiles + '"></progress>' +
+        '<span class="offgrid-training-trend-meta">' + files + " files · " +
+        lessons + " lessons · " + test + "</span></div>";
+    }).join("");
+    trainingTrends.innerHTML =
+      '<div class="offgrid-training-section-head"><strong>History trends</strong><span>' +
+      items.length + " recent run(s), oldest to newest</span></div>" + rows;
+  };
+
+  const renderTrainingLessons = (pending) => {
+    if (!trainingLessons) return;
+    const items = Array.isArray(pending) ? pending : [];
+    if (!items.length) {
+      trainingLessons.innerHTML =
+        '<p class="offgrid-training-empty">No pending training lessons.</p>';
+      return;
+    }
+    const rows = items.map((item) =>
+      '<article class="offgrid-training-lesson">' +
+      '<div class="offgrid-training-lesson-meta"><span>' +
+      escape(item.kind || "lesson") + "</span><span>" +
+      escape(item.source || "") + "</span></div>" +
+      "<p>" + escape(item.text || "") + "</p>" +
+      '<div class="offgrid-training-lesson-actions">' +
+      '<button type="button" data-training-lesson="' + escape(item.id) +
+      '" data-training-action="accept">Accept</button>' +
+      '<button type="button" class="offgrid-secondary" data-training-lesson="' +
+      escape(item.id) + '" data-training-action="reject">Reject</button>' +
+      "</div></article>"
+    ).join("");
+    trainingLessons.innerHTML =
+      '<div class="offgrid-training-section-head"><strong>Pending lessons</strong><span>' +
+      items.length + " waiting for review</span></div>" + rows;
+  };
+
+  const fillTrainingForm = (config) => {
+    if (!config) return;
+    const paths = Array.isArray(config.software_paths)
+      ? config.software_paths
+      : ["."];
+    if (trainingPaths) trainingPaths.value = paths.join(", ");
+    if (trainingHardware) trainingHardware.checked = config.hardware !== false;
+    if (trainingTests) trainingTests.checked = Boolean(config.run_tests);
+    if (trainingCommand) trainingCommand.value = config.test_command || "";
+    if (trainingModel) trainingModel.checked = config.model_summary !== false;
+    if (trainingAccept) {
+      trainingAccept.checked = Boolean(config.accept_diagnostics);
+    }
+    if (trainingInterval) {
+      trainingInterval.value = String(config.interval || 3600);
+    }
+    if (trainingMaxFiles) {
+      trainingMaxFiles.value = String(config.max_files || 4000);
+    }
+    if (trainingKeep) {
+      trainingKeep.value = String(config.keep_reports || 50);
+    }
+    if (trainingTimeout) {
+      trainingTimeout.value = String(config.test_timeout || 300);
+    }
+  };
+
+  const renderTraining = (data) => {
+    const payload = data || {};
+    trainingState = payload;
+    if (trainingStatus) {
+      const last = payload.last;
+      setText(
+        trainingStatus,
+        last ? (last.healthy ? "healthy" : "attention needed") : "not run yet"
+      );
+      trainingStatus.className = "offgrid-training-status" +
+        (last && !last.healthy ? " offgrid-training-attention" : "");
+    }
+    const warnings = Array.isArray(payload.config_warnings)
+      ? payload.config_warnings
+      : [];
+    setTrainingError(warnings.join(" "));
+    setTrainingNote(payload.message || "");
+    renderTrainingLast(
+      payload.last,
+      payload.comparison || (payload.last && payload.last.comparison),
+      payload.healthy_baseline || (payload.last && payload.last.healthy_baseline)
+    );
+    renderTrainingTrends(payload.history);
+    renderTrainingLessons(payload.pending);
   };
 
   const setPanel = (markup) => {
@@ -396,7 +817,41 @@
       phonePanel.setAttribute("hidden", "");
       phoneToggle.setAttribute("aria-expanded", "false");
     }
+    if (opening && modelsPanel && modelsToggle) {
+      modelsPanel.setAttribute("hidden", "");
+      modelsToggle.setAttribute("aria-expanded", "false");
+    }
+    if (opening && trainingPanel && trainingToggle) {
+      trainingPanel.setAttribute("hidden", "");
+      trainingToggle.setAttribute("aria-expanded", "false");
+    }
   });
+
+  if (modelsToggle && modelsPanel) {
+    modelsToggle.addEventListener("click", () => {
+      const opening = modelsPanel.hasAttribute("hidden");
+      if (opening) modelsPanel.removeAttribute("hidden");
+      else modelsPanel.setAttribute("hidden", "");
+      modelsToggle.setAttribute("aria-expanded", String(opening));
+      if (opening) {
+        panel.setAttribute("hidden", "");
+        toggle.setAttribute("aria-expanded", "false");
+        if (homePanel && homeToggle) {
+          homePanel.setAttribute("hidden", "");
+          homeToggle.setAttribute("aria-expanded", "false");
+        }
+        if (phonePanel && phoneToggle) {
+          phonePanel.setAttribute("hidden", "");
+          phoneToggle.setAttribute("aria-expanded", "false");
+        }
+        if (trainingPanel && trainingToggle) {
+          trainingPanel.setAttribute("hidden", "");
+          trainingToggle.setAttribute("aria-expanded", "false");
+        }
+        loadModels();
+      }
+    });
+  }
 
   const load = async () => {
     try {
@@ -433,6 +888,61 @@
         "then reload this page.</p>"
       );
       setStatus("model offline", "offgrid-status offgrid-offline");
+    }
+  };
+
+  const loadModels = async () => {
+    if (!modelsPanel) return;
+    try {
+      const response = await fetch("/v1/offgrid/models", {
+        headers: { Accept: "application/json" },
+        cache: "no-store",
+      });
+      if (response.status === 401) {
+        requireLogin();
+        return;
+      }
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      const payload = await response.json();
+      const models = Array.isArray(payload.models) ? payload.models : [];
+      renderModels(models);
+      setText(modelsStatus, models.length + " named");
+      setModelsError((payload.warnings || []).join(" "));
+    } catch (error) {
+      setText(modelsStatus, "unavailable");
+      setModelsError("Model names are unavailable in this Studio.");
+    }
+  };
+
+  const loadTraining = async (fill) => {
+    if (!trainingPanel) return;
+    try {
+      const response = await fetch("/v1/offgrid/training", {
+        headers: { Accept: "application/json" },
+        cache: "no-store",
+      });
+      if (response.status === 401) {
+        requireLogin();
+        return;
+      }
+      if (!response.ok) {
+        let message = "HTTP " + response.status;
+        try {
+          const failure = await response.json();
+          if (failure && failure.error && failure.error.message) {
+            message = failure.error.message;
+          }
+        } catch (error) {
+          // keep the status message
+        }
+        throw new Error(message);
+      }
+      const data = await response.json();
+      renderTraining(data);
+      if (fill) fillTrainingForm(data.config);
+    } catch (error) {
+      setText(trainingStatus, "unavailable");
+      setTrainingError(error.message || "Training is unavailable in this Studio.");
     }
   };
 
@@ -689,7 +1199,41 @@
           phonePanel.setAttribute("hidden", "");
           phoneToggle.setAttribute("aria-expanded", "false");
         }
+        if (modelsPanel && modelsToggle) {
+          modelsPanel.setAttribute("hidden", "");
+          modelsToggle.setAttribute("aria-expanded", "false");
+        }
+        if (trainingPanel && trainingToggle) {
+          trainingPanel.setAttribute("hidden", "");
+          trainingToggle.setAttribute("aria-expanded", "false");
+        }
         loadHome();
+      }
+    });
+  }
+
+  if (trainingPanel && trainingToggle) {
+    trainingToggle.addEventListener("click", () => {
+      const opening = trainingPanel.hasAttribute("hidden");
+      if (opening) trainingPanel.removeAttribute("hidden");
+      else trainingPanel.setAttribute("hidden", "");
+      trainingToggle.setAttribute("aria-expanded", String(opening));
+      if (opening) {
+        panel.setAttribute("hidden", "");
+        toggle.setAttribute("aria-expanded", "false");
+        if (homePanel && homeToggle) {
+          homePanel.setAttribute("hidden", "");
+          homeToggle.setAttribute("aria-expanded", "false");
+        }
+        if (modelsPanel && modelsToggle) {
+          modelsPanel.setAttribute("hidden", "");
+          modelsToggle.setAttribute("aria-expanded", "false");
+        }
+        if (phonePanel && phoneToggle) {
+          phonePanel.setAttribute("hidden", "");
+          phoneToggle.setAttribute("aria-expanded", "false");
+        }
+        loadTraining(true);
       }
     });
   }
@@ -706,6 +1250,14 @@
         if (homePanel && homeToggle) {
           homePanel.setAttribute("hidden", "");
           homeToggle.setAttribute("aria-expanded", "false");
+        }
+        if (modelsPanel && modelsToggle) {
+          modelsPanel.setAttribute("hidden", "");
+          modelsToggle.setAttribute("aria-expanded", "false");
+        }
+        if (trainingPanel && trainingToggle) {
+          trainingPanel.setAttribute("hidden", "");
+          trainingToggle.setAttribute("aria-expanded", "false");
         }
         loadPhone();
       }
@@ -971,8 +1523,177 @@
     });
   }
 
+  if (modelForm) {
+    modelForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (!modelName || !modelEndpoint || !modelAdd) return;
+      const name = modelName.value.trim();
+      const endpoint = modelEndpoint.value.trim();
+      const model = modelId ? modelId.value.trim() : "";
+      setModelsError("");
+      setModelsNote("");
+      if (!name) {
+        setModelsError("Give the model a name first.");
+        modelName.focus();
+        return;
+      }
+      if (!endpoint) {
+        setModelsError("Give the model server an endpoint.");
+        modelEndpoint.focus();
+        return;
+      }
+      busy(modelAdd, true, "Adding…");
+      try {
+        const result = await postJson("/v1/offgrid/models", {
+          action: "add",
+          name: name,
+          endpoint: endpoint,
+          model: model,
+        });
+        renderModels(result.models);
+        setText(modelsStatus, (result.models || []).length + " named");
+        modelName.value = "";
+        if (modelId) modelId.value = "";
+        setModelsNote(
+          result.message + " Reload the page to update the chat model menu."
+        );
+        if (modelsReload) modelsReload.removeAttribute("hidden");
+      } catch (error) {
+        setModelsError(error.message || "The model name could not be saved.");
+      } finally {
+        busy(modelAdd, false);
+      }
+    });
+  }
+
+  if (modelsList) {
+    modelsList.addEventListener("click", async (event) => {
+      const button =
+        event.target && event.target.closest
+          ? event.target.closest("button[data-model-remove]")
+          : null;
+      if (!button) return;
+      const name = button.getAttribute("data-model-remove");
+      if (!name) return;
+      setModelsError("");
+      setModelsNote("");
+      busy(button, true, "Removing…");
+      try {
+        const result = await postJson("/v1/offgrid/models", {
+          action: "remove",
+          name: name,
+        });
+        renderModels(result.models);
+        setText(modelsStatus, (result.models || []).length + " named");
+        setModelsNote(
+          result.message + " Reload the page to update the chat model menu."
+        );
+        if (modelsReload) modelsReload.removeAttribute("hidden");
+      } catch (error) {
+        setModelsError(error.message || "The model name could not be removed.");
+      } finally {
+        busy(button, false);
+      }
+    });
+  }
+
+  if (modelsReload) {
+    modelsReload.addEventListener("click", () => window.location.reload());
+  }
+
+  const trainingNumber = (input, fallback) => {
+    const value = Number(input && input.value);
+    return Number.isFinite(value) ? value : fallback;
+  };
+
+  if (trainingForm) {
+    trainingForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const paths = (trainingPaths ? trainingPaths.value : "")
+        .split(/[\n,]+/)
+        .map((part) => part.trim())
+        .filter(Boolean);
+      setTrainingError("");
+      setTrainingNote("");
+      if (!paths.length) {
+        setTrainingError("Add at least one software path inside the workspace.");
+        if (trainingPaths) trainingPaths.focus();
+        return;
+      }
+      const previous = (trainingState && trainingState.config) || {};
+      const payload = {
+        software_paths: paths,
+        hardware: Boolean(trainingHardware && trainingHardware.checked),
+        run_tests: Boolean(trainingTests && trainingTests.checked),
+        test_command: trainingCommand ? trainingCommand.value.trim() : "",
+        model_summary: Boolean(trainingModel && trainingModel.checked),
+        accept_diagnostics: Boolean(trainingAccept && trainingAccept.checked),
+        interval: trainingNumber(trainingInterval, previous.interval || 3600),
+        max_files: trainingNumber(trainingMaxFiles, previous.max_files || 4000),
+        keep_reports: trainingNumber(trainingKeep, previous.keep_reports || 50),
+        test_timeout: trainingNumber(trainingTimeout, previous.test_timeout || 300),
+      };
+      busy(trainingSave, true, "Saving…");
+      try {
+        const data = await postJson("/v1/offgrid/training/setup", payload);
+        renderTraining(data);
+        fillTrainingForm(data.config);
+      } catch (error) {
+        setTrainingError(error.message || "Training setup could not be saved.");
+      } finally {
+        busy(trainingSave, false);
+      }
+    });
+  }
+
+  if (trainingRun) {
+    trainingRun.addEventListener("click", async () => {
+      setTrainingError("");
+      setTrainingNote(
+        "Running one training cycle. A configured test may take up to its timeout."
+      );
+      busy(trainingRun, true, "Running…");
+      try {
+        const data = await postJson("/v1/offgrid/training/run", {});
+        renderTraining(data);
+        fillTrainingForm(data.config);
+      } catch (error) {
+        setTrainingError(error.message || "Training could not run.");
+      } finally {
+        busy(trainingRun, false);
+      }
+    });
+  }
+
+  if (trainingLessons) {
+    trainingLessons.addEventListener("click", async (event) => {
+      const button = event.target && event.target.closest
+        ? event.target.closest("button[data-training-lesson]")
+        : null;
+      if (!button) return;
+      const action = button.getAttribute("data-training-action");
+      const ident = Number(button.getAttribute("data-training-lesson"));
+      if (!Number.isFinite(ident)) return;
+      setTrainingError("");
+      setTrainingNote("");
+      busy(button, true, action === "accept" ? "Accepting…" : "Rejecting…");
+      try {
+        const data = await postJson("/v1/offgrid/training/lessons", {
+          action: action,
+          ids: [ident],
+        });
+        renderTraining(data);
+      } catch (error) {
+        setTrainingError(error.message || "The training lesson could not be updated.");
+      } finally {
+        busy(button, false);
+      }
+    });
+  }
+
   load();
   loadSession();
+  loadModels();
   loadHome();
   loadPhone();
   window.setInterval(load, 30000);

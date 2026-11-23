@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import getpass
 import json
+import math
 import os
 import socket
 import sys
@@ -43,7 +44,7 @@ OffGrid - a free, offline, multi-agent coding team on your own machine.
   offgrid demo                                      scripted demo, no model needed
   offgrid doctor                                    check the local model setup
   offgrid setup                                     guided first run: model, checks, shortcut
-  offgrid models                                    list models on the server
+  offgrid models [list|names|add|remove|rename]      list or name local models
   offgrid agents                                    show the team roster
   offgrid devices [list|read|set|diagnose]            sensors, gauges, lights and relays
   offgrid signals [status|info|read|scan|ir-send]     Flipper Zero signals, read-only except IR send
@@ -57,7 +58,7 @@ OffGrid - a free, offline, multi-agent coding team on your own machine.
   offgrid hardware                                   what this machine can do
   offgrid fleet [list|add|remove|ping|scan|serve]    use your other devices' power
   offgrid sync [status|peers|serve|push|pull|run|schedule|export|import]  share accepted learning, reviewed locally
-  offgrid security [review|map|watch|history|plan|encrypt|decrypt]   reviews, changes, encryption
+  offgrid security [review|map|watch|history|plan|sentinel|encrypt|decrypt]   reviews, runtime defence, encryption
   offgrid trust                                     what it promises and what it may do
   offgrid protect [--kit|--check|--restore PATH|--verify PATH|--recover PATH|--recovery-status PATH|--recover-latest PATH|--journal-status PATH|--quarantine-journal PATH|--quarantine-status PATH|--quarantine-cleanup PATH|--cleanup PATH]  continuity and recovery archives
   offgrid lexicon [--json] [--strict]               the merged meaning vocabulary
@@ -65,6 +66,7 @@ OffGrid - a free, offline, multi-agent coding team on your own machine.
   offgrid desktop [install|remove|path]              put a shortcut on the desktop
   offgrid improve [terminal|list|propose|show|approve|reject|restore|undo]  gated self-improvement
   offgrid maintain [--once] [--interval SECONDS] [--improve]  self-debug and housekeeping loop
+  offgrid training [setup|status|diagnose|run|history]  local software and hardware training
 
 Offline by default. `--council` consults other models when this one is stuck;
 `--council-public` additionally allows keyless public ones, which sends your
@@ -88,6 +90,11 @@ verification rolls it back. `chat --improve-when-idle` only creates pending
 requests while you are away. For a server or a long-running process,
 `offgrid maintain` checks its own health, prunes old terminal snapshots, and
 can prepare pending requests without a chat session.
+
+`offgrid training` measures selected source trees and this machine, runs an
+optional test command, and turns the evidence into reviewed memory lessons. It
+is off until you set it up with `offgrid training setup`; `run` is the opt-in
+repeat loop, and `diagnose` writes one full report without learning.
 """
 
 
@@ -363,7 +370,31 @@ def build_parser() -> argparse.ArgumentParser:
     )
     add_common(setup)
 
-    models = subparsers.add_parser("models", help="list models on the local server")
+    models = subparsers.add_parser(
+        "models", help="list models or give local models friendly names"
+    )
+    models.add_argument(
+        "action",
+        nargs="?",
+        default="list",
+        choices=["list", "names", "add", "remove", "rename"],
+        help="list live models, list names, or edit the named-model registry",
+    )
+    models.add_argument("name", nargs="?", default="", help="name to add, remove or rename")
+    models.add_argument("new_name", nargs="?", default="", help="new name for rename")
+    models.add_argument(
+        "--url",
+        dest="model_url",
+        default="",
+        help="endpoint for a named model (default: current endpoint)",
+    )
+    models.add_argument(
+        "--model-id",
+        dest="model_id",
+        default="",
+        help="model identifier on that endpoint (default: first the server reports)",
+    )
+    models.add_argument("--json", action="store_true", help="machine-readable output")
     add_common(models)
 
     agents = subparsers.add_parser("agents", help="show the team roster")
@@ -415,6 +446,14 @@ def build_parser() -> argparse.ArgumentParser:
     easy.add_argument("--port", type=int, default=8099, help="setup page port (default: 8099)")
     easy.add_argument(
         "--no-open", action="store_true", help="do not open the browser automatically"
+    )
+    easy.add_argument(
+        "--allow-disk-model",
+        action="store_true",
+        help=(
+            "allow a local GGUF larger than RAM to stream from disk; "
+            "expect very slow output"
+        ),
     )
     add_common(easy)
 
@@ -628,7 +667,16 @@ def build_parser() -> argparse.ArgumentParser:
         "action",
         nargs="?",
         default="review",
-        choices=["review", "map", "watch", "history", "plan", "encrypt", "decrypt"],
+        choices=[
+            "review",
+            "map",
+            "watch",
+            "history",
+            "plan",
+            "sentinel",
+            "encrypt",
+            "decrypt",
+        ],
     )
     security.add_argument("terms", nargs="*", help="path to encrypt or decrypt")
     security.add_argument("--changed", action="store_true", help="review only changed files")
@@ -685,6 +733,30 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     security.add_argument("--json", action="store_true", help="machine-readable output")
+    security.add_argument(
+        "--block",
+        default="",
+        metavar="IP",
+        help="with sentinel: block this source address for one hour",
+    )
+    security.add_argument(
+        "--unblock",
+        default="",
+        metavar="IP",
+        help="with sentinel: remove an automatic or manual block",
+    )
+    security.add_argument(
+        "--export",
+        default="",
+        metavar="PATH",
+        help="with sentinel: write the evidence report to a private JSON file",
+    )
+    security.add_argument(
+        "--limit",
+        type=int,
+        default=20,
+        help="with sentinel: number of recent events and offenders to show",
+    )
     security.add_argument("--out", default="", help="where to restore a decrypted file or folder")
     security.add_argument(
         "--passphrase-env",
@@ -1006,6 +1078,114 @@ def build_parser() -> argparse.ArgumentParser:
     )
     maintain.add_argument("--json", action="store_true", help="one machine-readable report per pass")
     add_common(maintain)
+
+    training = subparsers.add_parser(
+        "training",
+        help="set up and run local software/hardware training with diagnostics",
+    )
+    training.add_argument(
+        "action",
+        nargs="?",
+        default="status",
+        choices=["setup", "status", "diagnose", "run", "history"],
+        help="setup, status, diagnose, run, or history (default: status)",
+    )
+    training.add_argument(
+        "--software",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="software file or directory to learn from during setup (repeatable; default: .)",
+    )
+    training.add_argument(
+        "--hardware",
+        dest="hardware",
+        action="store_true",
+        default=None,
+        help="include this machine's hardware in training (default)",
+    )
+    training.add_argument(
+        "--no-hardware",
+        dest="hardware",
+        action="store_false",
+        default=None,
+        help="do not include this machine's hardware in training",
+    )
+    training.add_argument(
+        "--tests",
+        dest="run_tests",
+        action="store_true",
+        default=None,
+        help="run the configured/detected test command during diagnostics",
+    )
+    training.add_argument(
+        "--no-tests",
+        dest="run_tests",
+        action="store_false",
+        default=None,
+        help="do not run a test command",
+    )
+    training.add_argument(
+        "--test-command",
+        default="",
+        help="test command to save/use, e.g. 'python3 -m pytest -q'",
+    )
+    training.add_argument(
+        "--no-model-summary",
+        dest="model_summary",
+        action="store_false",
+        default=None,
+        help="do not ask the local model for reflective training notes",
+    )
+    training.add_argument(
+        "--accept-diagnostics",
+        action="store_true",
+        default=None,
+        help="accept measured diagnostic lessons immediately; model notes still wait for review",
+    )
+    training.add_argument(
+        "--interval",
+        type=float,
+        default=None,
+        help="seconds between training cycles (default: 3600)",
+    )
+    training.add_argument(
+        "--cycles",
+        type=int,
+        default=None,
+        help="run this many cycles; 0 means keep running until Ctrl-C",
+    )
+    training.add_argument(
+        "--once", action="store_true", help="run exactly one training cycle"
+    )
+    training.add_argument(
+        "--refresh", action="store_true", help="ignore the hardware probe cache"
+    )
+    training.add_argument(
+        "--force", action="store_true", help="with setup: overwrite an existing training config"
+    )
+    training.add_argument(
+        "--max-files",
+        type=int,
+        default=None,
+        help="maximum source files to inventory (default: 4000)",
+    )
+    training.add_argument(
+        "--keep-reports",
+        type=int,
+        default=None,
+        metavar="N",
+        help="keep only the newest N reports and prune older ones (default: 50)",
+    )
+    training.add_argument(
+        "--test-timeout",
+        type=int,
+        default=None,
+        metavar="SECONDS",
+        help="stop a test command after this many seconds (default: 300)",
+    )
+    training.add_argument("--json", action="store_true", help="machine-readable output")
+    add_common(training)
 
     improve = subparsers.add_parser(
         "improve", help="propose, approve, or restore a gated self-improvement"
@@ -1599,6 +1779,545 @@ def _request_files(request) -> str:
     return ", ".join(files[:5]) or "no files"
 
 
+def _training_seconds(value: Any) -> str:
+    if not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+        return ""
+    return f"{float(value):.2f}s"
+
+
+def _training_delta(value: Any, unit: str = "") -> str:
+    if not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+        return ""
+    number = float(value)
+    if number == 0:
+        return ""
+    return f"{'+' if number > 0 else ''}{number:g}{unit}"
+
+
+def _print_training_comparison(
+    comparison: Any, label: str = "since last"
+) -> None:
+    """Print a saved training comparison."""
+    if not isinstance(comparison, dict) or not comparison:
+        return
+    if not comparison.get("available"):
+        print(f"  {label}  no previous training report to compare")
+        return
+    previous_id = str(comparison.get("previous_id") or "previous run")
+    stamp = comparison.get("previous_timestamp")
+    when = ""
+    if isinstance(stamp, (int, float)) and math.isfinite(float(stamp)):
+        when = " · " + time.strftime(
+            "%Y-%m-%d %H:%M", time.localtime(float(stamp))
+        )
+    print(f"  {label}  {previous_id}{when}")
+
+    alerts = comparison.get("alerts")
+    if isinstance(alerts, list):
+        for alert in alerts[:6]:
+            if not isinstance(alert, dict):
+                continue
+            print(
+                f"  alert       [{alert.get('severity', 'warning')}] "
+                f"{str(alert.get('title') or 'alert')}: "
+                f"{str(alert.get('detail') or '')[:180]}"
+            )
+        if len(alerts) > 6:
+            print(f"  alert       …and {len(alerts) - 6} more")
+
+    failures = comparison.get("failures") or {}
+    previous_failed = failures.get("previous")
+    current_failed = failures.get("current")
+    if isinstance(previous_failed, int) and isinstance(current_failed, int):
+        print(
+            f"  failures    {previous_failed} -> {current_failed} "
+            f"({failures.get('new', 0)} new, {failures.get('fixed', 0)} fixed) "
+            "(required)"
+        )
+    warnings = comparison.get("warnings") or {}
+    previous_warnings = warnings.get("previous")
+    current_warnings = warnings.get("current")
+    if isinstance(previous_warnings, int) and isinstance(current_warnings, int):
+        if (
+            previous_warnings
+            or current_warnings
+            or warnings.get("new")
+            or warnings.get("fixed")
+        ):
+            print(
+                f"  warnings    {previous_warnings} -> {current_warnings} "
+                f"({warnings.get('new', 0)} new, {warnings.get('fixed', 0)} fixed) "
+                "(optional)"
+            )
+    for label, key in (
+        ("new failure", "new_failures"),
+        ("fixed failure", "fixed_failures"),
+        ("new warning", "new_warnings"),
+        ("fixed warning", "fixed_warnings"),
+    ):
+        changes = comparison.get(key)
+        if not isinstance(changes, list):
+            continue
+        for item in changes[:6]:
+            if not isinstance(item, dict):
+                continue
+            name = " · ".join(
+                part
+                for part in (
+                    str(item.get("category") or "").strip(),
+                    str(item.get("name") or "").strip(),
+                )
+                if part
+            )
+            detail = str(item.get("detail") or "").strip()
+            print(f"    {label:<11} {name}: {detail[:160]}")
+        if len(changes) > 6:
+            print(f"    {label:<11} …and {len(changes) - 6} more")
+
+    test_failures = comparison.get("test_failures") or {}
+    previous_tests = test_failures.get("previous")
+    current_tests = test_failures.get("current")
+    duration = comparison.get("test_duration") or {}
+    tests_ran = (
+        duration.get("previous_ran") is True
+        or duration.get("current_ran") is True
+    )
+    if tests_ran and isinstance(previous_tests, int) and isinstance(current_tests, int):
+        print(
+            f"  test cases  {previous_tests} -> {current_tests} "
+            f"({test_failures.get('new', 0)} new, "
+            f"{test_failures.get('fixed', 0)} fixed)"
+        )
+    for label, key in (
+        ("new test", "new_test_failures"),
+        ("fixed test", "fixed_test_failures"),
+    ):
+        changes = comparison.get(key)
+        if not isinstance(changes, list):
+            continue
+        for item in changes[:6]:
+            if not isinstance(item, dict):
+                continue
+            path = str(item.get("path") or "?")
+            case = str(item.get("case") or "")
+            identity = path + (("::" + case) if case else "")
+            message = str(item.get("message") or "").strip()
+            print(f"    {label:<11} {identity}: {message[:160]}")
+        if len(changes) > 6:
+            print(f"    {label:<11} …and {len(changes) - 6} more")
+
+    previous_duration = duration.get("previous")
+    current_duration = duration.get("current")
+    previous_seconds = _training_seconds(previous_duration)
+    current_seconds = _training_seconds(current_duration)
+    previous_ran = duration.get("previous_ran") is True
+    current_ran = duration.get("current_ran") is True
+    if previous_seconds and current_seconds:
+        change = _training_delta(duration.get("delta"), "s")
+        print(
+            f"  duration    {previous_seconds} -> {current_seconds} "
+            f"({change or 'no change'})"
+        )
+    elif current_seconds:
+        print(
+            f"  duration    {current_seconds} (previous "
+            f"{'run did not report a duration' if previous_ran else 'run did not run tests'})"
+        )
+    elif previous_seconds:
+        print(
+            f"  duration    {previous_seconds} previous; "
+            f"{'current run did not report a duration' if current_ran else 'no test ran this time'}"
+        )
+
+    files = comparison.get("files") or {}
+    if isinstance(files.get("previous"), int) and isinstance(files.get("current"), int):
+        print(
+            f"  files       {files['previous']} -> {files['current']} "
+            f"({_training_delta(files.get('delta')) or 'no change'})"
+        )
+    lessons = comparison.get("lessons") or {}
+    if isinstance(lessons.get("previous"), int) and isinstance(
+        lessons.get("current"), int
+    ):
+        print(
+            f"  lessons     {lessons['previous']} -> {lessons['current']} "
+            f"({_training_delta(lessons.get('delta')) or 'no change'})"
+        )
+
+    syntax = comparison.get("syntax_errors") or {}
+    if isinstance(syntax.get("previous"), int) and isinstance(
+        syntax.get("current"), int
+    ):
+        print(
+            f"  syntax      {syntax['previous']} -> {syntax['current']} "
+            f"({_training_delta(syntax.get('delta')) or 'no change'})"
+        )
+    for label, key in (("new", "new"), ("fixed", "fixed")):
+        changes = syntax.get(key)
+        if not isinstance(changes, list):
+            continue
+        for item in changes[:5]:
+            if not isinstance(item, dict):
+                continue
+            print(
+                f"    {label:<9} {item.get('path', '?')}:{item.get('line', 0)} "
+                f"{str(item.get('message') or '')[:160]}"
+            )
+        if len(changes) > 5:
+            print(f"    {label:<9} …and {len(changes) - 5} more")
+
+
+def _print_training_report(ui: UI, report: Any) -> None:
+    stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(report.timestamp))
+    status = "healthy" if report.healthy else "attention needed"
+    print()
+    print(ui.paint(f"  training {report.id} · {stamp} · {status}", "\033[1m"))
+    pruned = int(getattr(report, "pruned_reports", 0) or 0)
+    if pruned:
+        print(
+            f"  retention   removed {pruned} old report(s); "
+            f"keep_reports={report.config.keep_reports}"
+        )
+    _print_training_comparison(getattr(report, "comparison", None))
+    baseline = getattr(report, "healthy_baseline", None)
+    if isinstance(baseline, dict) and baseline:
+        _print_training_comparison(baseline, "since healthy")
+    for check in report.checks:
+        mark = "ok  " if check.ok else ("warn" if not check.required else "FAIL")
+        print(f"  {mark} {check.category:<9} {check.name}: {check.detail}")
+        if not check.ok and check.fix:
+            print(f"       fix: {check.fix}")
+    if report.software.targets:
+        print("  software")
+        for target in report.software.targets:
+            if target.error:
+                print(f"    {target.path}: {target.error}")
+            else:
+                print(
+                    f"    {target.path}: {target.files} file(s), "
+                    f"{', '.join(f'{name} {count}' for name, count in sorted(target.languages.items())[:4]) or 'no recognised languages'}"
+                )
+    if report.software.tests is not None and report.software.tests.ran:
+        test = report.software.tests
+        print(
+            f"  tests       `{test.command}` -> exit {test.exit_code} "
+            f"({'passed' if test.ok else 'FAILED'})"
+        )
+        if not test.ok and test.output:
+            for line in test.output.splitlines()[-12:]:
+                print(f"    | {line[:180]}")
+    if report.lessons:
+        print(f"  learned     {len(report.lessons)} lesson(s)")
+        for lesson in report.lessons[:6]:
+            print(
+                f"    [{lesson.get('status', 'pending')}] {lesson.get('kind', 'lesson')}: "
+                f"{str(lesson.get('text') or '')[:160]}"
+            )
+    if report.lesson_skipped:
+        print(f"  learning    {report.lesson_skipped}")
+    if any(item.get("status") == "pending" for item in report.lessons):
+        print("  review      offgrid memory review")
+    print(f"  report      {report.id}.json")
+    print()
+
+
+def cmd_training(args: argparse.Namespace) -> int:
+    config, ui, workspace = prepare(args)
+    from dataclasses import replace
+
+    from .training import (
+        DEFAULT_MAX_FILES,
+        TrainingBusy,
+        TrainingConfig,
+        TrainingError,
+        TrainingSuite,
+        load_training_config,
+        normalize_training_paths,
+        save_training_config,
+        training_paths,
+    )
+
+    action = str(getattr(args, "action", "status") or "status").lower()
+    as_json = bool(getattr(args, "json", False))
+    try:
+        paths = training_paths(workspace.root, config)
+    except TrainingError as exc:
+        ui.error(str(exc))
+        return 2
+    if paths.config.is_symlink():
+        ui.error(f"training config is a symlink: {paths.config}")
+        return 2
+    setup, warnings = load_training_config(paths.config)
+    # JSON callers get the warnings in the payload; keep their stdout parseable.
+    if paths.config.is_file() and not as_json:
+        for warning in warnings:
+            ui.warn(warning)
+
+    if action == "setup":
+        if paths.config.exists() and not bool(getattr(args, "force", False)):
+            ui.error(
+                f"training is already set up at {paths.config}; pass --force to replace it"
+            )
+            return 2
+        raw_paths = list(getattr(args, "software", []) or []) or list(setup.software_paths)
+        try:
+            software_paths = normalize_training_paths(workspace.root, raw_paths)
+        except TrainingError as exc:
+            ui.error(str(exc))
+            return 2
+        hardware = True if getattr(args, "hardware", None) is None else bool(args.hardware)
+        run_tests = False if getattr(args, "run_tests", None) is None else bool(args.run_tests)
+        test_command = str(getattr(args, "test_command", "") or setup.test_command).strip()
+        if "\x00" in test_command:
+            ui.error("test command contains a NUL byte")
+            return 2
+        model_summary = (
+            True if getattr(args, "model_summary", None) is None else bool(args.model_summary)
+        )
+        accept_diagnostics = (
+            False
+            if getattr(args, "accept_diagnostics", None) is None
+            else bool(args.accept_diagnostics)
+        )
+        interval = setup.interval if getattr(args, "interval", None) is None else float(args.interval)
+        max_files = (
+            DEFAULT_MAX_FILES
+            if getattr(args, "max_files", None) is None
+            else int(args.max_files)
+        )
+        keep_reports = (
+            setup.keep_reports
+            if getattr(args, "keep_reports", None) is None
+            else int(args.keep_reports)
+        )
+        test_timeout = (
+            setup.test_timeout
+            if getattr(args, "test_timeout", None) is None
+            else int(args.test_timeout)
+        )
+        try:
+            chosen = TrainingConfig(
+                software_paths=software_paths,
+                hardware=hardware,
+                run_tests=run_tests,
+                test_command=test_command,
+                model_summary=model_summary,
+                accept_diagnostics=accept_diagnostics,
+                interval=interval,
+                max_files=max_files,
+                keep_reports=keep_reports,
+                test_timeout=test_timeout,
+            ).normalized()
+            chosen = save_training_config(paths.config, chosen)
+        except (OSError, ValueError, TrainingError) as exc:
+            ui.error(f"could not save training setup: {exc}")
+            return 2
+        if as_json:
+            print(
+                json.dumps(
+                    {
+                        "config_path": str(paths.config),
+                        "config": chosen.as_dict(),
+                    },
+                    indent=2,
+                )
+            )
+            return 0
+        ui.ok(f"training setup saved: {paths.config}")
+        print(f"  software    {', '.join(chosen.software_paths)}")
+        print(f"  hardware    {'on' if chosen.hardware else 'off'}")
+        print(f"  tests       {'run' if chosen.run_tests else 'diagnose only'} "
+              f"{('· ' + chosen.test_command) if chosen.test_command else ''}")
+        print(f"  model notes {'on' if chosen.model_summary else 'off'}")
+        print(
+            "  lessons     "
+            + ("measured diagnostics accepted immediately; model notes wait for review"
+               if chosen.accept_diagnostics
+               else "all lessons wait for review")
+        )
+        ui.info(f"run one full check:  offgrid training diagnose --workspace {workspace.root}")
+        ui.info(f"train continuously:  offgrid training run --cycles 0 --interval {chosen.interval:g}")
+        if not chosen.accept_diagnostics:
+            ui.info("review learned lessons: offgrid memory review")
+        print()
+        return 0
+
+    if action == "status":
+        suite = TrainingSuite(workspace, config, training=setup)
+        payload = suite.status()
+        if as_json:
+            print(json.dumps(payload, indent=2))
+            return 0
+        print()
+        print(ui.paint("  OffGrid training status", "\033[1m"))
+        print(f"  config      {payload['config_path']}")
+        lock = payload.get("lock") or {}
+        owner = lock.get("owner") or {}
+        if lock.get("running"):
+            details = []
+            if owner.get("pid"):
+                details.append(f"pid {owner['pid']}")
+            if owner.get("started_at"):
+                details.append(f"started {owner['started_at']}")
+            print(
+                "  run         running"
+                + (f" ({', '.join(details)})" if details else "")
+            )
+        elif lock.get("stale"):
+            print("  run         idle; a stale lock will be reclaimed")
+        else:
+            print("  run         idle")
+        print(f"  software    {', '.join(setup.software_paths)}")
+        print(f"  hardware    {'on' if setup.hardware else 'off'}")
+        print(f"  tests       {'run' if setup.run_tests else 'diagnose only'}")
+        print(f"  model notes {'on' if setup.model_summary else 'off'}")
+        print(f"  interval    {setup.interval:g}s")
+        print(
+            f"  retention   keep_reports={setup.keep_reports} "
+            f"test_timeout={setup.test_timeout}s"
+        )
+        print(
+            "  lessons     "
+            + ("measured diagnostics accepted immediately" if setup.accept_diagnostics else "pending review")
+        )
+        memory = payload.get("memory") or {}
+        print(
+            f"  memory      {memory.get('total', 0)} accepted, "
+            f"{memory.get('pending', 0)} pending"
+        )
+        last = payload.get("last_report")
+        if last:
+            print(
+                f"  last        {last.get('id')} "
+                f"({'healthy' if last.get('healthy') else 'attention needed'})"
+            )
+            if last.get("failed"):
+                print("              failed: " + ", ".join(last["failed"]))
+        else:
+            print("  last        no training cycle has run yet")
+        _print_training_comparison(payload.get("comparison"))
+        _print_training_comparison(payload.get("healthy_baseline"), "since healthy")
+        if not paths.config.is_file():
+            ui.info("set it up: offgrid training setup")
+        print()
+        return 0
+
+    if action == "history":
+        suite = TrainingSuite(workspace, config, training=setup)
+        rows = suite.history(limit=20)
+        if as_json:
+            print(json.dumps({"reports": rows}, indent=2))
+            return 0
+        print()
+        if not rows:
+            ui.info("no training reports yet")
+            return 0
+        for row in rows:
+            stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(float(row["timestamp"] or 0)))
+            state = "healthy" if row["healthy"] else "attention needed"
+            failed = ", ".join(row["failed"]) or "none"
+            print(
+                f"  {row['id']}  {stamp}  {state}  "
+                f"{row['software_files']} files, {row['lessons']} lesson(s), failed: {failed}"
+            )
+        print()
+        return 0
+
+    if action not in ("diagnose", "run"):
+        ui.error(f"unknown training action: {action}")
+        return 2
+    if getattr(args, "software", []):
+        ui.error("use --software with `offgrid training setup`, not diagnose/run")
+        return 2
+
+    changes: Dict[str, Any] = {}
+    if getattr(args, "hardware", None) is not None:
+        changes["hardware"] = bool(args.hardware)
+    if getattr(args, "run_tests", None) is not None:
+        changes["run_tests"] = bool(args.run_tests)
+    if getattr(args, "test_command", ""):
+        changes["test_command"] = str(args.test_command)
+        if getattr(args, "run_tests", None) is None:
+            changes["run_tests"] = True
+    if getattr(args, "model_summary", None) is not None:
+        changes["model_summary"] = bool(args.model_summary)
+    if getattr(args, "accept_diagnostics", None) is not None:
+        changes["accept_diagnostics"] = bool(args.accept_diagnostics)
+    if getattr(args, "interval", None) is not None:
+        changes["interval"] = float(args.interval)
+    if getattr(args, "max_files", None) is not None:
+        changes["max_files"] = int(args.max_files)
+    if getattr(args, "keep_reports", None) is not None:
+        changes["keep_reports"] = int(args.keep_reports)
+    if getattr(args, "test_timeout", None) is not None:
+        changes["test_timeout"] = int(args.test_timeout)
+    try:
+        active = replace(setup, **changes).normalized()
+    except (TypeError, ValueError) as exc:
+        ui.error(f"invalid training override: {exc}")
+        return 2
+
+    suite = TrainingSuite(workspace, config, training=active, approve=ui.approve)
+    if action == "diagnose":
+        try:
+            report = suite.run_once(
+                learn=False,
+                refresh=bool(getattr(args, "refresh", False)),
+                run_tests=active.run_tests,
+            )
+        except TrainingBusy as exc:
+            ui.error(str(exc))
+            return 2
+        except (TrainingError, OSError) as exc:
+            ui.error(f"training diagnostics failed: {exc}")
+            return 2
+        if as_json:
+            print(json.dumps(report.as_dict(), indent=2))
+        else:
+            _print_training_report(ui, report)
+        return 0 if report.healthy else 1
+
+    cycles = 1
+    if getattr(args, "cycles", None) is not None:
+        cycles = int(args.cycles)
+    if bool(getattr(args, "once", False)):
+        cycles = 1
+    if cycles < 0:
+        ui.error("cycles must be 0 (forever) or a positive number")
+        return 2
+    completed = 0
+    overall_ok = True
+    try:
+        while True:
+            try:
+                report = suite.run_once(
+                    learn=True,
+                    refresh=bool(getattr(args, "refresh", False)) and completed == 0,
+                    run_tests=active.run_tests,
+                    accept_diagnostics=active.accept_diagnostics,
+                )
+            except TrainingBusy as exc:
+                ui.error(str(exc))
+                return 2
+            except (TrainingError, OSError) as exc:
+                ui.error(f"training cycle failed: {exc}")
+                return 2
+            completed += 1
+            overall_ok = overall_ok and report.healthy
+            if as_json:
+                print(json.dumps(report.as_dict(), indent=2), flush=True)
+            else:
+                _print_training_report(ui, report)
+            if cycles and completed >= cycles:
+                break
+            time.sleep(active.interval)
+    except KeyboardInterrupt:
+        print()
+        ui.info(f"training stopped after {completed} cycle(s)")
+        return 130
+    return 0 if overall_ok else 1
+
+
 def cmd_chat(args: argparse.Namespace) -> int:
     config, ui, workspace = prepare(args)
     provider = connect(config, ui, hint=False)
@@ -1609,6 +2328,67 @@ def cmd_chat(args: argparse.Namespace) -> int:
     session = SessionLog(workspace.root, config.session_dir)
     team = Team(provider, workspace, config, ui, **build_services(config, workspace))
     team.session_source = session.session_id
+    from .model_names import (
+        ModelNameError,
+        config_for_model,
+        load_registry,
+        parse_wake_phrase,
+    )
+
+    registry = load_registry(config, workspace.root)
+    for warning in registry.warnings:
+        ui.warn(warning)
+    teams = {"": team}
+    active_team = team
+    active_config = config
+    active_name = ""
+
+    def switch_model(name: str) -> bool:
+        nonlocal active_team, active_config, active_name
+        if name.strip().casefold() == "offgrid":
+            active_team = team
+            active_config = config
+            active_name = ""
+            ui.info("model: default OffGrid team")
+            return True
+        entry = registry.resolve(name)
+        if entry is None:
+            ui.error(f"no model named '{name}' is configured; use offgrid for the default")
+            return False
+        key = entry.name.casefold()
+        target = teams.get(key)
+        if target is None:
+            target_config = config_for_model(config, entry)
+            try:
+                target_provider = open_provider(target_config)
+                ok, message = target_provider.health()
+            except ProviderError as exc:
+                ui.error(str(exc))
+                return False
+            if not ok:
+                ui.error(message)
+                return False
+            try:
+                target = Team(
+                    target_provider,
+                    workspace,
+                    target_config,
+                    ui,
+                    **build_services(target_config, workspace),
+                )
+            except Exception as exc:  # noqa: BLE001 - keep the chat usable
+                ui.error(f"could not start '{entry.name}': {exc}")
+                return False
+            target.session_source = session.session_id
+            teams[key] = target
+        active_team = target
+        active_config = config_for_model(config, entry)
+        active_name = entry.name
+        ui.info(f"model: {entry.name} ({entry.model or 'automatic'} @ {entry.endpoint})")
+        return True
+
+    if registry.entries:
+        ui.info(f"named models: {registry.describe()} (say 'hey NAME' or /model NAME)")
     improver = SelfImprover(workspace, config, provider, ui)
     watcher = None
     if config.self_improve_idle:
@@ -1717,6 +2497,14 @@ def cmd_chat(args: argparse.Namespace) -> int:
             watcher.touch()
         if not task:
             continue
+        wake_entry, wake_task = parse_wake_phrase(task, registry)
+        if wake_entry is not None:
+            if not switch_model(wake_entry.name):
+                continue
+            task = wake_task
+            if not task:
+                ui.info("say or type what you want after the model name.")
+                continue
         if task.startswith("/"):
             command, _, rest = task[1:].partition(" ")
             if command in ("quit", "exit", "q"):
@@ -1732,6 +2520,8 @@ def cmd_chat(args: argparse.Namespace) -> int:
                 ui.info("/library        offline library contents")
                 ui.info("/improve        pending self-improvement requests")
                 ui.info("/status         model, endpoint, settings")
+                ui.info("/model NAME     switch to a named model (offgrid = default)")
+                ui.info("/models         list named models")
                 ui.info("/voice          turn microphone input on or off")
                 ui.info("/quit           leave")
                 continue
@@ -1743,14 +2533,22 @@ def cmd_chat(args: argparse.Namespace) -> int:
                 print("\n".join(workspace.changed_files()) or "(no changes yet)")
                 continue
             if command == "memory":
-                if team.memory is None:
+                if active_team.memory is None:
                     ui.info("memory is off")
                 else:
-                    items = team.memory.recall(rest.strip(), limit=15) if rest.strip() else team.memory.all(limit=15)
+                    items = (
+                        active_team.memory.recall(rest.strip(), limit=15)
+                        if rest.strip()
+                        else active_team.memory.all(limit=15)
+                    )
                     print("\n".join(item.line() for item in items) or "(nothing remembered yet)")
                 continue
             if command == "library":
-                stats = team.library.stats() if team.library else {"files": 0, "categories": {}}
+                stats = (
+                    active_team.library.stats()
+                    if active_team.library
+                    else {"files": 0, "categories": {}}
+                )
                 ui.info(f"{stats['files']} document(s): {stats['categories'] or 'none'}")
                 ui.info("fill it with: python3 scripts/fetch_library.py --get survival coding")
                 continue
@@ -1768,16 +2566,39 @@ def cmd_chat(args: argparse.Namespace) -> int:
                 continue
             if command == "verify":
                 if rest.strip():
+                    active_config.verify_command = rest.strip()
                     config.verify_command = rest.strip()
-                command_text = config.verify_command or team.detect_verify_command()
-                ok, output = team.verify(command_text)
+                command_text = (
+                    active_config.verify_command or active_team.detect_verify_command()
+                )
+                ok, output = active_team.verify(command_text)
                 ui.info(output[:2000] if output else "nothing to verify")
                 continue
             if command == "agents":
-                print(describe_roster(team.custom_agents))
+                print(describe_roster(active_team.custom_agents))
                 continue
             if command == "status":
-                print(config.describe())
+                label = active_name or "default"
+                print(f"model name: {label}")
+                print(active_config.describe())
+                continue
+            if command == "models":
+                if not registry.entries:
+                    ui.info("no named models; add one with: offgrid models add NAME --url URL")
+                else:
+                    for entry in registry.entries:
+                        marker = "*" if entry.name == active_name else " "
+                        print(
+                            f" {marker} {entry.name:<20} "
+                            f"{entry.model or 'automatic'} @ {entry.endpoint}"
+                        )
+                continue
+            if command == "model":
+                if not rest.strip():
+                    ui.info(f"current model: {active_name or 'default'}")
+                    ui.info("switch with: /model NAME")
+                else:
+                    switch_model(rest.strip())
                 continue
             if command == "voice":
                 config.listen = not config.listen
@@ -1788,7 +2609,9 @@ def cmd_chat(args: argparse.Namespace) -> int:
 
         with (watcher.busy() if watcher else nullcontext()):
             try:
-                result = team.run(task, verify_override=config.verify_command)
+                result = active_team.run(
+                    task, verify_override=active_config.verify_command
+                )
             except ProviderError as exc:
                 ui.error(str(exc))
                 continue
@@ -1804,7 +2627,7 @@ def cmd_chat(args: argparse.Namespace) -> int:
             ui.speak(result.summary or "")
             for line in result.disclosures:
                 ui.info(line)
-            review_new_lessons(config, ui, team)
+            review_new_lessons(active_config, ui, active_team)
             ui.rule()
 
     if watcher:
@@ -2171,7 +2994,75 @@ def cmd_setup(args: argparse.Namespace) -> int:
 
 
 def cmd_models(args: argparse.Namespace) -> int:
-    config, ui, _workspace = prepare(args)
+    config, ui, workspace = prepare(args)
+    from .model_names import ModelNameError, load_registry
+
+    registry = load_registry(config, workspace.root)
+    for warning in registry.warnings:
+        ui.warn(warning)
+    action = str(getattr(args, "action", "list") or "list").strip().lower()
+    as_json = bool(getattr(args, "json", False))
+    if action == "names":
+        payload = [entry.as_dict() for entry in registry.entries]
+        if as_json:
+            print(json.dumps({"models": payload}, indent=2))
+            return 0
+        if not payload:
+            ui.info("no named models yet; add one with: offgrid models add NAME --url URL")
+            return 0
+        for entry in registry.entries:
+            detail = entry.model or "automatic"
+            print(f"  {entry.name:<20} {detail} @ {entry.endpoint}")
+        return 0
+    if action == "add":
+        if not str(getattr(args, "name", "") or "").strip():
+            ui.error("give the model a name: offgrid models add NAME --url URL")
+            return 2
+        endpoint = str(getattr(args, "model_url", "") or "").strip()
+        if not endpoint:
+            endpoint = config.resolved_endpoint()
+        try:
+            entry = registry.add(
+                args.name, endpoint, str(getattr(args, "model_id", "") or "")
+            )
+        except ModelNameError as exc:
+            ui.error(str(exc))
+            return 2
+        if as_json:
+            print(json.dumps(entry.as_dict(), indent=2))
+        else:
+            ui.ok(f"named '{entry.name}' -> {entry.endpoint}")
+        return 0
+    if action == "remove":
+        if not str(getattr(args, "name", "") or "").strip():
+            ui.error("give the model name to remove")
+            return 2
+        try:
+            removed = registry.remove(args.name)
+        except ModelNameError as exc:
+            ui.error(str(exc))
+            return 2
+        if not removed:
+            ui.error(f"no model named '{args.name}'")
+            return 1
+        ui.ok(f"removed '{args.name}'")
+        return 0
+    if action == "rename":
+        new_name = str(getattr(args, "new_name", "") or "").strip()
+        if not str(getattr(args, "name", "") or "").strip() or not new_name:
+            ui.error("give the old and new names: offgrid models rename OLD NEW")
+            return 2
+        try:
+            entry = registry.rename(args.name, new_name)
+        except ModelNameError as exc:
+            ui.error(str(exc))
+            return 2
+        if as_json:
+            print(json.dumps(entry.as_dict(), indent=2))
+        else:
+            ui.ok(f"renamed to '{entry.name}'")
+        return 0
+
     provider = connect(config, ui)
     if provider is None:
         return 2
@@ -3285,11 +4176,112 @@ def _security_service_remove(ui: UI, workspace: Workspace, args: argparse.Namesp
     return 0
 
 
+def _security_sentinel(config: Config, ui: UI, workspace: Workspace, args: argparse.Namespace) -> int:
+    """Show or administer the runtime immune system."""
+    from . import immune, private
+
+    sentinel = immune.sentinel_for(workspace.root)
+    block = str(getattr(args, "block", "") or "").strip()
+    unblock = str(getattr(args, "unblock", "") or "").strip()
+    if block and unblock:
+        ui.error("--block and --unblock cannot be used together")
+        return 2
+    if block:
+        try:
+            result = sentinel.block(block, seconds=3600, reason="manual block")
+        except ValueError as exc:
+            ui.error(str(exc))
+            return 2
+        if args.json:
+            print(json.dumps(result, indent=2))
+        else:
+            ui.ok(
+                f"blocked {result['source']} until {result['until']} "
+                f"({result['seconds']}s, application layer)"
+            )
+        return 0
+    if unblock:
+        try:
+            removed = sentinel.unblock(unblock)
+        except ValueError as exc:
+            ui.error(str(exc))
+            return 2
+        if args.json:
+            print(json.dumps({"source": unblock, "removed": removed}, indent=2))
+        elif removed:
+            ui.ok(f"unblocked {unblock}")
+        else:
+            ui.info(f"no active block for {unblock}")
+        return 0
+
+    try:
+        limit = max(1, min(int(getattr(args, "limit", 20) or 20), 500))
+    except (TypeError, ValueError):
+        limit = 20
+    report = sentinel.snapshot(limit=limit)
+    export = str(getattr(args, "export", "") or "").strip()
+    if export:
+        path = Path(export).expanduser()
+        try:
+            payload = sentinel.export_report()
+            private.write_private_text(
+                path, json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+            )
+        except OSError as exc:
+            ui.error(f"could not write {path}: {exc}")
+            return 1
+        if not args.json:
+            ui.ok(f"evidence report written to {path}")
+    if args.json:
+        print(json.dumps(report, indent=2))
+        return 0
+
+    print()
+    print(
+        f"  runtime immunity  {report['events_recorded']} event(s), "
+        f"{report['alerts_recorded']} alert(s)"
+    )
+    print(f"  evidence          {report['state_dir'] or '(in-memory only)'}")
+    blocks = report["active_blocks"]
+    print(f"  active blocks     {len(blocks)}")
+    for item in blocks[:limit]:
+        print(
+            f"    {item['source']:<24} until {item['blocked_until']}  "
+            f"risk={item.get('risk', 0)}  {item.get('reason', '')}"
+        )
+    alerts = report["alerts"]
+    if alerts:
+        print("  recent alerts")
+        for item in reversed(alerts[-min(limit, 10) :]):
+            print(
+                f"    {item.get('ts', '?')}  {item.get('severity', '?'):<7} "
+                f"{item.get('reason', '?'):<26} {item.get('source', '?')} "
+                f"({item.get('service', '?')}, {item.get('action', '?')})"
+            )
+    offenders = report["offenders"]
+    if offenders:
+        print("  tracked sources")
+        for item in offenders[:min(limit, 10)]:
+            print(
+                f"    {item.get('source', '?'):<24} risk={item.get('risk', 0):>3} "
+                f"events={item.get('events', 0):<4} "
+                f"auth={item.get('auth_failures', 0):<3} "
+                f"probes={item.get('probes', 0):<3} "
+                f"blocks={item.get('blocks', 0)}"
+            )
+    if not alerts and not offenders:
+        ui.info("no runtime events yet; Studio, phone, fleet, sync and setup feed this log")
+    print()
+    return 0
+
+
 def cmd_security(args: argparse.Namespace) -> int:
     config, ui, workspace = prepare(args)
     from . import audit, netmap, vault
 
     action = (args.action or "review").lower()
+    if action == "sentinel":
+        return _security_sentinel(config, ui, workspace, args)
     if action == "plan":
         print(vault.plan())
         return 0
@@ -4469,6 +5461,7 @@ def cmd_easy(args: argparse.Namespace) -> int:
         host=host,
         port=port,
         open_browser=not bool(getattr(args, "no_open", False)),
+        allow_disk_model=bool(getattr(args, "allow_disk_model", False)),
     )
 
 
@@ -5049,6 +6042,7 @@ COMMANDS = {
     "run": cmd_run,
     "chat": cmd_chat,
     "improve": cmd_improve,
+    "training": cmd_training,
     "maintain": cmd_maintain,
     "demo": cmd_demo,
     "doctor": cmd_doctor,

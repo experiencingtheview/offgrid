@@ -6,6 +6,70 @@ All notable changes to OffGrid are recorded here.
 
 ### Added
 
+- The phone page has an **AR field** view that overlays the components found on
+  this computer and configured Wi-Fi devices on the phone camera. It uses real
+  `DeviceManager` readings, not a mock inventory, and explicitly says physical
+  direction is unknown because Wi-Fi discovery has no bearings. Selecting a
+  component opens a read-only diagnostic sheet for every part, with ranges,
+  warnings, endpoints and an All list for components beyond the eight labels.
+  Plain HTTP keeps a phone-camera snapshot fallback; an optional local HTTPS
+  server on port 8791 uses a private self-signed certificate so `getUserMedia`
+  can work after the browser warning is accepted. The certificate, key and
+  one-use ticket stay local, and no device writes were added.
+- Android is supported through Termux. `scripts/termux_setup.sh` installs
+  Termux's native `python` and `llama-cpp` packages, then starts the normal
+  setup page. Setup detects Termux, uses the installed `llama-server`, and
+  refuses to download the glibc desktop Linux engine that Android cannot run.
+  The model still downloads into the OffGrid folder and works offline. The
+  setup page also opens through `termux-open-url` when that helper is present.
+  Termux keeps the setup install lock in private home storage because Android's
+  shared `/sdcard` mount can reject `flock`; a `lockf` fallback covers other
+  filesystems without it.
+  The shell launcher uses `llama-server` from `PATH` for explicit commands on
+  Termux, and the README covers 64-bit ARM Linux devices and the unsupported
+  iOS/32-bit cases.
+- `offgrid training` is a configurable local training suite for selected
+  software trees and this machine's hardware. It writes private setup and run
+  reports, checks source inventory, Python syntax, optional tests, hardware,
+  devices, model health and memory, and turns measured evidence into pending
+  lessons through the existing review gate. `--accept-diagnostics` accepts only
+  measured diagnostic lessons; model-written notes always wait for a human.
+  Configured and detected test commands pass through the same shell policy as
+  agent commands, so `ask`, `deny`, `--offline`, forbidden operations and
+  destructive approvals apply to a saved setup. Setup loading reports malformed
+  values instead of coercing them: non-boolean flags such as
+  `"run_tests": "false"` are read as false with a warning, NUL-byte paths are
+  skipped or reported rather than crashing diagnostics, a newer config version
+  is refused, and config warnings now appear in reports and `training status`.
+  Training state and reports are confined to the workspace: an absolute or
+  escaping `session_dir`, a symlinked training directory, or a symlinked
+  `config.json`, `runs/` or `history.json` under it is refused before anything
+  is written. Config warnings are carried in each report's `config_warnings`
+  field, saved report JSON and the status payload, not only as diagnostic
+  checks. Long-running cycles stay bounded: reports are pruned to
+  `keep_reports` (default 50), and each run reports how many old reports it
+  removed. `history` and `status` reconcile a private index against the report
+  files instead of every report, human `training status` shows the active
+  `keep_reports` and `test_timeout`, and test output is streamed into a capped
+  buffer with a configurable
+  `test_timeout` that stops the command instead of buffering it all.
+- Training reports now include a since-last-run comparison. `training status`,
+  `training diagnose` and Studio separate required failures from optional
+  warnings, show new and fixed checks and syntax locations, and compare test
+  duration, file counts and lesson counts. Tests that did not run are
+  distinguished from a missing duration, and unchanged values are shown as no
+  change. Recognizable pytest and unittest failures are compared as individual
+  test cases, and a last-healthy baseline is included when the previous run was
+  unhealthy. Local alerts in the report, status and Studio flag new required
+  failures and meaningful test-duration regressions; alerts are stored locally
+  and are never sent off the machine.
+- OffGrid Studio has a **Training** tab for the local training suite. It edits
+  and saves the setup, runs one cycle under a dedicated lock, shows the last
+  run's failed checks and the changes since the previous run, summarizes recent
+  file and lesson counts, and lists pending `training:*` lessons with accept
+  and reject actions. It reads and writes the same
+  `.offgrid/training/config.json` and uses the same workspace confinement,
+  command policy and reviewed-learning gate as the CLI.
 - Full-bundle assembly stages now carry a sidecar lease that records their
   owner and marks cleanly interrupted builds as abandoned. Before a build
   checks free space, it reclaims bounded orphan stages: dead or abandoned

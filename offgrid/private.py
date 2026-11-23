@@ -9,6 +9,7 @@ quietly skipped because ACLs, not POSIX mode bits, control access there.
 from __future__ import annotations
 
 import os
+import tempfile
 from pathlib import Path
 from typing import Optional
 
@@ -44,20 +45,57 @@ def _open_flags(extra: int) -> int:
     return flags
 
 
+def _fsync_directory(path: Path) -> None:
+    """Best-effort durability for the directory entry created by replace.
+
+    Directory fsync is not available on every platform and can fail on
+    filesystems that do not expose it.  The atomic replace has already
+    happened at this point, so a failed directory sync is not corruption and
+    must not turn a successful save into an exception.
+    """
+    if os.name != "posix":
+        return
+    descriptor = None
+    try:
+        flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+        descriptor = os.open(str(path), flags)
+        os.fsync(descriptor)
+    except OSError:
+        pass
+    finally:
+        if descriptor is not None:
+            try:
+                os.close(descriptor)
+            except OSError:
+                pass
+
+
 def write_private_text(path: Path, text: str) -> None:
-    """Atomically write UTF-8 text with owner-only permissions."""
+    """Atomically write UTF-8 text with owner-only permissions.
+
+    A fresh temporary file in the same directory is fully written and flushed
+    before ``os.replace``.  A crash therefore leaves the old file intact, and
+    a symlink at the destination is replaced instead of followed.
+    """
     path = Path(path)
     ensure_private_dir(path.parent)
-    flags = _open_flags(os.O_WRONLY | os.O_CREAT | os.O_TRUNC)
-    descriptor = os.open(str(path), flags, 0o600)
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix=path.name + ".", suffix=".tmp", dir=str(path.parent)
+    )
+    temporary = Path(temporary_name)
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
+        harden_file(temporary)
+        os.replace(temporary, path)
+        _fsync_directory(path.parent)
     except BaseException:
+        # The fdopen context owns the descriptor once entered; closing the raw
+        # number again could hit a descriptor reused by another thread.
         try:
-            os.close(descriptor)
+            temporary.unlink()
         except OSError:
             pass
         raise
@@ -74,10 +112,7 @@ def append_private_text(path: Path, text: str) -> None:
         with os.fdopen(descriptor, "a", encoding="utf-8") as handle:
             handle.write(text)
     except BaseException:
-        try:
-            os.close(descriptor)
-        except OSError:
-            pass
+        # fdopen owns the descriptor after it is created; do not double-close.
         raise
     harden_file(path)
 

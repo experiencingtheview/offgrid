@@ -96,7 +96,7 @@ jobs:
               "README.md", "LICENSE", "pyproject.toml", "offgrid.pyz",
               "offgrid/cli.py", "OffGrid.sh", "OffGrid.bat",
               "launch/offgrid.sh", "launch/offgrid.bat",
-              "scripts/setup_usb.py",
+              "scripts/setup_usb.py", "scripts/termux_setup.sh",
           )
           for item in required:
               if not any(name.endswith(item) for name in names):
@@ -754,7 +754,7 @@ jobs:
   badge:
     name: Publish public CI status
     if: always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-    needs: [test, package, portable_easy_bootstrap, platform-smoke, macos_tree_digest, windows_tree_digest, windows_desktop, macos_desktop, linux_desktop, windows_launcher, windows_launcher_no_python, windows_easy_bootstrap, secret-scan]
+    needs: [test, package, portable_easy_bootstrap, platform-smoke, macos_tree_digest, windows_tree_digest, windows_process_times, windows_desktop, macos_desktop, linux_desktop, windows_launcher, windows_launcher_no_python, windows_easy_bootstrap, secret-scan]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -769,6 +769,7 @@ jobs:
           PLATFORM_RESULT: ${{ needs.platform-smoke.result }}
           MACOS_TREE_DIGEST_RESULT: ${{ needs.macos_tree_digest.result }}
           WINDOWS_TREE_DIGEST_RESULT: ${{ needs.windows_tree_digest.result }}
+          WINDOWS_PROCESS_TIMES_RESULT: ${{ needs.windows_process_times.result }}
           WINDOWS_DESKTOP_RESULT: ${{ needs.windows_desktop.result }}
           MACOS_DESKTOP_RESULT: ${{ needs.macos_desktop.result }}
           LINUX_DESKTOP_RESULT: ${{ needs.linux_desktop.result }}
@@ -777,7 +778,7 @@ jobs:
           WINDOWS_EASY_RESULT: ${{ needs.windows_easy_bootstrap.result }}
           SECRET_SCAN_RESULT: ${{ needs.secret-scan.result }}
         run: |
-          if [ "$TEST_RESULT" = "success" ] && [ "$PACKAGE_RESULT" = "success" ] && [ "$PORTABLE_EASY_RESULT" = "success" ] && [ "$PLATFORM_RESULT" = "success" ] && [ "$MACOS_TREE_DIGEST_RESULT" = "success" ] && [ "$WINDOWS_TREE_DIGEST_RESULT" = "success" ] && [ "$WINDOWS_DESKTOP_RESULT" = "success" ] && [ "$MACOS_DESKTOP_RESULT" = "success" ] && [ "$LINUX_DESKTOP_RESULT" = "success" ] && [ "$WINDOWS_LAUNCHER_RESULT" = "success" ] && [ "$WINDOWS_NO_PYTHON_RESULT" = "success" ] && [ "$WINDOWS_EASY_RESULT" = "success" ] && [ "$SECRET_SCAN_RESULT" = "success" ]; then
+          if [ "$TEST_RESULT" = "success" ] && [ "$PACKAGE_RESULT" = "success" ] && [ "$PORTABLE_EASY_RESULT" = "success" ] && [ "$PLATFORM_RESULT" = "success" ] && [ "$MACOS_TREE_DIGEST_RESULT" = "success" ] && [ "$WINDOWS_TREE_DIGEST_RESULT" = "success" ] && [ "$WINDOWS_PROCESS_TIMES_RESULT" = "success" ] && [ "$WINDOWS_DESKTOP_RESULT" = "success" ] && [ "$MACOS_DESKTOP_RESULT" = "success" ] && [ "$LINUX_DESKTOP_RESULT" = "success" ] && [ "$WINDOWS_LAUNCHER_RESULT" = "success" ] && [ "$WINDOWS_NO_PYTHON_RESULT" = "success" ] && [ "$WINDOWS_EASY_RESULT" = "success" ] && [ "$SECRET_SCAN_RESULT" = "success" ]; then
             result=passing
           else
             result=failing

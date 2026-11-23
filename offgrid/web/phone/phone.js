@@ -229,7 +229,7 @@
     } else {
       text(
         installCopy,
-        "Add OffGrid Home to your Home Screen from your browser's Share or menu. Some browsers only show the full install prompt over HTTPS; the page itself works locally on your Wi-Fi."
+        "Add OffGrid Home to your Home Screen from your browser's Share or menu. Some browsers only show the full install prompt over HTTPS; the page itself works on your local network."
       );
       text(installButton, "How to install");
     }
@@ -264,7 +264,7 @@
         const copy = document.getElementById("install-copy");
         if (copy) {
           copy.textContent =
-            "iPhone/iPad: Share → Add to Home Screen. Android: browser menu → Add to Home screen. The page is served by Studio on this Wi-Fi and needs no account.";
+            "iPhone/iPad: Share → Add to Home Screen. Android: browser menu → Add to Home screen. The page is served by Studio on your local network and needs no account.";
         }
       }
     });

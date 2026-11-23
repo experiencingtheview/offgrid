@@ -9,6 +9,7 @@ honest postscript of a run; `posture()` is what `offgrid trust` prints.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, List
 
 from .config import Config
@@ -135,6 +136,14 @@ def posture(config: Config) -> List[str]:
         f"memory         pending lessons are never used before you accept them",
         f"security       reviews {'on' if config.security_review else 'off'}, logged to {config.security_history}",
     ]
+    try:
+        from . import immune
+
+        runtime = immune.summary_for(Path(config.workspace))
+    except Exception:
+        runtime = ""
+    if runtime:
+        lines.append(runtime)
     return lines
 
 

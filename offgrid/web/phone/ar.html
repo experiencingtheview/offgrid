@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#101114">
+  <meta name="color-scheme" content="dark">
+  <title>OffGrid AR Field</title>
+  <link rel="icon" href="../icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../phone.css">
+  <link rel="stylesheet" href="../ar.css">
+</head>
+<body class="ar-body">
+  <header class="ar-top">
+    <a class="ar-back" href="../" aria-label="Back to OffGrid Home">‹</a>
+    <div class="ar-title">
+      <strong>AR Field</strong>
+      <small id="ar-network">Local components</small>
+    </div>
+    <button id="ar-refresh" class="ar-refresh" type="button">Refresh</button>
+  </header>
+
+  <main id="ar-stage" class="ar-stage" aria-label="Augmented reality component view">
+    <video id="ar-video" class="ar-media" playsinline muted autoplay hidden></video>
+    <img id="ar-photo" class="ar-media" alt="Camera snapshot from this phone" hidden>
+    <div id="ar-empty" class="ar-empty">
+      <span class="ar-empty-mark" aria-hidden="true">◎</span>
+      <strong>See this system and its local devices</strong>
+      <p>Start the camera for a live backdrop, or take a snapshot. OffGrid overlays a read-only inventory of this computer and configured local devices. It does not know where those devices are in the room.</p>
+      <button id="ar-secure" class="ar-secure" type="button" hidden>Enable live camera</button>
+    </div>
+
+    <div class="ar-grid" aria-hidden="true"></div>
+    <div class="ar-reticle" aria-hidden="true"><span></span></div>
+
+    <section class="ar-summary" aria-live="polite">
+      <span id="ar-count" class="ar-count">Loading…</span>
+      <span id="ar-health" class="ar-health">checking</span>
+      <button id="ar-list" class="ar-list" type="button">All</button>
+    </section>
+
+    <div id="ar-labels" class="ar-labels"></div>
+
+    <p id="ar-message" class="ar-message" role="status"></p>
+
+    <div class="ar-dock">
+      <button id="ar-camera" class="ar-camera" type="button">Start camera</button>
+      <label class="ar-file" for="ar-file">
+        <span>Take snapshot</span>
+        <input id="ar-file" type="file" accept="image/*" capture="environment">
+      </label>
+      <span id="ar-mode" class="ar-mode">No camera</span>
+    </div>
+  </main>
+
+  <dialog id="ar-dialog" class="ar-dialog" aria-labelledby="ar-dialog-title">
+    <div class="diag-head">
+      <div>
+        <p id="ar-dialog-kicker" class="diag-kicker">Component diagnostics</p>
+        <h1 id="ar-dialog-title">Component</h1>
+        <p id="ar-dialog-subtitle" class="diag-subtitle"></p>
+      </div>
+      <button id="ar-dialog-close" class="diag-close" type="button" aria-label="Close diagnostics">×</button>
+    </div>
+    <div id="ar-dialog-body" class="diag-body"></div>
+    <div class="diag-actions">
+      <button id="ar-dialog-refresh" class="ar-refresh" type="button">Refresh readings</button>
+      <span id="ar-dialog-updated" class="hint"></span>
+    </div>
+  </dialog>
+
+  <footer class="ar-footer">
+    <span>Served on your local network. No cloud, account or telemetry.</span>
+    <span>Network HUD, not physical geolocation.</span>
+  </footer>
+
+  <script src="../ar.js" defer></script>
+</body>
+</html>

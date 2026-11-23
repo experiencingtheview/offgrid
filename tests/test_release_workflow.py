@@ -1,8 +1,10 @@
 """The release the website links to is built, checked and published by CI."""
 
+import hashlib
 import importlib.util
 import re
 import unittest
+import zipfile
 
 from pathlib import Path
 
@@ -129,6 +131,24 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn(f'href="/{ASSET}"', page)
         self.assertTrue((ROOT / "public" / ASSET).is_file(), ASSET)
         self.assertTrue((ROOT / "public" / "SHA256SUMS").is_file(), "SHA256SUMS")
+
+    def test_the_site_archive_fits_the_upload_limit(self):
+        # The Sites uploader rejects a file over 10 MiB.  The portable builder
+        # stores members uncompressed, so the site copy is repackaged with
+        # deflate; the contents and install manifest must stay identical.
+        site_zip = ROOT / "public" / ASSET
+        self.assertLessEqual(
+            site_zip.stat().st_size,
+            10 * 1024 * 1024,
+            "the Sites uploader rejects site files over 10 MiB",
+        )
+        with zipfile.ZipFile(site_zip) as archive:
+            self.assertIsNone(archive.testzip())
+        digest = hashlib.sha256(site_zip.read_bytes()).hexdigest()
+        checksums = (ROOT / "public" / "SHA256SUMS").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn(f"{digest}  {ASSET}", checksums)
 
     def test_the_version_is_declared_once(self):
         pyproject = PYPROJECT.read_text(encoding="utf-8")
