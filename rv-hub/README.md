@@ -1,0 +1,269 @@
+# RV Hub
+
+A local-first control surface and small API for an RV's house systems: power,
+water, climate, entry security, communications, coach devices, vehicle status
+and an audit log. It works with or without shore power and has explicit
+boondock and generator profiles.
+
+The current build is **simulated telemetry** unless a hardware adapter is
+configured. No RV controller, relay board, or communications terminal was
+supplied, so the default build cannot operate real hardware. The server-side
+adapter is the integration boundary; see [Hardware integration](#hardware-integration).
+
+## Run it
+
+Requires Node 20 or newer. There are no npm dependencies and no build step.
+
+```console
+cd rv-hub
+node server.mjs
+```
+
+Open <http://127.0.0.1:8787>. The server serves the page and the state/action
+API. It binds to loopback only; this build has no TLS.
+
+Options:
+
+```console
+RV_HUB_PORT=8788 RV_HUB_DATA=/var/lib/rv-hub RV_HUB_TOKEN='long-random-token' node server.mjs
+```
+
+- `RV_HUB_PORT` defaults to `8787`.
+- `RV_HUB_DATA` is the directory containing `state.json`; it defaults to
+  `rv-hub/data`.
+- `RV_HUB_HOST` accepts `127.0.0.1`, `localhost` or `::1`. A non-loopback bind
+  is refused; add TLS and an authenticated reverse proxy first. Loopback
+  `Host` headers are accepted on any local port, so an SSH forward such as
+  `ssh -L 9000:127.0.0.1:8787` works without rewriting the browser URL.
+- `RV_HUB_TOKEN` optionally locks `/api/health`, `/api/state` and
+  `/api/action`. The browser asks for the credential and keeps it in
+  `sessionStorage` for that tab only, with an in-memory fallback when storage
+  is disabled. Liveness checks must send the credential.
+- `RV_HUB_PIN` optionally locks the same API routes with a 4-12 digit PIN
+  instead of a token. Configure a token or a PIN, not both; startup refuses
+  both so a short PIN cannot weaken a long token. A PIN is convenient for a
+  trusted local browser, but a long token is preferable when access is
+  forwarded or shared.
+- Repeated wrong credentials are throttled: after five failures in a minute
+  from one client the API returns `429` with `Retry-After` for 30 seconds.
+- `RV_HUB_TRUST_PROXY=1` uses the first `X-Forwarded-For` address as the throttle
+  key. Enable it only when a trusted reverse proxy overwrites that header;
+  otherwise clients could choose their own throttle bucket.
+- `RV_HUB_PUBLIC_ORIGIN` optionally trusts one public hostname, for example
+  `https://hub.example.com`, when a TLS reverse proxy preserves that public
+  `Host`; writes must also send that exact `Origin`. It requires a token or PIN
+  and is refused without one. Leave it unset for direct loopback or
+  SSH-forwarded access.
+- With neither variable set, the loopback demo remains unauthenticated. The
+  HTML/CSS/JS shell and its unlock prompt stay public so the browser can ask
+  for a credential; every API route is protected once one is configured.
+- `RV_HUB_ADAPTER_URL` points at a hardware adapter that implements the
+  telemetry contract. `RV_HUB_ADAPTER_TOKEN` is sent as a Bearer token to that
+  adapter. `RV_HUB_ADAPTER_MODULE` can instead point at a local ES module that
+  exports `createAdapter()` or a default factory. Relative module paths resolve
+  from `rv-hub/`. Without either setting the demo adapter leaves the simulator
+  active.
+- `RV_HUB_ADAPTER_TIMEOUT_MS` bounds each adapter read/write/close call
+  (default `5000`).
+
+The browser uses the server as the source of truth and falls back to local
+browser state only if the server is unavailable. State is persisted to
+`rv-hub/data/state.json`; the browser can also be used as a standalone demo.
+
+## What is here
+
+- **Power:** battery state of charge, solar, load, net flow and runtime; shore,
+  generator and inverter controls; auto, shore, boondock and generator profiles
+  (auto owns generator starts/stops; manual generator control is available in
+  boondock or generator mode); low-battery generator start/stop; battery, fuel
+  and charge limits; automatic load shedding that keeps the single-zone all-off
+  behavior, sheds lower-priority climate zones first when multiple are active,
+  and drops all HVAC and AC outlets on a low battery.
+- **Water:** fresh, grey and black tank levels and gallons; individual fresh,
+  city, grey and black valves; pump, water heater and simulated dump controls;
+  an emergency shutoff that closes the pump and all valves and blocks dumps;
+  fresh draw and grey fill; city-water as an alternate heater supply; propane
+  and generator fuel. Closing the last supply stops the heater instead of
+  letting it run dry.
+- **Climate:** independent living-area (cabin), bedroom and garage zones with
+  their own inside temperature, target, auto/heat/cool/fan/off mode and load
+  priority; outside temperature; AC-power availability; a zone summary and zone
+  tabs. The default leaves only the living area active. With one active zone,
+  the original all-off overload behavior is preserved. With multiple zones,
+  overload shedding drops lower-priority climate zones first, then drops the AC
+  outlets before the last remaining zone, keeping the highest-priority zone
+  whenever its load plus base load fits the supply. A low battery ignores
+  priority and sheds every active zone. Changing a zone's rank swaps it with the
+  displaced zone. Heating is inhibited below 5% propane instead of running a dry
+  furnace.
+- **Vehicle:** engine start/stop with parking-brake, leveling-jack and
+  slide-out interlocks, coolant
+  temperature, chassis fuel, odometer, 12 V battery and alternator contribution.
+- **Security:** disarmed, perimeter and night modes; entry, interior and storage
+  zones with their own sensor state; entry, lock, motion and storage status;
+  latched alarm, siren silence, lock control and demo sensor checks. Zone
+  changes require explicit confirmation.
+- **Communications:** Starlink, LTE, camp Wi-Fi and VHF status; primary-link
+  selection; local check-in log; a local outbox for drafting messages. Drafts
+  are stored in the hub state and are never transmitted.
+- **Coach:** leveling jacks, slide-out, parking-brake interlock, tire pressures,
+  cabin and porch lights, vent fan and awning.
+- **Safety:** independent smoke, carbon-monoxide, propane-leak and water-leak
+  status. The hub only reports these sensors; it cannot silence or reset them.
+  Until a sensor feed marks a sensor connected, the panel says `Not connected`
+  and raises a warning rather than claiming an all-clear. A feed that stops
+  refreshing for two minutes fails closed.
+- **Audit:** recent events, active alerts and a settings dialog for battery
+  capacity, tank and fuel capacity, charge limits, inverter limit and load
+  shedding.
+
+## Safety boundaries
+
+This is a monitoring and convenience layer, not a safety-rated controller. Keep
+physical smoke, CO, propane and fire alarms independent of this hub. Do not use
+it as the only way to call for help. The demo interlocks prevent obviously bad
+combinations (shore plus generator, a dry water heater, a depleted inverter),
+but they are not a substitute for fuses, breakers, transfer switches, and
+hardware interlocks.
+
+The server rejects unrecognized `Host` headers as well as cross-origin API
+writes, and serves only an explicit static file list. A non-loopback host is
+accepted only when `RV_HUB_PUBLIC_ORIGIN` names that exact origin. This blocks
+DNS-rebinding requests. The listener itself remains loopback-only. Do not put
+it on an untrusted network until you add TLS and a reviewed reverse proxy; an
+access credential alone is not a substitute for transport encryption.
+
+## Hardware integration
+The browser never talks to a relay. To connect the hub:
+
+1. Implement a server-side adapter that matches the interface in
+   `js/adapter.js`: `{ name, read(): Promise<TelemetrySnapshot|null>,
+   write(action, state), close?() }`. A hardware adapter must return an object;
+   only the demo adapter returns `null` and sets `simulated: true`. Leave
+   `simulated` unset on a hardware adapter. `read()` may return only readings and
+   actuator feedback listed in `TELEMETRY_KEYS` and the top-level `propanePct`
+   reading. It cannot change settings, capacities, security alarm state, the
+   event log, commands or user choices. For climate, it accepts `outsideF` and
+   each zone's `insideF`; zone modes, targets and priorities stay with the hub.
+   Reading values must use the same JSON types as the hub state: finite numbers,
+   booleans, the enum strings below, and objects with known fields. Numeric
+   strings, unknown keys and malformed nested values are ignored. A lone safety
+   alarm is still displayed, but the safety group needs all four boolean alarm
+   values before it is live and can unlock commands.
+   - `security.door`: `closed` or `open`; `coach.jacks`: `retracted` or
+     `extended`; `coach.slideOut`: `in` or `out`.
+   - `water.valves`: boolean fields `fresh`, `city`, `grey`, `black`.
+   - `coach.tires`: numeric fields `frontLeft`, `frontRight`, `rearLeft`,
+     `rearRight`.
+   - `comms.links`: keys `starlink`, `cellular`, `wifi`, `radio`; each value can
+     contain `online` (boolean), `quality` (number 0-4) and `dataGb` (number).
+   - `climate.zones`: keys `cabin`, `bedroom`, `garage`; only `{ insideF: number }`
+     is read.
+   A group is complete only when every reading listed for that group is present
+   and valid. A group with only some readings is partial and keeps commands
+   locked. The complete snapshot must include every group and `propanePct`.
+2. Point `RV_HUB_ADAPTER_URL` at the adapter's HTTP endpoint,
+   `RV_HUB_ADAPTER_MODULE` at a local module exporting `createAdapter()` or a
+   default factory, or pass a custom adapter object to
+   `createHub({ adapter })` in your own server entry point. The server validates
+   that the adapter has a non-empty name, `read()`, `write()`, an optional
+   `close()`, and an optional boolean `simulated` marker before starting.
+   The built-in HTTP adapter sends `POST { action }` to the same URL for
+   commands, so the endpoint must implement both `GET` telemetry and `POST`
+   commands. A custom adapter can provide its own write path.
+   The HTTP adapter sends only the action by default; set `includeState: true`
+   when constructing it if the controller needs the reduced state argument. An
+   optional `close()` is called
+   when the hub shuts down so serial ports and sockets can be released.
+3. Map each `reduce()` action to an allow-listed command on the controller. Do
+   not expose arbitrary register or URL writes through the HTTP action API.
+4. Enforce source interlocks and safe defaults in the adapter/server, not only
+   in the UI. In particular, never energize shore and generator inputs together,
+   never run a water heater without water, and fail safe on stale telemetry.
+   Safety feeds carry actual boolean alarm values, never a timestamp alone. The
+   server stamps receipt time for each reported value; reports expire after two
+   minutes without a fresh value, returning to `Not connected` and raising the
+   warning again.
+5. Keep a local physical emergency stop independent of the hub. With an adapter
+   configured, the hub reads telemetry instead of running the simulated
+   `tick()`, and the UI marks the adapter live from the health response.
+
+When an adapter is active, a failed or empty read leaves the last state in place
+but still ages safety feeds and latched alarms; it never silently substitutes
+simulated telemetry for a live controller. The UI shows `ADAPTER STALE` until a
+reading arrives, and the server rejects commands with HTTP 503 while telemetry is
+missing or older than 15 seconds. An empty `{}` response does not count as fresh.
+The UI marks panels whose groups are not reporting as `no live data` and the
+server keeps all commands locked until every telemetry group, including
+`propanePct`, reports. The safety group unlocks only when all four alarm values
+are present. If `/api/health` fails, the UI treats telemetry as unavailable and
+keeps commands locked. The demo sensor buttons are disabled in adapter mode.
+
+The API is intentionally small:
+
+- `GET /api/health` — liveness, schema and one `telemetry` object with
+  `simulated`, `adapter`, `lastReadAt`, `error`, `stale`, `groups` and
+  `complete`; protected when a credential is configured.
+- `GET /api/state` — canonical state; protected when a credential is configured.
+- `POST /api/action` — one validated action, JSON body, same-origin.
+
+Send a configured token or PIN as `Authorization: Bearer <credential>` or as
+the `x-rv-hub-token` header. A missing or wrong credential returns `401` with a
+Bearer challenge; repeated failures return `429` with `Retry-After`. A
+loopback `Host` on any port is accepted. A public proxy `Host` is accepted only
+when its hostname matches `RV_HUB_PUBLIC_ORIGIN`; writes must send that exact
+public `Origin`. All other non-loopback hosts are rejected before
+authentication. Only one credential type can be configured at a time.
+
+Actions are defined by `ACTION_TYPES` in `js/model/core.js` and re-exported by
+`js/state.js`. State is stored server-side and written atomically; the data file
+is mode `0600` where the OS supports it. Actions that move jacks or a slide,
+dump a tank, change a demo safety sensor, disarm security, toggle the entry lock,
+start the vehicle engine or generator, apply the emergency water shutoff, set the parking
+brake or a water valve, or reset the hub require an explicit confirmation field
+in addition to the same-origin check. `POST /api/action` accepts an optional
+`requestId`; the browser sends a new one for every command. A repeated ID
+returns the current state without re-applying the action. If the adapter write
+fails or times out, the outcome is marked unknown and the same ID is refused
+with HTTP 502 instead of being delivered again. Adapters should treat
+`action.requestId` as an idempotency key as well. Outcomes are persisted to
+`data/commands.json`; an interrupted `pending` command is treated as unknown on
+restart, and `hub.close()` returns `false` if adapter teardown fails.
+These are demo controls, not a substitute for physical switches and interlocks.
+
+## Verify it
+
+```console
+node --test tests/state.test.mjs tests/server.test.mjs tests/ui.test.mjs tests/adapter.test.mjs tests/telemetry.test.mjs
+```
+
+The tests cover persistence, source interlocks, battery depletion, tank limits,
+climate zones, vehicle/engine limits, water valves and emergency shutoff, load
+shedding, security zones, communications drafts, coach parking-brake interlocks,
+independent safety alerts, safety-value timestamping and stale feeds, tire and battery limits, malformed
+API requests, cross-origin and non-loopback Host rejection, request idempotency,
+optional token/PIN auth, read-only telemetry merging, provenance, telemetry-state validation, CSS/DOM wiring, and static-file isolation.
+
+## Layout
+
+```console
+rv-hub/
+  index.html         utilitarian control surface
+  styles.css         responsive instrument-panel styling
+  js/state.js        public control-model facade
+  js/model/core.js   constants, defaults, helpers, events, safety refresh
+  js/model/normalize.js  persisted-state normalization and migration
+  js/model/alerts.js derived power/HVAC/alerts/security state
+  js/model/tick.js   simulated thermal, water, power and vehicle dynamics
+  js/model/actions.js validated reducers for every action
+  js/model/format.js watt/runtime/gallon formatting
+  js/adapter.js      server-side hardware adapter contract and HTTP adapter
+  js/adapter-loader.js local module loader for in-process controllers
+  js/dom.js          shared DOM lookup helper
+  js/telemetry.js    browser telemetry validation and provenance state
+  js/app.js          browser transport, persistence and interaction dispatch
+  js/render.js       DOM rendering and focus retention for every panel
+  server.mjs         loopback HTTP server, persistence, auth and API
+  tests/             node:test suites
+  data/              generated state, ignored by git
+```

@@ -1,0 +1,471 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#101713" />
+    <meta
+      name="description"
+      content="Local-first RV systems hub for power, water, climate, security and communications."
+    />
+    <title>RV Hub — OffGrid One</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to controls</a>
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="brand-block">
+          <div class="brand-mark" aria-hidden="true">RV</div>
+          <div>
+            <h1>RV Hub</h1>
+            <p id="rig-name">OffGrid One</p>
+          </div>
+        </div>
+        <div class="status-cluster" aria-label="Hub status">
+          <span id="sim-badge" class="sim-badge" title="Telemetry is simulated until a hardware adapter is connected">SIMULATED</span>
+          <span id="transport-status" class="transport-status" role="status" aria-live="polite">Connecting…</span>
+          <time id="clock" class="clock">--:--</time>
+        </div>
+        <button
+          class="button button-quiet settings-button"
+          id="settings-button"
+          type="button"
+          data-action="open-settings"
+        >
+          Settings
+        </button>
+      </header>
+
+      <main id="main">
+        <section class="alert-panel" id="alert-panel" aria-labelledby="alerts-title" aria-live="polite">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">Attention</p>
+              <h2 id="alerts-title">Active alerts</h2>
+            </div>
+            <span id="alert-count" class="count-badge">1</span>
+          </div>
+          <div id="alert-list" class="alert-list">
+            <p class="empty-state">Safety sensors not connected. Enable JavaScript for live status.</p>
+          </div>
+        </section>
+
+        <section class="mode-strip" aria-labelledby="mode-title">
+          <div>
+            <p class="eyebrow">Operating profile</p>
+            <h2 id="mode-title">Power mode</h2>
+          </div>
+          <div class="segmented" role="group" aria-label="Power mode">
+            <button type="button" class="segment" data-mode="auto">Auto</button>
+            <button type="button" class="segment" data-mode="shore">Shore</button>
+            <button type="button" class="segment" data-mode="boondock">Boondock</button>
+            <button type="button" class="segment" data-mode="generator">Generator</button>
+          </div>
+          <p id="mode-note" class="mode-note">Auto selects available sources and protects the battery.</p>
+        </section>
+
+        <div class="dashboard-grid">
+          <section class="panel power-panel" data-telemetry-group="power" aria-labelledby="power-title">
+            <div class="panel-heading">
+              <div>
+                <p class="eyebrow">Energy</p>
+                <h2 id="power-title">Power</h2>
+              </div>
+              <span id="power-source" class="pill">--</span>
+            </div>
+            <div class="power-main">
+              <div class="battery-cluster">
+                <div
+                  id="battery-ring"
+                  class="battery-ring"
+                  role="img"
+                  aria-label="Battery state of charge"
+                >
+                  <div class="battery-core">
+                    <strong id="battery-pct">--</strong>
+                    <span>%</span>
+                  </div>
+                </div>
+                <p class="small-copy"><span id="battery-kwh">-- kWh</span> usable</p>
+              </div>
+              <div class="power-metrics">
+                <div class="metric">
+                  <span>Solar</span>
+                  <strong id="solar-w">--</strong>
+                </div>
+                <div class="metric">
+                  <span>Load</span>
+                  <strong id="load-w">--</strong>
+                </div>
+                <div class="metric">
+                  <span>Battery flow</span>
+                  <strong id="net-w">--</strong>
+                </div>
+                <div class="metric">
+                  <span>Runtime</span>
+                  <strong id="runtime">--</strong>
+                </div>
+                <div class="metric">
+                  <span>Battery temp</span>
+                  <strong id="battery-temp">--</strong>
+                </div>
+              </div>
+            </div>
+            <p id="power-note" class="inline-note"></p>
+            <div class="control-grid three">
+              <button class="control" id="shore-toggle" type="button" data-action="toggle-shore" aria-pressed="false">
+                <span>Shore</span>
+                <strong id="shore-state">Off</strong>
+              </button>
+              <button class="control" id="generator-toggle" type="button" data-action="toggle-generator" aria-pressed="false">
+                <span>Generator</span>
+                <strong id="generator-state">Off</strong>
+              </button>
+              <button class="control" id="inverter-toggle" type="button" data-action="toggle-inverter" aria-pressed="true">
+                <span>Inverter</span>
+                <strong id="inverter-state">On</strong>
+              </button>
+            </div>
+          </section>
+
+          <section class="panel water-panel" data-telemetry-group="water" aria-labelledby="water-title">
+            <div class="panel-heading">
+              <div>
+                <p class="eyebrow">Water</p>
+                <h2 id="water-title">Tanks</h2>
+              </div>
+              <span id="water-pump-pill" class="pill">Pump on</span>
+            </div>
+            <div class="tank-list">
+              <div class="tank-row">
+                <div class="tank-label"><span>Fresh</span><strong id="fresh-text">--</strong></div>
+                <div class="bar-track"><span id="fresh-bar" class="bar bar-fresh"></span></div>
+              </div>
+              <div class="tank-row">
+                <div class="tank-label"><span>Grey</span><strong id="grey-text">--</strong></div>
+                <div class="bar-track"><span id="grey-bar" class="bar bar-grey"></span></div>
+              </div>
+              <div class="tank-row">
+                <div class="tank-label"><span>Black</span><strong id="black-text">--</strong></div>
+                <div class="bar-track"><span id="black-bar" class="bar bar-black"></span></div>
+              </div>
+            </div>
+            <div class="resource-strip">
+              <div><span>Propane</span><strong id="propane-text">--</strong></div>
+              <div><span>Generator fuel</span><strong id="fuel-text">--</strong></div>
+            </div>
+            <p class="demo-label">Valves</p>
+            <div id="water-valves" class="valve-grid" aria-label="Water valves"></div>
+            <div class="control-grid two">
+              <button class="control" id="pump-toggle" type="button" data-action="toggle-pump" aria-pressed="true">
+                <span>Water pump</span>
+                <strong id="pump-state">On</strong>
+              </button>
+              <button class="control" id="heater-toggle" type="button" data-action="toggle-water-heater" aria-pressed="false">
+                <span>Water heater</span>
+                <strong id="heater-state">Off</strong>
+              </button>
+            </div>
+            <div class="button-row">
+              <button class="button button-quiet" type="button" data-action="dump-tank" data-tank="grey">Dump grey</button>
+              <button class="button button-quiet" type="button" data-action="dump-tank" data-tank="black">Dump black</button>
+            </div>
+            <button class="button button-danger water-shutoff-button" id="water-shutoff-button" type="button" data-action="set-water-shutoff" data-on="true">Emergency water shutoff</button>
+          </section>
+
+          <section class="panel climate-panel" data-telemetry-group="climate" aria-labelledby="climate-title">
+            <div class="panel-heading">
+              <div>
+                <p class="eyebrow">Living area</p>
+                <h2 id="climate-title">Climate</h2>
+              </div>
+              <span id="hvac-state" class="pill">Idle</span>
+            </div>
+            <div class="segmented compact climate-zone-tabs" id="climate-zone-tabs" role="group" aria-label="Climate zone">
+              <button type="button" class="segment" data-climate-zone="cabin">Living area</button>
+              <button type="button" class="segment" data-climate-zone="bedroom">Bedroom</button>
+              <button type="button" class="segment" data-climate-zone="garage">Garage</button>
+            </div>
+            <div class="climate-readout">
+              <div>
+                <span class="readout-label" id="climate-zone-name">Living area</span>
+                <strong id="inside-f">--</strong>
+              </div>
+              <div>
+                <span class="readout-label">Outside</span>
+                <strong id="outside-f">--</strong>
+              </div>
+              <div class="target-readout">
+                <span class="readout-label">Target</span>
+                <div class="target-controls">
+                  <button class="round-button" type="button" data-action="adjust-target" data-delta="-1" aria-label="Lower target temperature">−</button>
+                  <strong id="target-f">--</strong>
+                  <button class="round-button" type="button" data-action="adjust-target" data-delta="1" aria-label="Raise target temperature">+</button>
+                </div>
+              </div>
+            </div>
+            <div class="segmented compact" role="group" aria-label="Climate mode">
+              <button type="button" class="segment" data-climate="auto">Auto</button>
+              <button type="button" class="segment" data-climate="heat">Heat</button>
+              <button type="button" class="segment" data-climate="cool">Cool</button>
+              <button type="button" class="segment" data-climate="fan">Fan</button>
+              <button type="button" class="segment" data-climate="off">Off</button>
+            </div>
+            <p id="climate-priority-hint" class="zone-priority-hint">Load priority: when zones compete, P1 is kept longest; higher numbers shed first. AC outlets shed before the last zone; a low battery sheds all active zones. Changing a rank swaps the displaced zone.</p>
+            <div id="climate-zone-grid" class="climate-zone-grid" aria-label="All climate zones"></div>
+            <p id="climate-note" class="inline-note"></p>
+          </section>
+
+          <section class="panel security-panel" id="security-panel" data-telemetry-group="security" aria-labelledby="security-title">
+            <div class="panel-heading">
+              <div>
+                <p class="eyebrow">Entry and alarm</p>
+                <h2 id="security-title">Security</h2>
+              </div>
+              <span id="security-pill" class="pill">Disarmed</span>
+            </div>
+            <div class="security-status">
+              <div><span>Entry</span><strong id="door-state">--</strong></div>
+              <div><span>Lock</span><strong id="lock-state">--</strong></div>
+              <div><span>Motion</span><strong id="motion-state">--</strong></div>
+              <div><span>Storage</span><strong id="storage-state">--</strong></div>
+            </div>
+            <div class="segmented compact" role="group" aria-label="Arm security">
+              <button type="button" class="segment" data-security="disarmed">Disarm</button>
+              <button type="button" class="segment" data-security="perimeter">Perimeter</button>
+              <button type="button" class="segment" data-security="night">Night</button>
+            </div>
+            <div id="security-zones" class="security-zone-grid" aria-label="Monitored security zones"></div>
+            <div class="control-grid two">
+              <button class="control" id="lock-toggle" type="button" data-action="toggle-lock" aria-pressed="true">
+                <span>Entry lock</span>
+                <strong id="lock-control-state">Locked</strong>
+              </button>
+              <button class="control" id="siren-toggle" type="button" data-action="silence-siren" aria-pressed="false">
+                <span>Siren</span>
+                <strong id="siren-state">Silent</strong>
+              </button>
+            </div>
+            <p class="demo-label">Demo sensor check</p>
+            <div class="button-row">
+              <button class="button button-quiet" type="button" data-action="toggle-door-demo">Toggle door</button>
+              <button class="button button-quiet" type="button" data-action="toggle-motion-demo">Toggle motion</button>
+              <button class="button button-quiet" type="button" data-action="toggle-storage-demo">Toggle storage</button>
+            </div>
+            <p id="security-note" class="inline-note"></p>
+          </section>
+
+          <section class="panel comms-panel" data-telemetry-group="comms" aria-labelledby="comms-title">
+            <div class="panel-heading">
+              <div>
+                <p class="eyebrow">Links</p>
+                <h2 id="comms-title">Communications</h2>
+              </div>
+              <span id="comms-pill" class="pill">Primary online</span>
+            </div>
+            <div id="link-list" class="link-list"></div>
+            <div class="inline-field">
+              <label for="primary-link">Primary link</label>
+              <select id="primary-link">
+                <option value="starlink">Starlink</option>
+                <option value="cellular">LTE</option>
+                <option value="wifi">Camp Wi-Fi</option>
+                <option value="radio">VHF radio</option>
+              </select>
+            </div>
+            <div class="button-row">
+              <button class="button button-primary" type="button" data-action="check-in">Record check-in</button>
+              <span id="checkin-status" class="small-copy">No check-ins yet</span>
+            </div>
+            <p class="inline-note">Check-ins are recorded locally. This demo does not send messages or place calls.</p>
+            <p class="demo-label">Local outbox · never transmitted</p>
+            <div class="message-compose">
+              <div class="inline-field">
+                <label for="message-to">To (optional)</label>
+                <input id="message-to" maxlength="80" placeholder="Name or group" />
+              </div>
+              <div class="inline-field">
+                <label for="message-channel">Channel</label>
+                <select id="message-channel">
+                  <option value="starlink">Starlink</option>
+                  <option value="cellular">LTE</option>
+                  <option value="wifi">Camp Wi-Fi</option>
+                  <option value="radio">VHF radio</option>
+                </select>
+              </div>
+              <label class="message-label" for="message-text">Draft</label>
+              <textarea id="message-text" maxlength="280" rows="2" placeholder="Write a local draft. Nothing is sent."></textarea>
+              <button class="button button-quiet" type="button" data-action="queue-message">Save draft</button>
+            </div>
+            <div id="outbox-list" class="outbox-list" aria-live="polite"></div>
+          </section>
+
+          <section class="panel devices-panel" aria-labelledby="devices-title">
+            <div class="panel-heading">
+              <div>
+                <p class="eyebrow">12 V and coach</p>
+                <h2 id="devices-title">Devices</h2>
+              </div>
+            </div>
+            <div class="device-list">
+              <button class="device-row" type="button" data-action="toggle-device" data-device="cabinLights" aria-pressed="false">
+                <span>Cabin lights</span><strong id="device-cabinLights">Off</strong>
+              </button>
+              <button class="device-row" type="button" data-action="toggle-device" data-device="porchLight" aria-pressed="false">
+                <span>Porch light</span><strong id="device-porchLight">Off</strong>
+              </button>
+              <button class="device-row" type="button" data-action="toggle-device" data-device="ventFan" aria-pressed="false">
+                <span>Vent fan</span><strong id="device-ventFan">Off</strong>
+              </button>
+              <button class="device-row" type="button" data-action="toggle-device" data-device="awning" aria-pressed="false">
+                <span>Awning</span><strong id="device-awning">Retracted</strong>
+              </button>
+            </div>
+          </section>
+
+          <section class="panel coach-panel" id="coach-panel" data-telemetry-group="coach" aria-labelledby="coach-title">
+            <div class="panel-heading">
+              <div>
+                <p class="eyebrow">Chassis and coach</p>
+                <h2 id="coach-title">Coach</h2>
+              </div>
+              <span id="brake-pill" class="pill">Parking brake set</span>
+            </div>
+            <div class="coach-controls">
+              <div class="coach-state">
+                <span>Jacks</span>
+                <strong id="jacks-state">--</strong>
+              </div>
+              <div class="coach-state">
+                <span>Slide-out</span>
+                <strong id="slide-state">--</strong>
+              </div>
+            </div>
+            <div class="button-row">
+              <button class="button button-quiet" type="button" data-action="set-jacks" data-position="extended">Extend jacks</button>
+              <button class="button button-quiet" type="button" data-action="set-jacks" data-position="retracted">Retract jacks</button>
+              <button class="button button-quiet" type="button" data-action="set-slide-out" data-position="out">Extend slide</button>
+              <button class="button button-quiet" type="button" data-action="set-slide-out" data-position="in">Retract slide</button>
+              <button class="button button-quiet" type="button" data-action="set-parking-brake" data-brake="true">Set brake</button>
+              <button class="button button-quiet" type="button" data-action="set-parking-brake" data-brake="false">Release brake</button>
+            </div>
+            <p class="demo-label">Tire pressure · PSI</p>
+            <div class="tire-grid" aria-label="Tire pressures">
+              <div><span>Front L</span><strong id="tire-frontLeft">--</strong></div>
+              <div><span>Front R</span><strong id="tire-frontRight">--</strong></div>
+              <div><span>Rear L</span><strong id="tire-rearLeft">--</strong></div>
+              <div><span>Rear R</span><strong id="tire-rearRight">--</strong></div>
+            </div>
+            <p class="inline-note">Leveling and slide controls require the parking brake. Tire readings are simulated.</p>
+          </section>
+
+          <section class="panel vehicle-panel" id="vehicle-panel" data-telemetry-group="vehicle" aria-labelledby="vehicle-title">
+            <div class="panel-heading">
+              <div>
+                <p class="eyebrow">Chassis</p>
+                <h2 id="vehicle-title">Vehicle</h2>
+              </div>
+              <span id="vehicle-pill" class="pill">Engine off</span>
+            </div>
+            <div class="vehicle-grid">
+              <div><span>Engine</span><strong id="engine-state">Off</strong></div>
+              <div><span>Coolant</span><strong id="engine-temp">--</strong></div>
+              <div><span>Alternator</span><strong id="alternator-w">--</strong></div>
+              <div><span>Chassis fuel</span><strong id="chassis-fuel">--</strong></div>
+              <div><span>Odometer</span><strong id="odometer">--</strong></div>
+              <div><span>12 V battery</span><strong id="vehicle-battery">--</strong></div>
+            </div>
+            <div class="button-row">
+              <button class="button button-danger" type="button" data-action="set-engine" data-engine="true">Start engine</button>
+              <button class="button button-quiet" type="button" data-action="set-engine" data-engine="false">Stop engine</button>
+            </div>
+            <p class="inline-note">Engine start is simulated and requires the parking brake. Chassis fuel is separate from generator fuel.</p>
+          </section>
+
+          <section class="panel safety-panel" id="safety-panel" data-telemetry-group="safety" aria-labelledby="safety-title">
+            <div class="panel-heading">
+              <div>
+                <p class="eyebrow">Independent sensors</p>
+                <h2 id="safety-title">Safety</h2>
+              </div>
+              <span id="safety-pill" class="pill">Not connected</span>
+            </div>
+            <div class="safety-grid">
+              <div class="safety-state is-offline" id="safety-smoke"><span>Smoke</span><strong>Not connected</strong></div>
+              <div class="safety-state is-offline" id="safety-co"><span>Carbon monoxide</span><strong>Not connected</strong></div>
+              <div class="safety-state is-offline" id="safety-propaneLeak"><span>Propane leak</span><strong>Not connected</strong></div>
+              <div class="safety-state is-offline" id="safety-waterLeak"><span>Water leak</span><strong>Not connected</strong></div>
+            </div>
+            <p class="inline-note">These are independent safety sensors. The hub cannot silence or reset them; keep physical alarms and emergency communications installed.</p>
+          </section>
+
+          <section class="panel events-panel" aria-labelledby="events-title">
+            <div class="panel-heading">
+              <div>
+                <p class="eyebrow">Audit trail</p>
+                <h2 id="events-title">Recent events</h2>
+              </div>
+              <button class="button button-quiet" type="button" data-action="clear-events">Clear</button>
+            </div>
+            <ol id="event-list" class="event-list" aria-live="polite"></ol>
+          </section>
+        </div>
+
+        <footer class="footer">
+          <p id="telemetry-note">Local-first control surface. Data stays on this hub. Simulated telemetry until a hardware adapter is connected.</p>
+          <p class="footer-warning">Not a substitute for installed smoke, CO, propane and fire alarms, or emergency communications.</p>
+        </footer>
+      </main>
+    </div>
+
+    <dialog id="settings-dialog" class="settings-dialog" aria-labelledby="settings-title">
+      <form id="settings-form" method="dialog">
+        <div class="panel-heading">
+          <div>
+            <p class="eyebrow">Configuration</p>
+            <h2 id="settings-title">Hub settings</h2>
+          </div>
+          <button class="button button-quiet" type="button" data-action="close-settings">Close</button>
+        </div>
+        <div class="settings-grid">
+          <label>Battery bank (kWh)<input name="batteryKwh" type="number" min="2" max="40" step="0.5" required /></label>
+          <label>Fresh tank (gal)<input name="freshGal" type="number" min="5" max="100" step="1" required /></label>
+          <label>Grey tank (gal)<input name="greyGal" type="number" min="5" max="100" step="1" required /></label>
+          <label>Black tank (gal)<input name="blackGal" type="number" min="5" max="100" step="1" required /></label>
+          <label>Generator fuel (gal)<input name="fuelCapacityGal" type="number" min="2" max="100" step="1" required /></label>
+          <label>Solar array max (W)<input name="solarMaxW" type="number" min="0" max="5000" step="10" required /></label>
+          <label>Shore input limit (W)<input name="shoreLimitW" type="number" min="500" max="6000" step="100" required /></label>
+          <label>Charge limit (%)<input name="chargeLimitPct" type="number" min="50" max="100" step="1" required /></label>
+          <label>Max charge (W)<input name="maxChargeW" type="number" min="100" max="5000" step="50" required /></label>
+          <label>Inverter limit (W)<input name="inverterLimitW" type="number" min="500" max="6000" step="100" required /></label>
+          <label class="checkbox-field"><input name="loadShedding" type="checkbox" /> Automatic load shedding</label>
+        </div>
+        <p class="inline-note">Tank percentage readings are simulated. Capacity changes affect the gallons shown and generator fuel burn display.</p>
+        <div class="button-row end">
+          <button class="button button-danger" type="button" data-action="reset-hub">Reset demo</button>
+          <button class="button button-primary" type="submit">Save settings</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="auth-dialog" class="auth-dialog" aria-labelledby="auth-title">
+      <form id="auth-form" method="dialog">
+        <p class="eyebrow">Control plane</p>
+        <h2 id="auth-title">Hub locked</h2>
+        <p class="inline-note">The server requires its access token or PIN. The credential is kept in this browser tab only.</p>
+        <label class="auth-field">Access token or PIN<input id="auth-token" name="token" type="password" autocomplete="current-password" autocapitalize="none" spellcheck="false" required /></label>
+        <p id="auth-error" class="auth-error" role="alert"></p>
+        <div class="button-row end">
+          <button class="button button-quiet" type="button" data-action="close-auth">Cancel</button>
+          <button class="button button-primary" type="submit">Unlock hub</button>
+        </div>
+      </form>
+    </dialog>
+
+    <noscript>
+      <p class="noscript">RV Hub needs JavaScript for live controls. The server API remains available at <code>/api/state</code>.</p>
+    </noscript>
+    <script type="module" src="js/app.js"></script>
+  </body>
+</html>
