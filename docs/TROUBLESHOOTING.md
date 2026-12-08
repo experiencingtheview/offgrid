@@ -48,6 +48,23 @@ A 32-bit Android device is not supported. The 0.5B model is the practical
 choice below 6 GB of RAM; 3B needs about 6 GB. Keep Termux in the foreground
 and the screen on while the model downloads and while a reply is generated.
 
+To serve Studio to other devices on the same Wi-Fi, run the hub launcher after
+setup:
+
+```console
+sh scripts/termux_hub.sh
+```
+
+It creates a private access key, binds Studio to the LAN, requests a wake lock,
+and restarts Studio if it exits. It also pauses Studio at 20% battery or when
+the battery is hot, then tries to resume when charged or cooler; automatic
+resume depends on Android keeping Termux alive during the pause, so start the
+hub again after plugging in if it was stopped. `--status` shows the battery
+reading and any pause. This is the no-root, no-wipe path; no Google
+account, Play Store, or Google key is required. See
+[Run OffGrid as a phone hub with Termux](TERMUX_HUB.md) for the full setup and
+the checks that still have to be done on the device.
+
 ## The installed wheel builds an incomplete USB bundle
 
 This was a real defect before `0.1.0`: an installed wheel lacked `launch/`,

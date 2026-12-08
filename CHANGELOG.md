@@ -27,7 +27,21 @@ All notable changes to OffGrid are recorded here.
   filesystems without it.
   The shell launcher uses `llama-server` from `PATH` for explicit commands on
   Termux, and the README covers 64-bit ARM Linux devices and the unsupported
-  iOS/32-bit cases.
+  iOS/32-bit cases. A phone can also run as a keyed LAN hub:
+  `scripts/termux_hub.sh` keeps a private Studio key and state under
+  `$HOME/.offgrid/termux-hub`, binds Studio to the LAN, holds a Termux wake
+  lock, restarts Studio after an unexpected exit, tracks the Studio and model
+  processes with boot/start identity, and supports `--status` and `--stop`. A
+  battery/thermal guard reads Termux:API or Android power_supply state, pauses
+  Studio at 20% or 45 C, releases the wake lock while paused, resumes at 30% or
+  40 C, and reminds you to unplug near 80% while charging. Missing battery data
+  warns and leaves the hub running; the guard never treats an unknown reading as
+  healthy. Its parser and policy live in `scripts/termux_battery.py`, so the
+  shell launcher validates settings once and only consumes a state snapshot.
+  The no-root, no-wipe setup in
+  `docs/TERMUX_HUB.md` covers F-Droid/Termux installation without a Google
+  account, LAN and hotspot access, battery/always-on limits, and the checks
+  that still need real-device testing.
 - `offgrid training` is a configurable local training suite for selected
   software trees and this machine's hardware. It writes private setup and run
   reports, checks source inventory, Python syntax, optional tests, hardware,
