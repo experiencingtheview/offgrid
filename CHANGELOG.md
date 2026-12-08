@@ -88,6 +88,24 @@ All notable changes to OffGrid are recorded here.
   keep audio in a private temporary directory, and no speech model is bundled.
   `--listen` enables microphone input without spoken replies, and `/voice`
   toggles it inside a chat.
+- Site deployments now carry provenance. The staged bundle writes
+  `public/deployment.json` with the source commit, portable artifact SHA-256,
+  release deploy ID and UTC timestamp; the production Worker serves it from an
+  uncached `/version` endpoint. `scripts/check_site_deployment.py` compares
+  those fields and the live ZIP digest with the staged bundle after a deploy.
+- The site now publishes the portable ZIP under its SHA-256 as
+  `offgrid-portable-<sha256>.zip` and serves that file with a short, bounded
+  cache. `/offgrid-portable.zip` is an uncached compatibility redirect to the
+  current digest-named file. The page's marked download buttons point at the
+  digest-named file rendered with the page's displayed digest, so a page from
+  before a deploy gets `410` from the origin instead of receiving a different
+  build. The stable URL remains "latest" and is not covered by that page
+  binding. A missing or ambiguous manifest, or a missing current ZIP, makes the
+  page and stable link fail closed with `503`. The Worker hashes the live ZIP
+  bytes before serving them, so a correctly named but corrupt asset returns
+  `503` instead of mismatched bytes. The post-deploy checker verifies the page
+  digest and links, `SHA256SUMS`, the redirect target, the bounded cache and the
+  live bytes against the signed digest.
 - Signed portable releases: `offgrid-release.json` records the version, tag,
   creation time, artifact size and SHA-256, and the install-manifest digest;
   `offgrid-release.json.sig` is a detached Ed25519 signature over the exact
@@ -226,6 +244,20 @@ All notable changes to OffGrid are recorded here.
 
 ### Fixed
 
+- The post-deploy site check now verifies `offgrid-release.json` and its
+  detached Ed25519 signature against the public key pinned in
+  `offgrid/release_keys.py`, verifies the staged ZIP's bytes and install
+  manifest against that signed record, and requires the deployment record from
+  the bundle's verified assets directory to carry the signed manifest's
+  artifact digest before it contacts production.
+  A bundle whose ZIP, checksum and provenance agree with each other but were
+  not signed by the release key can no longer pass.
+- The site page and `SHA256SUMS` are served uncached, and the page resolves the
+  digest on every render. Previously a cached page could keep showing the
+  previous release's digest while the stable download link already served the
+  new file, so the advertised digest and the bytes could disagree for several
+  minutes after a deploy. Static assets keep their five-minute cache and the
+  digest-named ZIP uses a short cache that is not immutable.
 - The full-bundle builder now refuses to commit a staged build when a requested
   model or runtime is missing, leaving an existing destination untouched instead
   of replacing it with a partial bundle.
