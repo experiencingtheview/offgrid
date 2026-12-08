@@ -49,6 +49,9 @@ $Required = @(
     "launch\bootstrap.sh",
     "scripts\setup_usb.py",
     "scripts\termux_setup.sh",
+    "scripts\termux_hub.sh",
+    "scripts\termux_battery.py",
+    "docs\TERMUX_HUB.md",
     "scripts\windows_diagnostics.bat",
     "scripts\windows_diagnostics.ps1"
 )
@@ -73,6 +76,8 @@ try {
         "launch/offgrid.sh",
         "launch/offgrid.command",
         "scripts/termux_setup.sh",
+        "scripts/termux_hub.sh",
+        "scripts/termux_battery.py",
         "offgrid.pyz"
     )) {
         $entryName = "$($TopLevel[0].Name)/$relative"

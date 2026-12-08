@@ -34,7 +34,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from . import install_manifest, runtime_identity
-from ._bundle import assets_root as _assets_dir, package_root
+from ._bundle import MIN_ASSETS, assets_root as _assets_dir, package_root
 from .downloads import DownloadError, download as _verified_download, sha256_file
 from .hardware import ram_gb as _detected_ram_gb
 
@@ -1496,6 +1496,21 @@ def _run_main(argv: Optional[List[str]] = None) -> int:
     plan.append("offgrid/            the agent package (pure stdlib)")
     plan.append("launch/             start scripts for sh, .bat and .command")
     plan.append("OffGrid.*          double-click launchers at the top level")
+    for name in MIN_ASSETS:
+        if not name.startswith("scripts/"):
+            continue
+        source = bundle_assets / name
+        if not source.is_file():
+            continue
+        target_path = target / name
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target_path)
+    plan.append("scripts/            Termux and setup helpers")
+    docs = bundle_assets / "docs" / "TERMUX_HUB.md"
+    if docs.is_file():
+        (target / "docs").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(docs, target / "docs" / docs.name)
+        plan.append("docs/TERMUX_HUB.md  phone hub and battery notes")
 
     _restore_kept_downloads(staged, downloads)
 

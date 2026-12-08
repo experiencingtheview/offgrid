@@ -49,6 +49,11 @@ class PortableBuildTests(unittest.TestCase):
             self.assertTrue(pyz.is_file())
             with zipfile.ZipFile(bundle) as archive:
                 names = set(archive.namelist())
+                readme = archive.read(
+                    f"{portable.BUNDLE_PREFIX}/README-FIRST.txt"
+                ).decode("utf-8")
+            self.assertIn("termux_hub.sh", readme)
+            self.assertIn("docs/TERMUX_HUB.md", readme)
             prefix = portable.BUNDLE_PREFIX
             for name in (
                 f"{prefix}/README-FIRST.txt",
@@ -61,6 +66,9 @@ class PortableBuildTests(unittest.TestCase):
                 f"{prefix}/launch/offgrid.sh",
                 f"{prefix}/scripts/setup_usb.py",
                 f"{prefix}/scripts/termux_setup.sh",
+                f"{prefix}/scripts/termux_hub.sh",
+                f"{prefix}/scripts/termux_battery.py",
+                f"{prefix}/docs/TERMUX_HUB.md",
                 f"{prefix}/scripts/windows_diagnostics.ps1",
                 f"{prefix}/scripts/windows_diagnostics.bat",
             ):
@@ -112,6 +120,8 @@ class PortableBuildTests(unittest.TestCase):
                     "OffGrid.command",
                     "launch/offgrid.sh",
                     "launch/offgrid.command",
+                    "scripts/termux_hub.sh",
+                    "scripts/termux_battery.py",
                     "offgrid.pyz",
                 ):
                     info = archive.getinfo(f"{prefix}/{relative}")

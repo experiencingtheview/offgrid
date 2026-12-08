@@ -388,7 +388,15 @@ cd ~/storage/downloads/offgrid-0.1.0
 sh scripts/termux_setup.sh
 ```
 
-The script installs Termux's `python` and `llama-cpp` packages, then opens the same browser setup. Setup downloads only the model into the OffGrid folder and starts the native Android `llama-server`; it deliberately does not fetch the incompatible desktop engine. The 0.5B starter needs about 2 GB of RAM, and 3B needs about 6 GB. Keep Termux open and the screen on during the first download. Inference is CPU-only, so expect phone-speed output rather than laptop speed. If the browser does not open automatically, copy the printed `http://127.0.0.1:...` address into Chrome.
+The script installs Termux's `python` and `llama-cpp` packages, then opens the same browser setup. Setup downloads only the model into the OffGrid folder and starts the native Android `llama-server`; it deliberately does not fetch the incompatible desktop engine. The 0.5B starter needs about 2 GB of RAM, and 3B needs about 6 GB. Keep Termux open and the screen on during the first download. Inference is CPU-only, so expect phone-speed output rather than laptop speed. If the browser does not open automatically, copy the printed `http://127.0.0.1:...` address into the phone's browser.
+
+To keep the phone running as a keyed hub for other devices on the same Wi-Fi, start it with:
+
+```console
+sh scripts/termux_hub.sh
+```
+
+It creates a private key under `$HOME/.offgrid/termux-hub`, binds Studio to the LAN, requests a Termux wake lock, and restarts Studio if it exits. It also watches Android battery state and pauses Studio at 20% or when the battery is hot, then tries to resume when charged or cooler (automatic resume depends on Android keeping Termux alive during the pause), so the phone can carry a short power cut without a UPS. Use `--status` and `--stop` to manage it. This is the no-root, no-wipe path: no bootloader unlock, custom ROM, Google account, Play Store, or Google key is needed. See [Run OffGrid as a phone hub with Termux](docs/TERMUX_HUB.md) for the F-Droid/Termux setup, LAN access, key handling, always-on limits, and the checks that still have to be done on the actual phone.
 
 For a 64-bit ARM Linux device with glibc, such as Raspberry Pi OS 64-bit or Ubuntu/Debian ARM64, use the normal Linux `OffGrid.sh` launcher. The pinned ARM64 engine does not run on 32-bit systems. iOS does not provide this Python/llama.cpp runtime; use the **Phone** button in Studio to reach a model running on another machine on your LAN.
 
