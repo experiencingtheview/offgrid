@@ -1,0 +1,654 @@
+#!/usr/bin/env sh
+# Run OffGrid Studio as a keyed LAN hub inside Termux on Android.
+#
+# This is the no-root, no-wipe path: it installs nothing system-wide, does not
+# unlock the bootloader or flash a ROM, and needs no Google account. It keeps
+# Studio running on the phone for other devices on the same private network.
+set -eu
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+cd "$ROOT"
+
+PORT="${OFFGRID_HUB_PORT:-8099}"
+BATTERY_GUARD="${OFFGRID_HUB_BATTERY_GUARD:-1}"
+BATTERY_MIN="${OFFGRID_HUB_BATTERY_MIN:-20}"
+BATTERY_RESUME="${OFFGRID_HUB_BATTERY_RESUME:-30}"
+BATTERY_MAX="${OFFGRID_HUB_BATTERY_MAX:-80}"
+BATTERY_MAX_TEMP="${OFFGRID_HUB_MAX_TEMP_C:-45}"
+BATTERY_RESUME_TEMP="${OFFGRID_HUB_RESUME_TEMP_C:-40}"
+BATTERY_INTERVAL="${OFFGRID_HUB_BATTERY_INTERVAL:-60}"
+BATTERY_HELPER="$ROOT/scripts/termux_battery.py"
+BATTERY_WARNED=0
+BATTERY_NOTICE_SHOWN=0
+CHILD=""
+umask 077
+
+say() {
+  printf '%s\n' "$*"
+}
+
+die() {
+  printf 'OffGrid hub: %s\n' "$*" >&2
+  exit 2
+}
+
+guard_disabled() {
+  case "${BATTERY_GUARD:-}" in
+    0) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+usage() {
+  cat <<'EOF'
+Usage: sh scripts/termux_hub.sh [--status|--stop|--help]
+
+Run OffGrid Studio on this phone as a keyed hub for the local network. The
+script asks Termux for a wake lock and restarts Studio if it exits. A battery
+guard pauses Studio before the battery gets too low or hot, releases the wake
+lock while paused, and tries to resume when the phone is charged or cooler. If
+Android suspends Termux during a long pause, start the hub again. Leave Termux
+open and disable battery optimization for Termux if Android stops it.
+
+  --status   show whether the hub is running, where to reach it, and battery
+             state
+  --stop     stop the hub, Studio and the model server it started
+  --help     show this help
+
+Environment:
+  OFFGRID_HUB_PORT       Studio port (default 8099)
+  OFFGRID_HUB_STATE_DIR  private state directory
+                         (default $HOME/.offgrid/termux-hub)
+  OFFGRID_HUB_KEY_FILE   access-key file (default <state>/studio-key)
+  OFFGRID_HUB_BATTERY_GUARD
+                         set to 0 only to disable the battery/thermal guard
+                         (default 1)
+  OFFGRID_HUB_BATTERY_MIN
+                         pause at or below this battery level (default 20)
+  OFFGRID_HUB_BATTERY_RESUME
+                         resume at or above this level (default 30)
+  OFFGRID_HUB_BATTERY_MAX
+                         remind you to unplug at this level while charging;
+                         0 disables the notice (default 80)
+  OFFGRID_HUB_MAX_TEMP_C pause at or above this battery temperature
+                         (default 45)
+  OFFGRID_HUB_RESUME_TEMP_C
+                         remain paused until the battery cools to this
+                         temperature (default 40)
+  OFFGRID_HUB_BATTERY_INTERVAL
+                         seconds between guard checks (default 60)
+  OFFGRID_POWER_SUPPLY_PATH
+                         vendor directory to use instead of
+                         /sys/class/power_supply
+
+The battery guard uses Termux:API's termux-battery-status when available and
+falls back to Android's readable power_supply files. If neither exposes a
+battery, the hub warns once and keeps running without the guard; it never
+pretends a missing reading is healthy.
+
+The key is created on first start with mode 0600. Read it with:
+  cat "$HOME/.offgrid/termux-hub/studio-key"
+EOF
+}
+
+if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
+  usage
+  exit 0
+fi
+
+if [ -z "${HOME:-}" ]; then
+  die "HOME is not set; start this from Termux."
+fi
+
+BOOT_ID=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || true)
+[ -n "$BOOT_ID" ] || BOOT_ID=-
+
+STATE_DIR="${OFFGRID_HUB_STATE_DIR:-$HOME/.offgrid/termux-hub}"
+case "$STATE_DIR" in
+  /*)
+    ;;
+  *)
+    STATE_DIR="$ROOT/$STATE_DIR"
+    ;;
+esac
+
+KEY_FILE="${OFFGRID_HUB_KEY_FILE:-$STATE_DIR/studio-key}"
+case "$KEY_FILE" in
+  /*)
+    ;;
+  *)
+    KEY_FILE="$ROOT/$KEY_FILE"
+    ;;
+esac
+
+LOG="${OFFGRID_HUB_LOG:-$STATE_DIR/studio-hub.log}"
+case "$LOG" in
+  /*)
+    ;;
+  *)
+    LOG="$ROOT/$LOG"
+    ;;
+esac
+
+SUPERVISOR_PID_FILE="$STATE_DIR/supervisor.pid"
+CHILD_PID_FILE="$STATE_DIR/studio.pid"
+MODEL_PID_FILE="$STATE_DIR/llama.pid"
+WAKELOCK_FILE="$STATE_DIR/wakelock"
+PAUSE_FILE="$STATE_DIR/battery-pause"
+
+if [ -L "$STATE_DIR" ]; then
+  die "state directory is a symlink; remove it: $STATE_DIR"
+fi
+
+lan_ip() {
+  command -v python3 >/dev/null 2>&1 || return 0
+  python3 - <<'PY'
+import socket
+
+sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+try:
+    sock.connect(("10.255.255.255", 1))
+    address = sock.getsockname()[0]
+    if not address.startswith(("127.", "0.")):
+        print(address)
+except OSError:
+    pass
+finally:
+    sock.close()
+PY
+}
+
+show_url() {
+  ip=$(lan_ip || true)
+  if [ -n "$ip" ]; then
+    say "  open: http://$ip:$PORT"
+  else
+    say "  open: http://<this phone's Wi-Fi address>:$PORT"
+  fi
+  say "  key:  $KEY_FILE"
+}
+
+pid_start_time() {
+  stat=$(cat "/proc/$1/stat" 2>/dev/null) || return 1
+  rest=${stat##*) }
+  set -- $rest
+  [ "$#" -ge 20 ] || return 1
+  shift 19
+  printf '%s\n' "$1"
+}
+
+pid_alive() {
+  [ -n "${1:-}" ] || return 1
+  kill -0 "$1" 2>/dev/null || return 1
+  stat=$(cat "/proc/$1/stat" 2>/dev/null || true)
+  rest=${stat##*) }
+  case "$rest" in
+    Z*|z*) return 1 ;;
+  esac
+  return 0
+}
+
+# PID files carry pid, process start time and boot ID. A reboot or PID reuse
+# must never make --status or --stop trust an unrelated process.
+read_pid() {
+  [ -f "$1" ] || return 1
+  read -r pid start stored_boot extra < "$1" || return 1
+  case "$pid" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  [ -n "$start" ] && [ -n "$stored_boot" ] || return 1
+  [ "$stored_boot" = "$BOOT_ID" ] || return 1
+  current=$(pid_start_time "$pid" || true)
+  [ -n "$current" ] && [ "$current" = "$start" ] || return 1
+  printf '%s\n' "$pid"
+}
+
+write_pid() {
+  file="$1"
+  pid="$2"
+  start=$(pid_start_time "$pid" || true)
+  [ -n "$start" ] || return 1
+  tmp="$file.tmp.$$"
+  if printf '%s %s %s\n' "$pid" "$start" "$BOOT_ID" > "$tmp"; then
+    mv "$tmp" "$file"
+  else
+    rm -f "$tmp"
+    return 1
+  fi
+}
+
+live_pid() {
+  pid=$(read_pid "$1" || true)
+  [ -n "$pid" ] || return 1
+  pid_alive "$pid" || return 1
+  printf '%s\n' "$pid"
+}
+
+stop_pid() {
+  pid="${1:-}"
+  label="${2:-process}"
+  pid_alive "$pid" || return 0
+  say "Stopping $label (pid $pid)..."
+  kill "$pid" 2>/dev/null || true
+  waited=0
+  while pid_alive "$pid" && [ "$waited" -lt 5 ]; do
+    sleep 1
+    waited=$((waited + 1))
+  done
+  if pid_alive "$pid"; then
+    say "$label did not stop; sending SIGKILL."
+    kill -9 "$pid" 2>/dev/null || true
+  fi
+}
+
+acquire_wakelock() {
+  [ -f "$WAKELOCK_FILE" ] && return 0
+  if command -v termux-wake-lock >/dev/null 2>&1; then
+    if termux-wake-lock; then
+      if : > "$WAKELOCK_FILE" 2>/dev/null; then
+        chmod 600 "$WAKELOCK_FILE" 2>/dev/null || true
+      else
+        termux-wake-unlock 2>/dev/null || true
+        say "Warning: could not record the wake lock; Android may stop the hub when the screen sleeps."
+      fi
+    else
+      say "Warning: Termux could not acquire the wake lock; Android may stop the hub when the screen sleeps."
+    fi
+  else
+    say "Warning: termux-wake-lock is missing; Android may stop the hub when the screen sleeps."
+  fi
+}
+
+release_wakelock() {
+  [ -f "$WAKELOCK_FILE" ] || return 0
+  if command -v termux-wake-unlock >/dev/null 2>&1; then
+    termux-wake-unlock 2>/dev/null || true
+  fi
+  rm -f "$WAKELOCK_FILE"
+}
+
+probe_studio() {
+  command -v python3 >/dev/null 2>&1 || return 1
+  python3 - "$PORT" <<'PY' >/dev/null 2>&1
+import sys
+import urllib.request
+
+urllib.request.urlopen("http://127.0.0.1:%s/health" % sys.argv[1], timeout=2).read(64)
+PY
+}
+
+# The parser and policy live in scripts/termux_battery.py.  This shell keeps
+# only the state-file decisions around the helper's pipe-separated snapshot.
+battery_check() {
+  paused="${1:-0}"
+  BATTERY_CODE=0
+  if guard_disabled; then
+    BATTERY_CODE=12
+    BATTERY_REASON="battery guard disabled"
+    return 0
+  fi
+  BATTERY_PERCENT=""
+  BATTERY_STATUS=""
+  BATTERY_PLUGGED=""
+  BATTERY_TEMP=""
+  BATTERY_HEALTH=""
+  BATTERY_REASON=""
+  BATTERY_NOTICE=""
+  if ! command -v python3 >/dev/null 2>&1; then
+    BATTERY_CODE=12
+    BATTERY_REASON="python3 is unavailable"
+    return 0
+  fi
+  if [ ! -f "$BATTERY_HELPER" ]; then
+    BATTERY_CODE=12
+    BATTERY_REASON="battery helper is missing"
+    return 0
+  fi
+  output=$(python3 "$BATTERY_HELPER" check "$paused" "$BATTERY_GUARD" \
+    "$BATTERY_MIN" "$BATTERY_RESUME" "$BATTERY_MAX" \
+    "$BATTERY_MAX_TEMP" "$BATTERY_RESUME_TEMP" "$BATTERY_INTERVAL" \
+    2>/dev/null) || BATTERY_CODE=$?
+  if [ -z "$output" ]; then
+    BATTERY_CODE=12
+    BATTERY_REASON="battery guard returned no state"
+    return 0
+  fi
+  IFS='|' read -r BATTERY_PERCENT BATTERY_STATUS BATTERY_PLUGGED \
+    BATTERY_TEMP BATTERY_HEALTH BATTERY_REASON BATTERY_NOTICE <<EOF
+$output
+EOF
+}
+
+battery_summary() {
+  if [ -s "$PAUSE_FILE" ]; then
+    battery_check 1
+  else
+    battery_check 0
+  fi
+  if [ "$BATTERY_CODE" -eq 12 ]; then
+    if guard_disabled; then
+      say "  battery: guard disabled by OFFGRID_HUB_BATTERY_GUARD=0"
+    else
+      say "  battery: unavailable ($BATTERY_REASON)"
+      if [ -s "$PAUSE_FILE" ]; then
+        say "  guard:   paused: $(cat "$PAUSE_FILE")"
+        say "           battery reading unavailable; keeping the pause"
+      elif [ "$BATTERY_REASON" = "bad battery policy" ]; then
+        say "  guard:   disabled; correct the battery settings and restart"
+      else
+        say "  guard:   disabled; supply Termux:API or readable power_supply data"
+      fi
+    fi
+    return 0
+  fi
+  detail="${BATTERY_PERCENT:-?}%"
+  [ -z "$BATTERY_STATUS" ] || detail="$detail, $BATTERY_STATUS"
+  [ -z "$BATTERY_PLUGGED" ] || detail="$detail, $BATTERY_PLUGGED"
+  [ -z "$BATTERY_TEMP" ] || detail="$detail, ${BATTERY_TEMP} C"
+  [ -z "$BATTERY_HEALTH" ] || detail="$detail, health $BATTERY_HEALTH"
+  say "  battery: $detail"
+  if [ "$BATTERY_CODE" -eq 0 ] && [ -z "$BATTERY_TEMP" ]; then
+    say "  temperature: not exposed; low-battery guard only"
+  fi
+  [ -z "$BATTERY_NOTICE" ] || say "  charge:  $BATTERY_NOTICE"
+  if [ -s "$PAUSE_FILE" ]; then
+    say "  guard:   paused: $(cat "$PAUSE_FILE")"
+  elif [ "$BATTERY_CODE" -eq 10 ]; then
+    say "  guard:   would pause: $BATTERY_REASON"
+  else
+    say "  guard:   allows the hub"
+  fi
+}
+
+wait_for_safe() {
+  if guard_disabled; then
+    return 0
+  fi
+  while :; do
+    if [ -s "$PAUSE_FILE" ]; then
+      battery_check 1
+    else
+      battery_check 0
+    fi
+    case "$BATTERY_CODE" in
+      0)
+        if [ -s "$PAUSE_FILE" ]; then
+          say "Battery guard clear; resuming the hub."
+        fi
+        BATTERY_WARNED=0
+        BATTERY_LAST_REASON=""
+        BATTERY_NOTICE_SHOWN=0
+        rm -f "$PAUSE_FILE"
+        return 0
+        ;;
+      10)
+        if [ "$BATTERY_WARNED" -eq 0 ] || [ "$BATTERY_REASON" != "${BATTERY_LAST_REASON:-}" ]; then
+          say "Battery guard paused: $BATTERY_REASON"
+          BATTERY_WARNED=1
+          BATTERY_LAST_REASON="$BATTERY_REASON"
+        fi
+        printf '%s\n' "$BATTERY_REASON" > "$PAUSE_FILE" 2>/dev/null || true
+        # Studio may have exited while its model was still loading.  A paused
+        # hub must not leave that server running and draining the battery.
+        model=$(live_pid "$MODEL_PID_FILE" || true)
+        [ -z "$model" ] || stop_pid "$model" "the model server"
+        rm -f "$MODEL_PID_FILE"
+        release_wakelock
+        sleep "$BATTERY_INTERVAL"
+        ;;
+      12)
+        if [ -s "$PAUSE_FILE" ]; then
+          if [ "$BATTERY_WARNED" -eq 0 ]; then
+            say "Warning: battery guard unavailable while paused: $BATTERY_REASON"
+            say "Keeping the hub paused until a safe reading returns."
+            BATTERY_WARNED=1
+          fi
+          sleep "$BATTERY_INTERVAL"
+        else
+          if [ "$BATTERY_WARNED" -eq 0 ]; then
+            say "Warning: battery guard unavailable: $BATTERY_REASON"
+            say "The hub will keep running without battery protection."
+            BATTERY_WARNED=1
+          fi
+          rm -f "$PAUSE_FILE"
+          return 0
+        fi
+        ;;
+      *)
+        if [ -s "$PAUSE_FILE" ]; then
+          say "Warning: battery guard returned an unexpected state while paused; keeping the hub paused."
+          BATTERY_WARNED=1
+          sleep "$BATTERY_INTERVAL"
+        else
+          say "Warning: battery guard returned an unexpected state; continuing."
+          BATTERY_WARNED=1
+          rm -f "$PAUSE_FILE"
+          return 0
+        fi
+        ;;
+    esac
+  done
+}
+
+monitor_child() {
+  pid="$1"
+  if guard_disabled; then
+    return 0
+  fi
+  elapsed=0
+  tick=5
+  [ "$BATTERY_INTERVAL" -lt "$tick" ] && tick="$BATTERY_INTERVAL"
+  while pid_alive "$pid"; do
+    sleep "$tick"
+    pid_alive "$pid" || return 0
+    elapsed=$((elapsed + tick))
+    [ "$elapsed" -ge "$BATTERY_INTERVAL" ] || continue
+    elapsed=0
+    battery_check 0
+    if [ "$BATTERY_CODE" -eq 10 ]; then
+      printf '%s\n' "$BATTERY_REASON" > "$PAUSE_FILE" 2>/dev/null || true
+      say "Battery guard pausing the hub: $BATTERY_REASON"
+      current=$(live_pid "$CHILD_PID_FILE" || true)
+      if [ "$current" = "$pid" ]; then
+        stop_pid "$pid" "Studio"
+      else
+        say "Studio already exited; not signaling a reused pid."
+      fi
+      model=$(live_pid "$MODEL_PID_FILE" || true)
+      [ -z "$model" ] || stop_pid "$model" "the model server"
+      rm -f "$MODEL_PID_FILE"
+      release_wakelock
+      say "Wake lock released while the hub is paused."
+      return 0
+    fi
+    if [ "$BATTERY_CODE" -eq 12 ] && [ "$BATTERY_WARNED" -eq 0 ]; then
+      say "Warning: battery guard unavailable: $BATTERY_REASON"
+      BATTERY_WARNED=1
+    fi
+    if [ -n "$BATTERY_NOTICE" ] && [ "$BATTERY_NOTICE_SHOWN" -eq 0 ]; then
+      say "Charge notice: $BATTERY_NOTICE"
+      BATTERY_NOTICE_SHOWN=1
+    elif [ -z "$BATTERY_NOTICE" ]; then
+      BATTERY_NOTICE_SHOWN=0
+    fi
+  done
+}
+
+stop_all() {
+  supervisor=$(live_pid "$SUPERVISOR_PID_FILE" || true)
+  child=$(live_pid "$CHILD_PID_FILE" || true)
+  model=$(live_pid "$MODEL_PID_FILE" || true)
+  if [ -z "$supervisor$child$model" ]; then
+    say "OffGrid hub is not running."
+  else
+    [ -z "$supervisor" ] || stop_pid "$supervisor" "the hub supervisor"
+    [ -z "$child" ] || stop_pid "$child" "Studio"
+    [ -z "$model" ] || stop_pid "$model" "the model server"
+  fi
+  rm -f "$SUPERVISOR_PID_FILE" "$CHILD_PID_FILE" "$MODEL_PID_FILE" \
+    "$PAUSE_FILE"
+}
+
+case "${1:-}" in
+  --status)
+    supervisor=$(live_pid "$SUPERVISOR_PID_FILE" || true)
+    child=$(live_pid "$CHILD_PID_FILE" || true)
+    model=$(live_pid "$MODEL_PID_FILE" || true)
+    if [ -n "$supervisor" ]; then
+      say "OffGrid hub process is running (pid $supervisor)."
+      if probe_studio; then
+        say "  health: Studio responds on 127.0.0.1:$PORT."
+      else
+        say "  health: no response yet (Studio may be starting or failed)."
+      fi
+      show_url
+      [ -z "$child" ] || say "  studio: pid $child"
+      [ -z "$model" ] || say "  model:  pid $model"
+      battery_summary
+    elif [ -n "$child$model" ]; then
+      say "OffGrid hub supervisor is not running."
+      [ -z "$child" ] || say "  leftover Studio: pid $child"
+      [ -z "$model" ] || say "  leftover model server: pid $model"
+      say "Run --stop to clean up."
+    else
+      say "OffGrid hub is not running."
+      battery_summary
+    fi
+    exit 0
+    ;;
+  --stop)
+    stop_all
+    release_wakelock
+    exit 0
+    ;;
+  "")
+    ;;
+  *)
+    die "unknown option: $1 (try --help)"
+    ;;
+esac
+
+if [ -z "${TERMUX_VERSION:-}" ] && [ "${PREFIX:-}" != *com.termux* ]; then
+  die "run this inside Termux on Android, not in a desktop terminal."
+fi
+
+command -v python3 >/dev/null 2>&1 || die "Python is missing; run 'sh scripts/termux_setup.sh' first."
+[ -f "$ROOT/OffGrid.sh" ] || die "OffGrid.sh is missing; extract the whole OffGrid folder."
+[ -f "$BATTERY_HELPER" ] || die "battery helper is missing: $BATTERY_HELPER"
+
+case "$PORT" in
+  ''|*[!0-9]*)
+    die "OFFGRID_HUB_PORT must be a number."
+    ;;
+esac
+if [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then
+  die "OFFGRID_HUB_PORT must be between 1 and 65535."
+fi
+
+# The helper validates every battery setting once.  Keeping this as one call
+# avoids the launcher and the runtime parser disagreeing about a policy.
+if ! battery_error=$(python3 "$BATTERY_HELPER" validate \
+  "$BATTERY_GUARD" "$BATTERY_MIN" "$BATTERY_RESUME" "$BATTERY_MAX" \
+  "$BATTERY_MAX_TEMP" "$BATTERY_RESUME_TEMP" "$BATTERY_INTERVAL" 2>&1); then
+  die "${battery_error:-invalid battery settings}"
+fi
+
+for file in "$SUPERVISOR_PID_FILE" "$CHILD_PID_FILE" "$MODEL_PID_FILE"; do
+  pid=$(read_pid "$file" || true)
+  if [ -n "$pid" ] && pid_alive "$pid"; then
+    die "OffGrid hub or its child is already running (pid $pid). Use --status or --stop."
+  fi
+  rm -f "$file"
+done
+
+# A dead supervisor can leave its wake-lock marker behind. Release that stale
+# claim before the new supervisor acquires its own lock.
+release_wakelock
+rm -f "$PAUSE_FILE"
+
+mkdir -p "$STATE_DIR" "$(dirname "$KEY_FILE")" "$(dirname "$LOG")"
+chmod 700 "$STATE_DIR" 2>/dev/null || die "could not make the state directory private: $STATE_DIR"
+
+if [ -L "$KEY_FILE" ]; then
+  die "access key file is a symlink; remove it: $KEY_FILE"
+fi
+if [ -e "$KEY_FILE" ] && [ ! -f "$KEY_FILE" ]; then
+  die "access key path is not a regular file: $KEY_FILE"
+fi
+if [ ! -e "$KEY_FILE" ]; then
+  say "Creating a private Studio access key..."
+  python3 - "$KEY_FILE" <<'PY'
+import os
+import secrets
+import sys
+
+path = sys.argv[1]
+fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+with os.fdopen(fd, "w", encoding="utf-8") as handle:
+    handle.write(secrets.token_urlsafe(32) + "\n")
+PY
+fi
+chmod 600 "$KEY_FILE" || die "could not make the access key private: $KEY_FILE"
+[ -s "$KEY_FILE" ] || die "access key file is empty; remove it and start again: $KEY_FILE"
+
+touch "$LOG"
+chmod 600 "$LOG" 2>/dev/null || true
+write_pid "$SUPERVISOR_PID_FILE" "$$" || die "could not record the supervisor process."
+
+cleanup() {
+  trap - EXIT INT TERM HUP
+  child=$(read_pid "$CHILD_PID_FILE" || true)
+  if [ -z "$child" ] && [ -n "${CHILD:-}" ] && pid_alive "$CHILD"; then
+    child="$CHILD"
+  fi
+  [ -z "$child" ] || stop_pid "$child" "Studio"
+  model=$(read_pid "$MODEL_PID_FILE" || true)
+  [ -z "$model" ] || stop_pid "$model" "the model server"
+  release_wakelock
+  rm -f "$SUPERVISOR_PID_FILE" "$CHILD_PID_FILE" "$MODEL_PID_FILE" \
+    "$PAUSE_FILE"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM HUP
+
+say "Starting OffGrid Studio as a keyed LAN hub."
+show_url
+say "  log:  $LOG"
+say "Battery guard: pause at or below $BATTERY_MIN%, resume at $BATTERY_RESUME%, hot at $BATTERY_MAX_TEMP C."
+say "Leave Termux open. Disable battery optimization for Termux if Android stops it."
+say "Press Ctrl+C to stop; use --stop from another Termux session if needed."
+say
+
+while :; do
+  wait_for_safe
+  acquire_wakelock
+  rm -f "$CHILD_PID_FILE"
+  OFFGRID_MODEL_PID_FILE="$MODEL_PID_FILE" \
+    sh "$ROOT/OffGrid.sh" studio \
+      --host 0.0.0.0 \
+      --port "$PORT" \
+      --access-key-file "$KEY_FILE" \
+      --no-open >>"$LOG" 2>&1 &
+  CHILD=$!
+  write_pid "$CHILD_PID_FILE" "$CHILD" || die "could not record the Studio process."
+  monitor_child "$CHILD"
+  if wait "$CHILD"; then
+    status=0
+  else
+    status=$?
+  fi
+  CHILD=""
+  rm -f "$CHILD_PID_FILE"
+  # Studio can exit while its model server is still alive.  Keep that
+  # record so the next start reuses the server and --stop can still find it;
+  # remove it only when the model is already gone.
+  model=$(live_pid "$MODEL_PID_FILE" || true)
+  [ -n "$model" ] || rm -f "$MODEL_PID_FILE"
+  if [ -s "$PAUSE_FILE" ]; then
+    say "Hub paused for battery health: $(cat "$PAUSE_FILE")"
+    say "It will try to resume when the phone is charged or cooler; if Android stops Termux, start it again."
+    continue
+  fi
+  say "Studio exited (status $status); restarting in 5 seconds. Press Ctrl+C to stop."
+  sleep 5
+done

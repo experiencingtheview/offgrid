@@ -26,9 +26,13 @@ MIN_ASSETS = (
     "launch/python-tree-digests.txt",
     "scripts/setup_usb.py",
     "scripts/offline_release_server.py",
+    "scripts/termux_setup.sh",
+    "scripts/termux_hub.sh",
+    "scripts/termux_battery.py",
     "README.md",
     "LICENSE",
     "pyproject.toml",
+    "docs/TERMUX_HUB.md",
 )
 
 

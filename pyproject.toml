@@ -54,4 +54,5 @@ version = { attr = "offgrid.__version__" }
 [tool.setuptools.data-files]
 "share/offgrid" = ["README.md", "LICENSE", "pyproject.toml", "OffGrid.sh", "OffGrid.command", "OffGrid.bat"]
 "share/offgrid/launch" = ["launch/offgrid.sh", "launch/offgrid.command", "launch/offgrid.bat", "launch/bootstrap.sh", "launch/bootstrap.ps1", "launch/python-tree-digests.txt"]
-"share/offgrid/scripts" = ["scripts/setup_usb.py", "scripts/fetch_library.py", "scripts/demo.py", "scripts/sign_release.py", "scripts/verify_release.py", "scripts/offline_release_server.py", "scripts/windows_diagnostics.ps1", "scripts/windows_diagnostics.bat", "scripts/termux_setup.sh"]
+"share/offgrid/scripts" = ["scripts/setup_usb.py", "scripts/fetch_library.py", "scripts/demo.py", "scripts/sign_release.py", "scripts/verify_release.py", "scripts/offline_release_server.py", "scripts/windows_diagnostics.ps1", "scripts/windows_diagnostics.bat", "scripts/termux_setup.sh", "scripts/termux_hub.sh", "scripts/termux_battery.py"]
+"share/offgrid/docs" = ["docs/TERMUX_HUB.md"]

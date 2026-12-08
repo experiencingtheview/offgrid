@@ -1,0 +1,334 @@
+# Run OffGrid as a phone hub with Termux
+
+This path turns an Android phone into a small OffGrid server for other devices
+on the same private network. It is the no-root, no-wipe path: it is for a phone
+that has been factory reset, has no Google account, and should not be rooted,
+unlocked, flashed, or wiped again.
+
+Termux is a normal Android app. Installing it does not modify the system
+partition. OffGrid stays inside the Termux home or the extracted portable
+folder. No Google account, Play Store, Play Services, or Google API key is
+needed.
+
+> The hub is keyed Studio over plain HTTP on the local network. The key protects
+> the sign-in and API, but it does **not** encrypt traffic. Use a trusted Wi-Fi
+> network, do not forward the port from your router, and stop the hub when you
+> are finished.
+
+## What you need
+
+- A 64-bit Android phone. OffGrid's local engine does not support 32-bit
+  Android.
+- The 0.5B starter model is the practical choice with 2–4 GB of RAM. The 3B
+  model needs roughly 6 GB.
+- Termux installed from **F-Droid**, not the outdated Play Store build.
+- The OffGrid portable ZIP, or a source checkout, on the phone.
+- The phone and the device you will use to reach it on the same Wi-Fi, or the
+  other device connected to the phone's hotspot.
+
+## 1. Install Termux without Google services
+
+1. On another computer, download the F-Droid APK from <https://f-droid.org/>.
+   Copy it to the phone with a USB cable or an SD card.
+2. On the phone, open the APK from Files. If Android asks, allow that file
+   manager to install unknown apps. This is a per-app Android permission; it
+   does not require a Google account.
+3. Open F-Droid, let it refresh, and install **Termux**. F-Droid may also offer
+   **Termux:Boot**; install it only if you want the hub to start after a reboot.
+4. Open Termux once so Android finishes setting up its private home directory.
+
+If the phone has no browser and no file manager, install the APKs from a
+computer over USB with Android's `adb install` command. Developer options and
+USB debugging are local Android settings; they do not require Google either.
+
+You do **not** need Termux:API for the wake lock. `termux-wake-lock` and
+`termux-wake-unlock` are part of Termux's normal tools.
+
+## 2. Put OffGrid on the phone
+
+Copy the portable ZIP to the phone, then in Termux:
+
+```console
+termux-setup-storage
+cd ~/storage/downloads
+unzip offgrid-0.1.0-portable.zip
+cd offgrid-0.1.0
+```
+
+The extracted folder name depends on the release. If `unzip` is missing, run
+`pkg install unzip`.
+
+Install OffGrid's Android dependencies and download a model:
+
+```console
+sh scripts/termux_setup.sh
+```
+
+This installs Termux's `python` and `llama-cpp` packages, then opens the normal
+setup page. The page uses Termux's native `llama-server`; it deliberately does
+not download the glibc desktop engine. The model is stored in the OffGrid
+folder and works offline afterwards.
+
+Keep Termux open during the first model download. If the browser does not open
+automatically, copy the printed `http://127.0.0.1:...` address into the phone's
+browser.
+
+## 3. Start the always-on hub
+
+```console
+cd ~/storage/downloads/offgrid-0.1.0
+sh scripts/termux_hub.sh
+```
+
+On the first start the script:
+
+- creates a private state directory at `$HOME/.offgrid/termux-hub`, with the
+  Studio key at `$HOME/.offgrid/termux-hub/studio-key` and mode `0600`;
+- binds Studio to `0.0.0.0:8099` instead of loopback;
+- starts Studio with `--access-key-file`, so every remote client must sign in;
+- asks Termux for a wake lock, and warns if Android refuses it;
+- supervises Studio and restarts it after an unexpected exit;
+- tracks the Studio child and the model server it starts, so `--stop` can end
+  all of them;
+- writes `studio-hub.log`, `supervisor.pid`, `studio.pid` and, when it started
+  a model server, `llama.pid` in that private state directory. PID files carry
+  a boot ID and process start time, so a stale PID from before a reboot is
+  ignored rather than killed.
+
+It prints an address like:
+
+```text
+  open: http://192.168.1.23:8099
+  key:  /data/data/com.termux/files/home/.offgrid/termux-hub/studio-key
+```
+
+On the phone itself, open `http://127.0.0.1:8099`. From another device on the
+same network, open the printed LAN address. Enter the key from:
+
+```console
+cat "$HOME/.offgrid/termux-hub/studio-key"
+```
+
+The key is never placed in the URL. Keep it private and do not paste it into a
+browser address bar or a chat message.
+
+Useful commands:
+
+```console
+sh scripts/termux_hub.sh --status
+sh scripts/termux_hub.sh --stop
+sh scripts/termux_hub.sh --help
+```
+
+`--status` prints the current address without starting anything, probes
+Studio's `/health` endpoint on the loopback address, and reports leftover
+Studio/model processes if the supervisor was killed. A running supervisor with
+no health response is labeled as starting-or-failed, not as reachable.
+`--stop` stops the supervisor, its Studio child, the model server it started,
+and releases only the wake lock this hub recorded. To use another port:
+
+```console
+OFFGRID_HUB_PORT=8100 sh scripts/termux_hub.sh
+```
+
+Then use `http://<phone-ip>:8100` on the other device.
+
+## 4. Keep it running
+
+Android may stop background apps even when a wake lock is held. For a phone
+used as a hub:
+
+- Leave Termux open and keep its notification visible. Do not swipe Termux away
+  from the recent-apps screen.
+- Disable battery optimization for Termux: open Android Settings → Apps →
+  Termux → Battery and choose **Unrestricted** (the exact wording varies by
+  vendor). Also disable any vendor "deep sleep" or "app cleanup" rule.
+- You can run the hub on the phone's internal battery for a while. It is not a
+  hard real-time server: the battery guard pauses Studio at 20% and resumes at
+  30%, so the phone can ride out a short power cut without a UPS or spare
+  battery. For a long session, keep a charger connected; phone inference is
+  CPU-only and warms the device.
+- If the phone sleeps and the hub stops responding, check the battery setting
+  first, then `$HOME/.offgrid/termux-hub/studio-hub.log`.
+
+### Battery and thermal guard
+
+The hub reads Android battery state and pauses Studio instead of running the
+battery flat or hot. Defaults:
+
+- pause at or below 20% and resume at or above 30%;
+- pause at or above 45 C battery temperature and resume after it cools to 40 C;
+- pause when Android reports battery health `OVERHEAT`, `COLD`, `DEAD`, or
+  `OVER_VOLTAGE`; those are unsafe states, not healthy readings;
+- while charging at 80% or more, print a reminder to unplug near 80% (no
+  behavior change; it cannot stop Android's charger).
+
+It tries `termux-battery-status` first. That needs both the **Termux:API** app
+from F-Droid and the matching package in Termux:
+
+```console
+pkg install termux-api
+```
+
+If Termux:API is absent, the guard falls back to Android's
+`/sys/class/power_supply` files when the phone exposes them. A vendor build
+that puts them elsewhere can set `OFFGRID_POWER_SUPPLY_PATH` to that directory. If neither source
+is readable, the hub warns once and keeps running without the guard rather
+than pretending a missing reading is healthy. If the battery source exposes no
+temperature sensor at all, the low-battery guard still works; a temperature
+that is present but empty, null or unreadable is treated as unsafe. `--status` shows the battery and
+whether the hub would pause. It also reports a pause already in progress.
+
+No unrooted app can stop charging at a chosen level. Use the vendor's charge
+limit if it has one, or unplug around 80% when the hub is on a long-term
+charger. The low-battery guard protects against deep discharge; the thermal
+guard protects against heat while the phone is working.
+
+Thresholds can be changed for the phone or the session:
+
+```console
+OFFGRID_HUB_BATTERY_MIN=15 \
+OFFGRID_HUB_BATTERY_RESUME=25 \
+OFFGRID_HUB_MAX_TEMP_C=43 \
+sh scripts/termux_hub.sh
+```
+
+`OFFGRID_HUB_BATTERY_MAX=0` disables the 80% reminder, and
+`OFFGRID_HUB_BATTERY_INTERVAL` sets the seconds between checks (default 60).
+Set `OFFGRID_HUB_BATTERY_GUARD=0` only if you deliberately want the old
+unprotected behavior; the default is protected. A guard pause stops Studio and
+the model server, releases the Termux wake lock so the phone can sleep, and
+leaves the supervisor alive. It reacquires the wake lock and resumes when the
+battery is charged or the phone is cooler. If Android suspends Termux during a
+long pause, start the hub again after plugging in; automatic resume is best
+effort because an unrooted app cannot wake itself from deep sleep. `--stop`
+still stops a paused hub.
+
+### Start after a reboot (optional)
+
+Install **Termux:Boot** from F-Droid and open it once. Then create a boot hook:
+
+```console
+mkdir -p ~/.termux/boot
+cat > ~/.termux/boot/offgrid-hub <<'EOF'
+#!/data/data/com.termux/files/usr/bin/sh
+cd "$HOME/offgrid-0.1.0"
+exec sh scripts/termux_hub.sh
+EOF
+chmod 700 ~/.termux/boot/offgrid-hub
+```
+
+The example assumes you copied the OffGrid folder into Termux's private home
+(`~/offgrid-0.1.0`). That is more reliable at boot than `~/storage/downloads`,
+because Android may not have mounted shared storage yet. To move it:
+
+```console
+cp -a ~/storage/downloads/offgrid-0.1.0 ~/offgrid-0.1.0
+```
+
+Termux:Boot is optional. Without it, start the hub manually after each reboot.
+Android may delay boot scripts, and a vendor battery manager can still stop
+them; this is not a guaranteed always-on service.
+
+## 5. Network and security boundaries
+
+- The hub listens on all interfaces (`0.0.0.0`) so other devices on the LAN can
+  reach it. Studio refuses non-loopback clients unless an access key is set;
+  the launcher always sets one.
+- The connection is HTTP, not HTTPS. The access key and session cookie are not
+  encrypted in transit. Use it only on a trusted private network.
+- Do not port-forward `8099` on your router and do not expose it through a
+  tunnel. The hub is for the LAN, not the public internet.
+- Guest Wi-Fi and router "AP isolation" block device-to-device traffic. Use the
+  main Wi-Fi network or the phone's own hotspot.
+- `$HOME/.offgrid/termux-hub/studio-key` must stay mode `0600`. If Studio says
+  the key is not private, run
+  `chmod 600 "$HOME/.offgrid/termux-hub/studio-key"` and start again. Keep the
+  state directory out of `~/storage` shared storage, where Unix modes do not
+  apply.
+- The separate **Phone** page is optional. It uses its own one-time pairing code
+  and never forwards the Studio access key. Starting it is a separate action in
+  Studio.
+
+## 6. Troubleshooting
+
+**"run this inside Termux"** — the launcher is for Termux on Android, not a
+desktop terminal.
+
+**Python is missing** — run `sh scripts/termux_setup.sh`, or
+`pkg install python` if setup was already completed.
+
+**The address does not open from the laptop** — confirm both devices are on the
+same network, the laptop is not on a guest network, the phone's VPN is off, and
+you used the phone's Wi-Fi address rather than `127.0.0.1`. If the laptop is
+connected to the phone's hotspot, use the hotspot address printed by the
+launcher.
+
+**The port is already in use** — stop the other process or choose another port
+with `OFFGRID_HUB_PORT`.
+
+**Studio says the access key file is not private** — run
+`chmod 600 "$HOME/.offgrid/termux-hub/studio-key"`. Do not use a symlink for
+the key file, and do not put the state directory under `~/storage`; shared
+storage ignores Unix modes.
+
+**The hub stops when the screen turns off** — keep Termux in the foreground,
+check that startup did not warn about the wake lock, and set Termux's battery
+use to Unrestricted. If Termux is killed only during long inference on Android 12+,
+check whether the phone's OEM treats it as a phantom process; the workaround
+varies by Android version and vendor, so verify it for this phone rather than
+assuming the Android 12 setting applies.
+
+**The model is slow or the phone gets hot** — use the 0.5B model, keep the phone
+charged, and avoid long 3B sessions on a small phone. This is CPU inference, not
+a desktop GPU.
+
+## 7. What still has to be tested on the actual phone
+
+These are device checks, not things the desktop test suite can prove:
+
+- [ ] Install F-Droid and Termux from APKs with no Google account or Play
+  Services, then open Termux successfully.
+- [ ] Run `termux_setup.sh` and complete the model download with the screen
+  locked and unlocked.
+- [ ] Start the hub, confirm `--status` reports the process and a healthy
+  Studio, confirm the key at `$HOME/.offgrid/termux-hub/studio-key` is mode
+  `0600`, and confirm a browser on another device reaches Studio on port 8099.
+- [ ] Check the startup output or `studio-hub.log` for a wake-lock warning; if
+  Android refuses the lock, battery/always-on behavior is not guaranteed.
+- [ ] From a laptop on the same Wi-Fi, load the LAN URL, reject a wrong key, and
+  sign in with the correct key.
+- [ ] From the phone browser, load `http://127.0.0.1:8099` and use Studio.
+- [ ] Send a prompt and receive a complete model response from the laptop while
+  the phone screen is off for at least 10–30 minutes.
+- [ ] Reboot the phone: test manual start, then Termux:Boot if installed.
+  Confirm stale PID files from before the reboot do not stop startup and do not
+  target an unrelated process.
+- [ ] Reconnect Wi-Fi after a router restart, confirm the printed address still
+  works, and confirm a changed phone IP is reflected by `--status`.
+- [ ] Test `--stop`, `--status`, a second start while already running, a stale
+  PID file after a forced kill, and `--stop` when no hub is running.
+- [ ] Confirm a remote device without the key cannot read Studio, and that the
+  key does not appear in URLs or
+  `$HOME/.offgrid/termux-hub/studio-hub.log`.
+- [ ] Check `--status` reports battery percentage, charging state and
+  temperature; run on battery below the resume threshold and confirm the hub
+  pauses Studio, then charge above the resume threshold and confirm it starts
+  again, or start it manually if Android suspended Termux during the pause.
+- [ ] Check the 80% charging reminder and the thermal pause with the real phone;
+  battery temperature sensors are device-specific.
+- [ ] Check battery drain, phone temperature, and whether the vendor battery
+  manager kills Termux overnight; inspect
+  `$HOME/.offgrid/termux-hub/studio-hub.log` after a stop.
+- [ ] Test a phone with **no browser and no Chrome** after the reset: install a
+  browser APK over USB/adb, or confirm the phone's built-in browser opens the
+  local page without a Google account.
+- [ ] Test the hotspot case: connect the laptop to the phone's hotspot, then
+  open the hotspot address printed by the launcher (`--status` after a restart
+  should show the changed address).
+- [ ] On Android 12+, test whether Android's phantom-process killer stops
+  Termux during long inference. If it does, verify the workaround for this
+  Android version and OEM (the setting changed across releases) before relying
+  on it, then repeat the long-running test.
+- [ ] If the Phone page is used, pair a second phone and verify the one-time
+  code expires and the Studio key is not exposed there.

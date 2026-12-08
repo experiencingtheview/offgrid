@@ -70,7 +70,9 @@ OffGrid is designed around these boundaries:
 - **Keyed Studio is cleartext HTTP on the LAN.** The access key and the
   HttpOnly session cookie protect the control surface, but they do not encrypt
   traffic. Use a trusted private network, do not forward the Studio port, and
-  stop Studio when you no longer need it.
+  stop Studio when you no longer need it. The Termux phone hub uses this keyed
+  Studio; `scripts/termux_hub.sh` creates the private key, binds to the LAN and
+  requests a wake lock, but it does not add transport encryption.
 - **Phone access is cleartext HTTP on the LAN.** The pairing code and session
   cookie protect the small phone API, but they do not encrypt traffic. Use a
   trusted Wi-Fi network, do not forward the phone port, and stop phone access

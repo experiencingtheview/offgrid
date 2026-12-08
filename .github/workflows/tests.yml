@@ -97,6 +97,8 @@ jobs:
               "offgrid/cli.py", "OffGrid.sh", "OffGrid.bat",
               "launch/offgrid.sh", "launch/offgrid.bat",
               "scripts/setup_usb.py", "scripts/termux_setup.sh",
+              "scripts/termux_hub.sh", "scripts/termux_battery.py",
+              "docs/TERMUX_HUB.md",
           )
           for item in required:
               if not any(name.endswith(item) for name in names):

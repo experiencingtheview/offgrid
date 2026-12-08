@@ -1,8 +1,10 @@
 import hashlib
 import os
 import shutil
+import signal
 import subprocess
 import tarfile
+import time
 import tempfile
 import unittest
 from pathlib import Path
@@ -12,6 +14,32 @@ from offgrid import launch, runtime_identity
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 POWERSHELL = shutil.which("pwsh") or shutil.which("powershell")
+
+FAKE_OFFGRID = """#!/bin/sh
+printf '%s\\n' "$@" > "$OFFGRID_TEST_ARGS"
+existing=""
+if [ -r "${OFFGRID_MODEL_PID_FILE:-}" ]; then
+  read -r existing _ < "$OFFGRID_MODEL_PID_FILE" || true
+fi
+if [ -n "$existing" ] && kill -0 "$existing" 2>/dev/null; then
+  sleep 60
+  exit 0
+fi
+sleep 60 &
+pid=$!
+stat=$(cat "/proc/$pid/stat") || exit 1
+rest=${stat##*) }
+set -- $rest
+start=-
+if [ "$#" -ge 20 ]; then
+  shift 19
+  start=$1
+fi
+boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || true)
+[ -n "$boot" ] || boot=-
+printf '%s %s %s\\n' "$pid" "$start" "$boot" > "$OFFGRID_MODEL_PID_FILE"
+sleep 60
+"""
 
 
 class LaunchCommandTests(unittest.TestCase):
@@ -70,6 +98,881 @@ class ShellLauncherTests(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
 
+    def test_termux_hub_setup_docs_cover_the_no_google_path(self):
+        doc = (REPO_ROOT / "docs" / "TERMUX_HUB.md").read_text(encoding="utf-8")
+        for expected in (
+            "no-root, no-wipe",
+            "F-Droid",
+            "Google account",
+            "termux_hub.sh",
+            "--status",
+            "--stop",
+            "studio-key",
+            "wake lock",
+            "battery optimization",
+            "Battery and thermal guard",
+            "termux-api",
+            "pauses Studio at 20%",
+            "$HOME/.offgrid/termux-hub/studio-key",
+            "$HOME/.offgrid/termux-hub/studio-hub.log",
+            "What still has to be tested",
+        ):
+            self.assertIn(expected, doc)
+
+    @unittest.skipUnless(os.name == "posix", "Termux uses a POSIX shell")
+    def test_termux_hub_status_reports_battery_and_pause_reason(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "bin").mkdir()
+            home = root / "home"
+            home.mkdir()
+            battery = root / "battery.json"
+            battery.write_text(
+                '{"percentage": 15, "status": "DISCHARGING", '
+                '"plugged": "UNPLUGGED", "temperature": 31.0, '
+                '"health": "GOOD"}\n',
+                encoding="utf-8",
+            )
+            fake = root / "bin" / "termux-battery-status"
+            fake.write_text(
+                "#!/bin/sh\ncat \"$OFFGRID_TEST_BATTERY_JSON\"\n",
+                encoding="utf-8",
+            )
+            fake.chmod(0o755)
+            env = {
+                **os.environ,
+                "HOME": str(home),
+                "OFFGRID_TEST_BATTERY_JSON": str(battery),
+                "PATH": f"{root / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}",
+            }
+            status = subprocess.run(
+                ["sh", str(REPO_ROOT / "scripts" / "termux_hub.sh"), "--status"],
+                cwd=REPO_ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertEqual(status.returncode, 0, status.stderr)
+            self.assertIn("battery: 15%", status.stdout)
+            self.assertIn("would pause", status.stdout)
+            self.assertIn("20%", status.stdout)
+
+            battery.write_text(
+                '{"percentage": 85, "status": "CHARGING", '
+                '"plugged": "PLUGGED_AC", "temperature": 46.0, '
+                '"health": "GOOD"}\n',
+                encoding="utf-8",
+            )
+            status = subprocess.run(
+                ["sh", str(REPO_ROOT / "scripts" / "termux_hub.sh"), "--status"],
+                cwd=REPO_ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertEqual(status.returncode, 0, status.stderr)
+            self.assertIn("temperature", status.stdout)
+            self.assertIn("unplug near 80%", status.stdout)
+
+    @unittest.skipUnless(os.name == "posix", "Termux uses a POSIX shell")
+    def test_termux_hub_status_falls_back_to_sysfs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            home.mkdir()
+            battery = root / "power_supply" / "battery"
+            battery.mkdir(parents=True)
+            (battery / "type").write_text("Battery\n", encoding="utf-8")
+            (battery / "present").write_text("1\n", encoding="utf-8")
+            (battery / "capacity").write_text("45\n", encoding="utf-8")
+            (battery / "status").write_text("Discharging\n", encoding="utf-8")
+            (battery / "health").write_text("Good\n", encoding="utf-8")
+            env = {
+                **os.environ,
+                "HOME": str(home),
+                "OFFGRID_POWER_SUPPLY_PATH": str(root / "power_supply"),
+                "PATH": "/usr/bin:/bin",
+            }
+            for raw_temp in ("320", "3200", "32000"):
+                (battery / "temp").write_text(raw_temp + "\n", encoding="utf-8")
+                status = subprocess.run(
+                    ["sh", str(REPO_ROOT / "scripts" / "termux_hub.sh"), "--status"],
+                    cwd=REPO_ROOT,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                )
+                self.assertEqual(status.returncode, 0, status.stderr)
+                self.assertIn("battery: 45%", status.stdout)
+                self.assertIn("32.0 C", status.stdout)
+                self.assertIn("allows the hub", status.stdout)
+
+    @unittest.skipUnless(os.name == "posix", "Termux uses a POSIX shell")
+    def test_termux_hub_status_keeps_battery_when_temperature_is_invalid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            home.mkdir()
+            battery = root / "power_supply" / "battery"
+            battery.mkdir(parents=True)
+            (battery / "type").write_text("Battery\n", encoding="utf-8")
+            (battery / "present").write_text("1\n", encoding="utf-8")
+            (battery / "capacity").write_text("10\n", encoding="utf-8")
+            (battery / "status").write_text("Discharging\n", encoding="utf-8")
+            (battery / "health").write_text("Good\n", encoding="utf-8")
+            (battery / "temp").write_text("-1\n", encoding="utf-8")
+            env = {
+                **os.environ,
+                "HOME": str(home),
+                "OFFGRID_POWER_SUPPLY_PATH": str(root / "power_supply"),
+                "PATH": "/usr/bin:/bin",
+            }
+            status = subprocess.run(
+                ["sh", str(REPO_ROOT / "scripts" / "termux_hub.sh"), "--status"],
+                cwd=REPO_ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertEqual(status.returncode, 0, status.stderr)
+            self.assertIn("battery: 10%", status.stdout)
+            self.assertIn("temperature reading is invalid", status.stdout)
+            self.assertNotIn("battery: unavailable", status.stdout)
+
+    @unittest.skipUnless(os.name == "posix", "Termux uses a POSIX shell")
+    def test_termux_hub_status_survives_unreadable_battery(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            home.mkdir()
+            env = {
+                **os.environ,
+                "HOME": str(home),
+                "OFFGRID_POWER_SUPPLY_PATH": str(root / "missing"),
+                "PATH": "/usr/bin:/bin",
+            }
+            status = subprocess.run(
+                ["sh", str(REPO_ROOT / "scripts" / "termux_hub.sh"), "--status"],
+                cwd=REPO_ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertEqual(status.returncode, 0, status.stderr)
+            self.assertIn("battery: unavailable", status.stdout)
+            self.assertIn("guard:   disabled", status.stdout)
+
+    @unittest.skipUnless(os.name == "posix", "Termux uses a POSIX shell")
+    def test_termux_hub_status_reports_invalid_guard_without_shell_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            home.mkdir()
+            env = {
+                **os.environ,
+                "HOME": str(home),
+                "TERMUX_VERSION": "0.118",
+                "PREFIX": "/data/data/com.termux",
+                "OFFGRID_HUB_BATTERY_GUARD": "abc",
+                "OFFGRID_POWER_SUPPLY_PATH": str(root / "missing"),
+                "PATH": "/usr/bin:/bin",
+            }
+            status = subprocess.run(
+                ["sh", str(REPO_ROOT / "scripts" / "termux_hub.sh"), "--status"],
+                cwd=REPO_ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertEqual(status.returncode, 0, status.stderr)
+            self.assertIn("bad battery policy", status.stdout)
+            self.assertIn("correct the battery settings", status.stdout)
+            self.assertNotIn("integer expected", status.stderr)
+
+    @unittest.skipUnless(os.name == "posix", "Termux uses a POSIX shell")
+    def test_termux_hub_rejects_invalid_thermal_thresholds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            home.mkdir()
+            env = {
+                **os.environ,
+                "HOME": str(home),
+                "TERMUX_VERSION": "0.118",
+                "PREFIX": "/data/data/com.termux",
+                "OFFGRID_HUB_MAX_TEMP_C": "45.5.5",
+            }
+            result = subprocess.run(
+                ["sh", str(REPO_ROOT / "scripts" / "termux_hub.sh")],
+                cwd=REPO_ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("temperatures must satisfy", result.stderr)
+
+    @unittest.skipUnless(os.name == "posix", "Termux uses a POSIX shell")
+    @unittest.skipUnless(os.path.isdir("/proc"), "requires /proc process identity")
+    def test_termux_hub_pauses_and_resumes_on_battery_health(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "scripts").mkdir()
+            launcher = root / "scripts" / "termux_hub.sh"
+            shutil.copy2(REPO_ROOT / "scripts" / "termux_hub.sh", launcher)
+            shutil.copy2(
+                REPO_ROOT / "scripts" / "termux_battery.py",
+                root / "scripts" / "termux_battery.py",
+            )
+            home = root / "home"
+            home.mkdir()
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            args = root / "args"
+            level = root / "level"
+            state = home / ".offgrid" / "termux-hub"
+            level.write_text("25\n", encoding="utf-8")
+            (root / "OffGrid.sh").write_text(FAKE_OFFGRID, encoding="utf-8")
+            battery = bin_dir / "termux-battery-status"
+            battery.write_text(
+                r'''#!/bin/sh
+level=$(cat "$OFFGRID_TEST_BATTERY_LEVEL")
+temp=$(cat "$OFFGRID_TEST_BATTERY_TEMP")
+printf '{"percentage": %s, "status": "DISCHARGING", "plugged": "UNPLUGGED", "temperature": %s, "health": "GOOD"}\n' "$level" "$temp"
+''',
+                encoding="utf-8",
+            )
+            battery.chmod(0o755)
+            state.mkdir(parents=True)
+            (state / "wakelock").write_text("", encoding="utf-8")
+            wake_log = root / "wake.log"
+            for command, event in (
+                ("termux-wake-lock", "lock"),
+                ("termux-wake-unlock", "unlock"),
+            ):
+                helper = bin_dir / command
+                helper.write_text(
+                    f"#!/bin/sh\nprintf '{event}\\n' "
+                    '>> "$OFFGRID_TEST_WAKE_LOG"\n',
+                    encoding="utf-8",
+                )
+                helper.chmod(0o755)
+            (root / "temp").write_text("32.0\n", encoding="utf-8")
+            env = {
+                **os.environ,
+                "HOME": str(home),
+                "TERMUX_VERSION": "0.118",
+                "PREFIX": "/data/data/com.termux",
+                "OFFGRID_TEST_ARGS": str(args),
+                "OFFGRID_TEST_BATTERY_LEVEL": str(level),
+                "OFFGRID_TEST_BATTERY_TEMP": str(root / "temp"),
+                "OFFGRID_POWER_SUPPLY_PATH": str(root / "missing-power"),
+                "OFFGRID_HUB_PORT": "18100",
+                "OFFGRID_HUB_BATTERY_INTERVAL": "1",
+                "OFFGRID_TEST_WAKE_LOG": str(wake_log),
+                "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+            }
+            for name in ("OFFGRID_MODEL_PID_FILE",):
+                env.pop(name, None)
+            process = subprocess.Popen(
+                ["sh", str(launcher)],
+                cwd=root,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+            )
+
+            def wait_for(path: Path, timeout: float = 10) -> None:
+                deadline = time.time() + timeout
+                while time.time() < deadline:
+                    if path.is_file() and path.stat().st_size:
+                        return
+                    time.sleep(0.05)
+                self.fail(f"timed out waiting for {path}")
+
+            def wait_dead(pid: int, timeout: float = 10) -> None:
+                deadline = time.time() + timeout
+                while time.time() < deadline:
+                    try:
+                        os.kill(pid, 0)
+                    except ProcessLookupError:
+                        return
+                    time.sleep(0.05)
+                self.fail(f"process {pid} is still alive")
+
+            def wait_absent(path: Path, timeout: float = 10) -> None:
+                deadline = time.time() + timeout
+                while time.time() < deadline:
+                    if not path.exists():
+                        return
+                    time.sleep(0.05)
+                self.fail(f"timed out waiting for {path} to be removed")
+
+            supervisor = child = model = new_child = newer_child = 0
+            try:
+                wait_for(state / "studio.pid")
+                wait_for(state / "llama.pid")
+                wait_for(args)
+                self.assertIn("lock\n", wake_log.read_text(encoding="utf-8"))
+                supervisor = int((state / "supervisor.pid").read_text().split()[0])
+                child = int((state / "studio.pid").read_text().split()[0])
+                model = int((state / "llama.pid").read_text().split()[0])
+
+                level.write_text("10\n", encoding="utf-8")
+                wait_for(state / "battery-pause")
+                wait_dead(child)
+                wait_dead(model)
+                wait_absent(state / "studio.pid")
+                self.assertTrue((state / "supervisor.pid").exists())
+                self.assertIn("unlock\n", wake_log.read_text(encoding="utf-8"))
+
+                second = subprocess.run(
+                    ["sh", str(launcher)],
+                    cwd=root,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                )
+                self.assertNotEqual(second.returncode, 0)
+                self.assertIn("already running", second.stderr)
+                self.assertTrue((state / "battery-pause").exists())
+
+                status = subprocess.run(
+                    ["sh", str(launcher), "--status"],
+                    cwd=root,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                )
+                self.assertEqual(status.returncode, 0, status.stderr)
+                self.assertIn("guard:   paused", status.stdout)
+
+                # A sensor that disappears while paused must not silently
+                # resume Studio with no protection.
+                missing = root / "battery-missing"
+                battery.rename(missing)
+                try:
+                    time.sleep(2.5)
+                    self.assertTrue((state / "battery-pause").exists())
+                    self.assertFalse((state / "studio.pid").exists())
+                    paused_status = subprocess.run(
+                        ["sh", str(launcher), "--status"],
+                        cwd=root,
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        timeout=20,
+                    )
+                    self.assertEqual(
+                        paused_status.returncode, 0, paused_status.stderr
+                    )
+                    self.assertIn("guard:   paused", paused_status.stdout)
+                    self.assertIn("keeping the pause", paused_status.stdout)
+                    self.assertNotIn("guard:   disabled", paused_status.stdout)
+                finally:
+                    missing.rename(battery)
+
+                level.write_text("35\n", encoding="utf-8")
+                wait_for(state / "studio.pid")
+                new_child = int((state / "studio.pid").read_text().split()[0])
+                self.assertNotEqual(new_child, child)
+                self.assertTrue((state / "supervisor.pid").exists())
+                self.assertFalse((state / "battery-pause").exists())
+                self.assertGreaterEqual(
+                    wake_log.read_text(encoding="utf-8").count("lock\n"), 2
+                )
+
+                (root / "temp").write_text("46.0\n", encoding="utf-8")
+                wait_for(state / "battery-pause")
+                wait_dead(new_child)
+                wait_absent(state / "studio.pid")
+                self.assertIn(
+                    "45 C", (state / "battery-pause").read_text(encoding="utf-8")
+                )
+                (root / "temp").write_text("39.0\n", encoding="utf-8")
+                wait_for(state / "studio.pid")
+                newer_child = int(
+                    (state / "studio.pid").read_text().split()[0]
+                )
+                self.assertNotEqual(newer_child, new_child)
+                self.assertFalse((state / "battery-pause").exists())
+                self.assertGreaterEqual(
+                    wake_log.read_text(encoding="utf-8").count("lock\n"), 3
+                )
+
+                stopped = subprocess.run(
+                    ["sh", str(launcher), "--stop"],
+                    cwd=root,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                )
+                self.assertEqual(stopped.returncode, 0, stopped.stderr)
+                wait_dead(newer_child)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=10)
+                for pid in (supervisor, child, model, new_child, newer_child):
+                    if pid:
+                        try:
+                            os.kill(pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                if process.stdout is not None:
+                    process.stdout.close()
+
+    @unittest.skipUnless(os.name == "posix", "Termux uses a POSIX shell")
+    def test_termux_hub_launcher_is_keyed_and_supervised(self):
+        path = REPO_ROOT / "scripts" / "termux_hub.sh"
+        self.assertTrue(path.is_file())
+        self.assertTrue(os.access(path, os.X_OK))
+        text = path.read_text(encoding="utf-8")
+        for expected in (
+            "TERMUX_VERSION",
+            "--host 0.0.0.0",
+            "--access-key-file",
+            "--no-open",
+            "--status",
+            "--stop",
+            "termux-wake-lock",
+            "termux-wake-unlock",
+            "OFFGRID_HUB_BATTERY_GUARD",
+            "OFFGRID_HUB_BATTERY_MIN",
+            "termux_battery.py",
+            "battery_check",
+            "chmod 600",
+            "studio-hub.log",
+            "$HOME/.offgrid/termux-hub",
+            "trap 'exit 130' INT TERM HUP",
+        ):
+            self.assertIn(expected, text)
+        proc = subprocess.run(
+            ["sh", "-n", str(path)], capture_output=True, text=True, timeout=20
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+        help_proc = subprocess.run(
+            ["sh", str(path), "--help"],
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        self.assertEqual(help_proc.returncode, 0, help_proc.stderr)
+        self.assertIn("--status", help_proc.stdout)
+
+        env = dict(os.environ)
+        env.pop("TERMUX_VERSION", None)
+        env.pop("PREFIX", None)
+        refused = subprocess.run(
+            ["sh", str(path)],
+            cwd=REPO_ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        self.assertEqual(refused.returncode, 2)
+        self.assertIn("inside Termux", refused.stderr)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = Path(tmp) / "scripts" / "termux_hub.sh"
+            copy.parent.mkdir()
+            shutil.copy2(path, copy)
+            (Path(tmp) / "home").mkdir()
+            stop_env = {**env, "HOME": str(Path(tmp) / "home")}
+            stopped = subprocess.run(
+                ["sh", str(copy), "--stop"],
+                cwd=copy.parent.parent,
+                env=stop_env,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertEqual(stopped.returncode, 0, stopped.stderr)
+            self.assertIn("not running", stopped.stdout)
+
+    @unittest.skipUnless(os.name == "posix", "Termux uses a POSIX shell")
+    @unittest.skipUnless(os.path.isdir("/proc"), "requires /proc process identity")
+    def test_termux_hub_tracks_and_stops_its_children(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "scripts").mkdir()
+            launcher = root / "scripts" / "termux_hub.sh"
+            shutil.copy2(REPO_ROOT / "scripts" / "termux_hub.sh", launcher)
+            shutil.copy2(
+                REPO_ROOT / "scripts" / "termux_battery.py",
+                root / "scripts" / "termux_battery.py",
+            )
+            home = root / "home"
+            home.mkdir()
+            args = root / "args"
+            fake = root / "OffGrid.sh"
+            fake.write_text(FAKE_OFFGRID, encoding="utf-8")
+            env = {
+                **os.environ,
+                "HOME": str(home),
+                "TERMUX_VERSION": "0.118",
+                "PREFIX": "/data/data/com.termux",
+                "OFFGRID_TEST_ARGS": str(args),
+                "OFFGRID_HUB_PORT": "18099",
+                "OFFGRID_HUB_BATTERY_GUARD": "0",
+            }
+            env.pop("OFFGRID_MODEL_PID_FILE", None)
+            process = subprocess.Popen(
+                ["sh", str(launcher)],
+                cwd=root,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            state = home / ".offgrid" / "termux-hub"
+
+            def wait_for(path: Path, timeout: float = 10) -> None:
+                deadline = time.time() + timeout
+                while time.time() < deadline:
+                    if path.is_file():
+                        return
+                    time.sleep(0.05)
+                self.fail(f"timed out waiting for {path}")
+
+            def wait_dead(pid: int, timeout: float = 10) -> None:
+                deadline = time.time() + timeout
+                while time.time() < deadline:
+                    try:
+                        os.kill(pid, 0)
+                    except ProcessLookupError:
+                        return
+                    time.sleep(0.05)
+                self.fail(f"process {pid} is still alive")
+
+            supervisor = child = model = 0
+            try:
+                wait_for(state / "supervisor.pid")
+                wait_for(state / "studio.pid")
+                wait_for(state / "llama.pid")
+                wait_for(args)
+                supervisor = int((state / "supervisor.pid").read_text().split()[0])
+                child = int((state / "studio.pid").read_text().split()[0])
+                model = int((state / "llama.pid").read_text().split()[0])
+                key = state / "studio-key"
+                self.assertEqual(key.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(
+                    args.read_text(encoding="utf-8").splitlines(),
+                    [
+                        "studio",
+                        "--host",
+                        "0.0.0.0",
+                        "--port",
+                        "18099",
+                        "--access-key-file",
+                        str(key),
+                        "--no-open",
+                    ],
+                )
+                status = subprocess.run(
+                    ["sh", str(launcher), "--status"],
+                    cwd=root,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                )
+                self.assertEqual(status.returncode, 0, status.stderr)
+                self.assertIn("is running", status.stdout)
+
+                os.kill(supervisor, signal.SIGKILL)
+                process.wait(timeout=10)
+                for pid in (child, model):
+                    try:
+                        os.kill(pid, 0)
+                    except ProcessLookupError:
+                        self.fail(f"child {pid} exited unexpectedly")
+
+                stopped = subprocess.run(
+                    ["sh", str(launcher), "--stop"],
+                    cwd=root,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                )
+                self.assertEqual(stopped.returncode, 0, stopped.stderr)
+                wait_dead(child)
+                wait_dead(model)
+                self.assertFalse((state / "supervisor.pid").exists())
+                self.assertFalse((state / "studio.pid").exists())
+                self.assertFalse((state / "llama.pid").exists())
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=10)
+                for pid in (supervisor, child, model):
+                    if pid:
+                        try:
+                            os.kill(pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                if process.stdout is not None:
+                    process.stdout.close()
+                if process.stderr is not None:
+                    process.stderr.close()
+
+    @unittest.skipUnless(os.name == "posix", "Termux uses a POSIX shell")
+    @unittest.skipUnless(os.path.isdir("/proc"), "requires /proc process identity")
+    def test_termux_hub_keeps_a_live_model_after_studio_exits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "scripts").mkdir()
+            launcher = root / "scripts" / "termux_hub.sh"
+            shutil.copy2(REPO_ROOT / "scripts" / "termux_hub.sh", launcher)
+            shutil.copy2(
+                REPO_ROOT / "scripts" / "termux_battery.py",
+                root / "scripts" / "termux_battery.py",
+            )
+            home = root / "home"
+            home.mkdir()
+            args = root / "args"
+            (root / "OffGrid.sh").write_text(FAKE_OFFGRID, encoding="utf-8")
+            env = {
+                **os.environ,
+                "HOME": str(home),
+                "TERMUX_VERSION": "0.118",
+                "PREFIX": "/data/data/com.termux",
+                "OFFGRID_TEST_ARGS": str(args),
+                "OFFGRID_HUB_PORT": "18097",
+                "OFFGRID_HUB_BATTERY_GUARD": "0",
+            }
+            env.pop("OFFGRID_MODEL_PID_FILE", None)
+            state = home / ".offgrid" / "termux-hub"
+            process = subprocess.Popen(
+                ["sh", str(launcher)],
+                cwd=root,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+
+            def wait_for(path: Path, timeout: float = 10) -> None:
+                deadline = time.time() + timeout
+                while time.time() < deadline:
+                    if path.is_file():
+                        return
+                    time.sleep(0.05)
+                self.fail(f"timed out waiting for {path}")
+
+            def wait_absent(path: Path, timeout: float = 10) -> None:
+                deadline = time.time() + timeout
+                while time.time() < deadline:
+                    if not path.exists():
+                        return
+                    time.sleep(0.05)
+                self.fail(f"timed out waiting for {path} to be removed")
+
+            def wait_dead(pid: int, timeout: float = 10) -> None:
+                deadline = time.time() + timeout
+                while time.time() < deadline:
+                    try:
+                        os.kill(pid, 0)
+                    except ProcessLookupError:
+                        return
+                    time.sleep(0.05)
+                self.fail(f"process {pid} is still alive")
+
+            supervisor = child = model = restarted = 0
+            try:
+                wait_for(state / "supervisor.pid")
+                wait_for(state / "studio.pid")
+                wait_for(state / "llama.pid")
+                supervisor = int((state / "supervisor.pid").read_text().split()[0])
+                child = int((state / "studio.pid").read_text().split()[0])
+                model = int((state / "llama.pid").read_text().split()[0])
+
+                os.kill(child, signal.SIGKILL)
+                wait_absent(state / "studio.pid")
+                self.assertTrue((state / "llama.pid").exists())
+                os.kill(model, 0)
+
+                # The supervisor restarts Studio after five seconds.  The fake
+                # launcher reuses a live model record, so this proves the hub
+                # kept the original model PID instead of starting a second one.
+                wait_for(state / "studio.pid", timeout=15)
+                restarted = int(
+                    (state / "studio.pid").read_text().split()[0]
+                )
+                self.assertNotEqual(restarted, child)
+                self.assertEqual(
+                    int((state / "llama.pid").read_text().split()[0]), model
+                )
+                os.kill(model, 0)
+
+                stopped = subprocess.run(
+                    ["sh", str(launcher), "--stop"],
+                    cwd=root,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                )
+                self.assertEqual(stopped.returncode, 0, stopped.stderr)
+                wait_dead(model)
+                self.assertFalse((state / "llama.pid").exists())
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=10)
+                for pid in (supervisor, child, model, restarted):
+                    if pid:
+                        try:
+                            os.kill(pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                if process.stdout is not None:
+                    process.stdout.close()
+                if process.stderr is not None:
+                    process.stderr.close()
+
+    @unittest.skipUnless(os.name == "posix", "Termux uses a POSIX shell")
+    @unittest.skipUnless(os.path.isdir("/proc"), "requires /proc process identity")
+    def test_termux_hub_cleans_up_when_the_terminal_hangs_up(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "scripts").mkdir()
+            launcher = root / "scripts" / "termux_hub.sh"
+            shutil.copy2(REPO_ROOT / "scripts" / "termux_hub.sh", launcher)
+            shutil.copy2(
+                REPO_ROOT / "scripts" / "termux_battery.py",
+                root / "scripts" / "termux_battery.py",
+            )
+            home = root / "home"
+            home.mkdir()
+            args = root / "args"
+            (root / "OffGrid.sh").write_text(FAKE_OFFGRID, encoding="utf-8")
+            env = {
+                **os.environ,
+                "HOME": str(home),
+                "TERMUX_VERSION": "0.118",
+                "PREFIX": "/data/data/com.termux",
+                "OFFGRID_TEST_ARGS": str(args),
+                "OFFGRID_HUB_PORT": "18098",
+                "OFFGRID_HUB_BATTERY_GUARD": "0",
+            }
+            env.pop("OFFGRID_MODEL_PID_FILE", None)
+            state = home / ".offgrid" / "termux-hub"
+            process = subprocess.Popen(
+                ["sh", str(launcher)],
+                cwd=root,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+
+            def wait_for(path: Path, timeout: float = 10) -> None:
+                deadline = time.time() + timeout
+                while time.time() < deadline:
+                    if path.is_file():
+                        return
+                    time.sleep(0.05)
+                self.fail(f"timed out waiting for {path}")
+
+            def wait_dead(pid: int, timeout: float = 10) -> None:
+                deadline = time.time() + timeout
+                while time.time() < deadline:
+                    try:
+                        os.kill(pid, 0)
+                    except ProcessLookupError:
+                        return
+                    time.sleep(0.05)
+                self.fail(f"process {pid} is still alive")
+
+            supervisor = child = model = 0
+            try:
+                wait_for(state / "supervisor.pid")
+                wait_for(state / "studio.pid")
+                wait_for(state / "llama.pid")
+                supervisor = int((state / "supervisor.pid").read_text().split()[0])
+                child = int((state / "studio.pid").read_text().split()[0])
+                model = int((state / "llama.pid").read_text().split()[0])
+                os.kill(supervisor, signal.SIGHUP)
+                process.wait(timeout=10)
+                wait_dead(child)
+                wait_dead(model)
+                self.assertFalse((state / "supervisor.pid").exists())
+                self.assertFalse((state / "studio.pid").exists())
+                self.assertFalse((state / "llama.pid").exists())
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=10)
+                for pid in (supervisor, child, model):
+                    if pid:
+                        try:
+                            os.kill(pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                if process.stdout is not None:
+                    process.stdout.close()
+                if process.stderr is not None:
+                    process.stderr.close()
+
+    @unittest.skipUnless(os.name == "posix", "Termux uses a POSIX shell")
+    @unittest.skipUnless(os.path.isdir("/proc"), "requires /proc process identity")
+    def test_termux_hub_does_not_kill_a_pid_from_a_previous_boot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            home.mkdir()
+            state = home / ".offgrid" / "termux-hub"
+            state.mkdir(parents=True)
+            sleeper = subprocess.Popen(["sleep", "60"])
+            try:
+                stat = Path(f"/proc/{sleeper.pid}/stat").read_text()
+                rest = stat.rsplit(") ", 1)[1].split()
+                start = rest[19]
+                (state / "studio.pid").write_text(
+                    f"{sleeper.pid} {start} 00000000-0000-0000-0000-000000000000\n"
+                )
+                env = {**os.environ, "HOME": str(home)}
+                env.pop("TERMUX_VERSION", None)
+                env.pop("PREFIX", None)
+                status = subprocess.run(
+                    ["sh", str(REPO_ROOT / "scripts" / "termux_hub.sh"), "--status"],
+                    cwd=REPO_ROOT,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                )
+                self.assertEqual(status.returncode, 0, status.stderr)
+                self.assertNotIn("leftover", status.stdout)
+                stopped = subprocess.run(
+                    ["sh", str(REPO_ROOT / "scripts" / "termux_hub.sh"), "--stop"],
+                    cwd=REPO_ROOT,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                )
+                self.assertEqual(stopped.returncode, 0, stopped.stderr)
+                self.assertIsNone(sleeper.poll())
+                self.assertFalse((state / "studio.pid").exists())
+            finally:
+                sleeper.kill()
+                sleeper.wait(timeout=10)
+
     @unittest.skipUnless(os.name == "posix", "Termux uses a POSIX shell")
     @unittest.skipIf(os.environ.get("TERMUX_VERSION"), "already inside Termux")
     def test_termux_launcher_refuses_a_desktop_terminal(self):
@@ -92,6 +995,7 @@ class ShellLauncherTests(unittest.TestCase):
         self.assertIn("IS_TERMUX=0", launcher)
         self.assertIn("*com.termux*", launcher)
         self.assertIn('command -v llama-server', launcher)
+        self.assertIn("OFFGRID_MODEL_PID_FILE", launcher)
 
     def test_bootstrap_files_validate_the_runtime(self):
         self.assertTrue((REPO_ROOT / "launch" / "bootstrap.sh").is_file())
@@ -601,6 +1505,56 @@ class ShellLauncherTests(unittest.TestCase):
                 timeout=20,
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(
+                record.read_text(encoding="utf-8").splitlines(),
+                ["-m", "offgrid", "doctor"],
+            )
+
+    @unittest.skipUnless(os.name == "posix", "shell launchers are POSIX-only")
+    def test_launcher_rejects_a_stale_model_pid_before_waiting(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shutil.copytree(REPO_ROOT / "launch", root / "launch")
+            shutil.copy2(REPO_ROOT / "OffGrid.sh", root / "OffGrid.sh")
+            (root / "OffGrid.sh").chmod(0o755)
+            (root / "launch" / "offgrid.sh").chmod(0o755)
+
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            record = root / "args.txt"
+            fake = bin_dir / "python3"
+            fake.write_text(
+                "#!/bin/sh\n"
+                "if [ \"$1\" = \"-\" ]; then exit 1; fi\n"
+                "printf '%s\\n' \"$@\" > \"$OFFGRID_TEST_ARGS\"\n",
+                encoding="utf-8",
+            )
+            fake.chmod(0o755)
+            (root / "run").mkdir()
+            # This PID is alive, but its start time and boot ID are deliberately
+            # wrong.  The launcher must not spend a minute waiting on it.
+            (root / "run" / "llama.pid").write_text(
+                f"{os.getpid()} 0 stale-boot\n", encoding="utf-8"
+            )
+            env = {
+                **os.environ,
+                "PATH": f"{bin_dir}{os.pathsep}/usr/bin{os.pathsep}/bin",
+                "OFFGRID_MODEL_PID_FILE": str(root / "run" / "llama.pid"),
+                "OFFGRID_NO_SERVER": "1",
+                "OFFGRID_TEST_ARGS": str(record),
+            }
+
+            started = time.monotonic()
+            proc = subprocess.run(
+                [str(root / "OffGrid.sh"), "doctor"],
+                cwd=root,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertLess(time.monotonic() - started, 10)
             self.assertEqual(
                 record.read_text(encoding="utf-8").splitlines(),
                 ["-m", "offgrid", "doctor"],

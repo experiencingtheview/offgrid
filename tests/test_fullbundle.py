@@ -178,6 +178,9 @@ class FullBundleBuilderTests(unittest.TestCase):
             self.assertTrue((target / "README-FIRST.txt").is_file())
             for launcher in ("OffGrid.sh", "OffGrid.command", "OffGrid.bat"):
                 self.assertTrue((target / launcher).is_file(), launcher)
+            self.assertTrue((target / "scripts" / "termux_hub.sh").is_file())
+            self.assertTrue((target / "scripts" / "termux_battery.py").is_file())
+            self.assertTrue((target / "docs" / "TERMUX_HUB.md").is_file())
             manifest_path = target / install_manifest.MANIFEST_NAME
             self.assertTrue(manifest_path.is_file())
             manifest = install_manifest.load_manifest(manifest_path)

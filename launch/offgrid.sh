@@ -92,7 +92,53 @@ except Exception:
 PYEOF
 }
 
+BOOT_ID=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || true)
+[ -n "$BOOT_ID" ] || BOOT_ID=-
+
+pid_start_time() {
+  stat=$(cat "/proc/$1/stat" 2>/dev/null) || return 1
+  rest=${stat##*) }
+  set -- $rest
+  [ "$#" -ge 20 ] || return 1
+  shift 19
+  printf '%s\n' "$1"
+}
+
+read_model_pid() {
+  # A PID by itself is not enough: after a reboot or PID reuse it can point at
+  # an unrelated process.  Only trust a record with this boot ID and a matching
+  # process start time.
+  [ -f "$1" ] || return 1
+  read -r pid start stored_boot extra < "$1" || return 1
+  case "$pid" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  [ "$pid" -gt 0 ] 2>/dev/null || return 1
+  [ -n "$start" ] && [ -n "$stored_boot" ] || return 1
+  [ "$stored_boot" = "$BOOT_ID" ] || return 1
+  current=$(pid_start_time "$pid" || true)
+  [ -n "$current" ] && [ "$current" = "$start" ] || return 1
+  printf '%s\n' "$pid"
+}
+
+record_model_pid() {
+  # The Termux hub validates this record against the boot ID and start time.
+  pid="$1"
+  file="$2"
+  start=$(pid_start_time "$pid" || true)
+  tmp="$file.tmp.$$"
+  if printf '%s %s %s\n' "$pid" "${start:--}" "$BOOT_ID" > "$tmp"; then
+    mv "$tmp" "$file"
+  else
+    rm -f "$tmp"
+    return 1
+  fi
+}
+
 mkdir -p "$ROOT/logs" "$ROOT/run"
+# The Termux hub sets this so its private state can stop the model server it
+# started; normal launches keep the existing run/llama.pid behavior.
+MODEL_PID_FILE="${OFFGRID_MODEL_PID_FILE:-$ROOT/run/llama.pid}"
 
 # ---- model server ---------------------------------------------------------
 # The setup command starts and owns the model server itself. Starting a second
@@ -125,13 +171,37 @@ if [ -z "$SERVER" ] && [ "$IS_TERMUX" = 1 ]; then
   SERVER=$(command -v llama-server 2>/dev/null || true)
 fi
 
-if [ -n "$MODEL" ] && [ -x "$SERVER" ] && [ -z "${OFFGRID_NO_SERVER:-}" ]; then
+# Only the hub asks this launcher to reuse a model across Studio restarts.
+# Normal launches still write run/llama.pid, but do not trust a stale PID.
+EXISTING_MODEL=""
+if [ -n "${OFFGRID_MODEL_PID_FILE:-}" ]; then
+  EXISTING_MODEL=$(read_model_pid "$MODEL_PID_FILE" || true)
+fi
+START_MODEL=1
+if [ -n "$EXISTING_MODEL" ] && kill -0 "$EXISTING_MODEL" 2>/dev/null; then
+  # A previous Studio restart may still be loading this server. Wait for it
+  # instead of starting a second copy and overwriting its PID.
+  START_MODEL=0
+  if ! probe; then
+    echo "OffGrid: waiting for the model server already loading (pid $EXISTING_MODEL)..."
+    waited=0
+    while [ "$waited" -lt 60 ] && ! probe; do
+      sleep 1
+      waited=$((waited + 1))
+    done
+    if ! probe; then
+      echo "OffGrid: the existing model server is not ready yet; continuing without starting a second copy." >&2
+    fi
+  fi
+fi
+
+if [ -n "$MODEL" ] && [ -x "$SERVER" ] && [ -z "${OFFGRID_NO_SERVER:-}" ] && [ "$START_MODEL" = 1 ]; then
   if ! probe; then
     echo "OffGrid: loading $(basename "$MODEL") on port $PORT (first token takes a moment)..."
     "$SERVER" -m "$MODEL" --host 127.0.0.1 --port "$PORT" \
       -c "${OFFGRID_CONTEXT:-8192}" --jinja \
       >>"$ROOT/logs/llama.log" 2>&1 &
-    echo $! > "$ROOT/run/llama.pid"
+    record_model_pid "$!" "$MODEL_PID_FILE"
     waited=0
     while [ "$waited" -lt 180 ]; do
       if probe; then break; fi

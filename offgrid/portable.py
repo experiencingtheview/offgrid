@@ -33,6 +33,18 @@ ZIP_TIMESTAMP = (1980, 1, 1, 0, 0, 0)
 ZIP_FILE_MODE = 0o644
 ZIP_EXECUTABLE_MODE = 0o755
 ZIP_CREATE_SYSTEM = 3
+BUNDLE_EXECUTABLE_PATHS = frozenset(
+    {
+        "OffGrid.sh",
+        "OffGrid.command",
+        "launch/offgrid.sh",
+        "launch/offgrid.command",
+        "scripts/termux_setup.sh",
+        "scripts/termux_hub.sh",
+        "scripts/termux_battery.py",
+        "offgrid.pyz",
+    }
+)
 DEFAULT_BUNDLE = Path("dist") / f"{BUNDLE_PREFIX}-portable.zip"
 README_FIRST = f"""\
 OffGrid — start here
@@ -86,7 +98,19 @@ engine downloads. In Termux, from this extracted folder, run:
 The script installs Termux's Python and native llama.cpp packages, then opens
 the same browser setup. Setup downloads the model into this folder and uses
 Termux's llama-server. Keep Termux open while the model downloads. If the
-browser does not open, copy the printed http://127.0.0.1 address into Chrome.
+browser does not open, copy the printed http://127.0.0.1 address into the
+phone's browser.
+
+To make the phone a keyed hub for other devices on the same Wi-Fi:
+
+  sh scripts/termux_hub.sh
+
+The launcher keeps a private key and state under
+$HOME/.offgrid/termux-hub, serves Studio on the LAN, asks Termux for a wake lock,
+restarts Studio if it exits, and pauses it when the battery is low or hot. Use
+--status and --stop to manage it. No root, wipe, Google account or Play Store is
+needed. Full setup notes, including the battery guard, are included at
+docs/TERMUX_HUB.md in this folder.
 iOS does not support local models this way; use the Phone page to reach OffGrid
 running on another computer on your LAN.
 
@@ -418,17 +442,12 @@ def build_bundle(
             "pyproject.toml",
             "README.md",
             "LICENSE",
+            "docs/TERMUX_HUB.md",
         ):
             _copy_required(staging, assets, name)
         if with_tests:
             _copy_required(staging, source, "tests")
-        for launcher in (
-            "launch/offgrid.sh",
-            "launch/offgrid.command",
-            "OffGrid.sh",
-            "OffGrid.command",
-            "scripts/termux_setup.sh",
-        ):
+        for launcher in BUNDLE_EXECUTABLE_PATHS:
             candidate = staging / launcher
             if candidate.is_file():
                 _make_executable(candidate)
@@ -446,6 +465,11 @@ def build_bundle(
             platform="any",
             created=created,
         )
+        # Windows cannot represent execute bits on staging files, but these
+        # paths are executable by contract and the ZIP carries their modes.
+        for entry in manifest["files"]:
+            if entry["path"] in BUNDLE_EXECUTABLE_PATHS:
+                entry["executable"] = True
         install_manifest.write_manifest(staging, manifest)
         report = install_manifest.verify_manifest(
             staging, manifest, check_extra=True
@@ -857,14 +881,7 @@ def _bundle_destination(bundle: Path, target: Path) -> Path:
 def _mark_launchers_executable(destination: Path) -> None:
     if not destination.is_dir():
         return
-    for name in (
-        "launch/offgrid.sh",
-        "launch/offgrid.command",
-        "OffGrid.sh",
-        "OffGrid.command",
-        "scripts/termux_setup.sh",
-        "offgrid.pyz",
-    ):
+    for name in BUNDLE_EXECUTABLE_PATHS:
         candidate = destination / name
         if candidate.is_file():
             _make_executable(candidate)
