@@ -15,6 +15,8 @@ WORKFLOW = ROOT / ".github" / "workflows" / "release.yml"
 PYPROJECT = ROOT / "pyproject.toml"
 GUARD = ROOT / "scripts" / "check_release_version.py"
 ASSET = "offgrid-portable.zip"
+RELEASE_DIGEST_TOKEN = "__OFFGRID_RELEASE_DIGEST__"
+RELEASE_DOWNLOAD_TOKEN = "__OFFGRID_RELEASE_DOWNLOAD__"
 MANIFEST = "offgrid-release.json"
 SIGNATURE = "offgrid-release.json.sig"
 
@@ -128,15 +130,22 @@ class ReleaseWorkflowTests(unittest.TestCase):
 
     def test_the_website_links_the_archive_it_serves(self):
         page = (ROOT / "index.html").read_text(encoding="utf-8")
-        self.assertIn(f'href="/{ASSET}"', page)
-        self.assertTrue((ROOT / "public" / ASSET).is_file(), ASSET)
+        self.assertEqual(page.count(f'href="{RELEASE_DOWNLOAD_TOKEN}"'), 3)
+        self.assertNotIn(f'href="/{ASSET}"', page)
+        site_zips = sorted((ROOT / "public").glob("offgrid-portable-*.zip"))
+        self.assertEqual(len(site_zips), 1, "one content-addressed site ZIP")
+        digest = hashlib.sha256(site_zips[0].read_bytes()).hexdigest()
+        self.assertEqual(site_zips[0].name, f"offgrid-portable-{digest}.zip")
+        self.assertFalse((ROOT / "public" / ASSET).exists(), "no stable-name copy")
         self.assertTrue((ROOT / "public" / "SHA256SUMS").is_file(), "SHA256SUMS")
 
     def test_the_site_archive_fits_the_upload_limit(self):
         # The Sites uploader rejects a file over 10 MiB.  The portable builder
         # stores members uncompressed, so the site copy is repackaged with
         # deflate; the contents and install manifest must stay identical.
-        site_zip = ROOT / "public" / ASSET
+        site_zips = sorted((ROOT / "public").glob("offgrid-portable-*.zip"))
+        self.assertEqual(len(site_zips), 1, "one content-addressed site ZIP")
+        site_zip = site_zips[0]
         self.assertLessEqual(
             site_zip.stat().st_size,
             10 * 1024 * 1024,
@@ -145,6 +154,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         report = verify_zip(site_zip)
         self.assertTrue(report.ok, "\n".join(report.errors))
         digest = hashlib.sha256(site_zip.read_bytes()).hexdigest()
+        self.assertEqual(site_zip.name, f"offgrid-portable-{digest}.zip")
         checksums = (ROOT / "public" / "SHA256SUMS").read_text(
             encoding="utf-8"
         )
@@ -171,6 +181,62 @@ class ReleaseWorkflowTests(unittest.TestCase):
             self.workflow.index("offgrid.cli distribute"),
         )
 
+    def test_the_release_tag_is_signed_and_verified_before_the_build(self):
+        self.assertIn("ref: ${{ inputs.tag || github.ref }}", self.workflow)
+        self.assertIn('scripts/verify_release_tag.py "$TAG"', self.workflow)
+        self.assertIn('--base-ref "$BASE_REF"', self.workflow)
+        self.assertIn(
+            '"+refs/heads/${BASE_BRANCH}:refs/remotes/origin/${BASE_BRANCH}"',
+            self.workflow,
+        )
+        self.assertIn("GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}", self.workflow)
+        self.assertLess(
+            self.workflow.index("scripts/verify_release_tag.py"),
+            self.workflow.index("check_release_version.py"),
+        )
+        self.assertLess(
+            self.workflow.index("scripts/verify_release_tag.py"),
+            self.workflow.index("offgrid.cli distribute"),
+        )
+
+    def test_the_signed_artifact_is_staged_and_uploaded_without_a_deploy(self):
+        self.assertIn("scripts/stage_site_release.py", self.workflow)
+        self.assertIn("--output build/site-release", self.workflow)
+        self.assertIn('--commit "$(git rev-parse HEAD)"', self.workflow)
+        self.assertIn("--deploy-id", self.workflow)
+        self.assertIn("--deployed-at", self.workflow)
+        self.assertIn("DEPLOY_ID: ${{ github.run_id }}-${{ github.run_attempt }}", self.workflow)
+        self.assertIn("actions/upload-artifact@v4", self.workflow)
+        self.assertIn("name: offgrid-site-release", self.workflow)
+        self.assertIn("path: build/site-release", self.workflow)
+        self.assertIn("if-no-files-found: error", self.workflow)
+        self.assertIn("Stop before the production site deploy", self.workflow)
+        self.assertIn("intentionally does not deploy the site to production", self.workflow)
+        self.assertIn("scripts/check_site_deployment.py", self.workflow)
+        stage = self.workflow.index("scripts/stage_site_release.py")
+        publish = self.workflow.index("gh release create")
+        upload = self.workflow.index("actions/upload-artifact@v4")
+        self.assertLess(stage, publish)
+        self.assertLess(publish, upload)
+        self.assertNotIn("sites_deploy", self.workflow)
+        self.assertNotIn("wrangler deploy", self.workflow)
+
+    def test_the_release_docs_require_a_signed_tag_and_manual_site_deploy(self):
+        docs = (ROOT / "docs" / "RELEASE_CHECKLIST.md").read_text(encoding="utf-8")
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        for text in ("git tag -s", "git tag -v", "site-release", "annotated"):
+            self.assertIn(text, docs)
+        self.assertIn("does **not** run a production site deploy", docs)
+        self.assertIn("Deploy the site bundle", docs)
+        self.assertIn("annotated and signed", readme)
+        self.assertIn("offgrid-site-release", readme)
+        self.assertIn("stops before a production site deploy", readme)
+        self.assertIn("/version", readme)
+        self.assertIn("check_site_deployment.py", readme)
+        self.assertIn("deployment.json", docs)
+        self.assertIn("check_site_deployment.py", docs)
+        self.assertNotIn("git tag -a ", docs)
+
     def test_the_site_serves_the_archive_it_links(self):
         # The download must keep working even when the GitHub release is stale
         # or rate-limited. The digest is read from the same public asset.
@@ -179,14 +245,20 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertNotIn("site-archive", worker + deploy)
         self.assertIn("/SHA256SUMS", worker)
         self.assertIn("env.ASSETS", worker)
-        self.assertTrue((ROOT / "public" / ASSET).is_file())
+        self.assertIn("artifactName(digest)", worker)
+        self.assertIn("status: 307", worker)
+        site_zips = sorted((ROOT / "public").glob("offgrid-portable-*.zip"))
+        self.assertEqual(len(site_zips), 1, "one content-addressed site ZIP")
+        self.assertFalse((ROOT / "public" / ASSET).exists())
 
     def test_the_website_shows_the_digest_of_the_file_it_serves(self):
         # Read from the release at request time, so the page cannot show a
         # digest that belongs to a different build than the download button.
         page = (ROOT / "index.html").read_text(encoding="utf-8")
-        worker = (ROOT / "site-worker.js").read_text(encoding="utf-8")
         self.assertIn("data-release-digest", page)
+        self.assertIn(RELEASE_DIGEST_TOKEN, page)
+        self.assertEqual(page.count("data-release-download"), 3)
+        self.assertEqual(page.count(RELEASE_DOWNLOAD_TOKEN), 3)
         self.assertIn("sha256sum -c SHA256SUMS", page)
         self.assertIn("Get-FileHash", page)
         self.assertIn("throw 'SHA-256 mismatch'", page)
@@ -209,32 +281,46 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertNotIn("unsafe-inline", worker)
         # A missing clipboard selects the digest instead of doing nothing.
         self.assertIn("selectNodeContents", script)
-        # The button must not offer to copy the "see SHA256SUMS" fallback.
+        # The button must not offer to copy the placeholder token.
         self.assertIn("[0-9a-f]{64}", script)
-        self.assertIn("data-release-digest", worker)
+        self.assertIn("RELEASE_DIGEST_TOKEN", worker)
         self.assertIn("DIGEST_ASSET", worker)
         self.assertIn("env.ASSETS", worker)
         self.assertIn("/SHA256SUMS", worker)
         self.assertIn("AbortSignal.timeout", worker)
         # The injection has to happen before the page is returned.
-        self.assertLess(worker.index("releaseDigest(env, url)"), worker.index("withDigest(page"))
+        self.assertLess(
+            worker.index("publishedArtifact(env, url)"),
+            worker.index("withRelease(page, artifact)"),
+        )
+        self.assertIn("RELEASE_DOWNLOAD_TOKEN", worker)
 
-    def test_the_site_uses_the_cloudflare_edge_cache(self):
+    def test_static_assets_are_cached_but_the_digest_is_not(self):
         worker = (ROOT / "site-worker.js").read_text(encoding="utf-8")
-        self.assertIn("globalThis.caches?.default", worker)
-        self.assertIn("cache.match(cacheKey)", worker)
-        self.assertIn("cache.put(cacheKey", worker)
-        self.assertIn("ctx.waitUntil", worker)
+        # Static assets keep the five-minute edge cache.
+        self.assertIn('headers.set("cache-control", "public, max-age=300")', worker)
+        self.assertIn("ASSET_CACHE_SECONDS = 300", worker)
         self.assertIn("cdn-cache-control", worker)
-        # A failed digest lookup must not become the five-minute cached page.
-        self.assertIn("if (digest && cache && ctx?.waitUntil)", worker)
-        self.assertIn('headers.set("cache-control", "no-store")', worker)
-        self.assertIn("CACHE_VERSION", worker)
-        self.assertIn("EDGE_CACHE_SECONDS = 300", worker)
-        self.assertIn("let digestCache", worker)
-        self.assertIn("digestCache.expires", worker)
-        # A cache failure must not stop the page from rendering.
-        self.assertIn("A cache miss must never stop the page", worker)
+        # The page renders the artifact digest, so a stored page would keep
+        # advertising the previous release after a deploy.
+        start = worker.index("const HTML_HEADERS")
+        html_headers = worker[start : worker.index("};", start)]
+        self.assertIn('"cache-control": "no-store"', html_headers)
+        self.assertIn('"cdn-cache-control": "no-store"', html_headers)
+        digest_route = worker[
+            worker.index("path === DIGEST_ASSET") : worker.index(
+                "path === STABLE_DOWNLOAD"
+            )
+        ]
+        self.assertIn('headers.set("cache-control", "no-store")', digest_route)
+        self.assertNotIn("globalThis.caches", worker)
+        self.assertNotIn("cache.put(", worker)
+        self.assertNotIn("cache.match(", worker)
+        self.assertNotIn("CACHE_VERSION", worker)
+        self.assertNotIn("ctx.waitUntil", worker)
+        self.assertNotIn("digestCache", worker)
+        # A cache failure cannot hide the digest, because there is no cache.
+        self.assertIn("withRelease(page, artifact)", worker)
 
 
 if __name__ == "__main__":
