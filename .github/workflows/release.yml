@@ -22,11 +22,29 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.tag || github.ref }}
           fetch-depth: 0
 
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+
+      - name: Fetch the default branch for the tag gate
+        env:
+          BASE_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          git fetch --no-tags origin \
+            "+refs/heads/${BASE_BRANCH}:refs/remotes/origin/${BASE_BRANCH}"
+
+      - name: Verify the release tag is signed and on the default branch
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BASE_REF: refs/remotes/origin/${{ github.event.repository.default_branch }}
+        run: |
+          python3 scripts/verify_release_tag.py "$TAG" \
+            --repo-slug "$GITHUB_REPOSITORY" \
+            --base-ref "$BASE_REF" \
+            --json
 
       - name: Check the tag matches the version in offgrid/__init__.py
         run: python3 scripts/check_release_version.py "$TAG"
@@ -115,6 +133,20 @@ jobs:
           sha256sum --check --strict SHA256SUMS
           cat SHA256SUMS
 
+      - name: Stage the verified site release (no deploy)
+        env:
+          DEPLOY_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          python3 scripts/stage_site_release.py \
+            --dist dist \
+            --output build/site-release \
+            --tag "$TAG" \
+            --commit "$(git rev-parse HEAD)" \
+            --deploy-id "$DEPLOY_ID" \
+            --deployed-at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --force \
+            --json
+
       - name: Write the release notes from CHANGELOG.md
         run: python3 scripts/changelog_notes.py "$TAG" > dist/notes.md
 
@@ -155,3 +187,18 @@ jobs:
             fi
             echo "release $TAG serves $asset ($size bytes)"
           done
+
+      - name: Upload the verified site release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: offgrid-site-release
+          path: build/site-release
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Stop before the production site deploy
+        run: |
+          echo "GitHub release and the verified site bundle are ready."
+          echo "This workflow intentionally does not deploy the site to production."
+          echo "Deploy build/site-release through the Freebuff Sites flow after review."
+          echo "Then run scripts/check_site_deployment.py --bundle build/site-release against production."
