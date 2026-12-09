@@ -884,7 +884,7 @@ jobs:
   badge:
     name: Publish public CI status
     if: always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-    needs: [test, rv-hub, package, portable_easy_bootstrap, platform-smoke, macos_tree_digest, windows_tree_digest, windows_process_times, windows_desktop, macos_desktop, linux_desktop, windows_launcher, windows_launcher_no_python, windows_easy_bootstrap, portable_download_benchmark, secret-scan]
+    needs: [test, rv-hub, package, windows_runtime_archive, portable_easy_bootstrap, platform-smoke, macos_tree_digest, windows_tree_digest, windows_process_times, windows_desktop, macos_desktop, linux_desktop, windows_launcher, windows_launcher_no_python, windows_easy_bootstrap, portable_download_benchmark, secret-scan]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -906,11 +906,12 @@ jobs:
           LINUX_DESKTOP_RESULT: ${{ needs.linux_desktop.result }}
           WINDOWS_LAUNCHER_RESULT: ${{ needs.windows_launcher.result }}
           WINDOWS_NO_PYTHON_RESULT: ${{ needs.windows_launcher_no_python.result }}
+          WINDOWS_RUNTIME_ARCHIVE_RESULT: ${{ needs.windows_runtime_archive.result }}
           WINDOWS_EASY_RESULT: ${{ needs.windows_easy_bootstrap.result }}
           PORTABLE_DOWNLOAD_BENCHMARK_RESULT: ${{ needs.portable_download_benchmark.result }}
           SECRET_SCAN_RESULT: ${{ needs.secret-scan.result }}
         run: |
-          if [ "$TEST_RESULT" = "success" ] && [ "$RV_HUB_RESULT" = "success" ] && [ "$PACKAGE_RESULT" = "success" ] && [ "$PORTABLE_EASY_RESULT" = "success" ] && [ "$PLATFORM_RESULT" = "success" ] && [ "$MACOS_TREE_DIGEST_RESULT" = "success" ] && [ "$WINDOWS_TREE_DIGEST_RESULT" = "success" ] && [ "$WINDOWS_PROCESS_TIMES_RESULT" = "success" ] && [ "$WINDOWS_DESKTOP_RESULT" = "success" ] && [ "$MACOS_DESKTOP_RESULT" = "success" ] && [ "$LINUX_DESKTOP_RESULT" = "success" ] && [ "$WINDOWS_LAUNCHER_RESULT" = "success" ] && [ "$WINDOWS_NO_PYTHON_RESULT" = "success" ] && [ "$WINDOWS_EASY_RESULT" = "success" ] && [ "$PORTABLE_DOWNLOAD_BENCHMARK_RESULT" = "success" ] && [ "$SECRET_SCAN_RESULT" = "success" ]; then
+          if [ "$TEST_RESULT" = "success" ] && [ "$RV_HUB_RESULT" = "success" ] && [ "$PACKAGE_RESULT" = "success" ] && [ "$PORTABLE_EASY_RESULT" = "success" ] && [ "$PLATFORM_RESULT" = "success" ] && [ "$MACOS_TREE_DIGEST_RESULT" = "success" ] && [ "$WINDOWS_TREE_DIGEST_RESULT" = "success" ] && [ "$WINDOWS_PROCESS_TIMES_RESULT" = "success" ] && [ "$WINDOWS_DESKTOP_RESULT" = "success" ] && [ "$MACOS_DESKTOP_RESULT" = "success" ] && [ "$LINUX_DESKTOP_RESULT" = "success" ] && [ "$WINDOWS_LAUNCHER_RESULT" = "success" ] && [ "$WINDOWS_NO_PYTHON_RESULT" = "success" ] && [ "$WINDOWS_RUNTIME_ARCHIVE_RESULT" = "success" ] && [ "$WINDOWS_EASY_RESULT" = "success" ] && [ "$PORTABLE_DOWNLOAD_BENCHMARK_RESULT" = "success" ] && [ "$SECRET_SCAN_RESULT" = "success" ]; then
             result=passing
           else
             result=failing
