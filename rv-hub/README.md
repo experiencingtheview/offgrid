@@ -12,7 +12,9 @@ adapter is the integration boundary; see [Hardware integration](#hardware-integr
 
 ## Run it
 
-Requires Node 20 or newer. There are no npm dependencies and no build step.
+Requires Node 20.10 or newer. There are no npm dependencies and no build step.
+The real-browser auth test also needs an installed Edge or Chrome; it skips
+when no supported browser is found.
 
 ```console
 cd rv-hub
@@ -51,9 +53,9 @@ RV_HUB_PORT=8788 RV_HUB_DATA=/var/lib/rv-hub RV_HUB_TOKEN='long-random-token' no
   otherwise clients could choose their own throttle bucket.
 - `RV_HUB_PUBLIC_ORIGIN` optionally trusts one public hostname, for example
   `https://hub.example.com`, when a TLS reverse proxy preserves that public
-  `Host`; writes must also send that exact `Origin`. It requires a token or PIN
-  and is refused without one. Leave it unset for direct loopback or
-  SSH-forwarded access.
+  `Host`; browser writes sent through that public host must also send that exact
+  `Origin`. It requires a token or PIN and is refused without one. Leave it
+  unset for direct loopback or SSH-forwarded access.
 - With neither variable set, the loopback demo remains unauthenticated. The
   HTML/CSS/JS shell and its unlock prompt stay public so the browser can ask
   for a credential; every API route is protected once one is configured.
@@ -133,6 +135,85 @@ DNS-rebinding requests. The listener itself remains loopback-only. Do not put
 it on an untrusted network until you add TLS and a reviewed reverse proxy; an
 access credential alone is not a substitute for transport encryption.
 
+## TLS reverse proxy
+
+The hub itself stays on loopback and speaks plain HTTP. Terminate TLS at a
+trusted local reverse proxy, preserve the public host, and overwrite the
+forwarded client address. For example, with the browser at
+`https://hub.example.test:8443`:
+
+```console
+RV_HUB_TOKEN='long-random-token' \
+RV_HUB_PUBLIC_ORIGIN='https://hub.example.test:8443' \
+RV_HUB_TRUST_PROXY=1 \
+node server.mjs
+```
+
+Use this nginx server block on the same machine:
+
+```nginx
+server {
+    listen 127.0.0.1:8443 ssl;
+    server_name hub.example.test;
+
+    ssl_certificate     /etc/ssl/certs/hub.example.test.pem;
+    ssl_certificate_key /etc/ssl/private/hub.example.test.key;
+
+    location / {
+        proxy_pass http://127.0.0.1:8787;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host:$server_port;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+```
+
+`RV_HUB_PUBLIC_ORIGIN` must be the exact browser origin: scheme, host and
+non-default port, with no path. Open only that origin. Do not open the hub port
+on a non-loopback address. For a browser on the same machine, map
+`hub.example.test` to `127.0.0.1` in the hosts file. The certificate must match
+that host.
+
+`proxy_set_header Host $host:$server_port` forwards the public host and port that
+the browser used. nginx derives `$host` from the request `Host`; the hub accepts
+it only when `RV_HUB_PUBLIC_ORIGIN` names that host. Set `X-Forwarded-For` to
+`$remote_addr`; it overwrites the header. Do not use
+`$proxy_add_x_forwarded_for`, because a client can add its own address and
+choose its authentication-throttle bucket. Enable `RV_HUB_TRUST_PROXY=1` only
+when the proxy is trusted and sets this header this way. The example listens on
+loopback only (`127.0.0.1:8443`). For remote clients, use a public listener only
+after a firewall and access review.
+
+The local smoke test checks this path with a self-signed certificate and a Node
+TLS proxy. It maps `hub.example.test` to `127.0.0.1` in the browser, unlocks
+through the proxy, clicks the shore-power control, verifies the action through
+the proxy, and checks that a wrong `Origin` or `Host` gets `403`. It also uses
+two forwarded client addresses to prove that a lockout applies to only the
+first client. The fixture proxy keeps the browser `Host` unchanged, sets
+`X-Forwarded-For` to one address (a test-only header simulates two clients),
+and sets `X-Forwarded-Proto: https`. Run it with:
+
+```console
+node --experimental-websocket --test tests/tls-proxy.test.mjs
+```
+
+The nginx test reads the server block above from this README and replaces only
+the two certificate paths with a temporary certificate. It first checks the
+forwarded `Host`, `X-Forwarded-For` and `X-Forwarded-Proto` headers with an echo
+upstream. It then switches the same nginx process to the hub and runs the
+browser unlock and shore action. It also checks the documented `server_name`,
+a wrong `Origin`, and a spoofed `X-Forwarded-For`. Run it with:
+
+```console
+RV_HUB_NGINX=/usr/sbin/nginx node --experimental-websocket --test tests/nginx-proxy.test.mjs
+```
+
+Both tests need `openssl` to create the test certificate. Set `RV_HUB_BROWSER`
+if the browser lookup fails. Set `RV_HUB_NGINX` to the nginx executable; the
+nginx test skips when nginx is absent. Its documented ports 8443 and 8787 must
+be free. The Ubuntu CI job installs nginx.
+
 ## Hardware integration
 The browser never talks to a relay. To connect the hub:
 
@@ -211,9 +292,12 @@ Send a configured token or PIN as `Authorization: Bearer <credential>` or as
 the `x-rv-hub-token` header. A missing or wrong credential returns `401` with a
 Bearer challenge; repeated failures return `429` with `Retry-After`. A
 loopback `Host` on any port is accepted. A public proxy `Host` is accepted only
-when its hostname matches `RV_HUB_PUBLIC_ORIGIN`; writes must send that exact
-public `Origin`. All other non-loopback hosts are rejected before
-authentication. Only one credential type can be configured at a time.
+when its hostname matches `RV_HUB_PUBLIC_ORIGIN`; browser writes sent through
+that public `Host` must send that exact public `Origin`. Direct loopback writes
+use the normal same-origin check. A request with no `Origin` header, such as
+curl, is accepted after authentication. All other non-loopback hosts are
+rejected before authentication. Only one credential type can be configured at a
+time.
 
 Actions are defined by `ACTION_TYPES` in `js/model/core.js` and re-exported by
 `js/state.js`. State is stored server-side and written atomically; the data file
@@ -234,15 +318,23 @@ These are demo controls, not a substitute for physical switches and interlocks.
 ## Verify it
 
 ```console
-node --test tests/state.test.mjs tests/server.test.mjs tests/ui.test.mjs tests/adapter.test.mjs tests/telemetry.test.mjs
+cd rv-hub
+node --experimental-websocket --test
 ```
+
+Node's test runner finds every `*.test.mjs` file in `tests/`.
 
 The tests cover persistence, source interlocks, battery depletion, tank limits,
 climate zones, vehicle/engine limits, water valves and emergency shutoff, load
 shedding, security zones, communications drafts, coach parking-brake interlocks,
 independent safety alerts, safety-value timestamping and stale feeds, tire and battery limits, malformed
 API requests, cross-origin and non-loopback Host rejection, request idempotency,
-optional token/PIN auth, read-only telemetry merging, provenance, telemetry-state validation, CSS/DOM wiring, and static-file isolation.
+optional token/PIN auth, read-only telemetry merging, provenance, telemetry-state validation, the example adapter mapping, the real-browser auth dialog, the TLS reverse-proxy paths for the Node test proxy and the documented nginx server block, CSS/DOM wiring, and
+static-file isolation.
+The browser test uses an installed Edge or Chrome. Set `RV_HUB_BROWSER` to its
+path if automatic lookup fails; the test skips when no supported browser is found.
+Node 22 and newer accept `--experimental-websocket` and expose `WebSocket` by
+default; Node 20.10–21 needs the flag shown above.
 
 ## Layout
 
@@ -264,6 +356,6 @@ rv-hub/
   js/app.js          browser transport, persistence and interaction dispatch
   js/render.js       DOM rendering and focus retention for every panel
   server.mjs         loopback HTTP server, persistence, auth and API
-  tests/             node:test suites
+  tests/             node:test suites and the browser/CDP helper
   data/              generated state, ignored by git
 ```
