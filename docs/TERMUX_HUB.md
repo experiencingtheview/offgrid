@@ -160,8 +160,8 @@ battery flat or hot. Defaults:
 - pause at or above 45 C battery temperature and resume after it cools to 40 C;
 - pause when Android reports battery health `OVERHEAT`, `COLD`, `DEAD`, or
   `OVER_VOLTAGE`; those are unsafe states, not healthy readings;
-- while charging at 80% or more, print a reminder to unplug near 80% (no
-  behavior change; it cannot stop Android's charger).
+- while charging at 80% or more, print a reminder to unplug near 80% unless a
+  charge switch is configured (see below).
 
 It tries `termux-battery-status` first. That needs both the **Termux:API** app
 from F-Droid and the matching package in Termux:
@@ -179,10 +179,74 @@ temperature sensor at all, the low-battery guard still works; a temperature
 that is present but empty, null or unreadable is treated as unsafe. `--status` shows the battery and
 whether the hub would pause. It also reports a pause already in progress.
 
-No unrooted app can stop charging at a chosen level. Use the vendor's charge
-limit if it has one, or unplug around 80% when the hub is on a long-term
-charger. The low-battery guard protects against deep discharge; the thermal
-guard protects against heat while the phone is working.
+### Charge limit with a switched socket or relay
+
+No unrooted app can stop this phone's own charging at a chosen level. This
+DOOGEE S41 Max is a `user` build with no root shell. It does contain a hidden
+Unisoc charger limiter, but the framework resource is disabled:
+`com.unisoc:bool/config_limitChargerEnable` is `false`, with stop 60% and
+restart 40%. Its configured control file is
+`/sys/class/power_supply/battery/charger.0/stop_charge`, and adb is denied
+access to `/sys/class/power_supply/battery`; no app-facing charge control is
+exposed. Changing the resource needs a root resource overlay, which is not
+available here; do not try to enable it by guessing. No usable vendor charge
+limit is exposed in Settings.
+Do not use `adb shell cmd battery unplug` or `dumpsys battery set ac 0`: they
+only change the reported state and leave the charger on.
+
+The hub can keep the phone plugged in when the charger is on a switched socket,
+USB relay, or other controllable port. Give it two trusted commands:
+
+```console
+OFFGRID_HUB_CHARGE_OFF='curl -fsS "http://192.168.1.50/relay?state=off"' \
+OFFGRID_HUB_CHARGE_ON='curl -fsS "http://192.168.1.50/relay?state=on"' \
+sh scripts/termux_hub.sh
+```
+
+The hub saves both commands in a private `charge-config.json` with mode 0600
+under `$HOME/.offgrid/termux-hub`. `--status` and `--stop` read that file, so
+they work from a new Termux session or after a reboot. Start the hub again with
+new commands to replace the saved ones. To disable switching, set
+`OFFGRID_HUB_CHARGE_STOP=0` and start once, or delete the config file. The
+switch also works when `OFFGRID_HUB_BATTERY_GUARD=0`; it reads the battery
+separately from the pause guard.
+
+The hub runs the off command at 80% while charging, and the on command at 75%.
+It uses 80 and 75 by default:
+
+```console
+OFFGRID_HUB_CHARGE_STOP=80 \
+OFFGRID_HUB_CHARGE_RESUME=75 \
+sh scripts/termux_hub.sh
+```
+
+Both commands are required, or neither is used. They run with `sh -c` as the
+Termux user, so use only commands you trust. `--status` shows the switch state,
+the stop level and the resume level. The private state, config and switch log are
+`charge-state`, `charge-config.json` and `charge-switch.log` under
+`$HOME/.offgrid/termux-hub`.
+
+When the hub stops, it tries to turn the charger back on. If Termux is killed
+very hard, power may stay off; the next start restores it. If a command fails,
+the hub warns and keeps running. If the phone still reports `CHARGING` after a
+successful off command, the switch probably does not control that charger.
+`--status` shows the same warning when Android still reports `CHARGING` or
+`FULL` while the saved switch state is off.
+
+On a rooted phone, the commands can write a vendor or kernel charging file
+instead of a socket. File names and values differ by phone; check the vendor
+documentation before you use them. A wrong write can stop charging until the
+next reboot.
+
+```console
+OFFGRID_HUB_CHARGE_OFF='su -c "echo 0 > /sys/class/power_supply/battery/charging_enabled"' \
+OFFGRID_HUB_CHARGE_ON='su -c "echo 1 > /sys/class/power_supply/battery/charging_enabled"' \
+sh scripts/termux_hub.sh
+```
+
+A normal computer USB port cannot be switched by Android. Use a hub or relay
+that can cut the port's power, or a smart socket on the charger. The phone
+stays plugged in; the switch cuts power to the charger.
 
 Thresholds can be changed for the phone or the session:
 
@@ -194,7 +258,11 @@ sh scripts/termux_hub.sh
 ```
 
 `OFFGRID_HUB_BATTERY_MAX=0` disables the 80% reminder, and
-`OFFGRID_HUB_BATTERY_INTERVAL` sets the seconds between checks (default 60).
+`OFFGRID_HUB_CHARGE_STOP=0` disables charge switching while still restoring
+power when the hub stops. The switch state and config live in
+`charge-state` and `charge-config.json`; the config is readable only by your
+Termux user. `OFFGRID_HUB_BATTERY_INTERVAL` sets the seconds
+between checks (default 60).
 Set `OFFGRID_HUB_BATTERY_GUARD=0` only if you deliberately want the old
 unprotected behavior; the default is protected. A guard pause stops Studio and
 the model server, releases the Termux wake lock so the phone can sleep, and
@@ -278,6 +346,15 @@ use to Unrestricted. If Termux is killed only during long inference on Android 1
 check whether the phone's OEM treats it as a phantom process; the workaround
 varies by Android version and vendor, so verify it for this phone rather than
 assuming the Android 12 setting applies.
+
+**The llama.cpp engine fails with `cannot locate symbol`** — a fresh Termux
+bootstrap can include an older C++ runtime than the current `llama-cpp` package
+needs. `scripts/termux_setup.sh` now upgrades `libc++` automatically. If the
+error remains, run `pkg install -y libc++` and start the setup again.
+
+**Studio says it cannot reach port 8080 while the model is on 8089** — the
+shell launchers now pass the live model endpoint to Studio. Re-extract the
+current portable ZIP, or start the hub with the updated `launch/offgrid.sh`.
 
 **The model is slow or the phone gets hot** — use the 0.5B model, keep the phone
 charged, and avoid long 3B sessions on a small phone. This is CPU inference, not

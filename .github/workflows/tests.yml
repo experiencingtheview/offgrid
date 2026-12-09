@@ -48,7 +48,7 @@ jobs:
         run: node --test ci-badge/worker.test.js
 
   rv-hub:
-    name: RV hub tests and browser auth
+    name: RV hub tests, browser auth and nginx TLS proxy
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -58,24 +58,34 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "24"
-      - name: Install nginx
+      - name: Install nginx and OpenSSL
         run: |
           sudo apt-get update
-          sudo apt-get install -y nginx
+          sudo apt-get install -y nginx openssl
           NGINX_BIN="$(command -v nginx || true)"
           if [ -z "$NGINX_BIN" ]; then
             NGINX_BIN=/usr/sbin/nginx
           fi
           test -x "$NGINX_BIN"
           echo "RV_HUB_NGINX=$NGINX_BIN" >> "$GITHUB_ENV"
+      - name: Select Chrome for browser tests
+        run: |
+          CHROME_BIN="$(command -v google-chrome || command -v chromium || true)"
+          test -n "$CHROME_BIN"
+          echo "RV_HUB_BROWSER=$CHROME_BIN" >> "$GITHUB_ENV"
       - name: Prove Chrome, nginx and OpenSSL are available
         run: |
-          google-chrome --version
+          "$RV_HUB_BROWSER" --version
           "$RV_HUB_NGINX" -v
           openssl version
       - name: Run the RV hub suite
         working-directory: rv-hub
-        run: node --experimental-websocket --test
+        run: |
+          node --experimental-websocket --test \
+            --test-skip-pattern="documented nginx server block"
+      - name: Run the documented nginx TLS proxy test
+        working-directory: rv-hub
+        run: node --experimental-websocket --test tests/nginx-proxy.test.mjs
 
   package:
     name: Installed wheel and portable bundle
@@ -128,7 +138,7 @@ jobs:
               "launch/offgrid.sh", "launch/offgrid.bat",
               "scripts/setup_usb.py", "scripts/termux_setup.sh",
               "scripts/termux_hub.sh", "scripts/termux_battery.py",
-              "docs/TERMUX_HUB.md",
+              "scripts/termux_charge.py", "docs/TERMUX_HUB.md",
           )
           for item in required:
               if not any(name.endswith(item) for name in names):
@@ -742,6 +752,44 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  portable_download_benchmark:
+    name: Portable download CPU benchmark
+    # Set OFFGRID_BENCHMARK_RUNNER to a single runner label that represents
+    # the Worker target. The hosted fallback keeps the gate runnable before
+    # that runner is configured; it is not proof of the target margin.
+    runs-on: ${{ vars.OFFGRID_BENCHMARK_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 15
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Report the benchmark target
+        shell: bash
+        env:
+          BENCHMARK_RUNNER: ${{ vars.OFFGRID_BENCHMARK_RUNNER }}
+        run: |
+          if [ -z "$BENCHMARK_RUNNER" ]; then
+            echo "::warning::OFFGRID_BENCHMARK_RUNNER is not set; this run uses ubuntu-latest and is not target release evidence."
+          else
+            echo "Benchmark target runner label: $BENCHMARK_RUNNER"
+          fi
+      - name: Run the benchmark and write its JSON
+        shell: bash
+        run: |
+          node scripts/benchmark_release_download.mjs \
+            --output "$RUNNER_TEMP/offgrid-portable-download-benchmark.json"
+      - name: Upload benchmark JSON evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: offgrid-portable-download-benchmark-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/offgrid-portable-download-benchmark.json
+          if-no-files-found: error
+          retention-days: 90
+
   secret-scan:
     name: Secret scanning
     runs-on: ubuntu-latest
@@ -786,7 +834,7 @@ jobs:
   badge:
     name: Publish public CI status
     if: always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-    needs: [test, rv-hub, package, portable_easy_bootstrap, platform-smoke, macos_tree_digest, windows_tree_digest, windows_process_times, windows_desktop, macos_desktop, linux_desktop, windows_launcher, windows_launcher_no_python, windows_easy_bootstrap, secret-scan]
+    needs: [test, rv-hub, package, portable_easy_bootstrap, platform-smoke, macos_tree_digest, windows_tree_digest, windows_process_times, windows_desktop, macos_desktop, linux_desktop, windows_launcher, windows_launcher_no_python, windows_easy_bootstrap, portable_download_benchmark, secret-scan]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -809,9 +857,10 @@ jobs:
           WINDOWS_LAUNCHER_RESULT: ${{ needs.windows_launcher.result }}
           WINDOWS_NO_PYTHON_RESULT: ${{ needs.windows_launcher_no_python.result }}
           WINDOWS_EASY_RESULT: ${{ needs.windows_easy_bootstrap.result }}
+          PORTABLE_DOWNLOAD_BENCHMARK_RESULT: ${{ needs.portable_download_benchmark.result }}
           SECRET_SCAN_RESULT: ${{ needs.secret-scan.result }}
         run: |
-          if [ "$TEST_RESULT" = "success" ] && [ "$RV_HUB_RESULT" = "success" ] && [ "$PACKAGE_RESULT" = "success" ] && [ "$PORTABLE_EASY_RESULT" = "success" ] && [ "$PLATFORM_RESULT" = "success" ] && [ "$MACOS_TREE_DIGEST_RESULT" = "success" ] && [ "$WINDOWS_TREE_DIGEST_RESULT" = "success" ] && [ "$WINDOWS_PROCESS_TIMES_RESULT" = "success" ] && [ "$WINDOWS_DESKTOP_RESULT" = "success" ] && [ "$MACOS_DESKTOP_RESULT" = "success" ] && [ "$LINUX_DESKTOP_RESULT" = "success" ] && [ "$WINDOWS_LAUNCHER_RESULT" = "success" ] && [ "$WINDOWS_NO_PYTHON_RESULT" = "success" ] && [ "$WINDOWS_EASY_RESULT" = "success" ] && [ "$SECRET_SCAN_RESULT" = "success" ]; then
+          if [ "$TEST_RESULT" = "success" ] && [ "$RV_HUB_RESULT" = "success" ] && [ "$PACKAGE_RESULT" = "success" ] && [ "$PORTABLE_EASY_RESULT" = "success" ] && [ "$PLATFORM_RESULT" = "success" ] && [ "$MACOS_TREE_DIGEST_RESULT" = "success" ] && [ "$WINDOWS_TREE_DIGEST_RESULT" = "success" ] && [ "$WINDOWS_PROCESS_TIMES_RESULT" = "success" ] && [ "$WINDOWS_DESKTOP_RESULT" = "success" ] && [ "$MACOS_DESKTOP_RESULT" = "success" ] && [ "$LINUX_DESKTOP_RESULT" = "success" ] && [ "$WINDOWS_LAUNCHER_RESULT" = "success" ] && [ "$WINDOWS_NO_PYTHON_RESULT" = "success" ] && [ "$WINDOWS_EASY_RESULT" = "success" ] && [ "$PORTABLE_DOWNLOAD_BENCHMARK_RESULT" = "success" ] && [ "$SECRET_SCAN_RESULT" = "success" ]; then
             result=passing
           else
             result=failing

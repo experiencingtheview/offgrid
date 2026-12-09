@@ -1319,7 +1319,10 @@ class StudioServer:
         body = self._read_json(handler)
         if body is None:
             return
-        supplied = str(body.get("key") or "")
+        # Access keys are commonly copied from a terminal, which can add a
+        # trailing newline.  Ignore surrounding whitespace just like a person
+        # would when pasting the key into the sign-in form.
+        supplied = str(body.get("key") or "").strip()
         if not self._secret_matches(supplied, self.api_key):
             self.login_limiter.fail(peer)
             self._send_error(handler, 401, "access key was not accepted")

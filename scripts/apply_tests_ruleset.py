@@ -18,6 +18,11 @@ Usage:
 
 The token needs permission to administer repository rulesets: fine-grained
 "Administration" read and write, or the classic "repo" scope.
+
+To verify what GitHub currently enforces without changing it, run
+``scripts/check_tests_ruleset.py``. It compares the live ruleset with
+``REQUIRED_CHECKS`` and exits non-zero on drift; the offline test suite keeps
+that list aligned with the job names in ``.github/workflows/tests.yml``.
 """
 
 from __future__ import annotations
@@ -39,6 +44,7 @@ REQUIRED_CHECKS = (
     "Full test suite (Python 3.9)",
     "Full test suite (Python 3.10)",
     "Full test suite (Python 3.12)",
+    "RV hub tests and browser auth",
     "Installed wheel and portable bundle",
     "Portable release setup on ubuntu-latest",
     "Portable release setup on macos-latest",
@@ -54,6 +60,7 @@ REQUIRED_CHECKS = (
     "Windows launcher messages",
     "Windows launcher without Python",
     "Windows one-click setup without Python",
+    "Portable download CPU benchmark",
     "Secret scanning",
 )
 REPOSITORY_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
@@ -108,7 +115,7 @@ def _repository_from_remote(remote: str) -> str:
     return path
 
 
-def _validate_repository(repo: str) -> str:
+def validate_repository(repo: str) -> str:
     value = repo.strip().strip("/")
     if not REPOSITORY_RE.match(value):
         raise ValueError("expected OWNER/REPO")
@@ -170,7 +177,8 @@ def request(
         if exc.code == 403:
             hint = (
                 "\nPrivate repositories need GitHub Pro (or must be public) before "
-                "rulesets can be applied; the token also needs Administration write access."
+                "rulesets are available; the token also needs Administration "
+                "access (read to verify, read and write to apply)."
             )
         raise SystemExit(
             f"GitHub API {method} {path} failed: HTTP {exc.code}: {detail}{hint}"
@@ -201,7 +209,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     try:
         repo = (
-            _validate_repository(args.repo)
+            validate_repository(args.repo)
             if args.repo
             else repository_from_origin()
         )

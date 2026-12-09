@@ -51,6 +51,7 @@ $Required = @(
     "scripts\termux_setup.sh",
     "scripts\termux_hub.sh",
     "scripts\termux_battery.py",
+    "scripts\termux_charge.py",
     "docs\TERMUX_HUB.md",
     "scripts\windows_diagnostics.bat",
     "scripts\windows_diagnostics.ps1"
@@ -78,6 +79,7 @@ try {
         "scripts/termux_setup.sh",
         "scripts/termux_hub.sh",
         "scripts/termux_battery.py",
+        "scripts/termux_charge.py",
         "offgrid.pyz"
     )) {
         $entryName = "$($TopLevel[0].Name)/$relative"

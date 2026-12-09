@@ -50,6 +50,19 @@ updates the existing `Tests` ruleset, and accepts `--dry-run` to print the API
 body without calling GitHub. The badge job is excluded because it is skipped on
 pull requests.
 
+Check that GitHub actually enforces the list the workflow produces:
+
+```console
+GITHUB_TOKEN=... python3 scripts/check_tests_ruleset.py
+```
+
+It is read-only (Administration read is enough), compares the live ruleset with
+`REQUIRED_CHECKS`, and exits non-zero when the live ruleset is missing,
+inactive, not strict, targets another branch, or requires a different set of
+checks. The offline test suite keeps `REQUIRED_CHECKS` aligned with the job
+names in `.github/workflows/tests.yml`. Run it before tagging and after changing
+either the workflow or the ruleset.
+
 ## Packaging changes
 
 An installed wheel must still be useful. Check the data files and portable

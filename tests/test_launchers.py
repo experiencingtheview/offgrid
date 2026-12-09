@@ -71,6 +71,7 @@ class ShellLauncherTests(unittest.TestCase):
             "goto old_python",
             "goto no_python",
             'set "PYARGS="',
+            "OFFGRID_ENDPOINT=%BASE%",
             "easy",
             "pause",
         ):
@@ -90,6 +91,8 @@ class ShellLauncherTests(unittest.TestCase):
             "pkg install -y python",
             "pkg install -y llama-cpp",
             "command -v llama-server",
+            "pkg install -y libc++",
+            "llama-server --version",
             "exec sh \"$ROOT/OffGrid.sh\"",
         ):
             self.assertIn(expected, text)
@@ -97,6 +100,76 @@ class ShellLauncherTests(unittest.TestCase):
             ["sh", "-n", str(path)], capture_output=True, text=True, timeout=20
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    @unittest.skipUnless(os.name == "posix", "Termux uses a POSIX shell")
+    def test_termux_launcher_upgrades_a_broken_cpp_runtime(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scripts = root / "scripts"
+            scripts.mkdir()
+            setup = scripts / "termux_setup.sh"
+            shutil.copy2(REPO_ROOT / "scripts" / "termux_setup.sh", setup)
+
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            fixed = root / "runtime-fixed"
+            pkg_log = root / "pkg.log"
+            pkg = bin_dir / "pkg"
+            pkg.write_text(
+                "#!/bin/sh\n"
+                "printf '%s\\n' \"$*\" >> \"$OFFGRID_TEST_PKG_LOG\"\n"
+                "if [ \"$1\" = install ] && [ \"$3\" = libc++ ]; then\n"
+                "  : > \"$OFFGRID_TEST_FIXED\"\n"
+                "fi\n",
+                encoding="utf-8",
+            )
+            pkg.chmod(0o755)
+            python = bin_dir / "python3"
+            python.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            python.chmod(0o755)
+            llama = bin_dir / "llama-server"
+            llama.write_text(
+                "#!/bin/sh\n"
+                "if [ ! -f \"$OFFGRID_TEST_FIXED\" ]; then\n"
+                "  echo 'cannot locate symbol' >&2\n"
+                "  exit 127\n"
+                "fi\n"
+                "echo 'version: fake'\n",
+                encoding="utf-8",
+            )
+            llama.chmod(0o755)
+
+            args = root / "args"
+            (root / "OffGrid.sh").write_text(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$OFFGRID_TEST_ARGS\"\n",
+                encoding="utf-8",
+            )
+            env = {
+                **os.environ,
+                "HOME": str(root / "home"),
+                "TERMUX_VERSION": "0.118",
+                "PREFIX": "/data/data/com.termux",
+                "PATH": f"{bin_dir}{os.pathsep}/usr/bin:/bin",
+                "OFFGRID_TEST_FIXED": str(fixed),
+                "OFFGRID_TEST_PKG_LOG": str(pkg_log),
+                "OFFGRID_TEST_ARGS": str(args),
+            }
+            result = subprocess.run(
+                ["sh", str(setup)],
+                cwd=root,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("pkg install -y libc++", pkg_log.read_text(encoding="utf-8"))
+            self.assertEqual(args.read_text(encoding="utf-8").strip(), "")
+
+    def test_shell_launcher_points_studio_at_the_started_model(self):
+        launcher = (REPO_ROOT / "launch" / "offgrid.sh").read_text(encoding="utf-8")
+        self.assertIn('export OFFGRID_ENDPOINT="$BASE"', launcher)
+        self.assertIn("probe; then", launcher)
 
     def test_termux_hub_setup_docs_cover_the_no_google_path(self):
         doc = (REPO_ROOT / "docs" / "TERMUX_HUB.md").read_text(encoding="utf-8")
@@ -111,6 +184,7 @@ class ShellLauncherTests(unittest.TestCase):
             "wake lock",
             "battery optimization",
             "Battery and thermal guard",
+            "Charge limit with a switched socket or relay",
             "termux-api",
             "pauses Studio at 20%",
             "$HOME/.offgrid/termux-hub/studio-key",
@@ -294,6 +368,77 @@ class ShellLauncherTests(unittest.TestCase):
             self.assertIn("bad battery policy", status.stdout)
             self.assertIn("correct the battery settings", status.stdout)
             self.assertNotIn("integer expected", status.stderr)
+
+    @unittest.skipUnless(os.name == "posix", "Termux uses a POSIX shell")
+    def test_termux_hub_status_shows_a_configured_charge_switch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            home.mkdir()
+            battery = root / "battery.json"
+            battery.write_text(
+                '{"percentage": 85, "status": "DISCHARGING", '
+                '"plugged": "PLUGGED_USB", "temperature": 32.0, '
+                '"health": "GOOD"}\n',
+                encoding="utf-8",
+            )
+            fake = root / "bin" / "termux-battery-status"
+            fake.parent.mkdir()
+            fake.write_text(
+                "#!/bin/sh\ncat \"$OFFGRID_TEST_BATTERY_JSON\"\n",
+                encoding="utf-8",
+            )
+            fake.chmod(0o755)
+            state = home / ".offgrid" / "termux-hub"
+            state.mkdir(parents=True)
+            (state / "charge-state").write_text(
+                '{"state": "off", "battery": 85}\n', encoding="utf-8"
+            )
+            env = {
+                **os.environ,
+                "HOME": str(home),
+                "OFFGRID_TEST_BATTERY_JSON": str(battery),
+                "OFFGRID_HUB_STATE_DIR": str(state),
+                "OFFGRID_HUB_CHARGE_OFF": "true",
+                "OFFGRID_HUB_CHARGE_ON": "true",
+                "PATH": f"{root / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}",
+            }
+            status = subprocess.run(
+                ["sh", str(REPO_ROOT / "scripts" / "termux_hub.sh"), "--status"],
+                cwd=REPO_ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertEqual(status.returncode, 0, status.stderr)
+            self.assertIn("charge limit: switch off", status.stdout)
+            self.assertIn("stop at 80%", status.stdout)
+            self.assertNotIn("unplug near 80%", status.stdout)
+
+    @unittest.skipUnless(os.name == "posix", "Termux uses a POSIX shell")
+    def test_termux_hub_rejects_a_half_charge_switch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            home.mkdir()
+            env = {
+                **os.environ,
+                "HOME": str(home),
+                "TERMUX_VERSION": "0.118",
+                "PREFIX": "/data/data/com.termux",
+                "OFFGRID_HUB_CHARGE_OFF": "true",
+                "PATH": "/usr/bin:/bin",
+            }
+            result = subprocess.run(
+                ["sh", str(REPO_ROOT / "scripts" / "termux_hub.sh"), "--status"],
+                cwd=REPO_ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertEqual(result.returncode, 2, result.stdout)
+            self.assertIn("set both", result.stderr)
 
     @unittest.skipUnless(os.name == "posix", "Termux uses a POSIX shell")
     def test_termux_hub_rejects_invalid_thermal_thresholds(self):

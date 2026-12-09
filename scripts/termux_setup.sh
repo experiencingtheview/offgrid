@@ -41,6 +41,25 @@ if ! command -v llama-server >/dev/null 2>&1; then
   exit 1
 fi
 
+# A fresh F-Droid bootstrap can include an older libc++ than the current
+# llama-cpp package was built against.  The engine then fails at startup with
+# a missing C++ symbol even though its package is installed.  Upgrade the
+# runtime explicitly before declaring the engine ready.
+if ! llama-server --version >/dev/null 2>&1; then
+  echo "OffGrid: upgrading Termux's C++ runtime for the native llama.cpp engine..."
+  if ! pkg install -y libc++; then
+    echo "OffGrid: the C++ runtime for llama.cpp could not be upgraded." >&2
+    echo "Run 'pkg install -y libc++', then start this script again." >&2
+    exit 1
+  fi
+fi
+
+if ! llama-server --version >/dev/null 2>&1; then
+  echo "OffGrid: the native llama.cpp engine cannot start on this phone." >&2
+  echo "Run 'pkg install -y libc++', then start this script again." >&2
+  exit 1
+fi
+
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 

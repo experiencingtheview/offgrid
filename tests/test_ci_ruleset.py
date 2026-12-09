@@ -7,16 +7,20 @@ results its aggregate actually requires. It uses only the standard library, like
 rest of the project.
 """
 
+import contextlib
 import importlib.util
+import io
 import itertools
 import re
 import unittest
 from pathlib import Path
 from typing import Dict, List
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github" / "workflows" / "tests.yml"
 RULESET_SCRIPT = ROOT / "scripts" / "apply_tests_ruleset.py"
+CHECKER_SCRIPT = ROOT / "scripts" / "check_tests_ruleset.py"
 EXCLUDED_JOB_NAME = "Publish public CI status"
 MATRIX_EXPRESSION = re.compile(r"\$\{\{\s*matrix\.([A-Za-z0-9_-]+)\s*\}\}")
 RESULT_ENV = re.compile(
@@ -258,6 +262,47 @@ def _load_ruleset_module():
     return module
 
 
+def _load_checker_module():
+    spec = importlib.util.spec_from_file_location(
+        "check_tests_ruleset", CHECKER_SCRIPT
+    )
+    if spec is None or spec.loader is None:
+        raise AssertionError(f"could not load {CHECKER_SCRIPT}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _ruleset_detail(
+    checks: List[str],
+    *,
+    strict: bool = True,
+    enforcement: str = "active",
+    include: List[str] = None,
+) -> Dict[str, object]:
+    """A GitHub ruleset detail response for *checks*."""
+    return {
+        "id": 7,
+        "name": "Tests",
+        "target": "branch",
+        "enforcement": enforcement,
+        "conditions": {
+            "ref_name": {"include": include or ["~DEFAULT_BRANCH"], "exclude": []}
+        },
+        "rules": [
+            {
+                "type": "required_status_checks",
+                "parameters": {
+                    "strict_required_status_checks_policy": strict,
+                    "required_status_checks": [
+                        {"context": check} for check in checks
+                    ],
+                },
+            }
+        ],
+    }
+
+
 class RequiredCheckDriftTests(unittest.TestCase):
     def test_ruleset_checks_match_tests_workflow_jobs(self):
         module = _load_ruleset_module()
@@ -397,6 +442,113 @@ class RequiredCheckDriftTests(unittest.TestCase):
             "the badge aggregate does not require these results, so the matching "
             f"job can fail while the badge stays green: {unchecked}",
         )
+
+
+class LiveRulesetCheckTests(unittest.TestCase):
+    """The read-only check of the ruleset GitHub actually enforces."""
+
+    def setUp(self) -> None:
+        self.module = _load_checker_module()
+        self.checks = list(self.module.REQUIRED_CHECKS)
+
+    def test_a_matching_live_ruleset_passes(self) -> None:
+        report = self.module.ruleset_drift(
+            _ruleset_detail(self.checks), default_branch="main"
+        )
+        self.assertTrue(report["ok"], report["problems"])
+        self.assertEqual(report["missing"], [])
+        self.assertEqual(report["extra"], [])
+
+    def test_missing_and_extra_checks_are_reported(self) -> None:
+        live = [check for check in self.checks if check != "Secret scanning"]
+        live.append("Old job name")
+        report = self.module.ruleset_drift(
+            _ruleset_detail(live), default_branch="main"
+        )
+        self.assertFalse(report["ok"])
+        self.assertIn("Secret scanning", report["missing"])
+        self.assertIn("Old job name", report["extra"])
+
+    def test_inactive_or_non_strict_rulesets_are_reported(self) -> None:
+        report = self.module.ruleset_drift(
+            _ruleset_detail(self.checks, strict=False, enforcement="disabled"),
+            default_branch="main",
+        )
+        self.assertFalse(report["ok"])
+        text = " ".join(report["problems"])
+        self.assertIn("up to date", text)
+        self.assertIn("not active", text)
+
+    def test_a_ruleset_for_another_branch_is_reported(self) -> None:
+        report = self.module.ruleset_drift(
+            _ruleset_detail(self.checks, include=["refs/heads/release"]),
+            default_branch="main",
+        )
+        self.assertFalse(report["ok"])
+        self.assertIn("default branch", " ".join(report["problems"]))
+
+    def test_a_ruleset_that_excludes_the_default_branch_is_reported(self) -> None:
+        detail = _ruleset_detail(self.checks)
+        detail["conditions"]["ref_name"]["exclude"] = ["refs/heads/main"]
+        report = self.module.ruleset_drift(detail, default_branch="main")
+        self.assertFalse(report["ok"])
+        self.assertIn("default branch", " ".join(report["problems"]))
+
+    def test_a_ruleset_without_required_checks_is_rejected(self) -> None:
+        detail = _ruleset_detail(self.checks)
+        detail["rules"] = []
+        with self.assertRaises(self.module.RulesetError):
+            self.module.ruleset_drift(detail)
+
+    def test_cli_verifies_a_matching_ruleset(self) -> None:
+        responses = [
+            {"default_branch": "main"},
+            [{"id": 7, "name": "Tests", "target": "branch"}],
+            _ruleset_detail(self.checks),
+        ]
+        output = io.StringIO()
+        with mock.patch.dict(
+            "os.environ", {"GITHUB_TOKEN": "test-token"}, clear=False
+        ), mock.patch.object(
+            self.module, "request", side_effect=responses
+        ), contextlib.redirect_stdout(
+            output
+        ):
+            status = self.module.main(["--repo", "owner/repo"])
+        self.assertEqual(status, 0, output.getvalue())
+        self.assertIn("verified", output.getvalue())
+
+    def test_cli_fails_when_the_ruleset_is_missing(self) -> None:
+        errors = io.StringIO()
+        with mock.patch.dict(
+            "os.environ", {"GITHUB_TOKEN": "test-token"}, clear=False
+        ), mock.patch.object(
+            self.module, "request", side_effect=[{"default_branch": "main"}, []]
+        ), contextlib.redirect_stderr(
+            errors
+        ):
+            status = self.module.main(["--repo", "owner/repo"])
+        self.assertEqual(status, 1)
+        self.assertIn("no 'Tests' ruleset", errors.getvalue())
+
+    def test_cli_fails_on_drift(self) -> None:
+        live = [check for check in self.checks if check != "Secret scanning"]
+        responses = [
+            {"default_branch": "main"},
+            [{"id": 7, "name": "Tests", "target": "branch"}],
+            _ruleset_detail(live),
+        ]
+        errors = io.StringIO()
+        with mock.patch.dict(
+            "os.environ", {"GITHUB_TOKEN": "test-token"}, clear=False
+        ), mock.patch.object(
+            self.module, "request", side_effect=responses
+        ), contextlib.redirect_stderr(
+            errors
+        ):
+            status = self.module.main(["--repo", "owner/repo"])
+        self.assertEqual(status, 1)
+        self.assertIn("drifted", errors.getvalue())
 
 
 if __name__ == "__main__":

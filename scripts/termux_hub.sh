@@ -20,6 +20,16 @@ BATTERY_INTERVAL="${OFFGRID_HUB_BATTERY_INTERVAL:-60}"
 BATTERY_HELPER="$ROOT/scripts/termux_battery.py"
 BATTERY_WARNED=0
 BATTERY_NOTICE_SHOWN=0
+CHARGE_STOP="${OFFGRID_HUB_CHARGE_STOP:-80}"
+CHARGE_RESUME="${OFFGRID_HUB_CHARGE_RESUME:-75}"
+CHARGE_OFF="${OFFGRID_HUB_CHARGE_OFF:-}"
+CHARGE_ON="${OFFGRID_HUB_CHARGE_ON:-}"
+CHARGE_HELPER="$ROOT/scripts/termux_charge.py"
+CHARGE_CONFIGURED=0
+CHARGE_ENABLED=0
+CHARGE_STATE_NOW=""
+CHARGE_LAST_STATE=""
+CHARGE_WARNED=0
 CHILD=""
 umask 077
 
@@ -36,6 +46,63 @@ guard_disabled() {
   case "${BATTERY_GUARD:-}" in
     0) return 0 ;;
     *) return 1 ;;
+  esac
+}
+
+configure_charge() {
+  CHARGE_CONFIGURED=0
+  CHARGE_ENABLED=0
+  if [ -n "$CHARGE_OFF$CHARGE_ON" ]; then
+    if [ -z "$CHARGE_OFF" ] || [ -z "$CHARGE_ON" ]; then
+      die "set both OFFGRID_HUB_CHARGE_OFF and OFFGRID_HUB_CHARGE_ON, or neither."
+    fi
+    [ -f "$CHARGE_HELPER" ] || die "charge helper is missing: $CHARGE_HELPER"
+    case "$CHARGE_STOP" in
+      ''|*[!0-9]*) die "OFFGRID_HUB_CHARGE_STOP must be a whole number." ;;
+    esac
+    case "$CHARGE_RESUME" in
+      ''|*[!0-9]*) die "OFFGRID_HUB_CHARGE_RESUME must be a whole number." ;;
+    esac
+    if [ "$CHARGE_STOP" -lt 0 ] || [ "$CHARGE_STOP" -gt 100 ]; then
+      die "OFFGRID_HUB_CHARGE_STOP must be between 0 and 100."
+    fi
+    if [ "$CHARGE_STOP" -gt 0 ] && [ "$CHARGE_RESUME" -lt 1 ]; then
+      die "OFFGRID_HUB_CHARGE_RESUME must be at least 1."
+    fi
+    if [ "$CHARGE_STOP" -gt 0 ] && [ "$CHARGE_RESUME" -ge "$CHARGE_STOP" ]; then
+      die "OFFGRID_HUB_CHARGE_RESUME must be below the stop level."
+    fi
+    mkdir -p "$STATE_DIR" 2>/dev/null || die "could not create the state directory: $STATE_DIR"
+    chmod 700 "$STATE_DIR" 2>/dev/null || die "could not make the state directory private: $STATE_DIR"
+    if ! python3 "$CHARGE_HELPER" save-config \
+      --stop "$CHARGE_STOP" --resume "$CHARGE_RESUME" \
+      --config "$CHARGE_CONFIG_FILE" >/dev/null 2>&1; then
+      die "could not save the private charge switch settings: $CHARGE_CONFIG_FILE"
+    fi
+    CHARGE_CONFIGURED=1
+    [ "$CHARGE_STOP" -eq 0 ] || CHARGE_ENABLED=1
+    return 0
+  fi
+
+  [ -f "$CHARGE_CONFIG_FILE" ] || return 0
+  config=$(python3 "$CHARGE_HELPER" load-config \
+    --config "$CHARGE_CONFIG_FILE" 2>/dev/null) || config=none
+  case "$config" in
+    configured\|*)
+      IFS='|' read -r _ loaded_stop loaded_resume loaded_enabled <<EOF
+$config
+EOF
+      case "$loaded_stop$loaded_resume" in
+        ''|*[!0-9]*) return 0 ;;
+      esac
+      CHARGE_STOP="$loaded_stop"
+      CHARGE_RESUME="$loaded_resume"
+      CHARGE_CONFIGURED=1
+      [ "$loaded_enabled" = "1" ] && CHARGE_ENABLED=1
+      ;;
+    *)
+      say "Warning: charge switch settings exist but cannot be read; switching is off."
+      ;;
   esac
 }
 
@@ -77,6 +144,17 @@ Environment:
                          temperature (default 40)
   OFFGRID_HUB_BATTERY_INTERVAL
                          seconds between guard checks (default 60)
+  OFFGRID_HUB_CHARGE_STOP
+                         stop charger power at this level when a charge
+                         switch is configured (default 80; 0 disables it;
+                         settings are saved in <state>/charge-config.json)
+  OFFGRID_HUB_CHARGE_RESUME
+                         restore charger power at or below this level
+                         (default 75)
+  OFFGRID_HUB_CHARGE_OFF
+                         trusted shell command that turns charger power off;
+                         set both CHARGE_OFF and CHARGE_ON to enable it
+  OFFGRID_HUB_CHARGE_ON   trusted shell command that turns charger power on
   OFFGRID_POWER_SUPPLY_PATH
                          vendor directory to use instead of
                          /sys/class/power_supply
@@ -85,6 +163,14 @@ The battery guard uses Termux:API's termux-battery-status when available and
 falls back to Android's readable power_supply files. If neither exposes a
 battery, the hub warns once and keeps running without the guard; it never
 pretends a missing reading is healthy.
+
+The optional charge switch turns charger power off at
+OFFGRID_HUB_CHARGE_STOP and back on at OFFGRID_HUB_CHARGE_RESUME. Set both
+commands to use a smart socket, relay, or root-only phone charging file. An
+unrooted phone cannot stop its own charger. The hub restores power when it
+stops, unless the switch command fails. The commands are saved in a private
+charge-config.json, so --status and --stop work from a new shell. The switch
+works even when OFFGRID_HUB_BATTERY_GUARD=0; it reads the battery separately.
 
 The key is created on first start with mode 0600. Read it with:
   cat "$HOME/.offgrid/termux-hub/studio-key"
@@ -135,6 +221,9 @@ CHILD_PID_FILE="$STATE_DIR/studio.pid"
 MODEL_PID_FILE="$STATE_DIR/llama.pid"
 WAKELOCK_FILE="$STATE_DIR/wakelock"
 PAUSE_FILE="$STATE_DIR/battery-pause"
+CHARGE_STATE_FILE="$STATE_DIR/charge-state"
+CHARGE_LOG_FILE="$STATE_DIR/charge-switch.log"
+CHARGE_CONFIG_FILE="$STATE_DIR/charge-config.json"
 
 if [ -L "$STATE_DIR" ]; then
   die "state directory is a symlink; remove it: $STATE_DIR"
@@ -319,6 +408,107 @@ $output
 EOF
 }
 
+charge_state() {
+  CHARGE_STATE_NOW=""
+  [ "$CHARGE_CONFIGURED" -eq 1 ] || return 0
+  output=$(python3 "$CHARGE_HELPER" status --state "$CHARGE_STATE_FILE" 2>/dev/null) || output=""
+  state=${output%%|*}
+  case "$state" in
+    off|on) ;;
+    *) state=on ;;
+  esac
+  CHARGE_STATE_NOW="$state"
+}
+
+charge_summary() {
+  if [ "$CHARGE_CONFIGURED" -ne 1 ]; then
+    say "  charge limit: no switch configured; unrooted Android cannot stop its own charger"
+    return 0
+  fi
+  if [ "$CHARGE_ENABLED" -ne 1 ]; then
+    say "  charge limit: disabled by OFFGRID_HUB_CHARGE_STOP=0"
+    charge_state
+    return 0
+  fi
+  charge_state
+  say "  charge limit: switch ${CHARGE_STATE_NOW:-unknown}; stop at $CHARGE_STOP%, resume at $CHARGE_RESUME%"
+  if [ "$CHARGE_STATE_NOW" = "off" ]; then
+    case "$BATTERY_STATUS" in
+      CHARGING|FULL)
+        say "  warning: phone still reports $BATTERY_STATUS; the switch may not control this charger"
+        ;;
+    esac
+  fi
+}
+
+charge_control() {
+  [ "$CHARGE_ENABLED" -eq 1 ] || return 0
+  if [ -n "${BATTERY_PERCENT:-}" ]; then
+    result=$(python3 "$CHARGE_HELPER" run \
+      --config "$CHARGE_CONFIG_FILE" \
+      --state "$CHARGE_STATE_FILE" --log "$CHARGE_LOG_FILE" \
+      --percent "$BATTERY_PERCENT" --status "${BATTERY_STATUS:-}" \
+      --plugged "${BATTERY_PLUGGED:-}" 2>/dev/null) || true
+  else
+    result=$(python3 "$CHARGE_HELPER" run \
+      --config "$CHARGE_CONFIG_FILE" \
+      --state "$CHARGE_STATE_FILE" --log "$CHARGE_LOG_FILE" 2>/dev/null) || true
+  fi
+  if [ -z "$result" ]; then
+    result="failed|charge helper returned no state"
+  fi
+  state=${result%%|*}
+  message=${result#*|}
+  case "$state" in
+    on|off)
+      CHARGE_STATE_NOW="$state"
+      CHARGE_WARNED=0
+      if [ "$state" != "${CHARGE_LAST_STATE:-}" ]; then
+        say "Charge switch $state: $message"
+        CHARGE_LAST_STATE="$state"
+      fi
+      ;;
+    off-unconfirmed)
+      CHARGE_STATE_NOW="off"
+      if [ "$CHARGE_WARNED" -eq 0 ]; then
+        say "Warning: $message"
+        CHARGE_WARNED=1
+      fi
+      ;;
+    failed)
+      if [ "$CHARGE_WARNED" -eq 0 ]; then
+        say "Warning: charge switch: $message"
+        CHARGE_WARNED=1
+      fi
+      ;;
+    *)
+      if [ "$CHARGE_WARNED" -eq 0 ]; then
+        say "Warning: charge switch returned: $message"
+        CHARGE_WARNED=1
+      fi
+      ;;
+  esac
+}
+
+charge_restore() {
+  [ "$CHARGE_CONFIGURED" -eq 1 ] || return 0
+  result=$(python3 "$CHARGE_HELPER" restore \
+    --config "$CHARGE_CONFIG_FILE" \
+    --state "$CHARGE_STATE_FILE" --log "$CHARGE_LOG_FILE" 2>/dev/null) || true
+  state=${result%%|*}
+  message=${result#*|}
+  if [ "$state" = "on" ]; then
+    CHARGE_STATE_NOW="on"
+    CHARGE_LAST_STATE="on"
+    CHARGE_WARNED=0
+    case "$message" in
+      *switched*) say "Charge switch on: $message" ;;
+    esac
+  elif [ -n "$result" ]; then
+    say "Warning: charge switch: $message"
+  fi
+}
+
 battery_summary() {
   if [ -s "$PAUSE_FILE" ]; then
     battery_check 1
@@ -339,6 +529,7 @@ battery_summary() {
         say "  guard:   disabled; supply Termux:API or readable power_supply data"
       fi
     fi
+    charge_summary
     return 0
   fi
   detail="${BATTERY_PERCENT:-?}%"
@@ -358,10 +549,12 @@ battery_summary() {
   else
     say "  guard:   allows the hub"
   fi
+  charge_summary
 }
 
 wait_for_safe() {
   if guard_disabled; then
+    charge_control
     return 0
   fi
   while :; do
@@ -370,6 +563,7 @@ wait_for_safe() {
     else
       battery_check 0
     fi
+    charge_control
     case "$BATTERY_CODE" in
       0)
         if [ -s "$PAUSE_FILE" ]; then
@@ -432,7 +626,7 @@ wait_for_safe() {
 
 monitor_child() {
   pid="$1"
-  if guard_disabled; then
+  if guard_disabled && [ "$CHARGE_ENABLED" -ne 1 ]; then
     return 0
   fi
   elapsed=0
@@ -444,8 +638,17 @@ monitor_child() {
     elapsed=$((elapsed + tick))
     [ "$elapsed" -ge "$BATTERY_INTERVAL" ] || continue
     elapsed=0
-    battery_check 0
-    if [ "$BATTERY_CODE" -eq 10 ]; then
+    if guard_disabled; then
+      BATTERY_PERCENT=""
+      BATTERY_STATUS=""
+      BATTERY_PLUGGED=""
+      BATTERY_CODE=12
+      BATTERY_REASON="battery guard disabled"
+    else
+      battery_check 0
+    fi
+    charge_control
+    if ! guard_disabled && [ "$BATTERY_CODE" -eq 10 ]; then
       printf '%s\n' "$BATTERY_REASON" > "$PAUSE_FILE" 2>/dev/null || true
       say "Battery guard pausing the hub: $BATTERY_REASON"
       current=$(live_pid "$CHILD_PID_FILE" || true)
@@ -461,15 +664,17 @@ monitor_child() {
       say "Wake lock released while the hub is paused."
       return 0
     fi
-    if [ "$BATTERY_CODE" -eq 12 ] && [ "$BATTERY_WARNED" -eq 0 ]; then
+    if ! guard_disabled && [ "$BATTERY_CODE" -eq 12 ] && [ "$BATTERY_WARNED" -eq 0 ]; then
       say "Warning: battery guard unavailable: $BATTERY_REASON"
       BATTERY_WARNED=1
     fi
-    if [ -n "$BATTERY_NOTICE" ] && [ "$BATTERY_NOTICE_SHOWN" -eq 0 ]; then
-      say "Charge notice: $BATTERY_NOTICE"
-      BATTERY_NOTICE_SHOWN=1
-    elif [ -z "$BATTERY_NOTICE" ]; then
-      BATTERY_NOTICE_SHOWN=0
+    if ! guard_disabled; then
+      if [ -n "$BATTERY_NOTICE" ] && [ "$BATTERY_NOTICE_SHOWN" -eq 0 ]; then
+        say "Charge notice: $BATTERY_NOTICE"
+        BATTERY_NOTICE_SHOWN=1
+      elif [ -z "$BATTERY_NOTICE" ]; then
+        BATTERY_NOTICE_SHOWN=0
+      fi
     fi
   done
 }
@@ -485,9 +690,12 @@ stop_all() {
     [ -z "$child" ] || stop_pid "$child" "Studio"
     [ -z "$model" ] || stop_pid "$model" "the model server"
   fi
+  charge_restore
   rm -f "$SUPERVISOR_PID_FILE" "$CHILD_PID_FILE" "$MODEL_PID_FILE" \
     "$PAUSE_FILE"
 }
+
+configure_charge
 
 case "${1:-}" in
   --status)
@@ -568,6 +776,7 @@ rm -f "$PAUSE_FILE"
 
 mkdir -p "$STATE_DIR" "$(dirname "$KEY_FILE")" "$(dirname "$LOG")"
 chmod 700 "$STATE_DIR" 2>/dev/null || die "could not make the state directory private: $STATE_DIR"
+charge_restore
 
 if [ -L "$KEY_FILE" ]; then
   die "access key file is a symlink; remove it: $KEY_FILE"
@@ -605,6 +814,7 @@ cleanup() {
   model=$(read_pid "$MODEL_PID_FILE" || true)
   [ -z "$model" ] || stop_pid "$model" "the model server"
   release_wakelock
+  charge_restore
   rm -f "$SUPERVISOR_PID_FILE" "$CHILD_PID_FILE" "$MODEL_PID_FILE" \
     "$PAUSE_FILE"
 }
@@ -615,6 +825,9 @@ say "Starting OffGrid Studio as a keyed LAN hub."
 show_url
 say "  log:  $LOG"
 say "Battery guard: pause at or below $BATTERY_MIN%, resume at $BATTERY_RESUME%, hot at $BATTERY_MAX_TEMP C."
+if [ "$CHARGE_ENABLED" -eq 1 ]; then
+  say "Charge switch: off at $CHARGE_STOP%, on at $CHARGE_RESUME%."
+fi
 say "Leave Termux open. Disable battery optimization for Termux if Android stops it."
 say "Press Ctrl+C to stop; use --stop from another Termux session if needed."
 say

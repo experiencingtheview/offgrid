@@ -34,10 +34,16 @@ All notable changes to OffGrid are recorded here.
   processes with boot/start identity, and supports `--status` and `--stop`. A
   battery/thermal guard reads Termux:API or Android power_supply state, pauses
   Studio at 20% or 45 C, releases the wake lock while paused, resumes at 30% or
-  40 C, and reminds you to unplug near 80% while charging. Missing battery data
-  warns and leaves the hub running; the guard never treats an unknown reading as
-  healthy. Its parser and policy live in `scripts/termux_battery.py`, so the
-  shell launcher validates settings once and only consumes a state snapshot.
+  40 C, and reminds you to unplug near 80% while charging. An optional charge
+  switch runs trusted off/on commands at 80% and 75%, so a switched socket,
+  relay or rooted phone can stay plugged in without holding at full. The
+  commands are saved in a private config so status and stop work from a new
+  shell, and the switch runs even when the pause guard is disabled. Missing
+  battery data warns and leaves the hub running; the guard never treats an
+  unknown reading as healthy. Its parser and policy live in
+  `scripts/termux_battery.py`, and the switch hysteresis lives in
+  `scripts/termux_charge.py`, so the shell launcher validates settings once and
+  only consumes state snapshots.
   The no-root, no-wipe setup in
   `docs/TERMUX_HUB.md` covers F-Droid/Termux installation without a Google
   account, LAN and hotspot access, battery/always-on limits, and the checks
@@ -146,7 +152,12 @@ All notable changes to OffGrid are recorded here.
   release; it exits non-zero when the median loses the reserve. The default
   envelope is the Workers Free 10 ms budget with 2 ms reserved, so 8 ms is the
   ceiling. The recorded 7.85 ms edge sample is inside the hard budget but only
-  0.15 ms under that ceiling.
+  0.15 ms under that ceiling. The Tests workflow runs the same gate on every
+  push and uploads the JSON result as
+  `offgrid-portable-download-benchmark-<run>-<attempt>` evidence. The release
+  checklist helper runs the benchmark with `--archive` on the digest-named ZIP,
+  prints `archive_bytes` and `measured_cpu_ms`, and exits with the benchmark
+  status so a lost margin cannot be recorded as a pass.
 - Signed portable releases: `offgrid-release.json` records the version, tag,
   creation time, artifact size and SHA-256, and the install-manifest digest;
   `offgrid-release.json.sig` is a detached Ed25519 signature over the exact
@@ -285,6 +296,21 @@ All notable changes to OffGrid are recorded here.
 
 ### Fixed
 
+- A fresh Termux install now upgrades its old `libc++` package before using
+  `llama-cpp`. The native `llama-server` otherwise fails with a missing C++
+  symbol even though its package is installed. `termux_setup.sh` checks that
+  the engine actually starts and gives a clear repair command if it does not.
+- Portable ZIPs now normalize `.sh` and `.command` files to LF line endings.
+  A build from a Windows checkout previously shipped CRLF scripts, which
+  Android's shell rejected with `set: Illegal option -`. The repository now
+  also declares LF for shell launchers.
+- The shell and Windows launchers now pass the model server they start to
+  Studio as `OFFGRID_ENDPOINT`. Studio previously fell back to port 8080 while
+  the bundled model listened on 8089, so the first chat failed with connection
+  refused on a correctly loaded phone model. An explicitly set endpoint still
+  takes priority.
+- Studio sign-in ignores whitespace around the access key, so a key copied from
+  a terminal with a trailing newline is accepted instead of rejected.
 - The post-deploy site check now verifies `offgrid-release.json` and its
   detached Ed25519 signature against the public key pinned in
   `offgrid/release_keys.py`, verifies the staged ZIP's bytes and install
@@ -348,6 +374,17 @@ All notable changes to OffGrid are recorded here.
   ruleset that requires every Tests job on the default branch. Run it once the
   repository's GitHub plan supports rulesets for private repositories; supports
   `--dry-run` and derives `OWNER/REPO` from the origin remote.
+- The test suite enforces the site upload budget for every file under
+  `public/`, not only the portable ZIP. Each file and the whole tree must fit
+  the per-file and total limits the staging script applies, so a large future
+  asset fails in CI before a deploy instead of during one.
+- `scripts/check_tests_ruleset.py`: a read-only live check that compares the
+  `Tests` ruleset GitHub actually enforces with the apply script's
+  `REQUIRED_CHECKS`. The offline test suite keeps that list aligned with the
+  job names in `.github/workflows/tests.yml`. It exits non-zero on a missing,
+  inactive, non-strict or wrongly targeted ruleset, or on a missing or
+  unexpected required check. Administration read access is enough; applying
+  changes stays with the apply script.
 - `offgrid sync peers list|add|remove`: manage sync peers from the CLI without
   hand-editing JSON. Add and remove accept one or more URLs in one command,
   check every URL before touching the config, and merge or remove the batch in
