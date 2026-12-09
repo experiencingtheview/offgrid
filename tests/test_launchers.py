@@ -1541,7 +1541,7 @@ printf '{"percentage": %s, "status": "DISCHARGING", "plugged": "UNPLUGGED", "tem
         start = workflow.index("portable_easy_bootstrap:")
         end = workflow.index("\n  platform-smoke:", start)
         job = workflow[start:end]
-        self.assertIn("needs: package", job)
+        self.assertIn("needs: [package, windows_runtime_archive]", job)
         self.assertIn("matrix.os", job)
         self.assertIn("launcher: linux", job)
         self.assertIn("launcher: macos", job)
