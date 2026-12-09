@@ -8,7 +8,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$Zip,
-    [int]$TimeoutSeconds = 900
+    [int]$TimeoutSeconds = 900,
+    [string]$RuntimeArchive = ""
 )
 
 Set-StrictMode -Version Latest
@@ -104,6 +105,18 @@ if ($Weights.Count -gt 0) {
 }
 if (Test-Path -LiteralPath (Join-Path $Root "runtime\python") -PathType Container) {
     throw "portable zip unexpectedly contains a Python runtime"
+}
+
+# The hosted Windows runner corrupts the GitHub release asset download. CI
+# supplies the pinned archive from a Linux job; the bootstrap still verifies
+# its checksum and tree digest before using it.
+if ($RuntimeArchive) {
+    if (-not (Test-Path -LiteralPath $RuntimeArchive -PathType Leaf)) {
+        throw "Runtime archive not found: $RuntimeArchive"
+    }
+    $RuntimeDownloadDir = Join-Path $Root ".downloads"
+    New-Item -ItemType Directory -Force -Path $RuntimeDownloadDir | Out-Null
+    Copy-Item -LiteralPath (Resolve-Path -LiteralPath $RuntimeArchive).Path -Destination (Join-Path $RuntimeDownloadDir "python-runtime.tar.gz") -Force
 }
 
 # The batch files are the Windows entry points. They do not need POSIX mode
