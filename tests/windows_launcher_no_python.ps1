@@ -169,3 +169,4 @@ Write-Host "Windows launcher without Python passed."
 Write-Host "  missing layout exit: $($missing.ExitCode) (expected non-zero)"
 Write-Host "  private-runtime route exit: $($route.ExitCode) (expected non-zero)"
 Write-Host "  bootstrap marker: $Marker"
+exit 0
