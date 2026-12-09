@@ -216,5 +216,11 @@ if [ -n "$MODEL" ] && [ -x "$SERVER" ] && [ -z "${OFFGRID_NO_SERVER:-}" ] && [ "
   fi
 fi
 
+# Studio is a separate process.  Point it at the model server this launcher
+# just started; otherwise it falls back to port 8080 and cannot reach it.
+if [ -z "${OFFGRID_ENDPOINT:-}" ] && [ -n "$MODEL" ] && [ -x "$SERVER" ] && probe; then
+  export OFFGRID_ENDPOINT="$BASE"
+fi
+
 # ---- the agent ------------------------------------------------------------
 exec "$PY" -m offgrid "$@"

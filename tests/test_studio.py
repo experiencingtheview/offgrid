@@ -1261,6 +1261,17 @@ class StudioTests(unittest.TestCase):
         self.assertNotIn("secret", cookie)
         return cookie
 
+    def test_login_accepts_a_key_copied_with_a_trailing_newline(self):
+        server = self.start_keyed()
+        status, headers, body = request(
+            server.port,
+            "/v1/offgrid/session",
+            "POST",
+            {"key": " secret\n"},
+        )
+        self.assertEqual(status, 200, body)
+        self.assertIn("offgrid_studio=", headers.get("Set-Cookie", ""))
+
     def test_keyed_studio_uses_a_login_page_session_and_logout(self):
         server = self.start_keyed()
         opener = urllib.request.build_opener(NoRedirect)

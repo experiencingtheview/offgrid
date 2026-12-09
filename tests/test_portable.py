@@ -68,6 +68,7 @@ class PortableBuildTests(unittest.TestCase):
                 f"{prefix}/scripts/termux_setup.sh",
                 f"{prefix}/scripts/termux_hub.sh",
                 f"{prefix}/scripts/termux_battery.py",
+                f"{prefix}/scripts/termux_charge.py",
                 f"{prefix}/docs/TERMUX_HUB.md",
                 f"{prefix}/scripts/windows_diagnostics.ps1",
                 f"{prefix}/scripts/windows_diagnostics.bat",
@@ -110,6 +111,21 @@ class PortableBuildTests(unittest.TestCase):
             self.assertTrue(report.ok, report.errors)
             self.assertEqual(report.checked_files, manifest["totals"]["files"])
 
+    def test_portable_shell_launchers_use_lf_line_endings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle, _ = portable.build_distribution(Path(tmp) / "offgrid.zip")
+            prefix = portable.BUNDLE_PREFIX
+            with zipfile.ZipFile(bundle) as archive:
+                for relative in (
+                    "OffGrid.sh",
+                    "launch/offgrid.sh",
+                    "launch/bootstrap.sh",
+                    "scripts/termux_setup.sh",
+                    "scripts/termux_hub.sh",
+                ):
+                    data = archive.read(f"{prefix}/{relative}")
+                    self.assertNotIn(b"\r\n", data, relative)
+
     def test_portable_zip_stores_executable_bits_for_launchers(self):
         with tempfile.TemporaryDirectory() as tmp:
             bundle, _ = portable.build_distribution(Path(tmp) / "offgrid.zip")
@@ -122,6 +138,7 @@ class PortableBuildTests(unittest.TestCase):
                     "launch/offgrid.command",
                     "scripts/termux_hub.sh",
                     "scripts/termux_battery.py",
+                    "scripts/termux_charge.py",
                     "offgrid.pyz",
                 ):
                     info = archive.getinfo(f"{prefix}/{relative}")

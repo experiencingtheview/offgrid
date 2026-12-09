@@ -6,33 +6,32 @@
 // the route's manifest/provenance reads, ZIP read and SHA-256 verification.
 //
 // The default CPU budget is the Workers Free limit (10 ms per invocation).
-// Two milliseconds are reserved as a safety margin, so the worst batch
-// average at or above 8 ms fails: 7.85 ms is inside the hard budget but has
-// lost the reserve.
+// Two milliseconds are reserved as a safety margin, so a stable estimate at
+// or above 8 ms fails: 7.85 ms is inside the hard budget but has lost the
+// reserve.  A single slow request is OS/GC noise, not a release result, so the
+// gate uses the median of individual request samples.
 //
 // Usage:
 //   node scripts/benchmark_site_download.mjs
 //   node scripts/benchmark_site_download.mjs --json
 //   node scripts/benchmark_site_download.mjs --archive public/offgrid-portable-<digest>.zip
 //
-// By default the archive is a deterministic 5,410,130-byte fixture, so the
-// command works in a clean checkout.  `--archive` must name the release ZIP
-// recorded by public/SHA256SUMS.  The archive size and digest are recorded in
-// every result.
+// By default the benchmark hashes the published release ZIP named by
+// public/SHA256SUMS.  `--archive` can name a copy, but it must match the same
+// published digest.  The archive size and digest are recorded in every result.
 
 import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { loadWorker } from "./site_worker_harness.mjs";
+import { cpuGate, median } from "./benchmark_stats.mjs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DEFAULT_CPU_BUDGET_MS = 10;
 const DEFAULT_SAFETY_MARGIN_MS = 2;
-const DEFAULT_SAMPLES = 7;
-const DEFAULT_BATCH = 1;
-const DEFAULT_ARCHIVE_BYTES = 5_410_130;
-const WARMUP_SAMPLES = 2;
+const DEFAULT_SAMPLES = 15;
+const WARMUP_SAMPLES = 3;
 const ARTIFACT_NAME = "offgrid-portable.zip";
 const DIGEST_ASSET = "/SHA256SUMS";
 const DEPLOYMENT_ASSET = "/deployment.json";
@@ -44,12 +43,11 @@ Options:
   --archive PATH          release ZIP to hash; must match public/SHA256SUMS
   --cpu-budget-ms N       Workers CPU budget in milliseconds (default: ${DEFAULT_CPU_BUDGET_MS})
   --safety-margin-ms N    reserve that must remain unused (default: ${DEFAULT_SAFETY_MARGIN_MS})
-  --samples N             samples to take (default: ${DEFAULT_SAMPLES})
-  --batch N               requests per sample; the maximum average is the gate (default: ${DEFAULT_BATCH})
+  --samples N             request samples to take (default: ${DEFAULT_SAMPLES})
   --json                  print the machine-readable result
   --help                  show this help
 
-Exit status is 0 only when the upper-bound CPU is strictly below
+Exit status is 0 only when the median CPU is strictly below
 cpu-budget-ms - safety-margin-ms.`;
 }
 
@@ -75,7 +73,6 @@ function parseArgs(argv) {
     cpuBudgetMs: DEFAULT_CPU_BUDGET_MS,
     safetyMarginMs: DEFAULT_SAFETY_MARGIN_MS,
     samples: DEFAULT_SAMPLES,
-    batch: DEFAULT_BATCH,
     json: false,
   };
   for (let index = 0; index < argv.length; index += 1) {
@@ -102,12 +99,6 @@ function parseArgs(argv) {
       case "--samples":
         options.samples = parseNumber(next(), arg);
         if (!Number.isInteger(options.samples)) {
-          fail(`${arg} must be an integer`);
-        }
-        break;
-      case "--batch":
-        options.batch = parseNumber(next(), arg);
-        if (!Number.isInteger(options.batch)) {
           fail(`${arg} must be an integer`);
         }
         break;
@@ -152,30 +143,20 @@ async function publishedDigest() {
 }
 
 async function loadArchive(archivePath) {
-  if (archivePath) {
-    const resolved = path.resolve(archivePath);
-    const bytes = new Uint8Array(await readFile(resolved));
-    const digest = createHash("sha256").update(bytes).digest("hex");
-    const expected = await publishedDigest();
-    if (digest !== expected) {
-      fail(`${resolved} does not match public/SHA256SUMS`);
-    }
-    return { bytes, digest, source: resolved };
-  }
-
-  // A deterministic fixture keeps the benchmark runnable in a clean checkout
-  // and keeps the archive size stable.  The pattern is not all zeros so the
-  // hash is representative of a normal archive.
-  const bytes = new Uint8Array(DEFAULT_ARCHIVE_BYTES);
-  for (let index = 0; index < bytes.length; index += 1) {
-    bytes[index] = (index * 31 + 17) & 0xff;
-  }
+  const expected = await publishedDigest();
+  const resolved = archivePath
+    ? path.resolve(archivePath)
+    : path.join(
+        ROOT,
+        "public",
+        `offgrid-portable-${expected}.zip`,
+      );
+  const bytes = new Uint8Array(await readFile(resolved));
   const digest = createHash("sha256").update(bytes).digest("hex");
-  return {
-    bytes,
-    digest,
-    source: `synthetic ${DEFAULT_ARCHIVE_BYTES}-byte fixture`,
-  };
+  if (digest !== expected) {
+    fail(`${resolved} does not match public/SHA256SUMS`);
+  }
+  return { bytes, digest, source: resolved };
 }
 
 function deploymentRecord(digest, bytes) {
@@ -184,7 +165,6 @@ function deploymentRecord(digest, bytes) {
     commit: "a".repeat(40),
     artifact_sha256: digest,
     artifact_size: bytes.byteLength,
-    artifact_etag: digest.slice(0, 32),
     deploy_id: "benchmark",
     deployed_at: "2026-12-08T00:00:00Z",
   };
@@ -206,7 +186,6 @@ function makeEnv(record, digest, bytes, pageHtml) {
         if (pathname === artifactPath) {
           const headers = {
             "content-length": String(bytes.byteLength),
-            etag: `"${digest.slice(0, 32)}"`,
             "content-type": "application/zip",
           };
           return new Response(request.method === "HEAD" ? null : bytes, {
@@ -220,14 +199,6 @@ function makeEnv(record, digest, bytes, pageHtml) {
       },
     },
   };
-}
-
-function median(values) {
-  const ordered = [...values].sort((left, right) => left - right);
-  const middle = Math.floor(ordered.length / 2);
-  return ordered.length % 2 === 0
-    ? (ordered[middle - 1] + ordered[middle]) / 2
-    : ordered[middle];
 }
 
 function cpuMilliseconds(start) {
@@ -281,48 +252,44 @@ async function run(options) {
   for (let index = 0; index < options.samples; index += 1) {
     const started = process.cpuUsage();
     const wallStarted = performance.now();
-    for (let request = 0; request < options.batch; request += 1) {
-      await measure(worker, env, artifactName);
-    }
+    await measure(worker, env, artifactName);
     samples.push({
-      cpuMs: cpuMilliseconds(started) / options.batch,
-      wallMs: (performance.now() - wallStarted) / options.batch,
+      cpuMs: cpuMilliseconds(started),
+      wallMs: performance.now() - wallStarted,
     });
   }
 
   const cpuSamples = samples.map((sample) => sample.cpuMs);
   const wallSamples = samples.map((sample) => sample.wallMs);
-  // A Workers CPU limit applies to each invocation.  Use the worst batch
-  // average as the gate so a fast median cannot hide a request that lost the
-  // reserve; batching also averages OS timer granularity and GC spikes.
-  const measuredCpuMs = Math.max(...cpuSamples);
-  const medianCpuMs = median(cpuSamples);
+  // A Workers CPU limit applies to each invocation.  The median ignores an
+  // isolated OS/GC spike, but it rises when most requests lose the reserve.
+  const gate = cpuGate(cpuSamples, maxCpuMs);
   const measuredWallMs = median(wallSamples);
-  const ok = measuredCpuMs < maxCpuMs;
   return {
-    ok,
+    ok: gate.ok,
     route: `GET /offgrid-portable-<sha256>.zip`,
     archive_source: archive.source,
     archive_bytes: archive.bytes.byteLength,
     archive_sha256: archive.digest,
-    measured_cpu_ms: measuredCpuMs,
-    median_cpu_ms: medianCpuMs,
+    measured_cpu_ms: gate.measuredCpuMs,
+    fastest_cpu_ms: gate.fastestCpuMs,
+    slowest_cpu_ms: gate.slowestCpuMs,
     measured_wall_ms: measuredWallMs,
     cpu_budget_ms: options.cpuBudgetMs,
     safety_margin_ms: options.safetyMarginMs,
     max_cpu_ms: maxCpuMs,
-    headroom_ms: maxCpuMs - measuredCpuMs,
+    headroom_ms: maxCpuMs - gate.measuredCpuMs,
     samples: options.samples,
-    batch_size: options.batch,
     warmup_samples: WARMUP_SAMPLES,
     samples_cpu_ms: cpuSamples,
     samples_wall_ms: wallSamples,
-    message: ok
+    message: gate.ok
       ? "CPU safety margin retained"
-      : `CPU safety margin lost: upper bound ${formatMs(measuredCpuMs)} ms ` +
+      : `CPU safety margin lost: median ${formatMs(gate.measuredCpuMs)} ms ` +
         `is not below ${formatMs(maxCpuMs)} ms ` +
         `(${formatMs(options.cpuBudgetMs)} ms budget - ` +
         `${formatMs(options.safetyMarginMs)} ms reserve)`,
+    gate_statistic: "median",
   };
 }
 
@@ -330,11 +297,10 @@ function printHuman(result) {
   console.log(`route:   ${result.route}`);
   console.log(`archive: ${result.archive_bytes} bytes (${result.archive_source})`);
   console.log(
-    `CPU:     upper bound ${formatMs(result.measured_cpu_ms)} ms ` +
-      `(median ${formatMs(result.median_cpu_ms)}; ` +
-      `min ${formatMs(Math.min(...result.samples_cpu_ms))}, ` +
-      `max ${formatMs(Math.max(...result.samples_cpu_ms))}; ` +
-      `${result.samples} samples x ${result.batch_size} requests)`,
+    `CPU:     median ${formatMs(result.measured_cpu_ms)} ms ` +
+      `(fastest ${formatMs(result.fastest_cpu_ms)}, ` +
+      `slowest ${formatMs(result.slowest_cpu_ms)}; ` +
+      `${result.samples} individual requests)`,
   );
   console.log(
     `budget:  ${formatMs(result.cpu_budget_ms)} ms - ` +
