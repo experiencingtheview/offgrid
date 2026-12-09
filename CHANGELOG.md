@@ -120,6 +120,14 @@ All notable changes to OffGrid are recorded here.
   `503` instead of mismatched bytes. The post-deploy checker verifies the page
   digest and links, `SHA256SUMS`, the redirect target, the bounded cache and the
   live bytes against the signed digest.
+- Added `scripts/benchmark_site_download.mjs`, a runnable benchmark for the
+  portable ZIP's SHA-256 route. It records the archive size, median CPU,
+  fastest and slowest samples, CPU budget and safety reserve. The default run
+  takes 15 individual requests, so one noisy sample does not decide the
+  release; it exits non-zero when the median loses the reserve. The default
+  envelope is the Workers Free 10 ms budget with 2 ms reserved, so 8 ms is the
+  ceiling. The recorded 7.85 ms edge sample is inside the hard budget but only
+  0.15 ms under that ceiling.
 - Signed portable releases: `offgrid-release.json` records the version, tag,
   creation time, artifact size and SHA-256, and the install-manifest digest;
   `offgrid-release.json.sig` is a detached Ed25519 signature over the exact

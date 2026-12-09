@@ -368,6 +368,17 @@ $w=(Select-String -Path .\SHA256SUMS -Pattern offgrid-portable.zip).Line.Split()
 
 It takes the expected digest out of `SHA256SUMS`, hashes the zip and throws on a mismatch, so a bad download stops instead of being compared by eye. `Get-FileHash .\offgrid-portable.zip -Algorithm SHA256` on its own just prints the hash. `scripts/verify_release.py` checks `offgrid-release.json` and `offgrid-release.json.sig` against the public key pinned in `offgrid/release_keys.py`; it never fetches a key and does not trust a website badge. The page shows the digest that names the file its buttons serve; the stable URL is a separate compatibility redirect. A digest from the same site is only a corruption check, not publisher authentication. A **Copy** button next to the digest puts it on the clipboard, using one small same-origin script; where the clipboard API is unavailable it selects the digest so the keyboard shortcut works instead.
 
+### Benchmarking the portable download
+
+The portable ZIP route has a Workers CPU budget. Run the checked-in benchmark before claiming the download hash is safe on the target platform:
+
+```console
+node scripts/benchmark_site_download.mjs
+node scripts/benchmark_site_download.mjs --json
+```
+
+It invokes the real `site-worker.js` `GET /offgrid-portable-<sha256>.zip` route against the published archive named by `public/SHA256SUMS`, hashes the bytes, and records the archive size, median CPU, fastest and slowest samples, sample count, and CPU budget. The default run takes 15 individual requests and gates on the median. A single slow request is OS or GC noise, so it does not fail the release by itself; a majority of requests at or above the ceiling does. The default envelope remains the Workers Free 10 ms budget with a 2 ms safety reserve: a median at or above 8 ms exits non-zero. The 2026-12-08 edge sample was 7.85 ms: inside the 10 ms budget, but only 0.15 ms below the 8 ms safety ceiling. CPU time is host-dependent, and this harness measures Node process CPU (including the native hash thread and GC), not Cloudflare's isolate counter; run it on a machine representative of the Worker target (or the deployment runner), not a slower laptop, when deciding whether the reserve is intact. `--archive public/offgrid-portable-<sha256>.zip` hashes the same release bytes after checking them against `public/SHA256SUMS`, and `--cpu-budget-ms` / `--safety-margin-ms` change the envelope for a different Workers plan. `--json` prints the same fields for release evidence.
+
 ### Downloadable portable app and device install
 
 For a small app you can copy to several machines or USB sticks, build a portable zip and a single-file `.pyz`:

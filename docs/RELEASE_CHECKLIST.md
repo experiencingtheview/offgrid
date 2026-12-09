@@ -210,8 +210,23 @@ does not deploy the site; that remains a separate review decision.
    has no copy under the stable download name: `/offgrid-portable.zip` is a
    Worker redirect. The stage script already re-verified the manifest and
    signature after copying.
-3. Deploy the bundle's `deploy.json` with the Freebuff Sites production flow.
-4. Run the post-deploy check against production:
+3. Before deploying, run the portable-download CPU benchmark on the target
+   platform and keep its PASS output with the release evidence:
+
+   ```console
+   node scripts/benchmark_site_download.mjs --json
+   ```
+
+   It records the archive size, median CPU, fastest and slowest samples, CPU
+   budget and safety reserve. The default run takes 15 individual requests and
+   gates on the median, so one noisy sample does not fail the release. It exits
+   non-zero when the median loses the 2 ms reserve under the 10 ms Workers Free
+   budget. Run it on hardware representative of the Worker target; a slower
+   development laptop is not release evidence. The 2026-12-08 edge sample was
+   7.85 ms, only 0.15 ms below the 8 ms ceiling.
+
+4. Deploy the bundle's `deploy.json` with the Freebuff Sites production flow.
+5. Run the post-deploy check against production:
 
    ```console
    python3 scripts/check_site_deployment.py \
@@ -239,7 +254,7 @@ does not deploy the site; that remains a separate review decision.
    `deploy_id` or `deployed_at`. Those fields are compared with the bundle's
    deployment record, so a different valid signed release would also pass;
    keep the bundle from the release run you actually deployed.
-5. Confirm the page's digest-bound ZIP and the stable `/offgrid-portable.zip`
+6. Confirm the page's digest-bound ZIP and the stable `/offgrid-portable.zip`
    redirect both resolve to the same artifact attached to GitHub. The checker's
    digest check proves the bytes; the release attachment remains the signed
    publisher record.
