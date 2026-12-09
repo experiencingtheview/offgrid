@@ -634,12 +634,18 @@ try {
 }
 
 # Reuse an archive that was verified before an unpack failed.
+Write-Host "  Python runtime folder: $Root"
+Write-Host "  Python archive: $Archive"
 if (Test-Path -LiteralPath $Archive -PathType Leaf) {
+    Write-Host "  Python archive found; checking its SHA-256."
     if (Test-Checksum $Archive $ExpectedSha256) {
         Write-Host "  Using the verified Python archive already downloaded."
     } else {
+        Write-Host "  Python archive SHA-256 does not match; downloading it again."
         Remove-Item -LiteralPath $Archive -Force -ErrorAction SilentlyContinue
     }
+} else {
+    Write-Host "  Python archive not found; downloading it."
 }
 
 if (-not (Test-Path -LiteralPath $Archive -PathType Leaf)) {
