@@ -23,6 +23,7 @@ if str(ROOT) not in sys.path:
 
 from offgrid import _ed25519, release  # noqa: E402
 from scripts import site_provenance, stage_site_release  # noqa: E402
+from tests import public_site_archive  # noqa: E402
 from scripts.check_site_deployment import (  # noqa: E402
     DeploymentCheckError,
     check_deployment,
@@ -38,12 +39,7 @@ SHORT_CACHE = "public, max-age=300"
 
 
 def _public_artifact() -> Path:
-    matches = sorted((ROOT / "public").glob("offgrid-portable-*.zip"))
-    if len(matches) != 1:
-        raise RuntimeError(
-            "public/ must contain exactly one content-addressed portable ZIP"
-        )
-    return matches[0]
+    return public_site_archive(ROOT)
 
 
 def _signed_bundle(root: Path) -> Dict[str, Any]:
@@ -78,6 +74,7 @@ def _signed_bundle(root: Path) -> Dict[str, Any]:
         artifact_sha256=digest,
         deploy_id=DEPLOY_ID,
         deployed_at=DEPLOYED_AT,
+        artifact_size=hashed.stat().st_size,
     )
     (public / site_provenance.DEPLOYMENT_ASSET).write_text(
         json.dumps(deployment), encoding="utf-8"
@@ -94,10 +91,11 @@ def _signed_bundle(root: Path) -> Dict[str, Any]:
     }
 
 
-def _expected(**overrides: str) -> Dict[str, str]:
-    values = {
+def _expected(**overrides: Any) -> Dict[str, Any]:
+    values: Dict[str, Any] = {
         "commit": COMMIT,
         "artifact_sha256": hashlib.sha256(ARTIFACT).hexdigest(),
+        "artifact_size": len(ARTIFACT),
         "deploy_id": DEPLOY_ID,
         "deployed_at": DEPLOYED_AT,
     }
@@ -110,6 +108,7 @@ class ProvenanceTests(unittest.TestCase):
         record = site_provenance.build(
             commit=COMMIT.upper(),
             artifact_sha256=hashlib.sha256(ARTIFACT).hexdigest().upper(),
+            artifact_size=len(ARTIFACT),
             deploy_id=DEPLOY_ID,
             deployed_at=DEPLOYED_AT,
         )
@@ -145,6 +144,32 @@ class ProvenanceTests(unittest.TestCase):
                 record.update(change)
                 with self.assertRaises(site_provenance.ProvenanceError):
                     site_provenance.validate(record)
+
+    def test_asset_size_round_trips(self) -> None:
+        record = site_provenance.build(
+            commit=COMMIT,
+            artifact_sha256=hashlib.sha256(ARTIFACT).hexdigest(),
+            deploy_id=DEPLOY_ID,
+            deployed_at=DEPLOYED_AT,
+            artifact_size=len(ARTIFACT),
+        )
+        self.assertEqual(record["artifact_size"], len(ARTIFACT))
+        self.assertEqual(site_provenance.validate(record), record)
+
+    def test_invalid_asset_size_is_rejected(self) -> None:
+        base = dict(
+            commit=COMMIT,
+            artifact_sha256=hashlib.sha256(ARTIFACT).hexdigest(),
+            artifact_size=len(ARTIFACT),
+            deploy_id=DEPLOY_ID,
+            deployed_at=DEPLOYED_AT,
+        )
+        for value in (0, -1, "three", True):
+            with self.subTest(value=value):
+                case = dict(base)
+                case["artifact_size"] = value
+                with self.assertRaises(site_provenance.ProvenanceError):
+                    site_provenance.build(**case)
 
     def test_ci_deploy_id_uses_run_and_attempt(self) -> None:
         with mock.patch.dict(
@@ -266,6 +291,13 @@ class _Handler(BaseHTTPRequestHandler):
     redirect_target = ""
     artifact_cache = SHORT_CACHE
     artifact_cdn_cache = SHORT_CACHE
+    artifact_content_type = "application/zip"
+    artifact_etag_header: Optional[str] = None
+    artifact_content_length: Optional[int] = None
+    artifact_include_content_length = True
+    head_status = 0
+    stable_head_status = 0
+    requests: list[tuple[str, str]] = []
 
     def _send(
         self,
@@ -306,6 +338,29 @@ class _Handler(BaseHTTPRequestHandler):
         return f"{self._digest()}  offgrid-portable.zip\n".encode("utf-8")
 
     def do_GET(self) -> None:  # noqa: N802
+        self.requests.append((self.command, self.path))
+        if (
+            self.command == "HEAD"
+            and self.head_status
+            and self.path == self._artifact_path()
+        ):
+            self._send(
+                b"",
+                "text/plain; charset=utf-8",
+                status=self.head_status,
+            )
+            return
+        if (
+            self.command == "HEAD"
+            and self.stable_head_status
+            and self.path == "/offgrid-portable.zip"
+        ):
+            self._send(
+                b"",
+                "text/plain; charset=utf-8",
+                status=self.stable_head_status,
+            )
+            return
         if self.path == "/":
             self._send(
                 self._page(),
@@ -362,13 +417,22 @@ class _Handler(BaseHTTPRequestHandler):
             )
             return
         if self.path == self._artifact_path():
+            extra = {
+                "cache-control": self.artifact_cache,
+                "cdn-cache-control": self.artifact_cdn_cache,
+            }
+            if self.artifact_include_content_length:
+                extra["content-length"] = str(
+                    len(self.body)
+                    if self.artifact_content_length is None
+                    else self.artifact_content_length
+                )
+            if self.artifact_etag_header is not None:
+                extra["etag"] = self.artifact_etag_header
             self._send(
                 self.body,
-                "application/zip",
-                {
-                    "cache-control": self.artifact_cache,
-                    "cdn-cache-control": self.artifact_cdn_cache,
-                },
+                self.artifact_content_type,
+                extra,
             )
             return
         self.send_error(404)
@@ -396,6 +460,13 @@ class ProductionCheckTests(unittest.TestCase):
         _Handler.redirect_target = ""
         _Handler.artifact_cache = SHORT_CACHE
         _Handler.artifact_cdn_cache = SHORT_CACHE
+        _Handler.artifact_content_type = "application/zip"
+        _Handler.artifact_etag_header = None
+        _Handler.artifact_content_length = None
+        _Handler.artifact_include_content_length = True
+        _Handler.head_status = 0
+        _Handler.stable_head_status = 0
+        _Handler.requests = []
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
@@ -410,11 +481,86 @@ class ProductionCheckTests(unittest.TestCase):
         digest = hashlib.sha256(ARTIFACT).hexdigest()
         return f"{self.base}/{site_provenance.artifact_name(digest)}"
 
+    def _artifact_requests(self, method: str) -> list[tuple[str, str]]:
+        path = "/" + site_provenance.artifact_name(
+            hashlib.sha256(_Handler.artifact).hexdigest()
+        )
+        return [
+            item
+            for item in _Handler.requests
+            if item == (method, path)
+        ]
+
     def test_matching_production_provenance_and_artifact_pass(self) -> None:
         result = check_deployment(self.base, _expected())
         self.assertTrue(result["ok"])
         self.assertEqual(result["version"]["commit"], COMMIT)
         self.assertEqual(result["artifact_url"], self._hashed_url())
+
+    def test_head_is_availability_only_and_get_verifies_the_bytes(self) -> None:
+        expected = _expected()
+        _Handler.version = expected
+        _Handler.artifact_etag_header = f'"{"a" * 32}"'
+        _Handler.artifact_content_length = len(ARTIFACT)
+        result = check_deployment(self.base, expected)
+        self.assertEqual(len(self._artifact_requests("HEAD")), 1)
+        self.assertEqual(len(self._artifact_requests("GET")), 1)
+
+    def test_head_size_does_not_replace_the_body_check(self) -> None:
+        expected = _expected()
+        _Handler.version = expected
+        _Handler.artifact_content_length = len(ARTIFACT) + 1
+        result = check_deployment(self.base, expected)
+        self.assertEqual(len(self._artifact_requests("GET")), 1)
+
+    def test_matching_head_metadata_cannot_hide_corrupt_bytes(self) -> None:
+        corrupt = bytearray(ARTIFACT)
+        corrupt[-1] ^= 0xFF
+        expected = _expected()
+        _Handler.version = expected
+        _Handler.body = bytes(corrupt)
+        _Handler.artifact_etag_header = f'"{"a" * 32}"'
+        _Handler.artifact_content_length = len(corrupt)
+        with self.assertRaises(DeploymentCheckError) as caught:
+            check_deployment(self.base, expected)
+        self.assertIn("artifact SHA-256", str(caught.exception))
+        self.assertEqual(len(self._artifact_requests("GET")), 1)
+
+    def test_a_failed_artifact_head_fails_without_a_body_fallback(self) -> None:
+        expected = _expected()
+        _Handler.version = expected
+        for status in (405, 500, 503):
+            with self.subTest(status=status):
+                _Handler.head_status = status
+                _Handler.requests = []
+                with self.assertRaises(DeploymentCheckError) as caught:
+                    check_deployment(self.base, expected)
+                self.assertIn(f"HEAD returned HTTP {status}", str(caught.exception))
+                self.assertEqual(self._artifact_requests("GET"), [])
+
+    def test_a_broken_stable_head_fails_before_the_artifact_head(self) -> None:
+        expected = _expected()
+        _Handler.version = expected
+        _Handler.stable_head_status = 503
+        with self.assertRaises(DeploymentCheckError) as caught:
+            check_deployment(self.base, expected)
+        self.assertIn("HEAD expected a 307 redirect", str(caught.exception))
+        self.assertEqual(self._artifact_requests("HEAD"), [])
+
+    def test_the_real_5_mib_archive_is_downloaded_and_hashed(self) -> None:
+        archive = _public_artifact()
+        data = archive.read_bytes()
+        self.assertGreater(len(data), 5 * 1024 * 1024)
+        digest = hashlib.sha256(data).hexdigest()
+        expected = _expected(
+            artifact_sha256=digest,
+            artifact_size=len(data),
+        )
+        _Handler.version = expected
+        _Handler.artifact = data
+        _Handler.body = data
+        result = check_deployment(self.base, expected)
+        self.assertEqual(len(self._artifact_requests("GET")), 1)
 
     def test_a_provenance_mismatch_fails(self) -> None:
         cases = {
@@ -430,7 +576,9 @@ class ProductionCheckTests(unittest.TestCase):
                 self.assertIn(field, str(caught.exception))
 
     def test_a_live_artifact_mismatch_fails(self) -> None:
-        _Handler.body = b"different bytes"
+        corrupt = bytearray(ARTIFACT)
+        corrupt[0] ^= 0xFF
+        _Handler.body = bytes(corrupt)
         with self.assertRaises(DeploymentCheckError) as caught:
             check_deployment(self.base, _expected())
         self.assertIn("artifact SHA-256", str(caught.exception))
@@ -738,7 +886,8 @@ class SiteVersionContractTests(unittest.TestCase):
         )
         page_route = worker[worker.index('path === "/" ||') :]
         self.assertIn(
-            "const artifact = await publishedArtifact(env, url);", page_route
+            "const artifact = await verifiedRelease(request, env, url, failure);",
+            page_route,
         )
         self.assertIn("withRelease(page, artifact)", page_route)
         self.assertIn("RELEASE_DOWNLOAD_TOKEN", worker)
@@ -749,7 +898,7 @@ class SiteVersionContractTests(unittest.TestCase):
             'STABLE_DOWNLOAD = "/offgrid-portable.zip"',
             "ARTIFACT_RE",
             "artifactName(digest)",
-            "publishedArtifact(env, url)",
+            "verifiedRelease(request, env, url, failure)",
             "status: 307",
             "downloadUnavailable",
             "releaseChanged",
