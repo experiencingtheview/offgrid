@@ -8,6 +8,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { createHub, loadAdapterFromModule } from "../server.mjs";
+import { withHub } from "./hub-harness.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SERVER_PATH = join(HERE, "..", "server.mjs");
@@ -68,30 +69,6 @@ function completeSnapshot({ batteryPct = 74, freshPct = 60, propanePct = 50 } = 
     },
     propanePct,
   };
-}
-
-async function startHub(dataDir) {
-  const hub = await createHub({ dataDir, tickMs: 0 });
-  await new Promise((resolve) => hub.server.listen(0, "127.0.0.1", resolve));
-  const address = hub.server.address();
-  return {
-    hub,
-    base: `http://127.0.0.1:${address.port}`,
-    close: async () => {
-      await hub.close();
-    },
-  };
-}
-
-async function withHub(run) {
-  const dir = await mkdtemp(join(tmpdir(), "rv-hub-"));
-  const app = await startHub(dir);
-  try {
-    await run({ ...app, dir });
-  } finally {
-    await app.close();
-    await rm(dir, { recursive: true, force: true });
-  }
 }
 
 function requestWithHost(port, host, path = "/api/state") {
@@ -451,7 +428,7 @@ test("repeated bad credentials are throttled before they can brute-force a PIN",
     authPin: "482913",
     authMaxFailures: 2,
     authFailureWindowMs: 1000,
-    authLockoutMs: 150,
+    authLockoutMs: 2000,
   });
   try {
     await new Promise((resolveListen) => hub.server.listen(0, "127.0.0.1", resolveListen));
@@ -467,7 +444,7 @@ test("repeated bad credentials are throttled before they can brute-force a PIN",
     });
     assert.equal(throttled.status, 429);
     assert.match(throttled.headers.get("retry-after"), /^\d+$/);
-    await new Promise((resolveWait) => setTimeout(resolveWait, 200));
+    await new Promise((resolveWait) => setTimeout(resolveWait, 2200));
     const recovered = await fetch(`${base}/api/state`, {
       headers: { "x-rv-hub-token": "482913" },
     });
@@ -487,7 +464,7 @@ test("proxy-trusted clients get independent credential throttles", async () => {
     trustProxy: true,
     authMaxFailures: 1,
     authFailureWindowMs: 1000,
-    authLockoutMs: 200,
+    authLockoutMs: 2000,
   });
   try {
     await new Promise((resolveListen) => hub.server.listen(0, "127.0.0.1", resolveListen));
