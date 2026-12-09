@@ -688,6 +688,7 @@ jobs:
             throw 'The failed bootstrap left a partial archive behind.'
           }
           Write-Host $text
+          exit 0
       - name: Start the app with a real interpreter
         shell: cmd
         run: |

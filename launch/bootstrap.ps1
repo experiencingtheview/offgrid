@@ -378,7 +378,66 @@ function Get-ContentRangeStart {
     throw "the server sent a malformed resume range"
 }
 
+function Invoke-CurlDownload {
+    $WindowsCurl = Join-Path $env:SystemRoot "System32\curl.exe"
+    if (Test-Path -LiteralPath $WindowsCurl -PathType Leaf) {
+        $CurlPath = $WindowsCurl
+    } else {
+        $curl = Get-Command curl.exe -CommandType Application -ErrorAction SilentlyContinue
+        if (-not $curl) {
+            return $false
+        }
+        $CurlPath = $curl.Source
+    }
+    $attempt = 1
+    while ($attempt -le 3) {
+        $resume = 0
+        if (Test-Path -LiteralPath $Part -PathType Leaf) {
+            $resume = (Get-Item -LiteralPath $Part).Length
+        }
+        $arguments = @(
+            "--fail",
+            "--location",
+            "--silent",
+            "--show-error",
+            "--retry", "2",
+            "--retry-delay", "2",
+            "--connect-timeout", "30",
+            "--output", $Part
+        )
+        if ($resume -gt 0) {
+            $arguments = @("--continue-at", "-") + $arguments
+        }
+        $arguments += $Url
+        $previous = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = "Continue"
+            & $CurlPath @arguments 2>&1 | ForEach-Object { Write-Host $_ }
+            $curlExit = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $previous
+        }
+        if (Test-Checksum $Part $ExpectedSha256) {
+            Move-Item -LiteralPath $Part -Destination $Archive -Force
+            return $true
+        }
+        Remove-Item -LiteralPath $Part -Force -ErrorAction SilentlyContinue
+        if ($attempt -ge 3) {
+            if ($curlExit -eq 0) {
+                throw "the SHA-256 checksum did not match"
+            }
+            throw "the download failed (curl exit $curlExit)"
+        }
+        Start-Sleep -Seconds $attempt
+        $attempt += 1
+    }
+    return $false
+}
+
 function Invoke-Download {
+    if (Invoke-CurlDownload) {
+        return
+    }
     $attempt = 1
     while ($attempt -le 3) {
         $resume = 0
@@ -602,13 +661,19 @@ if (-not (Test-Path -LiteralPath $Archive -PathType Leaf)) {
     }
 }
 
-$Tar = Get-Command tar.exe -ErrorAction SilentlyContinue
-if (-not $Tar) {
-    Remove-Item -LiteralPath $Archive -Force -ErrorAction SilentlyContinue
-    Write-Host ""
-    Write-Host "OffGrid: Windows could not unpack the Python runtime."
-    Write-Host "Open Microsoft Store and update Windows, then run OffGrid again."
-    exit 1
+$WindowsTar = Join-Path $env:SystemRoot "System32\tar.exe"
+if (Test-Path -LiteralPath $WindowsTar -PathType Leaf) {
+    $TarPath = $WindowsTar
+} else {
+    $Tar = Get-Command tar.exe -ErrorAction SilentlyContinue
+    if (-not $Tar) {
+        Remove-Item -LiteralPath $Archive -Force -ErrorAction SilentlyContinue
+        Write-Host ""
+        Write-Host "OffGrid: Windows could not unpack the Python runtime."
+        Write-Host "Open Microsoft Store and update Windows, then run OffGrid again."
+        exit 1
+    }
+    $TarPath = $Tar.Source
 }
 
 try {
@@ -625,7 +690,7 @@ try {
 
 $Failed = $false
 try {
-    & $Tar.Source -xzf $Archive -C $Temporary
+    & $TarPath -xzf $Archive -C $Temporary
     if ($LASTEXITCODE -ne 0) {
         throw "the tar extraction failed"
     }
