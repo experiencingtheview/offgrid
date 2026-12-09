@@ -6,6 +6,13 @@ All notable changes to OffGrid are recorded here.
 
 ### Added
 
+- The Termux phone hub now runs **chat-only** by default: the hub page and API
+  talk directly to the local AI, with no planner, coder, reviewer, tester,
+  lead, tools, file edits, shell commands, Home control, training or Phone
+  gateway. The phone runs only the hub and the AI. Set
+  `OFFGRID_HUB_CHAT_ONLY=0` to let the hub phone run the full team again. The
+  hub records the mode in its private state folder, so `--status` reports the
+  mode that is running, not the value in the current shell.
 - The phone page has an **AR field** view that overlays the components found on
   this computer and configured Wi-Fi devices on the phone camera. It uses real
   `DeviceManager` readings, not a mock inventory, and explicitly says physical
@@ -296,6 +303,15 @@ All notable changes to OffGrid are recorded here.
 
 ### Fixed
 
+- A Studio shortcut or bookmark that opens `/login` now continues into Studio
+  when the browser already holds a session. The session cookie is
+  `SameSite=Lax` rather than `Strict` because an Android browser does not send
+  a `Strict` cookie when a home-screen shortcut starts the page, so the key was
+  requested again after the first sign-in.
+- The Termux phone hub now keeps the Studio sign-in across a Studio restart, so
+  a battery pause or a hub restart does not ask for the access key again. A
+  sign-in lasts 30 days, or 7 days without use, and the private session file
+  stores only hashed tokens.
 - A fresh Termux install now upgrades its old `libc++` package before using
   `llama-cpp`. The native `llama-server` otherwise fails with a missing C++
   symbol even though its package is installed. `termux_setup.sh` checks that

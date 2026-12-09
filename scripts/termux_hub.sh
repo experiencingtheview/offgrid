@@ -10,6 +10,9 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 
 PORT="${OFFGRID_HUB_PORT:-8099}"
+CHAT_ONLY="${OFFGRID_HUB_CHAT_ONLY:-1}"
+SESSION_IDLE_SECONDS="${OFFGRID_HUB_SESSION_IDLE_SECONDS:-604800}"
+SESSION_TTL_SECONDS="${OFFGRID_HUB_SESSION_TTL_SECONDS:-2592000}"
 BATTERY_GUARD="${OFFGRID_HUB_BATTERY_GUARD:-1}"
 BATTERY_MIN="${OFFGRID_HUB_BATTERY_MIN:-20}"
 BATTERY_RESUME="${OFFGRID_HUB_BATTERY_RESUME:-30}"
@@ -110,12 +113,15 @@ usage() {
   cat <<'EOF'
 Usage: sh scripts/termux_hub.sh [--status|--stop|--help]
 
-Run OffGrid Studio on this phone as a keyed hub for the local network. The
-script asks Termux for a wake lock and restarts Studio if it exits. A battery
-guard pauses Studio before the battery gets too low or hot, releases the wake
-lock while paused, and tries to resume when the phone is charged or cooler. If
-Android suspends Termux during a long pause, start the hub again. Leave Termux
-open and disable battery optimization for Termux if Android stops it.
+Run OffGrid on this phone as a keyed hub for the local network. By default the
+phone runs only the hub and the local AI: chat, with no coding team, tools,
+file edits, commands, Home control, training or Phone gateway. Set
+OFFGRID_HUB_CHAT_ONLY=0 to let the phone run the full team. The script asks
+Termux for a wake lock and restarts Studio if it exits. A battery guard pauses
+Studio before the battery gets too low or hot, releases the wake lock while
+paused, and tries to resume when the phone is charged or cooler. If Android
+suspends Termux during a long pause, start the hub again. Leave Termux open and
+disable battery optimization for Termux if Android stops it.
 
   --status   show whether the hub is running, where to reach it, and battery
              state
@@ -127,6 +133,14 @@ Environment:
   OFFGRID_HUB_STATE_DIR  private state directory
                          (default $HOME/.offgrid/termux-hub)
   OFFGRID_HUB_KEY_FILE   access-key file (default <state>/studio-key)
+  OFFGRID_HUB_SESSION_IDLE_SECONDS
+                         sign out after this many seconds without use
+                         (default 604800, seven days)
+  OFFGRID_HUB_SESSION_TTL_SECONDS
+                         absolute sign-in lifetime in seconds
+                         (default 2592000, thirty days)
+  OFFGRID_HUB_CHAT_ONLY set to 0 to run the full coding team (default 1:
+                         only the hub and AI chat; no code tools)
   OFFGRID_HUB_BATTERY_GUARD
                          set to 0 only to disable the battery/thermal guard
                          (default 1)
@@ -199,6 +213,7 @@ case "$STATE_DIR" in
 esac
 
 KEY_FILE="${OFFGRID_HUB_KEY_FILE:-$STATE_DIR/studio-key}"
+SESSION_FILE="$STATE_DIR/studio-sessions.json"
 case "$KEY_FILE" in
   /*)
     ;;
@@ -224,6 +239,7 @@ PAUSE_FILE="$STATE_DIR/battery-pause"
 CHARGE_STATE_FILE="$STATE_DIR/charge-state"
 CHARGE_LOG_FILE="$STATE_DIR/charge-switch.log"
 CHARGE_CONFIG_FILE="$STATE_DIR/charge-config.json"
+MODE_FILE="$STATE_DIR/hub-mode"
 
 if [ -L "$STATE_DIR" ]; then
   die "state directory is a symlink; remove it: $STATE_DIR"
@@ -697,6 +713,28 @@ stop_all() {
     "$PAUSE_FILE"
 }
 
+show_mode() {
+  mode=""
+  if [ -f "$MODE_FILE" ]; then
+    read -r mode < "$MODE_FILE" || mode=""
+  fi
+  case "$mode" in
+    chat-only)
+      say "  mode:   chat only (hub and AI; no code tools)"
+      ;;
+    full-team)
+      say "  mode:   full team"
+      ;;
+    *)
+      case "$CHAT_ONLY" in
+        0) say "  mode:   full team (not recorded yet)" ;;
+        1) say "  mode:   chat only (hub and AI; no code tools) (not recorded yet)" ;;
+        *) say "  mode:   invalid OFFGRID_HUB_CHAT_ONLY; expected 0 or 1" ;;
+      esac
+      ;;
+  esac
+}
+
 configure_charge
 
 case "${1:-}" in
@@ -712,6 +750,7 @@ case "${1:-}" in
         say "  health: no response yet (Studio may be starting or failed)."
       fi
       show_url
+      show_mode
       [ -z "$child" ] || say "  studio: pid $child"
       [ -z "$model" ] || say "  model:  pid $model"
       battery_summary
@@ -755,6 +794,27 @@ if [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then
   die "OFFGRID_HUB_PORT must be between 1 and 65535."
 fi
 
+case "$SESSION_IDLE_SECONDS" in
+  ''|*[!0-9]*)
+    die "OFFGRID_HUB_SESSION_IDLE_SECONDS must be a positive whole number."
+    ;;
+esac
+case "$SESSION_TTL_SECONDS" in
+  ''|*[!0-9]*)
+    die "OFFGRID_HUB_SESSION_TTL_SECONDS must be a positive whole number."
+    ;;
+esac
+if [ "$SESSION_IDLE_SECONDS" -lt 1 ]; then
+  die "OFFGRID_HUB_SESSION_IDLE_SECONDS must be a positive whole number."
+fi
+if [ "$SESSION_TTL_SECONDS" -lt "$SESSION_IDLE_SECONDS" ]; then
+  die "OFFGRID_HUB_SESSION_TTL_SECONDS must be at least the idle seconds."
+fi
+case "$CHAT_ONLY" in
+  0|1) ;;
+  *) die "OFFGRID_HUB_CHAT_ONLY must be 0 or 1." ;;
+esac
+
 # The helper validates every battery setting once.  Keeping this as one call
 # avoids the launcher and the runtime parser disagreeing about a policy.
 if ! battery_error=$(python3 "$BATTERY_HELPER" validate \
@@ -778,6 +838,16 @@ rm -f "$PAUSE_FILE"
 
 mkdir -p "$STATE_DIR" "$(dirname "$KEY_FILE")" "$(dirname "$LOG")"
 chmod 700 "$STATE_DIR" 2>/dev/null || die "could not make the state directory private: $STATE_DIR"
+if [ -L "$MODE_FILE" ]; then
+  die "hub mode file is a symlink; remove it: $MODE_FILE"
+fi
+if [ "$CHAT_ONLY" = "1" ]; then
+  hub_mode=chat-only
+else
+  hub_mode=full-team
+fi
+printf '%s\n' "$hub_mode" > "$MODE_FILE" 2>/dev/null || die "could not record the hub mode: $MODE_FILE"
+chmod 600 "$MODE_FILE" 2>/dev/null || true
 charge_restore
 
 if [ -L "$KEY_FILE" ]; then
@@ -823,7 +893,11 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT TERM HUP
 
-say "Starting OffGrid Studio as a keyed LAN hub."
+if [ "$CHAT_ONLY" = "1" ]; then
+  say "Starting the OffGrid hub and AI (chat only)."
+else
+  say "Starting OffGrid Studio as a keyed LAN hub."
+fi
 show_url
 say "  log:  $LOG"
 say "Battery guard: pause at or below $BATTERY_MIN%, resume at $BATTERY_RESUME%, hot at $BATTERY_MAX_TEMP C."
@@ -838,12 +912,19 @@ while :; do
   wait_for_safe
   acquire_wakelock
   rm -f "$CHILD_PID_FILE"
+  set -- \
+    --host 0.0.0.0 \
+    --port "$PORT" \
+    --access-key-file "$KEY_FILE" \
+    --session-file "$SESSION_FILE" \
+    --session-idle-seconds "$SESSION_IDLE_SECONDS" \
+    --session-ttl-seconds "$SESSION_TTL_SECONDS" \
+    --no-open
+  if [ "$CHAT_ONLY" = "1" ]; then
+    set -- "$@" --chat-only
+  fi
   OFFGRID_MODEL_PID_FILE="$MODEL_PID_FILE" \
-    sh "$ROOT/OffGrid.sh" studio \
-      --host 0.0.0.0 \
-      --port "$PORT" \
-      --access-key-file "$KEY_FILE" \
-      --no-open >>"$LOG" 2>&1 &
+    sh "$ROOT/OffGrid.sh" studio "$@" >>"$LOG" 2>&1 &
   CHILD=$!
   write_pid "$CHILD_PID_FILE" "$CHILD" || die "could not record the Studio process."
   monitor_child "$CHILD"

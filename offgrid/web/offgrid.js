@@ -853,6 +853,21 @@
     });
   }
 
+  const setChatOnly = (chatOnly) => {
+    const controls = [
+      [homeToggle, homePanel],
+      [trainingToggle, trainingPanel],
+      [phoneToggle, phonePanel],
+    ];
+    for (const [button, target] of controls) {
+      if (button) button.hidden = chatOnly;
+      if (target && chatOnly) {
+        target.setAttribute("hidden", "");
+        if (button) button.setAttribute("aria-expanded", "false");
+      }
+    }
+  };
+
   const load = async () => {
     try {
       const response = await fetch("/v1/offgrid/info", {
@@ -865,13 +880,20 @@
       }
       if (!response.ok) throw new Error("HTTP " + response.status);
       const info = await response.json();
+      const chatOnly = info.mode === "chat-only";
+      setChatOnly(chatOnly);
       const agents = Array.isArray(info.agents) ? info.agents : [];
       const rows = agents.map((agent) =>
         "<li><b>" + escape(agent.name) + "</b> <span>" + escape(agent.title) + "</span>" +
         (agent.custom ? " <em>custom</em>" : "") + "</li>"
       ).join("");
       setLoading(false);
-      setText(summary, (info.model || "auto") + " · " + agents.length + " agents");
+      setText(
+        summary,
+        chatOnly
+          ? "hub + AI · chat only"
+          : (info.model || "auto") + " · " + agents.length + " agents"
+      );
       setPanel(
         '<p class="offgrid-workspace">' + escape(info.workspace || "") + "</p>" +
         "<ul>" + rows + "</ul>" +
@@ -879,7 +901,10 @@
           ? '<p class="offgrid-warning">' + escape(info.warnings.join(" ")) + "</p>"
           : "")
       );
-      setStatus("ready", "offgrid-status offgrid-ready");
+      setStatus(
+        chatOnly ? "chat only" : "ready",
+        "offgrid-status offgrid-ready"
+      );
     } catch (error) {
       setLoading(false);
       setText(summary, "start a local model server to chat");
