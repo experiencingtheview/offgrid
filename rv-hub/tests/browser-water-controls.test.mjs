@@ -4,7 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { createHub } from "../server.mjs";
-import { evaluate, findBrowser, startBrowser, waitFor } from "./browser-cdp.mjs";
+import {
+  evaluate,
+  findBrowser,
+  handleNextDialog,
+  startBrowser,
+  waitFor,
+} from "./browser-cdp.mjs";
 
 const browserPath = await findBrowser();
 const skip = !browserPath
@@ -23,7 +29,7 @@ async function postAction(base, action) {
 }
 
 test(
-  "water controls show the correct disabled and title state when blocked and enabled",
+      "water controls show the correct blocked and enabled state from the API and the shutoff button",
   { skip, timeout: 45000 },
   async () => {
     const dir = await mkdtemp(join(tmpdir(), "rv-hub-water-controls-"));
@@ -110,6 +116,26 @@ test(
         return JSON.stringify(await snapshot()) === JSON.stringify(enabled);
       });
       assert.deepEqual(await snapshot(), enabled);
+
+      // Click the live control so the UI confirmation path reaches the same state.
+      const dialog = handleNextDialog(cdp);
+      await evaluate(
+        cdp,
+        `document.querySelector("#water-shutoff-button").click(); true`,
+      );
+      const confirmation = await dialog;
+      assert.equal(confirmation.type, "confirm");
+      assert.equal(
+        confirmation.message,
+        "Close the water pump and every tank valve?",
+      );
+      await waitFor(
+        "the blocked water controls after the shutoff click",
+        async () => {
+          return JSON.stringify(await snapshot()) === JSON.stringify(blocked);
+        },
+      );
+      assert.deepEqual(await snapshot(), blocked);
     } finally {
       try {
         if (browser) await browser.close();

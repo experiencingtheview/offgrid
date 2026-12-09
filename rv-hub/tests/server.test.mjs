@@ -787,6 +787,45 @@ test("actions update and persist state, with same-origin enforcement", async () 
   });
 });
 
+test("a blocked dump returns its audit code and message in the state response", async () => {
+  await withHub(async ({ base }) => {
+    const headers = { "content-type": "application/json", origin: base };
+    const dump = () =>
+      fetch(`${base}/api/action`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          type: "dumpTank",
+          tank: "grey",
+          confirmation: "DUMP TANK",
+        }),
+      });
+
+    const first = await dump();
+    assert.equal(first.status, 200);
+    assert.equal((await first.json()).water.greyPct, 0);
+
+    const blocked = await dump();
+    assert.equal(blocked.status, 200);
+    const state = await blocked.json();
+    assert.equal(state.water.greyPct, 0);
+    const event = state.events.find((item) => item.code === "dump-blocked");
+    assert.ok(event, "the blocked dump must add an audit event");
+    assert.equal(event.severity, "warning");
+    assert.equal(event.message, "Dump blocked: tank is empty.");
+
+    const stored = await (await fetch(`${base}/api/state`)).json();
+    assert.ok(
+      stored.events.some(
+        (item) =>
+          item.code === "dump-blocked" &&
+          item.message === "Dump blocked: tank is empty.",
+      ),
+      "the audit event must stay in the served state",
+    );
+  });
+});
+
 test("security disarm and lock changes require a server confirmation", async () => {
   await withHub(async ({ base }) => {
     const arm = await fetch(`${base}/api/action`, {

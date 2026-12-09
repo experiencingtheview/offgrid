@@ -44,6 +44,20 @@ export const SETTING_FIELDS = [
   { key: "loadShedding", group: "power", type: "boolean" },
 ];
 export const SAFETY_SENSOR_KEYS = ["smoke", "co", "propaneLeak", "waterLeak"];
+export const BLOCKED_CODES = Object.freeze({
+  generator: "generator-blocked",
+  inverter: "inverter-blocked",
+  pump: "water-pump-blocked",
+  waterHeater: "water-heater-blocked",
+  valve: "valve-blocked",
+  engine: "engine-start-blocked",
+  parkingBrake: "parking-brake-blocked",
+  jacks: "jacks-blocked",
+  slideOut: "slide-out-blocked",
+  dump: "dump-blocked",
+  security: "security-arm-blocked",
+});
+const BLOCKED_CODE_VALUES = new Set(Object.values(BLOCKED_CODES));
 export const SAFETY_STALE_MS = 2 * 60 * 1000;
 export const TELEMETRY_GROUP_KEYS = [
   "power",
@@ -347,22 +361,28 @@ export function normaliseEvents(value, fallback, at) {
   return value
     .filter((event) => isObject(event) && typeof event.message === "string")
     .slice(0, 80)
-    .map((event, index) => ({
-      id: Number.isSafeInteger(event.id) ? event.id : index + 1,
-      at:
-        typeof event.at === "string" && !Number.isNaN(Date.parse(event.at))
-          ? event.at
-          : at,
-      severity: ["info", "warning", "critical"].includes(event.severity)
-        ? event.severity
-        : "info",
-      message: event.message.slice(0, 240),
-    }));
+    .map((event, index) => {
+      const normalised = {
+        id: Number.isSafeInteger(event.id) ? event.id : index + 1,
+        at:
+          typeof event.at === "string" && !Number.isNaN(Date.parse(event.at))
+            ? event.at
+            : at,
+        severity: ["info", "warning", "critical"].includes(event.severity)
+          ? event.severity
+          : "info",
+        message: event.message.slice(0, 240),
+      };
+      if (BLOCKED_CODE_VALUES.has(event.code)) normalised.code = event.code;
+      return normalised;
+    });
 }
 
-export function logEvent(state, severity, message, now) {
+export function logEvent(state, severity, message, now, code = null) {
   const id = Number.isSafeInteger(state.nextEventId) ? state.nextEventId : 1;
-  state.events.unshift({ id, at: iso(now), severity, message });
+  const event = { id, at: iso(now), severity, message };
+  if (code) event.code = code;
+  state.events.unshift(event);
   state.events = state.events.slice(0, 80);
   state.nextEventId = id + 1;
 }
