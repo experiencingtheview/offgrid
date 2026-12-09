@@ -1402,7 +1402,7 @@ printf '{"percentage": %s, "status": "DISCHARGING", "plugged": "UNPLUGGED", "tem
         for expected in (
             "HttpWebRequest",
             "AddRange",
-            "Get-FileHash",
+            "System.Security.Cryptography.SHA256",
             "Start-Sleep",
             ".part",
             "ExpectedSha256",

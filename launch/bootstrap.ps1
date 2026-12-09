@@ -35,13 +35,34 @@ function Test-PrivatePython {
     }
 }
 
+function Get-Sha256 {
+    param([string]$Path)
+    # Hash directly with .NET.  Do not use Get-FileHash: when this script is
+    # started from PowerShell 7, the child Windows PowerShell 5.1 inherits the
+    # PowerShell 7 PSModulePath, cannot load Microsoft.PowerShell.Utility, and
+    # reports the cmdlet as missing.  Test-Checksum would then silently treat a
+    # valid archive as corrupt.
+    $stream = [System.IO.File]::OpenRead($Path)
+    try {
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try {
+            $bytes = $sha.ComputeHash($stream)
+        } finally {
+            $sha.Dispose()
+        }
+    } finally {
+        $stream.Dispose()
+    }
+    return ([System.BitConverter]::ToString($bytes) -replace "-", "").ToLowerInvariant()
+}
+
 function Test-Checksum {
     param([string]$Path, [string]$Expected)
     if (-not $Expected -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) {
         return $false
     }
     try {
-        $actual = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+        $actual = Get-Sha256 $Path
         return ($actual -eq $Expected.ToLowerInvariant())
     } catch {
         return $false
