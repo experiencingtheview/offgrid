@@ -1,5 +1,6 @@
 import {
   ACTION_TYPES,
+  BLOCKED_CODES,
   CLIMATE_MODES,
   CLIMATE_ZONE_KEYS,
   CLIMATE_ZONE_LABELS,
@@ -77,6 +78,10 @@ function assertValidAction(action) {
   }
 }
 
+function logBlocked(state, code, label, reason, now) {
+  logEvent(state, "warning", `${label} blocked: ${reason}.`, now, code);
+}
+
 export function reduce(input, action, now = Date.now()) {
   if (!isObject(action) || !ACTION_TYPES.has(action.type)) {
     throw new Error("Unknown action");
@@ -91,15 +96,14 @@ export function reduce(input, action, now = Date.now()) {
       if (!MODES.includes(action.mode)) break;
       if (action.mode === "generator") {
         state.power.shoreConnected = false;
-        state.power.generatorOn = state.power.fuelPct > 5;
-        logEvent(
-          state,
-          state.power.generatorOn ? "info" : "warning",
-          state.power.generatorOn
-            ? "Mode set to generator."
-            : "Generator mode selected, but fuel is too low to start.",
-          now,
-        );
+        state.power.generatorOn = false;
+        const reason = generatorStartReason({ ...state, mode: "generator" });
+        if (reason) {
+          logBlocked(state, BLOCKED_CODES.generator, "Generator", reason, now);
+        } else {
+          state.power.generatorOn = true;
+          logEvent(state, "info", "Mode set to generator.", now);
+        }
       } else if (action.mode === "boondock") {
         state.power.shoreConnected = false;
         state.power.generatorOn = false;
@@ -138,7 +142,7 @@ export function reduce(input, action, now = Date.now()) {
     case "toggleGenerator": {
       const reason = generatorStartReason(state);
       if (reason) {
-        logEvent(state, "warning", `Generator blocked: ${reason}.`, now);
+        logBlocked(state, BLOCKED_CODES.generator, "Generator", reason, now);
         break;
       }
       state.power.generatorOn = !state.power.generatorOn;
@@ -155,7 +159,7 @@ export function reduce(input, action, now = Date.now()) {
     case "toggleInverter": {
       const reason = inverterStartReason(state);
       if (reason) {
-        logEvent(state, "warning", `Inverter blocked: ${reason}.`, now);
+        logBlocked(state, BLOCKED_CODES.inverter, "Inverter", reason, now);
         break;
       }
       state.power.inverterOn = !state.power.inverterOn;
@@ -170,7 +174,7 @@ export function reduce(input, action, now = Date.now()) {
     case "togglePump": {
       const reason = pumpStartReason(state);
       if (reason) {
-        logEvent(state, "warning", `Water pump blocked: ${reason}.`, now);
+        logBlocked(state, BLOCKED_CODES.pump, "Water pump", reason, now);
         break;
       }
       state.water.pumpOn = !state.water.pumpOn;
@@ -190,7 +194,7 @@ export function reduce(input, action, now = Date.now()) {
       if (!state.water.heaterOn) {
         const reason = waterHeaterStartReason(state);
         if (reason) {
-          logEvent(state, "warning", `Water heater blocked: ${reason}.`, now);
+          logBlocked(state, BLOCKED_CODES.waterHeater, "Water heater", reason, now);
           break;
         }
       }
@@ -211,7 +215,7 @@ export function reduce(input, action, now = Date.now()) {
       if (action.open) {
         const reason = valveOpenReason(state);
         if (reason) {
-          logEvent(state, "warning", `Valve blocked: ${reason}.`, now);
+          logBlocked(state, BLOCKED_CODES.valve, "Valve", reason, now);
           break;
         }
       }
@@ -260,7 +264,7 @@ export function reduce(input, action, now = Date.now()) {
       if (action.on) {
         const reason = engineStartReason(state);
         if (reason) {
-          logEvent(state, "warning", `Engine start blocked: ${reason}.`, now);
+          logBlocked(state, BLOCKED_CODES.engine, "Engine start", reason, now);
           break;
         }
       }
@@ -280,7 +284,7 @@ export function reduce(input, action, now = Date.now()) {
       if (!action.on) {
         const reason = brakeReleaseReason(state);
         if (reason) {
-          logEvent(state, "warning", `Parking brake blocked: ${reason}.`, now);
+          logBlocked(state, BLOCKED_CODES.parkingBrake, "Parking brake", reason, now);
           break;
         }
       }
@@ -298,7 +302,7 @@ export function reduce(input, action, now = Date.now()) {
       if (action.position === "extended") {
         const reason = coachExtendReason(state);
         if (reason) {
-          logEvent(state, "warning", `Jacks blocked: ${reason}.`, now);
+          logBlocked(state, BLOCKED_CODES.jacks, "Jacks", reason, now);
           break;
         }
       }
@@ -316,7 +320,7 @@ export function reduce(input, action, now = Date.now()) {
       if (action.position === "out") {
         const reason = coachExtendReason(state);
         if (reason) {
-          logEvent(state, "warning", `Slide-out blocked: ${reason}.`, now);
+          logBlocked(state, BLOCKED_CODES.slideOut, "Slide-out", reason, now);
           break;
         }
       }
@@ -430,11 +434,11 @@ export function reduce(input, action, now = Date.now()) {
       if (!SECURITY_MODES.includes(action.mode)) break;
       if (action.mode !== "disarmed") {
         if (state.security.door === "open") {
-          logEvent(state, "warning", "Arm blocked: close the entry door first.", now);
+          logBlocked(state, BLOCKED_CODES.security, "Arm", "close the entry door first", now);
           break;
         }
         if (action.mode === "night" && state.security.motion) {
-          logEvent(state, "warning", "Arm blocked: interior motion is active.", now);
+          logBlocked(state, BLOCKED_CODES.security, "Arm", "interior motion is active", now);
           break;
         }
       }
@@ -540,9 +544,7 @@ export function reduce(input, action, now = Date.now()) {
       if (action.tank !== "grey" && action.tank !== "black") break;
       const reason = tankDumpReason(state, action.tank);
       if (reason) {
-        if (!state.water.valves[action.tank]) {
-          logEvent(state, "warning", `Dump blocked: ${reason}.`, now);
-        }
+        logBlocked(state, BLOCKED_CODES.dump, "Dump", reason, now);
         break;
       }
       const key = `${action.tank}Pct`;

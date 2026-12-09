@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  BLOCKED_CODES,
   SAFETY_STALE_MS,
   SETTING_FIELDS,
   createInitialState,
@@ -13,6 +14,7 @@ import {
 
 const AT = Date.parse("2026-01-01T12:00:00.000Z");
 const at = (seconds = 0) => AT + seconds * 1000;
+const blockedEvent = (state, code) => state.events.find((event) => event.code === code);
 
 test("initial state is usable, simulated and honest about missing sensors", () => {
   const state = createInitialState(AT);
@@ -233,7 +235,6 @@ test("coach jacks and slide interlocks respect the parking brake", () => {
   state.coach.parkingBrake = false;
   state = reduce(state, { type: "setJacks", position: "extended" }, at(1));
   assert.equal(state.coach.jacks, "retracted");
-  assert.ok(state.events.some((event) => /parking brake/i.test(event.message)));
   state = reduce(state, { type: "setSlideOut", position: "out" }, at(2));
   assert.equal(state.coach.slideOut, "in");
 
@@ -242,6 +243,220 @@ test("coach jacks and slide interlocks respect the parking brake", () => {
   state = reduce(state, { type: "setSlideOut", position: "out" }, at(4));
   assert.equal(state.coach.jacks, "extended");
   assert.equal(state.coach.slideOut, "out");
+});
+
+test("extended jacks and slide-out block parking-brake release", () => {
+  let state = createInitialState(AT);
+  state.coach.jacks = "extended";
+  state = reduce(state, { type: "setParkingBrake", on: false }, at(1));
+  assert.equal(state.coach.parkingBrake, true);
+
+  state = createInitialState(AT);
+  state.coach.slideOut = "out";
+  state = reduce(state, { type: "setParkingBrake", on: false }, at(2));
+  assert.equal(state.coach.parkingBrake, true);
+});
+
+test("engine and water-heater interlocks block unsafe starts", () => {
+  let state = createInitialState(AT);
+  state.vehicle.chassisFuelPct = 0;
+  state = reduce(state, { type: "setEngine", on: true }, at(1));
+  assert.equal(state.vehicle.engineOn, false);
+
+  state = createInitialState(AT);
+  state.propanePct = 0;
+  state = reduce(state, { type: "toggleWaterHeater" }, at(2));
+  assert.equal(state.water.heaterOn, false);
+});
+
+test("every blocked condition records its code and audit message", () => {
+  const waterShutoff = (state) => { state.water.shutoff = true; };
+  const noParkingBrake = (state) => { state.coach.parkingBrake = false; };
+  const jacksExtended = (state) => { state.coach.jacks = "extended"; };
+  const slideOut = (state) => { state.coach.slideOut = "out"; };
+  const engineRunning = (state) => { state.vehicle.engineOn = true; };
+  const cases = [
+    {
+      code: BLOCKED_CODES.generator,
+      message: "Generator blocked: disconnect shore power first.",
+      setup: (state) => { state.power.shoreConnected = true; },
+      action: { type: "toggleGenerator" },
+    },
+    {
+      code: BLOCKED_CODES.generator,
+      message: "Generator blocked: switch to boondock or generator mode first.",
+      setup: (state) => { state.mode = "shore"; },
+      action: { type: "toggleGenerator" },
+    },
+    {
+      code: BLOCKED_CODES.generator,
+      message: "Generator blocked: fuel is too low.",
+      setup: (state) => { state.power.fuelPct = 0; },
+      action: { type: "toggleGenerator" },
+    },
+    {
+      code: BLOCKED_CODES.generator,
+      message: "Generator blocked: fuel is too low.",
+      setup: (state) => { state.power.fuelPct = 0; },
+      action: { type: "setMode", mode: "generator" },
+    },
+    {
+      code: BLOCKED_CODES.inverter,
+      message: "Inverter blocked: battery is depleted.",
+      setup: (state) => { state.power.inverterOn = false; state.power.batteryPct = 0; },
+      action: { type: "toggleInverter" },
+    },
+    {
+      code: BLOCKED_CODES.pump,
+      message: "Water pump blocked: emergency water shutoff is active.",
+      setup: (state) => { state.water.pumpOn = false; state.water.shutoff = true; },
+      action: { type: "togglePump" },
+    },
+    {
+      code: BLOCKED_CODES.waterHeater,
+      message: "Water heater blocked: no open water supply.",
+      setup: waterShutoff,
+      action: { type: "toggleWaterHeater" },
+    },
+    {
+      code: BLOCKED_CODES.waterHeater,
+      message: "Water heater blocked: propane is too low.",
+      setup: (state) => { state.propanePct = 0; },
+      action: { type: "toggleWaterHeater" },
+    },
+    {
+      code: BLOCKED_CODES.valve,
+      message: "Valve blocked: restore the emergency water shutoff first.",
+      setup: waterShutoff,
+      action: { type: "setWaterValve", valve: "fresh", open: true },
+    },
+    {
+      code: BLOCKED_CODES.engine,
+      message: "Engine start blocked: chassis fuel is too low.",
+      setup: (state) => { state.vehicle.chassisFuelPct = 0; },
+      action: { type: "setEngine", on: true },
+    },
+    {
+      code: BLOCKED_CODES.engine,
+      message: "Engine start blocked: set the parking brake first.",
+      setup: noParkingBrake,
+      action: { type: "setEngine", on: true },
+    },
+    {
+      code: BLOCKED_CODES.engine,
+      message: "Engine start blocked: retract the leveling jacks first.",
+      setup: jacksExtended,
+      action: { type: "setEngine", on: true },
+    },
+    {
+      code: BLOCKED_CODES.engine,
+      message: "Engine start blocked: retract the slide-out first.",
+      setup: slideOut,
+      action: { type: "setEngine", on: true },
+    },
+    {
+      code: BLOCKED_CODES.parkingBrake,
+      message: "Parking brake blocked: retract the jacks first.",
+      setup: jacksExtended,
+      action: { type: "setParkingBrake", on: false },
+    },
+    {
+      code: BLOCKED_CODES.parkingBrake,
+      message: "Parking brake blocked: retract the slide first.",
+      setup: slideOut,
+      action: { type: "setParkingBrake", on: false },
+    },
+    {
+      code: BLOCKED_CODES.jacks,
+      message: "Jacks blocked: set the parking brake first.",
+      setup: noParkingBrake,
+      action: { type: "setJacks", position: "extended" },
+    },
+    {
+      code: BLOCKED_CODES.jacks,
+      message: "Jacks blocked: stop the engine before extending.",
+      setup: engineRunning,
+      action: { type: "setJacks", position: "extended" },
+    },
+    {
+      code: BLOCKED_CODES.slideOut,
+      message: "Slide-out blocked: set the parking brake first.",
+      setup: noParkingBrake,
+      action: { type: "setSlideOut", position: "out" },
+    },
+    {
+      code: BLOCKED_CODES.slideOut,
+      message: "Slide-out blocked: stop the engine before extending.",
+      setup: engineRunning,
+      action: { type: "setSlideOut", position: "out" },
+    },
+    {
+      code: BLOCKED_CODES.dump,
+      message: "Dump blocked: grey valve is closed.",
+      setup: (state) => { state.water.valves.grey = false; },
+      action: { type: "dumpTank", tank: "grey" },
+    },
+    {
+      code: BLOCKED_CODES.dump,
+      message: "Dump blocked: black valve is closed.",
+      setup: (state) => { state.water.valves.black = false; },
+      action: { type: "dumpTank", tank: "black" },
+    },
+    {
+      code: BLOCKED_CODES.dump,
+      message: "Dump blocked: tank is empty.",
+      setup: (state) => { state.water.blackPct = 0; },
+      action: { type: "dumpTank", tank: "black" },
+    },
+    {
+      code: BLOCKED_CODES.security,
+      message: "Arm blocked: close the entry door first.",
+      setup: (state) => { state.security.door = "open"; },
+      action: { type: "setSecurityMode", mode: "perimeter" },
+    },
+    {
+      code: BLOCKED_CODES.security,
+      message: "Arm blocked: interior motion is active.",
+      setup: (state) => { state.security.motion = true; },
+      action: { type: "setSecurityMode", mode: "night" },
+    },
+  ];
+
+  for (const { code, message, setup, action } of cases) {
+    const state = createInitialState(AT);
+    setup(state);
+    const next = reduce(state, action, at(1));
+    const event = blockedEvent(next, code);
+    assert.equal(event?.code, code, `${action.type} did not record ${code}`);
+    assert.equal(event?.message, message, `${action.type} changed its audit message`);
+  }
+});
+
+test("blocked codes keep their persisted names", () => {
+  assert.deepEqual(BLOCKED_CODES, {
+    generator: "generator-blocked",
+    inverter: "inverter-blocked",
+    pump: "water-pump-blocked",
+    waterHeater: "water-heater-blocked",
+    valve: "valve-blocked",
+    engine: "engine-start-blocked",
+    parkingBrake: "parking-brake-blocked",
+    jacks: "jacks-blocked",
+    slideOut: "slide-out-blocked",
+    dump: "dump-blocked",
+    security: "security-arm-blocked",
+  });
+});
+
+test("blocked event codes survive a state reload", () => {
+  let state = createInitialState(AT);
+  state.vehicle.chassisFuelPct = 0;
+  state = reduce(state, { type: "setEngine", on: true }, at(1));
+
+  const reloaded = normalizeState(JSON.parse(JSON.stringify(state)), at(2));
+  const event = blockedEvent(reloaded, BLOCKED_CODES.engine);
+  assert.equal(event?.code, BLOCKED_CODES.engine);
+  assert.equal(event?.message, "Engine start blocked: chassis fuel is too low.");
 });
 
 test("independent safety sensors raise critical alerts", () => {

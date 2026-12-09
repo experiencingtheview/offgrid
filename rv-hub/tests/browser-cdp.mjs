@@ -45,21 +45,33 @@ function connectCdp(url) {
   return new Promise((resolve, reject) => {
     const socket = new WebSocket(url);
     const pending = new Map();
+    const listeners = new Set();
     let nextId = 1;
     socket.onopen = () => {
       socket.onmessage = (event) => {
         const message = JSON.parse(String(event.data));
-        const request = pending.get(message.id);
-        if (!request) return;
-        pending.delete(message.id);
-        if (message.error) request.reject(new Error(message.error.message));
-        else request.resolve(message.result);
+        if (message.id !== undefined) {
+          const request = pending.get(message.id);
+          if (!request) return;
+          pending.delete(message.id);
+          if (message.error) request.reject(new Error(message.error.message));
+          else request.resolve(message.result);
+          return;
+        }
+        for (const listener of listeners) {
+          try {
+            listener(message);
+          } catch {
+            // An event listener must not break the DevTools connection.
+          }
+        }
       };
       socket.onclose = () => {
         for (const request of pending.values()) {
           request.reject(new Error("browser DevTools connection closed"));
         }
         pending.clear();
+        listeners.clear();
       };
       resolve({
         send(method, params = {}) {
@@ -70,7 +82,12 @@ function connectCdp(url) {
             socket.send(JSON.stringify({ id, method, params }));
           });
         },
+        onEvent(listener) {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
         close() {
+          listeners.clear();
           if (socket.readyState < 2) socket.close();
         },
       });
@@ -236,4 +253,23 @@ export async function waitFor(description, predicate, timeoutMs = 8000) {
     await delay(50);
   }
   throw new Error(`timed out waiting for ${description}`);
+}
+
+export function handleNextDialog(cdp, { accept = true, timeoutMs = 5000 } = {}) {
+  return new Promise((resolve, reject) => {
+    let off = null;
+    const timer = setTimeout(() => {
+      off?.();
+      reject(new Error("timed out waiting for a browser dialog"));
+    }, timeoutMs);
+    off = cdp.onEvent((event) => {
+      if (event.method !== "Page.javascriptDialogOpening") return;
+      clearTimeout(timer);
+      off();
+      cdp.send("Page.handleJavaScriptDialog", { accept }).then(
+        () => resolve(event.params),
+        reject,
+      );
+    });
+  });
 }
