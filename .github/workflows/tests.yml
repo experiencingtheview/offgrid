@@ -172,9 +172,37 @@ jobs:
       - name: Run the portable app
         run: python /tmp/offgrid-portable.pyz --version
 
+  windows_runtime_archive:
+    name: Pinned Windows runtime archive
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+      - name: Fetch and verify the pinned Windows runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          url_base="$(grep -oE 'https://github\.com/astral-sh/python-build-standalone/releases/download/20261110/cpython-[^"]*-install_only\.tar\.gz' launch/bootstrap.ps1 | head -1)"
+          test -n "$url_base"
+          url="${url_base/\$Triple/x86_64-pc-windows-msvc}"
+          sha="$(grep -oE '[0-9a-f]{64}' launch/bootstrap.ps1 | sed -n '2p')"
+          test "${#sha}" -eq 64
+          mkdir -p "$RUNNER_TEMP/windows-python-runtime"
+          curl -fsSL --retry 3 --retry-all-errors \
+            -o "$RUNNER_TEMP/windows-python-runtime/python-runtime.tar.gz" "$url"
+          echo "$sha  $RUNNER_TEMP/windows-python-runtime/python-runtime.tar.gz" | sha256sum -c -
+      - name: Upload the runtime archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-python-runtime
+          path: ${{ runner.temp }}/windows-python-runtime/python-runtime.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
   portable_easy_bootstrap:
     name: Portable release setup on ${{ matrix.os }}
-    needs: package
+    needs: [package, windows_runtime_archive]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     strategy:
@@ -211,12 +239,18 @@ jobs:
         env:
           PORTABLE_ZIP: ${{ runner.temp }}/offgrid-portable/offgrid-portable.zip
         run: ./tests/portable_zip_smoke.sh "$PORTABLE_ZIP" "${{ matrix.launcher }}"
+      - name: Download the pinned Python runtime
+        if: runner.os == 'Windows'
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-python-runtime
+          path: ${{ runner.temp }}/windows-python-runtime
       - name: Extract, verify and run the release zip
         if: runner.os == 'Windows'
         shell: pwsh
         env:
           PORTABLE_ZIP: ${{ runner.temp }}/offgrid-portable/offgrid-portable.zip
-        run: ./tests/portable_zip_smoke.ps1 -Zip $env:PORTABLE_ZIP -TimeoutSeconds 900
+        run: ./tests/portable_zip_smoke.ps1 -Zip $env:PORTABLE_ZIP -TimeoutSeconds 900 -RuntimeArchive "${{ runner.temp }}/windows-python-runtime/python-runtime.tar.gz"
       - name: Upload setup logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
@@ -736,11 +770,17 @@ jobs:
 
   windows_easy_bootstrap:
     name: Windows one-click setup without Python
+    needs: [windows_runtime_archive]
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
       - name: Check out the repository
         uses: actions/checkout@v4
+      - name: Download the pinned Python runtime
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-python-runtime
+          path: .downloads
       - name: Hide system Python and run OffGrid.bat
         shell: pwsh
         run: ./tests/windows_easy_smoke.ps1 -TimeoutSeconds 900
