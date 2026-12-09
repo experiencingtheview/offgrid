@@ -469,7 +469,15 @@ export async function createHub({
       const oldest = applied ? applied[0] : seenRequests.keys().next().value;
       if (oldest) seenRequests.delete(oldest);
     }
-    await saveCommandLedger(dataDir, seenRequests);
+    try {
+      await saveCommandLedger(dataDir, seenRequests);
+    } catch (error) {
+      // The command is not sent until the pending entry is durable. Drop the
+      // in-memory entry so a same-ID retry can run instead of returning a
+      // false success.
+      if (status === "pending") seenRequests.delete(requestId);
+      throw error;
+    }
   };
 
   const adapterIsStale = () => {
@@ -660,7 +668,16 @@ export async function createHub({
                 error: error instanceof Error ? error.message : "invalid action",
               };
             }
-            await rememberRequest(requestId, "pending");
+            try {
+              await rememberRequest(requestId, "pending");
+            } catch (error) {
+              console.error("rv-hub command ledger save failed:", error);
+              return {
+                status: 500,
+                error:
+                  "command ledger could not be recorded; command was not sent",
+              };
+            }
             if (!simulated) {
               try {
                 await withAdapterTimeout(

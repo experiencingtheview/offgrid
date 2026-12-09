@@ -1493,6 +1493,39 @@ test("a ledger failure after an adapter write is audited", async () => {
   }
 });
 
+test("a pending ledger failure does not make a retry look applied", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "rv-hub-pending-ledger-"));
+  const ledger = join(dir, "commands.json");
+  const hub = await createHub({ dataDir: dir, tickMs: 0 });
+  try {
+    await new Promise((resolveListen) => hub.server.listen(0, "127.0.0.1", resolveListen));
+    const base = `http://127.0.0.1:${hub.server.address().port}`;
+    await mkdir(ledger, { recursive: true });
+    await writeFile(join(ledger, "blocked"), "x");
+    const requestId = "pending-ledger-123";
+    const send = () =>
+      fetch(`${base}/api/action`, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: base },
+        body: JSON.stringify({ type: "toggleShore", requestId }),
+      });
+
+    const failed = await send();
+    assert.equal(failed.status, 500);
+    assert.match((await failed.json()).error, /ledger could not be recorded/);
+    const blocked = await (await fetch(`${base}/api/state`)).json();
+    assert.equal(blocked.power.shoreConnected, false);
+
+    await rm(ledger, { recursive: true, force: true });
+    const retry = await send();
+    assert.equal(retry.status, 200);
+    assert.equal((await retry.json()).power.shoreConnected, true);
+  } finally {
+    await hub.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("a slow adapter write is bounded instead of blocking the hub", async () => {
   const dir = await mkdtemp(join(tmpdir(), "rv-hub-"));
   const adapter = {
