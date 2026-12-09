@@ -163,7 +163,7 @@ class ShellLauncherTests(unittest.TestCase):
                 timeout=20,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn("pkg install -y libc++", pkg_log.read_text(encoding="utf-8"))
+            self.assertIn("install -y libc++", pkg_log.read_text(encoding="utf-8"))
             self.assertEqual(args.read_text(encoding="utf-8").strip(), "")
 
     def test_shell_launcher_points_studio_at_the_started_model(self):

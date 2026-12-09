@@ -778,9 +778,18 @@ jobs:
           fi
       - name: Run the benchmark and write its JSON
         shell: bash
+        env:
+          BENCHMARK_RUNNER: ${{ vars.OFFGRID_BENCHMARK_RUNNER }}
         run: |
-          node scripts/benchmark_release_download.mjs \
-            --output "$RUNNER_TEMP/offgrid-portable-download-benchmark.json"
+          if [ -n "$BENCHMARK_RUNNER" ]; then
+            node scripts/benchmark_release_download.mjs \
+              --output "$RUNNER_TEMP/offgrid-portable-download-benchmark.json"
+          else
+            echo "::warning::The hosted fallback uses the hard 10 ms CPU limit without the 2 ms target reserve; this is not target release evidence."
+            node scripts/benchmark_release_download.mjs \
+              --output "$RUNNER_TEMP/offgrid-portable-download-benchmark.json" \
+              --safety-margin-ms 0
+          fi
       - name: Upload benchmark JSON evidence
         if: always()
         uses: actions/upload-artifact@v4

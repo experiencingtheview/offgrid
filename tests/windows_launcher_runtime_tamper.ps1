@@ -55,6 +55,8 @@ New-Item -ItemType Directory -Force -Path $Launch, $RuntimeLib | Out-Null
 Copy-Item -LiteralPath $Bat -Destination (Join-Path $Work "OffGrid.bat")
 Copy-Item -LiteralPath $LaunchBat -Destination (Join-Path $Launch "offgrid.bat")
 Copy-Item -LiteralPath $Bootstrap -Destination (Join-Path $Launch "bootstrap.ps1")
+$FixtureBat = Join-Path $Work "OffGrid.bat"
+$FixtureBootstrap = Join-Path $Launch "bootstrap.ps1"
 
 # This is a real executable, not a text file named python.exe. It writes the
 # marker only if the launcher actually starts the private runtime.
@@ -106,8 +108,9 @@ if ($DigestExit -ne 0 -or $DigestOutput -notmatch "^[0-9a-f]{64}$") {
     throw "could not compute the runtime tree digest:`n$DigestOutput"
 }
 $Expected = $DigestOutput
-# The launcher reads its normal shipped-digest table. Remove inherited
-# overrides so this fixture exercises the same file route as a real install.
+# The copied bootstrap reads the fixture digest table next to it. Remove
+# inherited overrides so this fixture exercises the same file route as a real
+# install without touching the repository launcher.
 $DigestKey = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") {
     "windows-arm64"
 } else {
@@ -124,7 +127,7 @@ $env:OFFGRID_NO_SERVER = "1"
 
 # Prove the expected digest matches before the tamper, and that verification
 # itself never starts the marker binary.
-$Before = & $PowerShell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $Bootstrap -VerifyOnly -RuntimePath $Runtime 2>&1
+$Before = & $PowerShell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $FixtureBootstrap -VerifyOnly -RuntimePath $Runtime 2>&1
 $BeforeExit = $LASTEXITCODE
 if ($BeforeExit -ne 0) {
     throw "the untampered private runtime did not verify:`n$($Before | Out-String)"
@@ -170,7 +173,7 @@ if (-not $LauncherPowerShell) {
 
 Set-Content -LiteralPath $Runner -Encoding Ascii -Value @(
     "@echo off",
-    "call `"$Bat`" --version < nul",
+    "call `"$FixtureBat`" --version < nul",
     "exit /b %errorlevel%"
 )
 Push-Location -LiteralPath $Work

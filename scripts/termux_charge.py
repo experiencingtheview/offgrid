@@ -454,13 +454,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             result = restore(config)
         else:
             percent = args.percent
-            status = args.status
+            battery_status = args.status
             plugged = args.plugged
             if percent is None:
                 percent, detected_status, detected_plugged = _read_battery_from_termux()
-                status = status or detected_status
+                battery_status = battery_status or detected_status
                 plugged = plugged or detected_plugged
-            result = apply(config, percent, status, plugged)
+            result = apply(config, percent, battery_status, plugged)
     except ChargeError as exc:
         print(f"config|{exc}", file=sys.stderr)
         return EXIT_CONFIG
