@@ -1,5 +1,5 @@
-// Action dispatch: local reducer or server request, with telemetry locks.
-import { reduce } from "../state.js";
+// Action dispatch: local reducer or server request.
+import { confirmationFor, reduce } from "../state.js";
 import { handleAuthFailure, request } from "./client.js";
 import { commitState, hub, render, showAuth } from "./runtime.js";
 
@@ -15,17 +15,12 @@ export async function dispatch(action) {
     showAuth(hub.authMessage || "Unlock the hub before changing controls.");
     return false;
   }
-  if (!hub.telemetry.simulated && hub.telemetry.stale) {
-    hub.connectionNote = "Hardware adapter telemetry is stale — commands are locked";
-    render();
-    return false;
-  }
-  if (!hub.telemetry.simulated && !hub.telemetry.complete) {
-    hub.connectionNote = "Hardware adapter telemetry is incomplete — commands are locked";
-    render();
-    return false;
-  }
-  const payload = { ...action, requestId: action.requestId || newRequestId() };
+  const confirmation = confirmationFor(action);
+  const payload = {
+    ...action,
+    ...(confirmation ? { confirmation } : {}),
+    requestId: action.requestId || newRequestId(),
+  };
   if (hub.transport === "server") {
     const epoch = hub.lockEpoch;
     let response = null;
@@ -39,7 +34,11 @@ export async function dispatch(action) {
         break;
       } catch (error) {
         lastError = error;
-        const retryable = !error || typeof error.status !== "number" || error.status >= 500;
+        // A 503 is a deliberate telemetry lock. Retrying it would log a
+        // second refusal for one click.
+        const status = error?.status;
+        const retryable =
+          typeof status !== "number" || (status >= 500 && status !== 503);
         if (attempt === 0 && retryable) {
           await new Promise((resolve) => setTimeout(resolve, 150));
           if (hub.lockEpoch !== epoch) return false;

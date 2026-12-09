@@ -292,8 +292,11 @@ The browser never talks to a relay. To connect the hub:
 When an adapter is active, a failed or empty read leaves the last state in place
 but still ages safety feeds and latched alarms; it never silently substitutes
 simulated telemetry for a live controller. The UI shows `ADAPTER STALE` until a
-reading arrives, and the server rejects commands with HTTP 503 while telemetry is
-missing or older than 15 seconds. An empty `{}` response does not count as fresh.
+reading arrives. The UI still sends the command, and the server rejects it with
+HTTP 503 while telemetry is missing or older than 15 seconds. Each refusal adds a
+warning event to the audit log with the refused action and code
+`command-blocked-stale` or `command-blocked-incomplete`. An empty `{}` response
+does not count as fresh.
 The UI marks panels whose groups are not reporting as `no live data` and the
 server keeps all commands locked until every telemetry group, including
 `propanePct`, reports. The safety group unlocks only when all four alarm values
@@ -320,20 +323,29 @@ rejected before authentication. Only one credential type can be configured at a
 time.
 
 Actions are defined by `ACTION_TYPES` in `js/model/core.js` and re-exported by
-`js/state.js`. State is stored server-side and written atomically; the data file
-is mode `0600` where the OS supports it. Actions that move jacks or a slide,
+`js/state.js`. `confirmationFor` in the same module returns the phrase each
+action needs, including the conditional phrases for disarm, generator mode,
+engine start and the water shutoff. The server gate and the browser dispatch
+both call it, so the two sides cannot drift. State is stored server-side and
+written atomically; the data file is mode `0600` where the OS supports it. Actions that move jacks or a slide,
 dump a tank, change a demo safety sensor, disarm security, toggle the entry lock,
 start the vehicle engine or generator, apply the emergency water shutoff, set the parking
-brake or a water valve, or reset the hub require an explicit confirmation field
-in addition to the same-origin check. `POST /api/action` accepts an optional
-`requestId`; the browser sends a new one for every command. A repeated ID
+brake or a water valve, clear the event history, or reset the hub require an explicit
+confirmation field in addition to the same-origin check. `POST /api/action` accepts
+an optional `requestId`; the browser sends a new one for every command. A repeated ID
 returns the current state without re-applying the action. If the adapter write
 fails or times out, the outcome is marked unknown and the same ID is refused
-with HTTP 502 instead of being delivered again. Adapters should treat
+with HTTP 502 instead of being delivered again; the audit log records a
+`command-failed-adapter` critical event. A ledger write failure after the
+command was sent also adds this event and returns HTTP 500. Adapters should treat
 `action.requestId` as an idempotency key as well. Outcomes are persisted to
 `data/commands.json`; an interrupted `pending` command is treated as unknown on
 restart, and `hub.close()` returns `false` if adapter teardown fails.
-These are demo controls, not a substitute for physical switches and interlocks.
+A command that omits or sends the wrong confirmation is refused with HTTP 400
+and a `command-blocked-confirmation` warning event in the audit log. A
+successful clear writes an `events-cleared` warning event after it removes the
+old events, so the trail records the clear. These are demo controls, not a
+substitute for physical switches and interlocks.
 
 ## Verify it
 

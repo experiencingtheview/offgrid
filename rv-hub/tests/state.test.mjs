@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   BLOCKED_CODES,
+  CONFIRMATIONS,
   SAFETY_STALE_MS,
   SETTING_FIELDS,
+  confirmationFor,
   createInitialState,
   derive,
   generatorStartReason,
@@ -15,6 +17,43 @@ import {
 const AT = Date.parse("2026-01-01T12:00:00.000Z");
 const at = (seconds = 0) => AT + seconds * 1000;
 const blockedEvent = (state, code) => state.events.find((event) => event.code === code);
+
+test("one shared helper defines the confirmation phrase for each action", () => {
+  assert.deepEqual(CONFIRMATIONS, {
+    dumpTank: "DUMP TANK",
+    setSensor: "TEST SENSOR",
+    setSafetySensor: "TEST SAFETY",
+    setJacks: "MOVE JACKS",
+    setSlideOut: "MOVE SLIDE",
+    setParkingBrake: "PARKING BRAKE",
+    setWaterValve: "SET VALVE",
+    setSecurityZone: "SECURITY ZONE",
+    toggleGenerator: "GENERATOR",
+    toggleLock: "LOCK TOGGLE",
+    reset: "RESET",
+    clearEvents: "CLEAR EVENTS",
+  });
+  for (const [type, phrase] of Object.entries(CONFIRMATIONS)) {
+    assert.equal(confirmationFor({ type }), phrase, type);
+  }
+  assert.equal(confirmationFor({ type: "setEngine", on: true }), "START ENGINE");
+  assert.equal(confirmationFor({ type: "setEngine", on: false }), null);
+  assert.equal(confirmationFor({ type: "setWaterShutoff", on: true }), "SHUT WATER");
+  assert.equal(confirmationFor({ type: "setWaterShutoff", on: false }), null);
+  assert.equal(
+    confirmationFor({ type: "setMode", mode: "generator" }),
+    "GENERATOR MODE",
+  );
+  assert.equal(confirmationFor({ type: "setMode", mode: "auto" }), null);
+  assert.equal(
+    confirmationFor({ type: "setSecurityMode", mode: "disarmed" }),
+    "DISARM",
+  );
+  assert.equal(confirmationFor({ type: "setSecurityMode", mode: "night" }), null);
+  assert.equal(confirmationFor({ type: "toggleShore" }), null);
+  assert.equal(confirmationFor({ type: "constructor" }), null);
+  assert.equal(confirmationFor(null), null);
+});
 
 test("initial state is usable, simulated and honest about missing sensors", () => {
   const state = createInitialState(AT);
@@ -426,6 +465,12 @@ test("every blocked condition records its code and audit message", () => {
       setup: (state) => { state.security.motion = true; },
       action: { type: "setSecurityMode", mode: "night" },
     },
+    {
+      code: BLOCKED_CODES.draft,
+      message: "Draft not saved: message is empty.",
+      setup: () => {},
+      action: { type: "queueMessage", text: "   " },
+    },
   ];
 
   for (const { code, message, setup, action } of cases) {
@@ -436,6 +481,30 @@ test("every blocked condition records its code and audit message", () => {
     assert.equal(event?.code, code, `${action.type} did not record ${code}`);
     assert.equal(event?.message, message, `${action.type} changed its audit message`);
   }
+});
+
+test("an empty message draft is refused with an audit event", () => {
+  const state = reduce(
+    createInitialState(AT),
+    { type: "queueMessage", text: "   " },
+    at(1),
+  );
+  assert.equal(state.comms.outbox.length, 0);
+  const event = blockedEvent(state, BLOCKED_CODES.draft);
+  assert.equal(event?.message, "Draft not saved: message is empty.");
+});
+
+test("clearing the event history leaves an audit record", () => {
+  let state = createInitialState(AT);
+  state = reduce(state, { type: "clearEvents" }, at(1));
+  assert.equal(state.events.length, 1);
+  assert.equal(state.events[0].code, BLOCKED_CODES.eventsCleared);
+  assert.equal(state.events[0].severity, "warning");
+  assert.equal(state.events[0].message, "Event history cleared.");
+
+  const reloaded = normalizeState(JSON.parse(JSON.stringify(state)), at(2));
+  assert.equal(reloaded.events.length, 1);
+  assert.equal(reloaded.events[0].code, BLOCKED_CODES.eventsCleared);
 });
 
 test("blocked codes keep their persisted names", () => {
@@ -451,6 +520,12 @@ test("blocked codes keep their persisted names", () => {
     slideOut: "slide-out-blocked",
     dump: "dump-blocked",
     security: "security-arm-blocked",
+    draft: "draft-blocked",
+    telemetryStale: "command-blocked-stale",
+    telemetryIncomplete: "command-blocked-incomplete",
+    confirmation: "command-blocked-confirmation",
+    adapter: "command-failed-adapter",
+    eventsCleared: "events-cleared",
   });
 });
 
