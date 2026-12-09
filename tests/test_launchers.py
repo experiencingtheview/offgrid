@@ -698,6 +698,14 @@ printf '{"percentage": %s, "status": "DISCHARGING", "plugged": "UNPLUGGED", "tem
             "TERMUX_VERSION",
             "--host 0.0.0.0",
             "--access-key-file",
+            "--session-file",
+            "--session-idle-seconds",
+            "--session-ttl-seconds",
+            "studio-sessions.json",
+            "--chat-only",
+            "OFFGRID_HUB_CHAT_ONLY",
+            "hub-mode",
+            "full-team",
             "--no-open",
             "--status",
             "--stop",
@@ -726,6 +734,7 @@ printf '{"percentage": %s, "status": "DISCHARGING", "plugged": "UNPLUGGED", "tem
         )
         self.assertEqual(help_proc.returncode, 0, help_proc.stderr)
         self.assertIn("--status", help_proc.stdout)
+        self.assertIn("OFFGRID_HUB_CHAT_ONLY", help_proc.stdout)
 
         env = dict(os.environ)
         env.pop("TERMUX_VERSION", None)
@@ -834,19 +843,32 @@ printf '{"percentage": %s, "status": "DISCHARGING", "plugged": "UNPLUGGED", "tem
                         "18099",
                         "--access-key-file",
                         str(key),
+                        "--session-file",
+                        str(state / "studio-sessions.json"),
+                        "--session-idle-seconds",
+                        "604800",
+                        "--session-ttl-seconds",
+                        "2592000",
                         "--no-open",
+                        "--chat-only",
                     ],
                 )
-                status = subprocess.run(
-                    ["sh", str(launcher), "--status"],
-                    cwd=root,
-                    env=env,
-                    capture_output=True,
-                    text=True,
-                    timeout=20,
+                self.assertEqual(
+                    (state / "hub-mode").read_text(encoding="utf-8").strip(),
+                    "chat-only",
                 )
-                self.assertEqual(status.returncode, 0, status.stderr)
-                self.assertIn("is running", status.stdout)
+                for mode_env in (env, {**env, "OFFGRID_HUB_CHAT_ONLY": "0"}):
+                    status = subprocess.run(
+                        ["sh", str(launcher), "--status"],
+                        cwd=root,
+                        env=mode_env,
+                        capture_output=True,
+                        text=True,
+                        timeout=20,
+                    )
+                    self.assertEqual(status.returncode, 0, status.stderr)
+                    self.assertIn("is running", status.stdout)
+                    self.assertIn("chat only", status.stdout)
 
                 os.kill(supervisor, signal.SIGKILL)
                 process.wait(timeout=10)

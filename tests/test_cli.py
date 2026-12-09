@@ -4,10 +4,14 @@ import hashlib
 import json
 import os
 import shlex
+import socket
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 from offgrid.config import Config
@@ -651,6 +655,101 @@ class CliTests(unittest.TestCase):
         self.assertIn("--access-key", proc.stdout)
         self.assertIn("--access-key-file", proc.stdout)
         self.assertIn("--no-open", proc.stdout)
+        self.assertIn("--chat-only", proc.stdout)
+        self.assertIn("--session-file", proc.stdout)
+        self.assertIn("--session-idle-seconds", proc.stdout)
+        self.assertIn("--session-ttl-seconds", proc.stdout)
+
+    def test_studio_chat_only_starts_a_chat_hub(self):
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        env = dict(os.environ)
+        env["PYTHONPATH"] = str(REPO_ROOT)
+        env["NO_COLOR"] = "1"
+        env["PYTHONUNBUFFERED"] = "1"
+        proc = subprocess.Popen(
+            [
+                sys.executable,
+                "-m",
+                "offgrid",
+                "studio",
+                "--chat-only",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(port),
+                "--no-open",
+                "--workspace",
+                str(self.root),
+            ],
+            cwd=str(self.root),
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            deadline = time.time() + 20
+            info = None
+            while time.time() < deadline:
+                if proc.poll() is not None:
+                    break
+                try:
+                    with urllib.request.urlopen(
+                        f"http://127.0.0.1:{port}/v1/offgrid/info", timeout=1
+                    ) as response:
+                        if response.status == 200:
+                            info = json.loads(response.read())
+                            break
+                except (urllib.error.URLError, TimeoutError):
+                    time.sleep(0.1)
+            if info is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=10)
+                self.fail(
+                    "chat-only Studio did not answer: "
+                    + (proc.stderr.read() if proc.stderr else "")
+                )
+            self.assertEqual(info["mode"], "chat-only")
+            self.assertEqual([agent["key"] for agent in info["agents"]], ["ai"])
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                urllib.request.urlopen(
+                    f"http://127.0.0.1:{port}/v1/offgrid/home", timeout=2
+                )
+            self.assertEqual(caught.exception.code, 503)
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=10)
+            if proc.stdout:
+                proc.stdout.close()
+            if proc.stderr:
+                proc.stderr.close()
+
+    def test_studio_rejects_invalid_session_lifetimes(self):
+        proc = self.run_cli("studio", "--session-idle-seconds", "0", "--no-open")
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertIn("session idle seconds", proc.stderr)
+
+        proc = self.run_cli(
+            "studio",
+            "--session-idle-seconds",
+            "60",
+            "--session-ttl-seconds",
+            "30",
+            "--no-open",
+        )
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertIn("at least the idle", proc.stderr)
 
     @unittest.skipIf(os.name != "posix", "POSIX permission check")
     def test_studio_access_key_file_refuses_a_public_file(self):

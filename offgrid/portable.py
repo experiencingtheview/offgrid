@@ -107,8 +107,10 @@ To make the phone a keyed hub for other devices on the same Wi-Fi:
   sh scripts/termux_hub.sh
 
 The launcher keeps a private key and state under
-$HOME/.offgrid/termux-hub, serves Studio on the LAN, asks Termux for a wake lock,
-restarts Studio if it exits, and pauses it when the battery is low or hot. Use
+$HOME/.offgrid/termux-hub, serves a chat-only Studio hub (the hub and the AI)
+on the LAN, asks Termux for a wake lock, restarts Studio if it exits, and
+pauses it when the battery is low or hot. Set OFFGRID_HUB_CHAT_ONLY=0 to run
+the full coding team on the phone. Use
 --status and --stop to manage it. No root, wipe, Google account or Play Store is
 needed. With a switched socket or relay, the hub can also stop charger power at
 80% and restore it at 75%, so the phone can stay plugged in. An unrooted phone

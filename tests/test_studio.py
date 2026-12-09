@@ -1,4 +1,5 @@
 import gzip
+import hashlib
 import http.client
 import json
 import os
@@ -6,13 +7,21 @@ import tempfile
 import threading
 import types
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.request
 from pathlib import Path
 
 from offgrid.config import Config
 from offgrid.home import HomeSetupError
-from offgrid.studio import StudioError, StudioRunner, StudioServer, _StaticAssetCache
+from offgrid.studio import (
+    StudioChatRunner,
+    StudioError,
+    StudioRunner,
+    StudioServer,
+    StudioSessionStore,
+    _StaticAssetCache,
+)
 from offgrid.workspace import Workspace
 from tests.http_wire import exchange, request_bytes
 
@@ -289,6 +298,126 @@ def request(port, path, method="GET", payload=None, headers=None, body=None):
         return exc.code, dict(exc.headers), exc.read()
 
 
+class FakeAIProvider:
+    def __init__(self):
+        self.calls = []
+
+    def health(self):
+        return True, ""
+
+    def chat(self, messages, tools=None, tool_names=(), temperature=None, max_tokens=None):
+        from offgrid.models import Completion
+
+        self.calls.append(
+            {
+                "messages": list(messages),
+                "tools": tools,
+                "tool_names": tool_names,
+            }
+        )
+        return Completion(
+            text=f"reply {len(self.calls)}",
+            prompt_tokens=7,
+            completion_tokens=3,
+        )
+
+
+class StudioSessionStoreTests(unittest.TestCase):
+    def test_sessions_survive_a_restart_and_store_only_digests(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / ".offgrid" / "studio-sessions.json"
+            now = [1000.0]
+            first = StudioSessionStore(
+                path=path,
+                secret="test-key",
+                idle_seconds=60,
+                ttl_seconds=3600,
+                clock=lambda: now[0],
+            )
+            token = first.create()
+            self.assertTrue(path.is_file())
+            text = path.read_text(encoding="utf-8")
+            self.assertNotIn(token, text)
+            self.assertIn(hashlib.sha256(token.encode("utf-8")).hexdigest(), text)
+            if os.name == "posix":
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(path.parent.stat().st_mode & 0o777, 0o700)
+
+            # Ten idle minutes pass while Studio is stopped.  A restart gives
+            # the session a fresh idle window but keeps the absolute expiry.
+            now[0] += 600
+            second = StudioSessionStore(
+                path=path,
+                secret="test-key",
+                idle_seconds=60,
+                ttl_seconds=3600,
+                clock=lambda: now[0],
+            )
+            self.assertTrue(second.validate(token))
+            self.assertFalse(second.validate("not-a-session"))
+
+            now[0] = 1000.0 + 3601
+            third = StudioSessionStore(
+                path=path,
+                secret="test-key",
+                idle_seconds=60,
+                ttl_seconds=3600,
+                clock=lambda: now[0],
+            )
+            self.assertFalse(third.validate(token))
+
+    def test_a_forged_session_file_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / ".offgrid" / "studio-sessions.json"
+            token = "chosen-token"
+            path.parent.mkdir(parents=True)
+            path.write_text(
+                json.dumps(
+                    {
+                        "version": 1,
+                        "sessions": {
+                            hashlib.sha256(token.encode("utf-8")).hexdigest(): {
+                                "created": 1000.0,
+                                "expires": 2000.0,
+                            }
+                        },
+                        "mac": "0" * 64,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            store = StudioSessionStore(
+                path=path,
+                secret="test-key",
+                idle_seconds=60,
+                ttl_seconds=3600,
+                clock=lambda: 1000.0,
+            )
+            self.assertFalse(store.validate(token))
+
+    def test_logout_is_not_undone_by_a_restart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / ".offgrid" / "studio-sessions.json"
+            now = [1000.0]
+            first = StudioSessionStore(
+                path=path,
+                secret="test-key",
+                idle_seconds=60,
+                ttl_seconds=3600,
+                clock=lambda: now[0],
+            )
+            token = first.create()
+            first.revoke(token)
+            second = StudioSessionStore(
+                path=path,
+                secret="test-key",
+                idle_seconds=60,
+                ttl_seconds=3600,
+                clock=lambda: now[0],
+            )
+            self.assertFalse(second.validate(token))
+
+
 class StudioTrainingRunnerTests(unittest.TestCase):
     """The real runner behind the training panel, without an HTTP server."""
 
@@ -360,6 +489,85 @@ class StudioTrainingRunnerTests(unittest.TestCase):
             self.runner.training_setup({"software_paths": [".."]})
         with self.assertRaises(StudioError):
             self.runner.training_setup({"interval": float("inf")})
+
+
+class StudioChatRunnerTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.config = Config(
+            workspace=str(self.root),
+            color=False,
+            verbose=0,
+            command_policy="deny",
+        )
+        self.provider = FakeAIProvider()
+        patcher = mock.patch(
+            "offgrid.studio.open_provider", return_value=self.provider
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.runner = StudioChatRunner(self.config, Workspace(str(self.root)))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_chat_uses_the_model_without_tools_and_keeps_history(self):
+        first = self.runner.run("hello")
+        self.assertEqual(first["content"], "reply 1")
+        self.assertEqual(first["usage"]["total_tokens"], 10)
+        self.assertEqual(first["meta"]["agents"][0]["tool_calls"], 0)
+        call = self.provider.calls[0]
+        self.assertIsNone(call["tools"])
+        self.assertEqual(call["tool_names"], ())
+        self.assertEqual(call["messages"][-1].role, "user")
+        self.assertEqual(call["messages"][-1].content, "hello")
+        self.assertTrue(
+            call["messages"][0].content.startswith("You are the local AI")
+        )
+
+        second = self.runner.run("again")
+        self.assertEqual(second["content"], "reply 2")
+        contents = [message.content for message in self.provider.calls[1]["messages"]]
+        self.assertIn("hello", contents)
+        self.assertIn("reply 1", contents)
+        self.assertEqual(contents[-1], "again")
+
+    def test_info_describes_one_ai_and_no_optional_panels(self):
+        info = self.runner.info()
+        self.assertEqual(info["mode"], "chat-only")
+        self.assertEqual(len(info["agents"]), 1)
+        self.assertEqual(info["agents"][0]["key"], "ai")
+        self.assertEqual(info["agents"][0]["tools"], [])
+        self.assertFalse(hasattr(self.runner, "home_status"))
+        self.assertFalse(hasattr(self.runner, "training_status"))
+        self.assertFalse(hasattr(self.runner, "phone_status"))
+        self.assertTrue(any("Chat-only hub" in item for item in info["warnings"]))
+
+    def test_server_marks_optional_panels_unavailable(self):
+        server = StudioServer("127.0.0.1", 0, self.runner)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            status, _, _ = request(server.port, "/v1/offgrid/home")
+            self.assertEqual(status, 503)
+            status, _, body = request(server.port, "/v1/offgrid/info")
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(body)["mode"], "chat-only")
+            status, _, body = request(
+                server.port,
+                "/v1/chat/completions",
+                "POST",
+                {"messages": [{"role": "user", "content": "hello"}]},
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(
+                json.loads(body)["choices"][0]["message"]["content"],
+                "reply 1",
+            )
+        finally:
+            server.stop()
+            thread.join(timeout=2)
 
 
 class StudioTests(unittest.TestCase):
@@ -470,6 +678,11 @@ class StudioTests(unittest.TestCase):
         self.assertIn("History trends", script)
         self.assertIn("Pending lessons", script)
         self.assertIn("data-training-lesson", script)
+        self.assertIn('t.mode==="chat-only"', script)
+        self.assertIn("hub + AI", script)
+        self.assertIn("S&&(S.hidden=!0),_&&(_.hidden=!0),N&&(N.hidden=!0)", script)
+        self.assertIn('B&&B.setAttribute("hidden","")', script)
+        self.assertIn('E&&E.setAttribute("hidden","")', script)
 
         # The readable sources are kept next to the generated minified files.
         source = (ROOT / "offgrid" / "web" / "offgrid.js").read_text(encoding="utf-8")
@@ -516,6 +729,9 @@ class StudioTests(unittest.TestCase):
         self.assertIn("data-training-lesson", source)
         self.assertIn("updateRecipeSelection", source)
         self.assertIn("entity_id", source)
+        self.assertIn('info.mode === "chat-only"', source)
+        self.assertIn("setChatOnly", source)
+        self.assertIn("button.hidden = chatOnly", source)
         minified = (ROOT / "offgrid" / "web" / "offgrid.min.js").read_bytes()
         self.assertLess(len(minified), len((ROOT / "offgrid" / "web" / "offgrid.js").read_bytes()))
 
@@ -1230,12 +1446,10 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(status, 404)
         self.assertIn("not found", json.loads(body)["error"]["message"])
 
-    def start_keyed(self, **options):
-        server = StudioServer(
-            "127.0.0.1", 0, FakeRunner(), api_key="secret", **options
+    def start_keyed(self, runner=None, **options):
+        server, thread = self.start_keyed_unmanaged(
+            runner or FakeRunner(), api_key="secret", **options
         )
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
 
         def cleanup():
             server.stop()
@@ -1243,6 +1457,21 @@ class StudioTests(unittest.TestCase):
 
         self.addCleanup(cleanup)
         return server
+
+    def start_keyed_unmanaged(
+        self, runner, session_file=None, api_key="secret", **options
+    ):
+        server = StudioServer(
+            "127.0.0.1",
+            0,
+            runner,
+            api_key=api_key,
+            session_file=session_file,
+            **options,
+        )
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        return server, thread
 
     def login_cookie(self, server, key="secret"):
         status, headers, body = request(
@@ -1254,7 +1483,7 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(status, 200, body)
         set_cookie = headers.get("Set-Cookie", "")
         self.assertIn("HttpOnly", set_cookie)
-        self.assertIn("SameSite=Strict", set_cookie)
+        self.assertIn("SameSite=Lax", set_cookie)
         self.assertIn("Max-Age=", set_cookie)
         cookie = set_cookie.split(";", 1)[0]
         self.assertTrue(cookie.startswith("offgrid_studio="))
@@ -1390,6 +1619,41 @@ class StudioTests(unittest.TestCase):
         finally:
             connection.close()
 
+    def test_login_redirects_an_already_signed_in_client_to_studio(self):
+        server = self.start_keyed()
+        cookie = self.login_cookie(server)
+        opener = urllib.request.build_opener(NoRedirect)
+        cases = (
+            ("/login", "/"),
+            ("/login?next=%2Fc%2Fabc", "/c/abc"),
+            ("/login?next=%2F%2Fevil.example", "/"),
+        )
+        for path, expected in cases:
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{server.port}{path}",
+                headers={"Cookie": cookie},
+            )
+            try:
+                opener.open(req, timeout=10)
+            except urllib.error.HTTPError as exc:
+                self.assertEqual(exc.code, 302, path)
+                self.assertEqual(exc.headers.get("Location"), expected, path)
+                self.assertEqual(exc.headers.get("Set-Cookie"), None, path)
+            else:
+                self.fail(f"a signed-in client saw the login form at {path}")
+
+        status, _, body = request(server.port, "/login")
+        self.assertEqual(status, 200)
+        self.assertIn("Access key", body.decode("utf-8"))
+
+        status, _, body = request(
+            server.port,
+            "/login",
+            headers={"Cookie": "offgrid_studio=stale"},
+        )
+        self.assertEqual(status, 200)
+        self.assertIn("Access key", body.decode("utf-8"))
+
     def test_url_access_keys_are_ignored_and_do_not_set_a_cookie(self):
         server = self.start_keyed()
         opener = urllib.request.build_opener(NoRedirect)
@@ -1515,6 +1779,122 @@ class StudioTests(unittest.TestCase):
             server.port, "/v1/models", headers={"Cookie": cookie}
         )
         self.assertEqual(status, 401)
+
+    def test_keyed_session_survives_a_hub_restart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            session_file = Path(tmp) / ".offgrid" / "studio-sessions.json"
+            first, first_thread = self.start_keyed_unmanaged(
+                FakeRunner(), session_file
+            )
+            try:
+                cookie = self.login_cookie(first)
+            finally:
+                first.stop()
+                first_thread.join(timeout=2)
+
+            second, second_thread = self.start_keyed_unmanaged(
+                FakeRunner(), session_file
+            )
+            try:
+                status, _, body = request(
+                    second.port, "/v1/models", headers={"Cookie": cookie}
+                )
+                self.assertEqual(status, 200, body)
+                status, _, body = request(
+                    second.port, "/", headers={"Cookie": cookie}
+                )
+                self.assertEqual(status, 200, body)
+            finally:
+                second.stop()
+                second_thread.join(timeout=2)
+
+    def test_keyed_logout_survives_a_hub_restart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            session_file = Path(tmp) / ".offgrid" / "studio-sessions.json"
+            first, first_thread = self.start_keyed_unmanaged(
+                FakeRunner(), session_file
+            )
+            try:
+                cookie = self.login_cookie(first)
+                status, _, body = request(
+                    first.port,
+                    "/v1/offgrid/logout",
+                    "POST",
+                    {},
+                    {"Cookie": cookie},
+                )
+                self.assertEqual(status, 200, body)
+            finally:
+                first.stop()
+                first_thread.join(timeout=2)
+
+            second, second_thread = self.start_keyed_unmanaged(
+                FakeRunner(), session_file
+            )
+            try:
+                status, _, _ = request(
+                    second.port, "/v1/models", headers={"Cookie": cookie}
+                )
+                self.assertEqual(status, 401)
+            finally:
+                second.stop()
+                second_thread.join(timeout=2)
+
+    def test_key_change_invalidates_a_saved_session(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            session_file = Path(tmp) / ".offgrid" / "studio-sessions.json"
+            first, first_thread = self.start_keyed_unmanaged(
+                FakeRunner(), session_file, api_key="old-key"
+            )
+            try:
+                cookie = self.login_cookie(first, key="old-key")
+            finally:
+                first.stop()
+                first_thread.join(timeout=2)
+
+            second, second_thread = self.start_keyed_unmanaged(
+                FakeRunner(), session_file, api_key="new-key"
+            )
+            try:
+                status, _, _ = request(
+                    second.port, "/v1/models", headers={"Cookie": cookie}
+                )
+                self.assertEqual(status, 401)
+            finally:
+                second.stop()
+                second_thread.join(timeout=2)
+
+    def test_forged_session_file_does_not_bypass_the_access_key(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            session_file = Path(tmp) / ".offgrid" / "studio-sessions.json"
+            token = "chosen-token"
+            session_file.parent.mkdir(parents=True)
+            session_file.write_text(
+                json.dumps(
+                    {
+                        "version": 1,
+                        "sessions": {
+                            hashlib.sha256(token.encode("utf-8")).hexdigest(): {
+                                "created": 1000.0,
+                                "expires": 9999999999.0,
+                            }
+                        },
+                        "mac": "0" * 64,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            server, thread = self.start_keyed_unmanaged(FakeRunner(), session_file)
+            try:
+                status, _, _ = request(
+                    server.port,
+                    "/v1/models",
+                    headers={"Cookie": f"offgrid_studio={token}"},
+                )
+                self.assertEqual(status, 401)
+            finally:
+                server.stop()
+                thread.join(timeout=2)
 
     def test_login_rate_limiting_blocks_retries_until_the_window_passes(self):
         server = self.start_keyed(
