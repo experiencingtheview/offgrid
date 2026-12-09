@@ -4,6 +4,7 @@
 
 import { timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
+import { isIP } from "node:net";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -60,9 +61,24 @@ const STATIC_FILES = new Map([
   ["/index.html", { file: "index.html", type: "text/html; charset=utf-8" }],
   ["/styles.css", { file: "styles.css", type: "text/css; charset=utf-8" }],
   ["/js/app.js", { file: "js/app.js", type: "text/javascript; charset=utf-8" }],
+  ["/js/app/runtime.js", { file: "js/app/runtime.js", type: "text/javascript; charset=utf-8" }],
+  ["/js/app/client.js", { file: "js/app/client.js", type: "text/javascript; charset=utf-8" }],
+  ["/js/app/dispatch.js", { file: "js/app/dispatch.js", type: "text/javascript; charset=utf-8" }],
+  ["/js/app/actions.js", { file: "js/app/actions.js", type: "text/javascript; charset=utf-8" }],
+  ["/js/app/events.js", { file: "js/app/events.js", type: "text/javascript; charset=utf-8" }],
+  ["/js/app/idle.js", { file: "js/app/idle.js", type: "text/javascript; charset=utf-8" }],
   ["/js/adapter.js", { file: "js/adapter.js", type: "text/javascript; charset=utf-8" }],
   ["/js/state.js", { file: "js/state.js", type: "text/javascript; charset=utf-8" }],
   ["/js/render.js", { file: "js/render.js", type: "text/javascript; charset=utf-8" }],
+  ["/js/render/helpers.js", { file: "js/render/helpers.js", type: "text/javascript; charset=utf-8" }],
+  ["/js/render/power.js", { file: "js/render/power.js", type: "text/javascript; charset=utf-8" }],
+  ["/js/render/water.js", { file: "js/render/water.js", type: "text/javascript; charset=utf-8" }],
+  ["/js/render/climate.js", { file: "js/render/climate.js", type: "text/javascript; charset=utf-8" }],
+  ["/js/render/security.js", { file: "js/render/security.js", type: "text/javascript; charset=utf-8" }],
+  ["/js/render/comms.js", { file: "js/render/comms.js", type: "text/javascript; charset=utf-8" }],
+  ["/js/render/coach.js", { file: "js/render/coach.js", type: "text/javascript; charset=utf-8" }],
+  ["/js/render/safety.js", { file: "js/render/safety.js", type: "text/javascript; charset=utf-8" }],
+  ["/js/render/shell.js", { file: "js/render/shell.js", type: "text/javascript; charset=utf-8" }],
   ["/js/telemetry.js", { file: "js/telemetry.js", type: "text/javascript; charset=utf-8" }],
   ["/js/dom.js", { file: "js/dom.js", type: "text/javascript; charset=utf-8" }],
   ["/js/model/core.js", { file: "js/model/core.js", type: "text/javascript; charset=utf-8" }],
@@ -161,10 +177,14 @@ function accessAllowed(supplied, credential) {
 }
 
 function clientKey(req, trustProxy) {
-  const forwarded = trustProxy ? req.headers["x-forwarded-for"] : null;
-  return typeof forwarded === "string" && forwarded.trim()
-    ? forwarded.split(",")[0].trim()
-    : req.socket.remoteAddress || "local";
+  if (trustProxy) {
+    const forwarded = req.headers["x-forwarded-for"];
+    if (typeof forwarded === "string") {
+      const address = forwarded.split(",")[0].trim();
+      if (isIP(address)) return address;
+    }
+  }
+  return req.socket.remoteAddress || "local";
 }
 
 function sendUnauthorized(res) {
@@ -200,21 +220,41 @@ function parsePublicOrigin(value) {
   ) {
     throw new Error("publicOrigin must be an absolute http(s) origin without a path");
   }
-  return { origin: parsed.origin, host: parsed.hostname.toLowerCase() };
+  return {
+    origin: parsed.origin,
+    host: parsed.host.toLowerCase(),
+    protocol: parsed.protocol,
+  };
 }
 
-function hostAllowed(req, publicHost = null) {
+function requestHostUrl(req, publicOrigin = null) {
   const host = req.headers.host;
-  if (!host) return false;
+  if (!host) return null;
   try {
-    const parsed = new URL(`http://${host}`);
-    if (parsed.username || parsed.password) return false;
-    const name = parsed.hostname.toLowerCase();
-    if (["127.0.0.1", "localhost", "[::1]", "::1"].includes(name)) return true;
-    return Boolean(publicHost && name === publicHost);
+    const parsed = new URL(`${publicOrigin?.protocol || "http:"}//${host}`);
+    if (
+      parsed.username ||
+      parsed.password ||
+      parsed.pathname !== "/" ||
+      parsed.search ||
+      parsed.hash
+    ) {
+      return null;
+    }
+    return parsed;
   } catch {
-    return false;
+    return null;
   }
+}
+
+function hostAllowed(req, publicOrigin = null) {
+  const parsed = requestHostUrl(req, publicOrigin);
+  if (!parsed) return false;
+  const name = parsed.hostname.toLowerCase();
+  if (["127.0.0.1", "localhost", "[::1]", "::1"].includes(name)) return true;
+  return Boolean(
+    publicOrigin && parsed.host.toLowerCase() === publicOrigin.host,
+  );
 }
 
 function originAllowed(req, publicOrigin = null) {
@@ -222,14 +262,12 @@ function originAllowed(req, publicOrigin = null) {
   if (!origin) return true; // curl and same-origin navigations may omit it
   try {
     const parsed = new URL(origin);
-    const requestHost = new URL(`http://${req.headers.host}`);
-    if (publicOrigin && requestHost.hostname.toLowerCase() === publicOrigin.host) {
+    const requestHost = requestHostUrl(req, publicOrigin);
+    if (!requestHost) return false;
+    if (publicOrigin && requestHost.host.toLowerCase() === publicOrigin.host) {
       return parsed.origin === publicOrigin.origin;
     }
-    return (
-      parsed.host.toLowerCase() === requestHost.host.toLowerCase() ||
-      Boolean(publicOrigin && parsed.origin === publicOrigin.origin)
-    );
+    return parsed.host.toLowerCase() === requestHost.host.toLowerCase();
   } catch {
     return false;
   }
@@ -278,7 +316,6 @@ async function loadCommandLedger(dataDir) {
     }
     ledger.set(id, {
       status: record.status === "pending" ? "unknown" : record.status,
-      at: typeof record.at === "string" ? record.at : new Date(0).toISOString(),
     });
   }
   return ledger;
@@ -297,7 +334,6 @@ async function saveCommandLedger(dataDir, ledger) {
 
 function withAdapterTimeout(work, timeoutMs, label) {
   const result = Promise.resolve().then(work);
-  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return result;
   let timer;
   const timeout = new Promise((_resolve, reject) => {
     timer = setTimeout(
@@ -436,7 +472,7 @@ export async function createHub({
   const rememberRequest = async (requestId, status) => {
     if (!requestId) return;
     seenRequests.delete(requestId);
-    seenRequests.set(requestId, { status, at: new Date().toISOString() });
+    seenRequests.set(requestId, { status });
     if (seenRequests.size > 256) {
       const applied = [...seenRequests.entries()].find(
         ([, record]) => record.status === "applied",
@@ -500,7 +536,7 @@ export async function createHub({
     void (async () => {
       try {
         const method = req.method || "GET";
-        if (!hostAllowed(req, allowedPublicOrigin?.host)) {
+        if (!hostAllowed(req, allowedPublicOrigin)) {
           return sendError(res, 403, "host not allowed");
         }
         const url = new URL(req.url || "/", "http://rv-hub.local");
@@ -788,10 +824,6 @@ async function main() {
   try {
     hub = await createHub({
       dataDir,
-      authToken: process.env.RV_HUB_TOKEN ?? null,
-      authPin: process.env.RV_HUB_PIN ?? null,
-      publicOrigin: process.env.RV_HUB_PUBLIC_ORIGIN ?? null,
-      trustProxy: process.env.RV_HUB_TRUST_PROXY === "1",
       adapter,
       adapterTimeoutMs,
     });

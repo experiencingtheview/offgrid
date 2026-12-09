@@ -48,11 +48,14 @@ RV_HUB_PORT=8788 RV_HUB_DATA=/var/lib/rv-hub RV_HUB_TOKEN='long-random-token' no
   forwarded or shared.
 - Repeated wrong credentials are throttled: after five failures in a minute
   from one client the API returns `429` with `Retry-After` for 30 seconds.
-- `RV_HUB_TRUST_PROXY=1` uses the first `X-Forwarded-For` address as the throttle
-  key. Enable it only when a trusted reverse proxy overwrites that header;
+- Use the Lock control to clear this tab's credential, cached state and polling.
+  An authenticated tab also locks after five minutes without input.
+- `RV_HUB_TRUST_PROXY=1` uses the first `X-Forwarded-For` value only when it is
+  a valid IP address. A missing or malformed value uses the socket address.
+  Enable this only when a trusted reverse proxy overwrites that header;
   otherwise clients could choose their own throttle bucket.
-- `RV_HUB_PUBLIC_ORIGIN` optionally trusts one public hostname, for example
-  `https://hub.example.com`, when a TLS reverse proxy preserves that public
+- `RV_HUB_PUBLIC_ORIGIN` optionally trusts one public host and port, for example
+  `https://hub.example.com:8443`, when a TLS reverse proxy preserves that public
   `Host`; browser writes sent through that public host must also send that exact
   `Origin`. It requires a token or PIN and is refused without one. Leave it
   unset for direct loopback or SSH-forwarded access.
@@ -63,8 +66,10 @@ RV_HUB_PORT=8788 RV_HUB_DATA=/var/lib/rv-hub RV_HUB_TOKEN='long-random-token' no
   telemetry contract. `RV_HUB_ADAPTER_TOKEN` is sent as a Bearer token to that
   adapter. `RV_HUB_ADAPTER_MODULE` can instead point at a local ES module that
   exports `createAdapter()` or a default factory. Relative module paths resolve
-  from `rv-hub/`. Without either setting the demo adapter leaves the simulator
-  active.
+  from `rv-hub/`. Use the URL path for an HTTP bridge; use the module path for
+  local serial, CAN or GPIO code. See `examples/controller-adapter.mjs` for a
+  complete, small in-process example. Without either setting the demo adapter
+  leaves the simulator active.
 - `RV_HUB_ADAPTER_TIMEOUT_MS` bounds each adapter read/write/close call
   (default `5000`).
 
@@ -76,8 +81,10 @@ browser state only if the server is unavailable. State is persisted to
 
 - **Power:** battery state of charge, solar, load, net flow and runtime; shore,
   generator and inverter controls; auto, shore, boondock and generator profiles
-  (auto owns generator starts/stops; manual generator control is available in
-  boondock or generator mode); low-battery generator start/stop; battery, fuel
+  (auto manages generator starts/stops around the battery thresholds; manual
+  generator control remains available in auto, boondock or generator mode, but
+  auto can stop a manual start at its threshold); low-battery generator
+  start/stop; battery, fuel
   and charge limits; automatic load shedding that keeps the single-zone all-off
   behavior, sheds lower-priority climate zones first when multiple are active,
   and drops all HVAC and AC outlets on a low battery.
@@ -130,8 +137,10 @@ hardware interlocks.
 
 The server rejects unrecognized `Host` headers as well as cross-origin API
 writes, and serves only an explicit static file list. A non-loopback host is
-accepted only when `RV_HUB_PUBLIC_ORIGIN` names that exact origin. This blocks
-DNS-rebinding requests. The listener itself remains loopback-only. Do not put
+accepted only when `RV_HUB_PUBLIC_ORIGIN` names that exact host, effective port
+and origin. Default ports are normalized: `:443` matches an `https` origin
+without an explicit port, and `:80` does not. This blocks DNS-rebinding
+requests. The listener itself remains loopback-only. Do not put
 it on an untrusted network until you add TLS and a reviewed reverse proxy; an
 access credential alone is not a substitute for transport encryption.
 
@@ -177,10 +186,11 @@ that host.
 
 `proxy_set_header Host $host:$server_port` forwards the public host and port that
 the browser used. nginx derives `$host` from the request `Host`; the hub accepts
-it only when `RV_HUB_PUBLIC_ORIGIN` names that host. Set `X-Forwarded-For` to
-`$remote_addr`; it overwrites the header. Do not use
+it only when `RV_HUB_PUBLIC_ORIGIN` names that exact host and port. Set
+`X-Forwarded-For` to `$remote_addr`; it overwrites the header. Do not use
 `$proxy_add_x_forwarded_for`, because a client can add its own address and
-choose its authentication-throttle bucket. Enable `RV_HUB_TRUST_PROXY=1` only
+choose its authentication-throttle bucket. A malformed forwarded value is
+ignored and the socket address is used. Enable `RV_HUB_TRUST_PROXY=1` only
 when the proxy is trusted and sets this header this way. The example listens on
 loopback only (`127.0.0.1:8443`). For remote clients, use a public listener only
 after a firewall and access review.
@@ -212,16 +222,26 @@ RV_HUB_NGINX=/usr/sbin/nginx node --experimental-websocket --test tests/nginx-pr
 Both tests need `openssl` to create the test certificate. Set `RV_HUB_BROWSER`
 if the browser lookup fails. Set `RV_HUB_NGINX` to the nginx executable; the
 nginx test skips when nginx is absent. Its documented ports 8443 and 8787 must
-be free. The Ubuntu CI job installs nginx.
+be free. The Ubuntu CI job installs nginx and OpenSSL, selects Chrome, and runs
+the documented nginx TLS proxy test with a generated certificate. The CI step
+fails if a dependency is missing instead of skipping.
 
 ## Hardware integration
 The browser never talks to a relay. To connect the hub:
 
 1. Implement a server-side adapter that matches the interface in
    `js/adapter.js`: `{ name, read(): Promise<TelemetrySnapshot|null>,
-   write(action, state), close?() }`. A hardware adapter must return an object;
-   only the demo adapter returns `null` and sets `simulated: true`. Leave
-   `simulated` unset on a hardware adapter. `read()` may return only readings and
+   write(action, state), close?() }`. Start from
+   `examples/controller-adapter.mjs`; it maps every telemetry group and a few
+   commands from one small controller object. Run it with
+   `RV_HUB_ADAPTER_MODULE=examples/controller-adapter.mjs node server.mjs`.
+   The example maps `toggleShore`, `togglePump`, `toggleWaterHeater`,
+   `setWaterValve`, `setJacks` and `setSlideOut`. Add the other actions your
+   controller supports to `COMMANDS`; an unmapped action is rejected with
+   `502` instead of doing nothing. A hardware adapter must return an object;
+   only the demo adapter returns `null` and sets `simulated: true`.
+   Leave `simulated` unset on a hardware adapter. `read()` may return only
+   readings and
    actuator feedback listed in `TELEMETRY_KEYS` and the top-level `propanePct`
    reading. It cannot change settings, capacities, security alarm state, the
    event log, commands or user choices. For climate, it accepts `outsideF` and
@@ -254,8 +274,8 @@ The browser never talks to a relay. To connect the hub:
    commands. A custom adapter can provide its own write path.
    The HTTP adapter sends only the action by default; set `includeState: true`
    when constructing it if the controller needs the reduced state argument. An
-   optional `close()` is called
-   when the hub shuts down so serial ports and sockets can be released.
+   optional `close()` is called when the hub shuts down so serial ports and
+   sockets can be released.
 3. Map each `reduce()` action to an allow-listed command on the controller. Do
    not expose arbitrary register or URL writes through the HTTP action API.
 4. Enforce source interlocks and safe defaults in the adapter/server, not only
@@ -351,10 +371,13 @@ rv-hub/
   js/model/format.js watt/runtime/gallon formatting
   js/adapter.js      server-side hardware adapter contract and HTTP adapter
   js/adapter-loader.js local module loader for in-process controllers
+  examples/controller-adapter.mjs  small complete in-process adapter example
   js/dom.js          shared DOM lookup helper
   js/telemetry.js    browser telemetry validation and provenance state
-  js/app.js          browser transport, persistence and interaction dispatch
-  js/render.js       DOM rendering and focus retention for every panel
+  js/app.js          browser entry point
+  js/app/            runtime state, HTTP client, commands and event wiring
+  js/render.js       browser render facade
+  js/render/         panel renderers and shared DOM helpers
   server.mjs         loopback HTTP server, persistence, auth and API
   tests/             node:test suites and the browser/CDP helper
   data/              generated state, ignored by git
