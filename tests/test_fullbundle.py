@@ -26,6 +26,22 @@ from offgrid.cli import main
 from tests.test_install_transaction import make_bundle
 
 
+def _can_create_symlinks():
+    """True when this account may create symlinks.
+
+    Windows needs Developer Mode or administrator rights for this.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        target = Path(tmp) / "target"
+        link = Path(tmp) / "link"
+        target.write_text("x", encoding="utf-8")
+        try:
+            os.symlink(target, link)
+        except (OSError, NotImplementedError):
+            return False
+        return True
+
+
 class FullBundleBuilderTests(unittest.TestCase):
     @staticmethod
     def _snapshot_tree(path):
@@ -1271,7 +1287,10 @@ class FullBundleExtractionTests(unittest.TestCase):
                     root = Path(tmp)
                     archive = root / "bad.zip"
                     with zipfile.ZipFile(archive, "w") as zf:
-                        zf.writestr(name, "pwned")
+                        info = zipfile.ZipInfo(name)
+                        # ZipInfo rewrites a backslash to "/" on Windows.
+                        info.filename = name
+                        zf.writestr(info, "pwned")
                     with self.assertRaises(fullbundle.FullBundleError):
                         fullbundle.extract(archive, root / "out")
                     self.assertFalse((root / "escape.txt").exists())
@@ -1373,6 +1392,9 @@ class FullBundleExtractionTests(unittest.TestCase):
             with self.assertRaises(fullbundle.FullBundleError):
                 fullbundle.extract(archive, root / "out")
 
+    @unittest.skipUnless(
+        _can_create_symlinks(), "this account cannot create symlinks"
+    )
     def test_keeps_an_internal_symlink(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
