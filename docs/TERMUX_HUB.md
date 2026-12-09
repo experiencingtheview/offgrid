@@ -85,6 +85,7 @@ On the first start the script:
 - creates a private state directory at `$HOME/.offgrid/termux-hub`, with the
   Studio key at `$HOME/.offgrid/termux-hub/studio-key` and mode `0600`;
 - binds Studio to `0.0.0.0:8099` instead of loopback;
+- starts Studio in chat-only mode, so the phone runs only the hub and the AI;
 - starts Studio with `--access-key-file`, so every remote client must sign in;
 - asks Termux for a wake lock, and warns if Android refuses it;
 - supervises Studio and restarts it after an unexpected exit;
@@ -94,6 +95,21 @@ On the first start the script:
   a model server, `llama.pid` in that private state directory. PID files carry
   a boot ID and process start time, so a stale PID from before a reboot is
   ignored rather than killed.
+
+### The hub phone runs only the hub and AI
+
+By default Studio starts in chat-only mode. The phone signs clients in, shows
+the chat page and calls the local model. It does not start the planner, coder,
+reviewer, tester or lead, and it does not run tools, edit files, run shell
+commands, control Home devices, run training or open the Phone gateway. Use a
+laptop or desktop for code changes.
+
+To let the phone run the full team again, start it with
+`OFFGRID_HUB_CHAT_ONLY=0`:
+
+```console
+OFFGRID_HUB_CHAT_ONLY=0 sh scripts/termux_hub.sh
+```
 
 It prints an address like:
 
@@ -121,8 +137,9 @@ sh scripts/termux_hub.sh --help
 ```
 
 `--status` prints the current address without starting anything, probes
-Studio's `/health` endpoint on the loopback address, and reports leftover
-Studio/model processes if the supervisor was killed. A running supervisor with
+Studio's `/health` endpoint on the loopback address, reports the mode recorded
+when the hub started, and reports leftover Studio/model processes if the
+supervisor was killed. A running supervisor with
 no health response is labeled as starting-or-failed, not as reachable.
 `--stop` stops the supervisor, its Studio child, the model server it started,
 and releases only the wake lock this hub recorded. To use another port:
@@ -153,8 +170,11 @@ The shortcut points to `http://127.0.0.1:8099` when you make it from the Studio
 page. A shortcut made from the sign-in page also works: after sign-in, the
 server sends the browser to Studio.
 
-If the session expired or the hub restarted, open the shortcut and enter the
-key once.
+The hub keeps the sign-in across a restart, including a battery pause. The
+session still ends after 30 days, or after 7 days without use. If it ends,
+open the shortcut and enter the key once. Studio keeps only hashed session
+tokens in `$HOME/.offgrid/termux-hub/studio-sessions.json`. Change the limits
+with `OFFGRID_HUB_SESSION_IDLE_SECONDS` and `OFFGRID_HUB_SESSION_TTL_SECONDS`.
 
 ## 4. Keep it running
 

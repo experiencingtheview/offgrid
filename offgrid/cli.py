@@ -485,6 +485,31 @@ def build_parser() -> argparse.ArgumentParser:
     studio.add_argument(
         "--no-open", action="store_true", help="do not open the browser automatically"
     )
+    studio.add_argument(
+        "--chat-only",
+        action="store_true",
+        help=(
+            "serve only chat with the local model; no coding agents, tools, file "
+            "edits, commands, Home, Training or Phone access"
+        ),
+    )
+    studio.add_argument(
+        "--session-file",
+        default="",
+        help="keep Studio sign-ins in this private file across restarts",
+    )
+    studio.add_argument(
+        "--session-idle-seconds",
+        type=float,
+        default=None,
+        help="end an idle Studio session after this many seconds",
+    )
+    studio.add_argument(
+        "--session-ttl-seconds",
+        type=float,
+        default=None,
+        help="absolute Studio session lifetime in seconds",
+    )
     add_common(studio)
 
     memory = subparsers.add_parser("memory", help="inspect or edit long-term memory")
@@ -5480,7 +5505,13 @@ def cmd_studio(args: argparse.Namespace) -> int:
         ui.error("use either --access-key or --access-key-file, not both")
         return 2
     loopback = host.lower() in ("127.0.0.1", "localhost", "::1")
-    from .studio import StudioError, StudioRunner, StudioServer, load_access_key_file
+    from .studio import (
+        StudioChatRunner,
+        StudioError,
+        StudioRunner,
+        StudioServer,
+        load_access_key_file,
+    )
 
     if access_key_file:
         try:
@@ -5515,15 +5546,54 @@ def cmd_studio(args: argparse.Namespace) -> int:
         ui.error("port must be between 0 and 65535")
         return 2
 
+    session_file = str(getattr(args, "session_file", "") or "").strip()
+    session_path = None
+    if session_file:
+        candidate = Path(session_file).expanduser()
+        if not candidate.is_absolute():
+            candidate = Path(workspace.root) / candidate
+        session_path = candidate
+    session_options: Dict[str, float] = {}
+    session_idle = getattr(args, "session_idle_seconds", None)
+    if session_idle is not None:
+        if not math.isfinite(session_idle) or session_idle <= 0:
+            ui.error("session idle seconds must be a positive number")
+            return 2
+        session_options["session_idle_seconds"] = float(session_idle)
+    session_ttl = getattr(args, "session_ttl_seconds", None)
+    if session_ttl is not None:
+        if not math.isfinite(session_ttl) or session_ttl <= 0:
+            ui.error("session TTL seconds must be a positive number")
+            return 2
+        session_options["session_ttl_seconds"] = float(session_ttl)
+    if (
+        "session_idle_seconds" in session_options
+        and "session_ttl_seconds" in session_options
+        and session_options["session_ttl_seconds"]
+        < session_options["session_idle_seconds"]
+    ):
+        ui.error("session TTL seconds must be at least the idle seconds")
+        return 2
+
     config.color = False
     config.speak = False
     if not getattr(args, "verbose", False) and not getattr(args, "quiet", False):
         config.verbose = 1
     ui.color = False
 
-    runner = StudioRunner(config, workspace)
+    runner_class = (
+        StudioChatRunner if getattr(args, "chat_only", False) else StudioRunner
+    )
+    runner = runner_class(config, workspace)
     try:
-        server = StudioServer(host, port, runner, api_key=access_key)
+        server = StudioServer(
+            host,
+            port,
+            runner,
+            api_key=access_key,
+            session_file=session_path,
+            **session_options,
+        )
     except OSError as exc:
         ui.error(f"cannot start Studio on {host}:{port}: {exc}")
         return 1
@@ -5533,7 +5603,10 @@ def cmd_studio(args: argparse.Namespace) -> int:
     print(ui.paint("  OffGrid Studio", "\033[1m", "\033[35m"))
     ui.info(f"workspace: {info['workspace']}")
     ui.info(f"model: {info['model']} @ {info['endpoint']}")
-    ui.info(f"team: {len(info['agents'])} agent(s)")
+    if getattr(args, "chat_only", False):
+        ui.info("mode: chat only (hub and AI; no code tools)")
+    else:
+        ui.info(f"team: {len(info['agents'])} agent(s)")
     print(f"  open: {server.url}")
     if access_key:
         ui.info("access key required: enter it on the Studio sign-in page")

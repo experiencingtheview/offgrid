@@ -42,10 +42,11 @@ from .model_names import (
     load_registry,
     parse_wake_phrase,
 )
+from .models import Message
 from .orchestrator import RunResult, Team
 from .phone import DEFAULT_PORT as PHONE_DEFAULT_PORT
 from .phone import PhoneError, PhoneGateway
-from .private import mode_of
+from .private import mode_of, write_private_text
 from .providers import ProviderError, open_provider
 from .session import SessionLog
 from .training import (
@@ -63,6 +64,14 @@ from .workspace import Workspace
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
 MODEL_ID = "offgrid"
+CHAT_ONLY_SYSTEM = (
+    "You are the local AI model behind an OffGrid chat hub. "
+    "You answer questions and can help think through code, but this hub cannot "
+    "read or change files, run commands, use tools, or control devices. If a "
+    "task needs those actions, explain the steps and say that a device running "
+    "the full OffGrid team must do them."
+)
+MAX_CHAT_HISTORY = 24
 STUDIO_COOKIE = "offgrid_studio"
 STUDIO_IDLE_SECONDS = 30 * 60
 STUDIO_SESSION_SECONDS = 8 * 60 * 60
@@ -117,7 +126,15 @@ def load_access_key_file(path: Any) -> str:
 
 
 class StudioSessionStore:
-    """Process-local Studio login sessions with idle and absolute expiry."""
+    """Studio login sessions with idle and absolute expiry.
+
+    When a path is set, sessions survive a server restart, so the Termux hub
+    can pause or restart Studio without asking the phone for the access key
+    again.  The private file holds only SHA-256 digests, never the browser
+    tokens.  It is authenticated with the access key, so a forged file or a
+    changed key cannot create a session.  A restart gives each loaded session
+    a fresh idle window; the absolute lifetime still ends the session.
+    """
 
     def __init__(
         self,
@@ -125,13 +142,21 @@ class StudioSessionStore:
         ttl_seconds: float = STUDIO_SESSION_SECONDS,
         max_sessions: int = STUDIO_MAX_SESSIONS,
         clock: Any = None,
+        path: Optional[Path] = None,
+        secret: str = "",
     ) -> None:
         self.idle_seconds = max(1.0, float(idle_seconds))
         self.ttl_seconds = max(self.idle_seconds, float(ttl_seconds))
         self.max_sessions = max(1, int(max_sessions))
-        self._clock = clock or time.monotonic
+        self._clock = clock or time.time
         self._lock = threading.Lock()
+        self._secret = str(secret or "").encode("utf-8")
         self._sessions: Dict[str, Dict[str, float]] = {}
+        self.path = Path(path) if path is not None else None
+        if self.path is not None:
+            with self._lock:
+                self._load_locked()
+                self._prune_locked(self._now())
 
     @staticmethod
     def _digest(token: str) -> str:
@@ -139,6 +164,89 @@ class StudioSessionStore:
 
     def _now(self) -> float:
         return float(self._clock())
+
+    def _load_locked(self) -> None:
+        if self.path is None or self.path.is_symlink() or not self.path.is_file():
+            return
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if not isinstance(raw, dict) or raw.get("version") != 1:
+            return
+        sessions = raw.get("sessions")
+        mac = raw.get("mac")
+        if (
+            not isinstance(sessions, dict)
+            or not isinstance(mac, str)
+            or len(mac) != 64
+        ):
+            return
+        canonical = json.dumps(
+            {"version": 1, "sessions": sessions},
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        expected = hmac.new(self._secret, canonical, hashlib.sha256).hexdigest()
+        try:
+            supplied = mac.encode("ascii")
+        except UnicodeEncodeError:
+            return
+        if not hmac.compare_digest(expected.encode("ascii"), supplied):
+            return
+        now = self._now()
+        for digest, item in sessions.items():
+            if len(self._sessions) >= self.max_sessions:
+                break
+            if not isinstance(digest, str) or not isinstance(item, dict):
+                continue
+            try:
+                created = float(item.get("created") or now)
+                expires = float(item.get("expires") or 0)
+            except (TypeError, ValueError):
+                continue
+            if not (math.isfinite(created) and math.isfinite(expires)):
+                continue
+            created = min(created, now)
+            expires = min(expires, created + self.ttl_seconds)
+            if expires <= now:
+                continue
+            self._sessions[digest] = {
+                "created": created,
+                "last_seen": now,
+                "expires": expires,
+            }
+
+    def _save_locked(self) -> None:
+        if self.path is None:
+            return
+        sessions = {
+            digest: {
+                "created": item["created"],
+                "expires": item["expires"],
+            }
+            for digest, item in self._sessions.items()
+        }
+        canonical = json.dumps(
+            {"version": 1, "sessions": sessions},
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        payload = {
+            "version": 1,
+            "sessions": sessions,
+            "mac": hmac.new(
+                self._secret, canonical, hashlib.sha256
+            ).hexdigest(),
+        }
+        try:
+            write_private_text(
+                self.path, json.dumps(payload, indent=2, sort_keys=True) + "\n"
+            )
+        except OSError:
+            # A read-only workspace must not stop a local login.  The session
+            # still works in memory until this process exits.
+            pass
 
     def _prune_locked(self, now: float) -> bool:
         expired = [
@@ -168,39 +276,45 @@ class StudioSessionStore:
                 "last_seen": now,
                 "expires": now + self.ttl_seconds,
             }
+            self._save_locked()
         return token
 
     def validate(self, token: str, *, touch: bool = True) -> bool:
         digest = self._digest(token)
         now = self._now()
         with self._lock:
-            self._prune_locked(now)
+            changed = self._prune_locked(now)
             item = self._sessions.get(digest)
             if not item:
+                if changed:
+                    self._save_locked()
                 return False
             if touch:
                 item["last_seen"] = now
+            if changed:
+                self._save_locked()
             return True
 
     def revoke(self, token: str) -> None:
         digest = self._digest(token)
         with self._lock:
-            self._sessions.pop(digest, None)
-
-    def clear(self) -> None:
-        with self._lock:
-            self._sessions.clear()
+            if self._sessions.pop(digest, None) is not None:
+                self._save_locked()
 
     def count(self) -> int:
         with self._lock:
-            self._prune_locked(self._now())
+            changed = self._prune_locked(self._now())
+            if changed:
+                self._save_locked()
             return len(self._sessions)
 
     def remaining(self, token: str) -> float:
         digest = self._digest(token)
         now = self._now()
         with self._lock:
-            self._prune_locked(now)
+            changed = self._prune_locked(now)
+            if changed:
+                self._save_locked()
             item = self._sessions.get(digest)
             if not item:
                 return 0.0
@@ -739,6 +853,131 @@ class StudioRunner:
         return self._lock.locked()
 
 
+class StudioChatRunner:
+    """The hub and the AI only: direct model chat, with no agent tools.
+
+    The phone hub uses this runner so it never starts the planner, coder,
+    reviewer, tester, lead or any tool.  The Studio page is still the hub: it
+    signs the user in, shows the conversation and calls the local model.  The
+    desktop Studio keeps the full team.
+    """
+
+    def __init__(self, config: Config, workspace: Workspace) -> None:
+        self.config = config
+        self.workspace = workspace
+        self.models: ModelRegistry = load_registry(config, workspace.root)
+        self.warnings: List[str] = list(self.models.warnings)
+        self._lock = threading.Lock()
+        self._histories: Dict[str, List[Message]] = {}
+        self._providers: Dict[str, Any] = {}
+
+    def _selected(self, model: str) -> Tuple[str, Config]:
+        selected = str(model or "").strip()
+        if not selected or selected.casefold() == MODEL_ID:
+            return "", self.config
+        entry = self.models.resolve(selected)
+        if entry is None:
+            raise StudioError(f"no model named '{selected}' is configured")
+        return entry.name.casefold(), config_for_model(self.config, entry)
+
+    def _provider(self, key: str, config: Config) -> Any:
+        provider = self._providers.get(key)
+        if provider is None:
+            provider = open_provider(config)
+            ok, message = provider.health()
+            if not ok:
+                raise StudioError(message)
+            self._providers[key] = provider
+        return provider
+
+    def run(self, task: str, model: str = "") -> Dict[str, Any]:
+        task = (task or "").strip()
+        if not task:
+            raise StudioError("empty message")
+        key, config = self._selected(model)
+        with self._lock:
+            provider = self._provider(key, config)
+            history = self._histories.setdefault(key, [])
+            messages = [
+                Message("system", CHAT_ONLY_SYSTEM),
+                *history,
+                Message("user", task),
+            ]
+            completion = provider.chat(
+                messages,
+                temperature=config.temperature,
+                max_tokens=config.max_tokens,
+            )
+            text = (completion.text or "").strip()
+            if not text:
+                text = "The AI returned no text. Check the model server and try again."
+            history.extend(
+                [Message("user", task), Message("assistant", text)]
+            )
+            keep = max(
+                4,
+                int(
+                    getattr(config, "max_agent_history", MAX_CHAT_HISTORY)
+                    or MAX_CHAT_HISTORY
+                ),
+            )
+            if len(history) > keep:
+                del history[: len(history) - keep]
+        prompt_tokens = int(getattr(completion, "prompt_tokens", 0) or 0)
+        completion_tokens = int(getattr(completion, "completion_tokens", 0) or 0)
+        return {
+            "content": text,
+            "usage": {
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": completion_tokens,
+                "total_tokens": prompt_tokens + completion_tokens,
+            },
+            "meta": {
+                "changed": [],
+                "verify": {"command": "", "ok": None},
+                "agents": [{"agent": "ai", "turns": 1, "tool_calls": 0}],
+            },
+        }
+
+    def info(self) -> Dict[str, Any]:
+        deferred = bool(getattr(self.config, "model_deferred", False))
+        warnings = list(self.warnings)
+        warnings.insert(
+            0,
+            "Chat-only hub: the coding team, tools, file edits, commands, "
+            "Home, Training and Phone access are off.",
+        )
+        if deferred:
+            warnings.append(
+                "No model is configured yet. Start Ollama, LM Studio, or "
+                "llama-server, then restart OffGrid, or use the setup page to "
+                "connect it or download a model."
+            )
+        return {
+            "app": "OffGrid Studio",
+            "mode": "chat-only",
+            "workspace": str(self.workspace.root),
+            "endpoint": "" if deferred else self.config.resolved_endpoint(),
+            "model": "no model selected" if deferred else (self.config.model or "auto"),
+            "models": [entry.as_dict() for entry in self.models.entries],
+            "deferred": deferred,
+            "agents": [
+                {
+                    "key": "ai",
+                    "name": "AI",
+                    "title": "Local model, no tools",
+                    "tools": [],
+                    "custom": False,
+                }
+            ],
+            "custom_agents": 0,
+            "warnings": warnings,
+        }
+
+    def busy(self) -> bool:
+        return self._lock.locked()
+
+
 def _reply(result: RunResult) -> Dict[str, Any]:
     """Turn a full run into the one message the chat surface should show."""
     summary = (result.summary or "").strip() or "The team finished without a summary."
@@ -875,24 +1114,29 @@ class StudioServer:
         self,
         host: str = "127.0.0.1",
         port: int = 8099,
-        runner: Optional[StudioRunner] = None,
+        runner: Optional[Any] = None,
         api_key: str = "",
         session_idle_seconds: float = STUDIO_IDLE_SECONDS,
         session_ttl_seconds: float = STUDIO_SESSION_SECONDS,
         login_max_attempts: int = LOGIN_MAX_FAILURES,
         login_window_seconds: float = LOGIN_WINDOW_SECONDS,
+        session_file: Optional[Path] = None,
     ) -> None:
         self.host = str(host or "").strip()
         self.runner = runner
         self.api_key = (api_key or "").strip()
+        workspace_root = getattr(getattr(runner, "workspace", None), "root", None)
         # The browser gets a separate random session token instead of the
         # master key.  Loopback cookies are shared by every port on the same
         # host, so keeping the access key out of them limits what another local
         # web service can learn if the user visits it with the Studio cookie
-        # present.
+        # present.  Persistence is opt-in: the Termux hub passes a private
+        # session file, and a desktop Studio stays in memory.
         self.sessions = StudioSessionStore(
             idle_seconds=session_idle_seconds,
             ttl_seconds=session_ttl_seconds,
+            path=session_file,
+            secret=self.api_key,
         )
         self.login_limiter = LoginRateLimiter(
             max_failures=login_max_attempts,
@@ -906,8 +1150,7 @@ class StudioServer:
         from . import immune
 
         immune.protect(_StudioHandler)
-        workspace = getattr(getattr(runner, "workspace", None), "root", None)
-        immune.attach(self.httpd, workspace, "studio")
+        immune.attach(self.httpd, workspace_root, "studio")
 
     @property
     def port(self) -> int:
@@ -932,7 +1175,8 @@ class StudioServer:
     def stop(self) -> None:
         self.httpd.shutdown()
         self.httpd.server_close()
-        self.sessions.clear()
+        # Do not clear sessions here.  A hub battery pause or restart must keep
+        # the phone signed in; the session file is updated on login and logout.
         self.login_limiter.clear()
         if self.runner is not None and hasattr(self.runner, "phone_shutdown"):
             try:
@@ -1234,7 +1478,10 @@ class StudioServer:
         cookie[STUDIO_COOKIE] = value
         cookie[STUDIO_COOKIE]["path"] = "/"
         cookie[STUDIO_COOKIE]["httponly"] = True
-        cookie[STUDIO_COOKIE]["samesite"] = "Strict"
+        # Lax, not Strict: a home-screen shortcut or bookmark opens the page
+        # from another app, and Strict would withhold the cookie from that
+        # top-level navigation, so the signed-in user would see the form again.
+        cookie[STUDIO_COOKIE]["samesite"] = "Lax"
         cookie[STUDIO_COOKIE]["max-age"] = str(max(0, int(max_age)))
         if max_age <= 0:
             cookie[STUDIO_COOKIE]["expires"] = "Thu, 01 Jan 1970 00:00:00 GMT"
@@ -1259,6 +1506,23 @@ class StudioServer:
     def _serve_login(self, handler: BaseHTTPRequestHandler) -> None:
         if not self.api_key:
             self._redirect(handler, "/")
+            return
+        if self._authorized(handler, touch=False):
+            # A client that already holds a session should continue into
+            # Studio instead of seeing the form again.  Home-screen shortcuts
+            # and bookmarks can point at /login, so this keeps them useful
+            # after the first sign-in.  Touch is saved for the target page.
+            target = "/"
+            try:
+                query = urllib.parse.parse_qs(
+                    urllib.parse.urlparse(handler.path).query
+                )
+            except ValueError:
+                query = {}
+            next_values = query.get("next") or []
+            if next_values:
+                target = self._safe_local_path(next_values[0])
+            self._redirect(handler, target)
             return
         candidate = WEB_DIR / "login.html"
         try:
