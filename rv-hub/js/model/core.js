@@ -213,10 +213,6 @@ export function generatorStartReason(state) {
   if (state.power.shoreConnected) return "disconnect shore power first";
   if (state.mode === "shore") return "switch to boondock or generator mode first";
   if (state.power.fuelPct <= 5) return "fuel is too low";
-  // Auto owns generator starts/stops; manual control is for boondock/generator.
-  if (state.mode === "auto") {
-    return "auto mode manages the generator; switch to boondock or generator mode";
-  }
   return null;
 }
 

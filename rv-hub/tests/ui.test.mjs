@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
@@ -7,6 +7,17 @@ import { SETTING_FIELDS } from "../js/state.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const root = join(HERE, "..");
+
+async function readBrowserSource(entry, directory) {
+  const paths = [join(root, entry)];
+  for (const name of await readdir(join(root, directory))) {
+    if (name.endsWith(".js")) paths.push(join(root, directory, name));
+  }
+  return (await Promise.all(paths.map((path) => readFile(path, "utf8")))).join("\n");
+}
+
+const appSource = () => readBrowserSource("js/app.js", "js/app");
+const renderSource = () => readBrowserSource("js/render.js", "js/render");
 
 test("the control surface has no duplicate IDs and its CSS selectors are clean", async () => {
   const html = await readFile(join(root, "index.html"), "utf8");
@@ -22,8 +33,8 @@ test("the control surface has no duplicate IDs and its CSS selectors are clean",
 
 test("every literal DOM lookup has a matching id", async () => {
   const html = await readFile(join(root, "index.html"), "utf8");
-  const app = await readFile(join(root, "js", "app.js"), "utf8");
-  const render = await readFile(join(root, "js", "render.js"), "utf8");
+  const app = await appSource();
+  const render = await renderSource();
   const ids = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((match) => match[1]));
   const references = [...`${app}\n${render}`.matchAll(/\$\("([^"]+)"\)/g)].map(
     (match) => match[1],
@@ -45,7 +56,8 @@ test("the security panel is a real styled panel and controls have state labels",
   assert.match(html, /data-security="perimeter"/);
   assert.match(html, /data-security="night"/);
   assert.match(html, /data-action="check-in"/);
-  assert.match(html, /data-action="dump-tank"/);
+  assert.match(html, /data-action="dump-tank" data-tank="grey"/);
+  assert.match(html, /data-action="dump-tank" data-tank="black"/);
 });
 
 test("new control panels are present and the auth dialog is usable", async () => {
@@ -64,6 +76,7 @@ test("new control panels are present and the auth dialog is usable", async () =>
     "auth-dialog",
     "auth-form",
     "auth-token",
+    "lock-button",
     "sim-badge",
   ]) {
     assert.match(html, new RegExp(`id="${id}"`), `missing ${id}`);
@@ -75,8 +88,9 @@ test("new control panels are present and the auth dialog is usable", async () =>
   assert.match(html, /data-action="queue-message"/);
   assert.match(html, /data-action="set-parking-brake"/);
   assert.match(html, /data-action="set-engine"/);
+  assert.match(html, /data-action="lock-hub"/);
   assert.match(html, /Access token or PIN/);
-  assert.match(await readFile(join(root, "js", "app.js"), "utf8"), /memoryCredential/);
+  assert.match(await appSource(), /memoryCredential/);
   assert.match(html, /Local outbox · never transmitted/);
 });
 
@@ -96,8 +110,8 @@ test("the server serves the split model modules", async () => {
 
 test("adapter health and hardware interlocks are wired through the UI and server", async () => {
   const html = await readFile(join(root, "index.html"), "utf8");
-  const app = await readFile(join(root, "js", "app.js"), "utf8");
-  const render = await readFile(join(root, "js", "render.js"), "utf8");
+  const app = await appSource();
+  const render = await renderSource();
   const telemetry = await readFile(join(root, "js", "telemetry.js"), "utf8");
   const server = await readFile(join(root, "server.mjs"), "utf8");
   const actions = await readFile(join(root, "js", "model", "actions.js"), "utf8");

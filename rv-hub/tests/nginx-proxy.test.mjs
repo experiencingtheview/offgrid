@@ -305,20 +305,26 @@ const opensslAvailable = await run("openssl", ["version"]).then(
   () => true,
   () => false,
 );
-const skip = !browserPath
-  ? "no Edge or Chrome installation found"
-  : !nginxBinary && !nginxRequired
-    ? "nginx was not found; set RV_HUB_NGINX"
-    : typeof WebSocket !== "function"
-      ? "Node with built-in WebSocket support is required"
-      : !opensslAvailable
-        ? "openssl is required to create the local test certificate"
-        : false;
+const ciRequired = process.env.CI === "true";
+const skip = ciRequired
+  ? false
+  : !browserPath
+    ? "no Edge or Chrome installation found"
+    : !nginxBinary && !nginxRequired
+      ? "nginx was not found; set RV_HUB_NGINX"
+      : typeof WebSocket !== "function"
+        ? "Node with built-in WebSocket support is required"
+        : !opensslAvailable
+          ? "openssl is required to create the local test certificate"
+          : false;
 
 test(
   "documented nginx server block proxies the browser unlock and shore action",
   { skip, timeout: 90000 },
   async () => {
+    assert.ok(browserPath, "no supported browser was found");
+    assert.equal(typeof WebSocket, "function", "Node WebSocket support is required");
+    assert.ok(opensslAvailable, "openssl is required to create the test certificate");
     assert.ok(
       nginxBinary,
       `RV_HUB_NGINX is not a runnable nginx: ${process.env.RV_HUB_NGINX}`,
@@ -530,7 +536,13 @@ test(
         cleanupError ??= error;
       }
       try {
-        await rm(dir, { recursive: true, force: true });
+        // Windows can hold a handle on the nginx temp files just after exit.
+        await rm(dir, {
+          recursive: true,
+          force: true,
+          maxRetries: 5,
+          retryDelay: 200,
+        });
       } catch (error) {
         cleanupError ??= error;
       }

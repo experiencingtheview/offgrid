@@ -115,15 +115,13 @@ test("manual generator start is blocked in shore mode", () => {
   assert.ok(state.events.some((event) => /switch to boondock or generator/i.test(event.message)));
 });
 
-test("manual generator control is blocked while auto mode owns the generator", () => {
+test("manual generator control is available in auto mode", () => {
   let state = reduce(createInitialState(AT), { type: "toggleGenerator" }, at(1));
-  assert.equal(state.power.generatorOn, false);
-  assert.match(generatorStartReason(state), /auto mode manages/i);
-
-  state = reduce(state, { type: "setMode", mode: "boondock" }, at(2));
-  assert.equal(generatorStartReason(state), null);
-  state = reduce(state, { type: "toggleGenerator" }, at(3));
   assert.equal(state.power.generatorOn, true);
+  assert.equal(generatorStartReason(state), null);
+
+  state = reduce(state, { type: "toggleGenerator" }, at(2));
+  assert.equal(state.power.generatorOn, false);
   assert.equal(generatorStartReason(state), null);
 });
 
@@ -143,6 +141,14 @@ test("auto mode starts and stops the generator around battery thresholds", () =>
   state.power.batteryPct = 70;
   state = tick(state, at(2));
   assert.equal(state.power.generatorOn, false);
+});
+
+test("auto mode can stop a manual generator start at its threshold", () => {
+  let state = reduce(createInitialState(AT), { type: "toggleGenerator" }, at(1));
+  assert.equal(state.power.generatorOn, true);
+  state = tick(state, at(2));
+  assert.equal(state.power.generatorOn, false);
+  assert.ok(state.events.some((event) => /Generator stopped\./.test(event.message)));
 });
 
 test("depleted battery shuts down the inverter and cannot restart it", () => {
