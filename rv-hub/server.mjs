@@ -107,12 +107,13 @@ function sendError(res, status, message, extra = {}) {
   sendJson(res, status, { error: message }, extra);
 }
 
-function normalizeAuthCredentials({ authToken = null, authPin = null } = {}) {
-  const credentials = [];
-  if (authToken !== null && authToken !== undefined && authPin !== null && authPin !== undefined) {
+function normalizeAuthCredential({ authToken = null, authPin = null } = {}) {
+  const hasToken = authToken !== null && authToken !== undefined;
+  const hasPin = authPin !== null && authPin !== undefined;
+  if (hasToken && hasPin) {
     throw new Error("configure only one of authToken or authPin");
   }
-  if (authToken !== null && authToken !== undefined) {
+  if (hasToken) {
     if (typeof authToken !== "string") {
       throw new Error("authToken must be a string");
     }
@@ -128,16 +129,16 @@ function normalizeAuthCredentials({ authToken = null, authPin = null } = {}) {
     if (authToken.trim() !== authToken) {
       throw new Error("authToken must not be blank or have surrounding whitespace");
     }
-    credentials.push(authToken);
+    return authToken;
   }
-  if (authPin !== null && authPin !== undefined) {
+  if (hasPin) {
     const pin = String(authPin);
     if (!PIN_RE.test(pin)) {
       throw new Error("authPin must be 4 to 12 digits");
     }
-    if (!credentials.includes(pin)) credentials.push(pin);
+    return pin;
   }
-  return credentials;
+  return null;
 }
 
 function secretMatches(expected, supplied) {
@@ -155,19 +156,15 @@ function suppliedCredential(req) {
   return typeof supplied === "string" ? supplied : null;
 }
 
-function accessAllowed(supplied, credentials) {
-  if (supplied === null) return false;
-  return credentials.some((credential) => secretMatches(credential, supplied));
+function accessAllowed(supplied, credential) {
+  return supplied !== null && credential !== null && secretMatches(credential, supplied);
 }
 
 function clientKey(req, trustProxy) {
-  if (trustProxy) {
-    const forwarded = req.headers["x-forwarded-for"];
-    if (typeof forwarded === "string" && forwarded.trim()) {
-      return forwarded.split(",")[0].trim();
-    }
-  }
-  return req.socket.remoteAddress || "local";
+  const forwarded = trustProxy ? req.headers["x-forwarded-for"] : null;
+  return typeof forwarded === "string" && forwarded.trim()
+    ? forwarded.split(",")[0].trim()
+    : req.socket.remoteAddress || "local";
 }
 
 function sendUnauthorized(res) {
@@ -226,10 +223,7 @@ function originAllowed(req, publicOrigin = null) {
   try {
     const parsed = new URL(origin);
     const requestHost = new URL(`http://${req.headers.host}`);
-    if (
-      publicOrigin &&
-      requestHost.hostname.toLowerCase() === publicOrigin.host
-    ) {
+    if (publicOrigin && requestHost.hostname.toLowerCase() === publicOrigin.host) {
       return parsed.origin === publicOrigin.origin;
     }
     return (
@@ -378,10 +372,9 @@ export async function createHub({
   if (!Number.isFinite(adapterTimeoutMs) || adapterTimeoutMs <= 0) {
     throw new AdapterError("adapterTimeoutMs must be a positive number");
   }
-  const authCredentials = normalizeAuthCredentials({ authToken, authPin });
-  const authRequired = authCredentials.length > 0;
+  const authCredential = normalizeAuthCredential({ authToken, authPin });
   const allowedPublicOrigin = parsePublicOrigin(publicOrigin);
-  if (allowedPublicOrigin && !authRequired) {
+  if (allowedPublicOrigin && authCredential === null) {
     throw new Error("publicOrigin requires authToken or authPin");
   }
   if (typeof trustProxy !== "boolean") {
@@ -398,7 +391,7 @@ export async function createHub({
   }
   const authAttempts = new Map();
   const authGate = (req, res) => {
-    if (!authRequired) return true;
+    if (authCredential === null) return true;
     const now = Date.now();
     const key = clientKey(req, trustProxy);
     let attempt = authAttempts.get(key);
@@ -407,7 +400,7 @@ export async function createHub({
       return false;
     }
     const supplied = suppliedCredential(req);
-    if (accessAllowed(supplied, authCredentials)) {
+    if (accessAllowed(supplied, authCredential)) {
       authAttempts.delete(key);
       return true;
     }
@@ -741,7 +734,7 @@ export async function createHub({
   return {
     server,
     dataDir,
-    authRequired,
+    authRequired: authCredential !== null,
     getState: () => JSON.parse(JSON.stringify(state)),
     close,
   };
