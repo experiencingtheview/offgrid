@@ -15,6 +15,16 @@ from offgrid import launch, runtime_identity
 REPO_ROOT = Path(__file__).resolve().parent.parent
 POWERSHELL = shutil.which("pwsh") or shutil.which("powershell")
 
+
+def powershell_command(*arguments):
+    """Build a PowerShell call that matches the Windows launcher."""
+    command = [POWERSHELL, "-NoLogo", "-NoProfile", "-NonInteractive"]
+    if os.name == "nt":
+        # The launcher passes Bypass; a default Restricted policy must not
+        # break the verifier test on Windows.
+        command += ["-ExecutionPolicy", "Bypass"]
+    return command + list(arguments)
+
 FAKE_OFFGRID = """#!/bin/sh
 printf '%s\\n' "$@" > "$OFFGRID_TEST_ARGS"
 existing=""
@@ -1179,6 +1189,7 @@ printf '{"percentage": %s, "status": "DISCHARGING", "plugged": "UNPLUGGED", "tem
             },
         )
 
+    @unittest.skipUnless(os.name == "posix", "shell launchers are POSIX-only")
     def test_shell_verifier_reads_runtime_without_executing_it(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1333,17 +1344,13 @@ printf '{"percentage": %s, "status": "DISCHARGING", "plugged": "UNPLUGGED", "tem
                 "OFFGRID_RUNTIME_TREE_DIGEST": expected,
             }
             proc = subprocess.run(
-                [
-                    POWERSHELL,
-                    "-NoLogo",
-                    "-NoProfile",
-                    "-NonInteractive",
+                powershell_command(
                     "-File",
                     str(launch / "bootstrap.ps1"),
                     "-VerifyOnly",
                     "-RuntimePath",
                     str(runtime),
-                ],
+                ),
                 cwd=root,
                 env=env,
                 capture_output=True,
@@ -1355,17 +1362,13 @@ printf '{"percentage": %s, "status": "DISCHARGING", "plugged": "UNPLUGGED", "tem
 
             (runtime / "python.exe").write_text("tampered\n", encoding="utf-8")
             proc = subprocess.run(
-                [
-                    POWERSHELL,
-                    "-NoLogo",
-                    "-NoProfile",
-                    "-NonInteractive",
+                powershell_command(
                     "-File",
                     str(launch / "bootstrap.ps1"),
                     "-VerifyOnly",
                     "-RuntimePath",
                     str(runtime),
-                ],
+                ),
                 cwd=root,
                 env=env,
                 capture_output=True,

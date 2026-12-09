@@ -671,7 +671,9 @@ def _safe_extract_zip(zf: zipfile.ZipFile, destination: Path) -> None:
     root = destination.resolve()
     seen = set()
     for info in zf.infolist():
-        name = info.filename
+        # ZipInfo rewrites a backslash to "/" in .filename on Windows, so
+        # validate the raw archive name that was actually stored.
+        name = info.orig_filename or info.filename
         if not name or "\x00" in name or "\\" in name:
             raise FullBundleError(f"refusing unsafe zip entry: {name!r}")
         clean = name[:-1] if name.endswith("/") else name
