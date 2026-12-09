@@ -133,6 +133,29 @@ OFFGRID_HUB_PORT=8100 sh scripts/termux_hub.sh
 
 Then use `http://<phone-ip>:8100` on the other device.
 
+### Add a home-screen shortcut on the phone
+
+The shortcut uses the loopback address, so it works only on the phone itself.
+In Termux, copy the key without printing it:
+
+```console
+termux-clipboard-set < "$HOME/.offgrid/termux-hub/studio-key"
+```
+
+1. Open Chrome on the phone and go to `http://127.0.0.1:8099`. The first visit
+   asks for the key on the sign-in page, `http://127.0.0.1:8099/login`. Paste
+   the key into the Access key field and tap **Open Studio**. Do not put the
+   key in the address bar.
+2. In Chrome's menu, tap **Add to Home screen**. Name the shortcut
+   **OffGrid Studio** and tap **Add**.
+
+The shortcut points to `http://127.0.0.1:8099` when you make it from the Studio
+page. A shortcut made from the sign-in page also works: after sign-in, the
+server sends the browser to Studio.
+
+If the session expired or the hub restarted, open the shortcut and enter the
+key once.
+
 ## 4. Keep it running
 
 Android may stop background apps even when a wake lock is held. For a phone
@@ -149,7 +172,8 @@ used as a hub:
   battery. For a long session, keep a charger connected; phone inference is
   CPU-only and warms the device.
 - If the phone sleeps and the hub stops responding, check the battery setting
-  first, then `$HOME/.offgrid/termux-hub/studio-hub.log`.
+  first, then `~/offgrid-0.1.0/logs/boot.log` for a boot start and
+  `$HOME/.offgrid/termux-hub/studio-hub.log` for Studio output.
 
 ### Battery and thermal guard
 
@@ -274,17 +298,35 @@ still stops a paused hub.
 
 ### Start after a reboot (optional)
 
-Install **Termux:Boot** from F-Droid and open it once. Then create a boot hook:
+Install **Termux:Boot** from F-Droid and open it once. Opening it clears
+Android's stopped state so the boot receiver can run. Then create the boot hook:
 
 ```console
 mkdir -p ~/.termux/boot
 cat > ~/.termux/boot/offgrid-hub <<'EOF'
 #!/data/data/com.termux/files/usr/bin/sh
-cd "$HOME/offgrid-0.1.0"
-exec sh scripts/termux_hub.sh
+set -u
+cd "$HOME/offgrid-0.1.0" || exit 1
+mkdir -p "$HOME/offgrid-0.1.0/logs" || exit 1
+exec sh scripts/termux_hub.sh >> "$HOME/offgrid-0.1.0/logs/boot.log" 2>&1
 EOF
 chmod 700 ~/.termux/boot/offgrid-hub
 ```
+
+The hook keeps the supervisor output in `~/offgrid-0.1.0/logs/boot.log`, so
+the log stays with the install if the state directory moves. By default,
+Studio's own output goes to `$HOME/.offgrid/termux-hub/studio-hub.log`;
+`OFFGRID_HUB_LOG` or a custom `OFFGRID_HUB_STATE_DIR` moves it.
+
+The hook does not call `termux-wake-lock`. `termux_hub.sh` takes the wake lock
+after its first battery and thermal check, records it in the state directory at
+`$HOME/.offgrid/termux-hub/wakelock` by default, and releases it when it pauses
+or stops.
+A lock taken by the boot hook would not have that record, so the battery guard
+could pause the hub but leave the phone awake.
+
+On the tested Android 14 phone, this hook started the hub after a reboot
+without opening Termux.
 
 The example assumes you copied the OffGrid folder into Termux's private home
 (`~/offgrid-0.1.0`). That is more reliable at boot than `~/storage/downloads`,
@@ -371,22 +413,24 @@ These are device checks, not things the desktop test suite can prove:
 - [ ] Start the hub, confirm `--status` reports the process and a healthy
   Studio, confirm the key at `$HOME/.offgrid/termux-hub/studio-key` is mode
   `0600`, and confirm a browser on another device reaches Studio on port 8099.
-- [ ] Check the startup output or `studio-hub.log` for a wake-lock warning; if
-  Android refuses the lock, battery/always-on behavior is not guaranteed.
+- [ ] Check `~/offgrid-0.1.0/logs/boot.log` for a wake-lock warning after a
+  boot start, or the startup output for a manual start; if Android refuses the
+  lock, battery/always-on behavior is not guaranteed.
 - [ ] From a laptop on the same Wi-Fi, load the LAN URL, reject a wrong key, and
   sign in with the correct key.
 - [ ] From the phone browser, load `http://127.0.0.1:8099` and use Studio.
 - [ ] Send a prompt and receive a complete model response from the laptop while
   the phone screen is off for at least 10–30 minutes.
 - [ ] Reboot the phone: test manual start, then Termux:Boot if installed.
-  Confirm stale PID files from before the reboot do not stop startup and do not
-  target an unrelated process.
+  Confirm the hub comes back and `~/offgrid-0.1.0/logs/boot.log` shows the
+  start. Confirm stale PID files from before the reboot do not stop startup and
+  do not target an unrelated process.
 - [ ] Reconnect Wi-Fi after a router restart, confirm the printed address still
   works, and confirm a changed phone IP is reflected by `--status`.
 - [ ] Test `--stop`, `--status`, a second start while already running, a stale
   PID file after a forced kill, and `--stop` when no hub is running.
 - [ ] Confirm a remote device without the key cannot read Studio, and that the
-  key does not appear in URLs or
+  key does not appear in URLs, `~/offgrid-0.1.0/logs/boot.log` or
   `$HOME/.offgrid/termux-hub/studio-hub.log`.
 - [ ] Check `--status` reports battery percentage, charging state and
   temperature; run on battery below the resume threshold and confirm the hub
@@ -395,8 +439,8 @@ These are device checks, not things the desktop test suite can prove:
 - [ ] Check the 80% charging reminder and the thermal pause with the real phone;
   battery temperature sensors are device-specific.
 - [ ] Check battery drain, phone temperature, and whether the vendor battery
-  manager kills Termux overnight; inspect
-  `$HOME/.offgrid/termux-hub/studio-hub.log` after a stop.
+  manager kills Termux overnight; inspect `~/offgrid-0.1.0/logs/boot.log` for a
+  boot start and `$HOME/.offgrid/termux-hub/studio-hub.log` for Studio output.
 - [ ] Test a phone with **no browser and no Chrome** after the reset: install a
   browser APK over USB/adb, or confirm the phone's built-in browser opens the
   local page without a Google account.
