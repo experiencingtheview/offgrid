@@ -44,6 +44,8 @@ export const SETTING_FIELDS = [
   { key: "loadShedding", group: "power", type: "boolean" },
 ];
 export const SAFETY_SENSOR_KEYS = ["smoke", "co", "propaneLeak", "waterLeak"];
+// Stable audit codes for blocked controls, server-side command refusals and
+// audit actions.
 export const BLOCKED_CODES = Object.freeze({
   generator: "generator-blocked",
   inverter: "inverter-blocked",
@@ -56,6 +58,12 @@ export const BLOCKED_CODES = Object.freeze({
   slideOut: "slide-out-blocked",
   dump: "dump-blocked",
   security: "security-arm-blocked",
+  draft: "draft-blocked",
+  telemetryStale: "command-blocked-stale",
+  telemetryIncomplete: "command-blocked-incomplete",
+  confirmation: "command-blocked-confirmation",
+  adapter: "command-failed-adapter",
+  eventsCleared: "events-cleared",
 });
 const BLOCKED_CODE_VALUES = new Set(Object.values(BLOCKED_CODES));
 export const SAFETY_STALE_MS = 2 * 60 * 1000;
@@ -122,6 +130,41 @@ export const ACTION_TYPES = new Set([
   "updateSettings",
   "reset",
 ]);
+
+// Actions that need an explicit confirmation phrase, keyed by action type.
+// The server gate and the browser dispatch both read this map, so a phrase
+// change lands in both places at once.
+export const CONFIRMATIONS = Object.freeze({
+  dumpTank: "DUMP TANK",
+  setSensor: "TEST SENSOR",
+  setSafetySensor: "TEST SAFETY",
+  setJacks: "MOVE JACKS",
+  setSlideOut: "MOVE SLIDE",
+  setParkingBrake: "PARKING BRAKE",
+  setWaterValve: "SET VALVE",
+  setSecurityZone: "SECURITY ZONE",
+  toggleGenerator: "GENERATOR",
+  toggleLock: "LOCK TOGGLE",
+  reset: "RESET",
+  clearEvents: "CLEAR EVENTS",
+});
+
+// The phrase the server expects for an action, or null when the action needs
+// no confirmation.
+export function confirmationFor(action) {
+  if (!isObject(action)) return null;
+  if (action.type === "setSecurityMode" && action.mode === "disarmed") {
+    return "DISARM";
+  }
+  if (action.type === "setMode" && action.mode === "generator") {
+    return "GENERATOR MODE";
+  }
+  if (action.type === "setEngine" && action.on) return "START ENGINE";
+  if (action.type === "setWaterShutoff" && action.on) return "SHUT WATER";
+  return Object.hasOwn(CONFIRMATIONS, action.type)
+    ? CONFIRMATIONS[action.type]
+    : null;
+}
 
 export const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 export const isObject = (value) =>

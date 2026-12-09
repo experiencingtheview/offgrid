@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -8,10 +8,21 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { createHub, loadAdapterFromModule } from "../server.mjs";
+import { BLOCKED_CODES } from "../js/state.js";
 import { withHub } from "./hub-harness.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SERVER_PATH = join(HERE, "..", "server.mjs");
+
+async function waitForEvent(base, code) {
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    const state = await (await fetch(`${base}/api/state`)).json();
+    const event = state.events.find((item) => item.code === code);
+    if (event) return event;
+    await new Promise((resolveWait) => setTimeout(resolveWait, 20));
+  }
+  return null;
+}
 
 function completeSnapshot({ batteryPct = 74, freshPct = 60, propanePct = 50 } = {}) {
   return {
@@ -1404,6 +1415,15 @@ test("a failed adapter write does not commit the command", async () => {
     assert.equal(response.status, 502);
     assert.match((await response.json()).error, /relay bus offline/);
     assert.equal(attempts, 1);
+    const failed = await (await fetch(`${base}/api/state`)).json();
+    const event = failed.events.find(
+      (item) => item.code === BLOCKED_CODES.adapter,
+    );
+    assert.ok(event, "a failed adapter write must add an audit event");
+    assert.equal(event.severity, "critical");
+    assert.match(event.message, /toggleShore/);
+    assert.match(event.message, /relay bus offline/);
+    assert.match(event.message, /outcome may be unknown/);
     const retry = await fetch(`${base}/api/action`, {
       method: "POST",
       headers: { "content-type": "application/json", origin: base },
@@ -1413,7 +1433,60 @@ test("a failed adapter write does not commit the command", async () => {
     assert.match((await retry.json()).error, /outcome is unknown/);
     assert.equal(attempts, 1, "unknown command was delivered twice");
     const state = await (await fetch(`${base}/api/state`)).json();
+    assert.equal(
+      state.events.filter((item) => item.code === BLOCKED_CODES.adapter).length,
+      1,
+      "the unknown-outcome retry must not add a second event",
+    );
     assert.equal(state.power.shoreConnected, false);
+  } finally {
+    await hub.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a ledger failure after an adapter write is audited", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "rv-hub-"));
+  const ledger = join(dir, "commands.json");
+  const adapter = {
+    name: "ledger-fails",
+    async read() {
+      return completeSnapshot();
+    },
+    async write() {
+      await rm(ledger, { force: true });
+      await mkdir(ledger, { recursive: true });
+      await writeFile(join(ledger, "blocked"), "x");
+    },
+  };
+  const hub = await createHub({ dataDir: dir, tickMs: 10, adapter });
+  try {
+    await new Promise((resolveListen) => hub.server.listen(0, "127.0.0.1", resolveListen));
+    const base = `http://127.0.0.1:${hub.server.address().port}`;
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      await new Promise((resolveWait) => setTimeout(resolveWait, 20));
+      const health = await (await fetch(`${base}/api/health`)).json();
+      if (health.telemetry.complete) break;
+    }
+    const response = await fetch(`${base}/api/action`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: base },
+      body: JSON.stringify({
+        type: "toggleShore",
+        requestId: "ledger-fails-123",
+      }),
+    });
+    assert.equal(response.status, 500);
+    assert.match((await response.json()).error, /ledger could not be recorded/);
+    const state = await (await fetch(`${base}/api/state`)).json();
+    const event = state.events.find(
+      (item) => item.code === BLOCKED_CODES.adapter,
+    );
+    assert.ok(event, "a ledger failure must add an audit event");
+    assert.equal(event.severity, "critical");
+    assert.match(event.message, /toggleShore/);
+    assert.match(event.message, /ledger/);
+    assert.match(event.message, /outcome may be unknown/);
   } finally {
     await hub.close();
     await rm(dir, { recursive: true, force: true });
@@ -1450,6 +1523,11 @@ test("a slow adapter write is bounded instead of blocking the hub", async () => 
     assert.match((await response.json()).error, /timed out/);
     assert.ok(Date.now() - started < 1000, "write timeout did not release the hub");
     const state = await (await fetch(`${base}/api/state`)).json();
+    const event = state.events.find(
+      (item) => item.code === BLOCKED_CODES.adapter,
+    );
+    assert.ok(event, "a write timeout must add an audit event");
+    assert.match(event.message, /timed out/);
     assert.equal(state.power.shoreConnected, false);
   } finally {
     await hub.close();
@@ -1500,6 +1578,11 @@ test("an unknown command outcome survives a hub restart", async () => {
     try {
       assert.equal((await send(second.base)).status, 502);
       assert.equal(attempts, 1, "durable unknown outcome was delivered again");
+      const state = await (await fetch(`${second.base}/api/state`)).json();
+      assert.ok(
+        state.events.find((item) => item.code === BLOCKED_CODES.adapter),
+        "the failed command event must survive a restart",
+      );
     } finally {
       await second.hub.close();
     }
@@ -1535,6 +1618,46 @@ test("a slow adapter read is bounded and leaves the hub responsive", async () =>
       body: JSON.stringify({ type: "toggleShore" }),
     });
     assert.equal(blocked.status, 503);
+  } finally {
+    await hub.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a stale refusal is not delayed by a slow adapter read", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "rv-hub-"));
+  const adapter = {
+    name: "slow-refusal",
+    read() {
+      return new Promise(() => {});
+    },
+    async write() {},
+  };
+  const hub = await createHub({
+    dataDir: dir,
+    tickMs: 10,
+    adapterTimeoutMs: 1000,
+    adapter,
+  });
+  try {
+    await new Promise((resolveListen) => hub.server.listen(0, "127.0.0.1", resolveListen));
+    const base = `http://127.0.0.1:${hub.server.address().port}`;
+    let health = null;
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      await new Promise((resolveWait) => setTimeout(resolveWait, 20));
+      health = await (await fetch(`${base}/api/health`)).json();
+      if (/timed out/.test(health.telemetry.error || "")) break;
+    }
+    assert.match(health.telemetry.error, /timed out/);
+    const started = Date.now();
+    const blocked = await fetch(`${base}/api/action`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: base },
+      body: JSON.stringify({ type: "toggleShore" }),
+    });
+    const elapsed = Date.now() - started;
+    assert.equal(blocked.status, 503);
+    assert.ok(elapsed < 700, `stale refusal took ${elapsed}ms`);
   } finally {
     await hub.close();
     await rm(dir, { recursive: true, force: true });
@@ -1646,8 +1769,75 @@ test("adapter mode fails closed until fresh telemetry arrives", async () => {
       body: JSON.stringify({ type: "toggleShore" }),
     });
     assert.equal(blocked.status, 503);
+    const staleEvent = await waitForEvent(base, BLOCKED_CODES.telemetryStale);
+    assert.equal(staleEvent?.severity, "warning");
+    assert.equal(
+      staleEvent?.message,
+      "Command blocked (toggleShore): controller data is stale.",
+    );
   } finally {
     await hub.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a stale refusal event survives a hub restart", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "rv-hub-"));
+  let first = null;
+  let second = null;
+  try {
+    first = await createHub({
+      dataDir: dir,
+      tickMs: 10,
+      adapter: {
+        name: "empty",
+        async read() {
+          return {};
+        },
+        async write() {},
+      },
+    });
+    await new Promise((resolveListen) => first.server.listen(0, "127.0.0.1", resolveListen));
+    const base = `http://127.0.0.1:${first.server.address().port}`;
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      await new Promise((resolveWait) => setTimeout(resolveWait, 20));
+      const health = await (await fetch(`${base}/api/health`)).json();
+      if (health.telemetry.stale) break;
+    }
+    const blocked = await fetch(`${base}/api/action`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: base },
+      body: JSON.stringify({ type: "toggleShore" }),
+    });
+    assert.equal(blocked.status, 503);
+    assert.ok(await waitForEvent(base, BLOCKED_CODES.telemetryStale));
+    await first.close();
+    first = null;
+
+    second = await createHub({
+      dataDir: dir,
+      tickMs: 0,
+      adapter: {
+        name: "complete",
+        async read() {
+          return completeSnapshot();
+        },
+        async write() {},
+      },
+    });
+    await new Promise((resolveListen) => second.server.listen(0, "127.0.0.1", resolveListen));
+    const reopenedBase = `http://127.0.0.1:${second.server.address().port}`;
+    const state = await (await fetch(`${reopenedBase}/api/state`)).json();
+    const event = state.events.find(
+      (item) => item.code === BLOCKED_CODES.telemetryStale,
+    );
+    assert.equal(
+      event?.message,
+      "Command blocked (toggleShore): controller data is stale.",
+    );
+  } finally {
+    if (first) await first.close();
+    if (second) await second.close();
     await rm(dir, { recursive: true, force: true });
   }
 });
@@ -1682,6 +1872,15 @@ test("partial adapter telemetry is reported and keeps commands locked", async ()
     });
     assert.equal(blocked.status, 503);
     assert.match((await blocked.json()).error, /incomplete/i);
+    const incompleteEvent = await waitForEvent(
+      base,
+      BLOCKED_CODES.telemetryIncomplete,
+    );
+    assert.equal(incompleteEvent?.severity, "warning");
+    assert.equal(
+      incompleteEvent?.message,
+      "Command blocked (toggleShore): controller data is incomplete.",
+    );
   } finally {
     await hub.close();
     await rm(dir, { recursive: true, force: true });
@@ -1773,6 +1972,125 @@ test("one reading per group is applied but cannot unlock commands", async () => 
     await hub.close();
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("an empty message draft is refused with an audit event", async () => {
+  await withHub(async ({ base }) => {
+    const response = await fetch(`${base}/api/action`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: base },
+      body: JSON.stringify({ type: "queueMessage", text: "   " }),
+    });
+    assert.equal(response.status, 200);
+    const state = await response.json();
+    assert.equal(state.comms.outbox.length, 0);
+    const event = state.events.find((item) => item.code === BLOCKED_CODES.draft);
+    assert.equal(event?.message, "Draft not saved: message is empty.");
+  });
+});
+
+test("confirmation refusals are audited once and a correct retry is silent", async () => {
+  await withHub(async ({ base }) => {
+    const confirmationEvents = async (minimum) => {
+      for (let attempt = 0; attempt < 50; attempt += 1) {
+        const state = await (await fetch(`${base}/api/state`)).json();
+        const events = state.events.filter(
+          (item) => item.code === BLOCKED_CODES.confirmation,
+        );
+        if (events.length >= minimum) return events;
+        await new Promise((resolveWait) => setTimeout(resolveWait, 20));
+      }
+      return [];
+    };
+
+    const send = (action) =>
+      fetch(`${base}/api/action`, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: base },
+        body: JSON.stringify(action),
+      });
+
+    const missing = await send({
+      type: "setSafetySensor",
+      sensor: "smoke",
+      active: true,
+    });
+    assert.equal(missing.status, 400);
+    assert.equal((await missing.json()).error, "explicit confirmation required");
+    let events = await confirmationEvents(1);
+    assert.equal(events.length, 1);
+    assert.equal(events[0].severity, "warning");
+    assert.match(events[0].message, /setSafetySensor/);
+    assert.match(events[0].message, /explicit confirmation required/);
+
+    const wrong = await send({
+      type: "setSafetySensor",
+      sensor: "smoke",
+      active: true,
+      confirmation: "WRONG",
+    });
+    assert.equal(wrong.status, 400);
+    events = await confirmationEvents(2);
+    assert.equal(events.length, 2);
+    assert.match(events[0].message, /setSafetySensor/);
+
+    const conditional = await send({ type: "setSecurityMode", mode: "disarmed" });
+    assert.equal(conditional.status, 400);
+    events = await confirmationEvents(3);
+    assert.equal(events.length, 3);
+    assert.match(events[0].message, /setSecurityMode/);
+
+    const confirmed = await send({
+      type: "setSafetySensor",
+      sensor: "smoke",
+      active: true,
+      confirmation: "TEST SAFETY",
+    });
+    assert.equal(confirmed.status, 200);
+    // Give a stray log a moment to appear; a correct action must add none.
+    await new Promise((resolveWait) => setTimeout(resolveWait, 200));
+    const state = await (await fetch(`${base}/api/state`)).json();
+    assert.equal(
+      state.events.filter((item) => item.code === BLOCKED_CODES.confirmation).length,
+      3,
+    );
+  });
+});
+
+test("clearing the event history requires confirmation and records the clear", async () => {
+  await withHub(async ({ base }) => {
+    const refused = await fetch(`${base}/api/action`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: base },
+      body: JSON.stringify({ type: "clearEvents" }),
+    });
+    assert.equal(refused.status, 400);
+    assert.equal((await refused.json()).error, "explicit confirmation required");
+    const refusal = await waitForEvent(base, BLOCKED_CODES.confirmation);
+    assert.ok(refusal, "the refused clear must be audited");
+    const refusedState = await (await fetch(`${base}/api/state`)).json();
+    assert.ok(
+      refusedState.events.some(
+        (item) => item.message === "Hub started in simulated mode.",
+      ),
+      "the refused clear must not wipe the trail",
+    );
+
+    const cleared = await fetch(`${base}/api/action`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: base },
+      body: JSON.stringify({
+        type: "clearEvents",
+        confirmation: "CLEAR EVENTS",
+      }),
+    });
+    assert.equal(cleared.status, 200);
+    const state = await cleared.json();
+    assert.equal(state.events.length, 1);
+    assert.equal(state.events[0].code, BLOCKED_CODES.eventsCleared);
+    assert.equal(state.events[0].severity, "warning");
+    assert.equal(state.events[0].message, "Event history cleared.");
+  });
 });
 
 test("generator actions require confirmation and malformed payloads are rejected", async () => {

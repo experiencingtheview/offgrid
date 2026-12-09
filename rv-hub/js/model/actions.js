@@ -67,8 +67,7 @@ function assertValidAction(action) {
     setSlideOut: (value) => ["in", "out"].includes(value.position),
     setPrimaryLink: (value) => LINK_KEYS.includes(value.link),
     dumpTank: (value) => ["grey", "black"].includes(value.tank),
-    queueMessage: (value) =>
-      typeof value.text === "string" && value.text.trim().length > 0,
+    queueMessage: (value) => typeof value.text === "string",
     deleteMessage: (value) => Number.isInteger(Number(value.id)),
     updateSettings: (value) => isObject(value.settings),
   };
@@ -515,7 +514,13 @@ export function reduce(input, action, now = Date.now()) {
     case "queueMessage": {
       const text = typeof action.text === "string" ? action.text.trim() : "";
       if (!text) {
-        logEvent(state, "warning", "Draft not saved: message is empty.", now);
+        logEvent(
+          state,
+          "warning",
+          "Draft not saved: message is empty.",
+          now,
+          BLOCKED_CODES.draft,
+        );
         break;
       }
       const channel = LINK_KEYS.includes(action.channel)
@@ -580,6 +585,13 @@ export function reduce(input, action, now = Date.now()) {
     }
     case "clearEvents": {
       state.events = [];
+      logEvent(
+        state,
+        "warning",
+        "Event history cleared.",
+        now,
+        BLOCKED_CODES.eventsCleared,
+      );
       break;
     }
     case "updateSettings": {

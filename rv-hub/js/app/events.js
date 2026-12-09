@@ -22,11 +22,7 @@ export function installEventHandlers() {
       ) {
         return;
       }
-      void dispatch({
-        type: "setMode",
-        mode,
-        ...(mode === "generator" ? { confirmation: "GENERATOR MODE" } : {}),
-      });
+      void dispatch({ type: "setMode", mode });
       return;
     }
     const zoneButton = event.target.closest("[data-climate-zone]");
@@ -49,11 +45,7 @@ export function installEventHandlers() {
       ) {
         return;
       }
-      void dispatch({
-        type: "setSecurityMode",
-        mode,
-        ...(mode === "disarmed" ? { confirmation: "DISARM" } : {}),
-      });
+      void dispatch({ type: "setSecurityMode", mode });
       return;
     }
     const actionButton = event.target.closest("[data-action]");

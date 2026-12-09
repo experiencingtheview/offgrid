@@ -43,7 +43,7 @@ export function handleAction(target) {
       break;
     case "toggle-generator":
       if (!window.confirm("Start or stop the generator? This is a simulated control.")) return;
-      void dispatch({ type: "toggleGenerator", confirmation: "GENERATOR" });
+      void dispatch({ type: "toggleGenerator" });
       break;
     case "toggle-inverter":
       void dispatch({ type: "toggleInverter" });
@@ -61,7 +61,6 @@ export function handleAction(target) {
         type: "setWaterValve",
         valve,
         open,
-        confirmation: "SET VALVE",
       });
       break;
     }
@@ -76,7 +75,6 @@ export function handleAction(target) {
       void dispatch({
         type: "setWaterShutoff",
         on,
-        ...(on ? { confirmation: "SHUT WATER" } : {}),
       });
       break;
     }
@@ -87,14 +85,12 @@ export function handleAction(target) {
       void dispatch({
         type: "setJacks",
         position: target.dataset.position,
-        confirmation: "MOVE JACKS",
       });
       break;
     case "set-slide-out":
       void dispatch({
         type: "setSlideOut",
         position: target.dataset.position,
-        confirmation: "MOVE SLIDE",
       });
       break;
     case "set-parking-brake": {
@@ -104,7 +100,6 @@ export function handleAction(target) {
       void dispatch({
         type: "setParkingBrake",
         on,
-        confirmation: "PARKING BRAKE",
       });
       break;
     }
@@ -114,7 +109,6 @@ export function handleAction(target) {
       void dispatch({
         type: "setEngine",
         on,
-        ...(on ? { confirmation: "START ENGINE" } : {}),
       });
       break;
     }
@@ -125,7 +119,7 @@ export function handleAction(target) {
       if (hub.state.security.armed !== "disarmed" && hub.state.security.locked) {
         if (!window.confirm("Unlock the entry while the security system is armed?")) return;
       }
-      void dispatch({ type: "toggleLock", confirmation: "LOCK TOGGLE" });
+      void dispatch({ type: "toggleLock" });
       break;
     }
     case "silence-siren":
@@ -145,7 +139,6 @@ export function handleAction(target) {
         type: "setSecurityZone",
         zone,
         enabled,
-        confirmation: "SECURITY ZONE",
       });
       break;
     }
@@ -153,21 +146,18 @@ export function handleAction(target) {
       void dispatch({
         type: "setSensor",
         door: hub.state.security.door === "open" ? "closed" : "open",
-        confirmation: "TEST SENSOR",
       });
       break;
     case "toggle-motion-demo":
       void dispatch({
         type: "setSensor",
         motion: !hub.state.security.motion,
-        confirmation: "TEST SENSOR",
       });
       break;
     case "toggle-storage-demo":
       void dispatch({
         type: "setSensor",
         storageOpen: !hub.state.security.storageOpen,
-        confirmation: "TEST SENSOR",
       });
       break;
     case "check-in":
@@ -180,6 +170,14 @@ export function handleAction(target) {
       const body = text.value.trim();
       if (!body) {
         text.focus();
+        // Send the empty draft so the hub records the refusal. Do not clear the
+        // recipient field because no draft was saved.
+        void dispatch({
+          type: "queueMessage",
+          to: to.value,
+          channel: channel.value,
+          text: "",
+        });
         return;
       }
       void dispatch({
@@ -201,15 +199,16 @@ export function handleAction(target) {
     case "dump-tank": {
       const tank = target.dataset.tank;
       if (!window.confirm(`Dump the ${tank} tank? This is a simulated control.`)) return;
-      void dispatch({ type: "dumpTank", tank, confirmation: "DUMP TANK" });
+      void dispatch({ type: "dumpTank", tank });
       break;
     }
     case "clear-events":
+      if (!window.confirm("Clear the event history? This cannot be undone.")) return;
       void dispatch({ type: "clearEvents" });
       break;
     case "reset-hub":
       if (!window.confirm("Reset all hub state to the demo defaults?")) return;
-      void dispatch({ type: "reset", confirmation: "RESET" }).then((ok) => {
+      void dispatch({ type: "reset" }).then((ok) => {
         if (ok) closeSettings();
       });
       break;

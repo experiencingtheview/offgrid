@@ -18,8 +18,10 @@ import {
 } from "./js/adapter.js";
 import { loadAdapterFromModule } from "./js/adapter-loader.js";
 import {
+  BLOCKED_CODES,
   STATE_VERSION,
   TELEMETRY_GROUP_KEYS,
+  confirmationFor,
   createInitialState,
   normalizeState,
   reduce,
@@ -35,19 +37,6 @@ const DEFAULT_SAVE_MS = 5000;
 const ADAPTER_STALE_MS = 15_000;
 const DEFAULT_ADAPTER_TIMEOUT_MS = 5_000;
 const MAX_BODY_BYTES = 8 * 1024;
-const CONFIRMATIONS = {
-  dumpTank: "DUMP TANK",
-  setSensor: "TEST SENSOR",
-  setSafetySensor: "TEST SAFETY",
-  setJacks: "MOVE JACKS",
-  setSlideOut: "MOVE SLIDE",
-  setParkingBrake: "PARKING BRAKE",
-  setWaterValve: "SET VALVE",
-  setSecurityZone: "SECURITY ZONE",
-  toggleGenerator: "GENERATOR",
-  toggleLock: "LOCK TOGGLE",
-  reset: "RESET",
-};
 const REQUEST_ID_RE = /^[A-Za-z0-9_-]{8,128}$/;
 const PIN_RE = /^\d{4,12}$/;
 const MAX_AUTH_TOKEN_LENGTH = 512;
@@ -532,6 +521,37 @@ export async function createHub({
     lastSave = Date.now();
   };
 
+  const auditBlockedCommand = (code, message) => {
+    void withMutation(async () => {
+      logEvent(state, "warning", message, Date.now(), code);
+      dirty = true;
+      await persist().catch((error) => console.error("rv-hub save failed:", error));
+    }).catch((error) =>
+      console.error("rv-hub blocked-command log failed:", error),
+    );
+  };
+
+  const refuseCommand = (res, status, code, message, error) => {
+    // Queue the audit event without waiting. A slow adapter read can hold the
+    // mutation queue longer than the browser's request timeout.
+    auditBlockedCommand(code, message);
+    return sendError(res, status, error);
+  };
+
+  const recordCommandFailure = async (actionName, detail, reason) => {
+    logEvent(
+      state,
+      "critical",
+      `Command failed (${actionName}): outcome may be unknown; ${reason}: ${detail}.`,
+      Date.now(),
+      BLOCKED_CODES.adapter,
+    );
+    dirty = true;
+    await persist().catch((saveError) =>
+      console.error("rv-hub save failed:", saveError),
+    );
+  };
+
   const server = createServer((req, res) => {
     void (async () => {
       try {
@@ -577,17 +597,23 @@ export async function createHub({
           } catch {
             return sendError(res, 400, "invalid JSON");
           }
+          const actionName =
+            typeof action?.type === "string" ? action.type.slice(0, 40) : "unknown";
           if (!simulated && adapterIsStale()) {
-            return sendError(
+            return refuseCommand(
               res,
               503,
+              BLOCKED_CODES.telemetryStale,
+              `Command blocked (${actionName}): controller data is stale.`,
               "adapter telemetry is stale; commands are locked until a fresh reading arrives",
             );
           }
           if (!simulated && !adapterIsComplete()) {
-            return sendError(
+            return refuseCommand(
               res,
               503,
+              BLOCKED_CODES.telemetryIncomplete,
+              `Command blocked (${actionName}): controller data is incomplete.`,
               "adapter telemetry is incomplete; commands are locked until every group reports",
             );
           }
@@ -601,18 +627,15 @@ export async function createHub({
               "demo sensor actions are disabled while a hardware adapter is active",
             );
           }
-          const confirmation =
-            action?.type === "setSecurityMode" && action.mode === "disarmed"
-              ? "DISARM"
-              : action?.type === "setMode" && action.mode === "generator"
-                ? "GENERATOR MODE"
-              : action?.type === "setEngine" && action.on
-                ? "START ENGINE"
-                : action?.type === "setWaterShutoff" && action.on
-                  ? "SHUT WATER"
-                  : CONFIRMATIONS[action?.type];
+          const confirmation = confirmationFor(action);
           if (confirmation && action.confirmation !== confirmation) {
-            return sendError(res, 400, "explicit confirmation required");
+            return refuseCommand(
+              res,
+              400,
+              BLOCKED_CODES.confirmation,
+              `Command blocked (${actionName}): explicit confirmation required.`,
+              "explicit confirmation required",
+            );
           }
           const requestId =
             typeof action?.requestId === "string" && REQUEST_ID_RE.test(action.requestId)
@@ -649,9 +672,16 @@ export async function createHub({
                 await rememberRequest(requestId, "unknown").catch((ledgerError) => {
                   console.error("rv-hub command ledger save failed:", ledgerError);
                 });
+                const detail =
+                  error instanceof Error ? error.message : "unknown error";
+                await recordCommandFailure(
+                  actionName,
+                  detail,
+                  "adapter write failed",
+                );
                 return {
                   status: 502,
-                  error: `adapter command failed: ${error instanceof Error ? error.message : "unknown error"}; outcome may be unknown`,
+                  error: `adapter command failed: ${detail}; outcome may be unknown`,
                 };
               }
             }
@@ -660,6 +690,11 @@ export async function createHub({
               await rememberRequest(requestId, "applied");
             } catch (error) {
               console.error("rv-hub command ledger save failed:", error);
+              await recordCommandFailure(
+                actionName,
+                error instanceof Error ? error.message : "unknown error",
+                "command ledger failed",
+              );
               return {
                 status: 500,
                 error:
