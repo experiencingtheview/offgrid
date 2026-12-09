@@ -16,8 +16,13 @@ It then fetches the uncached ``/version`` record, compares every provenance
 field with the staged bundle, fetches the uncached page and ``SHA256SUMS``,
 requires the page's digest and every marked download link to name the signed
 artifact, requires the stable download link to redirect to that same file,
-checks that file's bounded cache headers, and hashes the live bytes against the
-signed digest.  No key is fetched and nothing from the ZIP is executed.
+checks that file's bounded cache headers, and downloads the live artifact to
+hash its bytes against the signed digest and release size.  The stable and
+artifact HEAD routes must both return their expected status, but HEAD proves
+availability only.  The page, checksum, redirect, and size rules come from
+``scripts.site_release_rules``.  The health probe uses the same rules.  Neither
+check treats an ETag as a byte proof.  No key is fetched and nothing from the
+ZIP is executed.
 
 Run this after deploying a staged bundle:
 
@@ -39,7 +44,6 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
-from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
@@ -48,64 +52,33 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from scripts import site_provenance, stage_site_release  # noqa: E402
+from scripts.site_release_rules import (  # noqa: E402
+    MIN_PAGE_DOWNLOADS,
+    REDIRECT_CODE,
+    ReleaseValidationError,
+    manifest_digest,
+    parse_page_release,
+    redirect_target,
+    require_artifact_size,
+    require_min_downloads,
+    require_zip_content_type,
+    resolve_page_links,
+)
 
 PRODUCTION_URL = "https://site-936361bbc8d4492da54f8727d27c6b06.freebuff.page"
 DEFAULT_BUNDLE = "build/site-release"
 ARTIFACT_NAME = site_provenance.STABLE_ARTIFACT
 ARTIFACT_CACHE_SECONDS = 300
-REDIRECT_CODE = 307
 MAX_VERSION_BYTES = 32 * 1024
 MAX_PAGE_BYTES = 512 * 1024
 MAX_MANIFEST_BYTES = 64 * 1024
 MAX_ARTIFACT_BYTES = 20 * 1024 * 1024
 CHUNK_BYTES = 1024 * 1024
 CACHE_DIRECTIVE_RE = re.compile(r"^(max-age|s-maxage)\s*=\s*(\d+)$")
-ARTIFACT_PATH_RE = re.compile(r"^/offgrid-portable(?:-[^/]+)?\.zip$")
-SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-MIN_PAGE_DOWNLOADS = 3
 
-
-class DeploymentCheckError(RuntimeError):
-    """The release, production state, or served bytes are inconsistent."""
-
-
-class _PageParser(HTMLParser):
-    """Collect anchors and release digest text with HTML attribute parsing."""
-
-    def __init__(self) -> None:
-        super().__init__(convert_charrefs=True)
-        self.anchors: List[Dict[str, str]] = []
-        self.digests: List[str] = []
-        self.duplicate_attributes: List[str] = []
-        self._digest_parts: Optional[List[str]] = None
-
-    def handle_starttag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
-        values: Dict[str, str] = {}
-        for name, value in attrs:
-            key = name.lower()
-            if key in values:
-                self.duplicate_attributes.append(key)
-            values[key] = value or ""
-        if tag.lower() == "a":
-            self.anchors.append(values)
-        if tag.lower() == "code" and "data-release-digest" in values:
-            self._digest_parts = []
-
-    def handle_data(self, data: str) -> None:
-        if self._digest_parts is not None:
-            self._digest_parts.append(data)
-
-    def handle_endtag(self, tag: str) -> None:
-        if tag.lower() == "code" and self._digest_parts is not None:
-            self.digests.append("".join(self._digest_parts).strip())
-            self._digest_parts = None
-
-
-def _parse_page(page: str) -> _PageParser:
-    parser = _PageParser()
-    parser.feed(page)
-    parser.close()
-    return parser
+# Kept as an alias for callers of this checker.  The rules module owns the
+# validation and its error type; both callers catch the same error.
+DeploymentCheckError = ReleaseValidationError
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -129,9 +102,10 @@ def _headers_of(message: Any) -> Dict[str, str]:
     }
 
 
-def _request(url: str, accept: str) -> urllib.request.Request:
+def _request(url: str, accept: str, method: str) -> urllib.request.Request:
     return urllib.request.Request(
         url,
+        method=method,
         headers={
             "accept": accept,
             "cache-control": "no-cache",
@@ -140,10 +114,28 @@ def _request(url: str, accept: str) -> urllib.request.Request:
     )
 
 
-def _open(url: str, *, accept: str, timeout: float) -> Any:
-    request = _request(url, accept)
+def _probe(
+    url: str, *, accept: str, method: str, timeout: float
+) -> Tuple[int, Dict[str, str]]:
+    """Return a status and headers without following a redirect."""
+    opener = urllib.request.build_opener(_NoRedirect)
     try:
-        return urllib.request.urlopen(request, timeout=timeout)
+        with opener.open(_request(url, accept, method), timeout=timeout) as response:
+            return int(getattr(response, "status", 0) or 0), _headers_of(response)
+    except urllib.error.HTTPError as exc:
+        status = int(exc.code or 0)
+        headers = _headers_of(exc)
+        exc.close()
+        return status, headers
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        raise DeploymentCheckError(f"could not fetch {url}: {exc}") from exc
+
+
+def _open(url: str, *, accept: str, timeout: float) -> Any:
+    try:
+        return urllib.request.urlopen(
+            _request(url, accept, "GET"), timeout=timeout
+        )
     except urllib.error.HTTPError as exc:
         raise DeploymentCheckError(f"{url}: HTTP {exc.code}") from exc
     except (urllib.error.URLError, OSError, ValueError) as exc:
@@ -167,49 +159,23 @@ def _fetch_bytes(
 
 def _redirect_target(url: str, timeout: float) -> Tuple[str, Dict[str, str]]:
     """Return the redirect target for *url* without following it."""
-    request = _request(url, "application/zip")
-    opener = urllib.request.build_opener(_NoRedirect)
-    status = 0
-    location = ""
-    headers: Dict[str, str] = {}
-    try:
-        with opener.open(request, timeout=timeout) as response:
-            status = int(getattr(response, "status", 0) or 0)
-            headers = _headers_of(response)
-            location = headers.get("location", "")
-    except urllib.error.HTTPError as exc:
-        status = int(exc.code or 0)
-        headers = _headers_of(exc)
-        location = headers.get("location", "")
-        exc.close()
-    except (urllib.error.URLError, OSError, ValueError) as exc:
-        raise DeploymentCheckError(f"could not fetch {url}: {exc}") from exc
-    if status != REDIRECT_CODE:
-        raise DeploymentCheckError(
-            f"{url}: expected a {REDIRECT_CODE} redirect to the digest-named "
-            f"artifact, got HTTP {status}"
-        )
-    if not location:
-        raise DeploymentCheckError(f"{url}: redirect has no Location header")
-    target = urllib.parse.urljoin(url, location)
-    parsed = urllib.parse.urlparse(target)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
-        raise DeploymentCheckError(
-            f"{url}: redirects to an unusable URL: {location!r}"
-        )
-    return target, headers
+    status, headers = _probe(
+        url, accept="application/zip", method="GET", timeout=timeout
+    )
+    return redirect_target(url, status, headers), headers
 
 
-def _artifact_digest(url: str, timeout: float) -> Tuple[str, Dict[str, str]]:
+def _artifact_digest(
+    url: str,
+    timeout: float,
+    *,
+    expected_size: int,
+) -> Tuple[str, Dict[str, str]]:
     digest = hashlib.sha256()
     total = 0
     with _open(url, accept="application/zip", timeout=timeout) as response:
         headers = _headers_of(response)
-        content_type = headers.get("content-type", "").lower()
-        if not content_type.startswith("application/zip"):
-            raise DeploymentCheckError(
-                f"{url}: expected application/zip, got {content_type or 'none'}"
-            )
+        require_zip_content_type(url, headers)
         for chunk in iter(lambda: response.read(CHUNK_BYTES), b""):
             total += len(chunk)
             if total > MAX_ARTIFACT_BYTES:
@@ -219,6 +185,7 @@ def _artifact_digest(url: str, timeout: float) -> Tuple[str, Dict[str, str]]:
             digest.update(chunk)
     if total == 0:
         raise DeploymentCheckError(f"{url}: artifact is empty")
+    require_artifact_size(total, expected_size, url)
     return digest.hexdigest(), headers
 
 
@@ -266,78 +233,6 @@ def _require_bounded_artifact_cache(
             )
 
 
-def _page_release(page: str, url: str) -> Tuple[str, List[str]]:
-    """Validate and return the page digest and marked download hrefs once.
-
-    The parser is deliberately shared by both checks: parsing twice could let
-    the digest and links be read from different interpretations of the page.
-    Duplicate attributes are rejected rather than resolved because browsers
-    use the first value while a simple mapping would keep the last.
-    """
-    parser = _parse_page(page)
-    if parser.duplicate_attributes:
-        raise DeploymentCheckError(
-            f"{url}: duplicate HTML attribute: {parser.duplicate_attributes[0]}"
-        )
-    if len(parser.digests) != 1:
-        raise DeploymentCheckError(
-            f"{url}: page must show exactly one release digest, "
-            f"got {len(parser.digests)}"
-        )
-    digest = parser.digests[0].lower()
-    if not SHA256_RE.fullmatch(digest):
-        raise DeploymentCheckError(f"{url}: page release digest is not a SHA-256")
-    marked: List[str] = []
-    unmarked: List[str] = []
-    for attrs in parser.anchors:
-        href = attrs.get("href", "").strip()
-        if "data-release-download" in attrs:
-            if not href:
-                raise DeploymentCheckError(f"{url}: marked download link has no href")
-            marked.append(href)
-            continue
-        path = (
-            urllib.parse.urlsplit(urllib.parse.urljoin(url, href)).path
-            if href
-            else ""
-        )
-        if "download" in attrs or ARTIFACT_PATH_RE.fullmatch(path):
-            unmarked.append(href or "link without href")
-    if unmarked:
-        raise DeploymentCheckError(
-            f"{url}: page has an unmarked download link: {unmarked[0]}"
-        )
-    return digest, marked
-
-
-def _manifest_digest(body: bytes, url: str) -> str:
-    try:
-        text = body.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise DeploymentCheckError(f"{url}: checksum file is not UTF-8") from exc
-    matches: List[str] = []
-    for line in text.splitlines():
-        parts = line.strip().split()
-        if not parts:
-            continue
-        names = [
-            part[1:] if part.startswith("*") else part
-            for part in parts[1:]
-        ]
-        if ARTIFACT_NAME not in names:
-            continue
-        if len(parts) != 2:
-            raise DeploymentCheckError(
-                f"{url}: malformed {ARTIFACT_NAME} checksum entry"
-            )
-        matches.append(parts[0])
-    if len(matches) != 1 or not SHA256_RE.fullmatch(matches[0]):
-        raise DeploymentCheckError(
-            f"{url}: checksum file must name exactly one SHA-256 for {ARTIFACT_NAME}"
-        )
-    return matches[0]
-
-
 def verify_bundle_release(
     bundle: Path,
     *,
@@ -368,7 +263,7 @@ def check_deployment(
     *,
     timeout: float = 20.0,
 ) -> Dict[str, Any]:
-    """Verify the signed bundle, page, checksums, redirect, cache and bytes."""
+    """Verify the signed bundle, page, checksums, redirect, cache and artifact."""
     try:
         want = site_provenance.validate(expected)
     except site_provenance.ProvenanceError as exc:
@@ -417,24 +312,19 @@ def check_deployment(
         page = page_payload.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise DeploymentCheckError(f"{page_url}: page is not UTF-8") from exc
-    page_digest, marked = _page_release(page, page_url)
+    page_digest, marked = parse_page_release(page, page_url)
     if page_digest != want["artifact_sha256"]:
         raise DeploymentCheckError(
             f"{page_url}: page digest {page_digest} does not match "
             f"{want['artifact_sha256']}"
         )
-    if len(marked) < MIN_PAGE_DOWNLOADS:
-        raise DeploymentCheckError(
-            f"{page_url}: expected at least {MIN_PAGE_DOWNLOADS} marked download "
-            f"links, got {len(marked)}"
-        )
-    for href in marked:
-        target = urllib.parse.urljoin(page_url, href)
+    for href, target in zip(marked, resolve_page_links(page_url, marked)):
         if target != expected_url:
             raise DeploymentCheckError(
                 f"{page_url}: download link {href} resolves to {target}, "
                 f"expected {expected_url}"
             )
+    require_min_downloads(page_url, marked, MIN_PAGE_DOWNLOADS)
 
     manifest_url = _endpoint(base_url, "SHA256SUMS")
     manifest_payload, manifest_headers = _fetch_bytes(
@@ -449,10 +339,10 @@ def check_deployment(
             f"{manifest_url}: expected text/plain, got {manifest_type or 'none'}"
         )
     _require_no_store(manifest_url, manifest_headers, "SHA256SUMS")
-    manifest_digest = _manifest_digest(manifest_payload, manifest_url)
-    if manifest_digest != want["artifact_sha256"]:
+    manifest_sha = manifest_digest(manifest_payload, manifest_url)
+    if manifest_sha != want["artifact_sha256"]:
         raise DeploymentCheckError(
-            f"{manifest_url}: digest {manifest_digest} does not match "
+            f"{manifest_url}: digest {manifest_sha} does not match "
             f"{want['artifact_sha256']}"
         )
 
@@ -463,13 +353,33 @@ def check_deployment(
         raise DeploymentCheckError(
             f"{stable_url}: redirects to {target}, expected {expected_url}"
         )
-    digest, artifact_headers = _artifact_digest(target, timeout)
-    _require_bounded_artifact_cache(target, artifact_headers)
+    stable_head_status, _ = _probe(
+        stable_url, accept="application/zip", method="HEAD", timeout=timeout
+    )
+    if stable_head_status != REDIRECT_CODE:
+        raise DeploymentCheckError(
+            f"{stable_url}: HEAD expected a {REDIRECT_CODE} redirect, "
+            f"got HTTP {stable_head_status}"
+        )
+
+    head_status, _ = _probe(
+        target, accept="application/zip", method="HEAD", timeout=timeout
+    )
+    if head_status != 200:
+        raise DeploymentCheckError(
+            f"{target}: HEAD returned HTTP {head_status}"
+        )
+    # HEAD is an availability check.  Always GET and hash the bytes: a cache
+    # validator is not proof that the artifact has the signed contents.
+    digest, artifact_headers = _artifact_digest(
+        target, timeout, expected_size=want["artifact_size"]
+    )
     if digest != want["artifact_sha256"]:
         raise DeploymentCheckError(
             f"{target}: artifact SHA-256 {digest} does not match "
             f"{want['artifact_sha256']}"
         )
+    _require_bounded_artifact_cache(target, artifact_headers)
 
     return {
         "ok": True,

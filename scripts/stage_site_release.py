@@ -248,6 +248,8 @@ def verify_bundle(
         raise SiteBundleError(f"deployment provenance failed: {exc}") from exc
     if deployment["artifact_sha256"] != report.artifact_sha256:
         raise SiteBundleError("deployment artifact digest does not match the release")
+    if deployment["artifact_size"] != report.artifact_size:
+        raise SiteBundleError("deployment artifact size does not match the release")
     check_upload_limits(bundle)
     return report, deployment
 
@@ -335,6 +337,7 @@ def stage_release(
             artifact_sha256=report.artifact_sha256,
             deploy_id=deploy_id or site_provenance.default_deploy_id(),
             deployed_at=deployed_at or site_provenance.utc_now(),
+            artifact_size=report.artifact_size,
         )
     except site_provenance.ProvenanceError as exc:
         raise SiteBundleError(f"deployment provenance failed: {exc}") from exc

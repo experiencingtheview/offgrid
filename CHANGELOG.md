@@ -104,9 +104,10 @@ All notable changes to OffGrid are recorded here.
   toggles it inside a chat.
 - Site deployments now carry provenance. The staged bundle writes
   `public/deployment.json` with the source commit, portable artifact SHA-256,
-  release deploy ID and UTC timestamp; the production Worker serves it from an
-  uncached `/version` endpoint. `scripts/check_site_deployment.py` compares
-  those fields and the live ZIP digest with the staged bundle after a deploy.
+  artifact size, release deploy ID and UTC timestamp; the production Worker
+  serves it from an uncached `/version` endpoint. Staging, `/version` and
+  `scripts/check_site_deployment.py` require the artifact size. The checker
+  requires HEAD availability, then always downloads and hashes the ZIP.
 - The site now publishes the portable ZIP under its SHA-256 as
   `offgrid-portable-<sha256>.zip` and serves that file with a short, bounded
   cache. `/offgrid-portable.zip` is an uncached compatibility redirect to the
@@ -115,11 +116,29 @@ All notable changes to OffGrid are recorded here.
   before a deploy gets `410` from the origin instead of receiving a different
   build. The stable URL remains "latest" and is not covered by that page
   binding. A missing or ambiguous manifest, or a missing current ZIP, makes the
-  page and stable link fail closed with `503`. The Worker hashes the live ZIP
-  bytes before serving them, so a correctly named but corrupt asset returns
-  `503` instead of mismatched bytes. The post-deploy checker verifies the page
-  digest and links, `SHA256SUMS`, the redirect target, the bounded cache and the
-  live bytes against the signed digest.
+  page and stable link fail closed with `503`. The Worker uses HEAD for
+  availability only and hashes GET bytes before serving them, so a correctly
+  named but corrupt asset returns `503` instead of mismatched bytes. The
+  post-deploy checker verifies the page digest and links, `SHA256SUMS`, the
+  redirect target and the bounded cache; it requires the stable and artifact
+  HEAD routes to succeed, then hashes the 5.1 MB ZIP against the signed digest
+  and size. It does not use ETag or HEAD metadata as a byte proof. The Worker
+  now emits one JSON log metric only when
+  the page or stable redirect fails, and adds a safe `x-offgrid-reason` header
+  to the 503 response. `scripts/alert_site_health.py` is a single post-deploy
+  synthetic probe. It records page/stable GET and HEAD status, page/stable 503
+  counts, and validator match/mismatch, including the artifact HEAD size and ZIP
+  content type when the release publishes them. It checks that every page
+  download link names the expected artifact, and reports a partial validator as
+  `null` when a published check cannot complete. It exits non-zero on an alert.
+  The probe and the signed checker now share one set of page digest, checksum,
+  redirect, and artifact-size rules. Neither uses an ETag as a byte proof; the
+  checker still hashes the ZIP.
+  The `Post-deploy site health` workflow runs the probe from a successful
+  deployment status or a `site-deployed` repository event, accepts only the
+  production origin, requires a complete validator match, fails the CI job on
+  an alert, and keeps the JSON evidence. It does not add multi-region
+  monitoring.
 - Added `scripts/benchmark_site_download.mjs`, a runnable benchmark for the
   portable ZIP's SHA-256 route. It records the archive size, median CPU,
   fastest and slowest samples, CPU budget and safety reserve. The default run

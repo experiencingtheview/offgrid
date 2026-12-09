@@ -3,8 +3,10 @@
 
 The record is intentionally small.  It binds a deployed site bundle to the
 source commit, the exact portable artifact, the release workflow run that
-produced the bundle, and the time that bundle was staged.  It is written into
-the site's public assets as ``deployment.json`` and served by ``/version``.
+produced the bundle, and the time that bundle was staged.  The required
+``artifact_size`` lets the checker reject a wrong-sized ZIP.
+It is written into the site's public assets as ``deployment.json`` and served
+by ``/version``.
 
 The record is not a signature.  The artifact and its signed release manifest are
 verified separately; this record lets a post-deploy check prove that production
@@ -28,7 +30,14 @@ COMMIT_RE = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 DEPLOY_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 TIMESTAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
-FIELDS = ("schema", "commit", "artifact_sha256", "deploy_id", "deployed_at")
+FIELDS = (
+    "schema",
+    "commit",
+    "artifact_sha256",
+    "artifact_size",
+    "deploy_id",
+    "deployed_at",
+)
 
 
 class ProvenanceError(ValueError):
@@ -65,13 +74,19 @@ def default_deploy_id() -> str:
     return os.environ.get("DEPLOY_ID", "").strip() or "local"
 
 
+def valid_artifact_size(value: Any) -> bool:
+    """True for the positive integer size required by the release record."""
+    return not isinstance(value, bool) and isinstance(value, int) and value > 0
+
+
 def build(
     *,
     commit: str,
     artifact_sha256: str,
+    artifact_size: int,
     deploy_id: str,
     deployed_at: str,
-) -> Dict[str, str]:
+) -> Dict[str, Any]:
     """Build and validate a provenance record."""
     commit_text = str(commit).strip().lower()
     if not COMMIT_RE.fullmatch(commit_text):
@@ -86,16 +101,19 @@ def build(
         raise ProvenanceError(
             "deploy_id must be a short identifier using letters, digits, . _ : or -"
         )
+    if not valid_artifact_size(artifact_size):
+        raise ProvenanceError("artifact_size must be a positive integer")
     return {
         "schema": SCHEMA,
         "commit": commit_text,
         "artifact_sha256": digest,
+        "artifact_size": artifact_size,
         "deploy_id": identifier,
         "deployed_at": normalise_timestamp(deployed_at),
     }
 
 
-def validate(record: Any) -> Dict[str, str]:
+def validate(record: Any) -> Dict[str, Any]:
     """Validate a record and return its canonical required fields."""
     if not isinstance(record, Mapping):
         raise ProvenanceError("deployment provenance must be an object")
@@ -111,12 +129,13 @@ def validate(record: Any) -> Dict[str, str]:
     return build(
         commit=record["commit"],
         artifact_sha256=record["artifact_sha256"],
+        artifact_size=record["artifact_size"],
         deploy_id=record["deploy_id"],
         deployed_at=record["deployed_at"],
     )
 
 
-def read_deployment(path: Path) -> Dict[str, str]:
+def read_deployment(path: Path) -> Dict[str, Any]:
     """Read and validate a provenance JSON file."""
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
@@ -140,7 +159,7 @@ def is_artifact(name: str) -> bool:
 
 
 def compare(expected: Mapping[str, Any], actual: Mapping[str, Any]) -> None:
-    """Raise if the two provenance records disagree on any required field."""
+    """Raise if any required provenance field disagrees."""
     want = validate(expected)
     got = validate(actual)
     problems = [

@@ -290,7 +290,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("AbortSignal.timeout", worker)
         # The injection has to happen before the page is returned.
         self.assertLess(
-            worker.index("publishedArtifact(env, url)"),
+            worker.index("verifiedRelease(request, env, url, failure)"),
             worker.index("withRelease(page, artifact)"),
         )
         self.assertIn("RELEASE_DOWNLOAD_TOKEN", worker)

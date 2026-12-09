@@ -64,8 +64,25 @@ function methodNotAllowed() {
   return textResponse("Method not allowed\n", 405, { allow: "GET, HEAD" });
 }
 
-function downloadUnavailable() {
-  return textResponse("Portable download unavailable\n", 503);
+function downloadUnavailable(reason = "unavailable") {
+  return textResponse("Portable download unavailable\n", 503, {
+    "x-offgrid-reason": reason,
+  });
+}
+
+// Lean production signal: one JSON log line only when the page or stable
+// entry point fails.  There is no metrics service or per-request counter;
+// Cloudflare's request logs are the metric stream.
+function siteUnavailable(route, reason) {
+  console.log(
+    JSON.stringify({
+      metric: "offgrid.site_download",
+      route,
+      status: 503,
+      reason,
+    })
+  );
+  return downloadUnavailable(reason);
 }
 
 function notFound() {
@@ -122,7 +139,11 @@ function canonicalTimestamp(value) {
 // closed instead of advertising a download the release record cannot
 // substantiate.  The page's digest-bound links, not this redirect alone, keep a
 // page and its click on one release.
-async function publishedArtifact(env, url) {
+async function publishedArtifact(env, url, failure) {
+  const reject = (reason) => {
+    failure.reason = reason;
+    return null;
+  };
   try {
     const response = await env.ASSETS.fetch(
       new Request(new URL(DIGEST_ASSET, url).toString(), {
@@ -131,7 +152,7 @@ async function publishedArtifact(env, url) {
       })
     );
     if (!response.ok) {
-      return null;
+      return reject("manifest_unavailable");
     }
     let found = null;
     for (const line of (await response.text()).split("\n")) {
@@ -142,24 +163,24 @@ async function publishedArtifact(env, url) {
       }
       if (parts.length !== 2 || !/^[0-9a-f]{64}$/.test(parts[0])) {
         // A stable entry with extra fields or a bad digest is malformed.
-        return null;
+        return reject("manifest_invalid");
       }
       // A manifest that names the stable file more than once is ambiguous:
       // the page and the checker could resolve different releases.
       if (found) {
-        return null;
+        return reject("manifest_invalid");
       }
       found = { name: artifactName(parts[0]), digest: parts[0] };
     }
     if (!found) {
-      return null;
+      return reject("manifest_invalid");
     }
     // The page and redirect use SHA256SUMS as their release record, while
     // /version uses deployment.json.  A partial deploy must not serve one
     // release's page or redirect beside another release's provenance.
     const deployment = await deploymentVersion(env, url);
     if (!deployment || deployment.artifact_sha256 !== found.digest) {
-      return null;
+      return reject("provenance_mismatch");
     }
     // Do not advertise a digest whose current file is absent.  A HEAD keeps
     // this cheap and fails closed before a visitor sees a dead download.  The
@@ -171,30 +192,75 @@ async function publishedArtifact(env, url) {
         signal: AbortSignal.timeout(ASSET_TIMEOUT_MS),
       })
     );
-    return asset.ok ? found : null;
+    if (!asset.ok) {
+      return reject("artifact_missing");
+    }
+    return { ...found, asset };
   } catch {
     // A download that cannot be described must not be served unverified.
   }
-  return null;
+  return reject("asset_error");
 }
 
-// Serve the current, content-addressed artifact.  The caller has already
-// checked the requested digest against the current manifest.  Hash the live
-// bytes before streaming them: a correctly named asset can still be partial or
-// corrupt.  A short cache is safe only after the bytes match the digest.
-async function serveArtifact(request, env, url, path, artifact) {
+// GET proves the bytes before a page or redirect advertises them.  A HEAD has
+// no body to hash, so it checks availability only; the ZIP GET remains the
+// integrity gate.
+async function verifiedRelease(request, env, url, failure) {
+  const artifact = await publishedArtifact(env, url, failure);
+  if (!artifact) {
+    return null;
+  }
+  if (
+    request.method !== "HEAD" &&
+    !(await artifactBytesMatch(env, url, artifact))
+  ) {
+    failure.reason = "validator_mismatch";
+    return null;
+  }
+  return artifact;
+}
+
+async function readArtifact(env, url, path) {
   try {
-    const asset = await env.ASSETS.fetch(
+    const response = await env.ASSETS.fetch(
       new Request(new URL(path, url).toString(), {
         headers: { accept: "application/zip" },
         signal: AbortSignal.timeout(ASSET_TIMEOUT_MS),
       })
     );
-    if (!asset.ok) {
-      return downloadUnavailable();
+    if (!response.ok) {
+      return null;
     }
-    const body = await asset.arrayBuffer();
-    if ((await sha256Hex(body)) !== artifact.digest) {
+    return { response, body: await response.arrayBuffer() };
+  } catch {
+    return null;
+  }
+}
+
+async function artifactBytesMatch(env, url, artifact) {
+  const read = await readArtifact(env, url, `/${artifact.name}`);
+  return Boolean(read) && (await sha256Hex(read.body)) === artifact.digest;
+}
+
+// Serve the current, content-addressed artifact.  GET hashes the live bytes
+// before streaming them: a correctly named asset can still be partial or
+// corrupt.  HEAD returns availability headers only and never reads the ZIP.
+async function serveArtifact(request, env, url, path, artifact) {
+  try {
+    let asset = artifact.asset;
+    let body = null;
+    if (request.method !== "HEAD") {
+      const read = await readArtifact(env, url, path);
+      if (!read) {
+        return downloadUnavailable();
+      }
+      asset = read.response;
+      body = read.body;
+      if ((await sha256Hex(body)) !== artifact.digest) {
+        return downloadUnavailable();
+      }
+    }
+    if (!asset.ok) {
       return downloadUnavailable();
     }
     const headers = new Headers(asset.headers);
@@ -206,7 +272,15 @@ async function serveArtifact(request, env, url, path, artifact) {
     headers.set("cdn-cache-control", `public, max-age=${ARTIFACT_CACHE_SECONDS}`);
     headers.set("x-content-type-options", "nosniff");
     headers.set("referrer-policy", "strict-origin-when-cross-origin");
-    return new Response(request.method === "HEAD" ? null : body, {
+    if (request.method === "HEAD") {
+      // HEAD checks availability only; do not read the ZIP to return headers.
+      return new Response(null, {
+        status: asset.status,
+        statusText: asset.statusText,
+        headers,
+      });
+    }
+    return new Response(body, {
       status: asset.status,
       statusText: asset.statusText,
       headers,
@@ -245,7 +319,9 @@ async function deploymentVersion(env, url) {
       !COMMIT_RE.test(data.commit) ||
       !SHA256_RE.test(data.artifact_sha256) ||
       !DEPLOY_ID_RE.test(data.deploy_id) ||
-      !canonicalTimestamp(data.deployed_at)
+      !canonicalTimestamp(data.deployed_at) ||
+      !Number.isSafeInteger(data.artifact_size) ||
+      data.artifact_size <= 0
     ) {
       return null;
     }
@@ -359,9 +435,10 @@ export default {
       if (request.method !== "GET" && request.method !== "HEAD") {
         return methodNotAllowed();
       }
-      const artifact = await publishedArtifact(env, url);
+      const failure = {};
+      const artifact = await verifiedRelease(request, env, url, failure);
       if (!artifact) {
-        return downloadUnavailable();
+        return siteUnavailable("stable", failure.reason || "release_unavailable");
       }
       // Never cache the redirect: the next deployment publishes a new digest,
       // and the stable name has to resolve to it immediately.
@@ -380,9 +457,13 @@ export default {
       if (request.method !== "GET" && request.method !== "HEAD") {
         return methodNotAllowed();
       }
-      const artifact = await publishedArtifact(env, url);
+      // GET hashes the body in serveArtifact.  HEAD checks availability only.
+      const failure = {};
+      const artifact = await publishedArtifact(env, url, failure);
       if (!artifact) {
-        return downloadUnavailable();
+        // The requested lean metric covers the page and stable entry points.
+        // The artifact URL still fails closed and reports its reason.
+        return downloadUnavailable(failure.reason || "release_unavailable");
       }
       // Only the manifest's current digest is servable.  A page from before a
       // deploy carries the old digest and must fail closed, not receive bytes
@@ -399,9 +480,11 @@ export default {
       }
       // Read the manifest on every render, including HEAD, so a missing or
       // ambiguous artifact cannot answer 200 with a page that has dead links.
-      const artifact = await publishedArtifact(env, url);
+      // A HEAD uses release metadata; GET can hash the ZIP body.
+      const failure = {};
+      const artifact = await verifiedRelease(request, env, url, failure);
       if (!artifact) {
-        return downloadUnavailable();
+        return siteUnavailable("page", failure.reason || "release_unavailable");
       }
       // A cached page would keep showing the previous deployment's digest and
       // digest-bound links.  The route owns the fail-closed decision; the
@@ -409,7 +492,7 @@ export default {
       // validation so its status matches GET for a malformed page.
       const rendered = withRelease(page, artifact);
       if (!rendered) {
-        return downloadUnavailable();
+        return siteUnavailable("page", "page_invalid");
       }
       if (request.method === "HEAD") {
         return new Response(null, { headers: HTML_HEADERS });

@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { loadWorker as loadWorkerWithPage } from "../scripts/site_worker_harness.mjs";
 
 function check(condition, message) {
   if (!condition) {
@@ -22,24 +23,7 @@ check(
   "index.html has exactly three download tokens",
 );
 
-async function loadWorker(page = pageHtml) {
-  let source = await readFile(
-    new URL("../site-worker.js", import.meta.url),
-    "utf8",
-  );
-  source = source.replace(/\r\n?/g, "\n");
-  source = source.replace(
-    'import page from "./index.html";\nimport ciBadge from "./ci-badge/worker.js";\n',
-    `const page = ${JSON.stringify(page)};\n` +
-      'const ciBadge = { fetch: () => new Response("badge") };\n',
-  );
-  source = source.replace("export default {", "const worker = {");
-  source += "\nexport default worker;\n";
-  const moduleUrl =
-    "data:text/javascript;base64," + Buffer.from(source).toString("base64");
-  return (await import(moduleUrl)).default;
-}
-
+const loadWorker = (page = pageHtml) => loadWorkerWithPage(page);
 const worker = await loadWorker();
 
 async function sha256Hex(data) {
@@ -55,10 +39,14 @@ const digest = await sha256Hex(artifactBytes);
 const second = await sha256Hex(secondBytes);
 const artifactName = `offgrid-portable-${digest}.zip`;
 const secondName = `offgrid-portable-${second}.zip`;
+const corruptBytes = new Uint8Array(artifactBytes);
+corruptBytes[corruptBytes.length - 1] ^= 0xff;
+
 const record = (overrides = {}) => ({
   schema: "offgrid.site-deployment/1",
   commit: "b".repeat(40),
   artifact_sha256: digest,
+  artifact_size: artifactBytes.byteLength,
   deploy_id: "run-1",
   deployed_at: "2026-12-08T12:00:00Z",
   ...overrides,
@@ -70,7 +58,9 @@ function envFor(
   currentName = artifactName,
   currentBytes = artifactBytes,
 ) {
+  const stats = { bodyReads: 0, headBodyReads: 0 };
   return {
+    stats,
     ASSETS: {
       fetch: async (request) => {
         const path = new URL(request.url).pathname;
@@ -81,7 +71,33 @@ function envFor(
           return new Response(`${current}  offgrid-portable.zip\n`);
         }
         if (path === `/${currentName}`) {
-          return new Response(currentBytes);
+          const headers = {
+            etag: `"${current.slice(0, 32)}"`,
+            "content-length": String(currentBytes.byteLength),
+          };
+          if (request.method === "HEAD") {
+            // A HEAD response has no body in production.  Expose a counted
+            // stream anyway so an accidental body read is visible.
+            let sent = false;
+            const body = new ReadableStream(
+              {
+                pull(controller) {
+                  if (sent) {
+                    controller.close();
+                    return;
+                  }
+                  sent = true;
+                  stats.headBodyReads += 1;
+                  controller.enqueue(currentBytes);
+                  controller.close();
+                },
+              },
+              { highWaterMark: 0 },
+            );
+            return new Response(body, { headers });
+          }
+          stats.bodyReads += 1;
+          return new Response(currentBytes, { headers });
         }
         if (path === "/") {
           return new Response(pageHtml);
@@ -99,10 +115,27 @@ async function call(path, method = "GET", env = envFor(record())) {
 const cases = [
   ["valid record", record(), 200],
   ["malformed commit", record({ commit: "bad" }), 503],
-  ["impossible calendar date", record({ deployed_at: "2026-99-99T99:99:99Z" }), 503],
-  ["nonexistent calendar day", record({ deployed_at: "2026-02-30T12:00:00Z" }), 503],
-  ["offset timestamp", record({ deployed_at: "2026-12-08T12:00:00+00:00" }), 503],
+  [
+    "impossible calendar date",
+    record({ deployed_at: "2026-99-99T99:99:99Z" }),
+    503,
+  ],
+  [
+    "nonexistent calendar day",
+    record({ deployed_at: "2026-02-30T12:00:00Z" }),
+    503,
+  ],
+  [
+    "offset timestamp",
+    record({ deployed_at: "2026-12-08T12:00:00+00:00" }),
+    503,
+  ],
   ["year zero", record({ deployed_at: "0000-01-01T00:00:00Z" }), 503],
+  ["missing deploy id", record({ deploy_id: undefined }), 503],
+  ["missing artifact size", record({ artifact_size: undefined }), 503],
+  ["zero artifact size", record({ artifact_size: 0 }), 503],
+  ["negative artifact size", record({ artifact_size: -1 }), 503],
+  ["string artifact size", record({ artifact_size: "3" }), 503],
 ];
 for (const [label, value, expected] of cases) {
   const response = await worker.fetch(
@@ -117,7 +150,10 @@ for (const [label, value, expected] of cases) {
 const version = await call("/version");
 check(version.status === 200, "valid /version status");
 check((await version.json()).commit === "b".repeat(40), "valid /version body");
-check(version.headers.get("cache-control") === "no-store", "/version cache-control");
+check(
+  version.headers.get("cache-control") === "no-store",
+  "/version cache-control",
+);
 check(
   version.headers.get("cdn-cache-control") === "no-store",
   "/version cdn-cache-control",
@@ -126,11 +162,11 @@ check(
 const checksums = await call("/SHA256SUMS");
 check(checksums.status === 200, "/SHA256SUMS status");
 check((await checksums.text()).startsWith(digest), "/SHA256SUMS body");
-check(checksums.headers.get("cache-control") === "no-store", "/SHA256SUMS cache");
+check(
+  checksums.headers.get("cache-control") === "no-store",
+  "/SHA256SUMS cache",
+);
 
-// A hung or throwing asset must not turn the direct checksum route into an
-// unhandled failure.  The page and redirect already fail closed through the
-// same timed asset read.
 const failingChecksums = envFor(record());
 const failingChecksumsFetch = failingChecksums.ASSETS.fetch;
 failingChecksums.ASSETS.fetch = async (request) => {
@@ -225,6 +261,16 @@ const missingAssetDownload = await call(
   missingAsset,
 );
 check(missingAssetDownload.status === 503, "missing current asset is not served");
+const missingAssetHead = await call(
+  `/${artifactName}`,
+  "HEAD",
+  missingAsset,
+);
+check(missingAssetHead.status === 503, "missing current asset HEAD fails closed");
+check(
+  missingAsset.stats.bodyReads === 0 && missingAsset.stats.headBodyReads === 0,
+  "missing current asset HEAD does not read the ZIP",
+);
 
 const failingStatic = envFor(record());
 const failingStaticFetch = failingStatic.ASSETS.fetch;
@@ -244,12 +290,17 @@ check(staticFailure.headers.get("cache-control") === "no-store", "static failure
 
 const page = await call("/");
 const pageText = await page.text();
-const pageHead = await call("/", "HEAD");
+const pageHeadEnv = envFor(record());
+const pageHead = await call("/", "HEAD", pageHeadEnv);
 check(pageHead.status === 200, "page HEAD status");
 check(pageHead.body === null, "page HEAD body");
 check(
   pageHead.headers.get("cache-control") === "no-store",
   "page HEAD cache-control",
+);
+check(
+  pageHeadEnv.stats.bodyReads === 0 && pageHeadEnv.stats.headBodyReads === 0,
+  "page HEAD reads no ZIP bytes",
 );
 const pageDigest = pageText.match(/data-release-digest>([0-9a-f]{64})</)?.[1];
 check(pageDigest === digest, "page renders the current digest");
@@ -273,6 +324,81 @@ check(redirect.status === 307, "stable redirect status");
 check(redirect.headers.get("location") === `/${artifactName}`, "stable redirect target");
 check(redirect.headers.get("cache-control") === "no-store", "redirect cache");
 
+const corruptPageEnv = envFor(record(), digest, artifactName, corruptBytes);
+const corruptPage = await call("/", "GET", corruptPageEnv);
+check(corruptPage.status === 503, "wrong artifact bytes fail page closed");
+check(corruptPage.headers.get("cache-control") === "no-store", "corrupt page cache");
+check(corruptPageEnv.stats.bodyReads === 1, "corrupt page reads the ZIP");
+const corruptRedirect = await call(
+  "/offgrid-portable.zip",
+  "GET",
+  corruptPageEnv,
+);
+check(
+  corruptRedirect.status === 503,
+  "wrong artifact bytes fail stable redirect closed",
+);
+check(
+  corruptPageEnv.stats.bodyReads === 2,
+  "corrupt stable redirect also hashes the ZIP",
+);
+for (const path of ["/", "/offgrid-portable.zip"]) {
+  const response = await call(path, "HEAD", corruptPageEnv);
+  check(
+    response.status === (path === "/" ? 200 : 307),
+    `HEAD ${path} checks availability only`,
+  );
+}
+check(
+  corruptPageEnv.stats.bodyReads === 2,
+  "HEAD checks do not read the ZIP",
+);
+
+const metricLines = [];
+const originalConsoleLog = console.log;
+console.log = (line) => {
+  try {
+    const event = JSON.parse(line);
+    if (event.metric === "offgrid.site_download") {
+      metricLines.push(event);
+    }
+  } catch {
+    // Keep unrelated Worker logging out of the assertion.
+  }
+};
+let metricPage;
+let metricStable;
+try {
+  metricPage = await call("/", "GET", corruptPageEnv);
+  metricStable = await call("/offgrid-portable.zip", "GET", corruptPageEnv);
+} finally {
+  console.log = originalConsoleLog;
+}
+check(metricPage.status === 503, "metric page remains fail-closed");
+check(metricStable.status === 503, "metric stable remains fail-closed");
+check(
+  metricPage.headers.get("x-offgrid-reason") === "validator_mismatch",
+  "metric page carries the validator reason",
+);
+check(
+  metricLines.some(
+    (event) =>
+      event.route === "page" &&
+      event.status === 503 &&
+      event.reason === "validator_mismatch",
+  ),
+  "page validator mismatch metric",
+);
+check(
+  metricLines.some(
+    (event) =>
+      event.route === "stable" &&
+      event.status === 503 &&
+      event.reason === "validator_mismatch",
+  ),
+  "stable validator mismatch metric",
+);
+
 const artifact = await call(`/${artifactName}`);
 check(artifact.status === 200, "artifact status");
 check(
@@ -282,31 +408,39 @@ check(
 check(artifact.headers.get("content-type") === "application/zip", "artifact type");
 check((await artifact.arrayBuffer()).byteLength === 3, "artifact body");
 
-const head = await call(`/${artifactName}`, "HEAD");
-check(head.status === 200 && head.body === null, "artifact HEAD");
-
-// A correctly named asset can still contain the wrong bytes.  Keep the same
-// length and corrupt the last byte so this proves the Worker hashes the whole
-// body, not just a prefix or metadata.
-const corruptBytes = new Uint8Array(artifactBytes);
-corruptBytes[corruptBytes.length - 1] ^= 0xff;
-const corruptAsset = envFor(record(), digest, artifactName, corruptBytes);
-for (const method of ["GET", "HEAD"]) {
-  const corrupt = await call(`/${artifactName}`, method, corruptAsset);
-  check(corrupt.status === 503, `wrong artifact bytes fail closed for ${method}`);
-  check(
-    corrupt.headers.get("cache-control") === "no-store",
-    `wrong artifact bytes are uncached for ${method}`,
-  );
-}
-const corruptGet = await call(`/${artifactName}`, "GET", corruptAsset);
+const headEnv = envFor(record());
+const artifactHead = await call(`/${artifactName}`, "HEAD", headEnv);
 check(
-  (await corruptGet.text()) === "Portable download unavailable\n",
-  "wrong artifact bytes return the fixed unavailable response",
+  artifactHead.status === 200 && artifactHead.body === null,
+  "artifact HEAD status",
+);
+check(
+  artifactHead.headers.get("content-type") === "application/zip",
+  "artifact HEAD type",
+);
+check(
+  headEnv.stats.bodyReads === 0 && headEnv.stats.headBodyReads === 0,
+  "artifact HEAD reads no ZIP bytes",
 );
 
-// Encoded and repeated-slash spellings must not fall through to the asset
-// handler without the same byte check.
+const corruptAsset = envFor(record(), digest, artifactName, corruptBytes);
+const corruptHead = await call(`/${artifactName}`, "HEAD", corruptAsset);
+check(
+  corruptHead.status === 200 && corruptHead.body === null,
+  "artifact HEAD reports availability, not unread bytes",
+);
+check(
+  corruptAsset.stats.bodyReads === 0 && corruptAsset.stats.headBodyReads === 0,
+  "corrupt artifact HEAD does not read the ZIP",
+);
+const corruptGet = await call(`/${artifactName}`, "GET", corruptAsset);
+check(corruptGet.status === 503, "corrupt artifact GET fails closed");
+check(
+  (await corruptGet.text()) === "Portable download unavailable\n",
+  "corrupt artifact GET returns the fixed unavailable response",
+);
+check(corruptAsset.stats.bodyReads === 1, "corrupt artifact GET hashes the ZIP");
+
 const encodedArtifactPath = `/${artifactName.replace(/^o/, "%6f")}`;
 const encodedSlashArtifactPath = `/%2f${artifactName}`;
 const repeatedSlashArtifactPath = `//${artifactName}`;
@@ -317,20 +451,13 @@ for (const [label, path] of [
   ["repeated-slash", repeatedSlashArtifactPath],
   ["trailing-slash", trailingSlashArtifactPath],
 ]) {
-  for (const method of ["GET", "HEAD"]) {
-    const corrupt = await call(path, method, corruptAsset);
-    check(
-      corrupt.status === 503,
-      `${label} wrong artifact bytes fail closed for ${method}`,
-    );
-  }
+  const response = await call(path, "GET", corruptAsset);
+  check(response.status === 503, `${label} wrong artifact bytes fail closed`);
 }
 
 const post = await call("/version", "POST");
 check(post.status === 405, "POST /version");
 
-// A page from before a deploy still carries the old digest.  Its click must
-// fail closed rather than receive the new release's bytes.
 const afterDeploy = envFor(
   record({ artifact_sha256: second }),
   second,
@@ -348,7 +475,6 @@ check(
   "stable redirect follows the new manifest",
 );
 
-// A page must not advertise one release while /version describes another.
 const mismatchedVersion = envFor(
   record({ artifact_sha256: second }),
   digest,
@@ -366,8 +492,55 @@ check(
   "page/version mismatch fails the stable redirect closed",
 );
 
-// The renderer must reject missing or duplicated release tokens for both GET
-// and HEAD instead of serving a partially rewritten page.
+const siteChecksums = await readFile(
+  new URL("../public/SHA256SUMS", import.meta.url),
+  "utf8",
+);
+const publishedDigest = /^([0-9a-f]{64})  offgrid-portable\.zip$/m.exec(
+  siteChecksums,
+)?.[1];
+check(publishedDigest, "public/SHA256SUMS names the release ZIP");
+const largeBytes = new Uint8Array(
+  await readFile(
+    new URL(`../public/offgrid-portable-${publishedDigest}.zip`, import.meta.url),
+  ),
+);
+check(
+  largeBytes.byteLength > 5 * 1024 * 1024,
+  "the real release archive is over 5 MiB",
+);
+const largeDigest = await sha256Hex(largeBytes);
+check(largeDigest === publishedDigest, "the real release archive matches its digest");
+const largeName = `offgrid-portable-${largeDigest}.zip`;
+const largeEnv = envFor(
+  record({ artifact_sha256: largeDigest, artifact_size: largeBytes.byteLength }),
+  largeDigest,
+  largeName,
+  largeBytes,
+);
+const largePage = await call("/", "GET", largeEnv);
+check(largePage.status === 200, "real archive page status");
+check(largeEnv.stats.bodyReads === 1, "real archive page hashes the ZIP");
+const largeRedirect = await call("/offgrid-portable.zip", "GET", largeEnv);
+check(largeRedirect.status === 307, "real archive redirect status");
+check(largeEnv.stats.bodyReads === 2, "real archive redirect hashes the ZIP");
+const largeHeadEnv = envFor(
+  record({ artifact_sha256: largeDigest, artifact_size: largeBytes.byteLength }),
+  largeDigest,
+  largeName,
+  largeBytes,
+);
+const largeHead = await call(`/${largeName}`, "HEAD", largeHeadEnv);
+check(
+  largeHead.status === 200 && largeHead.body === null,
+  "real archive artifact HEAD status",
+);
+check(
+  largeHeadEnv.stats.bodyReads === 0 &&
+    largeHeadEnv.stats.headBodyReads === 0,
+  "real archive artifact HEAD reads no bytes",
+);
+
 async function checkTokenFailure(worker, label) {
   for (const method of ["GET", "HEAD"]) {
     const response = await worker.fetch(
