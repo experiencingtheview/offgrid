@@ -780,7 +780,16 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: windows-python-runtime
-          path: .downloads
+          path: .runtime-cache
+      - name: Place the pinned Python runtime
+        shell: pwsh
+        run: |
+          $source = Get-ChildItem -LiteralPath .runtime-cache -Recurse -Filter python-runtime.tar.gz -File | Select-Object -First 1
+          if (-not $source) { throw "runtime archive was not downloaded" }
+          New-Item -ItemType Directory -Force -Path .downloads | Out-Null
+          Copy-Item -LiteralPath $source.FullName -Destination .downloads/python-runtime.tar.gz -Force
+          $hash = (Get-FileHash -LiteralPath .downloads/python-runtime.tar.gz -Algorithm SHA256).Hash.ToLowerInvariant()
+          Write-Host "runtime archive SHA-256: $hash"
       - name: Hide system Python and run OffGrid.bat
         shell: pwsh
         run: ./tests/windows_easy_smoke.ps1 -TimeoutSeconds 900
