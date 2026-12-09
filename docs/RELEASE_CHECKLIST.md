@@ -189,8 +189,9 @@ git push origin "$TAG"
 - [ ] The workflow stages `build/site-release` from the same signed `dist/`
   artifact, verifies the copied ZIP, manifest, signature and `SHA256SUMS`,
   stores the ZIP under its digest as `public/offgrid-portable-<sha256>.zip`,
-  and writes `public/deployment.json` with the commit, artifact digest, deploy
-  ID and timestamp. It uploads the bundle as the `offgrid-site-release` artifact.
+  and writes `public/deployment.json` with the commit, artifact digest, ZIP
+  size, deploy ID and timestamp. It uploads the bundle
+  as the `offgrid-site-release` artifact.
   It does **not** run a production site deploy.
 - [ ] Re-running the workflow with an existing tag replaces the asset in place
   and refreshes the notes on the release.
@@ -226,7 +227,28 @@ does not deploy the site; that remains a separate review decision.
    7.85 ms, only 0.15 ms below the 8 ms ceiling.
 
 4. Deploy the bundle's `deploy.json` with the Freebuff Sites production flow.
-5. Run the post-deploy check against production:
+5. Dispatch the `Post-deploy site health` workflow from the deploy process.
+   Send a `repository_dispatch` event named `site-deployed` with the deployed
+   URL in `client_payload.url`, or let a successful GitHub deployment status
+   start it. A failed page, stable, or validator check fails that CI job. Do
+   not mark the deploy complete until it passes. If the deploy process cannot
+   dispatch it, run the same probe locally as a fallback:
+
+   ```console
+   python3 scripts/alert_site_health.py --require-validator --json --output build/site-health.json
+   ```
+
+   The workflow uses the production origin, records the page and stable GET/HEAD
+   statuses, page/stable 503 counts, and validator match/mismatch, including the
+   artifact HEAD size and ZIP content type when the release publishes them. It
+   exits non-zero for a 503, an unexpected status, or a page, page-link,
+   stable-target, checksum, size, or content-type mismatch. It also exits
+   non-zero when `validator_match` is not true, so a partial check such as an
+   edge HEAD without `Content-Length` cannot pass. The probe and the signed
+   checker share the page digest, checksum, redirect, and size rules. Neither
+   uses an ETag as a byte proof. This is one probe; it does not add multi-region
+   monitoring. The signed checker in the next step remains the byte-level gate.
+6. Run the post-deploy check against production:
 
    ```console
    python3 scripts/check_site_deployment.py \
@@ -242,19 +264,23 @@ does not deploy the site; that remains a separate review decision.
    manifest's artifact digest. A bundle that is internally consistent but was
    not signed by the release key fails before production is contacted. The
    checker then fetches the uncached `/version` endpoint, compares the commit,
-   artifact SHA-256, deploy ID and timestamp with that verified deployment
-   record, fetches the uncached page and `SHA256SUMS`, requires the page digest
+   artifact SHA-256, size, deploy ID and timestamp with that verified
+   deployment record. The checker fetches the uncached page and `SHA256SUMS`,
+   requires the page digest
    and every marked download link to name the signed artifact, requests
    `/offgrid-portable.zip`, requires an uncached redirect to the same
-   `/offgrid-portable-<sha256>.zip`, checks that the file's cache is bounded,
-   and verifies that its bytes hash to the signed digest and to the digest in
-   its own name. It exits non-zero on the first mismatch.
+   `/offgrid-portable-<sha256>.zip`, and checks that the file's cache is
+   bounded. It requires the stable and artifact HEAD responses to succeed.
+   HEAD is an availability check: the checker then always downloads and hashes
+   the 5.1 MB ZIP against the signed digest and size. A size mismatch fails. A
+   staged bundle missing `artifact_size` is rejected before production is
+   contacted. It exits non-zero on the first mismatch.
 
    The signature covers the ZIP bytes and install manifest, not `commit`,
    `deploy_id` or `deployed_at`. Those fields are compared with the bundle's
    deployment record, so a different valid signed release would also pass;
    keep the bundle from the release run you actually deployed.
-6. Confirm the page's digest-bound ZIP and the stable `/offgrid-portable.zip`
+7. Confirm the page's digest-bound ZIP and the stable `/offgrid-portable.zip`
    redirect both resolve to the same artifact attached to GitHub. The checker's
    digest check proves the bytes; the release attachment remains the signed
    publisher record.

@@ -23,17 +23,13 @@ from scripts.stage_site_release import (  # noqa: E402
     stage_release,
     verify_bundle,
 )
+from tests import public_site_archive  # noqa: E402
 
 COMMIT = "a" * 40
 
 
 def _site_zip() -> Path:
-    matches = sorted((ROOT / "public").glob("offgrid-portable-*.zip"))
-    if len(matches) != 1:
-        raise RuntimeError(
-            "public/ must contain exactly one content-addressed portable ZIP"
-        )
-    return matches[0]
+    return public_site_archive(ROOT)
 
 
 ZIP = _site_zip()
@@ -106,6 +102,38 @@ class SiteReleaseTests(unittest.TestCase):
             verify_bundle(self.output, public_keys=self.keys),
             (report, deployment),
         )
+
+    def test_bundle_records_release_asset_size(self) -> None:
+        report, deployment = self._stage()
+        self.assertEqual(deployment["artifact_size"], report.artifact_size)
+        stored = json.loads(
+            (self.output / "public" / site_provenance.DEPLOYMENT_ASSET).read_text(
+                encoding="utf-8"
+            )
+        )
+        self.assertEqual(stored["artifact_size"], report.artifact_size)
+
+    def test_bundle_verification_requires_asset_size(self) -> None:
+        self._stage()
+        path = self.output / "public" / site_provenance.DEPLOYMENT_ASSET
+        original = json.loads(path.read_text(encoding="utf-8"))
+        record = dict(original)
+        record.pop("artifact_size")
+        path.write_text(json.dumps(record), encoding="utf-8")
+        with self.assertRaises(SiteBundleError) as caught:
+            verify_bundle(self.output, public_keys=self.keys)
+        self.assertIn("artifact_size", str(caught.exception))
+
+    def test_bundle_verification_rejects_wrong_asset_size(self) -> None:
+        self._stage()
+        path = self.output / "public" / site_provenance.DEPLOYMENT_ASSET
+        original = json.loads(path.read_text(encoding="utf-8"))
+        record = dict(original)
+        record["artifact_size"] = original["artifact_size"] + 1
+        path.write_text(json.dumps(record), encoding="utf-8")
+        with self.assertRaises(SiteBundleError) as caught:
+            verify_bundle(self.output, public_keys=self.keys)
+        self.assertIn("size", str(caught.exception))
 
     def test_bundle_verification_rejects_an_altered_deployment_digest(self) -> None:
         self._stage()
