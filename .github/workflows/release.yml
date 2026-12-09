@@ -72,10 +72,10 @@ jobs:
 
           with zipfile.ZipFile("dist/offgrid-portable.zip") as archive:
               infos = {info.filename.rsplit("/", 1)[-1]: info for info in archive.infolist()}
-              for name in ("OffGrid.sh", "OffGrid.command", "OffGrid.bat", "README-FIRST.txt", "termux_setup.sh", "termux_hub.sh", "termux_battery.py", "TERMUX_HUB.md"):
+              for name in ("OffGrid.sh", "OffGrid.command", "OffGrid.bat", "README-FIRST.txt", "termux_setup.sh", "termux_hub.sh", "termux_battery.py", "termux_charge.py", "TERMUX_HUB.md"):
                   if name not in infos:
                       raise SystemExit(f"release archive is missing {name}")
-              for name in ("OffGrid.sh", "OffGrid.command", "termux_setup.sh", "termux_hub.sh"):
+              for name in ("OffGrid.sh", "OffGrid.command", "termux_setup.sh", "termux_hub.sh", "termux_charge.py"):
                   mode = infos[name].external_attr >> 16
                   if not mode & stat.S_IXUSR:
                       raise SystemExit(f"{name} is not executable in the archive")
@@ -201,4 +201,5 @@ jobs:
           echo "GitHub release and the verified site bundle are ready."
           echo "This workflow intentionally does not deploy the site to production."
           echo "Deploy build/site-release through the Freebuff Sites flow after review."
-          echo "Then run scripts/check_site_deployment.py --bundle build/site-release against production."
+          echo "Then dispatch the Post-deploy site health workflow for production."
+          echo "After it passes, run scripts/check_site_deployment.py --bundle build/site-release against production."

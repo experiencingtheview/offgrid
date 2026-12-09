@@ -29,6 +29,7 @@ MIN_ASSETS = (
     "scripts/termux_setup.sh",
     "scripts/termux_hub.sh",
     "scripts/termux_battery.py",
+    "scripts/termux_charge.py",
     "README.md",
     "LICENSE",
     "pyproject.toml",

@@ -100,6 +100,12 @@ echo OffGrid: the model server did not come up yet. Continuing anyway.
 echo Check "%ROOT%\logs\llama.log" or run: offgrid doctor
 
 :run
+rem Studio is a separate process. Point it at the model server this launcher
+rem just started; otherwise it falls back to port 8080 and cannot reach it.
+if not defined OFFGRID_ENDPOINT if defined MODEL if exist "%SERVER%" (
+  "%PY%" %PYARGS% -c "import urllib.request,sys;urllib.request.urlopen(sys.argv[1]+'/models',timeout=2)" "%BASE%" >nul 2>&1
+  if !errorlevel!==0 set "OFFGRID_ENDPOINT=%BASE%"
+)
 if "%~1"=="" (
   "%PY%" %PYARGS% -m offgrid easy
 ) else (

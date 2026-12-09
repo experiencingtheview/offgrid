@@ -42,6 +42,7 @@ BUNDLE_EXECUTABLE_PATHS = frozenset(
         "scripts/termux_setup.sh",
         "scripts/termux_hub.sh",
         "scripts/termux_battery.py",
+        "scripts/termux_charge.py",
         "offgrid.pyz",
     }
 )
@@ -109,8 +110,11 @@ The launcher keeps a private key and state under
 $HOME/.offgrid/termux-hub, serves Studio on the LAN, asks Termux for a wake lock,
 restarts Studio if it exits, and pauses it when the battery is low or hot. Use
 --status and --stop to manage it. No root, wipe, Google account or Play Store is
-needed. Full setup notes, including the battery guard, are included at
-docs/TERMUX_HUB.md in this folder.
+needed. With a switched socket or relay, the hub can also stop charger power at
+80% and restore it at 75%, so the phone can stay plugged in. An unrooted phone
+cannot stop its own charger without that switch. Full setup notes, including
+the battery guard and charge switch, are included at docs/TERMUX_HUB.md in this
+folder.
 iOS does not support local models this way; use the Phone page to reach OffGrid
 running on another computer on your LAN.
 
@@ -372,6 +376,17 @@ def _copy_required(staging: Path, source: Path, name: str) -> None:
         shutil.copy2(source_item, destination)
 
 
+def _normalize_shell_files(root: Path) -> None:
+    """Make shell launchers portable across Windows checkouts and Android."""
+    for path in root.rglob("*"):
+        if not path.is_file() or path.suffix.lower() not in {".sh", ".command"}:
+            continue
+        data = path.read_bytes()
+        normalized = data.replace(b"\r\n", b"\n")
+        if normalized != data:
+            path.write_bytes(normalized)
+
+
 def _write_bundle_zip(
     staging: Path,
     destination: Path,
@@ -459,6 +474,7 @@ def build_bundle(
         (staging / "README-FIRST.txt").write_bytes(
             README_FIRST.encode("utf-8")
         )
+        _normalize_shell_files(staging)
         manifest = install_manifest.build_manifest(
             staging,
             artifact_kind="portable",

@@ -90,6 +90,7 @@ repository script creates or updates a ruleset named `Tests` for
 ```console
 python3 scripts/apply_tests_ruleset.py --dry-run   # show the API body only
 GITHUB_TOKEN=... python3 scripts/apply_tests_ruleset.py
+GITHUB_TOKEN=... python3 scripts/check_tests_ruleset.py   # live drift check
 ```
 
 The token needs permission to administer repository rulesets (fine-grained:
@@ -99,11 +100,20 @@ repository. The script is idempotent: re-running it after a job name changes
 updates the same ruleset instead of creating a duplicate. It prints the ruleset
 URL and required contexts on success.
 
+The read-only check compares the ruleset GitHub actually enforces with
+`REQUIRED_CHECKS` in the apply script. It exits non-zero when a required check
+is missing or unexpected, or the ruleset is inactive, not strict, or no longer
+targets the default branch. The offline test suite keeps `REQUIRED_CHECKS`
+aligned with the job names in `.github/workflows/tests.yml`. Administration read
+access to repository rulesets is enough for the check; write access is only
+needed to apply a change.
+
 The required contexts are:
 
 - `Full test suite (Python 3.9)`
 - `Full test suite (Python 3.10)`
 - `Full test suite (Python 3.12)`
+- `RV hub tests and browser auth`
 - `Installed wheel and portable bundle`
 - `Portable release setup on ubuntu-latest`
 - `Portable release setup on macos-latest`
@@ -119,6 +129,7 @@ The required contexts are:
 - `Windows launcher messages`
 - `Windows launcher without Python`
 - `Windows one-click setup without Python`
+- `Portable download CPU benchmark`
 - `Secret scanning`
 
 `Publish public CI status` is deliberately excluded: it is skipped on pull
@@ -131,6 +142,9 @@ Verify before tagging:
 
 - [ ] Settings -> Rules -> Rulesets shows an active `Tests` ruleset targeting
   the default branch.
+- [ ] `GITHUB_TOKEN=... python3 scripts/check_tests_ruleset.py` reports that
+  the live ruleset matches the workflow, including its strict policy and
+  default-branch target.
 - [ ] The ruleset lists the required contexts above and no badge job.
 - [ ] A pull request shows the Tests checks; a failing or missing check blocks
   merging, and the merge stays disabled until the branch is up to date.
@@ -201,8 +215,8 @@ git push origin "$TAG"
 
 ## Deploy the site bundle (maintainer, after the release)
 
-The workflow stops before production. It uploads the verified bundle, but it
-does not deploy the site; that remains a separate review decision.
+The workflow stops before production. It uploads the verified bundle, but it does
+not deploy the site; that remains a separate review decision.
 
 1. Download the `offgrid-site-release` artifact from the successful workflow
    run.
@@ -215,17 +229,25 @@ does not deploy the site; that remains a separate review decision.
    platform and keep its PASS output with the release evidence:
 
    ```console
-   node scripts/benchmark_site_download.mjs --json
+   node scripts/benchmark_release_download.mjs \
+     --output build/portable-download-benchmark.json
    ```
 
-   It records the archive size, median CPU, fastest and slowest samples, CPU
-   budget and safety reserve. The default run takes 15 individual requests and
-   gates on the median, so one noisy sample does not fail the release. It exits
-   non-zero when the median loses the 2 ms reserve under the 10 ms Workers Free
-   budget. Run it on hardware representative of the Worker target; a slower
-   development laptop is not release evidence. The 2026-12-08 edge sample was
-   7.85 ms, only 0.15 ms below the 8 ms ceiling.
-
+   The helper reads `public/SHA256SUMS`, passes the digest-named ZIP with
+   `--archive`, uses the 10 ms budget and 2 ms reserve, and exits with the
+   benchmark status. It writes the JSON and prints `archive_bytes` and
+   `measured_cpu_ms`; keep both with the release evidence. The benchmark takes
+   15 individual requests and gates on the median, so one noisy sample does not
+   fail the release. It exits non-zero when the median loses the 2 ms reserve
+   under the 10 ms Workers Free budget. Run it on hardware
+   representative of the Worker target; a slower development laptop is not
+   release evidence. The 2026-12-08 edge sample was 7.85 ms, only 0.15 ms below
+   the 8 ms ceiling. The Tests workflow runs the
+   same gate in the `Portable download CPU benchmark` job and uploads its JSON
+   as `offgrid-portable-download-benchmark-<run>-<attempt>`. Keep that artifact
+   with the release evidence. Set the repository variable
+   `OFFGRID_BENCHMARK_RUNNER` to a single representative runner label; the
+   fallback hosted runner is not proof of the target margin.
 4. Deploy the bundle's `deploy.json` with the Freebuff Sites production flow.
 5. Dispatch the `Post-deploy site health` workflow from the deploy process.
    Send a `repository_dispatch` event named `site-deployed` with the deployed

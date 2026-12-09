@@ -180,6 +180,7 @@ class FullBundleBuilderTests(unittest.TestCase):
                 self.assertTrue((target / launcher).is_file(), launcher)
             self.assertTrue((target / "scripts" / "termux_hub.sh").is_file())
             self.assertTrue((target / "scripts" / "termux_battery.py").is_file())
+            self.assertTrue((target / "scripts" / "termux_charge.py").is_file())
             self.assertTrue((target / "docs" / "TERMUX_HUB.md").is_file())
             manifest_path = target / install_manifest.MANIFEST_NAME
             self.assertTrue(manifest_path.is_file())
