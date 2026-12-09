@@ -358,6 +358,29 @@ test("a configured public origin supports reverse-proxy access", async () => {
       body: JSON.stringify({ type: "toggleShore" }),
     });
     assert.equal(wrongOrigin.status, 403);
+    const loopbackOrigin = await rawRequest(port, {
+      path: "/api/action",
+      method: "POST",
+      headers: {
+        host: `127.0.0.1:${port}`,
+        origin: `http://127.0.0.1:${port}`,
+        "content-type": "application/json",
+        "x-rv-hub-token": "proxy-token",
+      },
+      body: JSON.stringify({ type: "toggleShore" }),
+    });
+    assert.equal(loopbackOrigin.status, 200, "direct loopback writes remain allowed");
+    const noOrigin = await rawRequest(port, {
+      path: "/api/action",
+      method: "POST",
+      headers: {
+        host: "hub.example.test",
+        "content-type": "application/json",
+        "x-rv-hub-token": "proxy-token",
+      },
+      body: JSON.stringify({ type: "toggleShore" }),
+    });
+    assert.equal(noOrigin.status, 200, "requests without Origin are accepted after auth");
     const otherHost = await rawRequest(port, {
       headers: {
         host: "other.example.test",
@@ -545,7 +568,7 @@ test("main reports a simulated adapter from its marker, not its name", async () 
   }
 });
 
-test("main reads RV_HUB_TOKEN and RV_HUB_PUBLIC_ORIGIN", async () => {
+test("main reads RV_HUB_TOKEN, RV_HUB_PUBLIC_ORIGIN and RV_HUB_TRUST_PROXY", async () => {
   const dir = await mkdtemp(join(tmpdir(), "rv-hub-"));
   let app = null;
   try {
@@ -554,19 +577,47 @@ test("main reads RV_HUB_TOKEN and RV_HUB_PUBLIC_ORIGIN", async () => {
       overrides: {
         RV_HUB_TOKEN: "env-token",
         RV_HUB_PUBLIC_ORIGIN: "https://hub.example.test",
+        RV_HUB_TRUST_PROXY: "1",
       },
     });
-    const locked = await rawRequest(Number(new URL(app.base).port), {
+    const port = Number(new URL(app.base).port);
+    const locked = await rawRequest(port, {
       headers: { host: "hub.example.test" },
     });
     assert.equal(locked.status, 401);
-    const unlocked = await rawRequest(Number(new URL(app.base).port), {
+    const unlocked = await rawRequest(port, {
       headers: {
         host: "hub.example.test",
         "x-rv-hub-token": "env-token",
       },
     });
     assert.equal(unlocked.status, 200);
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const denied = await rawRequest(port, {
+        headers: {
+          host: "hub.example.test",
+          "x-forwarded-for": "203.0.113.10",
+          "x-rv-hub-token": "wrong-token",
+        },
+      });
+      assert.equal(denied.status, 401, `failed auth attempt ${attempt + 1}`);
+    }
+    const throttled = await rawRequest(port, {
+      headers: {
+        host: "hub.example.test",
+        "x-forwarded-for": "203.0.113.10",
+        "x-rv-hub-token": "env-token",
+      },
+    });
+    assert.equal(throttled.status, 429);
+    const otherClient = await rawRequest(port, {
+      headers: {
+        host: "hub.example.test",
+        "x-forwarded-for": "203.0.113.11",
+        "x-rv-hub-token": "env-token",
+      },
+    });
+    assert.equal(otherClient.status, 200);
     assert.match(app.output(), /token or PIN required/);
   } finally {
     if (app) await stopMain(app);
