@@ -413,6 +413,135 @@ test("a configured public origin supports reverse-proxy access", async () => {
   }
 });
 
+test("public Host port must match RV_HUB_PUBLIC_ORIGIN", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "rv-hub-"));
+  const hub = await createHub({
+    dataDir: dir,
+    tickMs: 0,
+    authToken: "proxy-token",
+    publicOrigin: "https://hub.example.test:8443",
+  });
+  try {
+    await new Promise((resolveListen) => hub.server.listen(0, "127.0.0.1", resolveListen));
+    const port = hub.server.address().port;
+    const exact = await rawRequest(port, {
+      headers: {
+        host: "hub.example.test:8443",
+        "x-rv-hub-token": "proxy-token",
+      },
+    });
+    assert.equal(exact.status, 200);
+    const missingPort = await rawRequest(port, {
+      headers: {
+        host: "hub.example.test",
+        "x-rv-hub-token": "proxy-token",
+      },
+    });
+    assert.equal(missingPort.status, 403, "a Host without the public port is rejected");
+    const wrongPort = await rawRequest(port, {
+      headers: {
+        host: "hub.example.test:9443",
+        "x-rv-hub-token": "proxy-token",
+      },
+    });
+    assert.equal(wrongPort.status, 403, "a different Host port is rejected");
+    const action = await rawRequest(port, {
+      path: "/api/action",
+      method: "POST",
+      headers: {
+        host: "hub.example.test:8443",
+        origin: "https://hub.example.test:8443",
+        "content-type": "application/json",
+        "x-rv-hub-token": "proxy-token",
+      },
+      body: JSON.stringify({ type: "toggleShore" }),
+    });
+    assert.equal(action.status, 200);
+    const wrongOrigin = await rawRequest(port, {
+      path: "/api/action",
+      method: "POST",
+      headers: {
+        host: "hub.example.test:8443",
+        origin: "https://hub.example.test",
+        "content-type": "application/json",
+        "x-rv-hub-token": "proxy-token",
+      },
+      body: JSON.stringify({ type: "toggleShore" }),
+    });
+    assert.equal(wrongOrigin.status, 403, "the public Origin must include the same port");
+    const loopback = await rawRequest(port, {
+      path: "/api/action",
+      method: "POST",
+      headers: {
+        host: `127.0.0.1:${port}`,
+        origin: `http://127.0.0.1:${port}`,
+        "content-type": "application/json",
+        "x-rv-hub-token": "proxy-token",
+      },
+      body: JSON.stringify({ type: "toggleShore" }),
+    });
+    assert.equal(loopback.status, 200, "direct loopback writes remain allowed");
+  } finally {
+    await hub.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("public Host default port follows RV_HUB_PUBLIC_ORIGIN", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "rv-hub-"));
+  const hub = await createHub({
+    dataDir: dir,
+    tickMs: 0,
+    authToken: "proxy-token",
+    publicOrigin: "https://hub.example.test",
+  });
+  try {
+    await new Promise((resolveListen) => hub.server.listen(0, "127.0.0.1", resolveListen));
+    const port = hub.server.address().port;
+    const explicitDefault = await rawRequest(port, {
+      headers: {
+        host: "hub.example.test:443",
+        "x-rv-hub-token": "proxy-token",
+      },
+    });
+    assert.equal(explicitDefault.status, 200, "the HTTPS default port is accepted");
+    const wrongDefault = await rawRequest(port, {
+      headers: {
+        host: "hub.example.test:80",
+        "x-rv-hub-token": "proxy-token",
+      },
+    });
+    assert.equal(wrongDefault.status, 403, "the HTTP default port is rejected");
+    const action = await rawRequest(port, {
+      path: "/api/action",
+      method: "POST",
+      headers: {
+        host: "hub.example.test:443",
+        origin: "https://hub.example.test",
+        "content-type": "application/json",
+        "x-rv-hub-token": "proxy-token",
+      },
+      body: JSON.stringify({ type: "toggleShore" }),
+    });
+    assert.equal(action.status, 200);
+    const wrongPortAction = await rawRequest(port, {
+      path: "/api/action",
+      method: "POST",
+      headers: {
+        host: "hub.example.test:80",
+        origin: "https://hub.example.test",
+        "content-type": "application/json",
+        "x-rv-hub-token": "proxy-token",
+      },
+      body: JSON.stringify({ type: "toggleShore" }),
+    });
+    assert.equal(wrongPortAction.status, 403, "an action cannot bypass the Host port check");
+  } finally {
+    await hub.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("rejects malformed auth credentials at startup", async () => {
   const dir = await mkdtemp(join(tmpdir(), "rv-hub-"));
   try {
@@ -510,6 +639,50 @@ test("proxy-trusted clients get independent credential throttles", async () => {
   }
 });
 
+test("malformed X-Forwarded-For values are ignored for throttling", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "rv-hub-"));
+  const hub = await createHub({
+    dataDir: dir,
+    tickMs: 0,
+    authPin: "482913",
+    trustProxy: true,
+    authMaxFailures: 1,
+    authFailureWindowMs: 1000,
+    authLockoutMs: 2000,
+  });
+  try {
+    await new Promise((resolveListen) => hub.server.listen(0, "127.0.0.1", resolveListen));
+    const base = `http://127.0.0.1:${hub.server.address().port}`;
+    const malformed = await fetch(`${base}/api/state`, {
+      headers: { "x-forwarded-for": "not-an-ip", "x-rv-hub-token": "000000" },
+    });
+    assert.equal(malformed.status, 401);
+    const socketClient = await fetch(`${base}/api/state`, {
+      headers: { "x-rv-hub-token": "482913" },
+    });
+    assert.equal(socketClient.status, 429, "a malformed value uses the socket address");
+    const ipv4 = await fetch(`${base}/api/state`, {
+      headers: { "x-forwarded-for": "203.0.113.10", "x-rv-hub-token": "482913" },
+    });
+    assert.equal(ipv4.status, 200, "a valid IPv4 address is used as its own key");
+    const ipv6 = await fetch(`${base}/api/state`, {
+      headers: { "x-forwarded-for": "2001:db8::1", "x-rv-hub-token": "482913" },
+    });
+    assert.equal(ipv6.status, 200, "a valid IPv6 address is used as its own key");
+    const malformedPort = await fetch(`${base}/api/state`, {
+      headers: { "x-forwarded-for": "203.0.113.10:8443", "x-rv-hub-token": "482913" },
+    });
+    assert.equal(malformedPort.status, 429, "an address with a port is not an IP address");
+    const malformedList = await fetch(`${base}/api/state`, {
+      headers: { "x-forwarded-for": "not-an-ip, 203.0.113.10", "x-rv-hub-token": "482913" },
+    });
+    assert.equal(malformedList.status, 429, "a malformed first address falls back");
+  } finally {
+    await hub.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("main reads an access credential from the environment", async () => {
   const dir = await mkdtemp(join(tmpdir(), "rv-hub-"));
   let app = null;
@@ -562,6 +735,39 @@ test("main reports a simulated adapter from its marker, not its name", async () 
     });
     assert.match(app.output(), /\(simulated\)/);
     assert.doesNotMatch(app.output(), /adapter: named-demo/);
+  } finally {
+    if (app) await stopMain(app);
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("main loads RV_HUB_ADAPTER_MODULE and reports it in health", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "rv-hub-"));
+  let app = null;
+  try {
+    const moduleFile = join(dir, "loaded-adapter.mjs");
+    await writeFile(
+      moduleFile,
+      [
+        "export function createAdapter() {",
+        "  return {",
+        "    name: 'loaded-adapter',",
+        "    async read() { return { power: { batteryPct: 74 } }; },",
+        "    async write() {}",
+        "  };",
+        "}",
+      ].join("\n"),
+      "utf8",
+    );
+    app = await startMain({
+      dataDir: dir,
+      overrides: { RV_HUB_ADAPTER_MODULE: moduleFile },
+    });
+    const response = await fetch(`${app.base}/api/health`);
+    assert.equal(response.status, 200);
+    const health = await response.json();
+    assert.equal(health.telemetry.adapter, "loaded-adapter");
+    assert.equal(health.telemetry.simulated, false);
   } finally {
     if (app) await stopMain(app);
     await rm(dir, { recursive: true, force: true });
@@ -713,6 +919,21 @@ test("server exposes state, health and the control surface", async () => {
     for (const file of [
       "/js/state.js",
       "/js/render.js",
+      "/js/render/helpers.js",
+      "/js/render/power.js",
+      "/js/render/water.js",
+      "/js/render/climate.js",
+      "/js/render/security.js",
+      "/js/render/comms.js",
+      "/js/render/coach.js",
+      "/js/render/safety.js",
+      "/js/render/shell.js",
+      "/js/app/runtime.js",
+      "/js/app/client.js",
+      "/js/app/dispatch.js",
+      "/js/app/actions.js",
+      "/js/app/events.js",
+      "/js/app/idle.js",
       "/js/telemetry.js",
       "/js/dom.js",
       "/js/model/core.js",
@@ -1562,13 +1783,13 @@ test("generator actions require confirmation and malformed payloads are rejected
       body: JSON.stringify({ type: "toggleGenerator" }),
     });
     assert.equal(noConfirm.status, 400);
-    const autoBlocked = await fetch(`${base}/api/action`, {
+    const autoStarted = await fetch(`${base}/api/action`, {
       method: "POST",
       headers: { "content-type": "application/json", origin: base },
       body: JSON.stringify({ type: "toggleGenerator", confirmation: "GENERATOR" }),
     });
-    assert.equal(autoBlocked.status, 200);
-    assert.equal((await autoBlocked.json()).power.generatorOn, false);
+    assert.equal(autoStarted.status, 200);
+    assert.equal((await autoStarted.json()).power.generatorOn, true);
     const boondock = await fetch(`${base}/api/action`, {
       method: "POST",
       headers: { "content-type": "application/json", origin: base },

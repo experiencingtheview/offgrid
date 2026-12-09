@@ -27,14 +27,25 @@
           <span id="transport-status" class="transport-status" role="status" aria-live="polite">Connecting…</span>
           <time id="clock" class="clock">--:--</time>
         </div>
-        <button
-          class="button button-quiet settings-button"
-          id="settings-button"
-          type="button"
-          data-action="open-settings"
-        >
-          Settings
-        </button>
+        <div class="topbar-actions">
+          <button
+            class="button button-quiet lock-button"
+            id="lock-button"
+            type="button"
+            data-action="lock-hub"
+            title="Lock the hub and clear this tab"
+          >
+            Lock
+          </button>
+          <button
+            class="button button-quiet settings-button"
+            id="settings-button"
+            type="button"
+            data-action="open-settings"
+          >
+            Settings
+          </button>
+        </div>
       </header>
 
       <main id="main">

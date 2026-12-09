@@ -102,8 +102,8 @@ a { color: var(--lime); }
 .sim-badge.is-live { color: var(--green); border-color: #416f4c; }
 .sim-badge.is-stale { color: var(--amber); border-color: #7b5a31; }
 .sim-badge.is-partial { color: var(--amber); border-color: #7b5a31; }
-body.is-adapter-stale button[data-action]:not([data-action^="close-"]),
-body.is-adapter-partial button[data-action]:not([data-action^="close-"]) {
+body.is-adapter-stale button[data-action]:not([data-action^="close-"]):not([data-action="lock-hub"]),
+body.is-adapter-partial button[data-action]:not([data-action^="close-"]):not([data-action="lock-hub"]) {
   opacity: 0.45;
   pointer-events: none;
 }
@@ -137,6 +137,8 @@ body.is-adapter-partial button[data-action]:not([data-action^="close-"]) {
 .button-quiet { color: var(--muted); background: transparent; }
 .button-danger { color: var(--red); border-color: #744039; background: rgb(255 130 117 / 0.07); }
 .button-danger:hover { border-color: var(--red); background: rgb(255 130 117 / 0.12); }
+.topbar-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+.lock-button { min-width: 64px; }
 .settings-button { min-width: 92px; }
 
 .auth-dialog {
