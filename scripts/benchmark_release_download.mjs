@@ -15,16 +15,18 @@ const BENCHMARK = path.join(ROOT, "scripts", "benchmark_site_download.mjs");
 const ARTIFACT_NAME = "offgrid-portable.zip";
 const DEFAULT_OUTPUT = "build/portable-download-benchmark.json";
 const DEFAULT_SAMPLES = 15;
-const CPU_BUDGET_MS = 10;
-const SAFETY_MARGIN_MS = 2;
+const DEFAULT_CPU_BUDGET_MS = 10;
+const DEFAULT_SAFETY_MARGIN_MS = 2;
 
 function usage() {
   return `usage: node scripts/benchmark_release_download.mjs [options]
 
 Options:
-  --output PATH   write the benchmark JSON here (default: ${DEFAULT_OUTPUT})
-  --samples N     request samples to take (default: ${DEFAULT_SAMPLES})
-  --help          show this help
+  --output PATH        write the benchmark JSON here (default: ${DEFAULT_OUTPUT})
+  --samples N          request samples to take (default: ${DEFAULT_SAMPLES})
+  --cpu-budget-ms N    Workers CPU budget (default: ${DEFAULT_CPU_BUDGET_MS})
+  --safety-margin-ms N reserve that must remain unused (default: ${DEFAULT_SAFETY_MARGIN_MS})
+  --help               show this help
 
 The helper reads public/SHA256SUMS, passes the named ZIP to
 benchmark_site_download.mjs with --archive, and exits with that result.`;
@@ -38,8 +40,25 @@ function parsePositiveInteger(value, name) {
   return number;
 }
 
+function parseNumber(value, name, { allowZero = false } = {}) {
+  const number = Number(value);
+  if (
+    !Number.isFinite(number) ||
+    number < 0 ||
+    (!allowZero && number === 0)
+  ) {
+    throw new Error(`${name} must be a positive number, got ${JSON.stringify(value)}`);
+  }
+  return number;
+}
+
 function parseArgs(argv) {
-  const options = { output: DEFAULT_OUTPUT, samples: DEFAULT_SAMPLES };
+  const options = {
+    output: DEFAULT_OUTPUT,
+    samples: DEFAULT_SAMPLES,
+    cpuBudgetMs: DEFAULT_CPU_BUDGET_MS,
+    safetyMarginMs: DEFAULT_SAFETY_MARGIN_MS,
+  };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     const next = () => {
@@ -56,6 +75,12 @@ function parseArgs(argv) {
       case "--samples":
         options.samples = parsePositiveInteger(next(), arg);
         break;
+      case "--cpu-budget-ms":
+        options.cpuBudgetMs = parseNumber(next(), arg);
+        break;
+      case "--safety-margin-ms":
+        options.safetyMarginMs = parseNumber(next(), arg, { allowZero: true });
+        break;
       case "--help":
         console.log(usage());
         process.exit(0);
@@ -63,6 +88,9 @@ function parseArgs(argv) {
       default:
         throw new Error(`unknown argument: ${arg}`);
     }
+  }
+  if (options.safetyMarginMs >= options.cpuBudgetMs) {
+    throw new Error("the safety margin must be smaller than the CPU budget");
   }
   return options;
 }
@@ -108,9 +136,9 @@ async function main() {
       "--archive",
       archive,
       "--cpu-budget-ms",
-      String(CPU_BUDGET_MS),
+      String(options.cpuBudgetMs),
       "--safety-margin-ms",
-      String(SAFETY_MARGIN_MS),
+      String(options.safetyMarginMs),
       "--samples",
       String(options.samples),
       "--json",

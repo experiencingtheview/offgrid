@@ -541,7 +541,9 @@ battery_summary() {
   if [ "$BATTERY_CODE" -eq 0 ] && [ -z "$BATTERY_TEMP" ]; then
     say "  temperature: not exposed; low-battery guard only"
   fi
-  [ -z "$BATTERY_NOTICE" ] || say "  charge:  $BATTERY_NOTICE"
+  if [ -n "$BATTERY_NOTICE" ] && [ "$CHARGE_ENABLED" -ne 1 ]; then
+    say "  charge:  $BATTERY_NOTICE"
+  fi
   if [ -s "$PAUSE_FILE" ]; then
     say "  guard:   paused: $(cat "$PAUSE_FILE")"
   elif [ "$BATTERY_CODE" -eq 10 ]; then
@@ -669,7 +671,7 @@ monitor_child() {
       BATTERY_WARNED=1
     fi
     if ! guard_disabled; then
-      if [ -n "$BATTERY_NOTICE" ] && [ "$BATTERY_NOTICE_SHOWN" -eq 0 ]; then
+      if [ "$CHARGE_ENABLED" -ne 1 ] && [ -n "$BATTERY_NOTICE" ] && [ "$BATTERY_NOTICE_SHOWN" -eq 0 ]; then
         say "Charge notice: $BATTERY_NOTICE"
         BATTERY_NOTICE_SHOWN=1
       elif [ -z "$BATTERY_NOTICE" ]; then
