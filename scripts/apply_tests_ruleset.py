@@ -44,7 +44,7 @@ REQUIRED_CHECKS = (
     "Full test suite (Python 3.9)",
     "Full test suite (Python 3.10)",
     "Full test suite (Python 3.12)",
-    "RV hub tests and browser auth",
+    "RV hub tests, browser auth and nginx TLS proxy",
     "Installed wheel and portable bundle",
     "Portable release setup on ubuntu-latest",
     "Portable release setup on macos-latest",
