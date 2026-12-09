@@ -60,6 +60,7 @@ REQUIRED_CHECKS = (
     "Windows launcher messages",
     "Windows launcher without Python",
     "Windows one-click setup without Python",
+    "Pinned Windows runtime archive",
     "Portable download CPU benchmark",
     "Secret scanning",
 )
