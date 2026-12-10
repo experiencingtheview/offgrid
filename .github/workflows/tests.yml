@@ -84,9 +84,11 @@ jobs:
           openssl version
       - name: Run the RV hub suite
         working-directory: rv-hub
+        # One test file at a time: parallel headless Chrome starts can fail to
+        # open a DevTools port on a loaded shared runner.
         run: |
           node --experimental-websocket --test \
-            --test-concurrency=2 \
+            --test-concurrency=1 \
             --test-skip-pattern="documented nginx server block"
       - name: Run the documented nginx TLS proxy test
         working-directory: rv-hub

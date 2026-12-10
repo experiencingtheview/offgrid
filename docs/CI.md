@@ -90,7 +90,7 @@ A cancelled run is not a pass. Check the newest run for the ref. If a check
 failed for a clear infrastructure reason, rerun that job once. Do not rerun
 until it turns green, and do not hide a real failure.
 
-The RV hub suite runs with `--test-concurrency=2`. At most two browser test
-files run at once. Each file starts a full Chrome instance, so the limit reduces
-CPU and memory pressure on shared runners. The documented nginx TLS proxy test
-stays in its own step and is unchanged.
+The RV hub suite runs with `--test-concurrency=1`. One browser test file runs at
+a time. Each file starts a full Chrome instance; parallel starts can fail to
+open a DevTools port on a loaded shared runner, so the suite is serial. The
+documented nginx TLS proxy test stays in its own step and is unchanged.
