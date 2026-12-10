@@ -96,6 +96,19 @@ On the first start the script:
   a boot ID and process start time, so a stale PID from before a reboot is
   ignored rather than killed.
 
+The launcher starts Studio at once on all interfaces and runs a small watcher.
+It checks every 10 seconds. When the phone's Wi-Fi address appears, the
+watcher prints `LAN ready: http://...` and posts a Termux notification with
+the URL. If Termux:API is not ready yet, the watcher retries the notification.
+It reports a changed address, and it reports the URL again after the network
+goes away and returns. If the address is missing for 60 seconds, it replaces
+the LAN URL notification with one that says the hub is on the phone only and
+asks you to turn on Wi-Fi. Each notification call has a 10-second timeout, so
+a stuck Termux:API call cannot stop the watcher. Android 10 and later do not
+let a normal app turn Wi-Fi on, so keep Wi-Fi on and let the phone reconnect.
+After a reboot the hub starts before the phone joins Wi-Fi; the watcher reports
+the LAN URL when the network is up, even if the address is the same.
+
 ### The hub phone runs only the hub and AI
 
 By default Studio starts in chat-only mode. The phone signs clients in, shows
@@ -133,6 +146,7 @@ Useful commands:
 ```console
 sh scripts/termux_hub.sh --status
 sh scripts/termux_hub.sh --stop
+sh scripts/termux_hub.sh --sign-out-all
 sh scripts/termux_hub.sh --help
 ```
 
@@ -144,7 +158,9 @@ the supervisor was killed. A running
 supervisor with no health response is labeled as starting-or-failed, not as
 reachable.
 `--stop` stops the supervisor, its Studio child, the model server it started,
-and releases only the wake lock this hub recorded. To use another port:
+and releases only the wake lock this hub recorded. `--sign-out-all` asks you to
+type `sign out all`, then stops the hub, clears every saved sign-in, and writes
+a new access key; start the hub again after it. To use another port:
 
 ```console
 OFFGRID_HUB_PORT=8100 sh scripts/termux_hub.sh
@@ -192,11 +208,46 @@ Check the saved values from a new Termux session with
 The browser cookie is renewed each time Studio opens, so the browser's 400-day
 cookie limit does not end a session that is used. If a session does end, open
 the shortcut and enter the key once. Studio keeps only hashed session tokens in
-`$HOME/.offgrid/termux-hub/studio-sessions.json`. To sign out every device,
-remove that file and restart the hub.
+`$HOME/.offgrid/termux-hub/studio-sessions.json`.
 
-Anyone who can open the unlocked phone can use the signed-in Studio. Lock the
-phone, and tap **Log out** before you lend it to another person.
+To sign out every device and make a new access key, run this from a new Termux
+session:
+
+```console
+sh scripts/termux_hub.sh --sign-out-all
+```
+
+It prints a warning and asks you to type:
+
+```
+sign out all
+```
+
+Nothing changes until you type that phrase. Press Enter with no text, or type
+anything else, to cancel. To skip the question in a script, add `--yes`:
+
+```console
+sh scripts/termux_hub.sh --sign-out-all --yes
+```
+
+After you confirm, it stops the hub, removes every saved sign-in, and writes a
+new key to `$HOME/.offgrid/termux-hub/studio-key`. Start the hub again. Every
+device must enter the new key. The old key and the old sessions no longer work.
+
+Anyone who can open the unlocked phone can use the signed-in Studio. Lock the phone, and tap **Log out**, then confirm, before you lend it to another person.
+
+### Voice chat
+
+In the Studio badge, tap **Voice**, then **Start listening**. Say **“Hey
+OffGrid”** or **“Hey Studio”** and your message; Studio sends it to the local
+chat and reads the reply aloud. The page keeps the screen awake while voice is
+on, so the phone can stay on the wall. Tap **Stop** to release the microphone
+and let the screen sleep.
+
+Voice uses Chrome's speech recognition and speech synthesis. It may need a
+network connection and a speech service; a de-Googled Chrome without one shows
+that voice is unavailable. The typed chat works without either. The fully local
+speech path is `offgrid chat --voice-chat` in Termux.
 
 ## 4. Keep it running
 
@@ -226,8 +277,14 @@ battery flat or hot. Defaults:
 - pause at or above 45 C battery temperature and resume after it cools to 40 C;
 - pause when Android reports battery health `OVERHEAT`, `COLD`, `DEAD`, or
   `OVER_VOLTAGE`; those are unsafe states, not healthy readings;
-- while charging at 80% or more, print a reminder to unplug near 80% unless a
-  charge switch is configured (see below).
+- while charging at 80% or more, post a high-priority Termux notification and
+  print a reminder to unplug near 80% unless a charge switch is configured
+  (see below).
+
+The unplug reminder needs `termux-notification` from **Termux:API**. It posts
+once for each charge cycle, retries on the next check if delivery fails, and is
+removed after the phone is unplugged. It also posts while the battery guard has
+paused the hub for heat.
 
 It tries `termux-battery-status` first. That needs both the **Termux:API** app
 from F-Droid and the matching package in Termux:
@@ -374,6 +431,14 @@ could pause the hub but leave the phone awake.
 On the tested Android 14 phone, this hook started the hub after a reboot
 without opening Termux.
 
+The launcher starts at once and its watcher writes
+`LAN ready: http://...` to `~/offgrid-0.1.0/logs/boot.log` when Android
+reconnects, and posts a Termux notification with the same URL. If Termux:API
+is not ready at boot, the watcher retries the notification. If Wi-Fi stays off
+for 60 seconds, the watcher posts a "hub is on the phone only" notification
+and asks you to turn Wi-Fi on. The boot hook does not wait for Wi-Fi; the hub
+binds all interfaces and reports the LAN URL when the network is up.
+
 The example assumes you copied the OffGrid folder into Termux's private home
 (`~/offgrid-0.1.0`). That is more reliable at boot than `~/storage/downloads`,
 because Android may not have mounted shared storage yet. To move it:
@@ -385,6 +450,38 @@ cp -a ~/storage/downloads/offgrid-0.1.0 ~/offgrid-0.1.0
 Termux:Boot is optional. Without it, start the hub manually after each reboot.
 Android may delay boot scripts, and a vendor battery manager can still stop
 them; this is not a guaranteed always-on service.
+
+### Health check and automatic restart
+
+The hub cannot report its own death, and Android can stop Termux. Run the
+watchdog to check the hub from outside its process:
+
+```console
+sh scripts/termux_watchdog.sh --install
+```
+
+It schedules a Termux:API job about every 15 minutes. The job probes
+`http://127.0.0.1:8099/health`. When the hub does not answer, it posts a
+high-priority Termux notification and starts the hub again. If Termux was
+killed, Android starts it for the job. It starts the hub in the last mode you
+used: chat only or full team. The check does nothing while the hub is healthy
+or paused by the battery guard. It also does nothing after you run
+`--stop` or press Ctrl+C, because those write a `user-stopped` marker. Start
+the hub yourself to clear that marker. A failed restart posts another alert
+with the command to run by hand.
+
+The job survives reboots. Android may delay it in Doze, so a stopped hub can be
+down for up to about 30 minutes before the check runs. Force-stopping
+Termux:API can cancel the job; if the checks stop, install the watchdog again.
+This needs Termux:API.
+
+Check, run, or remove the watchdog with:
+
+```console
+sh scripts/termux_watchdog.sh --status
+sh scripts/termux_watchdog.sh --check
+sh scripts/termux_watchdog.sh --remove
+```
 
 ## 5. Network and security boundaries
 
@@ -419,6 +516,16 @@ same network, the laptop is not on a guest network, the phone's VPN is off, and
 you used the phone's Wi-Fi address rather than `127.0.0.1`. If the laptop is
 connected to the phone's hotspot, use the hotspot address printed by the
 launcher.
+
+**The boot log has no LAN address** — Android may not have reconnected to
+Wi-Fi yet. The hub starts at once on all interfaces; its watcher checks every
+10 seconds and reports the LAN URL when the address appears. The watcher
+retries the notification if Termux:API is not ready, and it reports the URL
+again after Wi-Fi drops and returns, even if the address is the same. After 60
+seconds without Wi-Fi, it posts a "hub is on the phone only" notification and
+asks you to turn Wi-Fi on. Keep Wi-Fi on in Android settings; Termux cannot
+switch it on in Android 10 and later. Run `--status` after Wi-Fi connects to
+see the current address.
 
 **The port is already in use** — stop the other process or choose another port
 with `OFFGRID_HUB_PORT`.
@@ -469,8 +576,8 @@ These are device checks, not things the desktop test suite can prove:
   the phone screen is off for at least 10–30 minutes.
 - [ ] Reboot the phone: test manual start, then Termux:Boot if installed.
   Confirm the hub comes back and `~/offgrid-0.1.0/logs/boot.log` shows the
-  start. Confirm stale PID files from before the reboot do not stop startup and
-  do not target an unrelated process.
+  start and `LAN ready: http://...`. Confirm stale PID files from before the
+  reboot do not stop startup and do not target an unrelated process.
 - [ ] Reconnect Wi-Fi after a router restart, confirm the printed address still
   works, and confirm a changed phone IP is reflected by `--status`.
 - [ ] Test `--stop`, `--status`, a second start while already running, a stale
@@ -482,8 +589,8 @@ These are device checks, not things the desktop test suite can prove:
   temperature; run on battery below the resume threshold and confirm the hub
   pauses Studio, then charge above the resume threshold and confirm it starts
   again, or start it manually if Android suspended Termux during the pause.
-- [ ] Check the 80% charging reminder and the thermal pause with the real phone;
-  battery temperature sensors are device-specific.
+- [ ] Check the 80% charging notification and the thermal pause with the real
+  phone; battery temperature sensors are device-specific.
 - [ ] Check battery drain, phone temperature, and whether the vendor battery
   manager kills Termux overnight; inspect `~/offgrid-0.1.0/logs/boot.log` for a
   boot start and `$HOME/.offgrid/termux-hub/studio-hub.log` for Studio output.

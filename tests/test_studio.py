@@ -614,8 +614,20 @@ class StudioTests(unittest.TestCase):
         self.assertIn("./offgrid.min.css", text)
         self.assertIn("./offgrid.min.js", text)
         self.assertIn('src="./offgrid.min.js" defer fetchpriority="low"', text)
+        self.assertIn("./offgrid-voice.css", text)
+        self.assertIn('src="./offgrid-voice.js" defer', text)
         self.assertLess(text.index("offgrid.min.js"), text.index("</head>"))
         self.assertIn("./offgrid.svg", text)
+
+    def test_voice_assets_are_served(self):
+        status, headers, body = request(self.port, "/offgrid-voice.js")
+        self.assertEqual(status, 200)
+        script = body.decode("utf-8")
+        self.assertIn("Hey OffGrid", script)
+        self.assertIn("SpeechRecognition", script)
+        status, headers, body = request(self.port, "/offgrid-voice.css")
+        self.assertEqual(status, 200)
+        self.assertIn("#offgrid-voice-toggle", body.decode("utf-8"))
 
     def test_loading_skeleton_styles_and_script_are_served(self):
         status, headers, body = request(self.port, "/offgrid.min.css")
@@ -655,6 +667,11 @@ class StudioTests(unittest.TestCase):
         self.assertIn("Removing", script)
         self.assertIn("/v1/offgrid/session", script)
         self.assertIn("/v1/offgrid/logout", script)
+        self.assertIn("window.confirm", script)
+        self.assertIn("Log out of this browser", script)
+        self.assertLess(
+            script.index("window.confirm"), script.index("/v1/offgrid/logout")
+        )
         self.assertIn("offgrid-logout", script)
         self.assertIn("Signing out", script)
         self.assertIn("Target home", script)
@@ -732,6 +749,11 @@ class StudioTests(unittest.TestCase):
         self.assertIn('info.mode === "chat-only"', source)
         self.assertIn("setChatOnly", source)
         self.assertIn("button.hidden = chatOnly", source)
+        self.assertIn("window.confirm", source)
+        self.assertIn("Log out of this browser", source)
+        self.assertLess(
+            source.index("window.confirm"), source.index("/v1/offgrid/logout")
+        )
         minified = (ROOT / "offgrid" / "web" / "offgrid.min.js").read_bytes()
         self.assertLess(len(minified), len((ROOT / "offgrid" / "web" / "offgrid.js").read_bytes()))
 

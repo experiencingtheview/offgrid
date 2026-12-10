@@ -1,9 +1,12 @@
 import hashlib
+import http.server
 import os
 import shutil
 import signal
+import socket
 import subprocess
 import tarfile
+import threading
 import time
 import tempfile
 import unittest
@@ -188,8 +191,12 @@ class ShellLauncherTests(unittest.TestCase):
             "F-Droid",
             "Google account",
             "termux_hub.sh",
+            "termux_watchdog.sh",
             "--status",
             "--stop",
+            "--sign-out-all",
+            "sign out all",
+            "--yes",
             "studio-key",
             "wake lock",
             "battery optimization",
@@ -199,6 +206,7 @@ class ShellLauncherTests(unittest.TestCase):
             "pauses Studio at 20%",
             "$HOME/.offgrid/termux-hub/studio-key",
             "$HOME/.offgrid/termux-hub/studio-hub.log",
+            "LAN ready",
             "What still has to be tested",
         ):
             self.assertIn(expected, doc)
@@ -322,6 +330,452 @@ class ShellLauncherTests(unittest.TestCase):
                 invalid = status()
                 self.assertEqual(invalid.returncode, 0, invalid.stderr)
                 self.assertIn("saved file is invalid", invalid.stdout)
+
+    @unittest.skipUnless(os.name == "posix", "Termux uses a POSIX shell")
+    def test_termux_hub_sign_out_all_removes_sessions_and_rotates_key(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            home.mkdir()
+            state = home / ".offgrid" / "termux-hub"
+            state.mkdir(parents=True)
+            key = state / "studio-key"
+            key.write_text("old-ten-year-key\n", encoding="utf-8")
+            key.chmod(0o600)
+            sessions = state / "studio-sessions.json"
+            sessions.write_text('{"version": 1, "sessions": {}}\n', encoding="utf-8")
+            env = {
+                **os.environ,
+                "HOME": str(home),
+                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            }
+            for name in (
+                "OFFGRID_HUB_STATE_DIR",
+                "OFFGRID_HUB_KEY_FILE",
+                "OFFGRID_HUB_LOG",
+                "OFFGRID_HUB_PORT",
+                "OFFGRID_MODEL_PID_FILE",
+            ):
+                env.pop(name, None)
+            env["OFFGRID_HUB_PORT"] = "18102"
+
+            def sign_out(extra_env=None, yes=True):
+                run_env = dict(env)
+                run_env.update(extra_env or {})
+                command = [
+                    "sh",
+                    str(REPO_ROOT / "scripts" / "termux_hub.sh"),
+                    "--sign-out-all",
+                ]
+                if yes:
+                    command.append("--yes")
+                return subprocess.run(
+                    command,
+                    cwd=REPO_ROOT,
+                    env=run_env,
+                    capture_output=True,
+                    text=True,
+                    stdin=subprocess.DEVNULL,
+                    timeout=20,
+                )
+
+            unconfirmed = sign_out(yes=False)
+            self.assertEqual(unconfirmed.returncode, 2)
+            self.assertIn("add --yes", unconfirmed.stderr)
+            self.assertEqual(
+                key.read_text(encoding="utf-8").strip(), "old-ten-year-key"
+            )
+            self.assertTrue(sessions.exists())
+
+            first = sign_out()
+            self.assertEqual(first.returncode, 0, first.stderr)
+            self.assertIn("Signed out every device.", first.stdout)
+            self.assertIn("Start the hub again", first.stdout)
+            self.assertFalse(sessions.exists())
+            first_key = key.read_text(encoding="utf-8").strip()
+            self.assertNotEqual(first_key, "old-ten-year-key")
+            self.assertGreaterEqual(len(first_key), 32)
+            self.assertEqual(key.stat().st_mode & 0o777, 0o600)
+            self.assertNotIn(first_key, first.stdout)
+
+            second = sign_out()
+            self.assertEqual(second.returncode, 0, second.stderr)
+            second_key = key.read_text(encoding="utf-8").strip()
+            self.assertNotEqual(second_key, first_key)
+
+            outside = root / "outside-key"
+            outside.write_text("keep this\n", encoding="utf-8")
+            key.unlink()
+            key.symlink_to(outside)
+            refused = sign_out()
+            self.assertEqual(refused.returncode, 2)
+            self.assertIn("symlink", refused.stderr)
+            self.assertEqual(outside.read_text(encoding="utf-8"), "keep this\n")
+
+            key.unlink()
+            key.write_text("keep this key\n", encoding="utf-8")
+            key.chmod(0o600)
+            sessions.write_text('{"version": 1, "sessions": {}}\n', encoding="utf-8")
+
+            class StudioProbe(http.server.BaseHTTPRequestHandler):
+                def do_GET(self):
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(b"ok")
+
+                def log_message(self, *args):
+                    pass
+
+            dummy = http.server.HTTPServer(("127.0.0.1", 0), StudioProbe)
+            thread = threading.Thread(target=dummy.serve_forever, daemon=True)
+            thread.start()
+            try:
+                busy = sign_out(
+                    {"OFFGRID_HUB_PORT": str(dummy.server_address[1])}
+                )
+                self.assertEqual(busy.returncode, 2)
+                self.assertIn("still answers", busy.stderr)
+                self.assertTrue(sessions.exists())
+                self.assertEqual(
+                    key.read_text(encoding="utf-8").strip(), "keep this key"
+                )
+            finally:
+                dummy.shutdown()
+                dummy.server_close()
+                thread.join(timeout=5)
+
+    @unittest.skipUnless(os.name == "posix", "Termux uses a POSIX shell")
+    def test_termux_hub_sign_out_all_accepts_the_typed_phrase(self):
+        import pty
+        import select
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            home.mkdir()
+            state = home / ".offgrid" / "termux-hub"
+            state.mkdir(parents=True)
+            key = state / "studio-key"
+            key.write_text("old-key\n", encoding="utf-8")
+            key.chmod(0o600)
+            sessions = state / "studio-sessions.json"
+            sessions.write_text('{"version": 1, "sessions": {}}\n', encoding="utf-8")
+            env = {
+                **os.environ,
+                "HOME": str(home),
+                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            }
+            for name in (
+                "OFFGRID_HUB_STATE_DIR",
+                "OFFGRID_HUB_KEY_FILE",
+                "OFFGRID_HUB_LOG",
+                "OFFGRID_MODEL_PID_FILE",
+            ):
+                env.pop(name, None)
+            env["OFFGRID_HUB_PORT"] = "18103"
+
+            master, slave = pty.openpty()
+            proc = subprocess.Popen(
+                ["sh", str(REPO_ROOT / "scripts" / "termux_hub.sh"), "--sign-out-all"],
+                cwd=REPO_ROOT,
+                env=env,
+                stdin=slave,
+                stdout=slave,
+                stderr=slave,
+                close_fds=True,
+            )
+            os.close(slave)
+            output = b""
+
+            def drain(timeout):
+                nonlocal output
+                ready, _, _ = select.select([master], [], [], timeout)
+                if not ready:
+                    return False
+                try:
+                    chunk = os.read(master, 4096)
+                except OSError:
+                    return False
+                if not chunk:
+                    return False
+                output += chunk
+                return True
+
+            try:
+                deadline = time.monotonic() + 15
+                while b'Type "sign out all" to continue: ' not in output:
+                    if time.monotonic() > deadline:
+                        self.fail("the confirmation prompt did not appear")
+                    drain(0.5)
+                os.write(master, b"sign out all\n")
+                deadline = time.monotonic() + 20
+                while proc.poll() is None and time.monotonic() < deadline:
+                    drain(0.5)
+                while drain(0.1):
+                    pass
+            finally:
+                os.close(master)
+                if proc.poll() is None:
+                    proc.kill()
+                proc.wait(timeout=5)
+
+            text = output.decode("utf-8", "replace")
+            self.assertEqual(proc.returncode, 0, text)
+            self.assertIn("Confirmed.", text)
+            self.assertIn("Signed out every device.", text)
+            self.assertFalse(sessions.exists())
+            self.assertNotEqual(key.read_text(encoding="utf-8").strip(), "old-key")
+
+    @unittest.skipUnless(os.name == "posix", "Termux uses a POSIX shell")
+    def test_termux_watchdog_installs_and_restarts_a_stopped_hub(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scripts = root / "scripts"
+            scripts.mkdir()
+            shutil.copy2(
+                REPO_ROOT / "scripts" / "termux_watchdog.sh",
+                scripts / "termux_watchdog.sh",
+            )
+            hub = scripts / "termux_hub.sh"
+            hub.write_text(
+                "#!/bin/sh\n"
+                "if [ \"${1:-}\" = \"--stop\" ]; then exit 0; fi\n"
+                "if [ \"${1:-}\" = \"--status\" ]; then\n"
+                "  if [ \"${OFFGRID_TEST_HUB_RUNNING:-0}\" = \"1\" ]; then\n"
+                "    printf '%s\\n' 'OffGrid hub process is running (pid 1).'\n"
+                "  else\n"
+                "    printf '%s\\n' 'OffGrid hub is not running.'\n"
+                "  fi\n"
+                "  exit 0\n"
+                "fi\n"
+                "if [ \"${OFFGRID_TEST_HUB_FAIL:-0}\" = \"1\" ]; then exit 0; fi\n"
+                "printf 'mode=%s\\nport=%s\\nstate=%s\\n' \"${OFFGRID_HUB_CHAT_ONLY:-unset}\" \"${OFFGRID_HUB_PORT:-unset}\" \"${OFFGRID_HUB_STATE_DIR:-unset}\" > \"$OFFGRID_TEST_HUB_ENV\"\n"
+                "python3 \"$(dirname \"$0\")/health_server.py\" \"${OFFGRID_HUB_PORT:-8099}\" &\n"
+                "echo $! > \"$OFFGRID_TEST_HUB_PID\"\n"
+                "wait\n",
+                encoding="utf-8",
+            )
+            hub.chmod(0o755)
+            (scripts / "health_server.py").write_text(
+                "import sys\n"
+                "from http.server import BaseHTTPRequestHandler, HTTPServer\n"
+                "\n"
+                "class Handler(BaseHTTPRequestHandler):\n"
+                "    def do_GET(self):\n"
+                "        self.send_response(200)\n"
+                "        self.end_headers()\n"
+                "        self.wfile.write(b'ok')\n"
+                "\n"
+                "    def log_message(self, *args):\n"
+                "        pass\n"
+                "\n"
+                "HTTPServer(('127.0.0.1', int(sys.argv[1])), Handler).serve_forever()\n",
+                encoding="utf-8",
+            )
+            home = root / "home"
+            home.mkdir()
+            state = root / "custom" / "termux-hub"
+            state.mkdir(parents=True)
+            notices = root / "notices.log"
+            hub_pid = root / "hub.pid"
+            hub_env = root / "hub-env"
+            scheduler_log = root / "scheduler.log"
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            notification = bin_dir / "termux-notification"
+            notification.write_text(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$OFFGRID_TEST_NOTICES\"\n",
+                encoding="utf-8",
+            )
+            notification.chmod(0o755)
+            scheduler = bin_dir / "termux-job-scheduler"
+            scheduler.write_text(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$OFFGRID_TEST_SCHEDULER\"\n",
+                encoding="utf-8",
+            )
+            scheduler.chmod(0o755)
+
+            with socket.socket() as sock:
+                sock.bind(("127.0.0.1", 0))
+                port = sock.getsockname()[1]
+
+            env = {
+                **os.environ,
+                "HOME": str(home),
+                "TERMUX_VERSION": "0.118",
+                "PREFIX": "/data/data/com.termux/files/usr",
+                "OFFGRID_HUB_PORT": str(port),
+                "OFFGRID_HUB_STATE_DIR": str(state),
+                "OFFGRID_TEST_NOTICES": str(notices),
+                "OFFGRID_TEST_SCHEDULER": str(scheduler_log),
+                "OFFGRID_TEST_HUB_PID": str(hub_pid),
+                "OFFGRID_TEST_HUB_ENV": str(hub_env),
+                "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+            }
+            for name in (
+                "OFFGRID_HUB_KEY_FILE",
+                "OFFGRID_HUB_LOG",
+                "OFFGRID_MODEL_PID_FILE",
+            ):
+                env.pop(name, None)
+
+            def run(action="--check", extra_env=None):
+                run_env = dict(env)
+                run_env.update(extra_env or {})
+                return subprocess.run(
+                    ["sh", str(scripts / "termux_watchdog.sh"), action],
+                    cwd=root,
+                    env=run_env,
+                    capture_output=True,
+                    text=True,
+                    timeout=90,
+                )
+
+            def stop_fake():
+                if not hub_pid.exists():
+                    return
+                try:
+                    os.kill(int(hub_pid.read_text().strip()), signal.SIGTERM)
+                except (ProcessLookupError, ValueError):
+                    pass
+                try:
+                    hub_pid.unlink()
+                except FileNotFoundError:
+                    pass
+
+            installed = run("--install")
+            self.assertEqual(installed.returncode, 0, installed.stderr)
+            scheduler_seen = scheduler_log.read_text(encoding="utf-8")
+            self.assertIn("--job-id 8099", scheduler_seen)
+            self.assertIn("--period-ms 900000", scheduler_seen)
+            self.assertIn("--persisted true", scheduler_seen)
+            wrapper = state / "watchdog-job.sh"
+            self.assertTrue(wrapper.is_file())
+            self.assertEqual(wrapper.stat().st_mode & 0o777, 0o700)
+            wrapper_text = wrapper.read_text(encoding="utf-8")
+            self.assertIn("--check", wrapper_text)
+            self.assertIn(f'OFFGRID_HUB_PORT="{port}"', wrapper_text)
+            self.assertIn(f'OFFGRID_HUB_STATE_DIR="{state}"', wrapper_text)
+
+            (state / "battery-pause").write_text("battery is at 15%\n", encoding="utf-8")
+            paused = run("--check", {"OFFGRID_TEST_HUB_RUNNING": "1"})
+            self.assertEqual(paused.returncode, 0, paused.stderr)
+            self.assertFalse(notices.exists())
+            self.assertIn(
+                "status=paused", (state / "watchdog-last").read_text(encoding="utf-8")
+            )
+            (state / "battery-pause").unlink()
+
+            (state / "user-stopped").write_text("1\n", encoding="utf-8")
+            stopped = run("--check")
+            self.assertEqual(stopped.returncode, 0, stopped.stderr)
+            self.assertFalse(notices.exists())
+            self.assertIn(
+                "status=stopped", (state / "watchdog-last").read_text(encoding="utf-8")
+            )
+            (state / "user-stopped").unlink()
+            (state / "hub-mode").write_text("full-team\n", encoding="utf-8")
+
+            try:
+                restarted = run("--check")
+                self.assertEqual(restarted.returncode, 0, restarted.stderr)
+                seen = notices.read_text(encoding="utf-8")
+                self.assertIn("OffGrid hub is down", seen)
+                self.assertIn("OffGrid hub is back", seen)
+                self.assertIn(
+                    "status=restarted",
+                    (state / "watchdog-last").read_text(encoding="utf-8"),
+                )
+                seen_env = hub_env.read_text(encoding="utf-8")
+                self.assertIn("mode=0", seen_env)
+                self.assertIn(f"port={port}", seen_env)
+                self.assertIn(f"state={state}", seen_env)
+
+                stop_fake()
+                time.sleep(1)
+                wrapper_env = {
+                    key: value
+                    for key, value in env.items()
+                    if key not in ("OFFGRID_HUB_PORT", "OFFGRID_HUB_STATE_DIR")
+                }
+                wrapped = subprocess.run(
+                    ["sh", str(wrapper)],
+                    cwd=root,
+                    env=wrapper_env,
+                    capture_output=True,
+                    text=True,
+                    timeout=90,
+                )
+                self.assertEqual(wrapped.returncode, 0, wrapped.stderr)
+                wrapped_env = hub_env.read_text(encoding="utf-8")
+                self.assertIn(f"port={port}", wrapped_env)
+                self.assertIn(f"state={state}", wrapped_env)
+
+                stop_fake()
+                time.sleep(1)
+                failed = run(
+                    "--check",
+                    {
+                        "OFFGRID_TEST_HUB_FAIL": "1",
+                        "OFFGRID_WATCHDOG_WAIT_SECONDS": "2",
+                    },
+                )
+                self.assertEqual(failed.returncode, 1, failed.stdout + failed.stderr)
+                self.assertIn(
+                    "status=failed",
+                    (state / "watchdog-last").read_text(encoding="utf-8"),
+                )
+                self.assertIn(
+                    "OffGrid hub is still down",
+                    notices.read_text(encoding="utf-8"),
+                )
+                status = run("--status")
+                self.assertEqual(status.returncode, 0, status.stderr)
+                self.assertIn("is installed", status.stdout)
+                self.assertIn("status=failed", status.stdout)
+
+                removed = run("--remove")
+                self.assertEqual(removed.returncode, 0, removed.stderr)
+                self.assertIn(
+                    "--cancel --job-id 8099",
+                    scheduler_log.read_text(encoding="utf-8"),
+                )
+                self.assertFalse(wrapper.exists())
+                self.assertFalse((state / "watchdog-job").exists())
+                status = run("--status")
+                self.assertIn("is not installed", status.stdout)
+            finally:
+                stop_fake()
+
+    @unittest.skipUnless(os.name == "posix", "Termux uses a POSIX shell")
+    def test_termux_watchdog_refuses_outside_termux(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scripts = root / "scripts"
+            scripts.mkdir()
+            shutil.copy2(
+                REPO_ROOT / "scripts" / "termux_watchdog.sh",
+                scripts / "termux_watchdog.sh",
+            )
+            home = root / "home"
+            home.mkdir()
+            env = {
+                **os.environ,
+                "HOME": str(home),
+                "PREFIX": "/usr",
+                "PATH": os.environ.get("PATH", ""),
+            }
+            env.pop("TERMUX_VERSION", None)
+            result = subprocess.run(
+                ["sh", str(scripts / "termux_watchdog.sh"), "--check"],
+                cwd=root,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn("run this inside Termux", result.stderr)
 
     @unittest.skipUnless(os.name == "posix", "Termux uses a POSIX shell")
     def test_termux_hub_status_falls_back_to_sysfs(self):
@@ -752,6 +1206,144 @@ printf '{"percentage": %s, "status": "DISCHARGING", "plugged": "UNPLUGGED", "tem
                     process.stdout.close()
 
     @unittest.skipUnless(os.name == "posix", "Termux uses a POSIX shell")
+    @unittest.skipUnless(os.path.isdir("/proc"), "requires /proc process identity")
+    def test_termux_hub_posts_80_percent_charge_notification(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "scripts").mkdir()
+            launcher = root / "scripts" / "termux_hub.sh"
+            shutil.copy2(REPO_ROOT / "scripts" / "termux_hub.sh", launcher)
+            shutil.copy2(
+                REPO_ROOT / "scripts" / "termux_battery.py",
+                root / "scripts" / "termux_battery.py",
+            )
+            home = root / "home"
+            home.mkdir()
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            args = root / "args"
+            notices = root / "notices.log"
+            removed = root / "removed.log"
+            count_file = root / "notify-count"
+            battery_json = root / "battery.json"
+            battery_json.write_text(
+                '{"percentage": 85, "status": "CHARGING", '
+                '"plugged": "PLUGGED_USB", "temperature": 31.0, '
+                '"health": "GOOD"}\n',
+                encoding="utf-8",
+            )
+            (root / "OffGrid.sh").write_text(FAKE_OFFGRID, encoding="utf-8")
+            battery = bin_dir / "termux-battery-status"
+            battery.write_text(
+                "#!/bin/sh\ncat \"$OFFGRID_TEST_BATTERY_JSON\"\n",
+                encoding="utf-8",
+            )
+            battery.chmod(0o755)
+            notification = bin_dir / "termux-notification"
+            notification.write_text(
+                "#!/bin/sh\n"
+                "case \"$*\" in\n"
+                "  *'unplug near 80%'*)\n"
+                "    count=0\n"
+                "    if [ -f \"$OFFGRID_TEST_NOTIFY_COUNT\" ]; then\n"
+                "      read -r count < \"$OFFGRID_TEST_NOTIFY_COUNT\"\n"
+                "    fi\n"
+                "    count=$((count + 1))\n"
+                "    printf '%s\\n' \"$count\" > \"$OFFGRID_TEST_NOTIFY_COUNT\"\n"
+                "    [ \"$count\" -ge 2 ] || exit 1\n"
+                "    ;;\n"
+                "esac\n"
+                "printf '%s\\n' \"$*\" >> \"$OFFGRID_TEST_NOTICES\"\n",
+                encoding="utf-8",
+            )
+            notification.chmod(0o755)
+            remove = bin_dir / "termux-notification-remove"
+            remove.write_text(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$OFFGRID_TEST_REMOVED\"\n",
+                encoding="utf-8",
+            )
+            remove.chmod(0o755)
+            for name in ("termux-wake-lock", "termux-wake-unlock"):
+                helper = bin_dir / name
+                helper.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+                helper.chmod(0o755)
+            state = home / ".offgrid" / "termux-hub"
+            state.mkdir(parents=True)
+            (state / "wakelock").write_text("", encoding="utf-8")
+            env = {
+                **os.environ,
+                "HOME": str(home),
+                "TERMUX_VERSION": "0.118",
+                "PREFIX": "/data/data/com.termux",
+                "OFFGRID_TEST_ARGS": str(args),
+                "OFFGRID_TEST_NOTICES": str(notices),
+                "OFFGRID_TEST_REMOVED": str(removed),
+                "OFFGRID_TEST_NOTIFY_COUNT": str(count_file),
+                "OFFGRID_TEST_BATTERY_JSON": str(battery_json),
+                "OFFGRID_HUB_PORT": "18101",
+                "OFFGRID_HUB_BATTERY_INTERVAL": "1",
+                "OFFGRID_POWER_SUPPLY_PATH": str(root / "missing-power"),
+                "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+            }
+            env.pop("OFFGRID_MODEL_PID_FILE", None)
+            process = subprocess.Popen(
+                ["sh", str(launcher)],
+                cwd=root,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+            )
+            try:
+                deadline = time.time() + 15
+                seen = ""
+                while time.time() < deadline and process.poll() is None:
+                    if notices.is_file():
+                        seen = notices.read_text(encoding="utf-8")
+                        if "Unplug the phone" in seen:
+                            break
+                    time.sleep(0.05)
+                self.assertIn("Unplug the phone", seen)
+                self.assertIn("unplug near 80%", seen)
+                self.assertIn("--priority high", seen)
+                self.assertGreaterEqual(
+                    int(count_file.read_text(encoding="utf-8").strip()), 2
+                )
+
+                battery_json.write_text(
+                    '{"percentage": 70, "status": "DISCHARGING", '
+                    '"plugged": "UNPLUGGED", "temperature": 31.0, '
+                    '"health": "GOOD"}\n',
+                    encoding="utf-8",
+                )
+                deadline = time.time() + 15
+                removed_text = ""
+                while time.time() < deadline and process.poll() is None:
+                    if removed.is_file():
+                        removed_text = removed.read_text(encoding="utf-8")
+                        if "offgrid-hub-charge" in removed_text:
+                            break
+                    time.sleep(0.05)
+                self.assertIn("offgrid-hub-charge", removed_text)
+            finally:
+                try:
+                    subprocess.run(
+                        ["sh", str(launcher), "--stop"],
+                        cwd=root,
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        timeout=20,
+                    )
+                except subprocess.TimeoutExpired:
+                    pass
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=10)
+                if process.stdout is not None:
+                    process.stdout.close()
+
+    @unittest.skipUnless(os.name == "posix", "Termux uses a POSIX shell")
     def test_termux_hub_launcher_is_keyed_and_supervised(self):
         path = REPO_ROOT / "scripts" / "termux_hub.sh"
         self.assertTrue(path.is_file())
@@ -767,11 +1359,28 @@ printf '{"percentage": %s, "status": "DISCHARGING", "plugged": "UNPLUGGED", "tem
             "studio-sessions.json",
             "--chat-only",
             "OFFGRID_HUB_CHAT_ONLY",
+            "watch_lan",
+            "report_lan_url",
+            "LAN_NOTIFIED_IP",
+            "LAN_WARNED",
+            "LAN_WARN_AFTER",
+            "LAN lost; waiting for Wi-Fi.",
+            "OffGrid hub is on the phone only",
+            "timeout 10",
+            "sleep 10",
+            "termux-notification",
+            "notify_charge",
+            "handle_charge_notice",
+            "termux-notification-remove",
+            "Unplug the phone",
+            "LAN ready",
+            "termux-wifi-connectioninfo",
             "hub-mode",
             "full-team",
             "--no-open",
             "--status",
             "--stop",
+            "--sign-out-all",
             "termux-wake-lock",
             "termux-wake-unlock",
             "OFFGRID_HUB_BATTERY_GUARD",
@@ -781,7 +1390,7 @@ printf '{"percentage": %s, "status": "DISCHARGING", "plugged": "UNPLUGGED", "tem
             "chmod 600",
             "studio-hub.log",
             "$HOME/.offgrid/termux-hub",
-            "trap 'exit 130' INT TERM HUP",
+            "trap on_int INT",
         ):
             self.assertIn(expected, text)
         proc = subprocess.run(
@@ -797,6 +1406,9 @@ printf '{"percentage": %s, "status": "DISCHARGING", "plugged": "UNPLUGGED", "tem
         )
         self.assertEqual(help_proc.returncode, 0, help_proc.stderr)
         self.assertIn("--status", help_proc.stdout)
+        self.assertIn("--sign-out-all", help_proc.stdout)
+        self.assertIn("sign out all", help_proc.stdout)
+        self.assertIn("--yes", help_proc.stdout)
         self.assertIn("--stay-signed-in", help_proc.stdout)
         self.assertIn("OFFGRID_HUB_CHAT_ONLY", help_proc.stdout)
 
@@ -830,6 +1442,89 @@ printf '{"percentage": %s, "status": "DISCHARGING", "plugged": "UNPLUGGED", "tem
             )
             self.assertEqual(stopped.returncode, 0, stopped.stderr)
             self.assertIn("not running", stopped.stdout)
+
+    @unittest.skipUnless(os.name == "posix", "Termux uses a POSIX shell")
+    def test_termux_hub_lan_report_retries_and_reports_rejoin(self):
+        path = REPO_ROOT / "scripts" / "termux_hub.sh"
+        text = path.read_text(encoding="utf-8")
+        start = text.index("report_lan_url() {")
+        end = text.index("\n}\n", start)
+        function = text[start:end + 2]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            notification = bin_dir / "termux-notification"
+            notification.write_text(
+                "#!/bin/sh\n"
+                "printf '%s\\n' \"$*\" >> \"$OFFGRID_TEST_NOTICES\"\n"
+                "if [ -f \"$OFFGRID_TEST_NOTIFY_FAIL\" ]; then\n"
+                "  rm -f \"$OFFGRID_TEST_NOTIFY_FAIL\"\n"
+                "  exit 1\n"
+                "fi\n",
+                encoding="utf-8",
+            )
+            notification.chmod(0o755)
+            notices = root / "notices"
+            fail_once = root / "fail-once"
+            log = root / "log"
+            harness = root / "harness.sh"
+            harness.write_text(
+                "#!/bin/sh\n"
+                "set -u\n"
+                'LAN_REPORTED_IP=""\n'
+                'LAN_NOTIFIED_IP=""\n'
+                "LAN_WARNED=0\n"
+                "LAN_NO_IP_CHECKS=0\n"
+                "LAN_WARN_AFTER=6\n"
+                "PORT=8099\n"
+                "say() { printf '%s\\n' \"$*\" >> \"$OFFGRID_TEST_LOG\"; }\n"
+                "lan_ip() {\n"
+                '  [ -n "${OFFGRID_TEST_IP:-}" ] && printf \'%s\\n\' "$OFFGRID_TEST_IP"\n'
+                "}\n"
+                + function
+                + "\nfor ip in \"$@\"; do\n"
+                + "  OFFGRID_TEST_IP=$ip\n"
+                + "  report_lan_url || true\n"
+                + "done\n",
+                encoding="utf-8",
+            )
+            env = {
+                **os.environ,
+                "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+                "OFFGRID_TEST_NOTICES": str(notices),
+                "OFFGRID_TEST_NOTIFY_FAIL": str(fail_once),
+                "OFFGRID_TEST_LOG": str(log),
+            }
+
+            def run(*ips):
+                proc = subprocess.run(
+                    ["sh", str(harness), *ips],
+                    cwd=root,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+
+            run("")
+            self.assertFalse(notices.exists())
+            self.assertFalse(log.exists())
+
+            fail_once.touch()
+            run("192.168.1.50", "192.168.1.50", "192.168.1.50", "", "192.168.1.50")
+            log_text = log.read_text()
+            self.assertIn("LAN ready: http://192.168.1.50:8099", log_text)
+            self.assertIn("LAN lost; waiting for Wi-Fi.", log_text)
+            self.assertEqual(log_text.count("LAN ready"), 2)
+            notices_text = notices.read_text()
+            self.assertIn("OffGrid hub is on the phone only", notices_text)
+            self.assertEqual(notices_text.count("--id offgrid-hub-lan"), 4)
+
+            run("", "", "", "", "", "")
+            self.assertEqual(notices.read_text().count("--id offgrid-hub-lan"), 5)
+            self.assertEqual(log.read_text().count("LAN ready"), 2)
 
     @unittest.skipUnless(os.name == "posix", "Termux uses a POSIX shell")
     @unittest.skipUnless(os.path.isdir("/proc"), "requires /proc process identity")
@@ -1724,6 +2419,30 @@ printf '{"percentage": %s, "status": "DISCHARGING", "plugged": "UNPLUGGED", "tem
             "Add-Content",
             "private Python runtime failed its integrity check",
             "python.exe",
+        ):
+            self.assertIn(expected, script)
+
+    def test_windows_ci_runs_the_bootstrap_checksum_regression_test(self):
+        workflow = (
+            REPO_ROOT / ".github" / "workflows" / "tests.yml"
+        ).read_text(encoding="utf-8")
+        self.assertIn("tests/windows_bootstrap_checksum.ps1", workflow)
+        start = workflow.index("windows_launcher:")
+        end = workflow.index("\n  windows_launcher_no_python:", start)
+        self.assertGreater(end, start)
+        job = workflow[start:end]
+        self.assertIn("tests/windows_bootstrap_checksum.ps1", job)
+
+        script = (
+            REPO_ROOT / "tests" / "windows_bootstrap_checksum.ps1"
+        ).read_text(encoding="utf-8")
+        for expected in (
+            "Get-FileHash",
+            "PSModulePath",
+            "Get-Sha256",
+            "Test-Checksum",
+            "cannot compute the SHA-256",
+            "Windows PowerShell 5.1",
         ):
             self.assertIn(expected, script)
 

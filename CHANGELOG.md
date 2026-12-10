@@ -6,6 +6,21 @@ All notable changes to OffGrid are recorded here.
 
 ### Added
 
+- The Studio badge has a **Voice** control with a **“Hey OffGrid”** or
+  **“Hey Studio”** wake word. Start it once, then speak a message hands-free;
+  the reply is read aloud. It uses the browser's speech recognition and speech
+  synthesis, which may need a network, and holds a screen wake lock while
+  listening. Text chat and the fully local `offgrid chat --voice-chat` path are
+  unchanged.
+- The Termux phone hub has a watchdog: `scripts/termux_watchdog.sh --install`
+  schedules a Termux:API job every 15 minutes. It alerts and restarts the hub
+  after the hub or Termux stops, so the phone does not fail silently.
+- The Termux phone hub has a `--sign-out-all` command. It asks you to type
+  "sign out all" first, then stops the hub, clears every saved device sign-in,
+  and writes a new access key, so a lost device cannot keep a long session.
+  Add `--yes` to skip the question in a script.
+- Studio's **Log out** button now asks for confirmation before it ends the
+  browser session.
 - The Termux phone hub now runs **chat-only** by default: the hub page and API
   talk directly to the local AI, with no planner, coder, reviewer, tester,
   lead, tools, file edits, shell commands, Home control, training or Phone
@@ -13,6 +28,15 @@ All notable changes to OffGrid are recorded here.
   `OFFGRID_HUB_CHAT_ONLY=0` to let the hub phone run the full team again. The
   hub records the mode in its private state folder, so `--status` reports the
   mode that is running, not the value in the current shell.
+- The Termux phone hub starts at once on all interfaces and watches for the
+  phone's Wi-Fi address every 10 seconds. When the address appears it prints
+  the LAN URL and posts a Termux notification; if Termux:API is not ready, it
+  retries the notification. It reports a changed address, and it reports the
+  URL again after the network goes away and returns. If the address is missing
+  for 60 seconds, it replaces the LAN URL notification with a "hub is on the
+  phone only" notification and asks you to turn on Wi-Fi; each notification
+  call has a 10-second timeout. Android 10 and later do not let a normal app
+  turn Wi-Fi on; keep Wi-Fi on and let the phone reconnect.
 - The phone page has an **AR field** view that overlays the components found on
   this computer and configured Wi-Fi devices on the phone camera. It uses real
   `DeviceManager` readings, not a mock inventory, and explicitly says physical
@@ -41,7 +65,8 @@ All notable changes to OffGrid are recorded here.
   processes with boot/start identity, and supports `--status` and `--stop`. A
   battery/thermal guard reads Termux:API or Android power_supply state, pauses
   Studio at 20% or 45 C, releases the wake lock while paused, resumes at 30% or
-  40 C, and reminds you to unplug near 80% while charging. An optional charge
+  40 C, and posts a high-priority Termux notification to unplug near 80% while
+  charging. An optional charge
   switch runs trusted off/on commands at 80% and 75%, so a switched socket,
   relay or rooted phone can stay plugged in without holding at full. The
   commands are saved in a private config so status and stop work from a new
@@ -307,6 +332,10 @@ All notable changes to OffGrid are recorded here.
   runner, or a missing result file, does not fail the branch. The benchmark
   step stops after 12 minutes on the hosted fallback. The target runner keeps
   the blocking 10 ms budget gate (8 ms ceiling).
+- The Windows launcher now hashes the downloaded Python runtime with .NET
+  instead of `Get-FileHash`. A PowerShell 7 parent can leave a module path
+  that stops the cmdlet from loading; the launcher reports the hashing error
+  instead of calling a valid archive corrupt.
 - A Studio shortcut or bookmark that opens `/login` now continues into Studio
   when the browser already holds a session. The session cookie is
   `SameSite=Lax` rather than `Strict` because an Android browser does not send

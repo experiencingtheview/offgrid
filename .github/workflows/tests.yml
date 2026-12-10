@@ -688,6 +688,9 @@ jobs:
       - name: Refuse to execute a tampered private runtime
         shell: pwsh
         run: ./tests/windows_launcher_runtime_tamper.ps1
+      - name: Check the runtime hash under the inherited PowerShell 7 module path
+        shell: pwsh
+        run: ./tests/windows_bootstrap_checksum.ps1
       - name: Report a failed private runtime download
         shell: pwsh
         run: |

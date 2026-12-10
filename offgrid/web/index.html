@@ -19,7 +19,9 @@
 		
 		<link href="./bundle.css" rel="stylesheet">
 		<link href="./offgrid.min.css" rel="stylesheet">
+		<link href="./offgrid-voice.css" rel="stylesheet">
 		<script src="./offgrid.min.js" defer fetchpriority="low"></script>
+		<script src="./offgrid-voice.js" defer></script>
 	</head>
 	<body data-sveltekit-preload-data="hover">
 		<div style="display: contents">
@@ -66,7 +68,7 @@
 					<strong>Model names</strong>
 					<span id="offgrid-models-status" class="offgrid-models-status" role="status" aria-live="polite">checking</span>
 				</div>
-				<p class="offgrid-models-lede">Give each local model a name. The chat model menu uses these names, and saying “hey NAME” in voice chat switches to it.</p>
+				<p class="offgrid-models-lede">Give each local model a name. The chat model menu uses these names. In the CLI's <code>--voice-chat</code>, start a turn with “hey NAME” to switch.</p>
 				<div id="offgrid-models-list" class="offgrid-models-list" aria-live="polite"></div>
 				<form id="offgrid-model-form" class="offgrid-model-form">
 					<label>Name

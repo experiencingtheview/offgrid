@@ -1,0 +1,114 @@
+#offgrid-voice-toggle {
+  flex: 1;
+  padding: 4px 10px;
+  border: 1px solid #52525b;
+  border-radius: 7px;
+  background: #1f2127;
+  color: #e4e4e7;
+  font: inherit;
+  cursor: pointer;
+}
+
+#offgrid-voice-toggle:hover {
+  background: #27272a;
+}
+
+#offgrid-voice-toggle[aria-pressed="true"] {
+  border-color: #ff8a3d;
+  color: #ff8a3d;
+}
+
+#offgrid-voice-toggle:focus-visible,
+.offgrid-voice-actions button:focus-visible {
+  outline: 2px solid #ff8a3d;
+  outline-offset: 1px;
+}
+
+#offgrid-voice {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid #3f3f46;
+}
+
+#offgrid-voice[hidden] {
+  display: none;
+}
+
+.offgrid-voice-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.offgrid-voice-head strong {
+  font-size: 12px;
+}
+
+#offgrid-voice-status {
+  margin-left: auto;
+  color: #a1a1aa;
+  font-size: 10px;
+}
+
+.offgrid-voice-lede {
+  margin: 6px 0;
+  color: #a1a1aa;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.offgrid-voice-lede b {
+  color: #f4f4f5;
+  font-weight: 600;
+}
+
+.offgrid-voice-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.offgrid-voice-actions button {
+  flex: 1;
+  padding: 6px 8px;
+  border: 1px solid #52525b;
+  border-radius: 7px;
+  background: #1f2127;
+  color: #e4e4e7;
+  font: inherit;
+  cursor: pointer;
+}
+
+.offgrid-voice-actions button:hover:not(:disabled) {
+  background: #27272a;
+}
+
+.offgrid-voice-actions button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.offgrid-voice-actions #offgrid-voice-start {
+  border-color: #ff8a3d;
+  color: #ff8a3d;
+}
+
+.offgrid-voice-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 7px;
+  color: #d4d4d8;
+  font-size: 11px;
+}
+
+.offgrid-voice-note,
+.offgrid-voice-error {
+  margin: 6px 0 0;
+  color: #a1a1aa;
+  font-size: 10px;
+  line-height: 1.45;
+}
+
+.offgrid-voice-error {
+  color: #fca5a5;
+}

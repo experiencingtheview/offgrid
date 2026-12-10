@@ -10,6 +10,12 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 
 PORT="${OFFGRID_HUB_PORT:-8099}"
+LAN_REPORTED_IP=""
+LAN_NOTIFIED_IP=""
+LAN_WARNED=0
+LAN_NO_IP_CHECKS=0
+LAN_WARN_AFTER=6
+LAN_WATCH_PID=""
 CHAT_ONLY="${OFFGRID_HUB_CHAT_ONLY:-1}"
 SESSION_IDLE_SECONDS="${OFFGRID_HUB_SESSION_IDLE_SECONDS:-}"
 SESSION_TTL_SECONDS="${OFFGRID_HUB_SESSION_TTL_SECONDS:-}"
@@ -45,6 +51,40 @@ say() {
 die() {
   printf 'OffGrid hub: %s\n' "$*" >&2
   exit 2
+}
+
+check_key_path() {
+  if [ -L "$KEY_FILE" ]; then
+    die "access key file is a symlink; remove it: $KEY_FILE"
+  fi
+  if [ -e "$KEY_FILE" ] && [ ! -f "$KEY_FILE" ]; then
+    die "access key path is not a regular file: $KEY_FILE"
+  fi
+}
+
+ensure_access_key() {
+  check_key_path
+  if [ ! -e "$KEY_FILE" ]; then
+    say "Creating a private Studio access key..."
+    python3 - "$KEY_FILE" <<'PY'
+import os
+import secrets
+import sys
+
+path = sys.argv[1]
+fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+with os.fdopen(fd, "w", encoding="utf-8") as handle:
+    handle.write(secrets.token_urlsafe(32) + "\n")
+PY
+  fi
+  chmod 600 "$KEY_FILE" || die "could not make the access key private: $KEY_FILE"
+  [ -s "$KEY_FILE" ] || die "access key file is empty; remove it and start again: $KEY_FILE"
+}
+
+rotate_access_key() {
+  check_key_path
+  rm -f "$KEY_FILE" || die "could not remove the old access key: $KEY_FILE"
+  ensure_access_key
 }
 
 guard_disabled() {
@@ -113,7 +153,7 @@ EOF
 
 usage() {
   cat <<'EOF'
-Usage: sh scripts/termux_hub.sh [--status|--stop|--stay-signed-in|--help]
+Usage: sh scripts/termux_hub.sh [--status|--stop|--sign-out-all [--yes]|--stay-signed-in|--help]
 
 Run OffGrid on this phone as a keyed hub for the local network. By default the
 phone runs only the hub and the local AI: chat, with no coding team, tools,
@@ -128,6 +168,10 @@ disable battery optimization for Termux if Android stops it.
   --status   show whether the hub is running, where to reach it, the saved
              sign-in limits, and battery state
   --stop     stop the hub, Studio and the model server it started
+  --sign-out-all
+             stop the hub, sign out every device, and write a new access key.
+             It first asks you to type "sign out all". Add --yes to skip the
+             question in a script. Start the hub again after this.
   --stay-signed-in
              save ten-year sign-in limits in the private state folder and start
              the hub; later starts read them
@@ -246,6 +290,7 @@ CHILD_PID_FILE="$STATE_DIR/studio.pid"
 MODEL_PID_FILE="$STATE_DIR/llama.pid"
 WAKELOCK_FILE="$STATE_DIR/wakelock"
 PAUSE_FILE="$STATE_DIR/battery-pause"
+STOPPED_FILE="$STATE_DIR/user-stopped"
 CHARGE_STATE_FILE="$STATE_DIR/charge-state"
 CHARGE_LOG_FILE="$STATE_DIR/charge-switch.log"
 CHARGE_CONFIG_FILE="$STATE_DIR/charge-config.json"
@@ -258,19 +303,122 @@ fi
 lan_ip() {
   command -v python3 >/dev/null 2>&1 || return 0
   python3 - <<'PY'
+import json
+import re
 import socket
+import subprocess
 
+
+def usable(address):
+    return bool(address) and not address.startswith(("127.", "0.", "169.254."))
+
+
+def wifi_address():
+    try:
+        output = subprocess.check_output(
+            ["termux-wifi-connectioninfo"],
+            text=True,
+            timeout=5,
+            stderr=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    try:
+        data = json.loads(output)
+    except ValueError:
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    address = str(data.get("ip") or "")
+    return address if usable(address) else ""
+
+
+def interface_address():
+    try:
+        output = subprocess.check_output(
+            ["ip", "-4", "addr", "show", "wlan0"],
+            text=True,
+            timeout=5,
+            stderr=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    match = re.search(r"\binet\s+([0-9.]+)/", output)
+    if not match:
+        return ""
+    address = match.group(1)
+    return address if usable(address) else ""
+
+
+address = wifi_address() or interface_address()
+if address:
+    print(address)
+    raise SystemExit
+
+# A phone with mobile data can make the default route 10.x, which other
+# devices on the Wi-Fi cannot reach. The route fallback covers a hotspot or
+# desktop only when it is on a normal LAN range.
 sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 try:
     sock.connect(("10.255.255.255", 1))
     address = sock.getsockname()[0]
-    if not address.startswith(("127.", "0.")):
+    if re.match(r"^(192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)", address):
         print(address)
 except OSError:
     pass
 finally:
     sock.close()
 PY
+}
+
+report_lan_url() {
+  ip=$(lan_ip || true)
+  if [ -z "$ip" ]; then
+    if [ -n "$LAN_REPORTED_IP" ] || [ -n "$LAN_NOTIFIED_IP" ]; then
+      LAN_REPORTED_IP=""
+      LAN_NOTIFIED_IP=""
+      LAN_WARNED=0
+      LAN_NO_IP_CHECKS=$((LAN_WARN_AFTER - 1))
+      say "LAN lost; waiting for Wi-Fi."
+    fi
+    LAN_NO_IP_CHECKS=$((LAN_NO_IP_CHECKS + 1))
+    if [ "$LAN_WARNED" -eq 0 ] && [ "$LAN_NO_IP_CHECKS" -ge "$LAN_WARN_AFTER" ] &&
+      command -v termux-notification >/dev/null 2>&1; then
+      if timeout 10 termux-notification \
+        --id offgrid-hub-lan \
+        --title "OffGrid hub is on the phone only" \
+        --content "Turn on Wi-Fi to use the LAN URL from another device. Open http://127.0.0.1:$PORT on this phone." \
+        >/dev/null 2>&1; then
+        LAN_WARNED=1
+      fi
+    fi
+    return 1
+  fi
+  LAN_NO_IP_CHECKS=0
+  LAN_WARNED=0
+  if [ "$ip" != "$LAN_REPORTED_IP" ]; then
+    LAN_REPORTED_IP="$ip"
+    LAN_NOTIFIED_IP=""
+    say "LAN ready: http://$ip:$PORT"
+  fi
+  if [ "$ip" != "$LAN_NOTIFIED_IP" ] &&
+    command -v termux-notification >/dev/null 2>&1; then
+    if timeout 10 termux-notification \
+      --id offgrid-hub-lan \
+      --title "OffGrid hub is ready" \
+      --content "Open http://$ip:$PORT from another device on this Wi-Fi." \
+      >/dev/null 2>&1; then
+      LAN_NOTIFIED_IP="$ip"
+    fi
+  fi
+  return 0
+}
+
+watch_lan() {
+  while :; do
+    report_lan_url || true
+    sleep 10
+  done
 }
 
 show_url() {
@@ -592,6 +740,7 @@ wait_for_safe() {
       battery_check 0
     fi
     charge_control
+    handle_charge_notice
     case "$BATTERY_CODE" in
       0)
         if [ -s "$PAUSE_FILE" ]; then
@@ -599,7 +748,6 @@ wait_for_safe() {
         fi
         BATTERY_WARNED=0
         BATTERY_LAST_REASON=""
-        BATTERY_NOTICE_SHOWN=0
         rm -f "$PAUSE_FILE"
         return 0
         ;;
@@ -652,6 +800,55 @@ wait_for_safe() {
   done
 }
 
+notify_charge() {
+  message="${1:-}"
+  [ -n "$message" ] || return 1
+  command -v termux-notification >/dev/null 2>&1 || return 1
+  timeout 10 termux-notification \
+    --id offgrid-hub-charge \
+    --title "Unplug the phone" \
+    --content "$message" \
+    --priority high \
+    >/dev/null 2>&1
+}
+
+clear_charge_notice() {
+  command -v termux-notification-remove >/dev/null 2>&1 || return 0
+  timeout 10 termux-notification-remove --id offgrid-hub-charge >/dev/null 2>&1 || true
+}
+
+charge_switch_ok() {
+  [ "$CHARGE_ENABLED" -eq 1 ] && [ "$CHARGE_WARNED" -eq 0 ] &&
+    [ "${CHARGE_STATE_NOW:-}" = "off" ]
+}
+
+handle_charge_notice() {
+  if guard_disabled; then
+    return 0
+  fi
+  if [ -n "$BATTERY_NOTICE" ]; then
+    if charge_switch_ok; then
+      if [ "$BATTERY_NOTICE_SHOWN" -eq 1 ]; then
+        clear_charge_notice
+        BATTERY_NOTICE_SHOWN=0
+      fi
+      return 0
+    fi
+    if [ "$BATTERY_NOTICE_SHOWN" -eq 1 ]; then
+      return 0
+    fi
+    say "Charge notice: $BATTERY_NOTICE"
+    if notify_charge "$BATTERY_NOTICE"; then
+      BATTERY_NOTICE_SHOWN=1
+    fi
+  else
+    if [ "$BATTERY_NOTICE_SHOWN" -eq 1 ]; then
+      clear_charge_notice
+    fi
+    BATTERY_NOTICE_SHOWN=0
+  fi
+}
+
 monitor_child() {
   pid="$1"
   if guard_disabled && [ "$CHARGE_ENABLED" -ne 1 ]; then
@@ -696,18 +893,13 @@ monitor_child() {
       say "Warning: battery guard unavailable: $BATTERY_REASON"
       BATTERY_WARNED=1
     fi
-    if ! guard_disabled; then
-      if [ "$CHARGE_ENABLED" -ne 1 ] && [ -n "$BATTERY_NOTICE" ] && [ "$BATTERY_NOTICE_SHOWN" -eq 0 ]; then
-        say "Charge notice: $BATTERY_NOTICE"
-        BATTERY_NOTICE_SHOWN=1
-      elif [ -z "$BATTERY_NOTICE" ]; then
-        BATTERY_NOTICE_SHOWN=0
-      fi
-    fi
+    handle_charge_notice
   done
 }
 
 stop_all() {
+  printf '%s\n' "$(date +%s)" > "$STOPPED_FILE" 2>/dev/null || true
+  chmod 600 "$STOPPED_FILE" 2>/dev/null || true
   supervisor=$(live_pid "$SUPERVISOR_PID_FILE" || true)
   child=$(live_pid "$CHILD_PID_FILE" || true)
   model=$(live_pid "$MODEL_PID_FILE" || true)
@@ -780,6 +972,55 @@ show_session_limits() {
   say "  sign-in limits: $saved_idle s idle, $saved_ttl s total (saved)"
 }
 
+confirm_sign_out() {
+  say "This will stop the hub, sign out every device, and replace the access key."
+  say "The old key and sessions will stop working. Every device must enter the new key."
+  if [ "${SIGN_OUT_ALL_YES:-0}" = "1" ]; then
+    say "Confirmed with --yes."
+    return 0
+  fi
+  if [ ! -t 0 ]; then
+    die "refusing to sign out every device without a terminal; add --yes to confirm."
+  fi
+  printf 'Type "sign out all" to continue: '
+  answer=""
+  if ! IFS= read -r answer; then
+    say ""
+    say "Cancelled. Nothing changed."
+    exit 1
+  fi
+  if [ "$answer" != "sign out all" ]; then
+    say "Cancelled. Nothing changed."
+    exit 1
+  fi
+  say "Confirmed."
+}
+
+sign_out_all() {
+  confirm_sign_out
+  command -v python3 >/dev/null 2>&1 || die "Python is missing; run 'sh scripts/termux_setup.sh' first."
+  stop_all
+  release_wakelock
+  waited=0
+  while probe_studio && [ "$waited" -lt 3 ]; do
+    sleep 1
+    waited=$((waited + 1))
+  done
+  if probe_studio; then
+    die "Studio still answers on 127.0.0.1:$PORT after the stop; stop it and run this again."
+  fi
+  if [ -L "$SESSION_FILE" ] || { [ -e "$SESSION_FILE" ] && [ ! -f "$SESSION_FILE" ]; }; then
+    die "refusing to remove a non-regular session file: $SESSION_FILE"
+  fi
+  rm -f "$SESSION_FILE" || die "could not remove the saved sign-ins: $SESSION_FILE"
+  mkdir -p "$STATE_DIR" "$(dirname "$KEY_FILE")" 2>/dev/null || die "could not create the state directory: $STATE_DIR"
+  chmod 700 "$STATE_DIR" 2>/dev/null || die "could not make the state directory private: $STATE_DIR"
+  rotate_access_key
+  say "Signed out every device."
+  say "New access key file: $KEY_FILE"
+  say "Start the hub again: sh $0"
+}
+
 configure_charge
 
 case "${1:-}" in
@@ -817,6 +1058,17 @@ case "${1:-}" in
   --stop)
     stop_all
     release_wakelock
+    exit 0
+    ;;
+  --sign-out-all)
+    SIGN_OUT_ALL_YES=0
+    case "${2:-}" in
+      "") ;;
+      --yes) SIGN_OUT_ALL_YES=1 ;;
+      *) die "unknown option: $2 (try --help)" ;;
+    esac
+    [ "$#" -le 2 ] || die "unexpected argument: $3"
+    sign_out_all
     exit 0
     ;;
   "")
@@ -914,7 +1166,7 @@ done
 # A dead supervisor can leave its wake-lock marker behind. Release that stale
 # claim before the new supervisor acquires its own lock.
 release_wakelock
-rm -f "$PAUSE_FILE"
+rm -f "$PAUSE_FILE" "$STOPPED_FILE"
 
 if [ -L "$MODE_FILE" ]; then
   die "hub mode file is a symlink; remove it: $MODE_FILE"
@@ -928,27 +1180,7 @@ printf '%s\n' "$hub_mode" > "$MODE_FILE" 2>/dev/null || die "could not record th
 chmod 600 "$MODE_FILE" 2>/dev/null || true
 charge_restore
 
-if [ -L "$KEY_FILE" ]; then
-  die "access key file is a symlink; remove it: $KEY_FILE"
-fi
-if [ -e "$KEY_FILE" ] && [ ! -f "$KEY_FILE" ]; then
-  die "access key path is not a regular file: $KEY_FILE"
-fi
-if [ ! -e "$KEY_FILE" ]; then
-  say "Creating a private Studio access key..."
-  python3 - "$KEY_FILE" <<'PY'
-import os
-import secrets
-import sys
-
-path = sys.argv[1]
-fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-with os.fdopen(fd, "w", encoding="utf-8") as handle:
-    handle.write(secrets.token_urlsafe(32) + "\n")
-PY
-fi
-chmod 600 "$KEY_FILE" || die "could not make the access key private: $KEY_FILE"
-[ -s "$KEY_FILE" ] || die "access key file is empty; remove it and start again: $KEY_FILE"
+ensure_access_key
 
 touch "$LOG"
 chmod 600 "$LOG" 2>/dev/null || true
@@ -956,6 +1188,9 @@ write_pid "$SUPERVISOR_PID_FILE" "$$" || die "could not record the supervisor pr
 
 cleanup() {
   trap - EXIT INT TERM HUP
+  if [ -n "${LAN_WATCH_PID:-}" ]; then
+    kill "$LAN_WATCH_PID" 2>/dev/null || true
+  fi
   child=$(read_pid "$CHILD_PID_FILE" || true)
   if [ -z "$child" ] && [ -n "${CHILD:-}" ] && pid_alive "$CHILD"; then
     child="$CHILD"
@@ -968,8 +1203,14 @@ cleanup() {
   rm -f "$SUPERVISOR_PID_FILE" "$CHILD_PID_FILE" "$MODEL_PID_FILE" \
     "$PAUSE_FILE"
 }
+on_int() {
+  printf '%s\n' "$(date +%s)" > "$STOPPED_FILE" 2>/dev/null || true
+  exit 130
+}
 trap cleanup EXIT
-trap 'exit 130' INT TERM HUP
+trap on_int INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 if [ "$CHAT_ONLY" = "1" ]; then
   say "Starting the OffGrid hub and AI (chat only)."
@@ -986,6 +1227,9 @@ fi
 say "Leave Termux open. Disable battery optimization for Termux if Android stops it."
 say "Press Ctrl+C to stop; use --stop from another Termux session if needed."
 say
+
+watch_lan &
+LAN_WATCH_PID=$!
 
 while :; do
   wait_for_safe
