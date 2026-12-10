@@ -313,6 +313,7 @@ class ShellLauncherTests(unittest.TestCase):
                 "sign-in limits: 315360000 s idle, 315360000 s total (saved)",
                 saved.stdout,
             )
+            self.assertNotIn("saved file is invalid", saved.stdout)
 
             limits.unlink()
             defaults = status()
@@ -329,7 +330,36 @@ class ShellLauncherTests(unittest.TestCase):
                 limits.write_text(raw, encoding="utf-8")
                 invalid = status()
                 self.assertEqual(invalid.returncode, 0, invalid.stderr)
-                self.assertIn("saved file is invalid", invalid.stdout)
+                self.assertIn(
+                    f"sign-in limits: saved file is invalid: {limits}",
+                    invalid.stdout,
+                )
+                self.assertEqual(
+                    invalid.stdout.count("saved file is invalid"),
+                    1,
+                    invalid.stdout,
+                )
+
+            limits.unlink()
+            target = root / "session-limits-target"
+            target.write_text(
+                "idle=315360000\nttl=315360000\n", encoding="utf-8"
+            )
+            limits.symlink_to(target)
+            symlink = status()
+            self.assertEqual(symlink.returncode, 0, symlink.stderr)
+            self.assertIn(
+                f"sign-in limits: cannot read {limits} (not a regular file)",
+                symlink.stdout,
+            )
+            limits.unlink()
+            limits.mkdir()
+            directory = status()
+            self.assertEqual(directory.returncode, 0, directory.stderr)
+            self.assertIn(
+                f"sign-in limits: cannot read {limits} (not a regular file)",
+                directory.stdout,
+            )
 
     @unittest.skipUnless(os.name == "posix", "Termux uses a POSIX shell")
     def test_termux_hub_sign_out_all_removes_sessions_and_rotates_key(self):
