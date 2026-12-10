@@ -17,6 +17,7 @@ LAN_NO_IP_CHECKS=0
 LAN_WARN_AFTER=6
 LAN_WATCH_PID=""
 CHAT_ONLY="${OFFGRID_HUB_CHAT_ONLY:-1}"
+LOCAL_ONLY="${OFFGRID_HUB_LOCAL_ONLY:-0}"
 SESSION_IDLE_SECONDS="${OFFGRID_HUB_SESSION_IDLE_SECONDS:-}"
 SESSION_TTL_SECONDS="${OFFGRID_HUB_SESSION_TTL_SECONDS:-}"
 STAY_SIGNED_IN=0
@@ -190,6 +191,9 @@ Environment:
                          (default 2592000, thirty days)
   OFFGRID_HUB_CHAT_ONLY set to 0 to run the full coding team (default 1:
                          only the hub and AI chat; no code tools)
+  OFFGRID_HUB_LOCAL_ONLY
+                         set to 1 to bind Studio to 127.0.0.1 and skip the
+                         LAN address (default 0: listen on the local network)
   OFFGRID_HUB_BATTERY_GUARD
                          set to 0 only to disable the battery/thermal guard
                          (default 1)
@@ -241,6 +245,9 @@ works even when OFFGRID_HUB_BATTERY_GUARD=0; it reads the battery separately.
 
 The key is created on first start with mode 0600. Read it with:
   cat "$HOME/.offgrid/termux-hub/studio-key"
+
+Set OFFGRID_HUB_LOCAL_ONLY=1 when the phone is the only client. Studio then
+listens only on 127.0.0.1 and the hub does not print or watch a LAN address.
 EOF
 }
 
@@ -252,6 +259,12 @@ fi
 if [ -z "${HOME:-}" ]; then
   die "HOME is not set; start this from Termux."
 fi
+
+case "$LOCAL_ONLY" in
+  0) HUB_HOST="0.0.0.0" ;;
+  1) HUB_HOST="127.0.0.1" ;;
+  *) die "OFFGRID_HUB_LOCAL_ONLY must be 0 or 1." ;;
+esac
 
 BOOT_ID=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || true)
 [ -n "$BOOT_ID" ] || BOOT_ID=-
@@ -372,6 +385,7 @@ PY
 }
 
 report_lan_url() {
+  [ "$LOCAL_ONLY" = "1" ] && return 0
   ip=$(lan_ip || true)
   if [ -z "$ip" ]; then
     if [ -n "$LAN_REPORTED_IP" ] || [ -n "$LAN_NOTIFIED_IP" ]; then
@@ -422,6 +436,11 @@ watch_lan() {
 }
 
 show_url() {
+  if [ "$LOCAL_ONLY" = "1" ]; then
+    say "  open: http://127.0.0.1:$PORT (this phone only)"
+    say "  key:  $KEY_FILE"
+    return 0
+  fi
   ip=$(lan_ip || true)
   if [ -n "$ip" ]; then
     say "  open: http://$ip:$PORT"
@@ -429,6 +448,15 @@ show_url() {
     say "  open: http://<this phone's Wi-Fi address>:$PORT"
   fi
   say "  key:  $KEY_FILE"
+}
+
+show_key_security() {
+  [ -e "$KEY_FILE" ] || return 0
+  mode=$(stat -c %a "$KEY_FILE" 2>/dev/null || stat -f %Lp "$KEY_FILE" 2>/dev/null || true)
+  case "$mode" in
+    ""|600) ;;
+    *) say "  security: key file mode is $mode; run chmod 600 $KEY_FILE" ;;
+  esac
 }
 
 pid_start_time() {
@@ -1032,6 +1060,7 @@ case "${1:-}" in
     supervisor=$(live_pid "$SUPERVISOR_PID_FILE" || true)
     child=$(live_pid "$CHILD_PID_FILE" || true)
     model=$(live_pid "$MODEL_PID_FILE" || true)
+    show_key_security
     if [ -n "$supervisor" ]; then
       say "OffGrid hub process is running (pid $supervisor)."
       if probe_studio; then
@@ -1213,7 +1242,9 @@ trap on_int INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 
-if [ "$CHAT_ONLY" = "1" ]; then
+if [ "$LOCAL_ONLY" = "1" ]; then
+  say "Starting the OffGrid hub on this phone only (127.0.0.1)."
+elif [ "$CHAT_ONLY" = "1" ]; then
   say "Starting the OffGrid hub and AI (chat only)."
 else
   say "Starting OffGrid Studio as a keyed LAN hub."
@@ -1229,15 +1260,17 @@ say "Leave Termux open. Disable battery optimization for Termux if Android stops
 say "Press Ctrl+C to stop; use --stop from another Termux session if needed."
 say
 
-watch_lan &
-LAN_WATCH_PID=$!
+if [ "$LOCAL_ONLY" != "1" ]; then
+  watch_lan &
+  LAN_WATCH_PID=$!
+fi
 
 while :; do
   wait_for_safe
   acquire_wakelock
   rm -f "$CHILD_PID_FILE"
   set -- \
-    --host 0.0.0.0 \
+    --host "$HUB_HOST" \
     --port "$PORT" \
     --access-key-file "$KEY_FILE" \
     --session-file "$SESSION_FILE" \

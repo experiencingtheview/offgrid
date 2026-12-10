@@ -484,11 +484,20 @@ Studio sends it to the same chat and reads the reply aloud. While voice is on,
 the page asks the browser to keep the screen awake, so a wall-mounted phone can
 stay on the chat. Tap **Stop** when you are done.
 
-This listener uses the browser's speech recognition and speech synthesis, not a
-speech model bundled with OffGrid. It can use the browser vendor's speech
-service and may need a network connection; a de-Googled Chrome with no speech
-service will show that voice is unavailable. The typed chat still works, and
-`offgrid chat --voice-chat` remains the fully local speech path.
+This listener uses the browser's speech recognition and speech synthesis by
+default. It can use the browser vendor's speech service and may need a network
+connection; a de-Googled Chrome with no speech service will show that voice is
+unavailable. The typed chat still works, and `offgrid chat --voice-chat`
+remains the fully local speech path.
+
+On a Termux phone, Studio also has a local path. Install the helper and the
+small wake model with `sh scripts/termux_voice_setup.sh --install
+--wake-model`, start `sh scripts/termux_voice.sh`, then tap **Local wake** in
+the Voice panel. It listens for **“Hey OffGrid”** with a 3.3M-parameter
+sherpa-onnx keyword-spotting model and starts local push-to-talk when it hears
+the phrase. **Local talk** records a message directly. Chrome speech remains
+the fallback for **Start listening**. See
+[docs/WALL_PHONE.md](docs/WALL_PHONE.md).
 
 ### Name each model and call it by name
 

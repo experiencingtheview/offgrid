@@ -6,6 +6,11 @@ All notable changes to OffGrid are recorded here.
 
 ### Added
 
+- Studio's phone voice panel has a **Local wake** path. A small English
+  sherpa-onnx keyword-spotting model listens for **“Hey OffGrid”** through the
+  loopback Termux helper and starts local push-to-talk. Chrome speech remains
+  the fallback. `termux_voice_setup.sh --wake-model` downloads and checks the
+  model and writes its keyword file.
 - The Studio badge has a **Voice** control with a **“Hey OffGrid”** or
   **“Hey Studio”** wake word. Start it once, then speak a message hands-free;
   the reply is read aloud. It uses the browser's speech recognition and speech

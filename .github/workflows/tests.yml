@@ -12,6 +12,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     name: Full test suite (Python ${{ matrix.python-version }})
@@ -82,6 +86,7 @@ jobs:
         working-directory: rv-hub
         run: |
           node --experimental-websocket --test \
+            --test-concurrency=2 \
             --test-skip-pattern="documented nginx server block"
       - name: Run the documented nginx TLS proxy test
         working-directory: rv-hub

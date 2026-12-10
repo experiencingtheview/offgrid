@@ -30,10 +30,19 @@ MIN_ASSETS = (
     "scripts/termux_hub.sh",
     "scripts/termux_battery.py",
     "scripts/termux_charge.py",
+    "scripts/termux_wall.sh",
+    "scripts/termux_boot_open.sh",
+    "scripts/termux_repair.sh",
+    "scripts/termux_bench.py",
+    "scripts/termux_voice.py",
+    "scripts/termux_voice.sh",
+    "scripts/termux_voice_setup.sh",
     "README.md",
     "LICENSE",
     "pyproject.toml",
     "docs/TERMUX_HUB.md",
+    "docs/WALL_PHONE.md",
+    "docs/PHONE_RECOVERY.md",
 )
 
 
