@@ -170,13 +170,29 @@ The shortcut points to `http://127.0.0.1:8099` when you make it from the Studio
 page. A shortcut made from the sign-in page also works: after sign-in, the
 server sends the browser to Studio.
 
-The hub keeps the sign-in across a restart, including a battery pause. The
-session still ends after 30 days, or after 7 days without use. The browser
-cookie is renewed each time Studio opens, so a session that is used is not cut
-at the browser's 400-day cookie limit. If it ends, open the shortcut and enter
-the key once. Studio keeps only hashed session tokens in
-`$HOME/.offgrid/termux-hub/studio-sessions.json`. Change the limits with
-`OFFGRID_HUB_SESSION_IDLE_SECONDS` and `OFFGRID_HUB_SESSION_TTL_SECONDS`.
+The hub keeps the sign-in across a restart, including a battery pause. By
+default a sign-in ends after 7 days without use, or after 30 days in total. To
+keep this phone signed in, start the hub once with:
+
+```console
+sh scripts/termux_hub.sh --stay-signed-in
+```
+
+It saves ten-year limits in a private `session-limits` file under
+`$HOME/.offgrid/termux-hub`. Every later start reads that file, including a
+manual start from a new Termux session and the boot hook, so the sign-in does
+not fall back to 30 days. The flag wins over the environment, the environment
+wins over the file, and the file wins over the defaults. If the hub is already
+running, the flag saves the limits and exits; stop the hub, then start it again.
+
+The browser cookie is renewed each time Studio opens, so the browser's 400-day
+cookie limit does not end a session that is used. If a session does end, open
+the shortcut and enter the key once. Studio keeps only hashed session tokens in
+`$HOME/.offgrid/termux-hub/studio-sessions.json`. To sign out every device,
+remove that file and restart the hub.
+
+Anyone who can open the unlocked phone can use the signed-in Studio. Lock the
+phone, and tap **Log out** before you lend it to another person.
 
 ## 4. Keep it running
 
@@ -339,6 +355,10 @@ The hook keeps the supervisor output in `~/offgrid-0.1.0/logs/boot.log`, so
 the log stays with the install if the state directory moves. By default,
 Studio's own output goes to `$HOME/.offgrid/termux-hub/studio-hub.log`;
 `OFFGRID_HUB_LOG` or a custom `OFFGRID_HUB_STATE_DIR` moves it.
+
+The hook reads the saved `session-limits` file, so after `--stay-signed-in` it
+does not need any session variables. To change the limits for every start,
+start the hub again with `--stay-signed-in` or edit that private file.
 
 The hook does not call `termux-wake-lock`. `termux_hub.sh` takes the wake lock
 after its first battery and thermal check, records it in the state directory at

@@ -734,6 +734,7 @@ printf '{"percentage": %s, "status": "DISCHARGING", "plugged": "UNPLUGGED", "tem
         )
         self.assertEqual(help_proc.returncode, 0, help_proc.stderr)
         self.assertIn("--status", help_proc.stdout)
+        self.assertIn("--stay-signed-in", help_proc.stdout)
         self.assertIn("OFFGRID_HUB_CHAT_ONLY", help_proc.stdout)
 
         env = dict(os.environ)
@@ -906,6 +907,138 @@ printf '{"percentage": %s, "status": "DISCHARGING", "plugged": "UNPLUGGED", "tem
                     process.stdout.close()
                 if process.stderr is not None:
                     process.stderr.close()
+
+    @unittest.skipUnless(os.name == "posix", "Termux uses a POSIX shell")
+    @unittest.skipUnless(os.path.isdir("/proc"), "requires /proc process identity")
+    def test_termux_hub_stay_signed_in_is_saved_for_later_starts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "scripts").mkdir()
+            launcher = root / "scripts" / "termux_hub.sh"
+            shutil.copy2(REPO_ROOT / "scripts" / "termux_hub.sh", launcher)
+            shutil.copy2(
+                REPO_ROOT / "scripts" / "termux_battery.py",
+                root / "scripts" / "termux_battery.py",
+            )
+            home = root / "home"
+            home.mkdir()
+            args = root / "args"
+            (root / "OffGrid.sh").write_text(FAKE_OFFGRID, encoding="utf-8")
+            env = {
+                **os.environ,
+                "HOME": str(home),
+                "TERMUX_VERSION": "0.118",
+                "PREFIX": "/data/data/com.termux",
+                "OFFGRID_TEST_ARGS": str(args),
+                "OFFGRID_HUB_PORT": "18098",
+                "OFFGRID_HUB_BATTERY_GUARD": "0",
+            }
+            env.pop("OFFGRID_MODEL_PID_FILE", None)
+            env.pop("OFFGRID_HUB_SESSION_IDLE_SECONDS", None)
+            env.pop("OFFGRID_HUB_SESSION_TTL_SECONDS", None)
+            state = home / ".offgrid" / "termux-hub"
+            limits = state / "session-limits"
+            processes = []
+
+            def wait_for(path: Path, timeout: float = 10) -> None:
+                deadline = time.time() + timeout
+                while time.time() < deadline:
+                    if path.is_file():
+                        return
+                    time.sleep(0.05)
+                self.fail(f"timed out waiting for {path}")
+
+            def start(*extra: str):
+                args.unlink(missing_ok=True)
+                process = subprocess.Popen(
+                    ["sh", str(launcher), *extra],
+                    cwd=root,
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                processes.append(process)
+                wait_for(args)
+                return process
+
+            def stop() -> None:
+                stopped = subprocess.run(
+                    ["sh", str(launcher), "--stop"],
+                    cwd=root,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                )
+                self.assertEqual(stopped.returncode, 0, stopped.stderr)
+
+            try:
+                start("--stay-signed-in")
+                self.assertEqual(
+                    limits.read_text(encoding="utf-8"),
+                    "idle=315360000\nttl=315360000\n",
+                )
+                self.assertEqual(limits.stat().st_mode & 0o777, 0o600)
+                saved = args.read_text(encoding="utf-8").splitlines()
+                self.assertEqual(
+                    saved[saved.index("--session-idle-seconds") + 1],
+                    "315360000",
+                )
+                self.assertEqual(
+                    saved[saved.index("--session-ttl-seconds") + 1],
+                    "315360000",
+                )
+                stop()
+
+                start()
+                while_running = subprocess.run(
+                    ["sh", str(launcher), "--stay-signed-in"],
+                    cwd=root,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                )
+                self.assertEqual(while_running.returncode, 2)
+                self.assertIn("already running", while_running.stderr)
+                self.assertEqual(
+                    limits.read_text(encoding="utf-8"),
+                    "idle=315360000\nttl=315360000\n",
+                )
+                stop()
+
+                start()
+                later = args.read_text(encoding="utf-8").splitlines()
+                self.assertEqual(
+                    later[later.index("--session-idle-seconds") + 1],
+                    "315360000",
+                )
+                self.assertEqual(
+                    later[later.index("--session-ttl-seconds") + 1],
+                    "315360000",
+                )
+                stop()
+            finally:
+                try:
+                    subprocess.run(
+                        ["sh", str(launcher), "--stop"],
+                        cwd=root,
+                        env=env,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=20,
+                    )
+                except (OSError, subprocess.SubprocessError):
+                    pass
+                for process in processes:
+                    if process.poll() is None:
+                        process.kill()
+                        process.wait(timeout=10)
+                    if process.stdout is not None:
+                        process.stdout.close()
+                    if process.stderr is not None:
+                        process.stderr.close()
 
     @unittest.skipUnless(os.name == "posix", "Termux uses a POSIX shell")
     @unittest.skipUnless(os.path.isdir("/proc"), "requires /proc process identity")
