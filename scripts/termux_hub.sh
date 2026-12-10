@@ -385,7 +385,7 @@ PY
 }
 
 report_lan_url() {
-  [ "$LOCAL_ONLY" = "1" ] && return 0
+  [ "${LOCAL_ONLY:-0}" = "1" ] && return 0
   ip=$(lan_ip || true)
   if [ -z "$ip" ]; then
     if [ -n "$LAN_REPORTED_IP" ] || [ -n "$LAN_NOTIFIED_IP" ]; then
