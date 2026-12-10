@@ -303,6 +303,10 @@ All notable changes to OffGrid are recorded here.
 
 ### Fixed
 
+- The hosted portable-download CPU benchmark is now advisory: a slow shared
+  runner, or a missing result file, does not fail the branch. The benchmark
+  step stops after 12 minutes on the hosted fallback. The target runner keeps
+  the blocking 10 ms budget gate (8 ms ceiling).
 - A Studio shortcut or bookmark that opens `/login` now continues into Studio
   when the browser already holds a session. The session cookie is
   `SameSite=Lax` rather than `Strict` because an Android browser does not send
