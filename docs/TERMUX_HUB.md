@@ -138,9 +138,11 @@ sh scripts/termux_hub.sh --help
 
 `--status` prints the current address without starting anything, probes
 Studio's `/health` endpoint on the loopback address, reports the mode recorded
-when the hub started, and reports leftover Studio/model processes if the
-supervisor was killed. A running supervisor with
-no health response is labeled as starting-or-failed, not as reachable.
+when the hub started, shows the saved sign-in limits, the defaults, or a warning
+when the saved file is invalid, and reports leftover Studio/model processes if
+the supervisor was killed. A running
+supervisor with no health response is labeled as starting-or-failed, not as
+reachable.
 `--stop` stops the supervisor, its Studio child, the model server it started,
 and releases only the wake lock this hub recorded. To use another port:
 
@@ -184,6 +186,8 @@ manual start from a new Termux session and the boot hook, so the sign-in does
 not fall back to 30 days. The flag wins over the environment, the environment
 wins over the file, and the file wins over the defaults. If the hub is already
 running, the flag saves the limits and exits; stop the hub, then start it again.
+Check the saved values from a new Termux session with
+`sh scripts/termux_hub.sh --status`.
 
 The browser cookie is renewed each time Studio opens, so the browser's 400-day
 cookie limit does not end a session that is used. If a session does end, open

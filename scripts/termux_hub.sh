@@ -125,8 +125,8 @@ paused, and tries to resume when the phone is charged or cooler. If Android
 suspends Termux during a long pause, start the hub again. Leave Termux open and
 disable battery optimization for Termux if Android stops it.
 
-  --status   show whether the hub is running, where to reach it, and battery
-             state
+  --status   show whether the hub is running, where to reach it, the saved
+             sign-in limits, and battery state
   --stop     stop the hub, Studio and the model server it started
   --stay-signed-in
              save ten-year sign-in limits in the private state folder and start
@@ -745,6 +745,41 @@ show_mode() {
   esac
 }
 
+show_session_limits() {
+  if [ -L "$SESSION_LIMITS_FILE" ] || { [ -e "$SESSION_LIMITS_FILE" ] && [ ! -f "$SESSION_LIMITS_FILE" ]; }; then
+    say "  sign-in limits: cannot read $SESSION_LIMITS_FILE (not a regular file)"
+    return
+  fi
+  if [ ! -f "$SESSION_LIMITS_FILE" ]; then
+    say "  sign-in limits: not saved (defaults: 7 days idle, 30 days total)"
+    return
+  fi
+  if [ ! -r "$SESSION_LIMITS_FILE" ]; then
+    say "  sign-in limits: cannot read $SESSION_LIMITS_FILE"
+    return
+  fi
+  saved_idle=""
+  saved_ttl=""
+  while IFS='=' read -r saved_name saved_value; do
+    case "$saved_name" in
+      idle) saved_idle="$saved_value" ;;
+      ttl) saved_ttl="$saved_value" ;;
+    esac
+  done < "$SESSION_LIMITS_FILE"
+  case "$saved_idle" in
+    ''|*[!0-9]*) say "  sign-in limits: saved file is invalid: $SESSION_LIMITS_FILE" ; return ;;
+  esac
+  case "$saved_ttl" in
+    ''|*[!0-9]*) say "  sign-in limits: saved file is invalid: $SESSION_LIMITS_FILE" ; return ;;
+  esac
+  if [ "$saved_idle" -lt 1 ] || [ "$saved_ttl" -lt 1 ] ||
+    [ "$saved_ttl" -lt "$saved_idle" ]; then
+    say "  sign-in limits: saved file is invalid: $SESSION_LIMITS_FILE"
+    return
+  fi
+  say "  sign-in limits: $saved_idle s idle, $saved_ttl s total (saved)"
+}
+
 configure_charge
 
 case "${1:-}" in
@@ -776,6 +811,7 @@ case "${1:-}" in
       say "OffGrid hub is not running."
       battery_summary
     fi
+    show_session_limits
     exit 0
     ;;
   --stop)
