@@ -64,6 +64,7 @@
 
 .offgrid-voice-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
 }
 
@@ -88,6 +89,16 @@
 }
 
 .offgrid-voice-actions #offgrid-voice-start {
+  border-color: #ff8a3d;
+  color: #ff8a3d;
+}
+
+.offgrid-voice-actions #offgrid-voice-local {
+  border-color: #52525b;
+}
+
+.offgrid-voice-actions #offgrid-voice-local[aria-pressed="true"],
+.offgrid-voice-actions #offgrid-voice-wake[aria-pressed="true"] {
   border-color: #ff8a3d;
   color: #ff8a3d;
 }

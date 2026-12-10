@@ -11,6 +11,13 @@
   const synthSupported = Boolean(window.speechSynthesis && window.SpeechSynthesisUtterance);
   const WAKE_PATTERN = /\bhey[\s,]+(?:off[\s-]*grid|studio|hub)\b[\s,.;:!?…-]*/i;
   const CHAT_ENDPOINT = /\/v1\/chat\/completions(?:[?#]|$)/;
+  const LOCAL_VOICE_URL = "http://127.0.0.1:8100";
+  const LOCAL_STT_URL = LOCAL_VOICE_URL + "/transcribe";
+  const LOCAL_WAKE_HEALTH = LOCAL_VOICE_URL + "/health";
+  const LOCAL_WAKE_START = LOCAL_VOICE_URL + "/wake/start";
+  const LOCAL_WAKE_CHUNK = LOCAL_VOICE_URL + "/wake/chunk";
+  const LOCAL_WAKE_END = LOCAL_VOICE_URL + "/wake/end";
+  const LOCAL_WAKE_RATE = 16000;
 
   const button = document.createElement("button");
   button.id = "offgrid-voice-toggle";
@@ -29,21 +36,42 @@
   panel.innerHTML =
     '<div class="offgrid-voice-head"><strong>Voice chat</strong>' +
     '<span id="offgrid-voice-status" role="status" aria-live="polite">off</span></div>' +
-    '<p class="offgrid-voice-lede">Tap <b>Start listening</b>, then say <b>“Hey OffGrid”</b> or ' +
-    '<b>“Hey Studio”</b> and your message. The reply is read aloud.</p>' +
+    '<p class="offgrid-voice-lede">Tap <b>Local wake</b> for the phone model and say ' +
+    '<b>“Hey OffGrid”</b>. Or tap <b>Start listening</b> for Chrome speech with ' +
+    '<b>“Hey OffGrid”</b> or <b>“Hey Studio”</b>. The reply is read aloud.</p>' +
     '<div class="offgrid-voice-actions">' +
     '<button id="offgrid-voice-start" type="button">Start listening</button>' +
     '<button id="offgrid-voice-stop" type="button" hidden>Stop</button>' +
+    '<button id="offgrid-voice-local" type="button" disabled>Local talk</button>' +
+    '<button id="offgrid-voice-wake" type="button" aria-pressed="false" disabled>Local wake</button>' +
     "</div>" +
     '<label class="offgrid-voice-check"><input id="offgrid-voice-speak" type="checkbox" checked> Speak replies</label>' +
     '<p id="offgrid-voice-note" class="offgrid-voice-note">Voice uses this browser\'s speech service. ' +
     "It may need a network connection. Text chat stays available.</p>" +
+    '<p id="offgrid-voice-local-note" class="offgrid-voice-note">Local talk sends one recorded message ' +
+    "to the Termux voice helper on this phone. Start it with " +
+    "<code>sh scripts/termux_voice.sh</code>. Local wake hears “Hey OffGrid” on the phone; " +
+    "Chrome speech stays the fallback.</p>" +
+    '<p id="offgrid-voice-wake-note" class="offgrid-voice-note">Local wake needs the small keyword model. ' +
+    "After it hears the wake word, speak your message and tap <b>Stop and send</b>.</p>" +
     '<p id="offgrid-voice-error" class="offgrid-voice-error" role="alert" hidden></p>';
   badge.appendChild(panel);
 
   const status = document.getElementById("offgrid-voice-status");
   const startButton = document.getElementById("offgrid-voice-start");
   const stopButton = document.getElementById("offgrid-voice-stop");
+  const localButton = document.getElementById("offgrid-voice-local");
+  const wakeButton = document.getElementById("offgrid-voice-wake");
+  const canLocalTalk = Boolean(
+    navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder
+  );
+  const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+  const canLocalWake = Boolean(
+    canLocalTalk &&
+      AudioContextClass &&
+      typeof AudioContextClass.prototype.createScriptProcessor === "function" &&
+      typeof window.fetch === "function"
+  );
   const speakCheck = document.getElementById("offgrid-voice-speak");
   const note = document.getElementById("offgrid-voice-note");
   const errorBox = document.getElementById("offgrid-voice-error");
@@ -59,6 +87,24 @@
   let speechToken = 0;
   let wakeLock = null;
   let speakReplies = synthSupported;
+  let localStream = null;
+  let localRecorder = null;
+  let localChunks = [];
+  let localBusy = false;
+  let localSession = false;
+  let wakeActive = false;
+  let wakeStarting = false;
+  let wakeStartToken = 0;
+  let wakeStream = null;
+  let wakeContext = null;
+  let wakeSource = null;
+  let wakeProcessor = null;
+  let wakeMute = null;
+  let wakeSession = "";
+  let wakeBuffer = [];
+  let wakeBufferSamples = 0;
+  let wakeQueue = [];
+  let wakeSending = false;
 
   const setStatus = (value) => {
     if (status && status.textContent !== value) status.textContent = value;
@@ -123,14 +169,14 @@
   });
 
   const holdScreen = async () => {
-    if (!active || wakeLock || !("wakeLock" in navigator)) return;
+    if ((!active && !wakeActive) || wakeLock || !("wakeLock" in navigator)) return;
     let lock = null;
     try {
       lock = await navigator.wakeLock.request("screen");
     } catch (error) {
       return;
     }
-    if (!active) {
+    if (!active && !wakeActive) {
       try {
         lock.release();
       } catch (error) {
@@ -230,6 +276,11 @@
     responseTimer = 0;
     if (!active || speaking) return;
     paused = false;
+    localButton.disabled = !canLocalTalk;
+    if (localSession) {
+      setStatus("Local talk ready");
+      return;
+    }
     setStatus("Listening for “Hey OffGrid”");
     if (!recognitionActive) scheduleRestart();
   }
@@ -469,8 +520,474 @@
     return engine;
   }
 
+  function encodeWav(samples, sampleRate) {
+    const buffer = new ArrayBuffer(44 + samples.length * 2);
+    const view = new DataView(buffer);
+    const write = (offset, value) => {
+      for (let index = 0; index < value.length; index += 1) {
+        view.setUint8(offset + index, value.charCodeAt(index));
+      }
+    };
+    write(0, "RIFF");
+    view.setUint32(4, 36 + samples.length * 2, true);
+    write(8, "WAVE");
+    write(12, "fmt ");
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    write(36, "data");
+    view.setUint32(40, samples.length * 2, true);
+    let offset = 44;
+    for (let index = 0; index < samples.length; index += 1) {
+      const sample = Math.max(-1, Math.min(1, samples[index]));
+      view.setInt16(offset, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
+      offset += 2;
+    }
+    return new Blob([buffer], { type: "audio/wav" });
+  }
+
+  async function toWav(blob) {
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    const OfflineClass = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+    if (!AudioContextClass || !OfflineClass) throw new Error("this browser cannot resample audio");
+    const context = new AudioContextClass();
+    let decoded;
+    try {
+      decoded = await context.decodeAudioData(await blob.arrayBuffer());
+    } finally {
+      if (context.close) await context.close();
+    }
+    const rate = 16000;
+    const frames = Math.max(1, Math.ceil(decoded.duration * rate));
+    const offline = new OfflineClass(1, frames, rate);
+    const source = offline.createBufferSource();
+    source.buffer = decoded;
+    source.connect(offline.destination);
+    source.start();
+    const rendered = await offline.startRendering();
+    return encodeWav(rendered.getChannelData(0), rate);
+  }
+
+  function stopLocalTalk() {
+    if (!localRecorder || localRecorder.state === "inactive") return;
+    localButton.disabled = true;
+    localRecorder.stop();
+  }
+
+  function downsampleWake(samples, inputRate, targetRate) {
+    if (inputRate === targetRate) return samples;
+    const ratio = inputRate / targetRate;
+    const length = Math.floor(samples.length / ratio);
+    const result = new Float32Array(length);
+    for (let index = 0; index < length; index += 1) {
+      const start = Math.floor(index * ratio);
+      const end = Math.min(samples.length, Math.floor((index + 1) * ratio));
+      let sum = 0;
+      let count = 0;
+      for (let point = start; point < end; point += 1) {
+        sum += samples[point];
+        count += 1;
+      }
+      result[index] = count ? sum / count : 0;
+    }
+    return result;
+  }
+
+  function wakePcm16(samples) {
+    const buffer = new ArrayBuffer(samples.length * 2);
+    const view = new DataView(buffer);
+    for (let index = 0; index < samples.length; index += 1) {
+      const sample = Math.max(-1, Math.min(1, samples[index]));
+      view.setInt16(index * 2, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
+    }
+    return buffer;
+  }
+
+  function handleWakeAudio(event) {
+    if (!wakeActive || !wakeContext) return;
+    const input = event.inputBuffer.getChannelData(0);
+    const down = downsampleWake(new Float32Array(input), wakeContext.sampleRate, LOCAL_WAKE_RATE);
+    wakeBuffer.push(down);
+    wakeBufferSamples += down.length;
+    if (wakeBufferSamples < 8000) return;
+    const combined = new Float32Array(wakeBufferSamples);
+    let offset = 0;
+    for (const part of wakeBuffer) {
+      combined.set(part, offset);
+      offset += part.length;
+    }
+    wakeBuffer = [];
+    wakeBufferSamples = 0;
+    sendWakeChunk(wakePcm16(combined));
+  }
+
+  function sendWakeChunk(buffer) {
+    if (!wakeActive || !wakeSession) return;
+    wakeQueue.push(buffer);
+    if (wakeQueue.length > 4) wakeQueue.shift();
+    pumpWakeQueue();
+  }
+
+  function pumpWakeQueue() {
+    if (!wakeActive || wakeSending || !wakeSession || !wakeQueue.length) return;
+    wakeSending = true;
+    const buffer = wakeQueue.shift();
+    const session = wakeSession;
+    fetch(LOCAL_WAKE_CHUNK, {
+      method: "POST",
+      headers: { "Content-Type": "application/octet-stream", "X-Offgrid-Wake": session },
+      body: buffer,
+    })
+      .then(async (response) => {
+        let payload = {};
+        try {
+          payload = await response.json();
+        } catch (error) {
+          // The status below reports a non-JSON failure.
+        }
+        if (!response.ok) {
+          throw new Error(payload.detail || payload.error || "the helper returned " + response.status);
+        }
+        return payload;
+      })
+      .then((payload) => {
+        if (wakeSession !== session) return;
+        wakeSending = false;
+        if (!wakeActive) return;
+        if (payload.keyword) {
+          stopLocalWake(true);
+          setStatus("Wake word heard: " + payload.keyword);
+          startLocalTalk();
+          return;
+        }
+        pumpWakeQueue();
+      })
+      .catch((error) => {
+        if (wakeSession !== session) return;
+        wakeSending = false;
+        if (!wakeActive) return;
+        stopLocalWake(true);
+        showError(
+          "Local wake failed: " +
+            (error && error.message ? error.message : error) +
+            ". Check the helper and the wake model."
+        );
+      });
+  }
+
+  function stopLocalWake(quiet) {
+    wakeStartToken += 1;
+    wakeStarting = false;
+    if (wakeProcessor) {
+      wakeProcessor.onaudioprocess = null;
+      try {
+        wakeProcessor.disconnect();
+      } catch (error) {
+        // The node may already be disconnected.
+      }
+    }
+    if (wakeMute) {
+      try {
+        wakeMute.disconnect();
+      } catch (error) {
+        // The node may already be disconnected.
+      }
+    }
+    if (wakeSource) {
+      try {
+        wakeSource.disconnect();
+      } catch (error) {
+        // The source may already be disconnected.
+      }
+    }
+    if (wakeStream) {
+      wakeStream.getTracks().forEach((track) => track.stop());
+    }
+    if (wakeContext) {
+      const context = wakeContext;
+      wakeContext = null;
+      try {
+        Promise.resolve(context.close()).catch(() => {});
+      } catch (error) {
+        // The context may already be closed.
+      }
+    }
+    const session = wakeSession;
+    wakeSession = "";
+    if (session) {
+      fetch(LOCAL_WAKE_END, {
+        method: "POST",
+        headers: { "X-Offgrid-Wake": session },
+      }).catch(() => {});
+    }
+    wakeActive = false;
+    wakeStream = null;
+    wakeSource = null;
+    wakeProcessor = null;
+    wakeMute = null;
+    wakeBuffer = [];
+    wakeBufferSamples = 0;
+    wakeQueue = [];
+    wakeSending = false;
+    if (!active) releaseScreen();
+    wakeButton.textContent = "Local wake";
+    wakeButton.setAttribute("aria-pressed", "false");
+    wakeButton.disabled = !canLocalWake;
+    if (!quiet) {
+      if (localSession) setStatus("Local talk ready");
+      else if (active) setStatus("Listening for “Hey OffGrid”");
+      else setStatus("off");
+    }
+  }
+
+  async function startLocalWake() {
+    if (wakeActive || wakeStarting) return;
+    if (!canLocalWake) {
+      showError("Local wake needs microphone access and the Web Audio API.");
+      return;
+    }
+    if (active) stopVoice();
+    if (localBusy) {
+      showError("Stop the local recording before you start local wake.");
+      return;
+    }
+    showError("");
+    wakeButton.disabled = true;
+    wakeButton.textContent = "Starting…";
+    const token = ++wakeStartToken;
+    wakeStarting = true;
+    try {
+      // Create and resume the context before the first await so Chrome keeps
+      // the click's user activation even when the wake model loads slowly.
+      wakeContext = new AudioContextClass();
+      if (wakeContext.resume) {
+        try {
+          Promise.resolve(wakeContext.resume()).catch(() => {});
+        } catch (error) {
+          // A later resume attempt may still succeed.
+        }
+      }
+      let response = await fetch(LOCAL_WAKE_HEALTH);
+      if (token !== wakeStartToken) return;
+      let health = {};
+      try {
+        health = await response.json();
+      } catch (error) {
+        // The status below reports a non-JSON failure.
+      }
+      const wake = health.wake || {};
+      if (!response.ok || !health.ok || !wake.ok) {
+        throw new Error(
+          (!health.ok ? health.detail : "") ||
+            wake.detail ||
+            "the local speech or wake-word model is not configured"
+        );
+      }
+      response = await fetch(LOCAL_WAKE_START, { method: "POST" });
+      let start = {};
+      try {
+        start = await response.json();
+      } catch (error) {
+        // The status below reports a non-JSON failure.
+      }
+      if (!response.ok || !start.id) {
+        throw new Error(start.detail || start.error || "the helper did not start a wake session");
+      }
+      if (token !== wakeStartToken) {
+        fetch(LOCAL_WAKE_END, {
+          method: "POST",
+          headers: { "X-Offgrid-Wake": start.id },
+        }).catch(() => {});
+        return;
+      }
+      wakeSession = start.id;
+      if (wakeContext.state === "suspended" && wakeContext.resume) {
+        wakeContext.resume().catch(() => {});
+      }
+      if (typeof wakeContext.createScriptProcessor !== "function") {
+        throw new Error("this browser cannot process live audio");
+      }
+      wakeStream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          channelCount: 1,
+          sampleRate: 16000,
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+      if (token !== wakeStartToken || wakeContext.state === "closed") {
+        wakeStream.getTracks().forEach((track) => track.stop());
+        wakeStream = null;
+        return;
+      }
+      wakeSource = wakeContext.createMediaStreamSource(wakeStream);
+      wakeProcessor = wakeContext.createScriptProcessor(4096, 1, 1);
+      wakeMute = wakeContext.createGain();
+      wakeMute.gain.value = 0;
+      wakeSource.connect(wakeProcessor);
+      wakeProcessor.connect(wakeMute);
+      wakeMute.connect(wakeContext.destination);
+      wakeProcessor.onaudioprocess = handleWakeAudio;
+      wakeActive = true;
+      wakeStarting = false;
+      wakeBuffer = [];
+      wakeBufferSamples = 0;
+      wakeQueue = [];
+      wakeSending = false;
+      holdScreen();
+      wakeButton.textContent = "Stop wake";
+      wakeButton.setAttribute("aria-pressed", "true");
+      wakeButton.disabled = false;
+      setStatus("Listening locally for “Hey OffGrid”…");
+    } catch (error) {
+      if (token !== wakeStartToken) return;
+      stopLocalWake(true);
+      setStatus("off");
+      showError(
+        "Local wake failed: " +
+          (error && error.message ? error.message : error) +
+          ". Run sh scripts/termux_voice_setup.sh --install --wake-model, then start the helper."
+      );
+    } finally {
+      if (token === wakeStartToken) wakeStarting = false;
+    }
+  }
+
+  async function finishLocalTalk() {
+    const stream = localStream;
+    localStream = null;
+    if (stream) stream.getTracks().forEach((track) => track.stop());
+    localRecorder = null;
+    localBusy = false;
+    localButton.textContent = "Local talk";
+    localButton.disabled = !active || paused;
+    localButton.setAttribute("aria-pressed", "false");
+    const chunks = localChunks;
+    localChunks = [];
+    if (!chunks.length) {
+      showError("Local talk recorded no audio. Tap Local talk and speak, then tap Stop and send.");
+      resumeAfterResponse();
+      return;
+    }
+    localButton.disabled = true;
+    setStatus("Transcribing locally…");
+    try {
+      const wav = await toWav(new Blob(chunks, { type: chunks[0].type || "audio/webm" }));
+      const response = await fetch(LOCAL_STT_URL, {
+        method: "POST",
+        headers: { "Content-Type": "audio/wav" },
+        body: wav,
+      });
+      let payload = {};
+      try {
+        payload = await response.json();
+      } catch (error) {
+        // The status below explains a non-JSON failure.
+      }
+      if (!response.ok) {
+        throw new Error(payload.detail || payload.error || "the helper returned " + response.status);
+      }
+      if (!active) return;
+      const text = String(payload.text || "").trim();
+      if (!text) throw new Error("the helper heard no speech");
+      submitCommand(text);
+    } catch (error) {
+      if (!active) return;
+      showError(
+        "Local voice failed: " +
+          (error && error.message ? error.message : error) +
+          ". Start the helper with sh scripts/termux_voice.sh."
+      );
+      resumeAfterResponse();
+    } finally {
+      localButton.disabled = !active || paused;
+    }
+  }
+
+  async function startLocalTalk() {
+    if (localBusy) return;
+    if (wakeActive || wakeStarting) stopLocalWake(true);
+    if (active && (paused || speaking || awaitingCommand)) return;
+    if (!canLocalTalk) {
+      showError("Local talk needs microphone access and a browser with MediaRecorder.");
+      return;
+    }
+    showError("");
+    if (!active) {
+      localSession = true;
+      active = true;
+      paused = false;
+      speaking = false;
+      awaitingCommand = false;
+      speechToken += 1;
+      startButton.disabled = true;
+      startButton.textContent = "Local talk only";
+      stopButton.removeAttribute("hidden");
+      button.setAttribute("aria-pressed", "true");
+      button.title = "Local talk is on";
+      setStatus("Local talk ready");
+      holdScreen();
+    } else if (!localSession) {
+      paused = true;
+      abortRecognition();
+    }
+    try {
+      localStream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          channelCount: 1,
+          sampleRate: 16000,
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+    } catch (error) {
+      paused = false;
+      showError("Microphone access is blocked. Allow it for this page and try again.");
+      resumeAfterResponse();
+      return;
+    }
+    const options = {};
+    for (const type of ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus"]) {
+      if (!window.MediaRecorder.isTypeSupported || window.MediaRecorder.isTypeSupported(type)) {
+        options.mimeType = type;
+        break;
+      }
+    }
+    try {
+      localRecorder = new MediaRecorder(localStream, options);
+    } catch (error) {
+      localStream.getTracks().forEach((track) => track.stop());
+      localStream = null;
+      paused = false;
+      showError("This browser cannot record audio for the local helper.");
+      resumeAfterResponse();
+      return;
+    }
+    localChunks = [];
+    localRecorder.ondataavailable = (event) => {
+      if (event.data && event.data.size) localChunks.push(event.data);
+    };
+    localRecorder.onstop = () => {
+      finishLocalTalk();
+    };
+    localRecorder.start();
+    localBusy = true;
+    localButton.textContent = "Stop and send";
+    localButton.setAttribute("aria-pressed", "true");
+    localButton.disabled = false;
+    startButton.disabled = true;
+    setStatus("Recording locally…");
+  }
+
   function startVoice() {
-    if (active) return;
+    if (active || localBusy) return;
+    if (wakeActive || wakeStarting) stopLocalWake(true);
     if (!speechSupported) {
       showError("This browser does not offer speech recognition. Use the text chat, or open Studio in Chrome on Android with a speech service.");
       setStatus("unavailable");
@@ -484,6 +1001,7 @@
     speechToken += 1;
     startButton.disabled = true;
     startButton.textContent = "Listening…";
+    localButton.disabled = !canLocalTalk;
     stopButton.removeAttribute("hidden");
     button.setAttribute("aria-pressed", "true");
     button.title = "Voice chat is on";
@@ -500,6 +1018,7 @@
   }
 
   function stopVoice() {
+    if (wakeActive || wakeStarting) stopLocalWake(true);
     if (!active) return;
     active = false;
     paused = false;
@@ -512,6 +1031,25 @@
     window.clearTimeout(responseTimer);
     responseTimer = 0;
     abortRecognition();
+    if (localRecorder) {
+      localRecorder.onstop = null;
+      try {
+        localRecorder.stop();
+      } catch (error) {
+        // It may already be inactive.
+      }
+      localRecorder = null;
+    }
+    if (localStream) {
+      localStream.getTracks().forEach((track) => track.stop());
+      localStream = null;
+    }
+    localChunks = [];
+    localBusy = false;
+    localSession = false;
+    localButton.textContent = "Local talk";
+    localButton.setAttribute("aria-pressed", "false");
+    localButton.disabled = !canLocalTalk;
     if (synthSupported) window.speechSynthesis.cancel();
     releaseScreen();
     button.setAttribute("aria-pressed", "false");
@@ -525,6 +1063,14 @@
 
   startButton.addEventListener("click", startVoice);
   stopButton.addEventListener("click", stopVoice);
+  localButton.addEventListener("click", () => {
+    if (localBusy) stopLocalTalk();
+    else startLocalTalk();
+  });
+  wakeButton.addEventListener("click", () => {
+    if (wakeActive || wakeStarting) stopLocalWake();
+    else startLocalWake();
+  });
 
   speakCheck.addEventListener("change", () => {
     speakReplies = Boolean(speakCheck.checked);
@@ -537,11 +1083,13 @@
   });
 
   window.addEventListener("pagehide", () => {
+    if (wakeActive || wakeStarting) stopLocalWake(true);
     if (active) stopVoice();
   });
 
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
+      if (wakeActive || wakeStarting) stopLocalWake(true);
       if (active) stopVoice();
     } else if (active) {
       holdScreen();
@@ -594,11 +1142,15 @@
   }
 
   setStatus("off");
+  localButton.disabled = !canLocalTalk;
+  wakeButton.disabled = !canLocalWake;
   if (!speechSupported) {
     startButton.disabled = true;
-    setStatus("unavailable");
+    setStatus(canLocalTalk ? "local only" : "unavailable");
     setNote(
-      "This browser does not offer speech recognition. Use the text chat, or open Studio in Chrome on Android with a speech service."
+      canLocalTalk
+        ? "This browser does not offer speech recognition. Local talk and the text chat still work."
+        : "This browser does not offer speech recognition. Use the text chat, or open Studio in Chrome on Android with a speech service."
     );
   }
   if (!synthSupported) {

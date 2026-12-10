@@ -1508,11 +1508,12 @@ def _run_main(argv: Optional[List[str]] = None) -> int:
         target_path.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, target_path)
     plan.append("scripts/            Termux and setup helpers")
-    docs = bundle_assets / "docs" / "TERMUX_HUB.md"
-    if docs.is_file():
-        (target / "docs").mkdir(parents=True, exist_ok=True)
-        shutil.copy2(docs, target / "docs" / docs.name)
-        plan.append("docs/TERMUX_HUB.md  phone hub and battery notes")
+    for docs_name in ("TERMUX_HUB.md", "WALL_PHONE.md", "PHONE_RECOVERY.md"):
+        docs = bundle_assets / "docs" / docs_name
+        if docs.is_file():
+            (target / "docs").mkdir(parents=True, exist_ok=True)
+            shutil.copy2(docs, target / "docs" / docs.name)
+            plan.append("docs/%s  phone notes" % docs_name)
 
     _restore_kept_downloads(staged, downloads)
 
