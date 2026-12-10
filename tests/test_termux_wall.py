@@ -219,10 +219,7 @@ class WallPhoneTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         log = (self.state / "boot-open.log").read_text(encoding="utf-8")
         self.assertIn("did not answer", log)
-        self.assertFalse(
-            self.open_log.exists(),
-            self.open_log.read_text(encoding="utf-8") if self.open_log.exists() else self.open_log,
-        )
+        self.assertFalse(self.open_log.exists(), "the hub opener must not run without a hub")
 
     def test_scripts_parse(self):
         for name in ("termux_wall.sh", "termux_boot_open.sh"):

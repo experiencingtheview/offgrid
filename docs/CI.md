@@ -22,7 +22,7 @@ Run the RV hub suite. The browser tests start real Chrome processes:
 ```console
 cd rv-hub
 node --experimental-websocket --test \
-  --test-concurrency=2 \
+  --test-concurrency=1 \
   --test-skip-pattern="documented nginx server block"
 ```
 
