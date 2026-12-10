@@ -48,6 +48,10 @@ jobs:
           # which is unflagged from Node 22.13 and stable from 24. Pin it so the
           # runner image's default Node cannot silently drop the coverage.
           node-version: "24"
+      - name: Check the Studio browser scripts parse
+        run: |
+          node --check offgrid/web/offgrid-wall.js
+          node --check offgrid/web/offgrid-voice.js
       - name: Run the badge worker tests
         run: node --test ci-badge/worker.test.js
 
