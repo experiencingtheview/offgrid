@@ -1,5 +1,6 @@
 import http.client
 import json
+import os
 import shutil
 import ssl
 import tempfile
@@ -191,7 +192,8 @@ class ArSnapshotTests(unittest.TestCase):
                 certificate, key = ensure_phone_certificate(root, "127.0.0.1")
                 self.assertTrue(certificate.is_file())
                 self.assertTrue(key.is_file())
-                self.assertEqual(key.stat().st_mode & 0o077, 0)
+                if os.name == "posix":
+                    self.assertEqual(key.stat().st_mode & 0o077, 0)
                 context = ssl._create_unverified_context()
                 context.load_verify_locations(cafile=str(certificate))
 

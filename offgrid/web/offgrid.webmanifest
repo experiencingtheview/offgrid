@@ -1,0 +1,19 @@
+{
+  "name": "OffGrid Studio",
+  "short_name": "OffGrid",
+  "description": "The offline coding team in your browser.",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#111316",
+  "theme_color": "#111316",
+  "icons": [
+    {
+      "src": "offgrid.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

@@ -244,10 +244,17 @@ chat and reads the reply aloud. The page keeps the screen awake while voice is
 on, so the phone can stay on the wall. Tap **Stop** to release the microphone
 and let the screen sleep.
 
-Voice uses Chrome's speech recognition and speech synthesis. It may need a
-network connection and a speech service; a de-Googled Chrome without one shows
-that voice is unavailable. The typed chat works without either. The fully local
-speech path is `offgrid chat --voice-chat` in Termux.
+Voice uses Chrome's speech recognition and speech synthesis by default. It may
+need a network connection and a speech service; a de-Googled Chrome without one
+shows that voice is unavailable. The typed chat works without either.
+
+For a local wake word and push-to-talk on the phone, install the helper and
+the small wake model with `sh scripts/termux_voice_setup.sh --install
+--wake-model`, run `sh scripts/termux_voice.sh`, then tap **Local wake** in the
+Voice panel. Local wake listens for **“Hey OffGrid”** on the phone, starts a
+local recording when it hears the phrase, and sends the recording to the local
+speech model. Chrome speech remains the fallback for **Start listening**. See
+[WALL_PHONE.md](WALL_PHONE.md).
 
 ## 4. Keep it running
 
@@ -606,3 +613,24 @@ These are device checks, not things the desktop test suite can prove:
   on it, then repeat the long-running test.
 - [ ] If the Phone page is used, pair a second phone and verify the one-time
   code expires and the Studio key is not exposed there.
+
+## 8. Wall helpers and local voice
+
+The companion guide [WALL_PHONE.md](WALL_PHONE.md) covers wall mode, local
+push-to-talk speech, the phone-only hub and the measurement and repair tools.
+For the short version:
+
+- `sh scripts/termux_wall.sh` opens, restarts or checks the wall setup.
+- `sh scripts/termux_voice.sh` runs the loopback local speech helper after
+  `sh scripts/termux_voice_setup.sh --install --wake-model` and a speech-model
+  download. The wake-model flag fetches the small English keyword spotter.
+- `OFFGRID_HUB_LOCAL_ONLY=1 sh scripts/termux_hub.sh` binds Studio to
+  `127.0.0.1` and skips the LAN address.
+- `python3 scripts/termux_bench.py` measures memory, battery, process RSS and
+  chat latency.
+- `sh scripts/termux_repair.sh` checks the hub and prints recovery steps.
+
+**Local wake** listens for **“Hey OffGrid”** with the local keyword-spotting
+model and starts a local push-to-talk recording. **Local talk** records one
+message directly. Chrome's speech service remains the fallback for **Start
+listening**, and the typed chat works without either path.

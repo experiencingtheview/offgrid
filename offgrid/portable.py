@@ -43,6 +43,13 @@ BUNDLE_EXECUTABLE_PATHS = frozenset(
         "scripts/termux_hub.sh",
         "scripts/termux_battery.py",
         "scripts/termux_charge.py",
+        "scripts/termux_wall.sh",
+        "scripts/termux_boot_open.sh",
+        "scripts/termux_repair.sh",
+        "scripts/termux_bench.py",
+        "scripts/termux_voice.py",
+        "scripts/termux_voice.sh",
+        "scripts/termux_voice_setup.sh",
         "offgrid.pyz",
     }
 )
@@ -116,7 +123,9 @@ needed. With a switched socket or relay, the hub can also stop charger power at
 80% and restore it at 75%, so the phone can stay plugged in. An unrooted phone
 cannot stop its own charger without that switch. Full setup notes, including
 the battery guard and charge switch, are included at docs/TERMUX_HUB.md in this
-folder.
+folder. Wall mode, local push-to-talk speech, the phone-only hub and the repair
+check are described in docs/WALL_PHONE.md. A failed phone needs
+docs/PHONE_RECOVERY.md.
 iOS does not support local models this way; use the Phone page to reach OffGrid
 running on another computer on your LAN.
 
@@ -460,6 +469,8 @@ def build_bundle(
             "README.md",
             "LICENSE",
             "docs/TERMUX_HUB.md",
+            "docs/WALL_PHONE.md",
+            "docs/PHONE_RECOVERY.md",
         ):
             _copy_required(staging, assets, name)
         if with_tests:
