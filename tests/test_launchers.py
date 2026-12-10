@@ -1381,7 +1381,9 @@ printf '{"percentage": %s, "status": "DISCHARGING", "plugged": "UNPLUGGED", "tem
         text = path.read_text(encoding="utf-8")
         for expected in (
             "TERMUX_VERSION",
-            "--host 0.0.0.0",
+            'HUB_HOST="0.0.0.0"',
+            'HUB_HOST="127.0.0.1"',
+            '--host "$HUB_HOST"',
             "--access-key-file",
             "--session-file",
             "--session-idle-seconds",
