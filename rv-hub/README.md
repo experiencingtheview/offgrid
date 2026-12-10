@@ -10,6 +10,12 @@ configured. No RV controller, relay board, or communications terminal was
 supplied, so the default build cannot operate real hardware. The server-side
 adapter is the integration boundary; see [Hardware integration](#hardware-integration).
 
+## Screenshots
+
+![RV Hub desktop at 1440 px](screenshots/rv-hub-desktop-1440.png)
+
+![RV Hub phone at 390 px](screenshots/rv-hub-phone-390.png)
+
 ## Run it
 
 Requires Node 20.10 or newer. There are no npm dependencies and no build step.

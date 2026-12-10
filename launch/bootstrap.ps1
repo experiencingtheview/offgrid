@@ -39,9 +39,9 @@ function Get-Sha256 {
     param([string]$Path)
     # Hash directly with .NET.  Do not use Get-FileHash: when this script is
     # started from PowerShell 7, the child Windows PowerShell 5.1 inherits the
-    # PowerShell 7 PSModulePath, cannot load Microsoft.PowerShell.Utility, and
-    # reports the cmdlet as missing.  Test-Checksum would then silently treat a
-    # valid archive as corrupt.
+    # PowerShell 7 PSModulePath and can fail to resolve the cmdlet.  The
+    # launcher must not depend on cmdlet autoloading.  Test-Checksum reports
+    # that error instead of treating a valid archive as corrupt.
     $stream = [System.IO.File]::OpenRead($Path)
     try {
         $sha = [System.Security.Cryptography.SHA256]::Create()
@@ -58,15 +58,27 @@ function Get-Sha256 {
 
 function Test-Checksum {
     param([string]$Path, [string]$Expected)
+    # Callers use this to tell a read error from a real hash mismatch.
+    $script:ChecksumError = ""
     if (-not $Expected -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) {
         return $false
     }
     try {
         $actual = Get-Sha256 $Path
-        return ($actual -eq $Expected.ToLowerInvariant())
     } catch {
+        $script:ChecksumError = $_.Exception.Message
+        Write-Host "OffGrid: cannot compute the SHA-256 of $Path."
+        Write-Host "  error: $($_.Exception.Message)"
         return $false
     }
+    $wanted = $Expected.Trim().ToLowerInvariant()
+    if ($actual -ne $wanted) {
+        Write-Host "OffGrid: the SHA-256 of $Path does not match."
+        Write-Host "  expected: $wanted"
+        Write-Host "  actual:   $actual"
+        return $false
+    }
+    return $true
 }
 
 function Get-DigestKey {
@@ -442,6 +454,9 @@ function Invoke-CurlDownload {
             Move-Item -LiteralPath $Part -Destination $Archive -Force
             return $true
         }
+        if ($script:ChecksumError) {
+            throw "cannot compute the SHA-256 of the downloaded Python runtime: $script:ChecksumError"
+        }
         Remove-Item -LiteralPath $Part -Force -ErrorAction SilentlyContinue
         if ($attempt -ge 3) {
             if ($curlExit -eq 0) {
@@ -531,6 +546,9 @@ function Invoke-Download {
                 throw "the connection closed after $done of $total bytes"
             }
             if (-not (Test-Checksum $Part $ExpectedSha256)) {
+                if ($script:ChecksumError) {
+                    throw "cannot compute the SHA-256 of the downloaded Python runtime: $script:ChecksumError"
+                }
                 Remove-Item -LiteralPath $Part -Force -ErrorAction SilentlyContinue
                 throw "the SHA-256 checksum did not match"
             }
@@ -541,6 +559,9 @@ function Invoke-Download {
             if (Test-Checksum $Part $ExpectedSha256) {
                 Move-Item -LiteralPath $Part -Destination $Archive -Force
                 return
+            }
+            if ($script:ChecksumError) {
+                throw "cannot compute the SHA-256 of the downloaded Python runtime: $script:ChecksumError"
             }
             $statusCode = 0
             if ($_.Exception.Response) {
@@ -661,6 +682,11 @@ if (Test-Path -LiteralPath $Archive -PathType Leaf) {
     Write-Host "  Python archive found; checking its SHA-256."
     if (Test-Checksum $Archive $ExpectedSha256) {
         Write-Host "  Using the verified Python archive already downloaded."
+    } elseif ($script:ChecksumError) {
+        Write-Host ""
+        Write-Host "OffGrid: cannot check the SHA-256 of the existing Python archive."
+        Write-Host "The archive is kept. Run OffGrid again after you fix the error above."
+        exit 1
     } else {
         Write-Host "  Python archive SHA-256 does not match; downloading it again."
         Remove-Item -LiteralPath $Archive -Force -ErrorAction SilentlyContinue
@@ -675,14 +701,19 @@ if (-not (Test-Path -LiteralPath $Archive -PathType Leaf)) {
         Invoke-Download
     } catch {
         Write-Host ""
-        Write-Host "OffGrid: the Python download failed. Check the internet connection and try again."
-        if (Test-Path -LiteralPath $Part -PathType Leaf) {
-            Write-Host "A partial download is kept at $Part; run OffGrid again to resume."
-        }
-        if ($_.Exception.Message -match "space|disk") {
-            Write-Host $_.Exception.Message
-        } elseif ($_.Exception.Message -match "SHA-256") {
-            Write-Host "The downloaded Python runtime did not match its expected SHA-256 checksum."
+        if ($_.Exception.Message -match "cannot compute the SHA-256") {
+            Write-Host "OffGrid: cannot check the downloaded Python runtime."
+            Write-Host "Run OffGrid again. If the problem continues, check that this folder is readable."
+        } else {
+            Write-Host "OffGrid: the Python download failed. Check the internet connection and try again."
+            if (Test-Path -LiteralPath $Part -PathType Leaf) {
+                Write-Host "A partial download is kept at $Part; run OffGrid again to resume."
+            }
+            if ($_.Exception.Message -match "space|disk") {
+                Write-Host $_.Exception.Message
+            } elseif ($_.Exception.Message -match "SHA-256") {
+                Write-Host "The downloaded Python runtime did not match its expected SHA-256 checksum."
+            }
         }
         exit 1
     }

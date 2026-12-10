@@ -1311,6 +1311,13 @@
 
   if (logout) {
     logout.addEventListener("click", async () => {
+      if (
+        !window.confirm(
+          "Log out of this browser? You must enter the access key again to sign in."
+        )
+      ) {
+        return;
+      }
       busy(logout, true, "Signing out…");
       try {
         await postJson("/v1/offgrid/logout", {});
