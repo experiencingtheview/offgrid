@@ -93,6 +93,37 @@ class SiteDownloadBenchmarkTests(unittest.TestCase):
         self.assertIn("if: always()", job)
         self.assertIn("if-no-files-found: error", job)
 
+    def test_hosted_benchmark_is_advisory_and_target_stays_blocking(self) -> None:
+        workflow = (ROOT / ".github" / "workflows" / "tests.yml").read_text(
+            encoding="utf-8"
+        )
+        start = workflow.index("  portable_download_benchmark:")
+        end = workflow.index("\n  secret-scan:", start)
+        job = workflow[start:end]
+        self.assertIn(
+            "runs-on: ${{ vars.OFFGRID_BENCHMARK_RUNNER || 'ubuntu-latest' }}",
+            job,
+        )
+        advisory = (
+            "continue-on-error: ${{ vars.OFFGRID_BENCHMARK_RUNNER == '' }}"
+        )
+        self.assertEqual(job.count(advisory), 2)
+        self.assertIn("hard 10 ms CPU limit", job)
+        step_start = job.index("- name: Run the benchmark and write its JSON")
+        step_end = job.index("- name: Upload benchmark JSON evidence", step_start)
+        step = job[step_start:step_end]
+        self.assertIn("timeout-minutes: 12", step)
+        target_start = step.index('if [ -n "$BENCHMARK_RUNNER" ]; then')
+        else_at = step.index("else", target_start)
+        fi_at = step.index("fi", else_at)
+        target_block = step[target_start:else_at]
+        hosted_block = step[else_at:fi_at]
+        self.assertIn("benchmark_release_download.mjs", target_block)
+        self.assertNotIn("--safety-margin-ms", target_block)
+        self.assertNotIn("--cpu-budget-ms", target_block)
+        self.assertIn("--safety-margin-ms 0", hosted_block)
+        self.assertNotIn("--cpu-budget-ms", hosted_block)
+
     def test_release_checklist_uses_the_digest_named_archive(self) -> None:
         checklist = (ROOT / "docs" / "RELEASE_CHECKLIST.md").read_text(
             encoding="utf-8"

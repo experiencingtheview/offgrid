@@ -245,10 +245,14 @@ not deploy the site; that remains a separate review decision.
    release evidence. The 2026-12-08 edge sample was 7.85 ms, only 0.15 ms below
    the 8 ms ceiling. The Tests workflow runs the
    same gate in the `Portable download CPU benchmark` job and uploads its JSON
-   as `offgrid-portable-download-benchmark-<run>-<attempt>`. Keep that artifact
+   when it exists as `offgrid-portable-download-benchmark-<run>-<attempt>`.
+   Keep that artifact
    with the release evidence. Set the repository variable
    `OFFGRID_BENCHMARK_RUNNER` to a single representative runner label; the
-   fallback hosted runner is not proof of the target margin.
+   target runner keeps the blocking gate. The fallback hosted runner is
+   advisory: its slowness (the benchmark step stops after 12 minutes), or a
+   missing result file, does not fail the branch, and it is not proof of the
+   target margin.
 4. Deploy the bundle's `deploy.json` with the Freebuff Sites production flow.
 5. Dispatch the `Post-deploy site health` workflow from the deploy process.
    Send a `repository_dispatch` event named `site-deployed` with the deployed

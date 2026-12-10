@@ -371,7 +371,7 @@ node scripts/benchmark_site_download.mjs --json
 
 It invokes the real `site-worker.js` `GET /offgrid-portable-<sha256>.zip` route against the published archive named by `public/SHA256SUMS`, hashes the bytes, and records the archive size, median CPU, fastest and slowest samples, sample count, and CPU budget. The default run takes 15 individual requests and gates on the median. A single slow request is OS or GC noise, so it does not fail the release by itself; a majority of requests at or above the ceiling does. The default envelope remains the Workers Free 10 ms budget with a 2 ms safety reserve: a median at or above 8 ms exits non-zero. The 2026-12-08 edge sample was 7.85 ms: inside the 10 ms budget, but only 0.15 ms below the 8 ms safety ceiling. CPU time is host-dependent, and this harness measures Node process CPU (including the native hash thread and GC), not Cloudflare's isolate counter; run it on a machine representative of the Worker target (or the deployment runner), not a slower laptop, when deciding whether the reserve is intact. `--archive public/offgrid-portable-<sha256>.zip` hashes the same release bytes after checking them against `public/SHA256SUMS`; `scripts/benchmark_release_download.mjs` derives that name for the release checklist and runs the benchmark with this flag. The result records `archive_bytes` and `measured_cpu_ms` for release evidence. `--cpu-budget-ms` / `--safety-margin-ms` change the envelope for a different Workers plan. `--json` prints the same fields for release evidence.
 
-The Tests workflow has a `Portable download CPU benchmark` job that runs the same 10 ms budget and 2 ms reserve. It exits non-zero when the median is at or above 8 ms and always uploads the JSON result as `offgrid-portable-download-benchmark-<run>-<attempt>` release evidence. The job runs on `ubuntu-latest` unless the repository variable `OFFGRID_BENCHMARK_RUNNER` names a representative runner. A hosted runner is a smoke check; use a target runner for release evidence.
+The Tests workflow has a `Portable download CPU benchmark` job. On the target runner it runs the same 10 ms budget and 2 ms reserve, blocks when the median is at or above 8 ms, and uploads the JSON result as `offgrid-portable-download-benchmark-<run>-<attempt>` release evidence when the file exists. The job runs on `ubuntu-latest` unless the repository variable `OFFGRID_BENCHMARK_RUNNER` names a representative runner. The hosted fallback uses the hard 10 ms limit without the reserve and is advisory: a slow shared runner (the benchmark step stops after 12 minutes), or a missing result file, does not fail the branch. It is a smoke check, not target release evidence; use the target runner for that.
 
 ### Post-deploy synthetic alert
 
@@ -475,6 +475,20 @@ offgrid chat --voice-chat --stt-command "/opt/my-stt --wav {audio}"
 ```
 
 The command's stdout becomes your message. With the built-in paths, audio is written to a private temporary directory, transcribed locally, and deleted. A custom command receives that path when it includes `{audio}` and is responsible for what it does with it; review it before use. The microphone permission belongs to your OS; OffGrid cannot grant it for you. Set `"speak": true` and `"listen": true` in configuration, or use `OFFGRID_SPEAK=1`, `OFFGRID_VOICE_CHAT=1`, `OFFGRID_STT_COMMAND`, `OFFGRID_STT_MODEL`, `OFFGRID_STT_LANGUAGE` and `OFFGRID_LISTEN_SECONDS`. The build bundles no voice or speech model.
+
+### Voice on the phone hub
+
+The Studio badge now has a **Voice** button. Tap **Voice**, then **Start
+listening**, and say **“Hey OffGrid”** or **“Hey Studio”** and your message.
+Studio sends it to the same chat and reads the reply aloud. While voice is on,
+the page asks the browser to keep the screen awake, so a wall-mounted phone can
+stay on the chat. Tap **Stop** when you are done.
+
+This listener uses the browser's speech recognition and speech synthesis, not a
+speech model bundled with OffGrid. It can use the browser vendor's speech
+service and may need a network connection; a de-Googled Chrome with no speech
+service will show that voice is unavailable. The typed chat still works, and
+`offgrid chat --voice-chat` remains the fully local speech path.
 
 ### Name each model and call it by name
 

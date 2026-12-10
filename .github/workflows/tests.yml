@@ -805,8 +805,8 @@ jobs:
   portable_download_benchmark:
     name: Portable download CPU benchmark
     # Set OFFGRID_BENCHMARK_RUNNER to a single runner label that represents
-    # the Worker target. The hosted fallback keeps the gate runnable before
-    # that runner is configured; it is not proof of the target margin.
+    # the Worker target. The hosted fallback is advisory, so shared-runner
+    # slowness does not fail the branch; it is not proof of the target margin.
     runs-on: ${{ vars.OFFGRID_BENCHMARK_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 15
     steps:
@@ -822,11 +822,13 @@ jobs:
           BENCHMARK_RUNNER: ${{ vars.OFFGRID_BENCHMARK_RUNNER }}
         run: |
           if [ -z "$BENCHMARK_RUNNER" ]; then
-            echo "::warning::OFFGRID_BENCHMARK_RUNNER is not set; this run uses ubuntu-latest and is not target release evidence."
+            echo "::warning::OFFGRID_BENCHMARK_RUNNER is not set; this run uses ubuntu-latest, is advisory, and is not target release evidence."
           else
             echo "Benchmark target runner label: $BENCHMARK_RUNNER"
           fi
       - name: Run the benchmark and write its JSON
+        continue-on-error: ${{ vars.OFFGRID_BENCHMARK_RUNNER == '' }}
+        timeout-minutes: 12
         shell: bash
         env:
           BENCHMARK_RUNNER: ${{ vars.OFFGRID_BENCHMARK_RUNNER }}
@@ -835,13 +837,14 @@ jobs:
             node scripts/benchmark_release_download.mjs \
               --output "$RUNNER_TEMP/offgrid-portable-download-benchmark.json"
           else
-            echo "::warning::The hosted fallback uses the hard 10 ms CPU limit without the 2 ms target reserve; this is not target release evidence."
+            echo "::warning::The hosted fallback is advisory and uses the hard 10 ms CPU limit without the 2 ms target reserve; this is not target release evidence."
             node scripts/benchmark_release_download.mjs \
               --output "$RUNNER_TEMP/offgrid-portable-download-benchmark.json" \
               --safety-margin-ms 0
           fi
       - name: Upload benchmark JSON evidence
         if: always()
+        continue-on-error: ${{ vars.OFFGRID_BENCHMARK_RUNNER == '' }}
         uses: actions/upload-artifact@v4
         with:
           name: offgrid-portable-download-benchmark-${{ github.run_id }}-${{ github.run_attempt }}
