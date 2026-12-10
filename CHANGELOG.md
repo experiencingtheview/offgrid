@@ -309,9 +309,10 @@ All notable changes to OffGrid are recorded here.
   a `Strict` cookie when a home-screen shortcut starts the page, so the key was
   requested again after the first sign-in.
 - The Termux phone hub now keeps the Studio sign-in across a Studio restart, so
-  a battery pause or a hub restart does not ask for the access key again. A
-  sign-in lasts 30 days, or 7 days without use, and the private session file
-  stores only hashed tokens.
+  a battery pause or a hub restart does not ask for the access key again. The
+  browser cookie is renewed when Studio opens, so a session that is used is not
+  cut at the browser's 400-day cookie limit. A sign-in lasts 30 days, or 7 days
+  without use, and the private session file stores only hashed tokens.
 - A fresh Termux install now upgrades its old `libc++` package before using
   `llama-cpp`. The native `llama-server` otherwise fails with a missing C++
   symbol even though its package is installed. `termux_setup.sh` checks that
