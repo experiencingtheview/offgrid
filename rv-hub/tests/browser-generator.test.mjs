@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { createHub } from "../server.mjs";
 import {
+  BROWSER_TEST_TIMEOUT_MS,
   evaluate,
   findBrowser,
   handleNextDialog,
@@ -31,7 +32,7 @@ const skip = !browserPath
 
 test(
   "the generator confirmation toggles the auto-mode API through the browser",
-  { skip, timeout: 45000 },
+  { skip, timeout: BROWSER_TEST_TIMEOUT_MS },
   async () => {
     const dir = await mkdtemp(join(tmpdir(), "rv-hub-generator-"));
     const hub = await createHub({

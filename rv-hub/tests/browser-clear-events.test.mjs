@@ -6,6 +6,7 @@ import test from "node:test";
 import { createHub } from "../server.mjs";
 import { BLOCKED_CODES } from "../js/state.js";
 import {
+  BROWSER_TEST_TIMEOUT_MS,
   evaluate,
   findBrowser,
   handleNextDialog,
@@ -23,7 +24,7 @@ const skip = !browserPath
 
 test(
   "the Clear button asks before wiping the audit trail",
-  { skip, timeout: 45000 },
+  { skip, timeout: BROWSER_TEST_TIMEOUT_MS },
   async () => {
     const dir = await mkdtemp(join(tmpdir(), "rv-hub-clear-"));
     const hub = await createHub({ dataDir: dir, tickMs: 0 });

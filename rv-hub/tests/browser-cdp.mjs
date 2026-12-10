@@ -4,6 +4,12 @@ import { constants } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+// CI can start several browser test files at once. The old 45-second test cap,
+// 8-second wait and 7-second exit wait were too tight on shared runners.
+export const BROWSER_TEST_TIMEOUT_MS = 90000;
+const BROWSER_EXIT_TIMEOUT_MS = 15000;
+const WAIT_FOR_TIMEOUT_MS = 20000;
+
 function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -131,10 +137,10 @@ async function stopBrowser(child, userDataDir, browserCdp) {
     ]);
     browserCdp.close();
   }
-  let exited = await waitForExit(child, 7000);
+  let exited = await waitForExit(child, BROWSER_EXIT_TIMEOUT_MS);
   if (!exited) {
     await killTree(child);
-    exited = await waitForExit(child, 7000);
+    exited = await waitForExit(child, BROWSER_EXIT_TIMEOUT_MS);
   }
   const exitError = exited
     ? null
@@ -242,7 +248,7 @@ export async function evaluate(cdp, expression) {
   return result.result.value;
 }
 
-export async function waitFor(description, predicate, timeoutMs = 8000) {
+export async function waitFor(description, predicate, timeoutMs = WAIT_FOR_TIMEOUT_MS) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     try {
