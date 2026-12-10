@@ -317,7 +317,8 @@ All notable changes to OffGrid are recorded here.
   without use and 30 days in total. `--stay-signed-in` saves the ten-year limits
   in a private `session-limits` file, so a later manual start from a new Termux
   session and the boot hook keep the long sign-in. The private session file
-  stores only hashed tokens.
+  stores only hashed tokens. The `--status` output now shows the saved limits,
+  or the defaults.
 - A fresh Termux install now upgrades its old `libc++` package before using
   `llama-cpp`. The native `llama-server` otherwise fails with a missing C++
   symbol even though its package is installed. `termux_setup.sh` checks that
