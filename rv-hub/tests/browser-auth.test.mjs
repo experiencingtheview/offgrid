@@ -5,7 +5,13 @@ import { join } from "node:path";
 import test from "node:test";
 import { createDemoAdapter } from "../js/adapter.js";
 import { createHub } from "../server.mjs";
-import { evaluate, findBrowser, startBrowser, waitFor } from "./browser-cdp.mjs";
+import {
+  BROWSER_TEST_TIMEOUT_MS,
+  evaluate,
+  findBrowser,
+  startBrowser,
+  waitFor,
+} from "./browser-cdp.mjs";
 
 const AUTH_TOKEN = "browser-test-token";
 const STORAGE_KEY = "rv-hub-state-v1";
@@ -30,7 +36,7 @@ const skip = !browserPath
 
 test(
   "auth dialog rejects wrong credentials, unlocks, reports lockout and clears cached state",
-  { skip, timeout: 45000 },
+  { skip, timeout: BROWSER_TEST_TIMEOUT_MS },
   async () => {
     const dir = await mkdtemp(join(tmpdir(), "rv-hub-auth-"));
     const hub = await createHub({
@@ -175,7 +181,7 @@ test(
 
 test(
   "a PIN unlocks the browser auth dialog",
-  { skip, timeout: 45000 },
+  { skip, timeout: BROWSER_TEST_TIMEOUT_MS },
   async () => {
     const dir = await mkdtemp(join(tmpdir(), "rv-hub-pin-"));
     const hub = await createHub({
@@ -222,7 +228,7 @@ test(
 
 test(
   "the no-credential demo opens the dashboard and accepts an action",
-  { skip, timeout: 45000 },
+  { skip, timeout: BROWSER_TEST_TIMEOUT_MS },
   async () => {
     const dir = await mkdtemp(join(tmpdir(), "rv-hub-demo-"));
     const hub = await createHub({
@@ -270,7 +276,7 @@ test(
 
 test(
   "Lock during a slow action keeps cached state cleared",
-  { skip, timeout: 45000 },
+  { skip, timeout: BROWSER_TEST_TIMEOUT_MS },
   async () => {
     const dir = await mkdtemp(join(tmpdir(), "rv-hub-slow-lock-"));
     const hub = await createHub({
@@ -325,7 +331,7 @@ test(
 
 test(
   "idle auto-lock clears the credential, cached state and polling",
-  { skip, timeout: 45000 },
+  { skip, timeout: BROWSER_TEST_TIMEOUT_MS },
   async () => {
     const dir = await mkdtemp(join(tmpdir(), "rv-hub-idle-"));
     const hub = await createHub({

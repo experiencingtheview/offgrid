@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { createHub } from "../server.mjs";
 import {
+  BROWSER_TEST_TIMEOUT_MS,
   evaluate,
   findBrowser,
   handleNextDialog,
@@ -30,7 +31,7 @@ async function postAction(base, action) {
 
 test(
       "water controls show the correct blocked and enabled state from the API and the shutoff button",
-  { skip, timeout: 45000 },
+  { skip, timeout: BROWSER_TEST_TIMEOUT_MS },
   async () => {
     const dir = await mkdtemp(join(tmpdir(), "rv-hub-water-controls-"));
     const hub = await createHub({

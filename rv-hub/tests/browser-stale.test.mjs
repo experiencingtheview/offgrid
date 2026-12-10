@@ -5,7 +5,13 @@ import { join } from "node:path";
 import test from "node:test";
 import { createHub } from "../server.mjs";
 import { BLOCKED_CODES } from "../js/state.js";
-import { evaluate, findBrowser, startBrowser, waitFor } from "./browser-cdp.mjs";
+import {
+  BROWSER_TEST_TIMEOUT_MS,
+  evaluate,
+  findBrowser,
+  startBrowser,
+  waitFor,
+} from "./browser-cdp.mjs";
 
 const browserPath = await findBrowser();
 const skip = !browserPath
@@ -16,7 +22,7 @@ const skip = !browserPath
 
 test(
   "a stale command from the UI is refused and audited once",
-  { skip, timeout: 45000 },
+  { skip, timeout: BROWSER_TEST_TIMEOUT_MS },
   async () => {
     const dir = await mkdtemp(join(tmpdir(), "rv-hub-stale-ui-"));
     const hub = await createHub({

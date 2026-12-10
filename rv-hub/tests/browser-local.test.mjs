@@ -4,7 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { createHub } from "../server.mjs";
-import { evaluate, findBrowser, startBrowser, waitFor } from "./browser-cdp.mjs";
+import {
+  BROWSER_TEST_TIMEOUT_MS,
+  evaluate,
+  findBrowser,
+  startBrowser,
+  waitFor,
+} from "./browser-cdp.mjs";
 
 const browserPath = await findBrowser();
 const skip = !browserPath
@@ -15,7 +21,7 @@ const skip = !browserPath
 
 test(
   "the offline local demo still applies commands",
-  { skip, timeout: 45000 },
+  { skip, timeout: BROWSER_TEST_TIMEOUT_MS },
   async () => {
     const dir = await mkdtemp(join(tmpdir(), "rv-hub-local-"));
     const hub = await createHub({ dataDir: dir, tickMs: 0 });
