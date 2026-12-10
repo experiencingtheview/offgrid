@@ -952,6 +952,7 @@ show_session_limits() {
   fi
   saved_idle=""
   saved_ttl=""
+  invalid_limits_message="  sign-in limits: saved file is invalid: $SESSION_LIMITS_FILE"
   while IFS='=' read -r saved_name saved_value; do
     case "$saved_name" in
       idle) saved_idle="$saved_value" ;;
@@ -959,14 +960,14 @@ show_session_limits() {
     esac
   done < "$SESSION_LIMITS_FILE"
   case "$saved_idle" in
-    ''|*[!0-9]*) say "  sign-in limits: saved file is invalid: $SESSION_LIMITS_FILE" ; return ;;
+    ''|*[!0-9]*) say "$invalid_limits_message" ; return ;;
   esac
   case "$saved_ttl" in
-    ''|*[!0-9]*) say "  sign-in limits: saved file is invalid: $SESSION_LIMITS_FILE" ; return ;;
+    ''|*[!0-9]*) say "$invalid_limits_message" ; return ;;
   esac
   if [ "$saved_idle" -lt 1 ] || [ "$saved_ttl" -lt 1 ] ||
     [ "$saved_ttl" -lt "$saved_idle" ]; then
-    say "  sign-in limits: saved file is invalid: $SESSION_LIMITS_FILE"
+    say "$invalid_limits_message"
     return
   fi
   say "  sign-in limits: $saved_idle s idle, $saved_ttl s total (saved)"
