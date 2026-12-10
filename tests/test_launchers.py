@@ -261,6 +261,69 @@ class ShellLauncherTests(unittest.TestCase):
             self.assertIn("unplug near 80%", status.stdout)
 
     @unittest.skipUnless(os.name == "posix", "Termux uses a POSIX shell")
+    def test_termux_hub_status_reports_saved_sign_in_limits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            home.mkdir()
+            battery = root / "power_supply" / "battery"
+            battery.mkdir(parents=True)
+            (battery / "type").write_text("Battery\n", encoding="utf-8")
+            (battery / "present").write_text("1\n", encoding="utf-8")
+            (battery / "capacity").write_text("50\n", encoding="utf-8")
+            (battery / "status").write_text("Discharging\n", encoding="utf-8")
+            (battery / "health").write_text("Good\n", encoding="utf-8")
+            env = {
+                **os.environ,
+                "HOME": str(home),
+                "OFFGRID_POWER_SUPPLY_PATH": str(root / "power_supply"),
+                "PATH": "/usr/bin:/bin",
+            }
+            limits = home / ".offgrid" / "termux-hub" / "session-limits"
+            limits.parent.mkdir(parents=True)
+            limits.write_text(
+                "idle=315360000\nttl=315360000\n", encoding="utf-8"
+            )
+
+            def status():
+                return subprocess.run(
+                    [
+                        "sh",
+                        str(REPO_ROOT / "scripts" / "termux_hub.sh"),
+                        "--status",
+                    ],
+                    cwd=REPO_ROOT,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                )
+
+            saved = status()
+            self.assertEqual(saved.returncode, 0, saved.stderr)
+            self.assertIn(
+                "sign-in limits: 315360000 s idle, 315360000 s total (saved)",
+                saved.stdout,
+            )
+
+            limits.unlink()
+            defaults = status()
+            self.assertEqual(defaults.returncode, 0, defaults.stderr)
+            self.assertIn("sign-in limits: not saved", defaults.stdout)
+            self.assertIn("7 days idle, 30 days total", defaults.stdout)
+
+            for raw in (
+                "idle=0\nttl=0\n",
+                "idle=2592000\nttl=604800\n",
+                "idle=315360000\nttl=oops\n",
+                "idle=315360000\n",
+            ):
+                limits.write_text(raw, encoding="utf-8")
+                invalid = status()
+                self.assertEqual(invalid.returncode, 0, invalid.stderr)
+                self.assertIn("saved file is invalid", invalid.stdout)
+
+    @unittest.skipUnless(os.name == "posix", "Termux uses a POSIX shell")
     def test_termux_hub_status_falls_back_to_sysfs(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
