@@ -258,3 +258,7 @@ Write-Output "mismatch and exception diagnostics: yes"
 } finally {
     Remove-Item -LiteralPath $Work -Recurse -Force -ErrorAction SilentlyContinue
 }
+
+# The last native run is expected to fail (the locked archive), so clear its
+# exit code. An assertion failure throws before this point.
+exit 0
