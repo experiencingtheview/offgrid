@@ -11,8 +11,10 @@ cd "$ROOT"
 
 PORT="${OFFGRID_HUB_PORT:-8099}"
 CHAT_ONLY="${OFFGRID_HUB_CHAT_ONLY:-1}"
-SESSION_IDLE_SECONDS="${OFFGRID_HUB_SESSION_IDLE_SECONDS:-604800}"
-SESSION_TTL_SECONDS="${OFFGRID_HUB_SESSION_TTL_SECONDS:-2592000}"
+SESSION_IDLE_SECONDS="${OFFGRID_HUB_SESSION_IDLE_SECONDS:-}"
+SESSION_TTL_SECONDS="${OFFGRID_HUB_SESSION_TTL_SECONDS:-}"
+STAY_SIGNED_IN=0
+LONG_SESSION_SECONDS=315360000
 BATTERY_GUARD="${OFFGRID_HUB_BATTERY_GUARD:-1}"
 BATTERY_MIN="${OFFGRID_HUB_BATTERY_MIN:-20}"
 BATTERY_RESUME="${OFFGRID_HUB_BATTERY_RESUME:-30}"
@@ -111,7 +113,7 @@ EOF
 
 usage() {
   cat <<'EOF'
-Usage: sh scripts/termux_hub.sh [--status|--stop|--help]
+Usage: sh scripts/termux_hub.sh [--status|--stop|--stay-signed-in|--help]
 
 Run OffGrid on this phone as a keyed hub for the local network. By default the
 phone runs only the hub and the local AI: chat, with no coding team, tools,
@@ -126,6 +128,9 @@ disable battery optimization for Termux if Android stops it.
   --status   show whether the hub is running, where to reach it, and battery
              state
   --stop     stop the hub, Studio and the model server it started
+  --stay-signed-in
+             save ten-year sign-in limits in the private state folder and start
+             the hub; later starts read them
   --help     show this help
 
 Environment:
@@ -173,6 +178,10 @@ Environment:
                          vendor directory to use instead of
                          /sys/class/power_supply
 
+Start once with --stay-signed-in to save ten-year limits in the private
+<state>/session-limits file. Later manual and boot starts read it. The two
+OFFGRID_HUB_SESSION_* variables above override the saved values.
+
 The battery guard uses Termux:API's termux-battery-status when available and
 falls back to Android's readable power_supply files. If neither exposes a
 battery, the hub warns once and keeps running without the guard; it never
@@ -214,6 +223,7 @@ esac
 
 KEY_FILE="${OFFGRID_HUB_KEY_FILE:-$STATE_DIR/studio-key}"
 SESSION_FILE="$STATE_DIR/studio-sessions.json"
+SESSION_LIMITS_FILE="$STATE_DIR/session-limits"
 case "$KEY_FILE" in
   /*)
     ;;
@@ -738,6 +748,9 @@ show_mode() {
 configure_charge
 
 case "${1:-}" in
+  --stay-signed-in)
+    STAY_SIGNED_IN=1
+    ;;
   --status)
     supervisor=$(live_pid "$SUPERVISOR_PID_FILE" || true)
     child=$(live_pid "$CHILD_PID_FILE" || true)
@@ -777,6 +790,11 @@ case "${1:-}" in
     ;;
 esac
 
+if [ "$STAY_SIGNED_IN" = "1" ]; then
+  SESSION_IDLE_SECONDS="$LONG_SESSION_SECONDS"
+  SESSION_TTL_SECONDS="$LONG_SESSION_SECONDS"
+fi
+
 if [ -z "${TERMUX_VERSION:-}" ] && [ "${PREFIX:-}" != *com.termux* ]; then
   die "run this inside Termux on Android, not in a desktop terminal."
 fi
@@ -793,6 +811,23 @@ esac
 if [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then
   die "OFFGRID_HUB_PORT must be between 1 and 65535."
 fi
+
+if [ -L "$SESSION_LIMITS_FILE" ]; then
+  die "session limits file is a symlink; remove it: $SESSION_LIMITS_FILE"
+fi
+if [ -e "$SESSION_LIMITS_FILE" ] && [ ! -f "$SESSION_LIMITS_FILE" ]; then
+  die "session limits path is not a regular file: $SESSION_LIMITS_FILE"
+fi
+if [ -f "$SESSION_LIMITS_FILE" ]; then
+  while IFS='=' read -r name value; do
+    case "$name" in
+      idle) [ -n "$SESSION_IDLE_SECONDS" ] || SESSION_IDLE_SECONDS="$value" ;;
+      ttl) [ -n "$SESSION_TTL_SECONDS" ] || SESSION_TTL_SECONDS="$value" ;;
+    esac
+  done < "$SESSION_LIMITS_FILE"
+fi
+SESSION_IDLE_SECONDS="${SESSION_IDLE_SECONDS:-604800}"
+SESSION_TTL_SECONDS="${SESSION_TTL_SECONDS:-2592000}"
 
 case "$SESSION_IDLE_SECONDS" in
   ''|*[!0-9]*)
@@ -823,6 +858,15 @@ if ! battery_error=$(python3 "$BATTERY_HELPER" validate \
   die "${battery_error:-invalid battery settings}"
 fi
 
+mkdir -p "$STATE_DIR" "$(dirname "$KEY_FILE")" "$(dirname "$LOG")"
+chmod 700 "$STATE_DIR" 2>/dev/null || die "could not make the state directory private: $STATE_DIR"
+if [ "$STAY_SIGNED_IN" = "1" ]; then
+  [ ! -L "$SESSION_LIMITS_FILE" ] || die "session limits file is a symlink; remove it: $SESSION_LIMITS_FILE"
+  printf 'idle=%s\nttl=%s\n' "$SESSION_IDLE_SECONDS" "$SESSION_TTL_SECONDS" \
+    > "$SESSION_LIMITS_FILE" || die "could not save the sign-in limits: $SESSION_LIMITS_FILE"
+  chmod 600 "$SESSION_LIMITS_FILE" 2>/dev/null || die "could not make the sign-in limits private: $SESSION_LIMITS_FILE"
+fi
+
 for file in "$SUPERVISOR_PID_FILE" "$CHILD_PID_FILE" "$MODEL_PID_FILE"; do
   pid=$(read_pid "$file" || true)
   if [ -n "$pid" ] && pid_alive "$pid"; then
@@ -836,8 +880,6 @@ done
 release_wakelock
 rm -f "$PAUSE_FILE"
 
-mkdir -p "$STATE_DIR" "$(dirname "$KEY_FILE")" "$(dirname "$LOG")"
-chmod 700 "$STATE_DIR" 2>/dev/null || die "could not make the state directory private: $STATE_DIR"
 if [ -L "$MODE_FILE" ]; then
   die "hub mode file is a symlink; remove it: $MODE_FILE"
 fi
@@ -900,6 +942,7 @@ else
 fi
 show_url
 say "  log:  $LOG"
+say "  sign-in: ends after $SESSION_IDLE_SECONDS s idle or $SESSION_TTL_SECONDS s total."
 say "Battery guard: pause at or below $BATTERY_MIN%, resume at $BATTERY_RESUME%, hot at $BATTERY_MAX_TEMP C."
 if [ "$CHARGE_ENABLED" -eq 1 ]; then
   say "Charge switch: off at $CHARGE_STOP%, on at $CHARGE_RESUME%."
