@@ -1684,7 +1684,19 @@ class StudioServer:
             self._send_error(handler, 400, "invalid request path")
             return
         if path in ("/v1/offgrid/session", "/v1/offgrid/auth"):
-            self._send_json(handler, 200, self._session_info(handler))
+            info = self._session_info(handler)
+            extra = None
+            token = self._cookie_token(handler)
+            if token and info.get("authenticated"):
+                # Browsers cap a cookie at 400 days.  The hub session can live
+                # longer, so renew the cookie with the session's remaining
+                # lifetime each time the app asks who is signed in.
+                extra = {
+                    "Set-Cookie": self._session_cookie(
+                        token, int(self.sessions.remaining(token))
+                    )
+                }
+            self._send_json(handler, 200, info, extra=extra)
             return
         if path == "/login":
             self._serve_login(handler)

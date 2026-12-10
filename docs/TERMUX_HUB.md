@@ -171,10 +171,12 @@ page. A shortcut made from the sign-in page also works: after sign-in, the
 server sends the browser to Studio.
 
 The hub keeps the sign-in across a restart, including a battery pause. The
-session still ends after 30 days, or after 7 days without use. If it ends,
-open the shortcut and enter the key once. Studio keeps only hashed session
-tokens in `$HOME/.offgrid/termux-hub/studio-sessions.json`. Change the limits
-with `OFFGRID_HUB_SESSION_IDLE_SECONDS` and `OFFGRID_HUB_SESSION_TTL_SECONDS`.
+session still ends after 30 days, or after 7 days without use. The browser
+cookie is renewed each time Studio opens, so a session that is used is not cut
+at the browser's 400-day cookie limit. If it ends, open the shortcut and enter
+the key once. Studio keeps only hashed session tokens in
+`$HOME/.offgrid/termux-hub/studio-sessions.json`. Change the limits with
+`OFFGRID_HUB_SESSION_IDLE_SECONDS` and `OFFGRID_HUB_SESSION_TTL_SECONDS`.
 
 ## 4. Keep it running
 

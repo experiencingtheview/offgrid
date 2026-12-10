@@ -1523,8 +1523,9 @@ class StudioTests(unittest.TestCase):
         self.assertNotIn("secret", page)
         self.assertNotIn("?key=", page)
 
-        status, _, body = request(server.port, "/v1/offgrid/session")
+        status, headers, body = request(server.port, "/v1/offgrid/session")
         self.assertEqual(status, 200)
+        self.assertIsNone(headers.get("Set-Cookie"))
         session = json.loads(body)
         self.assertTrue(session["required"])
         self.assertFalse(session["authenticated"])
@@ -1557,7 +1558,7 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("offgrid-badge", body.decode("utf-8"))
 
-        status, _, body = request(
+        status, headers, body = request(
             server.port,
             "/v1/offgrid/session",
             headers={"Cookie": cookie},
@@ -1566,6 +1567,12 @@ class StudioTests(unittest.TestCase):
         session = json.loads(body)
         self.assertTrue(session["authenticated"])
         self.assertGreater(session["expires_in"], 0)
+        refreshed = headers.get("Set-Cookie", "")
+        self.assertIn("offgrid_studio=", refreshed)
+        self.assertIn(cookie.split("=", 1)[1], refreshed)
+        self.assertGreater(
+            int(refreshed.split("Max-Age=", 1)[1].split(";", 1)[0]), 0
+        )
 
         status, _, _ = request(
             server.port,
@@ -1590,13 +1597,14 @@ class StudioTests(unittest.TestCase):
             server.port, "/v1/models", headers={"Cookie": cookie}
         )
         self.assertEqual(status, 401)
-        status, _, body = request(
+        status, headers, body = request(
             server.port,
             "/v1/offgrid/session",
             headers={"Cookie": cookie},
         )
         self.assertEqual(status, 200)
         self.assertFalse(json.loads(body)["authenticated"])
+        self.assertIsNone(headers.get("Set-Cookie"))
 
         connection = http.client.HTTPConnection(
             "127.0.0.1", server.port, timeout=10
