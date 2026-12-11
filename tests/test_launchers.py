@@ -207,6 +207,9 @@ class ShellLauncherTests(unittest.TestCase):
             "$HOME/.offgrid/termux-hub/studio-key",
             "$HOME/.offgrid/termux-hub/studio-hub.log",
             "LAN ready",
+            "OFFGRID_HUB_FLEET",
+            "fleet serve",
+            "fleet scan",
             "What still has to be tested",
         ):
             self.assertIn(expected, doc)
@@ -577,6 +580,9 @@ class ShellLauncherTests(unittest.TestCase):
                 "    printf '%s\\n' 'OffGrid hub is not running.'\n"
                 "  fi\n"
                 "  exit 0\n"
+                "fi\n"
+                "if [ \"${1:-}\" = \"--status-code\" ]; then\n"
+                "  [ \"${OFFGRID_TEST_HUB_RUNNING:-0}\" = \"1\" ] && exit 0 || exit 1\n"
                 "fi\n"
                 "if [ \"${OFFGRID_TEST_HUB_FAIL:-0}\" = \"1\" ]; then exit 0; fi\n"
                 "printf 'mode=%s\\nport=%s\\nstate=%s\\n' \"${OFFGRID_HUB_CHAT_ONLY:-unset}\" \"${OFFGRID_HUB_PORT:-unset}\" \"${OFFGRID_HUB_STATE_DIR:-unset}\" > \"$OFFGRID_TEST_HUB_ENV\"\n"
@@ -1390,7 +1396,10 @@ printf '{"percentage": %s, "status": "DISCHARGING", "plugged": "UNPLUGGED", "tem
             "--session-ttl-seconds",
             "studio-sessions.json",
             "--chat-only",
+            "--fleet",
             "OFFGRID_HUB_CHAT_ONLY",
+            "OFFGRID_HUB_FLEET",
+            "fleet-mode",
             "watch_lan",
             "report_lan_url",
             "LAN_NOTIFIED_IP",
@@ -1443,6 +1452,7 @@ printf '{"percentage": %s, "status": "DISCHARGING", "plugged": "UNPLUGGED", "tem
         self.assertIn("--yes", help_proc.stdout)
         self.assertIn("--stay-signed-in", help_proc.stdout)
         self.assertIn("OFFGRID_HUB_CHAT_ONLY", help_proc.stdout)
+        self.assertIn("OFFGRID_HUB_FLEET", help_proc.stdout)
 
         env = dict(os.environ)
         env.pop("TERMUX_VERSION", None)
@@ -1583,6 +1593,7 @@ printf '{"percentage": %s, "status": "DISCHARGING", "plugged": "UNPLUGGED", "tem
                 "OFFGRID_TEST_ARGS": str(args),
                 "OFFGRID_HUB_PORT": "18099",
                 "OFFGRID_HUB_BATTERY_GUARD": "0",
+                "OFFGRID_HUB_FLEET": "1",
             }
             env.pop("OFFGRID_MODEL_PID_FILE", None)
             process = subprocess.Popen(
@@ -1641,12 +1652,17 @@ printf '{"percentage": %s, "status": "DISCHARGING", "plugged": "UNPLUGGED", "tem
                         "--session-ttl-seconds",
                         "2592000",
                         "--no-open",
+                        "--fleet",
                         "--chat-only",
                     ],
                 )
                 self.assertEqual(
                     (state / "hub-mode").read_text(encoding="utf-8").strip(),
                     "chat-only",
+                )
+                self.assertEqual(
+                    (state / "fleet-mode").read_text(encoding="utf-8").strip(),
+                    "fleet",
                 )
                 for mode_env in (env, {**env, "OFFGRID_HUB_CHAT_ONLY": "0"}):
                     status = subprocess.run(
@@ -1660,6 +1676,7 @@ printf '{"percentage": %s, "status": "DISCHARGING", "plugged": "UNPLUGGED", "tem
                     self.assertEqual(status.returncode, 0, status.stderr)
                     self.assertIn("is running", status.stdout)
                     self.assertIn("chat only", status.stdout)
+                    self.assertIn("compute: fleet", status.stdout)
 
                 os.kill(supervisor, signal.SIGKILL)
                 process.wait(timeout=10)

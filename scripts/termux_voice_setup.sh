@@ -68,6 +68,8 @@ fi
 
 PY="${OFFGRID_VOICE_PYTHON:-$VENV/bin/python}"
 [ -x "$PY" ] || PY=python3
+. "$ROOT/scripts/termux_voice_env.sh"
+offgrid_voice_library_path "$PY"
 
 fetch() {
   if command -v curl >/dev/null 2>&1; then

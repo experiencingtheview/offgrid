@@ -12,7 +12,11 @@ from .primary import PRINCIPAL
 
 # Popular local OpenAI-compatible servers, in the order we probe them.
 CANDIDATE_ENDPOINTS: Tuple[str, ...] = (
-    "http://127.0.0.1:8080/v1",   # llama.cpp llama-server
+    "http://127.0.0.1:8080/v1",   # llama.cpp llama-server (default)
+    "http://127.0.0.1:8089/v1",   # OffGrid-managed llama.cpp
+    "http://127.0.0.1:8090/v1",   # OffGrid-managed fallback ports
+    "http://127.0.0.1:8091/v1",
+    "http://127.0.0.1:8092/v1",
     "http://127.0.0.1:11434/v1",  # Ollama
     "http://127.0.0.1:1234/v1",   # LM Studio
     "http://127.0.0.1:8000/v1",   # vLLM / llama-cpp-python

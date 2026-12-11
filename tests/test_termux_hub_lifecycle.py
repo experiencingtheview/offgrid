@@ -58,6 +58,44 @@ class TermuxHubLifecycleTests(unittest.TestCase):
         self.assertIn("key file mode is 644", result.stdout)
         self.assertIn("chmod 600", result.stdout)
 
+    def test_key_mode_is_machine_readable(self):
+        key = self.state / "studio-key"
+        missing = self.run_hub("--key-mode")
+        self.assertEqual(missing.returncode, 0, missing.stderr)
+        self.assertEqual(missing.stdout.strip(), "missing")
+
+        key.write_text("test-key\n", encoding="utf-8")
+        key.chmod(0o600)
+        private = self.run_hub("--key-mode")
+        self.assertEqual(private.returncode, 0, private.stderr)
+        self.assertEqual(private.stdout.strip(), "600")
+
+        key.chmod(0o644)
+        open_mode = self.run_hub("--key-mode")
+        self.assertEqual(open_mode.returncode, 0, open_mode.stderr)
+        self.assertEqual(open_mode.stdout.strip(), "644")
+
+    def test_status_code_reports_a_stopped_hub(self):
+        result = self.run_hub("--status-code")
+
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stdout, "")
+
+    def test_read_only_queries_ignore_charge_setup_warnings(self):
+        key = self.state / "studio-key"
+        key.write_text("test-key\n", encoding="utf-8")
+        key.chmod(0o600)
+        (self.state / "charge-config.json").write_text("{broken", encoding="utf-8")
+
+        key_mode = self.run_hub("--key-mode")
+        self.assertEqual(key_mode.returncode, 0, key_mode.stderr)
+        self.assertEqual(key_mode.stdout.strip(), "600")
+        self.assertNotIn("Warning", key_mode.stdout)
+
+        status_code = self.run_hub("--status-code")
+        self.assertEqual(status_code.returncode, 1, status_code.stderr)
+        self.assertEqual(status_code.stdout, "")
+
     def test_unknown_option_fails_with_a_hint(self):
         result = self.run_hub("--not-a-command")
 

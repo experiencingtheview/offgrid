@@ -884,9 +884,16 @@ class StudioChatRunner:
         provider = self._providers.get(key)
         if provider is None:
             provider = open_provider(config)
-            ok, message = provider.health()
-            if not ok:
-                raise StudioError(message)
+            if config.fleet and not key:
+                # Let the default model use the registered LAN peers. A named
+                # model stays local because each peer serves its own model.
+                from .fleet import Fleet, FleetProvider
+
+                provider = FleetProvider(provider, Fleet(config).load(), config)
+            else:
+                ok, message = provider.health()
+                if not ok:
+                    raise StudioError(message)
             self._providers[key] = provider
         return provider
 
@@ -923,6 +930,11 @@ class StudioChatRunner:
             )
             if len(history) > keep:
                 del history[: len(history) - keep]
+        route = getattr(provider, "last_route", "")
+        if isinstance(route, str) and route:
+            where = "this phone" if route == "local" else f"{route} (LAN peer)"
+            # Say where the answer came from; history stays without this line.
+            text += f"\n\n_Computed on {where}._"
         prompt_tokens = int(getattr(completion, "prompt_tokens", 0) or 0)
         completion_tokens = int(getattr(completion, "completion_tokens", 0) or 0)
         return {
@@ -947,6 +959,11 @@ class StudioChatRunner:
             "Chat-only hub: the coding team, tools, file edits, commands, "
             "Home, Training and Phone access are off.",
         )
+        if self.config.fleet:
+            warnings.append(
+                "Fleet is on: the default model uses registered LAN peers when "
+                "one answers; this phone's model is the fallback."
+            )
         if deferred:
             warnings.append(
                 "No model is configured yet. Start Ollama, LM Studio, or "

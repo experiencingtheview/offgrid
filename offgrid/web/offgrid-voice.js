@@ -87,11 +87,11 @@
   let speechToken = 0;
   let wakeLock = null;
   let speakReplies = synthSupported;
-  let localStream = null;
-  let localRecorder = null;
-  let localChunks = [];
-  let localBusy = false;
-  let localSession = false;
+  // One object owns every part of local talk. A session stays after its
+  // recorder stops; a one-off recording is removed when it finishes.
+  let localTalk = null;
+  const localSession = () => Boolean(localTalk && localTalk.session);
+  const localBusy = () => Boolean(localTalk && localTalk.busy);
   let wakeActive = false;
   let wakeStarting = false;
   let wakeStartToken = 0;
@@ -277,7 +277,7 @@
     if (!active || speaking) return;
     paused = false;
     localButton.disabled = !canLocalTalk;
-    if (localSession) {
+    if (localSession()) {
       setStatus("Local talk ready");
       return;
     }
@@ -573,9 +573,9 @@
   }
 
   function stopLocalTalk() {
-    if (!localRecorder || localRecorder.state === "inactive") return;
+    if (!localTalk || !localTalk.recorder || localTalk.recorder.state === "inactive") return;
     localButton.disabled = true;
-    localRecorder.stop();
+    localTalk.recorder.stop();
   }
 
   function downsampleWake(samples, inputRate, targetRate) {
@@ -738,7 +738,7 @@
     wakeButton.setAttribute("aria-pressed", "false");
     wakeButton.disabled = !canLocalWake;
     if (!quiet) {
-      if (localSession) setStatus("Local talk ready");
+      if (localSession()) setStatus("Local talk ready");
       else if (active) setStatus("Listening for “Hey OffGrid”");
       else setStatus("off");
     }
@@ -750,11 +750,11 @@
       showError("Local wake needs microphone access and the Web Audio API.");
       return;
     }
-    if (active) stopVoice();
-    if (localBusy) {
+    if (localBusy()) {
       showError("Stop the local recording before you start local wake.");
       return;
     }
+    if (active) stopVoice();
     showError("");
     wakeButton.disabled = true;
     wakeButton.textContent = "Starting…";
@@ -859,16 +859,18 @@
   }
 
   async function finishLocalTalk() {
-    const stream = localStream;
-    localStream = null;
-    if (stream) stream.getTracks().forEach((track) => track.stop());
-    localRecorder = null;
-    localBusy = false;
+    const talk = localTalk;
+    if (!talk) return;
+    talk.busy = false;
+    if (talk.stream) talk.stream.getTracks().forEach((track) => track.stop());
+    talk.stream = null;
+    talk.recorder = null;
     localButton.textContent = "Local talk";
     localButton.disabled = !active || paused;
     localButton.setAttribute("aria-pressed", "false");
-    const chunks = localChunks;
-    localChunks = [];
+    const chunks = talk.chunks;
+    talk.chunks = [];
+    if (!talk.session) localTalk = null;
     if (!chunks.length) {
       showError("Local talk recorded no audio. Tap Local talk and speak, then tap Stop and send.");
       resumeAfterResponse();
@@ -909,8 +911,20 @@
     }
   }
 
+  function failLocalTalk(talk, message) {
+    if (talk.stream) {
+      talk.stream.getTracks().forEach((track) => track.stop());
+      talk.stream = null;
+    }
+    if (localTalk === talk) localTalk = null;
+    paused = false;
+    if (talk.session) stopVoice();
+    else resumeAfterResponse();
+    showError(message);
+  }
+
   async function startLocalTalk() {
-    if (localBusy) return;
+    if (localBusy()) return;
     if (wakeActive || wakeStarting) stopLocalWake(true);
     if (active && (paused || speaking || awaitingCommand)) return;
     if (!canLocalTalk) {
@@ -918,8 +932,8 @@
       return;
     }
     showError("");
+    const session = !active || localSession();
     if (!active) {
-      localSession = true;
       active = true;
       paused = false;
       speaking = false;
@@ -932,12 +946,15 @@
       button.title = "Local talk is on";
       setStatus("Local talk ready");
       holdScreen();
-    } else if (!localSession) {
+    } else if (!localSession()) {
       paused = true;
       abortRecognition();
     }
+    const talk = { session, busy: true, stream: null, recorder: null, chunks: [] };
+    localTalk = talk;
+    localButton.disabled = true;
     try {
-      localStream = await navigator.mediaDevices.getUserMedia({
+      talk.stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           channelCount: 1,
           sampleRate: 16000,
@@ -947,9 +964,11 @@
         },
       });
     } catch (error) {
-      paused = false;
-      showError("Microphone access is blocked. Allow it for this page and try again.");
-      resumeAfterResponse();
+      failLocalTalk(talk, "Microphone access is blocked. Allow it for this page and try again.");
+      return;
+    }
+    if (localTalk !== talk) {
+      talk.stream.getTracks().forEach((track) => track.stop());
       return;
     }
     const options = {};
@@ -960,24 +979,18 @@
       }
     }
     try {
-      localRecorder = new MediaRecorder(localStream, options);
+      talk.recorder = new MediaRecorder(talk.stream, options);
     } catch (error) {
-      localStream.getTracks().forEach((track) => track.stop());
-      localStream = null;
-      paused = false;
-      showError("This browser cannot record audio for the local helper.");
-      resumeAfterResponse();
+      failLocalTalk(talk, "This browser cannot record audio for the local helper.");
       return;
     }
-    localChunks = [];
-    localRecorder.ondataavailable = (event) => {
-      if (event.data && event.data.size) localChunks.push(event.data);
+    talk.recorder.ondataavailable = (event) => {
+      if (event.data && event.data.size) talk.chunks.push(event.data);
     };
-    localRecorder.onstop = () => {
+    talk.recorder.onstop = () => {
       finishLocalTalk();
     };
-    localRecorder.start();
-    localBusy = true;
+    talk.recorder.start();
     localButton.textContent = "Stop and send";
     localButton.setAttribute("aria-pressed", "true");
     localButton.disabled = false;
@@ -986,7 +999,7 @@
   }
 
   function startVoice() {
-    if (active || localBusy) return;
+    if (active || localBusy()) return;
     if (wakeActive || wakeStarting) stopLocalWake(true);
     if (!speechSupported) {
       showError("This browser does not offer speech recognition. Use the text chat, or open Studio in Chrome on Android with a speech service.");
@@ -1031,22 +1044,19 @@
     window.clearTimeout(responseTimer);
     responseTimer = 0;
     abortRecognition();
-    if (localRecorder) {
-      localRecorder.onstop = null;
-      try {
-        localRecorder.stop();
-      } catch (error) {
-        // It may already be inactive.
+    if (localTalk) {
+      const talk = localTalk;
+      localTalk = null;
+      if (talk.recorder) {
+        talk.recorder.onstop = null;
+        try {
+          talk.recorder.stop();
+        } catch (error) {
+          // It may already be inactive.
+        }
       }
-      localRecorder = null;
+      if (talk.stream) talk.stream.getTracks().forEach((track) => track.stop());
     }
-    if (localStream) {
-      localStream.getTracks().forEach((track) => track.stop());
-      localStream = null;
-    }
-    localChunks = [];
-    localBusy = false;
-    localSession = false;
     localButton.textContent = "Local talk";
     localButton.setAttribute("aria-pressed", "false");
     localButton.disabled = !canLocalTalk;
@@ -1064,7 +1074,7 @@
   startButton.addEventListener("click", startVoice);
   stopButton.addEventListener("click", stopVoice);
   localButton.addEventListener("click", () => {
-    if (localBusy) stopLocalTalk();
+    if (localBusy()) stopLocalTalk();
     else startLocalTalk();
   });
   wakeButton.addEventListener("click", () => {
