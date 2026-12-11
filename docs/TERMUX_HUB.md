@@ -117,6 +117,55 @@ reviewer, tester or lead, and it does not run tools, edit files, run shell
 commands, control Home devices, run training or open the Phone gateway. Use a
 laptop or desktop for code changes.
 
+### Put the model on a stronger machine
+
+The phone can stay the hub while a mini PC or another computer runs a larger
+model. OffGrid calls the other computer a **fleet peer**. The phone keeps the
+page, key, sign-ins and battery guard. The peer does the model work. If the
+peer stops answering, the phone's own model is the fallback.
+
+On the stronger computer, start its model and share it on the private LAN:
+
+```console
+./OffGrid.sh fleet serve
+```
+
+On Windows, use `OffGrid.bat fleet serve`. Keep that window open. It prints the
+LAN address and a shared token. That computer can use any local model server
+OffGrid supports, such as llama.cpp, Ollama or LM Studio, so it can run a much
+larger model than the phone.
+
+On the phone, in the same OffGrid folder, find and register the peer once:
+
+```console
+python3 -m offgrid fleet scan
+```
+
+Choose the peer and enter the shared token. The token is saved in
+`.offgrid/fleet.json` with mode `0600`. If the scan finds nothing (guest Wi-Fi
+and some VLANs block broadcast), add the peer by hand with the address that
+`fleet serve` printed:
+
+```console
+python3 -m offgrid fleet add desk http://192.168.1.20:8776 --token <shared-token>
+```
+
+Then start the hub with fleet mode on:
+
+```console
+OFFGRID_HUB_FLEET=1 sh scripts/termux_hub.sh
+```
+
+`--status` then reports `compute: fleet mode`, and the Studio page uses the
+peer model for chat. Each chat reply ends with a line that says which
+computer ran it, such as `Computed on desk (LAN peer)`. If no peer answers,
+the reply says `Computed on this phone`. To return to the phone model, stop
+the hub and start it again
+without `OFFGRID_HUB_FLEET=1`. For a boot start, add
+`export OFFGRID_HUB_FLEET=1` before the `exec` line in the boot hook below.
+Fleet traffic uses plain HTTP with a bearer token, so use it only on a trusted
+private network. Public peer addresses are refused.
+
 To let the phone run the full team again, start it with
 `OFFGRID_HUB_CHAT_ONLY=0`:
 

@@ -17,6 +17,7 @@ LAN_NO_IP_CHECKS=0
 LAN_WARN_AFTER=6
 LAN_WATCH_PID=""
 CHAT_ONLY="${OFFGRID_HUB_CHAT_ONLY:-1}"
+FLEET="${OFFGRID_HUB_FLEET:-0}"
 LOCAL_ONLY="${OFFGRID_HUB_LOCAL_ONLY:-0}"
 SESSION_IDLE_SECONDS="${OFFGRID_HUB_SESSION_IDLE_SECONDS:-}"
 SESSION_TTL_SECONDS="${OFFGRID_HUB_SESSION_TTL_SECONDS:-}"
@@ -55,12 +56,10 @@ die() {
 }
 
 check_key_path() {
-  if [ -L "$KEY_FILE" ]; then
-    die "access key file is a symlink; remove it: $KEY_FILE"
-  fi
-  if [ -e "$KEY_FILE" ] && [ ! -f "$KEY_FILE" ]; then
-    die "access key path is not a regular file: $KEY_FILE"
-  fi
+  case "$(key_mode)" in
+    symlink) die "access key file is a symlink; remove it: $KEY_FILE" ;;
+    other) die "access key path is not a regular file: $KEY_FILE" ;;
+  esac
 }
 
 ensure_access_key() {
@@ -191,6 +190,10 @@ Environment:
                          (default 2592000, thirty days)
   OFFGRID_HUB_CHAT_ONLY set to 0 to run the full coding team (default 1:
                          only the hub and AI chat; no code tools)
+  OFFGRID_HUB_FLEET      set to 1 to send model calls to LAN peers started
+                         with `offgrid fleet serve` and registered with
+                         `offgrid fleet scan`. The phone model is the fallback
+                         (default 0)
   OFFGRID_HUB_LOCAL_ONLY
                          set to 1 to bind Studio to 127.0.0.1 and skip the
                          LAN address (default 0: listen on the local network)
@@ -308,6 +311,7 @@ CHARGE_STATE_FILE="$STATE_DIR/charge-state"
 CHARGE_LOG_FILE="$STATE_DIR/charge-switch.log"
 CHARGE_CONFIG_FILE="$STATE_DIR/charge-config.json"
 MODE_FILE="$STATE_DIR/hub-mode"
+FLEET_MODE_FILE="$STATE_DIR/fleet-mode"
 
 if [ -L "$STATE_DIR" ]; then
   die "state directory is a symlink; remove it: $STATE_DIR"
@@ -450,11 +454,25 @@ show_url() {
   say "  key:  $KEY_FILE"
 }
 
+key_mode() {
+  if [ -L "$KEY_FILE" ]; then
+    printf 'symlink\n'
+  elif [ ! -e "$KEY_FILE" ]; then
+    printf 'missing\n'
+  elif [ ! -f "$KEY_FILE" ]; then
+    printf 'other\n'
+  else
+    mode=$(stat -c %a "$KEY_FILE" 2>/dev/null || stat -f %Lp "$KEY_FILE" 2>/dev/null || true)
+    printf '%s\n' "${mode:-unknown}"
+  fi
+}
+
 show_key_security() {
-  [ -e "$KEY_FILE" ] || return 0
-  mode=$(stat -c %a "$KEY_FILE" 2>/dev/null || stat -f %Lp "$KEY_FILE" 2>/dev/null || true)
+  mode=$(key_mode)
   case "$mode" in
-    ""|600) ;;
+    missing|600|0600) ;;
+    symlink|other) say "  security: Studio key is not a regular file: $KEY_FILE" ;;
+    unknown) say "  security: could not read key file mode; run chmod 600 $KEY_FILE" ;;
     *) say "  security: key file mode is $mode; run chmod 600 $KEY_FILE" ;;
   esac
 }
@@ -943,6 +961,12 @@ stop_all() {
     "$PAUSE_FILE"
 }
 
+status_pids() {
+  STATUS_SUPERVISOR=$(live_pid "$SUPERVISOR_PID_FILE" || true)
+  STATUS_CHILD=$(live_pid "$CHILD_PID_FILE" || true)
+  STATUS_MODEL=$(live_pid "$MODEL_PID_FILE" || true)
+}
+
 show_mode() {
   mode=""
   if [ -f "$MODE_FILE" ]; then
@@ -965,40 +989,61 @@ show_mode() {
   esac
 }
 
-show_session_limits() {
+show_fleet() {
+  fleet=""
+  if [ -f "$FLEET_MODE_FILE" ]; then
+    read -r fleet < "$FLEET_MODE_FILE" || fleet=""
+  fi
+  case "$fleet" in
+    fleet) say "  compute: fleet mode (LAN peers are tried first; this phone is the fallback)" ;;
+    phone) say "  compute: this phone" ;;
+    *) say "  compute: not recorded yet (start the hub once)" ;;
+  esac
+}
+
+read_saved_limits() {
+  SAVED_IDLE=""
+  SAVED_TTL=""
+  SAVED_LIMITS_ERROR=""
   if [ -L "$SESSION_LIMITS_FILE" ] || { [ -e "$SESSION_LIMITS_FILE" ] && [ ! -f "$SESSION_LIMITS_FILE" ]; }; then
-    say "  sign-in limits: cannot read $SESSION_LIMITS_FILE (not a regular file)"
-    return
+    SAVED_LIMITS_ERROR="cannot read $SESSION_LIMITS_FILE (not a regular file)"
+    return 1
   fi
-  if [ ! -f "$SESSION_LIMITS_FILE" ]; then
-    say "  sign-in limits: not saved (defaults: 7 days idle, 30 days total)"
-    return
-  fi
+  [ -f "$SESSION_LIMITS_FILE" ] || return 1
   if [ ! -r "$SESSION_LIMITS_FILE" ]; then
-    say "  sign-in limits: cannot read $SESSION_LIMITS_FILE"
-    return
+    SAVED_LIMITS_ERROR="cannot read $SESSION_LIMITS_FILE"
+    return 1
   fi
-  saved_idle=""
-  saved_ttl=""
-  invalid_limits_message="  sign-in limits: saved file is invalid: $SESSION_LIMITS_FILE"
   while IFS='=' read -r saved_name saved_value; do
     case "$saved_name" in
-      idle) saved_idle="$saved_value" ;;
-      ttl) saved_ttl="$saved_value" ;;
+      idle) SAVED_IDLE="$saved_value" ;;
+      ttl) SAVED_TTL="$saved_value" ;;
     esac
   done < "$SESSION_LIMITS_FILE"
-  case "$saved_idle" in
-    ''|*[!0-9]*) say "$invalid_limits_message" ; return ;;
+  case "$SAVED_IDLE" in
+    ''|*[!0-9]*) SAVED_LIMITS_ERROR="saved file is invalid: $SESSION_LIMITS_FILE" ; return 1 ;;
   esac
-  case "$saved_ttl" in
-    ''|*[!0-9]*) say "$invalid_limits_message" ; return ;;
+  case "$SAVED_TTL" in
+    ''|*[!0-9]*) SAVED_LIMITS_ERROR="saved file is invalid: $SESSION_LIMITS_FILE" ; return 1 ;;
   esac
-  if [ "$saved_idle" -lt 1 ] || [ "$saved_ttl" -lt 1 ] ||
-    [ "$saved_ttl" -lt "$saved_idle" ]; then
-    say "$invalid_limits_message"
+  if [ "$SAVED_IDLE" -lt 1 ] || [ "$SAVED_TTL" -lt 1 ] ||
+    [ "$SAVED_TTL" -lt "$SAVED_IDLE" ]; then
+    SAVED_LIMITS_ERROR="saved file is invalid: $SESSION_LIMITS_FILE"
+    return 1
+  fi
+  return 0
+}
+
+show_session_limits() {
+  if ! read_saved_limits; then
+    if [ -n "$SAVED_LIMITS_ERROR" ]; then
+      say "  sign-in limits: $SAVED_LIMITS_ERROR"
+    else
+      say "  sign-in limits: not saved (defaults: 7 days idle, 30 days total)"
+    fi
     return
   fi
-  say "  sign-in limits: $saved_idle s idle, $saved_ttl s total (saved)"
+  say "  sign-in limits: $SAVED_IDLE s idle, $SAVED_TTL s total (saved)"
 }
 
 confirm_sign_out() {
@@ -1050,6 +1095,24 @@ sign_out_all() {
   say "Start the hub again: sh $0"
 }
 
+# Read-only queries must not run setup or print setup warnings.
+case "${1:-}" in
+  --key-mode)
+    key_mode
+    exit 0
+    ;;
+  --status-code)
+    status_pids
+    if [ -n "$STATUS_SUPERVISOR" ]; then
+      exit 0
+    elif [ -n "$STATUS_CHILD$STATUS_MODEL" ]; then
+      exit 3
+    else
+      exit 1
+    fi
+    ;;
+esac
+
 configure_charge
 
 case "${1:-}" in
@@ -1057,12 +1120,10 @@ case "${1:-}" in
     STAY_SIGNED_IN=1
     ;;
   --status)
-    supervisor=$(live_pid "$SUPERVISOR_PID_FILE" || true)
-    child=$(live_pid "$CHILD_PID_FILE" || true)
-    model=$(live_pid "$MODEL_PID_FILE" || true)
+    status_pids
     show_key_security
-    if [ -n "$supervisor" ]; then
-      say "OffGrid hub process is running (pid $supervisor)."
+    if [ -n "$STATUS_SUPERVISOR" ]; then
+      say "OffGrid hub process is running (pid $STATUS_SUPERVISOR)."
       if probe_studio; then
         say "  health: Studio responds on 127.0.0.1:$PORT."
       else
@@ -1070,13 +1131,14 @@ case "${1:-}" in
       fi
       show_url
       show_mode
-      [ -z "$child" ] || say "  studio: pid $child"
-      [ -z "$model" ] || say "  model:  pid $model"
+      show_fleet
+      [ -z "$STATUS_CHILD" ] || say "  studio: pid $STATUS_CHILD"
+      [ -z "$STATUS_MODEL" ] || say "  model:  pid $STATUS_MODEL"
       battery_summary
-    elif [ -n "$child$model" ]; then
+    elif [ -n "$STATUS_CHILD$STATUS_MODEL" ]; then
       say "OffGrid hub supervisor is not running."
-      [ -z "$child" ] || say "  leftover Studio: pid $child"
-      [ -z "$model" ] || say "  leftover model server: pid $model"
+      [ -z "$STATUS_CHILD" ] || say "  leftover Studio: pid $STATUS_CHILD"
+      [ -z "$STATUS_MODEL" ] || say "  leftover model server: pid $STATUS_MODEL"
       say "Run --stop to clean up."
     else
       say "OffGrid hub is not running."
@@ -1136,13 +1198,9 @@ fi
 if [ -e "$SESSION_LIMITS_FILE" ] && [ ! -f "$SESSION_LIMITS_FILE" ]; then
   die "session limits path is not a regular file: $SESSION_LIMITS_FILE"
 fi
-if [ -f "$SESSION_LIMITS_FILE" ]; then
-  while IFS='=' read -r name value; do
-    case "$name" in
-      idle) [ -n "$SESSION_IDLE_SECONDS" ] || SESSION_IDLE_SECONDS="$value" ;;
-      ttl) [ -n "$SESSION_TTL_SECONDS" ] || SESSION_TTL_SECONDS="$value" ;;
-    esac
-  done < "$SESSION_LIMITS_FILE"
+if [ -f "$SESSION_LIMITS_FILE" ] && read_saved_limits; then
+  [ -n "$SESSION_IDLE_SECONDS" ] || SESSION_IDLE_SECONDS="$SAVED_IDLE"
+  [ -n "$SESSION_TTL_SECONDS" ] || SESSION_TTL_SECONDS="$SAVED_TTL"
 fi
 SESSION_IDLE_SECONDS="${SESSION_IDLE_SECONDS:-604800}"
 SESSION_TTL_SECONDS="${SESSION_TTL_SECONDS:-2592000}"
@@ -1166,6 +1224,10 @@ fi
 case "$CHAT_ONLY" in
   0|1) ;;
   *) die "OFFGRID_HUB_CHAT_ONLY must be 0 or 1." ;;
+esac
+case "$FLEET" in
+  0|1) ;;
+  *) die "OFFGRID_HUB_FLEET must be 0 or 1." ;;
 esac
 
 # The helper validates every battery setting once.  Keeping this as one call
@@ -1198,9 +1260,11 @@ done
 release_wakelock
 rm -f "$PAUSE_FILE" "$STOPPED_FILE"
 
-if [ -L "$MODE_FILE" ]; then
-  die "hub mode file is a symlink; remove it: $MODE_FILE"
-fi
+for file in "$MODE_FILE" "$FLEET_MODE_FILE"; do
+  if [ -L "$file" ]; then
+    die "hub mode file is a symlink; remove it: $file"
+  fi
+done
 if [ "$CHAT_ONLY" = "1" ]; then
   hub_mode=chat-only
 else
@@ -1208,6 +1272,13 @@ else
 fi
 printf '%s\n' "$hub_mode" > "$MODE_FILE" 2>/dev/null || die "could not record the hub mode: $MODE_FILE"
 chmod 600 "$MODE_FILE" 2>/dev/null || true
+if [ "$FLEET" = "1" ]; then
+  fleet_mode=fleet
+else
+  fleet_mode=phone
+fi
+printf '%s\n' "$fleet_mode" > "$FLEET_MODE_FILE" 2>/dev/null || die "could not record the fleet mode: $FLEET_MODE_FILE"
+chmod 600 "$FLEET_MODE_FILE" 2>/dev/null || true
 charge_restore
 
 ensure_access_key
@@ -1250,6 +1321,11 @@ else
   say "Starting OffGrid Studio as a keyed LAN hub."
 fi
 show_url
+if [ "$FLEET" = "1" ]; then
+  say "  model: fleet mode (LAN peers are tried first; this phone is the fallback)"
+else
+  say "  model: this phone"
+fi
 say "  log:  $LOG"
 say "  sign-in: ends after $SESSION_IDLE_SECONDS s idle or $SESSION_TTL_SECONDS s total."
 say "Battery guard: pause at or below $BATTERY_MIN%, resume at $BATTERY_RESUME%, hot at $BATTERY_MAX_TEMP C."
@@ -1277,6 +1353,9 @@ while :; do
     --session-idle-seconds "$SESSION_IDLE_SECONDS" \
     --session-ttl-seconds "$SESSION_TTL_SECONDS" \
     --no-open
+  if [ "$FLEET" = "1" ]; then
+    set -- "$@" --fleet
+  fi
   if [ "$CHAT_ONLY" = "1" ]; then
     set -- "$@" --chat-only
   fi

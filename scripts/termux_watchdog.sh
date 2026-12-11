@@ -80,11 +80,7 @@ record() {
 
 hub_running() {
   [ -f "$HUB" ] || return 1
-  output=$(sh "$HUB" --status 2>/dev/null || true)
-  case "$output" in
-    *"hub process is running"*) return 0 ;;
-    *) return 1 ;;
-  esac
+  sh "$HUB" --status-code >/dev/null 2>&1
 }
 
 start_hub() {

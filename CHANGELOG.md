@@ -6,6 +6,12 @@ All notable changes to OffGrid are recorded here.
 
 ### Added
 
+- The Termux phone hub can use a stronger LAN machine for the model while the
+  phone stays the hub. Start `fleet serve` on the mini PC, register it with
+  `fleet scan`, then start the hub with `OFFGRID_HUB_FLEET=1`. The chat-only
+  hub now wraps its default model in the fleet provider, uses the peer when it
+  answers, and falls back to the phone model. Each chat reply says which
+  computer ran it. `--status` reports the compute mode.
 - Studio's phone voice panel has a **Local wake** path. A small English
   sherpa-onnx keyword-spotting model listens for **“Hey OffGrid”** through the
   loopback Termux helper and starts local push-to-talk. Chrome speech remains
@@ -333,6 +339,14 @@ All notable changes to OffGrid are recorded here.
 
 ### Fixed
 
+- The Termux voice helper adds the private virtual environment's
+  `sherpa_onnx/lib` folder to `LD_LIBRARY_PATH`. A real Android wheel can load
+  `libonnxruntime.so` from that folder, so local speech and wake do not fail
+  with a missing native library. The setup script still uses the newly created
+  environment for its checks.
+- `offgrid doctor` probes the OffGrid-managed model ports 8089-8092 in addition
+  to the usual local servers. A hub model on one of those ports is found while
+  the normal `8080` endpoint stays the default.
 - The hosted portable-download CPU benchmark is now advisory: a slow shared
   runner, or a missing result file, does not fail the branch. The benchmark
   step stops after 12 minutes on the hosted fallback. The target runner keeps

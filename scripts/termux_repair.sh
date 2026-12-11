@@ -174,30 +174,26 @@ if [ -f "$ROOT/scripts/termux_hub.sh" ]; then
     say "  hub status:"
     sed 's/^/    /' "$STATUS_OUT"
   fi
-  if grep -q 'OffGrid hub is not running' "$STATUS_OUT" 2>/dev/null; then
-    warn "the hub is not running; start it with: sh scripts/termux_hub.sh"
-  elif grep -q 'leftover' "$STATUS_OUT" 2>/dev/null; then
-    warn "leftover Studio or model process; run: sh scripts/termux_hub.sh --stop"
-  fi
+  STATUS_CODE=0
+  sh "$ROOT/scripts/termux_hub.sh" --status-code >/dev/null 2>&1 || STATUS_CODE=$?
+  case "$STATUS_CODE" in
+    0) ;;
+    3) warn "leftover Studio or model process; run: sh scripts/termux_hub.sh --stop" ;;
+    *) warn "the hub is not running; start it with: sh scripts/termux_hub.sh" ;;
+  esac
 fi
 
 # Studio key
-if [ -L "$KEY_FILE" ]; then
-  fail "the Studio key is a symlink: $KEY_FILE"
-elif [ ! -e "$KEY_FILE" ]; then
-  warn "the Studio key does not exist yet: $KEY_FILE"
-elif [ ! -f "$KEY_FILE" ]; then
-  fail "the Studio key is not a regular file: $KEY_FILE"
-else
-  KEY_MODE=$(stat -c %a "$KEY_FILE" 2>/dev/null || stat -f %Lp "$KEY_FILE" 2>/dev/null || true)
-  case "$KEY_MODE" in
-    600|0600) ok "Studio key mode is 600" ;;
-    '') warn "could not read the Studio key mode" ;;
-    *)
-      fail "Studio key mode is $KEY_MODE; run: chmod 600 \"$KEY_FILE\""
-      ;;
-  esac
-fi
+KEY_MODE=$(sh "$ROOT/scripts/termux_hub.sh" --key-mode 2>/dev/null || true)
+case "$KEY_MODE" in
+  600|0600) ok "Studio key mode is 600" ;;
+  missing) warn "the Studio key does not exist yet: $KEY_FILE" ;;
+  symlink|other) fail "the Studio key is not a regular file: $KEY_FILE" ;;
+  ''|unknown) warn "could not read the Studio key mode" ;;
+  *)
+    fail "Studio key mode is $KEY_MODE; run: chmod 600 \"$KEY_FILE\""
+    ;;
+esac
 
 # Free disk space
 if command -v df >/dev/null 2>&1 && command -v awk >/dev/null 2>&1; then

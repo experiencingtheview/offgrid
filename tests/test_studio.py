@@ -13,7 +13,9 @@ import urllib.request
 from pathlib import Path
 
 from offgrid.config import Config
+from offgrid.fleet import Fleet, FleetServer
 from offgrid.home import HomeSetupError
+from offgrid.providers import LocalProvider
 from offgrid.studio import (
     StudioChatRunner,
     StudioError,
@@ -23,6 +25,7 @@ from offgrid.studio import (
     _StaticAssetCache,
 )
 from offgrid.workspace import Workspace
+from tests.fake_llm import serve, text
 from tests.http_wire import exchange, request_bytes
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -533,6 +536,34 @@ class StudioChatRunnerTests(unittest.TestCase):
         self.assertIn("reply 1", contents)
         self.assertEqual(contents[-1], "again")
 
+    def test_fleet_wraps_the_default_model(self):
+        self.config.fleet = True
+        with mock.patch("offgrid.fleet.Fleet") as fleet_class, mock.patch(
+            "offgrid.fleet.FleetProvider"
+        ) as fleet_provider:
+            fleet_provider.return_value.chat.return_value = (
+                mock.Mock(text="peer reply", prompt_tokens=2, completion_tokens=1)
+            )
+            result = self.runner.run("hello")
+
+        self.assertEqual(result["content"], "peer reply")
+        local, fleet, config = fleet_provider.call_args.args
+        self.assertIs(local, self.provider)
+        self.assertIs(fleet, fleet_class.return_value.load.return_value)
+        self.assertIs(config, self.config)
+
+    def test_fleet_is_reported_on_the_hub(self):
+        self.config.fleet = True
+        info = self.runner.info()
+        self.assertTrue(any("Fleet is on" in item for item in info["warnings"]))
+
+    def test_a_named_model_stays_local_when_fleet_is_on(self):
+        self.config.fleet = True
+        provider = self.runner._provider("named", self.config)
+
+        self.assertIs(provider, self.provider)
+        self.assertFalse(hasattr(provider, "last_route"))
+
     def test_info_describes_one_ai_and_no_optional_panels(self):
         info = self.runner.info()
         self.assertEqual(info["mode"], "chat-only")
@@ -568,6 +599,66 @@ class StudioChatRunnerTests(unittest.TestCase):
         finally:
             server.stop()
             thread.join(timeout=2)
+
+
+class StudioChatFleetTests(unittest.TestCase):
+    """The hub hands chat to a real fleet peer, and the reply says where it ran."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        (self.root / "peer").mkdir()
+
+        self.peer_model = serve([], default=text("answered by the peer"))
+        self.addCleanup(self.peer_model.stop)
+        peer_config = Config(
+            endpoint=self.peer_model.url,
+            model="peer-model",
+            workspace=str(self.root / "peer"),
+            color=False,
+            verbose=0,
+        )
+        self.server = FleetServer(
+            peer_config,
+            LocalProvider(peer_config),
+            token="shared",
+            port=0,
+            name="desk",
+        )
+        self.addCleanup(self.server.stop)
+        port = self.server.start(host="127.0.0.1")
+
+        self.local_model = serve([], default=text("answered here"))
+        self.addCleanup(self.local_model.stop)
+        self.config = Config(
+            endpoint=self.local_model.url,
+            model="local-model",
+            workspace=str(self.root),
+            color=False,
+            verbose=0,
+            command_policy="deny",
+            fleet=True,
+            fleet_timeout=10,
+        )
+        fleet = Fleet(self.config).load()
+        fleet.add("desk", f"http://127.0.0.1:{port}", token="shared")
+        self.runner = StudioChatRunner(self.config, Workspace(str(self.root)))
+
+    def test_a_peer_answers_and_the_reply_says_so(self):
+        result = self.runner.run("hello")
+
+        self.assertTrue(result["content"].startswith("answered by the peer"))
+        self.assertIn("Computed on desk (LAN peer)", result["content"])
+        self.assertEqual(self.local_model.requests, [])
+
+    def test_a_dead_peer_falls_back_and_the_reply_says_phone(self):
+        self.server.stop()
+
+        result = self.runner.run("hello")
+
+        self.assertTrue(result["content"].startswith("answered here"))
+        self.assertIn("Computed on this phone", result["content"])
 
 
 class StudioTests(unittest.TestCase):

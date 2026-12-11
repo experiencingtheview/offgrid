@@ -46,6 +46,7 @@ class WallPhoneTests(unittest.TestCase):
             'printf \'%s\\n\' "$*" >> "$OFFGRID_TEST_HUB_LOG"\n'
             'case "${1:-}" in\n'
             '  --status) echo "fake hub status" ;;\n'
+            '  --key-mode) echo "600" ;;\n'
             '  --stop) echo "fake hub stopped" ;;\n'
             '  *) : > "$OFFGRID_TEST_STARTED"; echo "fake hub started" ;;\n'
             "esac\n"
