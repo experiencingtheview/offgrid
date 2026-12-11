@@ -2,7 +2,7 @@
 
 import unittest
 
-from offgrid.config import Config
+from offgrid.config import CANDIDATE_ENDPOINTS, Config
 from offgrid.models import Message
 from offgrid.providers import LocalProvider, ProviderError, is_loopback
 from tests.fake_llm import serve, text, tool
@@ -20,6 +20,10 @@ READ_SCHEMA = [
 
 
 class LoopbackGuardTests(unittest.TestCase):
+    def test_offgrid_managed_model_ports_are_probed(self):
+        for port in (8089, 8090, 8091, 8092):
+            self.assertIn(f"http://127.0.0.1:{port}/v1", CANDIDATE_ENDPOINTS)
+
     def test_loopback_detection(self):
         self.assertTrue(is_loopback("http://127.0.0.1:8080/v1"))
         self.assertTrue(is_loopback("http://localhost:11434/v1"))

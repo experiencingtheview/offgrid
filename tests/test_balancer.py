@@ -70,6 +70,9 @@ class LoadBalancedProviderTests(unittest.TestCase):
 
 
 class EndpointConfigTests(unittest.TestCase):
+    def test_the_standard_llama_cpp_port_remains_the_default(self):
+        self.assertEqual(Config().resolved_endpoint(), "http://127.0.0.1:8080/v1")
+
     def test_endpoints_are_normalized_and_deduplicated(self):
         config = Config(endpoints=("http://127.0.0.1:8080/v1/", "http://127.0.0.1:8080/v1"))
         self.assertEqual(config.resolved_endpoints(), ("http://127.0.0.1:8080/v1",))

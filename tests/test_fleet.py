@@ -4,6 +4,7 @@ import json
 import os
 import tempfile
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -16,6 +17,7 @@ from offgrid.fleet import (
     FleetProvider,
     FleetServer,
     Peer,
+    _get,
     is_lan_url,
 )
 from offgrid.models import Message
@@ -278,6 +280,27 @@ class FleetProviderTests(unittest.TestCase):
         ok, message = self.provider.health()
         self.assertTrue(ok)
         self.assertIn("local-model", message)
+
+    def test_a_malformed_peer_answer_falls_back_to_this_machine(self):
+        with mock.patch("offgrid.fleet._post", return_value=[]):
+            completion = self.provider.chat([Message("user", "hello")])
+
+        self.assertEqual(completion.text, "answered here")
+        self.assertEqual(self.provider.routes, {"local": 1})
+        self.assertEqual(self.provider.last_route, "local")
+
+    def test_a_failed_peer_is_skipped_until_the_cooldown_ends(self):
+        self.server.stop()
+        with mock.patch("offgrid.fleet._get", wraps=_get) as ping:
+            self.provider.chat([Message("user", "one")])
+            self.provider.chat([Message("user", "two")])
+            self.assertEqual(ping.call_count, 1)
+            self.assertEqual(self.provider.last_route, "local")
+
+            for url in self.fleet._retry_after:
+                self.fleet._retry_after[url] = 0.0
+            self.provider.chat([Message("user", "three")])
+            self.assertEqual(ping.call_count, 2)
 
 
 if __name__ == "__main__":

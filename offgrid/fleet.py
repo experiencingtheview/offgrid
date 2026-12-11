@@ -59,6 +59,7 @@ from .tools import (
 )
 
 DEFAULT_PORT = 8776
+PEER_COOLDOWN_SECONDS = 30.0
 BEACON = b"OFFGRID?/1"
 MAX_BODY = 8 * 1024 * 1024
 _METADATA_ADDRESSES = frozenset(
@@ -246,6 +247,11 @@ class Fleet:
 
     config: Config
     peers: List[Peer] = field(default_factory=list)
+    # A peer that just failed is skipped for a short while, so a sleeping mini
+    # PC costs one slow attempt instead of one on every message.
+    _retry_after: Dict[str, float] = field(
+        default_factory=dict, repr=False, compare=False, init=False
+    )
 
     @property
     def path(self) -> Path:
@@ -316,14 +322,19 @@ class Fleet:
         return False
 
     # -- liveness --------------------------------------------------------
-    def ping(self, peer: Peer, timeout: int = 5) -> bool:
+    def ping(self, peer: Peer, timeout: int = 5, cooldown: bool = False) -> bool:
+        if cooldown and time.time() < self._retry_after.get(peer.url, 0.0):
+            return False
         started = time.time()
         try:
             info = _get(f"{peer.url}/fleet/info", token=peer.token, timeout=timeout)
         except FleetError as exc:
             peer.last_error = str(exc)
             peer.last_seen = 0.0
+            if cooldown:
+                self._retry_after[peer.url] = time.time() + PEER_COOLDOWN_SECONDS
             return False
+        self._retry_after.pop(peer.url, None)
         peer.last_error = ""
         peer.last_seen = time.time()
         peer.latency_ms = round((peer.last_seen - started) * 1000, 1)
@@ -340,16 +351,22 @@ class Fleet:
         self.save()
         return self.peers
 
-    def available(self, limit: int = 3, timeout: int = 3) -> List[Peer]:
+    def available(
+        self, limit: int = 3, timeout: int = 3, cooldown: bool = False
+    ) -> List[Peer]:
         """Peers that answer right now, best first. Pings each at most once."""
-        answering = [peer for peer in self.peers if self.ping(peer, timeout=timeout)]
+        answering = [
+            peer
+            for peer in self.peers
+            if self.ping(peer, timeout=timeout, cooldown=cooldown)
+        ]
         answering.sort(key=lambda peer: peer.score, reverse=True)
         if answering:
             self.save()
         return answering[:limit]
 
-    def best(self) -> Optional[Peer]:
-        candidates = self.available(limit=1)
+    def best(self, cooldown: bool = False) -> Optional[Peer]:
+        candidates = self.available(limit=1, cooldown=cooldown)
         return candidates[0] if candidates else None
 
     # -- remote commands -------------------------------------------------
@@ -500,6 +517,7 @@ class FleetProvider:
         self.native_tools = local.native_tools
         self.routes: Dict[str, int] = {}
         self.failures = 0
+        self.last_route = ""
 
     @property
     def endpoint(self) -> str:
@@ -536,7 +554,7 @@ class FleetProvider:
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
 
-        for peer in self.fleet.available(limit=2):
+        for peer in self.fleet.available(limit=2, cooldown=True):
             started = time.time()
             try:
                 envelope = _post(
@@ -549,13 +567,18 @@ class FleetProvider:
                 peer.last_error = str(exc)
                 self.failures += 1
                 continue
+            if not isinstance(envelope, dict):
+                peer.last_error = "peer returned an invalid answer"
+                self.failures += 1
+                continue
             peer.last_error = ""
             peer.last_seen = time.time()
-            if not envelope.get("choices"):
+            if not isinstance(envelope.get("choices"), list) or not envelope.get("choices"):
                 peer.last_error = "peer returned no choices"
                 self.failures += 1
                 continue
             self._count(peer.name)
+            self.last_route = peer.name
             return self.local._parse(  # reuse the same parsing, so behaviour matches
                 envelope,
                 text_protocol=self.native_tools is False,
@@ -564,6 +587,7 @@ class FleetProvider:
             )
 
         self._count("local")
+        self.last_route = "local"
         return self.local.chat(
             messages,
             tools=tools,

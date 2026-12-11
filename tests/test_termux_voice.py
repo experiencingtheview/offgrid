@@ -328,8 +328,47 @@ class OfflineRecognizer:
             "tarfile.open",
             "extractall",
             "sha256",
+            "termux_voice_env.sh",
         ):
             self.assertIn(expected, script)
+
+
+class VoiceLoaderTests(unittest.TestCase):
+    @unittest.skipUnless(os.name != "nt", "needs a POSIX shell")
+    def test_voice_helper_exports_the_private_sherpa_library_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            library = root / "site-packages"
+            (library / "sherpa_onnx" / "lib").mkdir(parents=True)
+            fake_python = root / "python"
+            fake_python.write_text(
+                '#!/bin/sh\n'
+                'if [ "$1" = "-c" ]; then\n'
+                '  printf "%s\\n" "$FAKE_PURELIB"\n'
+                '  exit 0\n'
+                'fi\n'
+                'printf "%s\\n" "${LD_LIBRARY_PATH:-}"\n',
+                encoding="utf-8",
+            )
+            fake_python.chmod(0o755)
+            env = os.environ.copy()
+            env.update(
+                OFFGRID_VOICE_PYTHON=str(fake_python),
+                FAKE_PURELIB=str(library),
+                LD_LIBRARY_PATH="",
+            )
+            result = subprocess.run(
+                ["sh", str(REPO_ROOT / "scripts" / "termux_voice.sh"), "--check"],
+                cwd=REPO_ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(
+                result.stdout.strip(), str(library / "sherpa_onnx" / "lib")
+            )
 
 
 class VoiceBrowserTests(unittest.TestCase):

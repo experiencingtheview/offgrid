@@ -36,6 +36,7 @@ MIN_ASSETS = (
     "scripts/termux_bench.py",
     "scripts/termux_voice.py",
     "scripts/termux_voice.sh",
+    "scripts/termux_voice_env.sh",
     "scripts/termux_voice_setup.sh",
     "README.md",
     "LICENSE",

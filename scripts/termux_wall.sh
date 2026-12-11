@@ -125,17 +125,12 @@ case "$1" in
     else
       say "  open tools: missing (termux-open-url or am)"
     fi
-    key="$STATE_DIR/studio-key"
-    if [ -f "$key" ]; then
-      mode=$(stat -c %a "$key" 2>/dev/null || stat -f %Lp "$key" 2>/dev/null || true)
-      if [ "$mode" = "600" ]; then
-        say "  key mode: 600"
-      else
-        say "  key mode: ${mode:-unknown} (expected 600)"
-      fi
-    else
-      say "  key: not created yet"
-    fi
+    key_mode=$(sh "$HUB" --key-mode 2>/dev/null || true)
+    case "$key_mode" in
+      600|0600) say "  key mode: 600" ;;
+      missing) say "  key: not created yet" ;;
+      *) say "  key mode: ${key_mode:-unknown} (expected 600)" ;;
+    esac
     if command -v df >/dev/null 2>&1; then
       free=$(df -Pk "$HOME" 2>/dev/null | awk 'NR==2 {printf "%.1f GB", $4/1048576}')
       if [ -n "$free" ]; then
