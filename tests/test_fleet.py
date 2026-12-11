@@ -275,19 +275,36 @@ class FleetProviderTests(unittest.TestCase):
         self.assertEqual(self.provider.remote_calls, 0)
         self.assertIn("no peer answered", self.provider.summary())
         self.assertEqual(self.provider.routes, {"local": 1})
+        self.assertEqual(self.provider.last_peer_failure, "desk")
 
     def test_health_still_reports_the_local_model(self):
         ok, message = self.provider.health()
         self.assertTrue(ok)
         self.assertIn("local-model", message)
 
-    def test_a_malformed_peer_answer_falls_back_to_this_machine(self):
-        with mock.patch("offgrid.fleet._post", return_value=[]):
-            completion = self.provider.chat([Message("user", "hello")])
+    def test_a_malformed_peer_answer_is_skipped_after_the_first_try(self):
+        with mock.patch("offgrid.fleet._post", return_value=[]) as post:
+            first = self.provider.chat([Message("user", "one")])
+            second = self.provider.chat([Message("user", "two")])
 
-        self.assertEqual(completion.text, "answered here")
-        self.assertEqual(self.provider.routes, {"local": 1})
-        self.assertEqual(self.provider.last_route, "local")
+        self.assertEqual(first.text, "answered here")
+        self.assertEqual(second.text, "answered here")
+        self.assertEqual(post.call_count, 1)
+        self.assertEqual(self.provider.routes, {"local": 2})
+        self.assertEqual(self.provider.failures, 1)
+        self.assertEqual(self.provider.last_peer_failure, "desk")
+
+    def test_a_peer_with_no_choices_is_skipped_after_the_first_try(self):
+        with mock.patch(
+            "offgrid.fleet._post", return_value={"choices": []}
+        ) as post:
+            first = self.provider.chat([Message("user", "one")])
+            second = self.provider.chat([Message("user", "two")])
+
+        self.assertEqual(first.text, "answered here")
+        self.assertEqual(second.text, "answered here")
+        self.assertEqual(post.call_count, 1)
+        self.assertEqual(self.provider.failures, 1)
 
     def test_a_failed_peer_is_skipped_until_the_cooldown_ends(self):
         self.server.stop()
@@ -301,6 +318,19 @@ class FleetProviderTests(unittest.TestCase):
                 self.fleet._retry_after[url] = 0.0
             self.provider.chat([Message("user", "three")])
             self.assertEqual(ping.call_count, 2)
+
+    def test_a_peer_that_fails_a_chat_is_skipped_until_the_cooldown_ends(self):
+        with mock.patch(
+            "offgrid.fleet._post", side_effect=FleetError("peer is busy")
+        ) as post:
+            first = self.provider.chat([Message("user", "one")])
+            second = self.provider.chat([Message("user", "two")])
+
+        self.assertEqual(first.text, "answered here")
+        self.assertEqual(second.text, "answered here")
+        self.assertEqual(post.call_count, 1)
+        self.assertEqual(self.provider.failures, 1)
+        self.assertEqual(self.provider.last_peer_failure, "desk")
 
 
 if __name__ == "__main__":

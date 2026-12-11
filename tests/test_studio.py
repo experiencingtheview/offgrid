@@ -23,6 +23,7 @@ from offgrid.studio import (
     StudioServer,
     StudioSessionStore,
     _StaticAssetCache,
+    _peer_label,
 )
 from offgrid.workspace import Workspace
 from tests.fake_llm import serve, text
@@ -304,6 +305,8 @@ def request(port, path, method="GET", payload=None, headers=None, body=None):
 class FakeAIProvider:
     def __init__(self):
         self.calls = []
+        self.model = "fake-model"
+        self.native_tools = True
 
     def health(self):
         return True, ""
@@ -556,6 +559,44 @@ class StudioChatRunnerTests(unittest.TestCase):
         self.config.fleet = True
         info = self.runner.info()
         self.assertTrue(any("Fleet is on" in item for item in info["warnings"]))
+        self.assertTrue(
+            any("no peer is registered" in item for item in info["warnings"])
+        )
+
+    def test_fleet_warning_names_the_registered_peer(self):
+        self.config.fleet = True
+        Fleet(self.config).add("desk", "http://127.0.0.1:9", token="shared")
+
+        info = self.runner.info()
+
+        self.assertTrue(
+            any("tries desk first" in item for item in info["warnings"])
+        )
+
+    def test_the_hub_warning_uses_the_registry_the_provider_loaded(self):
+        self.config.fleet = True
+        self.runner._provider("", self.config)
+        Fleet(self.config).add("new", "http://127.0.0.1:9", token="shared")
+
+        info = self.runner.info()
+
+        self.assertFalse(any("new" in item for item in info["warnings"]))
+        self.assertTrue(
+            any("no peer is registered" in item for item in info["warnings"])
+        )
+
+    def test_fleet_warning_without_a_model_asks_for_a_peer(self):
+        self.config.fleet = True
+        self.config.model_deferred = True
+
+        info = self.runner.info()
+
+        warnings = " ".join(info["warnings"])
+        self.assertIn("no phone model is configured", warnings)
+        self.assertNotIn("The phone's model answers", warnings)
+
+    def test_reply_labels_remove_markup(self):
+        self.assertEqual(_peer_label("desk_*main`\nnow"), "desk main now")
 
     def test_a_named_model_stays_local_when_fleet_is_on(self):
         self.config.fleet = True
@@ -659,6 +700,7 @@ class StudioChatFleetTests(unittest.TestCase):
 
         self.assertTrue(result["content"].startswith("answered here"))
         self.assertIn("Computed on this phone", result["content"])
+        self.assertIn("desk did not answer", result["content"])
 
 
 class StudioTests(unittest.TestCase):

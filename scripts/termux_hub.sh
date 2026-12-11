@@ -989,13 +989,37 @@ show_mode() {
   esac
 }
 
+show_fleet_peers() {
+  peers=$(cd "$ROOT" && PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}" python3 -m offgrid fleet ping 2>&1)
+  code=$?
+  case "$code" in
+    0)
+      say "  peers:"
+      printf '%s\n' "$peers" | sed 's/^/    /'
+      ;;
+    1)
+      if printf '%s' "$peers" | grep -q 'no peers configured'; then
+        say "  peers:  none registered; chats use this phone"
+      else
+        say "  peers:  could not check; run python3 -m offgrid fleet ping"
+      fi
+      ;;
+    *)
+      say "  peers:  could not check; run python3 -m offgrid fleet ping"
+      ;;
+  esac
+}
+
 show_fleet() {
   fleet=""
   if [ -f "$FLEET_MODE_FILE" ]; then
     read -r fleet < "$FLEET_MODE_FILE" || fleet=""
   fi
   case "$fleet" in
-    fleet) say "  compute: fleet mode (LAN peers are tried first; this phone is the fallback)" ;;
+    fleet)
+      say "  compute: fleet mode (LAN peers are tried first; this phone is the fallback)"
+      show_fleet_peers
+      ;;
     phone) say "  compute: this phone" ;;
     *) say "  compute: not recorded yet (start the hub once)" ;;
   esac

@@ -322,6 +322,9 @@ class Fleet:
         return False
 
     # -- liveness --------------------------------------------------------
+    def _cool_down(self, peer: Peer) -> None:
+        self._retry_after[peer.url] = time.time() + PEER_COOLDOWN_SECONDS
+
     def ping(self, peer: Peer, timeout: int = 5, cooldown: bool = False) -> bool:
         if cooldown and time.time() < self._retry_after.get(peer.url, 0.0):
             return False
@@ -332,7 +335,7 @@ class Fleet:
             peer.last_error = str(exc)
             peer.last_seen = 0.0
             if cooldown:
-                self._retry_after[peer.url] = time.time() + PEER_COOLDOWN_SECONDS
+                self._cool_down(peer)
             return False
         self._retry_after.pop(peer.url, None)
         peer.last_error = ""
@@ -368,6 +371,18 @@ class Fleet:
     def best(self, cooldown: bool = False) -> Optional[Peer]:
         candidates = self.available(limit=1, cooldown=cooldown)
         return candidates[0] if candidates else None
+
+    def mark_failed(self, peer: Peer, error: str = "") -> None:
+        """Skip a peer for a short while after its model call fails.
+
+        A peer can answer `/fleet/info` and still fail a chat, for example
+        when its model server stopped. Without this, every message would
+        wait for the same broken peer.
+        """
+        if error:
+            peer.last_error = error
+        self._cool_down(peer)
+        self.save()
 
     # -- remote commands -------------------------------------------------
     def execute(
@@ -518,6 +533,7 @@ class FleetProvider:
         self.routes: Dict[str, int] = {}
         self.failures = 0
         self.last_route = ""
+        self.last_peer_failure = ""
 
     @property
     def endpoint(self) -> str:
@@ -535,6 +551,12 @@ class FleetProvider:
 
     def _count(self, where: str) -> None:
         self.routes[where] = self.routes.get(where, 0) + 1
+
+    def _peer_failed(self, peer: Peer, error: str) -> None:
+        self.failures += 1
+        self.fleet.mark_failed(peer, error)
+        if not self.last_peer_failure:
+            self.last_peer_failure = peer.name
 
     def chat(
         self,
@@ -554,7 +576,13 @@ class FleetProvider:
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
 
-        for peer in self.fleet.available(limit=2, cooldown=True):
+        self.last_peer_failure = ""
+        candidates = self.fleet.available(limit=2, cooldown=True)
+        if not candidates and self.fleet.peers:
+            # Every peer is asleep or cooling down. Name one, so the reply can
+            # say why the phone answered.
+            self.last_peer_failure = self.fleet.peers[0].name
+        for peer in candidates:
             started = time.time()
             try:
                 envelope = _post(
@@ -564,19 +592,16 @@ class FleetProvider:
                     timeout=self.config.fleet_timeout,
                 )
             except FleetError as exc:
-                peer.last_error = str(exc)
-                self.failures += 1
+                self._peer_failed(peer, str(exc))
                 continue
             if not isinstance(envelope, dict):
-                peer.last_error = "peer returned an invalid answer"
-                self.failures += 1
+                self._peer_failed(peer, "peer returned an invalid answer")
+                continue
+            if not isinstance(envelope.get("choices"), list) or not envelope.get("choices"):
+                self._peer_failed(peer, "peer returned no choices")
                 continue
             peer.last_error = ""
             peer.last_seen = time.time()
-            if not isinstance(envelope.get("choices"), list) or not envelope.get("choices"):
-                peer.last_error = "peer returned no choices"
-                self.failures += 1
-                continue
             self._count(peer.name)
             self.last_route = peer.name
             return self.local._parse(  # reuse the same parsing, so behaviour matches

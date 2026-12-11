@@ -853,6 +853,14 @@ class StudioRunner:
         return self._lock.locked()
 
 
+def _peer_label(name: Any) -> str:
+    """A short, plain peer name for the chat reply note."""
+    text = " ".join(str(name or "").split())
+    for token in ("_", "*", "`", "[", "]"):
+        text = text.replace(token, " ")
+    return " ".join(text.split())[:40] or "a peer"
+
+
 class StudioChatRunner:
     """The hub and the AI only: direct model chat, with no agent tools.
 
@@ -870,6 +878,16 @@ class StudioChatRunner:
         self._lock = threading.Lock()
         self._histories: Dict[str, List[Message]] = {}
         self._providers: Dict[str, Any] = {}
+        self._fleet: Any = None
+        self._fleet_lock = threading.Lock()
+
+    def _fleet_registry(self) -> Any:
+        with self._fleet_lock:
+            if self._fleet is None:
+                from .fleet import Fleet
+
+                self._fleet = Fleet(self.config).load()
+            return self._fleet
 
     def _selected(self, model: str) -> Tuple[str, Config]:
         selected = str(model or "").strip()
@@ -887,9 +905,9 @@ class StudioChatRunner:
             if config.fleet and not key:
                 # Let the default model use the registered LAN peers. A named
                 # model stays local because each peer serves its own model.
-                from .fleet import Fleet, FleetProvider
+                from .fleet import FleetProvider
 
-                provider = FleetProvider(provider, Fleet(config).load(), config)
+                provider = FleetProvider(provider, self._fleet_registry(), config)
             else:
                 ok, message = provider.health()
                 if not ok:
@@ -932,7 +950,13 @@ class StudioChatRunner:
                 del history[: len(history) - keep]
         route = getattr(provider, "last_route", "")
         if isinstance(route, str) and route:
-            where = "this phone" if route == "local" else f"{route} (LAN peer)"
+            if route == "local":
+                where = "this phone"
+                failed = getattr(provider, "last_peer_failure", "")
+                if isinstance(failed, str) and failed:
+                    where += f"; {_peer_label(failed)} did not answer"
+            else:
+                where = f"{_peer_label(route)} (LAN peer)"
             # Say where the answer came from; history stays without this line.
             text += f"\n\n_Computed on {where}._"
         prompt_tokens = int(getattr(completion, "prompt_tokens", 0) or 0)
@@ -960,10 +984,35 @@ class StudioChatRunner:
             "Home, Training and Phone access are off.",
         )
         if self.config.fleet:
-            warnings.append(
-                "Fleet is on: the default model uses registered LAN peers when "
-                "one answers; this phone's model is the fallback."
-            )
+            peers = list(self._fleet_registry().peers)
+            if peers:
+                names = ", ".join(sorted(peer.name for peer in peers[:3]))
+                if len(peers) > 3:
+                    names += f", and {len(peers) - 3} more"
+                if deferred:
+                    warnings.append(
+                        "Fleet is on: the default model tries "
+                        + names
+                        + " first. No phone model is configured, so chat needs "
+                        "one of these peers to answer."
+                    )
+                else:
+                    warnings.append(
+                        "Fleet is on: the default model tries "
+                        + names
+                        + " first; this phone's model is the fallback."
+                    )
+            elif deferred:
+                warnings.append(
+                    "Fleet is on, but no peer is registered and no phone model "
+                    "is configured. Add a peer with offgrid fleet scan, or "
+                    "configure a model."
+                )
+            else:
+                warnings.append(
+                    "Fleet is on, but no peer is registered. The phone's model "
+                    "answers. Register one with offgrid fleet scan."
+                )
         if deferred:
             warnings.append(
                 "No model is configured yet. Start Ollama, LM Studio, or "
