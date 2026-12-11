@@ -990,24 +990,17 @@ show_mode() {
 }
 
 show_fleet_peers() {
-  peers=$(cd "$ROOT" && PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}" python3 -m offgrid fleet ping 2>&1)
-  code=$?
-  case "$code" in
-    0)
-      say "  peers:"
-      printf '%s\n' "$peers" | sed 's/^/    /'
-      ;;
-    1)
-      if printf '%s' "$peers" | grep -q 'no peers configured'; then
-        say "  peers:  none registered; chats use this phone"
-      else
-        say "  peers:  could not check; run python3 -m offgrid fleet ping"
-      fi
-      ;;
-    *)
-      say "  peers:  could not check; run python3 -m offgrid fleet ping"
-      ;;
-  esac
+  local peers code
+  code=0
+  peers=$(cd "$ROOT" && PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}" python3 -m offgrid fleet ping 2>&1) || code=$?
+  if [ "$code" -eq 0 ]; then
+    say "  peers:"
+    printf '%s\n' "$peers" | sed 's/^/    /'
+  elif [ "$code" -eq 1 ] && printf '%s' "$peers" | grep -q 'no peers configured'; then
+    say "  peers:  none registered; chats use this phone"
+  else
+    say "  peers:  could not check; run python3 -m offgrid fleet ping"
+  fi
 }
 
 show_fleet() {
