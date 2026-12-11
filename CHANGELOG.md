@@ -339,6 +339,11 @@ All notable changes to OffGrid are recorded here.
 
 ### Fixed
 
+- In fleet mode, a peer that fails a chat is skipped for 30 seconds, not only
+  one that fails its status check. The phone reply now names the peer that did
+  not answer, the hub page says when no peer is registered, and `--status`
+  checks and lists the registered peers. The hub reads the peer list at start,
+  so restart it after `offgrid fleet scan`.
 - The Termux voice helper adds the private virtual environment's
   `sherpa_onnx/lib` folder to `LD_LIBRARY_PATH`. A real Android wheel can load
   `libonnxruntime.so` from that folder, so local speech and wake do not fail

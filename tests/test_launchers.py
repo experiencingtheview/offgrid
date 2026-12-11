@@ -1677,6 +1677,7 @@ printf '{"percentage": %s, "status": "DISCHARGING", "plugged": "UNPLUGGED", "tem
                     self.assertIn("is running", status.stdout)
                     self.assertIn("chat only", status.stdout)
                     self.assertIn("compute: fleet", status.stdout)
+                    self.assertIn("peers:", status.stdout)
 
                 os.kill(supervisor, signal.SIGKILL)
                 process.wait(timeout=10)

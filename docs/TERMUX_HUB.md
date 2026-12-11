@@ -156,10 +156,16 @@ Then start the hub with fleet mode on:
 OFFGRID_HUB_FLEET=1 sh scripts/termux_hub.sh
 ```
 
-`--status` then reports `compute: fleet mode`, and the Studio page uses the
-peer model for chat. Each chat reply ends with a line that says which
-computer ran it, such as `Computed on desk (LAN peer)`. If no peer answers,
-the reply says `Computed on this phone`. To return to the phone model, stop
+`--status` then reports `compute: fleet mode`, and checks each registered
+peer, for example `peers: ok desk http://192.168.1.20:8776 191 ms`. The
+Studio page uses the peer model for chat. Each chat reply ends with a line
+that says which computer ran it, such as `Computed on desk (LAN peer)`. If a
+registered peer does not answer, the reply says `Computed on this phone; desk
+did not answer`. If no peer is registered, it says `Computed on this phone`.
+The hub page says when fleet mode is on but no peer is registered. The hub
+reads the peer list when it starts, so restart it after you add or remove a
+peer. A peer that fails a chat is skipped for 30 seconds, so a model server
+that stopped does not slow every message. To return to the phone model, stop
 the hub and start it again
 without `OFFGRID_HUB_FLEET=1`. For a boot start, add
 `export OFFGRID_HUB_FLEET=1` before the `exec` line in the boot hook below.
@@ -201,7 +207,8 @@ sh scripts/termux_hub.sh --help
 
 `--status` prints the current address without starting anything, probes
 Studio's `/health` endpoint on the loopback address, reports the mode recorded
-when the hub started, shows the saved sign-in limits, the defaults, or a warning
+when the hub started, shows the compute mode, asks each registered fleet peer
+for its status, shows the saved sign-in limits, the defaults, or a warning
 when the saved file is invalid, and reports leftover Studio/model processes if
 the supervisor was killed. A running
 supervisor with no health response is labeled as starting-or-failed, not as
