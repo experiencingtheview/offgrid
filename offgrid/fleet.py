@@ -325,7 +325,7 @@ class Fleet:
     def _cool_down(self, peer: Peer) -> None:
         self._retry_after[peer.url] = time.time() + PEER_COOLDOWN_SECONDS
 
-    def ping(self, peer: Peer, timeout: int = 5, cooldown: bool = False) -> bool:
+    def ping(self, peer: Peer, timeout: float = 5.0, cooldown: bool = False) -> bool:
         if cooldown and time.time() < self._retry_after.get(peer.url, 0.0):
             return False
         started = time.time()
@@ -345,7 +345,8 @@ class Fleet:
         peer.ram_gb = float(info.get("ram_gb") or peer.ram_gb or 0.0)
         peer.vram_gb = float(info.get("vram_gb") or peer.vram_gb or 0.0)
         peer.accelerators = tuple(info.get("accelerators") or peer.accelerators)
-        peer.models = tuple(info.get("models") or peer.models)
+        if "models" in info:
+            peer.models = tuple(info.get("models") or ())
         return True
 
     def ping_all(self, timeout: int = 3) -> List[Peer]:
@@ -371,6 +372,20 @@ class Fleet:
     def best(self, cooldown: bool = False) -> Optional[Peer]:
         candidates = self.available(limit=1, cooldown=cooldown)
         return candidates[0] if candidates else None
+
+    def any_awake(self, timeout: float = 1.0) -> Optional[Peer]:
+        """The first peer that answers right now, or None.
+
+        This is the cheap question a phone asks before it loads its own
+        model: a recently seen peer is tried first, and the search stops at
+        the first answer.  A failed peer is left alone; it is not marked for
+        cooldown, because this check runs again while the hub keeps working.
+        """
+        ordered = sorted(self.peers, key=lambda peer: peer.last_seen, reverse=True)
+        for peer in ordered:
+            if self.ping(peer, timeout=timeout) and peer.models:
+                return peer
+        return None
 
     def mark_failed(self, peer: Peer, error: str = "") -> None:
         """Skip a peer for a short while after its model call fails.
@@ -547,7 +562,13 @@ class FleetProvider:
         return self.local.models()
 
     def health(self) -> Tuple[bool, str]:
-        return self.local.health()
+        local_ok, local_message = self.local.health()
+        if local_ok:
+            return True, local_message
+        peer = self.fleet.any_awake(timeout=1.0)
+        if peer is not None:
+            return True, f"peer {peer.name} answers; this machine's model is not loaded"
+        return False, local_message
 
     def _count(self, where: str) -> None:
         self.routes[where] = self.routes.get(where, 0) + 1

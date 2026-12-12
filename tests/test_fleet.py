@@ -3,6 +3,7 @@
 import json
 import os
 import tempfile
+import time
 import unittest
 from unittest import mock
 import urllib.error
@@ -281,6 +282,46 @@ class FleetProviderTests(unittest.TestCase):
         ok, message = self.provider.health()
         self.assertTrue(ok)
         self.assertIn("local-model", message)
+
+    def test_health_uses_an_awake_peer_when_the_local_model_is_off(self):
+        local = LocalProvider(
+            Config(
+                endpoint="http://127.0.0.1:1/v1",
+                model="local-model",
+                workspace=str(self.root),
+                color=False,
+                verbose=0,
+            )
+        )
+        provider = FleetProvider(local, self.fleet, self.config)
+        ok, message = provider.health()
+        self.assertTrue(ok)
+        self.assertIn("desk", message)
+        self.assertIn("not loaded", message)
+
+    def test_any_awake_returns_a_peer_or_none(self):
+        self.assertEqual(self.fleet.any_awake(timeout=1).name, "desk")
+        sleeping_root = self.root / "sleeping"
+        sleeping_root.mkdir()
+        sleeping = Fleet(
+            Config(workspace=str(sleeping_root), color=False, verbose=0)
+        ).load()
+        sleeping.add("asleep", "http://127.0.0.1:1")
+        started = time.monotonic()
+        self.assertIsNone(sleeping.any_awake(timeout=0.2))
+        self.assertLess(time.monotonic() - started, 3)
+
+    def test_any_awake_ignores_a_peer_without_a_model(self):
+        with mock.patch(
+            "offgrid.fleet._get",
+            return_value={
+                "offgrid": 1,
+                "name": "desk",
+                "tier": "capable",
+                "models": [],
+            },
+        ):
+            self.assertIsNone(self.fleet.any_awake(timeout=0.2))
 
     def test_a_malformed_peer_answer_is_skipped_after_the_first_try(self):
         with mock.patch("offgrid.fleet._post", return_value=[]) as post:

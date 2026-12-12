@@ -67,7 +67,10 @@ class UI:
     # -- messages --------------------------------------------------------
     def banner(self, task: str, model: str, endpoint: str) -> None:
         print()
-        print(self.paint("  OffGrid", _Colors.BOLD, _Colors.MAGENTA) + self.dim("  offline coding team"))
+        print(
+            self.paint("  OffGrid", _Colors.BOLD, _Colors.MAGENTA)
+            + self.dim("  offline coding team  ·  dry wit, on your side")
+        )
         print(self.dim(f"  model {model or '(auto)'} @ {endpoint}"))
         print(self.dim(f"  task: {task[:160]}{'...' if len(task) > 160 else ''}"))
         self.rule()
