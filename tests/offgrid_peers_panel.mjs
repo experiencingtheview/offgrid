@@ -173,6 +173,16 @@ async function runRecall(source) {
     sent: true,
     checked_at: "2026-12-12T00:00:00+00:00",
     message: "NHTSA returned 12 recall campaign(s). Showing the first 10.",
+    urgent_warning: {
+      count: 2,
+      park_it: 1,
+      park_outside: 1,
+      message:
+        "NHTSA marked 2 recall campaigns urgent. " +
+        "1 campaign says do not drive this vehicle. " +
+        "1 campaign says park this vehicle outside.",
+      url: "https://www.nhtsa.gov/recalls",
+    },
     all_campaigns: {
       label: "All campaigns on NHTSA",
       url: "https://www.nhtsa.gov/recalls",
@@ -230,6 +240,24 @@ async function checkAllCampaignsLink(source) {
     html.indexOf("offgrid-mechanic-recall-more") <
       html.indexOf("offgrid-mechanic-recall-results"),
     "the all-campaigns link is before the result list",
+  );
+}
+
+async function checkRecallWarning(source) {
+  const { resultBox } = await runRecall(source);
+  assert.equal(resultBox.hidden, false, "the recall result is visible");
+  const html = resultBox.innerHTML;
+  assert.match(html, /role="alert"/);
+  assert.match(html, /offgrid-mechanic-recall-warning/);
+  assert.match(html, /2 recall campaigns urgent/);
+  assert.match(html, /do not drive this vehicle/);
+  assert.match(html, /park this vehicle outside/);
+  assert.match(html, /https:\/\/www\.nhtsa\.gov\/recalls/);
+  assert.match(html, /Official NHTSA page/);
+  assert.ok(
+    html.indexOf("offgrid-mechanic-recall-warning") <
+      html.indexOf("offgrid-mechanic-recall-results"),
+    "the urgent warning is before the result list",
   );
 }
 
@@ -305,6 +333,7 @@ for (const [file, source] of sources) {
   try {
     await checkPeerStates(source);
     await checkAllCampaignsLink(source);
+    await checkRecallWarning(source);
   } catch (error) {
     error.message = `${file}: ${error.message}`;
     throw error;

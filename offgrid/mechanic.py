@@ -26,7 +26,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 REGISTRY_VERSION = 1
 REGISTRY_PATH = ".offgrid/mechanic.json"
@@ -634,6 +634,53 @@ def _decode_vin(vin: str) -> Dict[str, str]:
     return {"year": year, "make": make, "model": model}
 
 
+def _vehicle_urgent_warning(rows: List[Any]) -> Optional[Dict[str, Any]]:
+    """Summarize every NHTSA "do not drive" or "park outside" campaign.
+
+    The result table shows only the first ``RECALL_RESULT_LIMIT`` rows.  Scan
+    the full answer so an urgent campaign below that cut is still visible.
+    """
+
+    park_it = 0
+    park_outside = 0
+    count = 0
+    first_campaign = ""
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        it = _recall_flag(row.get("parkIt"))
+        outside = _recall_flag(row.get("parkOutSide"))
+        park_it += int(it)
+        park_outside += int(outside)
+        urgent = it or outside
+        count += int(urgent)
+        if urgent and not first_campaign:
+            first_campaign = _clean(row.get("NHTSACampaignNumber"), 40)
+    if not count:
+        return None
+    details: List[str] = []
+    if park_it == 1:
+        details.append("1 campaign says do not drive this vehicle.")
+    elif park_it:
+        details.append(f"{park_it} campaigns say do not drive this vehicle.")
+    if park_outside == 1:
+        details.append("1 campaign says park this vehicle outside.")
+    elif park_outside:
+        details.append(f"{park_outside} campaigns say park this vehicle outside.")
+    noun = "campaign" if count == 1 else "campaigns"
+    url = NHTSA_RECALLS_PAGE
+    if count == 1 and first_campaign:
+        url += "?nhtsaId=" + urllib.parse.quote(first_campaign, safe="")
+    return {
+        "count": count,
+        "park_it": park_it,
+        "park_outside": park_outside,
+        "message": f"NHTSA marked {count} recall {noun} urgent. "
+        + " ".join(details),
+        "url": url,
+    }
+
+
 def _vehicle_recalls(equipment: Dict[str, Any]) -> Dict[str, Any]:
     vin = equipment.get("vin") or ""
     if vin:
@@ -676,6 +723,7 @@ def _vehicle_recalls(equipment: Dict[str, Any]) -> Dict[str, Any]:
         count = len(raw_results)
     if count > 0 and not raw_results:
         raise RecallUnavailable("NHTSA returned an incomplete recall answer")
+    urgent_warning = _vehicle_urgent_warning(raw_results)
 
     results: List[Dict[str, Any]] = []
     for row in raw_results[:RECALL_RESULT_LIMIT]:
@@ -735,6 +783,7 @@ def _vehicle_recalls(equipment: Dict[str, Any]) -> Dict[str, Any]:
             ),
             "url": query_url,
         },
+        "urgent_warning": urgent_warning,
         "all_campaigns": all_campaigns,
         "count": count,
         "results": results,
@@ -944,6 +993,20 @@ def format_recall(result: Dict[str, Any]) -> str:
         f"RECALL CHECK — {result.get('agency', '')}",
         f"Equipment: {equipment.get('name', '')}",
     ]
+    warning = result.get("urgent_warning") or {}
+    if warning.get("count"):
+        lines.extend(
+            [
+                "",
+                "  URGENT: "
+                + (
+                    warning.get("message")
+                    or "NHTSA marked an urgent recall campaign."
+                ),
+                "     Official link: "
+                + (warning.get("url") or NHTSA_RECALLS_PAGE),
+            ]
+        )
     if result.get("online"):
         lines.append(f"Checked: {result.get('checked_at', '')}")
     else:
