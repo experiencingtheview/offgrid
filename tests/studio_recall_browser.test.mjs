@@ -59,6 +59,9 @@ const snapshot = {
 };
 
 function recallResult(body) {
+  if (body.id === "eq-2") {
+    return cpscRecallResult();
+  }
   return {
     agency: "NHTSA",
     online: true,
@@ -86,6 +89,75 @@ function recallResult(body) {
     query: {
       summary: "2021 Ford F-150",
       url: "https://api.nhtsa.gov/recalls/recallsByVehicle",
+    },
+    links: [],
+    notice: "This check uses public recall data.",
+  };
+}
+
+function cpscRecallResult() {
+  return {
+    agency: "CPSC",
+    online: true,
+    sent: true,
+    checked_at: "2026-12-12T00:00:00+00:00",
+    message:
+      "CPSC returned 3 recall notices for 2 products matching this make and model.",
+    count: 2,
+    notice_count: 3,
+    results: [
+      {
+        agency: "CPSC",
+        id: "26407",
+        title: "Generac Power Systems Recalls Portable Generators",
+        component: "",
+        date: "2026-04-16",
+        summary: "The recalled generators include GP6500.",
+        consequence: "The generators can overheat.",
+        remedy: "Contact Generac for a free repair.",
+        url: "https://www.cpsc.gov/Recalls/2026/Generac",
+        urgent: false,
+        urgent_note: "",
+        notices: [
+          {
+            id: "26407",
+            date: "2026-04-16",
+            title: "Generac Power Systems Recalls Portable Generators",
+            url: "https://www.cpsc.gov/Recalls/2026/Generac",
+          },
+        ],
+      },
+      {
+        agency: "CPSC",
+        id: "23040",
+        title: "CPSC Reannounces Recall of Generac Portable Generators",
+        component: "",
+        date: "2022-11-10",
+        summary: "The recalled generators include GP6500.",
+        consequence: "The generators can overheat.",
+        remedy: "Contact Generac for a free repair.",
+        url: "https://www.cpsc.gov/Recalls/2023/Generac",
+        urgent: false,
+        urgent_note: "",
+        notices: [
+          {
+            id: "23040",
+            date: "2022-11-10",
+            title: "CPSC Reannounces Recall of Generac Portable Generators",
+            url: "https://www.cpsc.gov/Recalls/2023/Generac",
+          },
+          {
+            id: "21173",
+            date: "2021-07-29",
+            title: "Generac Recalls Portable Generators",
+            url: "https://www.cpsc.gov/Recalls/2021/Generac",
+          },
+        ],
+      },
+    ],
+    query: {
+      summary: "Generac GP6500",
+      url: "https://www.saferproducts.gov/RestWebServices/Recall?format=json&RecallDescription=GP6500",
     },
     links: [],
     notice: "This check uses public recall data.",
@@ -228,7 +300,7 @@ const skip = browserMissing
     : false;
 
 test(
-  "Studio recall flow covers Cancel, item switch and double-click",
+  "Studio recall flow covers Cancel, item switch, double-click and CPSC groups",
   { skip, timeout: BROWSER_TEST_TIMEOUT_MS },
   async () => {
     const studio = await startStudioServer();
@@ -289,6 +361,25 @@ test(
         evaluate(
           cdp,
           `document.querySelector("#offgrid-mechanic-recall-result").textContent`,
+        );
+      const resultGroups = () =>
+        evaluate(
+          cdp,
+          `(() => {
+            const root = document.querySelector("#offgrid-mechanic-recall-result");
+            const rows = [...root.querySelectorAll(".offgrid-mechanic-recall-results > li")];
+            return rows.map((row) => ({
+              text: row.textContent,
+              id: (row.querySelector(":scope > strong") || {}).textContent || "",
+              links: [...row.querySelectorAll("a")].map((link) => link.href),
+              notices: [
+                ...row.querySelectorAll(".offgrid-mechanic-recall-notices li"),
+              ].map((item) => ({
+                text: item.textContent,
+                links: [...item.querySelectorAll("a")].map((link) => link.href),
+              })),
+            }));
+          })()`,
         );
       const installProbe = () =>
         evaluate(
@@ -402,7 +493,46 @@ test(
       await waitFor("the second result", () =>
         isVisible("#offgrid-mechanic-recall-result"),
       );
-      assert.match(await resultText(), /Recall for eq-2/);
+      assert.match(
+        await resultText(),
+        /Generac Power Systems Recalls Portable Generators/,
+      );
+      const groups = await resultGroups();
+      assert.deepEqual(
+        groups.map((group) => group.id),
+        ["26407", "23040"],
+        "product groups are newest first",
+      );
+      assert.equal(groups[0].notices.length, 0);
+      assert.equal(groups[1].notices.length, 1);
+      assert.match(groups[1].text, /Earlier official notices:/);
+      assert.doesNotMatch(groups[1].text, /All official notices:/);
+      assert.match(groups[1].notices[0].text, /21173/);
+      assert.ok(
+        groups[1].notices[0].links.includes(
+          "https://www.cpsc.gov/Recalls/2021/Generac",
+        ),
+        "the earlier notice links to its official page",
+      );
+      assert.ok(
+        groups[1].text.indexOf("23040") < groups[1].text.indexOf("21173"),
+        "the newest notice is before the earlier notice",
+      );
+      const officialLinks = groups.flatMap((group) => group.links);
+      for (const url of [
+        "https://www.cpsc.gov/Recalls/2026/Generac",
+        "https://www.cpsc.gov/Recalls/2023/Generac",
+        "https://www.cpsc.gov/Recalls/2021/Generac",
+      ]) {
+        assert.ok(officialLinks.includes(url), `missing official link ${url}`);
+      }
+      assert.equal(
+        officialLinks.filter(
+          (url) => url === "https://www.cpsc.gov/Recalls/2023/Generac",
+        ).length,
+        1,
+        "the newest notice link appears once",
+      );
       assert.equal((await probe()).fetches, 2);
 
       studio.reset();
@@ -436,7 +566,20 @@ test(
         "a double-click sends only one request",
       );
       assert.equal(studio.requests.length, 1);
-      assert.match(await resultText(), /Recall for eq-2/);
+      assert.match(
+        await resultText(),
+        /Generac Power Systems Recalls Portable Generators/,
+      );
+
+      studio.reset();
+      await resetProbe();
+      await setTarget("eq-1");
+      await openConsent();
+      await sendCheck();
+      await waitFor("the visible NHTSA result", () =>
+        isVisible("#offgrid-mechanic-recall-result"),
+      );
+      assert.match(await resultText(), /Recall for eq-1/);
     } finally {
       try {
         if (browser) await browser.close();

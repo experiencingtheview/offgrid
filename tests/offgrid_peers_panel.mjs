@@ -319,16 +319,17 @@ async function checkCpscGroupedRecall(source) {
   assert.equal(resultBox.hidden, false, "the CPSC result is visible");
   const html = resultBox.innerHTML;
   assert.match(html, /offgrid-mechanic-recall-notices/);
-  assert.match(html, /All official notices:/);
-  assert.match(html, /23040/);
-  assert.match(html, /21173/);
-  assert.match(
-    html,
-    /href="https:\/\/www\.cpsc\.gov\/Recalls\/2023\/Generac"/,
+  assert.match(html, /Earlier official notices:/);
+  assert.doesNotMatch(html, /All official notices:/);
+  assert.equal(html.match(/23040/g).length, 1);
+  assert.equal(html.match(/21173/g).length, 1);
+  assert.equal(
+    html.match(/https:\/\/www\.cpsc\.gov\/Recalls\/2023\/Generac/g).length,
+    1,
   );
-  assert.match(
-    html,
-    /href="https:\/\/www\.cpsc\.gov\/Recalls\/2021\/Generac"/,
+  assert.equal(
+    html.match(/https:\/\/www\.cpsc\.gov\/Recalls\/2021\/Generac/g).length,
+    1,
   );
   assert.ok(
     html.indexOf("26407") < html.indexOf("23040"),

@@ -65,7 +65,7 @@ default.
   but it still applies the saved-make check. A prefix-only result without a
   model field stays in its own group. CPSC can publish a reannouncement
   for the same product. OffGrid groups notices for the same product, shows the
-  newest notice first, and keeps every official notice in the group. The result
+  newest notice as the result, and lists earlier notices under it. The result
   count is the number of products; each product keeps a `notices` list with
   every official notice, newest first. Different model numbers stay in separate
   groups, and a shortened maker name groups with the full maker name.
