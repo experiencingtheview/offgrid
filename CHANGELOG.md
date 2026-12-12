@@ -6,12 +6,27 @@ All notable changes to OffGrid are recorded here.
 
 ### Added
 
+- The Windows fleet peer can start at boot. The new
+  `scripts/windows_fleet_startup.ps1 -Install` (elevated) registers an at-startup
+  scheduled task that runs `OffGrid.bat fleet serve` through a hidden wrapper as
+  SYSTEM, before sign-in; `-SignIn` is the no-admin Startup shortcut fallback.
+  Both reuse the existing `.offgrid/fleet-token` and the saved port (`-Port` for
+  a custom port), refuse to create a token when the file is missing, and start
+  the peer again if it exits. The phone's saved peer and token keep working. Use
+  `-Status` or `-Remove` to check or undo it; the log is `logs/fleet-peer.log`
+  and does not contain the token.
+- OffGrid has a voice: witty, warm and brief. A shared prompt block asks every
+  agent and the chat-only hub to support the next step without flattery and to
+  keep jokes away from facts, risks and failures. The CLI banner shows it.
 - The Termux phone hub can use a stronger LAN machine for the model while the
   phone stays the hub. Start `fleet serve` on the mini PC, register it with
   `fleet scan`, then start the hub with `OFFGRID_HUB_FLEET=1`. The chat-only
   hub now wraps its default model in the fleet provider, uses the peer when it
-  answers, and falls back to the phone model. Each chat reply says which
-  computer ran it. `--status` reports the compute mode.
+  answers, and falls back to the phone model. The phone model starts only when
+  no peer answers, so it stays off while the peer does the work. Each chat
+  reply says which computer ran it. `--status` reports the compute mode. The
+  hub page shows each registered peer as awake, asleep, or awake with no
+  model, and refreshes that state every ten seconds.
 - Studio's phone voice panel has a **Local wake** path. A small English
   sherpa-onnx keyword-spotting model listens for **“Hey OffGrid”** through the
   loopback Termux helper and starts local push-to-talk. Chrome speech remains

@@ -16,6 +16,8 @@ rem -- find a Python that actually runs --------------------------------------
 set "PY="
 set "PYARGS="
 if exist "%ROOT%\runtime\python" (
+  rem Verify the shipped tree before any file in it runs.  A quick probe here
+  rem would execute an unverified interpreter.
   call :verify_private
   if errorlevel 1 goto private_bad
 )

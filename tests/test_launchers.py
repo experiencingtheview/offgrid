@@ -1,5 +1,6 @@
 import hashlib
 import http.server
+import json
 import os
 import shutil
 import signal
@@ -17,6 +18,13 @@ from offgrid import launch, runtime_identity
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 POWERSHELL = shutil.which("pwsh") or shutil.which("powershell")
+CSCRIPT = shutil.which("cscript.exe") or shutil.which("cscript")
+if not CSCRIPT and os.name == "nt":
+    CSCRIPT = str(
+        Path(os.environ.get("SystemRoot", r"C:\Windows"))
+        / "System32"
+        / "cscript.exe"
+    )
 
 
 def powershell_command(*arguments):
@@ -210,6 +218,7 @@ class ShellLauncherTests(unittest.TestCase):
             "OFFGRID_HUB_FLEET",
             "fleet serve",
             "fleet scan",
+            "windows_fleet_startup.ps1",
             "What still has to be tested",
         ):
             self.assertIn(expected, doc)
@@ -2694,3 +2703,644 @@ printf '{"percentage": %s, "status": "DISCHARGING", "plugged": "UNPLUGGED", "tem
                 record.read_text(encoding="utf-8").splitlines(),
                 ["-m", "offgrid", "doctor"],
             )
+
+
+class FleetModelLauncherTests(unittest.TestCase):
+    """The launcher can start only the model, and still points Studio at it."""
+
+    def _copy_launcher(self, root: Path) -> None:
+        shutil.copytree(REPO_ROOT / "launch", root / "launch")
+        shutil.copy2(REPO_ROOT / "OffGrid.sh", root / "OffGrid.sh")
+        (root / "OffGrid.sh").chmod(0o755)
+        (root / "launch" / "offgrid.sh").chmod(0o755)
+
+    @unittest.skipUnless(os.name == "posix", "shell launchers are POSIX-only")
+    def test_model_only_mode_starts_the_model_without_studio(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._copy_launcher(root)
+            (root / "models").mkdir()
+            (root / "models" / "test.gguf").write_bytes(b"fake")
+            started = root / "model-started"
+            server = root / "runtime" / "llama" / "llama-server"
+            server.parent.mkdir(parents=True)
+            server.write_text(
+                "#!/bin/sh\n"
+                "printf started > \"$OFFGRID_TEST_MODEL_STARTED\"\n"
+                "exec sleep 60\n",
+                encoding="utf-8",
+            )
+            server.chmod(0o755)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            record = root / "args.txt"
+            python = bin_dir / "python3"
+            python.write_text(
+                "#!/bin/sh\n"
+                "if [ \"$1\" = \"-c\" ]; then exit 0; fi\n"
+                "if [ \"$1\" = \"-\" ]; then\n"
+                "  [ -f \"$OFFGRID_TEST_MODEL_STARTED\" ] && exit 0\n"
+                "  exit 1\n"
+                "fi\n"
+                "printf '%s\\n' \"$@\" > \"$OFFGRID_TEST_ARGS\"\n",
+                encoding="utf-8",
+            )
+            python.chmod(0o755)
+            pid_file = root / "run" / "llama.pid"
+            env = {
+                **os.environ,
+                "PATH": f"{bin_dir}{os.pathsep}/usr/bin{os.pathsep}/bin",
+                "OFFGRID_TEST_ARGS": str(record),
+                "OFFGRID_TEST_MODEL_STARTED": str(started),
+                "OFFGRID_MODEL_PID_FILE": str(pid_file),
+            }
+            proc = subprocess.run(
+                ["sh", str(root / "OffGrid.sh"), "__model-start"],
+                cwd=root,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            deadline = time.monotonic() + 5
+            while not started.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertTrue(started.exists())
+            self.assertFalse(record.exists())
+            self.assertTrue(pid_file.exists())
+            pid = int(pid_file.read_text(encoding="utf-8").split()[0])
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+    @unittest.skipUnless(os.name == "posix", "shell launchers are POSIX-only")
+    def test_two_model_starts_keep_one_model(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._copy_launcher(root)
+            (root / "models").mkdir()
+            (root / "models" / "test.gguf").write_bytes(b"fake")
+            started = root / "model-started"
+            starts = root / "starts"
+            server = root / "runtime" / "llama" / "llama-server"
+            server.parent.mkdir(parents=True)
+            server.write_text(
+                "#!/bin/sh\n"
+                "printf 'start\\n' >> \"$OFFGRID_TEST_STARTS\"\n"
+                "printf started > \"$OFFGRID_TEST_MODEL_STARTED\"\n"
+                "exec sleep 60\n",
+                encoding="utf-8",
+            )
+            server.chmod(0o755)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            record = root / "args.txt"
+            python = bin_dir / "python3"
+            python.write_text(
+                "#!/bin/sh\n"
+                "if [ \"$1\" = \"-c\" ]; then exit 0; fi\n"
+                "if [ \"$1\" = \"-\" ]; then\n"
+                "  [ -f \"$OFFGRID_TEST_MODEL_STARTED\" ] && exit 0\n"
+                "  exit 1\n"
+                "fi\n"
+                "printf '%s\\n' \"$@\" > \"$OFFGRID_TEST_ARGS\"\n",
+                encoding="utf-8",
+            )
+            python.chmod(0o755)
+            pid_file = root / "run" / "llama.pid"
+            env = {
+                **os.environ,
+                "PATH": f"{bin_dir}{os.pathsep}/usr/bin{os.pathsep}/bin",
+                "OFFGRID_TEST_ARGS": str(record),
+                "OFFGRID_TEST_STARTS": str(starts),
+                "OFFGRID_TEST_MODEL_STARTED": str(started),
+                "OFFGRID_MODEL_PID_FILE": str(pid_file),
+            }
+            first = subprocess.Popen(
+                ["sh", str(root / "OffGrid.sh"), "__model-start"],
+                cwd=root,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            second = subprocess.Popen(
+                ["sh", str(root / "OffGrid.sh"), "__model-start"],
+                cwd=root,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            _, first_error = first.communicate(timeout=20)
+            _, second_error = second.communicate(timeout=20)
+            self.assertEqual(first.returncode, 0, first_error)
+            self.assertEqual(second.returncode, 0, second_error)
+            self.assertEqual(starts.read_text(encoding="utf-8").splitlines(), ["start"])
+            self.assertTrue(pid_file.exists())
+            self.assertFalse(record.exists())
+            pid = int(pid_file.read_text(encoding="utf-8").split()[0])
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+    @unittest.skipUnless(os.name == "posix", "shell launchers are POSIX-only")
+    def test_a_skipped_model_still_points_studio_at_the_fallback_port(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._copy_launcher(root)
+            (root / "models").mkdir()
+            (root / "models" / "test.gguf").write_bytes(b"fake")
+            server = root / "runtime" / "llama" / "llama-server"
+            server.parent.mkdir(parents=True)
+            server.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            server.chmod(0o755)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            record = root / "args.txt"
+            python = bin_dir / "python3"
+            python.write_text(
+                "#!/bin/sh\n"
+                "if [ \"$1\" = \"-c\" ]; then exit 0; fi\n"
+                "if [ \"$1\" = \"-\" ]; then exit 1; fi\n"
+                "printf 'endpoint=%s\\nargs=%s\\n' "
+                "\"${OFFGRID_ENDPOINT:-}\" \"$*\" > \"$OFFGRID_TEST_ARGS\"\n",
+                encoding="utf-8",
+            )
+            python.chmod(0o755)
+            env = {
+                **os.environ,
+                "PATH": f"{bin_dir}{os.pathsep}/usr/bin{os.pathsep}/bin",
+                "OFFGRID_TEST_ARGS": str(record),
+                "OFFGRID_NO_SERVER": "1",
+            }
+            env.pop("OFFGRID_ENDPOINT", None)
+            env.pop("OFFGRID_PORT", None)
+            proc = subprocess.run(
+                ["sh", str(root / "OffGrid.sh"), "studio", "--fleet", "--chat-only"],
+                cwd=root,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            recorded = record.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(recorded[0], "endpoint=http://127.0.0.1:8089/v1")
+            self.assertEqual(
+                recorded[1], "args=-m offgrid studio --fleet --chat-only"
+            )
+
+
+class TermuxHubFleetModelTests(unittest.TestCase):
+    """The phone model follows the peers while the hub runs."""
+
+    @unittest.skipUnless(os.name == "posix", "Termux uses a POSIX shell")
+    @unittest.skipUnless(os.path.isdir("/proc"), "requires /proc process identity")
+    def test_fleet_hub_keeps_the_model_off_and_starts_it_when_the_peer_sleeps(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "scripts").mkdir()
+            launcher = root / "scripts" / "termux_hub.sh"
+            shutil.copy2(REPO_ROOT / "scripts" / "termux_hub.sh", launcher)
+            shutil.copy2(
+                REPO_ROOT / "scripts" / "termux_battery.py",
+                root / "scripts" / "termux_battery.py",
+            )
+            home = root / "home"
+            home.mkdir()
+            (root / ".offgrid").mkdir()
+            extra = (
+                "printf 'no_server=%s endpoint=%s args=%s\\n' "
+                '"${OFFGRID_NO_SERVER:-}" "${OFFGRID_ENDPOINT:-}" "$*" '
+                '>> "$OFFGRID_TEST_ENV_LOG"\n'
+                'if [ -n "${OFFGRID_NO_SERVER:-}" ]; then\n'
+                "  sleep 60\n"
+                "  exit 0\n"
+                "fi\n"
+                'existing=""'
+            )
+            fake = root / "OffGrid.sh"
+            fake.write_text(FAKE_OFFGRID.replace('existing=""', extra), encoding="utf-8")
+            args = root / "args"
+            env_log = root / "env.log"
+            env = {
+                **os.environ,
+                "HOME": str(home),
+                "TERMUX_VERSION": "0.118",
+                "PREFIX": "/data/data/com.termux",
+                "OFFGRID_TEST_ARGS": str(args),
+                "OFFGRID_TEST_ENV_LOG": str(env_log),
+                "OFFGRID_HUB_BATTERY_GUARD": "0",
+                "OFFGRID_HUB_FLEET": "1",
+                "OFFGRID_HUB_FLEET_INTERVAL": "1",
+                "PYTHONPATH": str(REPO_ROOT),
+            }
+            for name in (
+                "OFFGRID_MODEL_PID_FILE",
+                "OFFGRID_NO_SERVER",
+                "OFFGRID_ENDPOINT",
+                "OFFGRID_PORT",
+                "OFFGRID_HUB_KEY_FILE",
+                "OFFGRID_HUB_LOG",
+                "OFFGRID_HUB_STATE_DIR",
+            ):
+                env.pop(name, None)
+
+            peer_up = [False]
+            slots_busy = [False]
+
+            class Peer(http.server.BaseHTTPRequestHandler):
+                def do_GET(self):
+                    if not peer_up[0]:
+                        self.send_response(503)
+                        self.end_headers()
+                        return
+                    body = json.dumps(
+                        {
+                            "offgrid": 1,
+                            "name": "desk",
+                            "tier": "capable",
+                            "models": ["peer-model"],
+                            "ram_gb": 16,
+                            "vram_gb": 0,
+                            "accelerators": [],
+                        }
+                    ).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+                def log_message(self, *args):
+                    pass
+
+            class Slots(http.server.BaseHTTPRequestHandler):
+                def do_GET(self):
+                    path = self.path.split("?", 1)[0].rstrip("/") or "/"
+                    if path == "/slots":
+                        status = 200
+                        body = json.dumps(
+                            [{"is_processing": slots_busy[0]}]
+                        ).encode("utf-8")
+                    elif path == "/health":
+                        status = 200
+                        body = b'{"ok": true}'
+                    else:
+                        status = 404
+                        body = b'{"error": "not found"}'
+                    self.send_response(status)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+                def log_message(self, *args):
+                    pass
+
+            peer = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Peer)
+            peer_thread = threading.Thread(target=peer.serve_forever, daemon=True)
+            peer_thread.start()
+            studio = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Slots)
+            studio_thread = threading.Thread(target=studio.serve_forever, daemon=True)
+            studio_thread.start()
+            env["OFFGRID_HUB_PORT"] = str(studio.server_address[1])
+            try:
+                (root / ".offgrid" / "fleet.json").write_text(
+                    json.dumps(
+                        {
+                            "peers": [
+                                {
+                                    "name": "desk",
+                                    "url": "http://127.0.0.1:%s"
+                                    % peer.server_address[1],
+                                    "token": "",
+                                }
+                            ]
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                process = subprocess.Popen(
+                    ["sh", str(launcher)],
+                    cwd=root,
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                state = home / ".offgrid" / "termux-hub"
+
+                def wait_for(path: Path, timeout: float = 10) -> None:
+                    deadline = time.time() + timeout
+                    while time.time() < deadline:
+                        if path.is_file():
+                            return
+                        time.sleep(0.05)
+                    self.fail(f"timed out waiting for {path}")
+
+                def wait_gone(path: Path, timeout: float = 10) -> None:
+                    deadline = time.time() + timeout
+                    while time.time() < deadline:
+                        if not path.exists():
+                            return
+                        time.sleep(0.05)
+                    self.fail(f"timed out waiting for {path} to go")
+
+                def wait_dead(pid: int, timeout: float = 10) -> None:
+                    deadline = time.time() + timeout
+                    while time.time() < deadline:
+                        try:
+                            os.kill(pid, 0)
+                        except ProcessLookupError:
+                            return
+                        time.sleep(0.05)
+                    self.fail(f"process {pid} is still alive")
+
+                def wait_log_line(needle: str, timeout: float = 20) -> None:
+                    deadline = time.time() + timeout
+                    while time.time() < deadline:
+                        if env_log.is_file() and needle in env_log.read_text(
+                            encoding="utf-8"
+                        ):
+                            return
+                        time.sleep(0.05)
+                    self.fail(f"timed out waiting for {needle!r} in {env_log}")
+
+                supervisor = child = model = 0
+                try:
+                    # 1. No peer: Studio starts the phone model before it loads.
+                    wait_for(state / "supervisor.pid")
+                    wait_for(state / "studio.pid")
+                    wait_for(state / "llama.pid")
+                    wait_for(env_log)
+                    model = int(
+                        (state / "llama.pid").read_text(encoding="utf-8").split()[0]
+                    )
+                    self.assertNotIn(
+                        "no_server=1", env_log.read_text(encoding="utf-8")
+                    )
+
+                    # 2. The peer wakes: the watcher stops the idle phone model.
+                    peer_up[0] = True
+                    wait_gone(state / "llama.pid", timeout=15)
+                    wait_dead(model)
+
+                    # 3. A Studio restart with the peer awake skips the model.
+                    child = int(
+                        (state / "studio.pid").read_text(encoding="utf-8").split()[0]
+                    )
+                    os.kill(child, signal.SIGKILL)
+                    wait_log_line("no_server=1", timeout=20)
+                    wait_gone(state / "llama.pid", timeout=5)
+
+                    # 4. The peer sleeps: the watcher brings the model back.
+                    peer_up[0] = False
+                    wait_for(state / "llama.pid", timeout=15)
+                    self.assertIn(
+                        "__model-start", args.read_text(encoding="utf-8")
+                    )
+                    model = int(
+                        (state / "llama.pid").read_text(encoding="utf-8").split()[0]
+                    )
+
+                    # 5. The peer returns during a chat: keep the model.
+                    slots_busy[0] = True
+                    peer_up[0] = True
+                    time.sleep(2.5)
+                    self.assertTrue((state / "llama.pid").exists())
+                    os.kill(model, 0)
+
+                    # 6. The chat ends: stop the model and save RAM.
+                    slots_busy[0] = False
+                    wait_gone(state / "llama.pid", timeout=15)
+                    wait_dead(model)
+
+                    supervisor = int(
+                        (state / "supervisor.pid").read_text().split()[0]
+                    )
+                    child = int((state / "studio.pid").read_text().split()[0])
+                finally:
+                    subprocess.run(
+                        ["sh", str(launcher), "--stop"],
+                        cwd=root,
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        timeout=20,
+                    )
+                    if process.poll() is None:
+                        process.kill()
+                        process.wait(timeout=10)
+                    for pid in (supervisor, child, model):
+                        if pid:
+                            try:
+                                os.kill(pid, signal.SIGKILL)
+                            except ProcessLookupError:
+                                pass
+                    if process.stdout is not None:
+                        process.stdout.close()
+                    if process.stderr is not None:
+                        process.stderr.close()
+            finally:
+                studio.shutdown()
+                studio.server_close()
+                studio_thread.join(timeout=5)
+                peer.shutdown()
+                peer.server_close()
+                peer_thread.join(timeout=5)
+
+
+@unittest.skipUnless(
+    os.name == "nt" and POWERSHELL and CSCRIPT,
+    "Windows PowerShell and Windows Script Host are needed",
+)
+class WindowsFleetStartupTests(unittest.TestCase):
+    """Start the saved fleet peer at sign-in without changing its token."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        base = Path(self.temp.name)
+        self.root = base / "Off Grid Folder"
+        (self.root / "scripts").mkdir(parents=True)
+        (self.root / ".offgrid").mkdir()
+        self.startup = base / "Startup Folder"
+        self.task_name = "OffGrid Fleet Peer Test %s" % os.getpid()
+        self.vbs = self.root / "scripts" / "windows_fleet_peer.vbs"
+        shutil.copy2(
+            REPO_ROOT / "scripts" / "windows_fleet_peer.vbs", self.vbs
+        )
+        self.launcher = self.root / "OffGrid.bat"
+        self.launcher.write_bytes(
+            b'@echo off\r\n'
+            b'echo %* > "%~dp0args.txt"\r\n'
+            b'echo %OFFGRID_FLEET_TOKEN% > "%~dp0token-env.txt"\r\n'
+            b'exit /b 0\r\n'
+        )
+        self.token = self.root / ".offgrid" / "fleet-token"
+        self.token.write_text("saved-phone-token\n", encoding="ascii")
+
+    def _wrapper(self, *extra):
+        env = os.environ.copy()
+        env["OFFGRID_PEER_ONCE"] = "1"
+        return subprocess.run(
+            [CSCRIPT, "//nologo", str(self.vbs), *extra],
+            cwd=str(self.root),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+
+    def _installer(self, action, *extra):
+        arguments = powershell_command(
+            "-File",
+            str(REPO_ROOT / "scripts" / "windows_fleet_startup.ps1"),
+            "-Root",
+            str(self.root),
+            "-StartupFolder",
+            str(self.startup),
+            "-TaskName",
+            self.task_name,
+        )
+        arguments.extend(extra)
+        arguments.append(action)
+        return subprocess.run(
+            arguments,
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=90,
+        )
+
+    def test_wrapper_starts_fleet_serve_with_the_saved_token(self):
+        before = self.token.read_bytes()
+
+        result = self._wrapper()
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        args = (self.root / "args.txt").read_text(
+            encoding="utf-8", errors="replace"
+        )
+        self.assertIn("fleet serve", args)
+        self.assertIn("--no-token-hint", args)
+        token_env = (self.root / "token-env.txt").read_text(
+            encoding="utf-8", errors="replace"
+        ).strip()
+        self.assertEqual(token_env, "saved-phone-token")
+        self.assertEqual(self.token.read_bytes(), before)
+        log = (self.root / "logs" / "fleet-peer.log").read_text(
+            encoding="utf-8", errors="replace"
+        )
+        self.assertNotIn("saved-phone-token", log)
+
+    def test_wrapper_refuses_a_missing_token_without_starting(self):
+        self.token.unlink()
+
+        result = self._wrapper()
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.root / "args.txt").exists())
+        log = (self.root / "logs" / "fleet-peer.log").read_text(
+            encoding="utf-8", errors="replace"
+        )
+        self.assertIn("token", log.lower())
+
+    def test_installer_installs_status_and_removes_without_changing_token(self):
+        before = self.token.read_bytes()
+
+        result = self._installer("-SignIn")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        shortcut = self.startup / "OffGrid Fleet Peer.lnk"
+        self.assertTrue(shortcut.is_file())
+        self.assertIn("phone's saved token", result.stdout)
+        self.assertEqual(self.token.read_bytes(), before)
+
+        status = self._installer("-Status")
+        self.assertEqual(status.returncode, 0, status.stdout + status.stderr)
+        self.assertIn("Installed at sign-in:", status.stdout)
+
+        removed = self._installer("-Remove")
+        self.assertEqual(removed.returncode, 0, removed.stdout + removed.stderr)
+        self.assertFalse(shortcut.exists())
+        self.assertEqual(self.token.read_bytes(), before)
+
+    def test_installer_refuses_a_missing_token(self):
+        self.token.unlink()
+
+        result = self._installer("-SignIn")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.startup / "OffGrid Fleet Peer.lnk").exists())
+        self.assertIn("token", (result.stdout + result.stderr).lower())
+
+    def test_wrapper_uses_the_saved_port(self):
+        result = self._wrapper("--port", "8899")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        args = (self.root / "args.txt").read_text(
+            encoding="utf-8", errors="replace"
+        )
+        self.assertIn("--port 8899", args)
+
+    def test_installer_accepts_the_saved_port(self):
+        result = self._installer("-SignIn", "-Port", "8899")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Port: 8899", result.stdout)
+
+    def test_status_reports_an_empty_token(self):
+        self.token.write_text("", encoding="ascii")
+
+        result = self._installer("-Status")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("missing or empty", result.stdout)
+
+    def test_scripts_keep_the_token_and_start_the_peer(self):
+        vbs = (REPO_ROOT / "scripts" / "windows_fleet_peer.vbs").read_text(
+            encoding="utf-8"
+        )
+        ps1 = (
+            REPO_ROOT / "scripts" / "windows_fleet_startup.ps1"
+        ).read_text(encoding="utf-8")
+
+        for expected in (
+            "fleet-token",
+            "fleet serve --no-token-hint",
+            "--port",
+            "logPath & \".old\"",
+            "OFFGRID_PEER_ONCE",
+            "OFFGRID_FLEET_TOKEN",
+            "will not create a new token",
+            "WScript.Quit 1",
+            "Restarting it in 15 seconds",
+        ):
+            self.assertIn(expected, vbs)
+        for expected in (
+            "-Install",
+            "-SignIn",
+            "-Remove",
+            "-Status",
+            "fleet-token",
+            "GetFolderPath(\"Startup\")",
+            "wscript.exe",
+            "CreateShortcut",
+            "New-ScheduledTaskTrigger",
+            "-AtStartup",
+            "Register-ScheduledTask",
+            "Unregister-ScheduledTask",
+            "Get-ScheduledTask",
+            "Get-TaskMatchesWrapper",
+            "Get-ShortcutMatchesWrapper",
+            "-UserId \"SYSTEM\"",
+            "The installer will not make a new token",
+            "kept; the phone's saved token is not changed",
+        ):
+            self.assertIn(expected, ps1)

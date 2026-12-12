@@ -627,9 +627,26 @@ def build_parser() -> argparse.ArgumentParser:
         help="serve: allow token-authenticated peers to run shell commands here",
     )
     fleet.add_argument(
+        "--no-token-hint",
+        action="store_true",
+        help="serve: do not print the shared token (for background startup logs)",
+    )
+    fleet.add_argument(
         "--json",
         action="store_true",
         help="list/ping/scan: machine-readable peers and outcomes",
+    )
+    fleet.add_argument(
+        "--awake",
+        action="store_true",
+        help="ping: exit 0 when any peer answers; print nothing",
+    )
+    fleet.add_argument(
+        "--timeout",
+        type=float,
+        default=3.0,
+        metavar="SECONDS",
+        help="ping: seconds to wait for each peer (default 3)",
     )
     add_common(fleet)
 
@@ -3726,6 +3743,11 @@ def cmd_fleet(args: argparse.Namespace) -> int:
         return 0 if fleet.remove(terms[0]) else 1
 
     if action == "ping":
+        if getattr(args, "awake", False):
+            if not fleet.peers:
+                return 1
+            wait = float(getattr(args, "timeout", 1.0) or 1.0)
+            return 0 if fleet.any_awake(timeout=max(0.1, wait)) else 1
         if not fleet.peers:
             if as_json:
                 print(
@@ -3741,7 +3763,11 @@ def cmd_fleet(args: argparse.Namespace) -> int:
             else:
                 ui.info("no peers configured yet")
             return 1
-        peers = fleet.ping_all()
+        try:
+            wait = max(0.1, float(getattr(args, "timeout", 3.0) or 3.0))
+        except (TypeError, ValueError):
+            wait = 3.0
+        peers = fleet.ping_all(timeout=wait)
         if as_json:
             results = [
                 _fleet_peer_json(
@@ -3988,7 +4014,14 @@ def cmd_fleet(args: argparse.Namespace) -> int:
                 "non-destructive shell commands in this workspace"
             )
         ui.info(f"  info:   http://{address}:{port}/fleet/info")
-        ui.info(f"  add:    offgrid fleet add <name> http://{address}:{port} --token {token}")
+        if getattr(args, "no_token_hint", False):
+            ui.info(
+                "  token:  kept in .offgrid/fleet-token (not printed; the phone already has it)"
+            )
+        else:
+            ui.info(
+                f"  add:    offgrid fleet add <name> http://{address}:{port} --token {token}"
+            )
         ui.info("  ctrl-c to stop")
         try:
             while True:

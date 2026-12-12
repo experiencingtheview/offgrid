@@ -177,49 +177,92 @@ EXISTING_MODEL=""
 if [ -n "${OFFGRID_MODEL_PID_FILE:-}" ]; then
   EXISTING_MODEL=$(read_model_pid "$MODEL_PID_FILE" || true)
 fi
-START_MODEL=1
-if [ -n "$EXISTING_MODEL" ] && kill -0 "$EXISTING_MODEL" 2>/dev/null; then
-  # A previous Studio restart may still be loading this server. Wait for it
-  # instead of starting a second copy and overwriting its PID.
-  START_MODEL=0
-  if ! probe; then
-    echo "OffGrid: waiting for the model server already loading (pid $EXISTING_MODEL)..."
-    waited=0
-    while [ "$waited" -lt 60 ] && ! probe; do
-      sleep 1
-      waited=$((waited + 1))
-    done
-    if ! probe; then
-      echo "OffGrid: the existing model server is not ready yet; continuing without starting a second copy." >&2
+
+start_model_server() {
+  # The hub can ask from two places: its Studio launcher and the fleet
+  # watcher.  A short-lived directory lock keeps those starts from racing
+  # and overwriting the same PID file.
+  model_lock="${MODEL_PID_FILE}.lock"
+  if ! mkdir "$model_lock" 2>/dev/null; then
+    holder=$(cat "$model_lock/pid" 2>/dev/null || true)
+    if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then
+      rm -rf "$model_lock" 2>/dev/null || true
+      mkdir "$model_lock" 2>/dev/null || {
+        echo "OffGrid: another model start is in progress."
+        return 0
+      }
+    else
+      echo "OffGrid: another model start is in progress${holder:+ (pid $holder)}."
+      return 0
     fi
   fi
+  printf '%s\n' "$$" > "$model_lock/pid" 2>/dev/null || true
+  trap 'rm -rf "$model_lock" 2>/dev/null || true' EXIT HUP INT TERM
+  # Another launcher may have finished between our first PID read and the
+  # lock.  Trust the PID file only after the lock is held.
+  EXISTING_MODEL=$(read_model_pid "$MODEL_PID_FILE" || true)
+  START_MODEL=1
+  if [ -n "$EXISTING_MODEL" ] && kill -0 "$EXISTING_MODEL" 2>/dev/null; then
+    # A previous Studio restart may still be loading this server. Wait for it
+    # instead of starting a second copy and overwriting its PID.
+    START_MODEL=0
+    if ! probe; then
+      echo "OffGrid: waiting for the model server already loading (pid $EXISTING_MODEL)..."
+      waited=0
+      while [ "$waited" -lt 60 ] && ! probe; do
+        sleep 1
+        waited=$((waited + 1))
+      done
+      if ! probe; then
+        echo "OffGrid: the existing model server is not ready yet; continuing without starting a second copy." >&2
+      fi
+    fi
+  fi
+
+  if [ -n "$MODEL" ] && [ -x "$SERVER" ] && [ -z "${OFFGRID_NO_SERVER:-}" ] && [ "$START_MODEL" = 1 ]; then
+    if ! probe; then
+      echo "OffGrid: loading $(basename "$MODEL") on port $PORT (first token takes a moment)..."
+      "$SERVER" -m "$MODEL" --host 127.0.0.1 --port "$PORT" \
+        -c "${OFFGRID_CONTEXT:-8192}" --jinja \
+        >>"$ROOT/logs/llama.log" 2>&1 &
+      record_model_pid "$!" "$MODEL_PID_FILE"
+      waited=0
+      while [ "$waited" -lt 180 ]; do
+        if probe; then break; fi
+        sleep 1
+        waited=$((waited + 1))
+      done
+          if ! probe; then
+      echo "OffGrid: the model server did not come up. Last log lines:" >&2
+        tail -n 20 "$ROOT/logs/llama.log" >&2
+        echo "Continuing anyway; run 'offgrid doctor' once it is fixed." >&2
+      fi
+    fi
+  fi
+  rm -rf "$model_lock" 2>/dev/null || true
+  trap - EXIT HUP INT TERM
+}
+
+# The Termux hub runs this without Studio to bring the phone model up when a
+# peer goes away. It shares the same PID record and log as a normal start.
+if [ "${1:-}" = "__model-start" ]; then
+  start_model_server
+  exit 0
 fi
 
-if [ -n "$MODEL" ] && [ -x "$SERVER" ] && [ -z "${OFFGRID_NO_SERVER:-}" ] && [ "$START_MODEL" = 1 ]; then
-  if ! probe; then
-    echo "OffGrid: loading $(basename "$MODEL") on port $PORT (first token takes a moment)..."
-    "$SERVER" -m "$MODEL" --host 127.0.0.1 --port "$PORT" \
-      -c "${OFFGRID_CONTEXT:-8192}" --jinja \
-      >>"$ROOT/logs/llama.log" 2>&1 &
-    record_model_pid "$!" "$MODEL_PID_FILE"
-    waited=0
-    while [ "$waited" -lt 180 ]; do
-      if probe; then break; fi
-      sleep 1
-      waited=$((waited + 1))
-    done
-    if ! probe; then
-      echo "OffGrid: the model server did not come up. Last log lines:" >&2
-      tail -n 20 "$ROOT/logs/llama.log" >&2
-      echo "Continuing anyway; run 'offgrid doctor' once it is fixed." >&2
-    fi
-  fi
-fi
+start_model_server
 
 # Studio is a separate process.  Point it at the model server this launcher
-# just started; otherwise it falls back to port 8080 and cannot reach it.
-if [ -z "${OFFGRID_ENDPOINT:-}" ] && [ -n "$MODEL" ] && [ -x "$SERVER" ] && probe; then
-  export OFFGRID_ENDPOINT="$BASE"
+# starts when one is available.  When the phone hub skips the model because a
+# peer answers, this still points a later fallback at the right port.
+if [ -z "${OFFGRID_ENDPOINT:-}" ] && [ -n "$MODEL" ] && [ -x "$SERVER" ]; then
+  # The hub needs this endpoint even when it skipped the model, so a later
+  # fallback reaches the same port.  A normal launch only changes its endpoint
+  # to a server that actually answers, so a failed start keeps the user's
+  # configured endpoint instead of a dead local port.
+  if [ -n "${OFFGRID_NO_SERVER:-}" ] || [ -n "${OFFGRID_MODEL_PID_FILE:-}" ] || probe; then
+    export OFFGRID_ENDPOINT="$BASE"
+  fi
 fi
 
 # ---- the agent ------------------------------------------------------------

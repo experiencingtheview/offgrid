@@ -89,8 +89,8 @@ On the first start the script:
 - starts Studio with `--access-key-file`, so every remote client must sign in;
 - asks Termux for a wake lock, and warns if Android refuses it;
 - supervises Studio and restarts it after an unexpected exit;
-- tracks the Studio child and the model server it starts, so `--stop` can end
-  all of them;
+- tracks the Studio child and the model server it starts when no peer answers,
+  so `--stop` can end all of them;
 - writes `studio-hub.log`, `supervisor.pid`, `studio.pid` and, when it started
   a model server, `llama.pid` in that private state directory. PID files carry
   a boot ID and process start time, so a stale PID from before a reboot is
@@ -121,8 +121,11 @@ laptop or desktop for code changes.
 
 The phone can stay the hub while a mini PC or another computer runs a larger
 model. OffGrid calls the other computer a **fleet peer**. The phone keeps the
-page, key, sign-ins and battery guard. The peer does the model work. If the
-peer stops answering, the phone's own model is the fallback.
+page, key, sign-ins and battery guard. The peer does the model work. The phone
+starts its own model only when no peer answers; while a peer answers, the
+phone model stays off to save RAM and battery. If every peer stops answering,
+the hub starts the phone model in the background, so the next chat can fall
+back to it.
 
 On the stronger computer, start its model and share it on the private LAN:
 
@@ -130,10 +133,28 @@ On the stronger computer, start its model and share it on the private LAN:
 ./OffGrid.sh fleet serve
 ```
 
-On Windows, use `OffGrid.bat fleet serve`. Keep that window open. It prints the
-LAN address and a shared token. That computer can use any local model server
-OffGrid supports, such as llama.cpp, Ollama or LM Studio, so it can run a much
-larger model than the phone.
+On Windows, use `OffGrid.bat fleet serve`. It prints the LAN address and a
+shared token. That computer can use any local model server OffGrid supports,
+such as llama.cpp, Ollama or LM Studio, so it can run a much larger model than
+the phone.
+
+On Windows, run this once in an elevated PowerShell in the OffGrid folder to
+start the peer when the PC starts:
+
+```console
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows_fleet_startup.ps1 -Install
+```
+
+The elevated installer registers an at-startup scheduled task that runs the
+hidden wrapper as SYSTEM, so the peer is available before sign-in. Without admin
+rights, `-SignIn` writes a per-user Startup shortcut instead. Both keep the
+existing `.offgrid/fleet-token` and the saved port (`-Port <port>` for a custom
+port), so the phone's saved peer and token keep working. The installer refuses
+to run if the token file is missing, and it never makes a new token. It starts
+`OffGrid.bat fleet serve` and starts it again if it exits. Use `-Status` or
+`-Remove` to check or undo it; the log is `logs\fleet-peer.log`. The log does not
+contain the token. Keep the PC's LAN address stable (for example with a DHCP
+reservation) so the phone's saved peer address keeps working.
 
 On the phone, in the same OffGrid folder, find and register the peer once:
 
@@ -156,16 +177,24 @@ Then start the hub with fleet mode on:
 OFFGRID_HUB_FLEET=1 sh scripts/termux_hub.sh
 ```
 
-`--status` then reports `compute: fleet mode`, and checks each registered
-peer, for example `peers: ok desk http://192.168.1.20:8776 191 ms`. The
-Studio page uses the peer model for chat. Each chat reply ends with a line
+`--status` then reports `compute: fleet mode`, checks each registered peer,
+for example `peers: ok desk http://192.168.1.20:8776 191 ms`, and says whether
+the phone model is off while a peer answers. The Studio page uses the peer
+model for chat. Each chat reply ends with a line
 that says which computer ran it, such as `Computed on desk (LAN peer)`. If a
 registered peer does not answer, the reply says `Computed on this phone; desk
 did not answer`. If no peer is registered, it says `Computed on this phone`.
-The hub page says when fleet mode is on but no peer is registered. The hub
-reads the peer list when it starts, so restart it after you add or remove a
-peer. A peer that fails a chat is skipped for 30 seconds, so a model server
-that stopped does not slow every message. To return to the phone model, stop
+The hub page says when fleet mode is on but no peer is registered. It shows
+each registered peer as awake, asleep, or reachable with no model, and
+refreshes that state every ten seconds. The hub reads the peer list when it
+starts, so restart it after you add or remove a peer. A peer that fails a chat is skipped for 30 seconds, so a model server
+that stopped does not slow every message. The hub checks the peers while it
+runs, every `OFFGRID_HUB_FLEET_INTERVAL` seconds (default 10). While a peer
+answers, the phone model stays off. When no peer answers, the hub starts the
+phone model in the background for the next fallback. At the first hub start
+the check runs before Studio opens, so a phone with no awake peer loads its
+model before the first chat. When a peer returns, the hub stops the phone
+model after an in-flight local chat finishes. To return to the phone model, stop
 the hub and start it again
 without `OFFGRID_HUB_FLEET=1`. For a boot start, add
 `export OFFGRID_HUB_FLEET=1` before the `exec` line in the boot hook below.

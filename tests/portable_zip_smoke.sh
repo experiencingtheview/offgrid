@@ -74,7 +74,9 @@ for relative in \
     scripts/termux_charge.py \
     docs/TERMUX_HUB.md \
     scripts/windows_diagnostics.bat \
-    scripts/windows_diagnostics.ps1
+    scripts/windows_diagnostics.ps1 \
+    scripts/windows_fleet_peer.vbs \
+    scripts/windows_fleet_startup.ps1
 do
     [ -f "$ROOT/$relative" ] || fail "missing from extracted zip: $relative"
 done

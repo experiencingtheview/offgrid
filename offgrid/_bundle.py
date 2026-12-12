@@ -38,6 +38,8 @@ MIN_ASSETS = (
     "scripts/termux_voice.sh",
     "scripts/termux_voice_env.sh",
     "scripts/termux_voice_setup.sh",
+    "scripts/windows_fleet_startup.ps1",
+    "scripts/windows_fleet_peer.vbs",
     "README.md",
     "LICENSE",
     "pyproject.toml",

@@ -72,6 +72,8 @@ class PortableBuildTests(unittest.TestCase):
                 f"{prefix}/docs/TERMUX_HUB.md",
                 f"{prefix}/scripts/windows_diagnostics.ps1",
                 f"{prefix}/scripts/windows_diagnostics.bat",
+                f"{prefix}/scripts/windows_fleet_startup.ps1",
+                f"{prefix}/scripts/windows_fleet_peer.vbs",
             ):
                 self.assertIn(name, names)
 

@@ -13,6 +13,7 @@ same team.
 
 from __future__ import annotations
 
+import copy
 import gzip
 import hashlib
 import hmac
@@ -49,6 +50,7 @@ from .phone import PhoneError, PhoneGateway
 from .private import mode_of, write_private_text
 from .providers import ProviderError, open_provider
 from .session import SessionLog
+from .tone import VOICE
 from .training import (
     TrainingBusy,
     TrainingConfig,
@@ -65,11 +67,22 @@ from .workspace import Workspace
 WEB_DIR = Path(__file__).resolve().parent / "web"
 MODEL_ID = "offgrid"
 CHAT_ONLY_SYSTEM = (
-    "You are the local AI model behind an OffGrid chat hub. "
-    "You answer questions and can help think through code, but this hub cannot "
-    "read or change files, run commands, use tools, or control devices. If a "
-    "task needs those actions, explain the steps and say that a device running "
-    "the full OffGrid team must do them."
+    "You are OffGrid, the local AI behind this chat hub: witty, warm, and on the "
+    "person's side. You answer questions and can help think through code, but "
+    "this hub cannot read or change files, run commands, use tools, or control "
+    "devices. If a task needs those actions, explain the steps and say that a "
+    "device running the full OffGrid team must do them.\n\n"
+    + VOICE
+    + "\nFor example: \"The test failed; you did not. Run it with -x and read the "
+    "first error.\"\n\n"
+    "Keep a normal answer to at most 3 short paragraphs unless the person asks "
+    "for detail. Do not pad with a checklist when a short answer will do.\n\n"
+    "If a step could lose data, damage a device or remove a way back, say the "
+    "safe step first (for example, copy what you can to a different disk), then "
+    "the risk. Never tell the person to proceed until the data and the way back "
+    "are safe.\n\n"
+    "If you do not know, say so plainly and name what would settle it. Never "
+    "invent facts, files, commands or results."
 )
 MAX_CHAT_HISTORY = 24
 STUDIO_COOKIE = "offgrid_studio"
@@ -435,13 +448,13 @@ class StudioRunner:
     def _build_team(self, config: Optional[Config] = None) -> Team:
         config = config or self.config
         provider = open_provider(config)
-        ok, message = provider.health()
-        if not ok:
-            raise StudioError(message)
         if config.fleet:
             from .fleet import Fleet, FleetProvider
 
             provider = FleetProvider(provider, Fleet(config).load(), config)
+        ok, message = provider.health()
+        if not ok:
+            raise StudioError(message)
         team = Team(
             provider,
             self.workspace,
@@ -1039,6 +1052,39 @@ class StudioChatRunner:
             "custom_agents": 0,
             "warnings": warnings,
         }
+
+    def fleet_status(self) -> Dict[str, Any]:
+        """Return each registered peer's current state for the hub page.
+
+        The hub's loaded registry is the source of truth, so the page cannot
+        show a peer that chat will not use.  A newly scanned peer appears
+        after the hub restarts, as described in the hub docs.  The short
+        timeout keeps the page usable when one peer is asleep.
+        """
+        if not self.config.fleet:
+            return {"enabled": False, "peers": [], "any_awake": False}
+        from .fleet import Fleet
+
+        registry = self._fleet_registry()
+        with self._fleet_lock:
+            peers = [copy.copy(peer) for peer in registry.peers]
+        fleet = Fleet(self.config, peers=peers)
+        peers: List[Dict[str, Any]] = []
+        any_awake = False
+        for peer in fleet.peers:
+            reachable = fleet.ping(peer, timeout=1.0)
+            awake = bool(reachable and peer.models)
+            any_awake = any_awake or awake
+            peers.append(
+                {
+                    "name": peer.name,
+                    "awake": awake,
+                    "reachable": reachable,
+                    "models": list(peer.models),
+                    "latency_ms": peer.latency_ms if reachable else 0,
+                }
+            )
+        return {"enabled": True, "peers": peers, "any_awake": any_awake}
 
     def busy(self) -> bool:
         return self._lock.locked()
@@ -1808,6 +1854,16 @@ class StudioServer:
                     "warnings": list(self.runner.models.warnings),
                 },
             )
+            return
+        if path == "/v1/offgrid/fleet":
+            # The page polls this in the background.  It must not keep an idle
+            # session alive just because the tab is open.
+            if not self._require_auth(handler, touch=False):
+                return
+            if self.runner is None or not hasattr(self.runner, "fleet_status"):
+                self._send_error(handler, 503, "fleet status is not available in this Studio")
+                return
+            self._send_json(handler, 200, self.runner.fleet_status())
             return
         if path == "/v1/offgrid/phone":
             if not self._require_auth(handler):

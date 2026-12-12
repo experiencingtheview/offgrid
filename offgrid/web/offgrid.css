@@ -1236,3 +1236,92 @@
   display: flex;
   gap: 5px;
 }
+
+#offgrid-badge .offgrid-peers {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid #27272a;
+}
+
+#offgrid-badge .offgrid-peers[hidden] {
+  display: none;
+}
+
+#offgrid-badge .offgrid-peers-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+#offgrid-badge .offgrid-peers-head strong {
+  font-size: 11px;
+}
+
+#offgrid-badge .offgrid-peers-head span {
+  color: #a1a1aa;
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+#offgrid-badge .offgrid-peers-list {
+  display: grid;
+  gap: 3px;
+  max-height: 128px;
+  margin: 4px 0 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+
+#offgrid-badge .offgrid-peer {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: #d4d4d8;
+  font-size: 11px;
+}
+
+#offgrid-badge .offgrid-peer-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #71717a;
+}
+
+#offgrid-badge .offgrid-peer-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#offgrid-badge .offgrid-peer-state {
+  margin-left: auto;
+  color: #a1a1aa;
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+#offgrid-badge .offgrid-peer-awake .offgrid-peer-dot {
+  background: #4ade80;
+}
+
+#offgrid-badge .offgrid-peer-awake .offgrid-peer-state {
+  color: #86efac;
+}
+
+#offgrid-badge .offgrid-peer-warning .offgrid-peer-dot {
+  background: #fbbf24;
+}
+
+#offgrid-badge .offgrid-peer-warning .offgrid-peer-state {
+  color: #fbbf24;
+}
+
+#offgrid-badge .offgrid-peer-empty {
+  display: block;
+  color: #a1a1aa;
+  font-size: 10px;
+}

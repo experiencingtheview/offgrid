@@ -12,6 +12,7 @@ import sys
 from typing import Optional, Sequence
 
 from .primary import PRIMARY
+from .tone import VOICE
 from .trust import TRUST
 
 BASE = """\
@@ -242,6 +243,8 @@ def system_prompt(
         + PRIORITIES
         + "\n"
         + body
+        + "\n"
+        + VOICE
         + "\n"
         + TRUST
     )

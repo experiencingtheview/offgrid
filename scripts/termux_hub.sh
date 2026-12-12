@@ -16,8 +16,11 @@ LAN_WARNED=0
 LAN_NO_IP_CHECKS=0
 LAN_WARN_AFTER=6
 LAN_WATCH_PID=""
+FLEET_WATCH_PID=""
 CHAT_ONLY="${OFFGRID_HUB_CHAT_ONLY:-1}"
 FLEET="${OFFGRID_HUB_FLEET:-0}"
+FLEET_INTERVAL="${OFFGRID_HUB_FLEET_INTERVAL:-10}"
+FLEET_LAST_STATE=""
 LOCAL_ONLY="${OFFGRID_HUB_LOCAL_ONLY:-0}"
 SESSION_IDLE_SECONDS="${OFFGRID_HUB_SESSION_IDLE_SECONDS:-}"
 SESSION_TTL_SECONDS="${OFFGRID_HUB_SESSION_TTL_SECONDS:-}"
@@ -192,8 +195,12 @@ Environment:
                          only the hub and AI chat; no code tools)
   OFFGRID_HUB_FLEET      set to 1 to send model calls to LAN peers started
                          with `offgrid fleet serve` and registered with
-                         `offgrid fleet scan`. The phone model is the fallback
-                         (default 0)
+                         `offgrid fleet scan`. The phone model starts only
+                         when no peer answers, so it stays off while a peer
+                         does the work (default 0)
+  OFFGRID_HUB_FLEET_INTERVAL
+                         seconds between peer checks while the hub runs
+                         (default 10)
   OFFGRID_HUB_LOCAL_ONLY
                          set to 1 to bind Studio to 127.0.0.1 and skip the
                          LAN address (default 0: listen on the local network)
@@ -304,6 +311,8 @@ esac
 SUPERVISOR_PID_FILE="$STATE_DIR/supervisor.pid"
 CHILD_PID_FILE="$STATE_DIR/studio.pid"
 MODEL_PID_FILE="$STATE_DIR/llama.pid"
+FLEET_START_PID_FILE="$STATE_DIR/fleet-model-start.pid"
+FLEET_WATCH_PID_FILE="$STATE_DIR/fleet-watch.pid"
 WAKELOCK_FILE="$STATE_DIR/wakelock"
 PAUSE_FILE="$STATE_DIR/battery-pause"
 STOPPED_FILE="$STATE_DIR/user-stopped"
@@ -436,6 +445,53 @@ watch_lan() {
   while :; do
     report_lan_url || true
     sleep 10
+  done
+}
+
+# Keep the phone model in step with the LAN peers while Studio runs.  If a
+# peer answers, the model is stopped when Studio is idle.  If no peer answers,
+# the model is started again here, so the fallback does not wait for a restart.
+watch_fleet() {
+  WATCH_START_PID=""
+  trap '[ -z "$WATCH_START_PID" ] || kill "$WATCH_START_PID" 2>/dev/null || true' EXIT
+  trap 'exit 143' TERM
+  trap 'exit 130' INT
+  while :; do
+    sleep "$FLEET_INTERVAL"
+    if [ -n "$WATCH_START_PID" ] && ! pid_alive "$WATCH_START_PID"; then
+      WATCH_START_PID=""
+    fi
+    child=$(live_pid "$CHILD_PID_FILE" || true)
+    [ -n "$child" ] || continue
+    if fleet_peer_awake; then
+      model=$(live_pid "$MODEL_PID_FILE" || true)
+      [ -n "$model" ] || continue
+      studio_busy
+      busy=$?
+      case "$busy" in
+        0)
+          say "Peer answers, but a local chat is in progress; keeping the phone model for now."
+          continue
+          ;;
+        1)
+          ;;
+        *)
+          say "Could not check whether Studio is busy; keeping the phone model."
+          continue
+          ;;
+      esac
+      stop_pid "$model" "the model server"
+      rm -f "$MODEL_PID_FILE"
+      say "Peer answers; stopped the phone model to save RAM and battery."
+    else
+      model=$(live_pid "$MODEL_PID_FILE" || true)
+      [ -z "$model" ] || continue
+      [ -z "$WATCH_START_PID" ] || continue
+      say "No peer answers; starting the phone model for fallback."
+      OFFGRID_MODEL_PID_FILE="$MODEL_PID_FILE" sh "$ROOT/OffGrid.sh" __model-start >>"$LOG" 2>&1 &
+      WATCH_START_PID=$!
+      write_pid "$FLEET_START_PID_FILE" "$WATCH_START_PID" || true
+    fi
   done
 }
 
@@ -583,6 +639,37 @@ import sys
 import urllib.request
 
 urllib.request.urlopen("http://127.0.0.1:%s/health" % sys.argv[1], timeout=2).read(64)
+PY
+}
+
+# True while Studio is answering a chat.  The fleet watcher must not stop a
+# model that is in the middle of a local answer when a peer wakes up again.
+studio_busy() {
+  command -v python3 >/dev/null 2>&1 || return 1
+  python3 - "$PORT" "$KEY_FILE" <<'PY' >/dev/null 2>&1
+import json
+import sys
+import urllib.request
+
+port, path = sys.argv[1], sys.argv[2]
+try:
+    with open(path, encoding="utf-8") as handle:
+        key = handle.read().strip()
+        except OSError:
+            raise SystemExit(2)
+        request = urllib.request.Request(
+    "http://127.0.0.1:%s/slots" % port,
+    headers={"Authorization": "Bearer " + key},
+)
+try:
+    with urllib.request.urlopen(request, timeout=2) as response:
+        data = json.load(response)
+        except Exception:
+            raise SystemExit(2)
+        if not isinstance(data, list):
+            raise SystemExit(2)
+busy = any(isinstance(item, dict) and item.get("is_processing") for item in data)
+raise SystemExit(0 if busy else 1)
 PY
 }
 
@@ -949,22 +1036,27 @@ stop_all() {
   supervisor=$(live_pid "$SUPERVISOR_PID_FILE" || true)
   child=$(live_pid "$CHILD_PID_FILE" || true)
   model=$(live_pid "$MODEL_PID_FILE" || true)
-  if [ -z "$supervisor$child$model" ]; then
+  fleet_start=$(live_pid "$FLEET_START_PID_FILE" || true)
+  watch=$(live_pid "$FLEET_WATCH_PID_FILE" || true)
+  if [ -z "$supervisor$child$model$fleet_start$watch" ]; then
     say "OffGrid hub is not running."
   else
+    [ -z "$watch" ] || stop_pid "$watch" "the fleet watcher"
     [ -z "$supervisor" ] || stop_pid "$supervisor" "the hub supervisor"
+    [ -z "$fleet_start" ] || stop_pid "$fleet_start" "the model start"
     [ -z "$child" ] || stop_pid "$child" "Studio"
     [ -z "$model" ] || stop_pid "$model" "the model server"
   fi
   charge_restore
   rm -f "$SUPERVISOR_PID_FILE" "$CHILD_PID_FILE" "$MODEL_PID_FILE" \
-    "$PAUSE_FILE"
+    "$FLEET_START_PID_FILE" "$FLEET_WATCH_PID_FILE" "$PAUSE_FILE"
 }
 
 status_pids() {
   STATUS_SUPERVISOR=$(live_pid "$SUPERVISOR_PID_FILE" || true)
   STATUS_CHILD=$(live_pid "$CHILD_PID_FILE" || true)
   STATUS_MODEL=$(live_pid "$MODEL_PID_FILE" || true)
+  STATUS_WATCH=$(live_pid "$FLEET_WATCH_PID_FILE" || true)
 }
 
 show_mode() {
@@ -989,6 +1081,12 @@ show_mode() {
   esac
 }
 
+fleet_peer_awake() {
+  command -v python3 >/dev/null 2>&1 || return 1
+  (cd "$ROOT" && PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}" \
+    python3 -m offgrid fleet ping --awake --timeout 1) >/dev/null 2>&1
+}
+
 show_fleet_peers() {
   local peers code
   code=0
@@ -1010,8 +1108,21 @@ show_fleet() {
   fi
   case "$fleet" in
     fleet)
-      say "  compute: fleet mode (LAN peers are tried first; this phone is the fallback)"
+      say "  compute: fleet mode (LAN peers are tried first; the phone model runs only when no peer answers)"
       show_fleet_peers
+      if fleet_peer_awake; then
+        if [ -n "$STATUS_MODEL" ]; then
+          say "  phone model: running (pid $STATUS_MODEL); it stops when a chat is idle and a peer answers"
+        else
+          say "  phone model: off while a peer answers"
+        fi
+      else
+        if [ -n "$STATUS_MODEL" ]; then
+          say "  phone model: running (pid $STATUS_MODEL); no peer answers"
+        else
+          say "  phone model: not running; no peer answers"
+        fi
+      fi
       ;;
     phone) say "  compute: this phone" ;;
     *) say "  compute: not recorded yet (start the hub once)" ;;
@@ -1122,7 +1233,7 @@ case "${1:-}" in
     status_pids
     if [ -n "$STATUS_SUPERVISOR" ]; then
       exit 0
-    elif [ -n "$STATUS_CHILD$STATUS_MODEL" ]; then
+    elif [ -n "$STATUS_CHILD$STATUS_MODEL$STATUS_WATCH" ]; then
       exit 3
     else
       exit 1
@@ -1152,10 +1263,11 @@ case "${1:-}" in
       [ -z "$STATUS_CHILD" ] || say "  studio: pid $STATUS_CHILD"
       [ -z "$STATUS_MODEL" ] || say "  model:  pid $STATUS_MODEL"
       battery_summary
-    elif [ -n "$STATUS_CHILD$STATUS_MODEL" ]; then
+    elif [ -n "$STATUS_CHILD$STATUS_MODEL$STATUS_WATCH" ]; then
       say "OffGrid hub supervisor is not running."
       [ -z "$STATUS_CHILD" ] || say "  leftover Studio: pid $STATUS_CHILD"
       [ -z "$STATUS_MODEL" ] || say "  leftover model server: pid $STATUS_MODEL"
+      [ -z "$STATUS_WATCH" ] || say "  leftover fleet watcher: pid $STATUS_WATCH"
       say "Run --stop to clean up."
     else
       say "OffGrid hub is not running."
@@ -1246,6 +1358,10 @@ case "$FLEET" in
   0|1) ;;
   *) die "OFFGRID_HUB_FLEET must be 0 or 1." ;;
 esac
+case "$FLEET_INTERVAL" in
+  ''|*[!0-9]*) die "OFFGRID_HUB_FLEET_INTERVAL must be a positive whole number." ;;
+esac
+[ "$FLEET_INTERVAL" -ge 1 ] || die "OFFGRID_HUB_FLEET_INTERVAL must be a positive whole number."
 
 # The helper validates every battery setting once.  Keeping this as one call
 # avoids the launcher and the runtime parser disagreeing about a policy.
@@ -1264,7 +1380,7 @@ if [ "$STAY_SIGNED_IN" = "1" ]; then
   chmod 600 "$SESSION_LIMITS_FILE" 2>/dev/null || die "could not make the sign-in limits private: $SESSION_LIMITS_FILE"
 fi
 
-for file in "$SUPERVISOR_PID_FILE" "$CHILD_PID_FILE" "$MODEL_PID_FILE"; do
+for file in "$SUPERVISOR_PID_FILE" "$CHILD_PID_FILE" "$MODEL_PID_FILE" "$FLEET_START_PID_FILE" "$FLEET_WATCH_PID_FILE"; do
   pid=$(read_pid "$file" || true)
   if [ -n "$pid" ] && pid_alive "$pid"; then
     die "OffGrid hub or its child is already running (pid $pid). Use --status or --stop."
@@ -1309,6 +1425,15 @@ cleanup() {
   if [ -n "${LAN_WATCH_PID:-}" ]; then
     kill "$LAN_WATCH_PID" 2>/dev/null || true
   fi
+  if [ -n "${FLEET_WATCH_PID:-}" ]; then
+    kill "$FLEET_WATCH_PID" 2>/dev/null || true
+  fi
+  watch=$(read_pid "$FLEET_WATCH_PID_FILE" || true)
+  [ -z "$watch" ] || stop_pid "$watch" "the fleet watcher"
+  rm -f "$FLEET_WATCH_PID_FILE"
+  fleet_start=$(read_pid "$FLEET_START_PID_FILE" || true)
+  [ -z "$fleet_start" ] || stop_pid "$fleet_start" "the model start"
+  rm -f "$FLEET_START_PID_FILE"
   child=$(read_pid "$CHILD_PID_FILE" || true)
   if [ -z "$child" ] && [ -n "${CHILD:-}" ] && pid_alive "$CHILD"; then
     child="$CHILD"
@@ -1339,7 +1464,7 @@ else
 fi
 show_url
 if [ "$FLEET" = "1" ]; then
-  say "  model: fleet mode (LAN peers are tried first; this phone is the fallback)"
+  say "  model: fleet mode (LAN peers are tried first; the phone model runs only when no peer answers)"
 else
   say "  model: this phone"
 fi
@@ -1357,9 +1482,33 @@ if [ "$LOCAL_ONLY" != "1" ]; then
   watch_lan &
   LAN_WATCH_PID=$!
 fi
+if [ "$FLEET" = "1" ]; then
+  watch_fleet &
+  FLEET_WATCH_PID=$!
+  write_pid "$FLEET_WATCH_PID_FILE" "$FLEET_WATCH_PID" || true
+fi
 
 while :; do
   wait_for_safe
+  peer_awake=0
+  if [ "$FLEET" = "1" ] && fleet_peer_awake; then
+    peer_awake=1
+  fi
+  if [ "$peer_awake" = "1" ]; then
+    model=$(live_pid "$MODEL_PID_FILE" || true)
+    if [ -n "$model" ]; then
+      stop_pid "$model" "the model server"
+      rm -f "$MODEL_PID_FILE"
+    fi
+  fi
+  if [ "$FLEET" = "1" ] && [ "$peer_awake" != "${FLEET_LAST_STATE:-}" ]; then
+    if [ "$peer_awake" = "1" ]; then
+      say "Peer answers; starting Studio without the phone model."
+    else
+      say "No peer answers; starting the phone model as the fallback."
+    fi
+    FLEET_LAST_STATE="$peer_awake"
+  fi
   acquire_wakelock
   rm -f "$CHILD_PID_FILE"
   set -- \
@@ -1376,8 +1525,13 @@ while :; do
   if [ "$CHAT_ONLY" = "1" ]; then
     set -- "$@" --chat-only
   fi
-  OFFGRID_MODEL_PID_FILE="$MODEL_PID_FILE" \
-    sh "$ROOT/OffGrid.sh" studio "$@" >>"$LOG" 2>&1 &
+  if [ "$peer_awake" = "1" ]; then
+    OFFGRID_NO_SERVER=1 OFFGRID_MODEL_PID_FILE="$MODEL_PID_FILE" \
+      sh "$ROOT/OffGrid.sh" studio "$@" >>"$LOG" 2>&1 &
+  else
+    OFFGRID_MODEL_PID_FILE="$MODEL_PID_FILE" \
+      sh "$ROOT/OffGrid.sh" studio "$@" >>"$LOG" 2>&1 &
+  fi
   CHILD=$!
   write_pid "$CHILD_PID_FILE" "$CHILD" || die "could not record the Studio process."
   monitor_child "$CHILD"
