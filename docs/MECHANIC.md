@@ -12,8 +12,8 @@ The tool is deliberately conservative:
   saved make to choose the right make-specific lookup page when it knows one;
 - it stops at fuel systems, gas lines, service panels, high voltage, airbags,
   sealed refrigerant systems and other work that needs a qualified technician;
-- it stores equipment on this machine and does not send the registry to a
-  cloud service.
+- it stores equipment on this machine. It sends recall fields only when you
+  start a one-time online check and approve the exact fields.
 
 ## Save equipment
 
@@ -34,6 +34,7 @@ python3 -m offgrid mechanic add "Garage Generator" \
 python3 -m offgrid mechanic list
 python3 -m offgrid mechanic show work-truck
 python3 -m offgrid mechanic diagnose work-truck --symptom "will not start"
+python3 -m offgrid mechanic recalls work-truck
 python3 -m offgrid mechanic sources --kind vehicle --make Chevrolet
 python3 -m offgrid mechanic remove work-truck
 ```
@@ -47,6 +48,48 @@ In Studio, open **Mechanic** in the OffGrid badge. Add the same fields in the
 form. Choose an item, type what is wrong, and select **Build safe plan**. The
 plan shows the stop conditions, safety checks, tools, checks and official
 lookups.
+
+## Optional online recall check
+
+The plan already includes official recall links. You can also ask OffGrid to
+check the saved item against public agency data. This is optional and off by
+default.
+
+- For a vehicle, NHTSA decodes the saved VIN, or uses the saved year, make and
+  model. It then asks the NHTSA recall API for campaigns for that vehicle.
+- For an appliance, generator, electrical item or other equipment, CPSC
+  searches its public recall data for the saved model. OffGrid uses the saved
+  make on your computer to hide recalls for other brands. CPSC's own maker
+  filter can miss products sold under another brand, so OffGrid does not send
+  the make.
+
+OffGrid asks for consent first. The consent text lists the exact fields. It
+sends only those fields to the named agency. It does not send the serial
+number, private notes, manual link or the rest of the registry. It does not
+save the result. A failed or offline check returns the official NHTSA, VIN
+decoder or CPSC links instead of a guessed result.
+
+```console
+python3 -m offgrid mechanic recalls work-truck
+python3 -m offgrid mechanic recalls work-truck --check
+python3 -m offgrid mechanic recalls work-truck --check --yes
+```
+
+`recalls` without `--check` prints the consent summary and official links. It
+sends nothing. `--check` asks for a `y/N` approval in a terminal. `--yes`
+skips the prompt, so use it only after you have read the fields. In a script or
+pipe, `--check` needs `--yes`. `--offline` or `network: deny` stops the send and
+returns the official links.
+
+In Studio, select **Check official recalls online**. Review the fields, tick
+**I agree to this one-time send**, then select **Send this check**. The result
+appears below the plan. It is never stored. In offline mode the button reads
+**Show official recall links** and sends nothing.
+
+A recall result is public data, not a repair order. It can be incomplete or
+out of date. Confirm the campaign on the official agency page and follow the
+maker's instructions. Do not use a recall check as a substitute for a safety
+inspection.
 
 ## Train the verified knowledge
 
@@ -86,7 +129,9 @@ qualified technician for those jobs.
 These are official lookup pages, not copies of manuals. Enter the exact model
 or VIN on the maker's page and keep the downloaded manual with your records.
 When the saved make is known, the Mechanic narrows the lookup to that make's
-official page instead of showing unrelated brands.
+official page instead of showing unrelated brands. If the make is unknown, the
+plan says so and asks for the exact manual link. It does not show another
+brand's page.
 
 ### Vehicles
 
@@ -138,7 +183,8 @@ official page instead of showing unrelated brands.
 
 Every plan includes the official recall lookup for its equipment kind. Vehicles
 link to NHTSA safety recalls and the VIN decoder. Generators, appliances and
-electrical equipment link to CPSC recalls. Recall work is separate from this
+electrical equipment link to CPSC recalls. The optional online check uses the
+same agencies and falls back to these links. Recall work is separate from this
 tool; follow the maker or agency instructions.
 
 This is an operator aid, not a safety-rated controller and not a repair order.
@@ -149,4 +195,6 @@ line, service panel, high voltage, airbag or sealed refrigerant system.
 The registry can contain a VIN, serial number and private notes. On POSIX the
 file is written with mode 0600. On Windows, OffGrid relies on the permissions of
 your Windows user account; it does not add a separate file ACL. Keep the
-workspace on a drive and account you trust.
+workspace on a drive and account you trust. The online check is the only path
+that sends any of these fields off the machine, and only after your one-time
+consent.

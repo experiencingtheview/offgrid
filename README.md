@@ -217,7 +217,13 @@ python3 -m offgrid mechanic add "Work Truck" --kind vehicle \
   --manual https://www.ford.com/support/owner-manuals
 python3 -m offgrid mechanic list
 python3 -m offgrid mechanic diagnose work-truck --symptom "will not start"
+python3 -m offgrid mechanic recalls work-truck
+python3 -m offgrid mechanic recalls work-truck --check
 ```
+
+`recalls` is optional and asks for clear consent before it sends the approved
+identifiers to NHTSA or CPSC. A declined or offline check sends nothing. A failed check returns official links. See
+[docs/MECHANIC.md](docs/MECHANIC.md#optional-online-recall-check).
 
 The **Train verified knowledge** action loads 34 cited mechanic lessons into
 the pending Training queue. Review and accept them before the model uses them:

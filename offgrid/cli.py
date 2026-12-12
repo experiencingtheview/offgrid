@@ -47,7 +47,7 @@ OffGrid - a free, offline, multi-agent coding team on your own machine.
   offgrid models [list|names|add|remove|rename]      list or name local models
   offgrid agents                                    show the team roster
   offgrid devices [list|read|set|diagnose]            sensors, gauges, lights and relays
-  offgrid mechanic [list|add|show|diagnose|remove|sources|knowledge|train]    saved equipment and safe repair plans
+  offgrid mechanic [list|add|show|diagnose|remove|recalls|sources|knowledge|train]    saved equipment and safe repair plans
   offgrid signals [status|info|read|scan|ir-send]     Flipper Zero signals, read-only except IR send
   offgrid easy                                      one-click setup in your browser (start here)
   offgrid studio                                    the team in one local browser app
@@ -432,6 +432,7 @@ def build_parser() -> argparse.ArgumentParser:
             "show",
             "diagnose",
             "remove",
+            "recalls",
             "sources",
             "knowledge",
             "train",
@@ -459,6 +460,16 @@ def build_parser() -> argparse.ArgumentParser:
     mechanic.add_argument("--notes", default="", help="short private note")
     mechanic.add_argument(
         "--symptom", default="", help="what the equipment is doing wrong"
+    )
+    mechanic.add_argument(
+        "--check",
+        action="store_true",
+        help="send a one-time official recall check after a consent prompt",
+    )
+    mechanic.add_argument(
+        "--yes",
+        action="store_true",
+        help="approve the one-time recall check without a prompt",
     )
     mechanic.add_argument(
         "--accept",
@@ -3266,7 +3277,9 @@ def cmd_mechanic(args: argparse.Namespace) -> int:
         MechanicError,
         format_equipment,
         format_plan,
+        format_recall,
         manual_sources,
+        recall_info,
     )
     from .mechanic_knowledge import KnowledgeError, source_rows, train
 
@@ -3341,6 +3354,75 @@ def cmd_mechanic(args: argparse.Namespace) -> int:
                 print(json.dumps(item, indent=2))
             else:
                 ui.ok(f"removed {item['name']} ({item['id']})")
+            return 0
+        if action == "recalls":
+            if not args.name:
+                ui.error("usage: offgrid mechanic recalls ID_OR_NAME [--check [--yes]]")
+                return 2
+            info = recall_info(mechanic.find(args.name))
+            if as_json and getattr(args, "check", False):
+                print(
+                    "recall consent: agency="
+                    + info["agency"]
+                    + "; fields="
+                    + (", ".join(info["fields"]) or "none")
+                    + "; summary="
+                    + (info["summary"] or "not ready")
+                    + "; "
+                    + info["consent_note"]
+                    + "; a check sends only the listed fields; serial, notes "
+                    "and the manual link are not sent",
+                    file=sys.stderr,
+                )
+            if not as_json:
+                print(f"  {info['agency']} check: {info['summary'] or 'not ready'}")
+                print(
+                    f"  Fields a check would send: "
+                    f"{', '.join(info['fields']) or 'none'}"
+                )
+                print(f"  {info['consent_note']}")
+                print(
+                    "  A check sends only these fields; the serial number, "
+                    "notes and manual link are not sent."
+                )
+            if not getattr(args, "check", False):
+                result = mechanic.recall_preview(
+                    args.name,
+                    "Online check not requested. No data was sent. Use --check for a one-time check.",
+                )
+            elif getattr(config, "offline", False):
+                result = mechanic.recall_preview(
+                    args.name, "Offline mode is on. No data was sent."
+                )
+            elif getattr(config, "network", "allow") == "deny":
+                result = mechanic.recall_preview(
+                    args.name, "Network access is denied. No data was sent."
+                )
+            elif not info["ready"]:
+                result = mechanic.recall_preview(args.name, info["reason"])
+            else:
+                if not getattr(args, "yes", False):
+                    if as_json or not sys.stdin.isatty():
+                        ui.error(
+                            "the online recall check needs approval; rerun with --yes "
+                            "in a non-interactive shell"
+                        )
+                        return 2
+                    approved = ui.ask(
+                        "  Send this one-time check to "
+                        + info["agency"]
+                        + "? [y/N] "
+                    ).strip().lower() in ("y", "yes")
+                    if not approved:
+                        ui.info("No data was sent.")
+                        return 0
+                result = mechanic.check_recalls(
+                    args.name, consent=True, allow_network=True
+                )
+            if as_json:
+                print(json.dumps(result, indent=2))
+            else:
+                print(format_recall(result))
             return 0
         if action == "sources":
             rows = manual_sources(args.kind, args.make) if args.kind else manual_sources()

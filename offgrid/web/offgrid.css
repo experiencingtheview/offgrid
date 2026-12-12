@@ -1225,6 +1225,11 @@
   letter-spacing: 0.03em;
 }
 
+#offgrid-training .offgrid-training-lesson-meta a {
+  color: #ff8a3d;
+  text-decoration: underline;
+}
+
 #offgrid-training .offgrid-training-lesson p {
   margin: 4px 0 6px;
   color: #e4e4e7;
@@ -1360,8 +1365,92 @@
 
 #offgrid-mechanic[hidden],
 #offgrid-mechanic-plan[hidden],
-#offgrid-mechanic-error[hidden] {
+#offgrid-mechanic-error[hidden],
+#offgrid-mechanic-recall-consent[hidden],
+#offgrid-mechanic-recall-result[hidden] {
   display: none;
+}
+
+#offgrid-mechanic .offgrid-mechanic-recall-check {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  margin: 8px 0;
+}
+
+#offgrid-mechanic .offgrid-mechanic-recall-check span {
+  color: #a1a1aa;
+  font-size: 10px;
+}
+
+#offgrid-mechanic .offgrid-mechanic-recall-consent,
+#offgrid-mechanic .offgrid-mechanic-recall-result {
+  margin: 8px 0;
+  padding: 8px;
+  border: 1px solid #52525b;
+  border-radius: 8px;
+  background: #111316;
+  color: #d4d4d8;
+  font-size: 11px;
+}
+
+#offgrid-mechanic .offgrid-mechanic-recall-consent p {
+  margin: 0 0 6px;
+}
+
+#offgrid-mechanic .offgrid-mechanic-consent {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  color: #d4d4d8;
+  font-size: 10px;
+}
+
+#offgrid-mechanic .offgrid-mechanic-consent input {
+  width: auto;
+  margin-top: 2px;
+}
+
+#offgrid-mechanic .offgrid-mechanic-recall-actions {
+  display: flex;
+  gap: 5px;
+  margin-top: 7px;
+}
+
+#offgrid-mechanic .offgrid-mechanic-recall-result h4 {
+  margin: 0 0 4px;
+  color: #ff8a3d;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+#offgrid-mechanic .offgrid-mechanic-recall-result p {
+  margin: 3px 0;
+}
+
+#offgrid-mechanic .offgrid-mechanic-recall-result ul {
+  margin: 3px 0;
+  padding-left: 16px;
+}
+
+#offgrid-mechanic .offgrid-mechanic-recall-result li {
+  margin: 4px 0;
+}
+
+#offgrid-mechanic .offgrid-mechanic-recall-result a {
+  color: #fdba74;
+  overflow-wrap: anywhere;
+}
+
+#offgrid-mechanic .offgrid-mechanic-recall-meta {
+  color: #a1a1aa;
+  font-size: 10px;
+}
+
+#offgrid-mechanic .offgrid-mechanic-recall-urgent {
+  color: #fca5a5;
 }
 
 #offgrid-mechanic .offgrid-mechanic-head {
@@ -1430,6 +1519,12 @@
   font-size: 10px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+#offgrid-mechanic .offgrid-mechanic-manual-note {
+  margin: 6px 0;
+  color: #fbbf24;
+  font-size: 11px;
 }
 
 #offgrid-mechanic .offgrid-mechanic-item-actions {

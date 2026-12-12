@@ -803,6 +803,43 @@ class CliTests(unittest.TestCase):
         self.assertIn("--device-policy", help_proc.stdout)
         self.assertIn("--allow-dangerous-devices", help_proc.stdout)
 
+    def test_mechanic_recall_stops_when_network_is_denied(self):
+        (self.root / ".offgrid.json").write_text(
+            json.dumps({"network": "deny"}), encoding="utf-8"
+        )
+        saved = self.run_cli(
+            "mechanic",
+            "add",
+            "Camp Generator",
+            "--kind",
+            "generator",
+            "--make",
+            "Generac",
+            "--model-number",
+            "GP6500",
+            "--json",
+            "--no-color",
+        )
+        self.assertEqual(saved.returncode, 0, saved.stderr + saved.stdout)
+        ident = json.loads(saved.stdout)["id"]
+
+        proc = self.run_cli(
+            "mechanic",
+            "recalls",
+            ident,
+            "--check",
+            "--yes",
+            "--json",
+            "--no-color",
+        )
+
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+        payload = json.loads(proc.stdout)
+        self.assertFalse(payload["online"])
+        self.assertFalse(payload["sent"])
+        self.assertIn("network access is denied", payload["message"].lower())
+        self.assertIn("only the listed fields", proc.stderr.lower())
+
     def test_mechanic_command_saves_equipment_and_builds_a_safe_plan(self):
         proc = self.run_cli(
             "mechanic",
@@ -845,6 +882,49 @@ class CliTests(unittest.TestCase):
         self.assertTrue(payload["steps"])
         self.assertIn("not the full service manual", json.dumps(payload))
 
+        recall_links = self.run_cli(
+            "mechanic",
+            "recalls",
+            saved["id"],
+            "--json",
+            "--no-color",
+        )
+        self.assertEqual(recall_links.returncode, 0, recall_links.stderr + recall_links.stdout)
+        recall_payload = json.loads(recall_links.stdout)
+        self.assertFalse(recall_payload["online"])
+        self.assertFalse(recall_payload["sent"])
+        self.assertIn("nhtsa.gov/recalls", json.dumps(recall_payload["links"]))
+
+        blocked = self.run_cli(
+            "mechanic",
+            "recalls",
+            saved["id"],
+            "--check",
+            "--json",
+            "--no-color",
+        )
+        self.assertEqual(blocked.returncode, 2)
+        self.assertIn("--yes", blocked.stderr)
+
+        offline = self.run_cli(
+            "mechanic",
+            "recalls",
+            saved["id"],
+            "--check",
+            "--yes",
+            "--offline",
+            "--json",
+            "--no-color",
+        )
+        self.assertEqual(offline.returncode, 0, offline.stderr + offline.stdout)
+        offline_payload = json.loads(offline.stdout)
+        self.assertFalse(offline_payload["online"])
+        self.assertFalse(offline_payload["sent"])
+        self.assertIn("offline mode", offline_payload["message"].lower())
+        self.assertIn("recall consent", offline.stderr.lower())
+        self.assertIn("fields=", offline.stderr.lower())
+        self.assertIn("only the listed fields", offline.stderr.lower())
+
         sources = self.run_cli(
             "mechanic",
             "sources",
@@ -859,6 +939,14 @@ class CliTests(unittest.TestCase):
         urls = json.dumps(json.loads(sources.stdout))
         self.assertIn("chevrolet.com", urls)
         self.assertNotIn("ford.com", urls)
+
+        knowledge = self.run_cli(
+            "mechanic", "knowledge", "--json", "--no-color"
+        )
+        self.assertEqual(knowledge.returncode, 0, knowledge.stderr + knowledge.stdout)
+        catalog = json.loads(knowledge.stdout)
+        self.assertEqual(catalog["count"], len(catalog["sources"]))
+        self.assertGreaterEqual(catalog["count"], 20)
 
         trained = self.run_cli(
             "mechanic", "train", "--json", "--no-color"

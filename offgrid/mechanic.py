@@ -14,13 +14,17 @@ the other local OffGrid configuration files.
 
 from __future__ import annotations
 
+import datetime
+import http.client
 import json
 import os
 import re
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
@@ -35,6 +39,22 @@ DISCLAIMER = (
     "This is a safe first plan, not the full service manual. Use the manual for "
     "your exact model. A qualified technician should do work that needs a fuel "
     "system, gas line, service panel, high voltage, or sealed refrigerant system."
+)
+
+NHTSA_VIN_API = (
+    "https://vpic.nhtsa.dot.gov/api/vehicles/DecodeVinValues/{vin}?format=json"
+)
+NHTSA_RECALLS_API = "https://api.nhtsa.gov/recalls/recallsByVehicle"
+NHTSA_RECALLS_PAGE = "https://www.nhtsa.gov/recalls"
+CPSC_RECALLS_API = "https://www.saferproducts.gov/RestWebServices/Recall"
+CPSC_RECALLS_PAGE = "https://www.cpsc.gov/Recalls"
+RECALL_TIMEOUT = 8.0
+RECALL_MAX_BYTES = 4 * 1024 * 1024
+RECALL_RESULT_LIMIT = 10
+RECALL_NOTICE = (
+    "This check uses public recall data. It is not a repair order. Results may "
+    "cover a model range, not one exact unit. Recalls can change; confirm the "
+    "result on the official agency page."
 )
 
 KINDS: Tuple[str, ...] = (
@@ -83,51 +103,23 @@ KIND_ALIASES = {
     "pump": "other",
 }
 
-# Official places to find the exact manual.  These are lookup pages, not copies
-# of manuals; the user keeps the manual for their own model.
+# Generic official lookup pages for each kind.  Brand-specific pages are in
+# MANUAL_SOURCES_BY_MAKE below.  These are lookup pages, not copies of manuals;
+# the user keeps the manual for their own model.
 MANUAL_SOURCES: Dict[str, List[Dict[str, str]]] = {
     "vehicle": [
         {
             "label": "NHTSA VIN decoder",
             "url": "https://vpic.nhtsa.dot.gov/decoder/",
         },
-        {
-            "label": "Ford owner manuals",
-            "url": "https://www.ford.com/support/owner-manuals",
-        },
-        {
-            "label": "Toyota owner's manuals",
-            "url": "https://www.toyota.com/owners/warranty-owners-manuals",
-        },
     ],
     "generator": [
-        {
-            "label": "Cummins Onan RV generator manuals",
-            "url": "https://www.cummins.com/generators/rv-generators/rv-generator-manuals",
-        },
-        {
-            "label": "Generac product manuals",
-            "url": "https://www.generac.com/support/product-info-user-manuals",
-        },
         {
             "label": "CDC generator safety",
             "url": "https://www.cdc.gov/carbon-monoxide/about/index.html",
         },
     ],
-    "appliance": [
-        {
-            "label": "Whirlpool manuals",
-            "url": "https://www.whirlpool.com/services/manuals.html",
-        },
-        {
-            "label": "GE Appliances manuals",
-            "url": "https://www.geappliances.com/ge/service-and-support/literature.htm",
-        },
-        {
-            "label": "Samsung manuals",
-            "url": "https://www.samsung.com/us/support/downloads",
-        },
-    ],
+    "appliance": [],
     "electrical": [
         {
             "label": "OSHA lockout/tagout",
@@ -258,45 +250,12 @@ MAKE_ALIASES = {
     "onan": "cummins",
 }
 
-GENERIC_MANUAL_LABELS = {
-    "NHTSA VIN decoder",
-    "CDC generator safety",
-    "OSHA lockout/tagout",
-    "OSHA electrical safety",
-}
-
-RECALL_SOURCES = {
-    "vehicle": [
-        {
-            "label": "NHTSA safety recalls",
-            "url": "https://www.nhtsa.gov/recalls",
-        }
-    ],
-    "generator": [
-        {
-            "label": "CPSC product recalls",
-            "url": "https://www.cpsc.gov/Recalls",
-        }
-    ],
-    "appliance": [
-        {
-            "label": "CPSC product recalls",
-            "url": "https://www.cpsc.gov/Recalls",
-        }
-    ],
-    "electrical": [
-        {
-            "label": "CPSC product recalls",
-            "url": "https://www.cpsc.gov/Recalls",
-        }
-    ],
-    "other": [
-        {
-            "label": "CPSC product recalls",
-            "url": "https://www.cpsc.gov/Recalls",
-        }
-    ],
-}
+VEHICLE_RECALLS = [
+    {
+        "label": "NHTSA safety recalls",
+        "url": "https://www.nhtsa.gov/recalls",
+    }
+]
 
 
 def _make_key(make: Any) -> str:
@@ -306,30 +265,43 @@ def _make_key(make: Any) -> str:
     for alias, canonical in MAKE_ALIASES.items():
         if re.search(r"\b" + re.escape(alias) + r"\b", text):
             return canonical
+    for makes in MANUAL_SOURCES_BY_MAKE.values():
+        for key in makes:
+            if re.search(r"\b" + re.escape(key) + r"\b", text):
+                return key
     return text.replace(" ", "")
 
 
 def _recall_sources(kind: str) -> List[Dict[str, str]]:
-    return [dict(item) for item in RECALL_SOURCES.get(kind, [])]
+    if kind == "vehicle":
+        return [dict(item) for item in VEHICLE_RECALLS]
+    return [
+        {
+            "label": "CPSC product recalls",
+            "url": "https://www.cpsc.gov/Recalls",
+        }
+    ]
 
 
 def _manual_sources(kind: str, make: Any = "") -> List[Dict[str, str]]:
-    rows = [dict(item) for item in MANUAL_SOURCES.get(kind, [])]
+    generic = [dict(item) for item in MANUAL_SOURCES.get(kind, [])]
+    brands = MANUAL_SOURCES_BY_MAKE.get(kind, {})
     key = _make_key(make)
     if not key:
+        rows = list(generic)
+        for entries in brands.values():
+            rows.extend(dict(item) for item in entries)
         return rows
-    specific = [
-        dict(item)
-        for item in MANUAL_SOURCES_BY_MAKE.get(kind, {}).get(key, [])
-    ]
-    generic = [item for item in rows if item["label"] in GENERIC_MANUAL_LABELS]
-    if specific:
-        return specific + generic
-    return generic
+    specific = [dict(item) for item in brands.get(key, [])]
+    return specific + generic
 
 
 class MechanicError(Exception):
     """A saved-equipment or diagnostic request that cannot be completed."""
+
+
+class RecallUnavailable(MechanicError):
+    """The official recall service did not return a usable answer."""
 
 
 def _clean(value: Any, limit: int) -> str:
@@ -416,14 +388,592 @@ def _record(row: Any) -> Dict[str, Any]:
     }
 
 
+def _find_row(rows: List[Dict[str, Any]], ident: Any) -> Dict[str, Any]:
+    needle = _clean(ident, MAX_NAME).casefold()
+    if not needle:
+        raise MechanicError("equipment id or name is required")
+    for item in rows:
+        if item["id"].casefold() == needle:
+            return item
+    matches = [item for item in rows if item["name"].casefold() == needle]
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        raise MechanicError("more than one item has that name; use its id")
+    raise MechanicError(f"no saved equipment matches {ident!r}")
+
+
 def manual_sources(kind: str = "", make: Any = "") -> List[Dict[str, str]]:
     if kind:
         return _manual_sources(_kind(kind), make)
-    return [
-        item
-        for name in KINDS
-        for item in MANUAL_SOURCES.get(name, [])
+    return [item for name in KINDS for item in _manual_sources(name)]
+
+
+def _manual_note(equipment: Dict[str, Any]) -> str:
+    if equipment.get("manual"):
+        return ""
+    kind = equipment["kind"]
+    if kind not in ("vehicle", "generator", "appliance"):
+        return ""
+    key = _make_key(equipment.get("make"))
+    if key and key in MANUAL_SOURCES_BY_MAKE.get(kind, {}):
+        return ""
+    return (
+        "No official manual lookup is known for this make. "
+        "Add the exact manual link when you save the item."
+    )
+
+
+def _offline_recall_links(kind: str) -> List[Dict[str, str]]:
+    rows = [dict(item) for item in _recall_sources(kind)]
+    if kind == "vehicle":
+        rows.extend(dict(item) for item in MANUAL_SOURCES.get("vehicle", []))
+    seen = set()
+    unique: List[Dict[str, str]] = []
+    for row in rows:
+        url = str(row.get("url") or "")
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        unique.append(row)
+    return unique
+
+
+def _recall_fields(equipment: Dict[str, Any]) -> List[str]:
+    if equipment.get("kind") == "vehicle":
+        if len(equipment.get("vin") or "") == 17:
+            return ["VIN"]
+        return [
+            label
+            for key, label in (("year", "Year"), ("make", "Make"), ("model", "Model"))
+            if equipment.get(key)
+        ]
+    return ["Model"] if equipment.get("model") else []
+
+
+def recall_info(equipment: Dict[str, Any]) -> Dict[str, Any]:
+    """Describe what an online check would send, without using the network."""
+
+    kind = equipment["kind"]
+    vehicle = kind == "vehicle"
+    agency = "NHTSA" if vehicle else "CPSC"
+    fields = _recall_fields(equipment)
+    if vehicle:
+        vin = equipment.get("vin") or ""
+        if len(vin) == 17:
+            ready = True
+            summary = "VIN " + vin
+            reason = ""
+        elif equipment.get("year") and equipment.get("make") and equipment.get("model"):
+            ready = True
+            summary = " ".join(
+                [equipment["year"], equipment["make"], equipment["model"]]
+            )
+            reason = ""
+        else:
+            ready = False
+            summary = ""
+            reason = (
+                "Add a 17-character VIN, or the year, make and model, for a "
+                "vehicle recall check."
+            )
+    else:
+        if equipment.get("model"):
+            ready = True
+            summary = equipment["model"]
+            reason = ""
+        else:
+            ready = False
+            summary = ""
+            reason = (
+                "Add the model number for a CPSC recall check. A make alone is "
+                "too broad to match safely."
+            )
+    if vehicle:
+        consent_note = (
+            "NHTSA decodes the VIN to year, make and model for the recall query."
+            if len(equipment.get("vin") or "") == 17
+            else "NHTSA uses the year, make and model for the recall query."
+        )
+    else:
+        consent_note = (
+            "CPSC searches its public recall data for this model. OffGrid uses "
+            "the saved make only on this computer to hide other brands."
+            if equipment.get("make")
+            else "CPSC searches its public recall data for this model."
+        )
+    return {
+        "agency": agency,
+        "ready": ready,
+        "fields": fields,
+        "summary": _clean(summary, 160),
+        "reason": reason,
+        "consent_note": consent_note,
+        "source": NHTSA_RECALLS_PAGE if vehicle else CPSC_RECALLS_PAGE,
+        "links": _offline_recall_links(kind),
+        "notice": (
+            "A check sends only the listed fields. Serial numbers, notes and "
+            "the manual link are not sent. Results are not saved."
+        ),
+    }
+
+
+def _consent_payload(info: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "required": True,
+        "ready": info["ready"],
+        "fields": info["fields"],
+        "summary": info["summary"],
+        "note": info["consent_note"],
+    }
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Never let an official recall request move to another host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise RecallUnavailable(
+            "the official recall service tried to redirect; no check was made"
+        )
+
+
+# Recall checks carry a VIN or model number.  Do not let an environment proxy
+# see that data, and do not follow a redirect away from the fixed agency host.
+_RECALL_OPENER = urllib.request.build_opener(
+    _NoRedirect(), urllib.request.ProxyHandler({})
+)
+
+
+def _fetch_json(url: str, host: str) -> Any:
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        port = parsed.port
+    except ValueError as exc:
+        raise RecallUnavailable("the official recall address is invalid") from exc
+    if (
+        parsed.scheme != "https"
+        or (parsed.hostname or "").lower() != host
+        or port not in (None, 443)
+        or parsed.username
+        or parsed.password
+    ):
+        raise RecallUnavailable("the official recall address is not allowed")
+    request = urllib.request.Request(
+        url,
+        headers={
+            "Accept": "application/json",
+            "User-Agent": "OffGrid Mechanic recall check",
+        },
+    )
+    try:
+        with _RECALL_OPENER.open(request, timeout=RECALL_TIMEOUT) as response:
+            if int(getattr(response, "status", 200) or 0) != 200:
+                raise RecallUnavailable(
+                    "the official recall service did not return a successful answer"
+                )
+            raw = response.read(RECALL_MAX_BYTES + 1)
+    except RecallUnavailable:
+        raise
+    except urllib.error.HTTPError as exc:
+        if exc.code == 429:
+            raise RecallUnavailable(
+                "the official recall service is busy; try again later"
+            ) from None
+        raise RecallUnavailable(
+            "the official recall service did not answer; no online result"
+        ) from None
+    except (
+        urllib.error.URLError,
+        TimeoutError,
+        OSError,
+        http.client.HTTPException,
+    ) as exc:
+        raise RecallUnavailable(
+            "the official recall service could not be reached; no online result"
+        ) from None
+    if len(raw) > RECALL_MAX_BYTES:
+        raise RecallUnavailable("the official recall answer was too large")
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise RecallUnavailable(
+            "the official recall service returned an invalid answer"
+        ) from exc
+
+
+def _recall_token(text: Any) -> str:
+    value = re.sub(r"[^a-z0-9]+", " ", str(text or "").casefold()).strip()
+    return " " + value + " " if value else ""
+
+
+def _recall_flag(value: Any) -> bool:
+    """Read an NHTSA yes/no field without treating "false" as true."""
+
+    if isinstance(value, str):
+        return value.strip().casefold() in ("1", "true", "yes", "y")
+    return value is True or value == 1
+
+
+def _decode_vin(vin: str) -> Dict[str, str]:
+    url = NHTSA_VIN_API.format(vin=urllib.parse.quote(vin, safe=""))
+    payload = _fetch_json(url, "vpic.nhtsa.dot.gov")
+    if not isinstance(payload, dict):
+        raise RecallUnavailable("NHTSA returned an unexpected VIN answer")
+    rows = payload.get("Results")
+    if not isinstance(rows, list) or not rows or not isinstance(rows[0], dict):
+        raise RecallUnavailable("NHTSA could not decode this VIN")
+    row = rows[0]
+    year = _clean(row.get("ModelYear"), 4)
+    make = _clean(row.get("Make"), MAX_FIELD)
+    model = _clean(row.get("Model"), MAX_FIELD)
+    if not year.isdigit() or not 1886 <= int(year) <= 2100 or not make or not model:
+        raise RecallUnavailable(
+            "NHTSA could not decode this VIN. Check it, or remove the VIN and "
+            "save the year, make and model instead."
+        )
+    return {"year": year, "make": make, "model": model}
+
+
+def _vehicle_recalls(equipment: Dict[str, Any]) -> Dict[str, Any]:
+    vin = equipment.get("vin") or ""
+    if vin:
+        if len(vin) != 17:
+            raise RecallUnavailable(
+                "the saved VIN is not 17 characters. Check it, or remove the VIN "
+                "and save the year, make and model instead."
+            )
+        vehicle = _decode_vin(vin)
+    else:
+        year = equipment.get("year") or ""
+        make = equipment.get("make") or ""
+        model = equipment.get("model") or ""
+        if not (year and make and model):
+            raise RecallUnavailable(
+                "add a 17-character VIN, or the year, make and model, before checking"
+            )
+        vehicle = {"year": year, "make": make, "model": model}
+
+    query_url = NHTSA_RECALLS_API + "?" + urllib.parse.urlencode(
+        {
+            "make": vehicle["make"],
+            "model": vehicle["model"],
+            "modelYear": vehicle["year"],
+        }
+    )
+    payload = _fetch_json(query_url, "api.nhtsa.gov")
+    if not isinstance(payload, dict):
+        raise RecallUnavailable("NHTSA returned an unexpected recall answer")
+    raw_results = payload.get("results")
+    if not isinstance(raw_results, list):
+        raise RecallUnavailable("NHTSA returned an unexpected recall answer")
+    try:
+        count = int(payload.get("Count") or 0)
+    except (TypeError, ValueError):
+        count = len(raw_results)
+    if count < 0:
+        count = len(raw_results)
+    if count == 0 and raw_results:
+        count = len(raw_results)
+    if count > 0 and not raw_results:
+        raise RecallUnavailable("NHTSA returned an incomplete recall answer")
+
+    results: List[Dict[str, Any]] = []
+    for row in raw_results[:RECALL_RESULT_LIMIT]:
+        if not isinstance(row, dict):
+            continue
+        campaign = _clean(row.get("NHTSACampaignNumber"), 40)
+        component = _clean(row.get("Component"), 160)
+        park_it = _recall_flag(row.get("parkIt"))
+        park_outside = _recall_flag(row.get("parkOutSide"))
+        urgent_note = ""
+        if park_it:
+            urgent_note = "NHTSA says: do not drive this vehicle."
+        elif park_outside:
+            urgent_note = "NHTSA says: park this vehicle outside."
+        results.append(
+            {
+                "agency": "NHTSA",
+                "id": campaign,
+                "title": component or "Safety recall",
+                "component": component,
+                "date": _clean(row.get("ReportReceivedDate"), 40),
+                "summary": _clean(row.get("Summary"), 700),
+                "consequence": _clean(row.get("Consequence"), 400),
+                "remedy": _clean(row.get("Remedy"), 400),
+                "url": (
+                    NHTSA_RECALLS_PAGE
+                    + "?nhtsaId="
+                    + urllib.parse.quote(campaign, safe="")
+                    if campaign
+                    else NHTSA_RECALLS_PAGE
+                ),
+                "urgent": park_it or park_outside,
+                "urgent_note": urgent_note,
+            }
+        )
+    if count:
+        message = f"NHTSA returned {count} recall campaign(s)."
+        if len(results) < count:
+            message += f" Showing the first {len(results)}."
+    else:
+        message = (
+            "NHTSA returned no recall campaigns for this vehicle. Recalls can be "
+            "added later; check again."
+        )
+    return {
+        "agency": "NHTSA",
+        "source": query_url,
+        "query": {
+            "summary": " ".join(
+                [vehicle["year"], vehicle["make"], vehicle["model"]]
+            ),
+            "url": query_url,
+        },
+        "count": count,
+        "results": results,
+        "message": message,
+    }
+
+
+def _safe_cpsc_url(value: Any) -> str:
+    try:
+        parsed = urllib.parse.urlsplit(str(value or ""))
+    except ValueError:
+        return CPSC_RECALLS_PAGE
+    host = (parsed.hostname or "").lower()
+    if (
+        parsed.scheme == "https"
+        and (host == "cpsc.gov" or host.endswith(".cpsc.gov"))
+        and not parsed.username
+        and not parsed.password
+    ):
+        return str(value)
+    return CPSC_RECALLS_PAGE
+
+
+_CPSC_SUMMARY_FIELDS = ("Name", "Description", "Model", "Type")
+_CPSC_BRAND_FIELDS = ("Name", "Model", "Type")
+
+def _cpsc_brand_tokens(make: Any) -> List[str]:
+    """Names to look for in a CPSC record, without the manual brand groups.
+
+    ``_make_key()`` groups sister brands (KitchenAid, Maytag and Amana all map
+    to Whirlpool) for manual lookup.  A recall must not do that: a Whirlpool
+    microwave recall is not a KitchenAid recall.  Only true aliases belong
+    here, such as GE and General Electric, or JennAir and Jenn-Air.
+    """
+
+    words = _recall_token(make).split()
+    values = [make]
+    if "ge" in words:
+        values.append("general electric")
+    if "general" in words and "electric" in words:
+        values.append("ge")
+    if "jennair" in words:
+        values.append("jenn air")
+    if "jenn" in words and "air" in words:
+        values.append("jennair")
+    tokens: List[str] = []
+    for value in values:
+        token = _recall_token(value)
+        if token and token not in tokens:
+            tokens.append(token)
+    return tokens
+
+
+def _cpsc_entry_parts(row: Dict[str, Any], fields: Tuple[str, ...]) -> List[str]:
+    parts: List[str] = []
+    for key in ("Products", "Manufacturers"):
+        entries = row.get(key)
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if isinstance(entry, dict):
+                for field in fields:
+                    if entry.get(field):
+                        parts.append(str(entry[field]))
+            elif isinstance(entry, str) and entry:
+                parts.append(entry)
+    return parts
+
+
+def _cpsc_match_text(row: Dict[str, Any]) -> str:
+    parts = [row.get("Title"), row.get("Description")]
+    parts.extend(_cpsc_entry_parts(row, _CPSC_SUMMARY_FIELDS))
+    return _recall_token(" ".join(str(part) for part in parts if part))
+
+
+def _cpsc_make_text(row: Dict[str, Any]) -> str:
+    """Brand evidence, without free-form description text.
+
+    A description can say another brand is *not* involved, or name a
+    compatible part.  Requiring the make in the title, a manufacturer name,
+    or a structured product name/model/type avoids that false match.
+    """
+
+    parts = [row.get("Title")]
+    parts.extend(_cpsc_entry_parts(row, _CPSC_BRAND_FIELDS))
+    return _recall_token(" ".join(str(part) for part in parts if part))
+
+
+def _cpsc_recalls(equipment: Dict[str, Any]) -> Dict[str, Any]:
+    model = equipment.get("model") or ""
+    make = equipment.get("make") or ""
+    if not model:
+        raise RecallUnavailable("add the model number before checking CPSC")
+    # CPSC's Manufacturer filter drops some OEM and rebrand records: a
+    # dehumidifier sold as General Electric can be listed only under LG.  Send
+    # the model alone and keep the brand check on this computer.
+    params = {"format": "json", "RecallDescription": model}
+    query_url = CPSC_RECALLS_API + "?" + urllib.parse.urlencode(params)
+    payload = _fetch_json(query_url, "www.saferproducts.gov")
+    if not isinstance(payload, list):
+        raise RecallUnavailable("CPSC returned an unexpected recall answer")
+    needle = _recall_token(model)
+    make_tokens = _cpsc_brand_tokens(make) if make else []
+    matched: List[Dict[str, Any]] = []
+    for row in payload:
+        if not isinstance(row, dict):
+            continue
+        blob = _cpsc_match_text(row)
+        if needle and needle not in blob:
+            continue
+        if make_tokens and not any(
+            token in _cpsc_make_text(row) for token in make_tokens
+        ):
+            continue
+        matched.append(row)
+    matched.sort(key=lambda row: str(row.get("RecallDate") or ""), reverse=True)
+    results: List[Dict[str, Any]] = []
+    for row in matched[:RECALL_RESULT_LIMIT]:
+        products = [
+            _clean(entry.get("Name") or entry.get("Description"), 120)
+            for entry in (row.get("Products") or [])
+            if isinstance(entry, dict) and (entry.get("Name") or entry.get("Description"))
+        ]
+        hazards = [
+            _clean(entry.get("Name"), 160)
+            for entry in (row.get("Hazards") or [])
+            if isinstance(entry, dict) and entry.get("Name")
+        ]
+        remedies = [
+            _clean(entry.get("Name"), 160)
+            for entry in (row.get("Remedies") or [])
+            if isinstance(entry, dict) and entry.get("Name")
+        ]
+        results.append(
+            {
+                "agency": "CPSC",
+                "id": _clean(row.get("RecallNumber"), 40),
+                "title": _clean(row.get("Title"), 180)
+                or (products[0] if products else "CPSC recall"),
+                "component": "",
+                "date": _clean(row.get("RecallDate"), 10),
+                "summary": _clean(row.get("Description"), 700),
+                "consequence": hazards[0] if hazards else "",
+                "remedy": remedies[0] if remedies else "",
+                "url": _safe_cpsc_url(row.get("URL")),
+                "urgent": False,
+                "urgent_note": "",
+            }
+        )
+    count = len(matched)
+    subject = "this make and model" if make else "this model"
+    if count:
+        message = f"CPSC returned {count} recall(s) that name {subject}."
+        if len(results) < count:
+            message += f" Showing the first {len(results)}."
+    else:
+        message = (
+            f"CPSC returned no recall that names {subject}. The CPSC "
+            "database may not list every recall; check the official page."
+        )
+    return {
+        "agency": "CPSC",
+        "source": query_url,
+        "query": {
+            "summary": " ".join(value for value in (make, model) if value),
+            "url": query_url,
+        },
+        "count": count,
+        "results": results,
+        "message": message,
+    }
+
+
+def _offline_result(
+    equipment: Dict[str, Any],
+    info: Dict[str, Any],
+    message: str,
+    *,
+    sent: bool,
+) -> Dict[str, Any]:
+    return {
+        "equipment": equipment,
+        "agency": info["agency"],
+        "online": False,
+        "sent": bool(sent),
+        "checked_at": (
+            datetime.datetime.now(datetime.timezone.utc)
+            .replace(microsecond=0)
+            .isoformat()
+            if sent
+            else ""
+        ),
+        "message": message,
+        "count": 0,
+        "results": [],
+        "source": info["source"],
+        "links": info["links"],
+        "consent": _consent_payload(info),
+        "notice": RECALL_NOTICE,
+    }
+
+
+def format_recall(result: Dict[str, Any]) -> str:
+    equipment = result.get("equipment") or {}
+    lines = [
+        "",
+        f"RECALL CHECK — {result.get('agency', '')}",
+        f"Equipment: {equipment.get('name', '')}",
     ]
+    if result.get("online"):
+        lines.append(f"Checked: {result.get('checked_at', '')}")
+    else:
+        lines.append("No online result.")
+    query = result.get("query") or {}
+    if query.get("summary"):
+        lines.append(f"Query: {query['summary']} — {query.get('url', '')}")
+    if result.get("message"):
+        lines.append(str(result["message"]))
+    if not result.get("sent"):
+        lines.append("No data was sent.")
+    for index, row in enumerate(result.get("results") or [], 1):
+        lines.extend(
+            [
+                "",
+                f"  {index}. {row.get('id', '')} — {row.get('title', '')}",
+            ]
+        )
+        if row.get("date"):
+            lines.append(f"     Date: {row['date']}")
+        if row.get("urgent_note"):
+            lines.append(f"     {row['urgent_note']}")
+        if row.get("summary"):
+            lines.append(f"     {row['summary']}")
+        if row.get("consequence"):
+            lines.append(f"     Risk: {row['consequence']}")
+        if row.get("remedy"):
+            lines.append(f"     Remedy: {row['remedy']}")
+        if row.get("url"):
+            lines.append(f"     {row['url']}")
+    links = result.get("links") or []
+    if links:
+        lines.extend(["", "OFFICIAL LINKS:"])
+        for row in links:
+            lines.append(f"  - {row.get('label', '')}: {row.get('url', '')}")
+    lines.extend(["", str(result.get("notice") or RECALL_NOTICE)])
+    return "\n".join(lines)
 
 
 def _vehicle_plan() -> Tuple[List[str], List[str], List[Tuple[str, str]], List[str]]:
@@ -1010,10 +1560,13 @@ def _symptom_plan(kind: str, symptom: str) -> Any:
             "no cooling",
             "won't cool",
             "wont cool",
-            "warm",
-            "freezer",
-            "refrigerator",
-            "fridge",
+            "too warm",
+            "getting warm",
+            "freezer is warm",
+            "fridge is warm",
+            "refrigerator is warm",
+            "not cold",
+            "no cold",
         ):
             return _appliance_cooling_plan
         if _symptom_has(
@@ -1025,7 +1578,17 @@ def _symptom_plan(kind: str, symptom: str) -> Any:
             "drain",
         ):
             return _appliance_drain_plan
-        if _symptom_has(symptom, "leak", "drip", "puddle", "water"):
+        if _symptom_has(
+            symptom,
+            "leak",
+            "drip",
+            "puddle",
+            "wet floor",
+            "water on",
+            "water under",
+            "water leaking",
+            "spraying water",
+        ):
             return _appliance_leak_plan
     if kind == "electrical":
         if _symptom_has(
@@ -1093,6 +1656,8 @@ def format_plan(plan: Dict[str, Any]) -> str:
         lines.append("     " + step["detail"])
     if plan.get("manual"):
         lines.extend(["", "MANUAL: " + plan["manual"]])
+    if plan.get("manual_note"):
+        lines.extend(["", "MANUAL LOOKUP: " + plan["manual_note"]])
     if plan.get("references"):
         lines.extend(["", "OFFICIAL LOOKUPS:"])
         for item in plan["references"]:
@@ -1149,10 +1714,13 @@ class Mechanic:
 
     def snapshot(self) -> Dict[str, Any]:
         data = self._read()
+        equipment = [
+            dict(item, recall=recall_info(item)) for item in data["equipment"]
+        ]
         return {
             "version": REGISTRY_VERSION,
-            "count": len(data["equipment"]),
-            "equipment": data["equipment"],
+            "count": len(equipment),
+            "equipment": equipment,
             "kinds": [
                 {"id": kind, "label": KIND_LABELS[kind]} for kind in KINDS
             ],
@@ -1201,24 +1769,81 @@ class Mechanic:
             return item
 
     def find(self, ident: str) -> Dict[str, Any]:
-        needle = _clean(ident, MAX_NAME).casefold()
-        if not needle:
-            raise MechanicError("equipment id or name is required")
-        rows = self._read()["equipment"]
-        for item in rows:
-            if item["id"].casefold() == needle:
-                return item
-        matches = [item for item in rows if item["name"].casefold() == needle]
-        if len(matches) == 1:
-            return matches[0]
-        if len(matches) > 1:
-            raise MechanicError("more than one item has that name; use its id")
-        raise MechanicError(f"no saved equipment matches {ident!r}")
+        return _find_row(self._read()["equipment"], ident)
+
+    def recall_preview(self, ident: str, message: str = "") -> Dict[str, Any]:
+        """Return the offline recall card without touching the network."""
+
+        equipment = self.find(ident)
+        info = recall_info(equipment)
+        return _offline_result(
+            equipment,
+            info,
+            message or info["reason"] or "Online check not requested. No data was sent.",
+            sent=False,
+        )
+
+    def check_recalls(
+        self,
+        ident: str,
+        *,
+        consent: bool,
+        allow_network: bool = False,
+    ) -> Dict[str, Any]:
+        """Check one saved item against NHTSA or CPSC after clear consent.
+
+        The default is offline.  A caller must pass both ``consent=True`` and
+        ``allow_network=True``; no registry data is written and results are not
+        stored.  Any service failure returns official links instead of a
+        guessed result.
+        """
+
+        if consent is not True:
+            raise MechanicError(
+                "online recall checks need your one-time consent; no data was sent"
+            )
+        equipment = self.find(ident)
+        info = recall_info(equipment)
+        if not info["ready"]:
+            return _offline_result(equipment, info, info["reason"], sent=False)
+        if not allow_network:
+            return _offline_result(
+                equipment,
+                info,
+                "Online checks are off. No data was sent.",
+                sent=False,
+            )
+        try:
+            if equipment["kind"] == "vehicle":
+                result = _vehicle_recalls(equipment)
+            else:
+                result = _cpsc_recalls(equipment)
+        except RecallUnavailable as exc:
+            return _offline_result(
+                equipment,
+                info,
+                str(exc) or "the official recall service did not answer",
+                sent=True,
+            )
+        result.update(
+            {
+                "equipment": equipment,
+                "online": True,
+                "sent": True,
+                "checked_at": datetime.datetime.now(datetime.timezone.utc)
+                .replace(microsecond=0)
+                .isoformat(),
+                "links": info["links"],
+                "consent": _consent_payload(info),
+                "notice": RECALL_NOTICE,
+            }
+        )
+        return result
 
     def remove(self, ident: str) -> Dict[str, Any]:
         with self._lock:
             data = self._read()
-            target = self.find(ident)
+            target = _find_row(data["equipment"], ident)
             data["equipment"] = [
                 item for item in data["equipment"] if item["id"] != target["id"]
             ]
@@ -1242,6 +1867,8 @@ class Mechanic:
             ],
             "stop": stop,
             "manual": equipment.get("manual") or "",
+            "manual_note": _manual_note(equipment),
+            "recall": recall_info(equipment),
             "references": _manual_sources(
                 equipment["kind"], equipment.get("make")
             )
