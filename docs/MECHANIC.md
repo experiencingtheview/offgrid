@@ -61,7 +61,9 @@ default.
   searches its public recall data for the saved model. OffGrid uses the saved
   make on your computer to hide recalls for other brands. CPSC's own maker
   filter can miss products sold under another brand, so OffGrid does not send
-  the make. CPSC can publish a reannouncement
+  the make. For a longer model number, OffGrid may try a short model prefix,
+  but it still applies the saved-make check. A prefix-only result without a
+  model field stays in its own group. CPSC can publish a reannouncement
   for the same product. OffGrid groups notices for the same product, shows the
   newest notice first, and keeps every official notice in the group. The result
   count is the number of products; each product keeps a `notices` list with

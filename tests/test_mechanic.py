@@ -13,6 +13,7 @@ from offgrid.mechanic import (
     MechanicError,
     RecallUnavailable,
     _NoRedirect,
+    _cpsc_model_prefix,
     _cpsc_product_name,
     _fetch_json,
     _vehicle_urgent_warning,
@@ -1158,6 +1159,188 @@ class MechanicTests(unittest.TestCase):
             [notice["id"] for notice in result["results"][0]["notices"]],
             ["23088", "19105"],
         )
+
+    def test_cpsc_model_prefix_keeps_different_models_separate(self):
+        item = self.mechanic.add(
+            {
+                "name": "Dishwasher",
+                "kind": "appliance",
+                "make": "Whirlpool",
+                "model": "DU1055XTV",
+            }
+        )
+        payload = [
+            {
+                "RecallNumber": "A1",
+                "RecallDate": "2005-08-01T00:00:00",
+                "Title": "Whirlpool Recalls Dishwashers Due to Fire Hazard",
+                "Description": (
+                    "The recalled dishwashers have model numbers beginning "
+                    "with DU1."
+                ),
+                "Products": [
+                    {"Name": "Whirlpool brand dishwashers", "Model": "DU1055XTV"}
+                ],
+                "Manufacturers": [{"Name": "Whirlpool Corporation"}],
+            },
+            {
+                "RecallNumber": "B1",
+                "RecallDate": "2005-09-01T00:00:00",
+                "Title": "Whirlpool Recalls Dishwashers Due to Fire Hazard",
+                "Description": (
+                    "The recalled dishwashers have model numbers beginning "
+                    "with DU1."
+                ),
+                "Products": [
+                    {"Name": "Whirlpool brand dishwashers", "Model": "DU1100XTP"}
+                ],
+                "Manufacturers": [{"Name": "Whirlpool Corporation"}],
+            },
+        ]
+
+        with patch("offgrid.mechanic._fetch_json", side_effect=[[], payload]):
+            result = self.mechanic.check_recalls(
+                item["id"], consent=True, allow_network=True
+            )
+
+        self.assertEqual(result["count"], 2)
+        self.assertEqual(result["notice_count"], 2)
+        self.assertEqual(
+            [row["id"] for row in result["results"]], ["B1", "A1"]
+        )
+
+    def test_cpsc_model_prefix_keeps_a_safe_short_handle(self):
+        self.assertEqual(_cpsc_model_prefix("DU1055XTV"), "DU1")
+        self.assertEqual(_cpsc_model_prefix("du1055xtv"), "du1")
+        self.assertEqual(_cpsc_model_prefix("DU-1055XTV"), "DU1")
+        self.assertEqual(_cpsc_model_prefix("WMH53520CS"), "WMH5")
+        self.assertEqual(_cpsc_model_prefix("JJW2"), "")
+        self.assertEqual(_cpsc_model_prefix("ABC"), "")
+
+    def test_cpsc_model_prefix_finds_a_short_listing_without_wrong_brands(self):
+        item = self.mechanic.add(
+            {
+                "name": "Whirlpool dishwasher",
+                "kind": "appliance",
+                "make": "Whirlpool",
+                "model": "DU1055XTV",
+            }
+        )
+        wrong_exact = {
+            "RecallNumber": "99998",
+            "RecallDate": "2005-07-01T00:00:00",
+            "Title": "Maytag Recalls Dishwashers Due to Fire Hazard",
+            "Description": (
+                "The recalled dishwashers have model number DU1055XTV."
+            ),
+            "Products": [{"Name": "Maytag brand dishwashers"}],
+            "Manufacturers": [{"Name": "Maytag Corporation"}],
+        }
+        payload = [
+            {
+                "RecallNumber": "05123",
+                "RecallDate": "2005-08-01T00:00:00",
+                "Title": "Whirlpool Recalls Dishwashers Due to Fire Hazard",
+                "Description": (
+                    "The recalled dishwashers have model numbers beginning "
+                    "with DU1."
+                ),
+                "Products": [{"Name": "Whirlpool brand dishwashers"}],
+                "Manufacturers": [{"Name": "Whirlpool Corporation"}],
+                "URL": "https://www.cpsc.gov/Recalls/2005/Whirlpool-Dishwashers",
+            },
+            {
+                "RecallNumber": "99999",
+                "RecallDate": "2005-09-01T00:00:00",
+                "Title": "Maytag Recalls Dishwashers Due to Fire Hazard",
+                "Description": (
+                    "The recalled dishwashers have model numbers beginning "
+                    "with DU1."
+                ),
+                "Products": [{"Name": "Maytag brand dishwashers"}],
+                "Manufacturers": [{"Name": "Maytag Corporation"}],
+            },
+        ]
+
+        with patch(
+            "offgrid.mechanic._fetch_json", side_effect=[[wrong_exact], payload]
+        ) as fetch:
+            result = self.mechanic.check_recalls(
+                item["id"], consent=True, allow_network=True
+            )
+
+        self.assertTrue(result["online"])
+        self.assertEqual(result["count"], 1)
+        self.assertEqual(result["results"][0]["id"], "05123")
+        self.assertEqual(fetch.call_count, 2)
+        exact = fetch.call_args_list[0][0][0]
+        fallback = fetch.call_args_list[1][0][0]
+        self.assertIn("RecallDescription=DU1055XTV", exact)
+        self.assertIn("RecallDescription=DU1", fallback)
+        self.assertNotIn("Manufacturer=", exact + fallback)
+        self.assertIn("RecallDescription=DU1", result["source"])
+        self.assertEqual(result["consent"]["fields"], ["Model"])
+
+        maytag = self.mechanic.add(
+            {
+                "name": "Maytag dishwasher",
+                "kind": "appliance",
+                "make": "Maytag",
+                "model": "DU1055XTV",
+            }
+        )
+        with patch("offgrid.mechanic._fetch_json", side_effect=[[], payload[:1]]):
+            wrong = self.mechanic.check_recalls(
+                maytag["id"], consent=True, allow_network=True
+            )
+
+        self.assertTrue(wrong["online"])
+        self.assertEqual(wrong["count"], 0, wrong)
+        self.assertEqual(wrong["results"], [])
+
+    def test_cpsc_model_prefix_does_not_group_without_model_identity(self):
+        item = self.mechanic.add(
+            {
+                "name": "Dishwasher",
+                "kind": "appliance",
+                "make": "Whirlpool",
+                "model": "DU1055XTV",
+            }
+        )
+        payload = [
+            {
+                "RecallNumber": "A1",
+                "RecallDate": "2005-08-01T00:00:00",
+                "Title": "Whirlpool Recalls Dishwashers Due to Fire Hazard",
+                "Description": (
+                    "The recalled dishwashers have model numbers beginning "
+                    "with DU1."
+                ),
+                "Products": [{"Name": "Whirlpool brand dishwashers"}],
+                "Manufacturers": [{"Name": "Whirlpool Corporation"}],
+            },
+            {
+                "RecallNumber": "B1",
+                "RecallDate": "2005-09-01T00:00:00",
+                "Title": "Whirlpool Recalls Dishwashers Due to Fire Hazard",
+                "Description": (
+                    "The recalled dishwashers have model numbers beginning "
+                    "with DU1."
+                ),
+                "Products": [{"Name": "Whirlpool brand dishwashers"}],
+                "Manufacturers": [{"Name": "Whirlpool Corporation"}],
+            },
+        ]
+
+        with patch("offgrid.mechanic._fetch_json", side_effect=[[], payload]):
+            result = self.mechanic.check_recalls(
+                item["id"], consent=True, allow_network=True
+            )
+
+        self.assertEqual(result["count"], 2)
+        self.assertEqual(result["notice_count"], 2)
+        self.assertEqual([row["id"] for row in result["results"]], ["B1", "A1"])
+        self.assertEqual([len(row["notices"]) for row in result["results"]], [1, 1])
 
     def test_cpsc_ge_abbreviation_matches_the_full_brand_name(self):
         item = self.mechanic.add(
