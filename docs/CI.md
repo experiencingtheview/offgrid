@@ -23,6 +23,12 @@ Run the Studio peer panel renderer test with Node 24:
 node tests/offgrid_peers_panel.mjs
 ```
 
+Run the Studio recall browser test with Node 24 and Chrome or Edge:
+
+```console
+node --test tests/studio_recall_browser.test.mjs
+```
+
 Run the RV hub suite. The browser tests start real Chrome processes:
 
 ```console
