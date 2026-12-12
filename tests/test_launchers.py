@@ -3058,6 +3058,17 @@ class TermuxHubFleetModelTests(unittest.TestCase):
                             os.kill(pid, 0)
                         except ProcessLookupError:
                             return
+                        # A killed model is a zombie until its wrapper exits.
+                        # Like the hub's pid_alive, treat that as dead.
+                        try:
+                            stat = Path(f"/proc/{pid}/stat").read_text(
+                                encoding="utf-8"
+                            )
+                            state = stat.rsplit(")", 1)[1].split()[0]
+                        except (IndexError, OSError):
+                            return
+                        if state == "Z":
+                            return
                         time.sleep(0.05)
                     self.fail(f"process {pid} is still alive")
 
