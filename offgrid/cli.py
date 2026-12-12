@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import getpass
 import json
+import math
 import os
 import socket
 import sys
@@ -15,15 +16,24 @@ from typing import Any, Dict, List, Optional
 
 from . import __version__
 from .agents import describe_roster
-from .config import CANDIDATE_ENDPOINTS, Config, load_config
+from .config import Config, load_config
 from .effort import resolve as resolve_effort
 from .hardware import probe, recommend
 from .scale import adjust as adjust_effort, capacity_for, describe as describe_capacity
-from .orchestrator import RunResult, Team
+from .orchestrator import Team
 from .providers import LocalProvider, ProviderError, discover, open_provider
 from .self_improve import IdleWatcher, ImproveError, ImprovementTerminal, SelfImprover
 from .session import SessionLog
 from .ui import UI
+from .voice import (
+    NO_INPUT_MESSAGE,
+    NO_MODEL_MESSAGE,
+    find_input_engine,
+    find_recorder,
+    model_engine_compatible,
+    recognizer_for_model,
+    stt_model_setup_message,
+)
 from .workspace import Workspace
 
 HELP = """\
@@ -34,22 +44,30 @@ OffGrid - a free, offline, multi-agent coding team on your own machine.
   offgrid demo                                      scripted demo, no model needed
   offgrid doctor                                    check the local model setup
   offgrid setup                                     guided first run: model, checks, shortcut
-  offgrid models                                    list models on the server
+  offgrid models [list|names|add|remove|rename]      list or name local models
   offgrid agents                                    show the team roster
+  offgrid devices [list|read|set|diagnose]            sensors, gauges, lights and relays
+  offgrid mechanic [list|add|show|diagnose|remove|recalls|sources|knowledge|train]    saved equipment and safe repair plans
+  offgrid signals [status|info|read|scan|ir-send]     Flipper Zero signals, read-only except IR send
+  offgrid easy                                      one-click setup in your browser (start here)
+  offgrid studio                                    the team in one local browser app
   offgrid memory [list|search|add|forget|review|reject|forgive|rejected] what it remembers
   offgrid library [list|search|verify|index]        offline reference library
+  offgrid images [compress]                         lossless PNG / JPEG metadata optimization
+  offgrid research "topic" --online                 deep research, human-approved offline saves
   offgrid council [members|ping|ask]                 independent advisors
   offgrid hardware                                   what this machine can do
   offgrid fleet [list|add|remove|ping|scan|serve]    use your other devices' power
   offgrid sync [status|peers|serve|push|pull|run|schedule|export|import]  share accepted learning, reviewed locally
-  offgrid security [review|map|watch|history|plan|encrypt|decrypt]   reviews, changes, encryption
+  offgrid security [review|map|watch|history|plan|sentinel|encrypt|decrypt]   reviews, runtime defence, encryption
   offgrid trust                                     what it promises and what it may do
-  offgrid protect [--kit|--check|--restore PATH]    whose side it is on, and a household kit
+  offgrid protect [--kit|--check|--restore PATH|--verify PATH|--recover PATH|--recovery-status PATH|--recover-latest PATH|--journal-status PATH|--quarantine-journal PATH|--quarantine-status PATH|--quarantine-cleanup PATH|--cleanup PATH]  continuity and recovery archives
   offgrid lexicon [--json] [--strict]               the merged meaning vocabulary
   offgrid distribute [--wizard|--build|--list|--to|--check-drive]  build, check or copy a portable app
   offgrid desktop [install|remove|path]              put a shortcut on the desktop
   offgrid improve [terminal|list|propose|show|approve|reject|restore|undo]  gated self-improvement
   offgrid maintain [--once] [--interval SECONDS] [--improve]  self-debug and housekeeping loop
+  offgrid training [setup|status|diagnose|run|history]  local software and hardware training
 
 Offline by default. `--council` consults other models when this one is stuck;
 `--council-public` additionally allows keyless public ones, which sends your
@@ -60,7 +78,11 @@ localhost (llama.cpp, Ollama, LM Studio, vLLM).
 
 Add --speak to run or chat to hear the final response through a voice already
 installed on this machine. Linux needs espeak-ng (or espeak/festival); macOS and
-Windows use their built-in voices. This reads responses aloud; it does not listen.
+Windows use their built-in voices. For a hands-free conversation, run
+`offgrid chat --voice-chat`: it speaks each reply and listens through a local
+microphone recognizer. Windows uses built-in SAPI; Linux and macOS can use a
+local Whisper CLI, whisper.cpp, or --stt-command. The built-in paths keep audio
+on this machine; a custom command is your own program.
 
 The self-improvement workflow is gated: `improve propose` runs the team in a
 copy and leaves a request for review. Nothing reaches the live files until
@@ -69,19 +91,58 @@ verification rolls it back. `chat --improve-when-idle` only creates pending
 requests while you are away. For a server or a long-running process,
 `offgrid maintain` checks its own health, prunes old terminal snapshots, and
 can prepare pending requests without a chat session.
+
+`offgrid training` measures selected source trees and this machine, runs an
+optional test command, and turns the evidence into reviewed memory lessons. It
+is off until you set it up with `offgrid training setup`; `run` is the opt-in
+repeat loop, and `diagnose` writes one full report without learning.
 """
 
 
 # --------------------------------------------------------------------------
 # parser
 # --------------------------------------------------------------------------
-def add_common(parser: argparse.ArgumentParser) -> None:
+def add_common(
+    parser: argparse.ArgumentParser, *, include_verify: bool = True
+) -> None:
     parser.add_argument("--endpoint", help="OpenAI-compatible base URL, e.g. http://127.0.0.1:8080/v1")
+    parser.add_argument(
+        "--endpoints",
+        action="append",
+        default=[],
+        metavar="URL[,URL...]",
+        help="balance model calls across these OpenAI-compatible base URLs (round-robin)",
+    )
     parser.add_argument("--model", help="model name to request (default: first the server reports)")
     parser.add_argument("--workspace", default=".", help="project directory to work in (default: .)")
     parser.add_argument("--auto", action="store_true", help="run shell commands without asking (still blocks the dangerous ones)")
     parser.add_argument("--no-shell", action="store_true", help="forbid the agents from running any shell command")
     parser.add_argument("--offline", action="store_true", help="hard offline: refuse network tools and package installs")
+    parser.add_argument(
+        "--online",
+        action="store_true",
+        help="allow online deep research from open-licensed sources (off by default)",
+    )
+    parser.add_argument(
+        "--research-timeout",
+        type=float,
+        help="seconds to wait for a research source (default: 20)",
+    )
+    parser.add_argument(
+        "--research-cache",
+        default="",
+        help="private research API cache (default: .offgrid/research-cache)",
+    )
+    parser.add_argument(
+        "--research-cache-ttl",
+        type=float,
+        help="seconds a cached API response stays fresh (default: 3600; 0 disables)",
+    )
+    parser.add_argument(
+        "--refresh-research",
+        action="store_true",
+        help="ignore cached research responses and fetch fresh ones",
+    )
     parser.add_argument("--allow-remote", action="store_true", help="allow a model endpoint that is not on localhost")
     parser.add_argument("--parallel", type=int, help="run independent plan steps concurrently (default 1)")
     parser.add_argument(
@@ -91,7 +152,12 @@ def add_common(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--max-turns", type=int, help="max tool turns per agent (default 12)")
     parser.add_argument("--temperature", type=float, help="sampling temperature (default 0.2)")
-    parser.add_argument("--verify", default="", help="command that proves the work (default: auto-detect)")
+    if include_verify:
+        parser.add_argument(
+            "--verify",
+            default="",
+            help="command that proves the work (default: auto-detect)",
+        )
     parser.add_argument("--no-color", action="store_true", help="plain text output")
     parser.add_argument("-q", "--quiet", action="store_true", help="only errors")
     parser.add_argument("-v", "--verbose", action="store_true", help="show every tool call")
@@ -113,6 +179,41 @@ def add_common(parser: argparse.ArgumentParser) -> None:
         help="do not consult the council automatically when an agent admits ignorance",
     )
     parser.add_argument("--library-dir", default="", help="offline library folder (default: ./offgrid-library)")
+    parser.add_argument(
+        "--devices-file",
+        default="",
+        help="device registry (default: .offgrid/devices.json)",
+    )
+    parser.add_argument(
+        "--device-policy",
+        choices=["read-only", "ask", "auto"],
+        help="override the registry's write policy",
+    )
+    parser.add_argument(
+        "--device-timeout",
+        type=float,
+        help="seconds to wait for a device (default: 5)",
+    )
+    parser.add_argument(
+        "--allow-dangerous-devices",
+        action="store_true",
+        help="allow writes to points marked dangerous (locks, covers, heaters); fit physical interlocks first",
+    )
+    parser.add_argument(
+        "--signal-policy",
+        choices=["read-only", "ask", "auto"],
+        help="Flipper signal policy (default: read-only; only IR transmit is a write)",
+    )
+    parser.add_argument(
+        "--signals-port",
+        default="",
+        help="Flipper serial port (default: auto-detect USB serial)",
+    )
+    parser.add_argument(
+        "--signal-timeout",
+        type=float,
+        help="seconds to wait for a signal operation (default: 8)",
+    )
     parser.add_argument(
         "--fleet",
         action="store_true",
@@ -181,6 +282,41 @@ def build_parser() -> argparse.ArgumentParser:
         help="system voice for --speak (default: the OS voice)",
     )
     chat.add_argument(
+        "--voice-chat",
+        action="store_true",
+        help="speak each reply and listen to the microphone for the next turn",
+    )
+    chat.add_argument(
+        "--listen",
+        action="store_true",
+        help="transcribe one local microphone utterance per turn (without speech output)",
+    )
+    chat.add_argument(
+        "--stt-command",
+        default="",
+        metavar="COMMAND",
+        help="local speech-to-text command; {audio} is replaced with a recorded WAV path",
+    )
+    chat.add_argument(
+        "--stt-model",
+        default="",
+        metavar="PATH",
+        help="local model: .pt for openai-whisper, .bin or .gguf for whisper.cpp",
+    )
+    chat.add_argument(
+        "--stt-language",
+        default="",
+        metavar="CODE",
+        help="optional language code for Whisper, e.g. en",
+    )
+    chat.add_argument(
+        "--listen-seconds",
+        type=float,
+        default=None,
+        metavar="N",
+        help="maximum length of one spoken turn (default: 8); a pause ends it sooner",
+    )
+    chat.add_argument(
         "--improve-when-idle",
         action="store_true",
         help="after a quiet period, propose an improvement as a pending request (never apply it)",
@@ -235,11 +371,208 @@ def build_parser() -> argparse.ArgumentParser:
     )
     add_common(setup)
 
-    models = subparsers.add_parser("models", help="list models on the local server")
+    models = subparsers.add_parser(
+        "models", help="list models or give local models friendly names"
+    )
+    models.add_argument(
+        "action",
+        nargs="?",
+        default="list",
+        choices=["list", "names", "add", "remove", "rename"],
+        help="list live models, list names, or edit the named-model registry",
+    )
+    models.add_argument("name", nargs="?", default="", help="name to add, remove or rename")
+    models.add_argument("new_name", nargs="?", default="", help="new name for rename")
+    models.add_argument(
+        "--url",
+        dest="model_url",
+        default="",
+        help="endpoint for a named model (default: current endpoint)",
+    )
+    models.add_argument(
+        "--model-id",
+        dest="model_id",
+        default="",
+        help="model identifier on that endpoint (default: first the server reports)",
+    )
+    models.add_argument("--json", action="store_true", help="machine-readable output")
     add_common(models)
 
     agents = subparsers.add_parser("agents", help="show the team roster")
     add_common(agents)
+
+    devices = subparsers.add_parser(
+        "devices", help="read, diagnose or control local sensors, lights and relays"
+    )
+    devices.add_argument(
+        "action",
+        nargs="?",
+        default="list",
+        choices=["list", "read", "set", "diagnose"],
+    )
+    devices.add_argument("device", nargs="?", default="", help="device name")
+    devices.add_argument("point", nargs="?", default="", help="point name")
+    devices.add_argument("value", nargs="?", default="", help="new value for set")
+    devices.add_argument(
+        "--yes", action="store_true", help="approve a write without the interactive prompt"
+    )
+    devices.add_argument("--json", action="store_true", help="machine-readable output")
+    add_common(devices)
+
+    mechanic = subparsers.add_parser(
+        "mechanic", help="save equipment and get safe first-step repair plans"
+    )
+    mechanic.add_argument(
+        "action",
+        nargs="?",
+        default="list",
+        choices=[
+            "list",
+            "add",
+            "show",
+            "diagnose",
+            "remove",
+            "recalls",
+            "sources",
+            "knowledge",
+            "train",
+        ],
+    )
+    mechanic.add_argument(
+        "name",
+        nargs="?",
+        default="",
+        help="equipment name for add, or an id or name for show, diagnose or remove",
+    )
+    mechanic.add_argument(
+        "--kind",
+        default="",
+        help="vehicle, generator, electrical, appliance or other (default: other)",
+    )
+    mechanic.add_argument("--make", default="", help="manufacturer or brand")
+    mechanic.add_argument(
+        "--model-number", dest="model_number", default="", help="model number"
+    )
+    mechanic.add_argument("--vin", default="", help="vehicle identification number")
+    mechanic.add_argument("--serial", default="", help="serial number")
+    mechanic.add_argument("--year", default="", help="model year")
+    mechanic.add_argument("--manual", default="", help="http(s) link to the official manual")
+    mechanic.add_argument("--notes", default="", help="short private note")
+    mechanic.add_argument(
+        "--symptom", default="", help="what the equipment is doing wrong"
+    )
+    mechanic.add_argument(
+        "--check",
+        action="store_true",
+        help="send a one-time official recall check after a consent prompt",
+    )
+    mechanic.add_argument(
+        "--yes",
+        action="store_true",
+        help="approve the one-time recall check without a prompt",
+    )
+    mechanic.add_argument(
+        "--accept",
+        dest="accept_training",
+        action="store_true",
+        help="accept the verified mechanic lessons without the Training review step",
+    )
+    mechanic.add_argument("--json", action="store_true", help="machine-readable output")
+    add_common(mechanic)
+
+    signals = subparsers.add_parser(
+        "signals", help="use a connected Flipper Zero for read-only signals and authorized IR"
+    )
+    signals.add_argument(
+        "action",
+        nargs="?",
+        default="status",
+        choices=["status", "info", "read", "scan", "ir-send"],
+    )
+    signals.add_argument("target", nargs="?", default="", help="read kind, frequency, or IR protocol")
+    signals.add_argument("address", nargs="?", default="", help="IR hexadecimal address")
+    signals.add_argument("ir_command", nargs="?", default="", help="IR hexadecimal command")
+    signals.add_argument("--seconds", type=float, default=8, help="receive/read window (1-30s)")
+    signals.add_argument("--yes", action="store_true", help="approve an IR transmission without prompting")
+    signals.add_argument("--json", action="store_true", help="machine-readable output")
+    add_common(signals)
+
+    easy = subparsers.add_parser(
+        "easy", help="one-click setup and browser app for first-time users"
+    )
+    easy.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="interface to bind (default: 127.0.0.1)",
+    )
+    easy.add_argument("--port", type=int, default=8099, help="setup page port (default: 8099)")
+    easy.add_argument(
+        "--no-open", action="store_true", help="do not open the browser automatically"
+    )
+    easy.add_argument(
+        "--allow-disk-model",
+        action="store_true",
+        help=(
+            "allow a local GGUF larger than RAM to stream from disk; "
+            "expect very slow output"
+        ),
+    )
+    add_common(easy)
+
+    studio = subparsers.add_parser(
+        "studio", help="browser app: chat with the team in one local page"
+    )
+    studio.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="interface to bind (default: 127.0.0.1; use 0.0.0.0 only with an access key)",
+    )
+    studio.add_argument("--port", type=int, default=8099, help="port (default: 8099)")
+    studio.add_argument(
+        "--access-key",
+        default="",
+        help=(
+            "require this key for Studio (prefer --access-key-file); "
+            "also read from OFFGRID_STUDIO_KEY"
+        ),
+    )
+    studio.add_argument(
+        "--access-key-file",
+        default="",
+        help=(
+            "read the Studio access key from a private file (0600 on POSIX); "
+            "also read from OFFGRID_STUDIO_KEY_FILE"
+        ),
+    )
+    studio.add_argument(
+        "--no-open", action="store_true", help="do not open the browser automatically"
+    )
+    studio.add_argument(
+        "--chat-only",
+        action="store_true",
+        help=(
+            "serve only chat with the local model; no coding agents, tools, file "
+            "edits, commands, Home, Training or Phone access"
+        ),
+    )
+    studio.add_argument(
+        "--session-file",
+        default="",
+        help="keep Studio sign-ins in this private file across restarts",
+    )
+    studio.add_argument(
+        "--session-idle-seconds",
+        type=float,
+        default=None,
+        help="end an idle Studio session after this many seconds",
+    )
+    studio.add_argument(
+        "--session-ttl-seconds",
+        type=float,
+        default=None,
+        help="absolute Studio session lifetime in seconds",
+    )
+    add_common(studio)
 
     memory = subparsers.add_parser("memory", help="inspect or edit long-term memory")
     memory.add_argument(
@@ -282,6 +615,55 @@ def build_parser() -> argparse.ArgumentParser:
     library.add_argument("terms", nargs="*")
     add_common(library)
 
+    images = subparsers.add_parser(
+        "images", help="losslessly recompress PNGs and strip JPEG metadata"
+    )
+    images.add_argument(
+        "action",
+        nargs="?",
+        default="compress",
+        help="optional 'compress' verb; plain paths are accepted too",
+    )
+    images.add_argument("paths", nargs="*", help="image files or directories inside the workspace")
+    images.add_argument(
+        "--in-place",
+        action="store_true",
+        help="replace source images atomically instead of writing .compressed copies",
+    )
+    images.add_argument(
+        "--output",
+        default="",
+        help="write optimized copies below this directory (never overwrites files)",
+    )
+    images.add_argument(
+        "--strip-metadata",
+        action="store_true",
+        help="JPEG only: remove APPn/COM metadata, including EXIF orientation",
+    )
+    images.add_argument("--json", action="store_true", help="machine-readable result")
+    add_common(images)
+
+    research = subparsers.add_parser(
+        "research", help="deep research from open-licensed sources, with human-approved offline saves"
+    )
+    research.add_argument("query", nargs="*", help="topic or question to research")
+    research.add_argument("--limit", type=int, default=6, help="maximum sources to fetch (1-8)")
+    research.add_argument(
+        "--source",
+        action="append",
+        choices=["wikipedia", "wikibooks", "wikiversity"],
+        help="limit to one open-licensed source; repeat for several",
+    )
+    research.add_argument(
+        "--save",
+        nargs="+",
+        default=[],
+        help="explicitly save these result numbers or ids (no prompt)",
+    )
+    research.add_argument("--category", default="research", help="library category (default: research)")
+    research.add_argument("--json", action="store_true", help="machine-readable report")
+    add_common(research)
+
     council = subparsers.add_parser("council", help="inspect or query the council of advisors")
     council.add_argument("action", nargs="?", default="members", choices=["members", "ping", "ask"])
     council.add_argument("terms", nargs="*")
@@ -307,9 +689,26 @@ def build_parser() -> argparse.ArgumentParser:
         help="serve: allow token-authenticated peers to run shell commands here",
     )
     fleet.add_argument(
+        "--no-token-hint",
+        action="store_true",
+        help="serve: do not print the shared token (for background startup logs)",
+    )
+    fleet.add_argument(
         "--json",
         action="store_true",
         help="list/ping/scan: machine-readable peers and outcomes",
+    )
+    fleet.add_argument(
+        "--awake",
+        action="store_true",
+        help="ping: exit 0 when any peer answers; print nothing",
+    )
+    fleet.add_argument(
+        "--timeout",
+        type=float,
+        default=3.0,
+        metavar="SECONDS",
+        help="ping: seconds to wait for each peer (default 3)",
     )
     add_common(fleet)
 
@@ -372,7 +771,16 @@ def build_parser() -> argparse.ArgumentParser:
         "action",
         nargs="?",
         default="review",
-        choices=["review", "map", "watch", "history", "plan", "encrypt", "decrypt"],
+        choices=[
+            "review",
+            "map",
+            "watch",
+            "history",
+            "plan",
+            "sentinel",
+            "encrypt",
+            "decrypt",
+        ],
     )
     security.add_argument("terms", nargs="*", help="path to encrypt or decrypt")
     security.add_argument("--changed", action="store_true", help="review only changed files")
@@ -429,6 +837,30 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     security.add_argument("--json", action="store_true", help="machine-readable output")
+    security.add_argument(
+        "--block",
+        default="",
+        metavar="IP",
+        help="with sentinel: block this source address for one hour",
+    )
+    security.add_argument(
+        "--unblock",
+        default="",
+        metavar="IP",
+        help="with sentinel: remove an automatic or manual block",
+    )
+    security.add_argument(
+        "--export",
+        default="",
+        metavar="PATH",
+        help="with sentinel: write the evidence report to a private JSON file",
+    )
+    security.add_argument(
+        "--limit",
+        type=int,
+        default=20,
+        help="with sentinel: number of recent events and offenders to show",
+    )
     security.add_argument("--out", default="", help="where to restore a decrypted file or folder")
     security.add_argument(
         "--passphrase-env",
@@ -460,12 +892,101 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="PATH",
         help="verify a backup directory and restore its kit and model",
     )
+    protect_mode.add_argument(
+        "--verify",
+        dest="verify_archive",
+        metavar="PATH",
+        help="verify a recovery archive without changing anything",
+    )
+    protect_mode.add_argument(
+        "--recover",
+        dest="recover_archive",
+        metavar="PATH",
+        help=(
+            "verify a recovery archive and restore it over its captured "
+            "destination (or --out); add --dry-run to preview"
+        ),
+    )
+    protect_mode.add_argument(
+        "--recovery-status",
+        dest="recovery_status",
+        metavar="DESTINATION",
+        help=(
+            "list retained recovery generations, verify them, and report "
+            "whether the latest valid archive can restore this install"
+        ),
+    )
+    protect_mode.add_argument(
+        "--recover-latest",
+        dest="recover_latest",
+        metavar="DESTINATION",
+        help="restore the latest valid retained recovery archive for DESTINATION",
+    )
+    protect_mode.add_argument(
+        "--quarantine-status",
+        dest="quarantine_status",
+        metavar="DESTINATION",
+        help=(
+            "show retained corrupt install quarantines with metadata, age and "
+            "retention state"
+        ),
+    )
+    protect_mode.add_argument(
+        "--quarantine-cleanup",
+        dest="quarantine_cleanup",
+        metavar="DESTINATION",
+        help=(
+            "plan age-based quarantine retention; with --apply remove old "
+            "quarantine trees while retaining their metadata"
+        ),
+    )
+    protect_mode.add_argument(
+        "--journal-status",
+        dest="journal_status",
+        metavar="DESTINATION",
+        help=(
+            "show a pending install journal's validity, generation, lock "
+            "state and recent recovery audit events"
+        ),
+    )
+    protect_mode.add_argument(
+        "--quarantine-journal",
+        dest="quarantine_journal",
+        metavar="DESTINATION",
+        help=(
+            "plan preserving a malformed pending journal; with --apply and "
+            "--confirm move the journal and its fallback files aside"
+        ),
+    )
+    protect.add_argument(
+        "--journal-reason",
+        default="",
+        help="with --quarantine-journal: note stored in the quarantine metadata",
+    )
+    protect.add_argument(
+        "--apply",
+        action="store_true",
+        help=(
+            "with --quarantine-cleanup: actually remove selected old "
+            "quarantines; with --quarantine-journal: move the journal aside"
+        ),
+    )
+    protect_mode.add_argument(
+        "--cleanup",
+        "--storage-cleanup",
+        dest="storage_cleanup",
+        metavar="DESTINATION",
+        help=(
+            "show old abandoned transaction, quarantine and archive temporaries "
+            "that could be removed; this is always a dry run"
+        ),
+    )
     protect.add_argument(
         "--out",
         default="",
         help=(
-            "kit path to write, check, use as the backup source, or restore to "
-            "(default: .offgrid/continuity.md)"
+            "kit path to write, check, use as the backup source, or restore to; "
+            "with --recover: the install destination (default: captured path)"
         ),
     )
     protect.add_argument(
@@ -475,7 +996,40 @@ def build_parser() -> argparse.ArgumentParser:
         help="with --restore: model destination (default: models/<name>.gguf)",
     )
     protect.add_argument(
-        "--force", action="store_true", help="overwrite an existing kit or backup files"
+        "--force",
+        action="store_true",
+        help="overwrite an existing kit, backup files, or recovery destination",
+    )
+    protect.add_argument(
+        "--asset-source",
+        "--assets",
+        dest="asset_source",
+        default="",
+        metavar="PATH",
+        help=(
+            "with --recover or --recover-latest: reuse models and runtimes "
+            "from PATH after verifying them against the archive"
+        ),
+    )
+    protect.add_argument(
+        "--confirm",
+        "--yes",
+        dest="confirm",
+        action="store_true",
+        help=(
+            "with --recovery-status, --recover or --recover-latest: "
+            "confirm an unmanaged destination, or a newer, older or "
+            "different-lineage one"
+        ),
+    )
+    protect.add_argument(
+        "--expect-plan",
+        default="",
+        metavar="ID",
+        help=(
+            "with --recover or --recover-latest: apply only if the current "
+            "restore plan matches the ID printed by --dry-run"
+        ),
     )
     protect.add_argument(
         "--backup",
@@ -500,10 +1054,27 @@ def build_parser() -> argparse.ArgumentParser:
         "--max-age-days",
         type=float,
         default=30.0,
-        help="with --check: maximum age of the continuity kit in days (default 30)",
+        help=(
+            "with --check: maximum age of the continuity kit in days; "
+            "with --cleanup: minimum age of removable temporaries (default 30)"
+        ),
+    )
+    protect.add_argument(
+        "--max-size-mb",
+        type=float,
+        default=1024.0,
+        help="with --cleanup: maximum MiB to select for removal (default 1024)",
+    )
+    protect.add_argument(
+        "--dry-run",
+        action="store_true",
+        help=(
+            "with --recover or --recover-latest: show a read-only restore plan; "
+            "with --cleanup: keep the default read-only cleanup plan"
+        ),
     )
     protect.add_argument("--json", action="store_true", help="machine-readable output")
-    add_common(protect)
+    add_common(protect, include_verify=False)
 
     distribute = subparsers.add_parser(
         "distribute", help="build a portable app, or install it on a mounted device"
@@ -612,6 +1183,114 @@ def build_parser() -> argparse.ArgumentParser:
     maintain.add_argument("--json", action="store_true", help="one machine-readable report per pass")
     add_common(maintain)
 
+    training = subparsers.add_parser(
+        "training",
+        help="set up and run local software/hardware training with diagnostics",
+    )
+    training.add_argument(
+        "action",
+        nargs="?",
+        default="status",
+        choices=["setup", "status", "diagnose", "run", "history"],
+        help="setup, status, diagnose, run, or history (default: status)",
+    )
+    training.add_argument(
+        "--software",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="software file or directory to learn from during setup (repeatable; default: .)",
+    )
+    training.add_argument(
+        "--hardware",
+        dest="hardware",
+        action="store_true",
+        default=None,
+        help="include this machine's hardware in training (default)",
+    )
+    training.add_argument(
+        "--no-hardware",
+        dest="hardware",
+        action="store_false",
+        default=None,
+        help="do not include this machine's hardware in training",
+    )
+    training.add_argument(
+        "--tests",
+        dest="run_tests",
+        action="store_true",
+        default=None,
+        help="run the configured/detected test command during diagnostics",
+    )
+    training.add_argument(
+        "--no-tests",
+        dest="run_tests",
+        action="store_false",
+        default=None,
+        help="do not run a test command",
+    )
+    training.add_argument(
+        "--test-command",
+        default="",
+        help="test command to save/use, e.g. 'python3 -m pytest -q'",
+    )
+    training.add_argument(
+        "--no-model-summary",
+        dest="model_summary",
+        action="store_false",
+        default=None,
+        help="do not ask the local model for reflective training notes",
+    )
+    training.add_argument(
+        "--accept-diagnostics",
+        action="store_true",
+        default=None,
+        help="accept measured diagnostic lessons immediately; model notes still wait for review",
+    )
+    training.add_argument(
+        "--interval",
+        type=float,
+        default=None,
+        help="seconds between training cycles (default: 3600)",
+    )
+    training.add_argument(
+        "--cycles",
+        type=int,
+        default=None,
+        help="run this many cycles; 0 means keep running until Ctrl-C",
+    )
+    training.add_argument(
+        "--once", action="store_true", help="run exactly one training cycle"
+    )
+    training.add_argument(
+        "--refresh", action="store_true", help="ignore the hardware probe cache"
+    )
+    training.add_argument(
+        "--force", action="store_true", help="with setup: overwrite an existing training config"
+    )
+    training.add_argument(
+        "--max-files",
+        type=int,
+        default=None,
+        help="maximum source files to inventory (default: 4000)",
+    )
+    training.add_argument(
+        "--keep-reports",
+        type=int,
+        default=None,
+        metavar="N",
+        help="keep only the newest N reports and prune older ones (default: 50)",
+    )
+    training.add_argument(
+        "--test-timeout",
+        type=int,
+        default=None,
+        metavar="SECONDS",
+        help="stop a test command after this many seconds (default: 300)",
+    )
+    training.add_argument("--json", action="store_true", help="machine-readable output")
+    add_common(training)
+
     improve = subparsers.add_parser(
         "improve", help="propose, approve, or restore a gated self-improvement"
     )
@@ -643,6 +1322,16 @@ def overrides_from(args: argparse.Namespace) -> Dict[str, Any]:
     out: Dict[str, Any] = {}
     if getattr(args, "endpoint", None):
         out["endpoint"] = args.endpoint
+    if getattr(args, "endpoints", None):
+        endpoints = []
+        for chunk in args.endpoints:
+            endpoints.extend(
+                part.strip().rstrip("/")
+                for part in str(chunk).split(",")
+                if part.strip()
+            )
+        if endpoints:
+            out["endpoints"] = tuple(dict.fromkeys(endpoints))
     if getattr(args, "model", None):
         out["model"] = args.model
     if getattr(args, "workspace", None):
@@ -654,6 +1343,16 @@ def overrides_from(args: argparse.Namespace) -> Dict[str, Any]:
     if getattr(args, "offline", False):
         out["offline"] = True
         out["network"] = "deny"
+    if getattr(args, "online", False):
+        out["research_online"] = True
+    if getattr(args, "research_timeout", None) is not None:
+        out["research_timeout"] = max(5.0, min(float(args.research_timeout), 60.0))
+    if getattr(args, "research_cache", ""):
+        out["research_cache"] = args.research_cache
+    if getattr(args, "research_cache_ttl", None) is not None:
+        out["research_cache_ttl"] = max(0.0, min(float(args.research_cache_ttl), 604800.0))
+    if getattr(args, "refresh_research", False):
+        out["research_refresh"] = True
     if getattr(args, "allow_remote", False):
         out["allow_remote"] = True
     if getattr(args, "parallel", None) is not None:
@@ -681,6 +1380,19 @@ def overrides_from(args: argparse.Namespace) -> Dict[str, Any]:
         out["speak"] = True
     if getattr(args, "voice", ""):
         out["voice"] = args.voice
+    if getattr(args, "voice_chat", False):
+        out["speak"] = True
+        out["listen"] = True
+    if getattr(args, "listen", False):
+        out["listen"] = True
+    if getattr(args, "stt_command", ""):
+        out["stt_command"] = args.stt_command
+    if getattr(args, "stt_model", ""):
+        out["stt_model"] = args.stt_model
+    if getattr(args, "stt_language", ""):
+        out["stt_language"] = args.stt_language
+    if getattr(args, "listen_seconds", None) is not None:
+        out["listen_seconds"] = max(1.0, min(float(args.listen_seconds), 60.0))
     if getattr(args, "council", False):
         out["council"] = True
     if getattr(args, "council_public", False):
@@ -693,6 +1405,20 @@ def overrides_from(args: argparse.Namespace) -> Dict[str, Any]:
         out["council_auto"] = False
     if getattr(args, "library_dir", ""):
         out["library_dir"] = args.library_dir
+    if getattr(args, "devices_file", ""):
+        out["devices_file"] = args.devices_file
+    if getattr(args, "device_policy", None):
+        out["device_policy"] = args.device_policy
+    if getattr(args, "device_timeout", None) is not None:
+        out["device_timeout"] = max(1.0, min(float(args.device_timeout), 30.0))
+    if getattr(args, "allow_dangerous_devices", False):
+        out["allow_dangerous_devices"] = True
+    if getattr(args, "signal_policy", None):
+        out["signals_policy"] = args.signal_policy
+    if getattr(args, "signals_port", ""):
+        out["signals_port"] = args.signals_port
+    if getattr(args, "signal_timeout", None) is not None:
+        out["signals_timeout"] = max(1.0, min(float(args.signal_timeout), 30.0))
     if getattr(args, "fleet", False):
         out["fleet"] = True
     if getattr(args, "fleet_exec", False):
@@ -748,7 +1474,11 @@ def connect(config: Config, ui: UI, hint: bool = True) -> Optional[LocalProvider
         if hint:
             _no_server_hint(ui)
         return None
-    ui.info(f"connected: {config.resolved_endpoint()} · model {provider.model}")
+    ui.info(
+        f"connected: {getattr(provider, 'label', provider.endpoint)} · model {provider.model}"
+    )
+    if getattr(provider, "label", ""):
+        ui.info(f"balance: {message}")
 
     if config.fleet:
         from .fleet import Fleet, FleetProvider
@@ -882,7 +1612,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     session = SessionLog(workspace.root, config.session_dir)
     team = Team(provider, workspace, config, ui, **build_services(config, workspace))
     if not as_json:
-        ui.banner(task, provider.model, config.resolved_endpoint())
+        ui.banner(task, provider.model, getattr(provider, "label", provider.endpoint))
         ui.info(f"effort: {team.effort.name} - {team.effort.description}")
         if team.capability is not None and team.capacity is not None:
             ui.info(
@@ -1153,6 +1883,545 @@ def _request_files(request) -> str:
     return ", ".join(files[:5]) or "no files"
 
 
+def _training_seconds(value: Any) -> str:
+    if not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+        return ""
+    return f"{float(value):.2f}s"
+
+
+def _training_delta(value: Any, unit: str = "") -> str:
+    if not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+        return ""
+    number = float(value)
+    if number == 0:
+        return ""
+    return f"{'+' if number > 0 else ''}{number:g}{unit}"
+
+
+def _print_training_comparison(
+    comparison: Any, label: str = "since last"
+) -> None:
+    """Print a saved training comparison."""
+    if not isinstance(comparison, dict) or not comparison:
+        return
+    if not comparison.get("available"):
+        print(f"  {label}  no previous training report to compare")
+        return
+    previous_id = str(comparison.get("previous_id") or "previous run")
+    stamp = comparison.get("previous_timestamp")
+    when = ""
+    if isinstance(stamp, (int, float)) and math.isfinite(float(stamp)):
+        when = " · " + time.strftime(
+            "%Y-%m-%d %H:%M", time.localtime(float(stamp))
+        )
+    print(f"  {label}  {previous_id}{when}")
+
+    alerts = comparison.get("alerts")
+    if isinstance(alerts, list):
+        for alert in alerts[:6]:
+            if not isinstance(alert, dict):
+                continue
+            print(
+                f"  alert       [{alert.get('severity', 'warning')}] "
+                f"{str(alert.get('title') or 'alert')}: "
+                f"{str(alert.get('detail') or '')[:180]}"
+            )
+        if len(alerts) > 6:
+            print(f"  alert       …and {len(alerts) - 6} more")
+
+    failures = comparison.get("failures") or {}
+    previous_failed = failures.get("previous")
+    current_failed = failures.get("current")
+    if isinstance(previous_failed, int) and isinstance(current_failed, int):
+        print(
+            f"  failures    {previous_failed} -> {current_failed} "
+            f"({failures.get('new', 0)} new, {failures.get('fixed', 0)} fixed) "
+            "(required)"
+        )
+    warnings = comparison.get("warnings") or {}
+    previous_warnings = warnings.get("previous")
+    current_warnings = warnings.get("current")
+    if isinstance(previous_warnings, int) and isinstance(current_warnings, int):
+        if (
+            previous_warnings
+            or current_warnings
+            or warnings.get("new")
+            or warnings.get("fixed")
+        ):
+            print(
+                f"  warnings    {previous_warnings} -> {current_warnings} "
+                f"({warnings.get('new', 0)} new, {warnings.get('fixed', 0)} fixed) "
+                "(optional)"
+            )
+    for label, key in (
+        ("new failure", "new_failures"),
+        ("fixed failure", "fixed_failures"),
+        ("new warning", "new_warnings"),
+        ("fixed warning", "fixed_warnings"),
+    ):
+        changes = comparison.get(key)
+        if not isinstance(changes, list):
+            continue
+        for item in changes[:6]:
+            if not isinstance(item, dict):
+                continue
+            name = " · ".join(
+                part
+                for part in (
+                    str(item.get("category") or "").strip(),
+                    str(item.get("name") or "").strip(),
+                )
+                if part
+            )
+            detail = str(item.get("detail") or "").strip()
+            print(f"    {label:<11} {name}: {detail[:160]}")
+        if len(changes) > 6:
+            print(f"    {label:<11} …and {len(changes) - 6} more")
+
+    test_failures = comparison.get("test_failures") or {}
+    previous_tests = test_failures.get("previous")
+    current_tests = test_failures.get("current")
+    duration = comparison.get("test_duration") or {}
+    tests_ran = (
+        duration.get("previous_ran") is True
+        or duration.get("current_ran") is True
+    )
+    if tests_ran and isinstance(previous_tests, int) and isinstance(current_tests, int):
+        print(
+            f"  test cases  {previous_tests} -> {current_tests} "
+            f"({test_failures.get('new', 0)} new, "
+            f"{test_failures.get('fixed', 0)} fixed)"
+        )
+    for label, key in (
+        ("new test", "new_test_failures"),
+        ("fixed test", "fixed_test_failures"),
+    ):
+        changes = comparison.get(key)
+        if not isinstance(changes, list):
+            continue
+        for item in changes[:6]:
+            if not isinstance(item, dict):
+                continue
+            path = str(item.get("path") or "?")
+            case = str(item.get("case") or "")
+            identity = path + (("::" + case) if case else "")
+            message = str(item.get("message") or "").strip()
+            print(f"    {label:<11} {identity}: {message[:160]}")
+        if len(changes) > 6:
+            print(f"    {label:<11} …and {len(changes) - 6} more")
+
+    previous_duration = duration.get("previous")
+    current_duration = duration.get("current")
+    previous_seconds = _training_seconds(previous_duration)
+    current_seconds = _training_seconds(current_duration)
+    previous_ran = duration.get("previous_ran") is True
+    current_ran = duration.get("current_ran") is True
+    if previous_seconds and current_seconds:
+        change = _training_delta(duration.get("delta"), "s")
+        print(
+            f"  duration    {previous_seconds} -> {current_seconds} "
+            f"({change or 'no change'})"
+        )
+    elif current_seconds:
+        print(
+            f"  duration    {current_seconds} (previous "
+            f"{'run did not report a duration' if previous_ran else 'run did not run tests'})"
+        )
+    elif previous_seconds:
+        print(
+            f"  duration    {previous_seconds} previous; "
+            f"{'current run did not report a duration' if current_ran else 'no test ran this time'}"
+        )
+
+    files = comparison.get("files") or {}
+    if isinstance(files.get("previous"), int) and isinstance(files.get("current"), int):
+        print(
+            f"  files       {files['previous']} -> {files['current']} "
+            f"({_training_delta(files.get('delta')) or 'no change'})"
+        )
+    lessons = comparison.get("lessons") or {}
+    if isinstance(lessons.get("previous"), int) and isinstance(
+        lessons.get("current"), int
+    ):
+        print(
+            f"  lessons     {lessons['previous']} -> {lessons['current']} "
+            f"({_training_delta(lessons.get('delta')) or 'no change'})"
+        )
+
+    syntax = comparison.get("syntax_errors") or {}
+    if isinstance(syntax.get("previous"), int) and isinstance(
+        syntax.get("current"), int
+    ):
+        print(
+            f"  syntax      {syntax['previous']} -> {syntax['current']} "
+            f"({_training_delta(syntax.get('delta')) or 'no change'})"
+        )
+    for label, key in (("new", "new"), ("fixed", "fixed")):
+        changes = syntax.get(key)
+        if not isinstance(changes, list):
+            continue
+        for item in changes[:5]:
+            if not isinstance(item, dict):
+                continue
+            print(
+                f"    {label:<9} {item.get('path', '?')}:{item.get('line', 0)} "
+                f"{str(item.get('message') or '')[:160]}"
+            )
+        if len(changes) > 5:
+            print(f"    {label:<9} …and {len(changes) - 5} more")
+
+
+def _print_training_report(ui: UI, report: Any) -> None:
+    stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(report.timestamp))
+    status = "healthy" if report.healthy else "attention needed"
+    print()
+    print(ui.paint(f"  training {report.id} · {stamp} · {status}", "\033[1m"))
+    pruned = int(getattr(report, "pruned_reports", 0) or 0)
+    if pruned:
+        print(
+            f"  retention   removed {pruned} old report(s); "
+            f"keep_reports={report.config.keep_reports}"
+        )
+    _print_training_comparison(getattr(report, "comparison", None))
+    baseline = getattr(report, "healthy_baseline", None)
+    if isinstance(baseline, dict) and baseline:
+        _print_training_comparison(baseline, "since healthy")
+    for check in report.checks:
+        mark = "ok  " if check.ok else ("warn" if not check.required else "FAIL")
+        print(f"  {mark} {check.category:<9} {check.name}: {check.detail}")
+        if not check.ok and check.fix:
+            print(f"       fix: {check.fix}")
+    if report.software.targets:
+        print("  software")
+        for target in report.software.targets:
+            if target.error:
+                print(f"    {target.path}: {target.error}")
+            else:
+                print(
+                    f"    {target.path}: {target.files} file(s), "
+                    f"{', '.join(f'{name} {count}' for name, count in sorted(target.languages.items())[:4]) or 'no recognised languages'}"
+                )
+    if report.software.tests is not None and report.software.tests.ran:
+        test = report.software.tests
+        print(
+            f"  tests       `{test.command}` -> exit {test.exit_code} "
+            f"({'passed' if test.ok else 'FAILED'})"
+        )
+        if not test.ok and test.output:
+            for line in test.output.splitlines()[-12:]:
+                print(f"    | {line[:180]}")
+    if report.lessons:
+        print(f"  learned     {len(report.lessons)} lesson(s)")
+        for lesson in report.lessons[:6]:
+            print(
+                f"    [{lesson.get('status', 'pending')}] {lesson.get('kind', 'lesson')}: "
+                f"{str(lesson.get('text') or '')[:160]}"
+            )
+    if report.lesson_skipped:
+        print(f"  learning    {report.lesson_skipped}")
+    if any(item.get("status") == "pending" for item in report.lessons):
+        print("  review      offgrid memory review")
+    print(f"  report      {report.id}.json")
+    print()
+
+
+def cmd_training(args: argparse.Namespace) -> int:
+    config, ui, workspace = prepare(args)
+    from dataclasses import replace
+
+    from .training import (
+        DEFAULT_MAX_FILES,
+        TrainingBusy,
+        TrainingConfig,
+        TrainingError,
+        TrainingSuite,
+        load_training_config,
+        normalize_training_paths,
+        save_training_config,
+        training_paths,
+    )
+
+    action = str(getattr(args, "action", "status") or "status").lower()
+    as_json = bool(getattr(args, "json", False))
+    try:
+        paths = training_paths(workspace.root, config)
+    except TrainingError as exc:
+        ui.error(str(exc))
+        return 2
+    if paths.config.is_symlink():
+        ui.error(f"training config is a symlink: {paths.config}")
+        return 2
+    setup, warnings = load_training_config(paths.config)
+    # JSON callers get the warnings in the payload; keep their stdout parseable.
+    if paths.config.is_file() and not as_json:
+        for warning in warnings:
+            ui.warn(warning)
+
+    if action == "setup":
+        if paths.config.exists() and not bool(getattr(args, "force", False)):
+            ui.error(
+                f"training is already set up at {paths.config}; pass --force to replace it"
+            )
+            return 2
+        raw_paths = list(getattr(args, "software", []) or []) or list(setup.software_paths)
+        try:
+            software_paths = normalize_training_paths(workspace.root, raw_paths)
+        except TrainingError as exc:
+            ui.error(str(exc))
+            return 2
+        hardware = True if getattr(args, "hardware", None) is None else bool(args.hardware)
+        run_tests = False if getattr(args, "run_tests", None) is None else bool(args.run_tests)
+        test_command = str(getattr(args, "test_command", "") or setup.test_command).strip()
+        if "\x00" in test_command:
+            ui.error("test command contains a NUL byte")
+            return 2
+        model_summary = (
+            True if getattr(args, "model_summary", None) is None else bool(args.model_summary)
+        )
+        accept_diagnostics = (
+            False
+            if getattr(args, "accept_diagnostics", None) is None
+            else bool(args.accept_diagnostics)
+        )
+        interval = setup.interval if getattr(args, "interval", None) is None else float(args.interval)
+        max_files = (
+            DEFAULT_MAX_FILES
+            if getattr(args, "max_files", None) is None
+            else int(args.max_files)
+        )
+        keep_reports = (
+            setup.keep_reports
+            if getattr(args, "keep_reports", None) is None
+            else int(args.keep_reports)
+        )
+        test_timeout = (
+            setup.test_timeout
+            if getattr(args, "test_timeout", None) is None
+            else int(args.test_timeout)
+        )
+        try:
+            chosen = TrainingConfig(
+                software_paths=software_paths,
+                hardware=hardware,
+                run_tests=run_tests,
+                test_command=test_command,
+                model_summary=model_summary,
+                accept_diagnostics=accept_diagnostics,
+                interval=interval,
+                max_files=max_files,
+                keep_reports=keep_reports,
+                test_timeout=test_timeout,
+            ).normalized()
+            chosen = save_training_config(paths.config, chosen)
+        except (OSError, ValueError, TrainingError) as exc:
+            ui.error(f"could not save training setup: {exc}")
+            return 2
+        if as_json:
+            print(
+                json.dumps(
+                    {
+                        "config_path": str(paths.config),
+                        "config": chosen.as_dict(),
+                    },
+                    indent=2,
+                )
+            )
+            return 0
+        ui.ok(f"training setup saved: {paths.config}")
+        print(f"  software    {', '.join(chosen.software_paths)}")
+        print(f"  hardware    {'on' if chosen.hardware else 'off'}")
+        print(f"  tests       {'run' if chosen.run_tests else 'diagnose only'} "
+              f"{('· ' + chosen.test_command) if chosen.test_command else ''}")
+        print(f"  model notes {'on' if chosen.model_summary else 'off'}")
+        print(
+            "  lessons     "
+            + ("measured diagnostics accepted immediately; model notes wait for review"
+               if chosen.accept_diagnostics
+               else "all lessons wait for review")
+        )
+        ui.info(f"run one full check:  offgrid training diagnose --workspace {workspace.root}")
+        ui.info(f"train continuously:  offgrid training run --cycles 0 --interval {chosen.interval:g}")
+        if not chosen.accept_diagnostics:
+            ui.info("review learned lessons: offgrid memory review")
+        print()
+        return 0
+
+    if action == "status":
+        suite = TrainingSuite(workspace, config, training=setup)
+        payload = suite.status()
+        if as_json:
+            print(json.dumps(payload, indent=2))
+            return 0
+        print()
+        print(ui.paint("  OffGrid training status", "\033[1m"))
+        print(f"  config      {payload['config_path']}")
+        lock = payload.get("lock") or {}
+        owner = lock.get("owner") or {}
+        if lock.get("running"):
+            details = []
+            if owner.get("pid"):
+                details.append(f"pid {owner['pid']}")
+            if owner.get("started_at"):
+                details.append(f"started {owner['started_at']}")
+            print(
+                "  run         running"
+                + (f" ({', '.join(details)})" if details else "")
+            )
+        elif lock.get("stale"):
+            print("  run         idle; a stale lock will be reclaimed")
+        else:
+            print("  run         idle")
+        print(f"  software    {', '.join(setup.software_paths)}")
+        print(f"  hardware    {'on' if setup.hardware else 'off'}")
+        print(f"  tests       {'run' if setup.run_tests else 'diagnose only'}")
+        print(f"  model notes {'on' if setup.model_summary else 'off'}")
+        print(f"  interval    {setup.interval:g}s")
+        print(
+            f"  retention   keep_reports={setup.keep_reports} "
+            f"test_timeout={setup.test_timeout}s"
+        )
+        print(
+            "  lessons     "
+            + ("measured diagnostics accepted immediately" if setup.accept_diagnostics else "pending review")
+        )
+        memory = payload.get("memory") or {}
+        print(
+            f"  memory      {memory.get('total', 0)} accepted, "
+            f"{memory.get('pending', 0)} pending"
+        )
+        last = payload.get("last_report")
+        if last:
+            print(
+                f"  last        {last.get('id')} "
+                f"({'healthy' if last.get('healthy') else 'attention needed'})"
+            )
+            if last.get("failed"):
+                print("              failed: " + ", ".join(last["failed"]))
+        else:
+            print("  last        no training cycle has run yet")
+        _print_training_comparison(payload.get("comparison"))
+        _print_training_comparison(payload.get("healthy_baseline"), "since healthy")
+        if not paths.config.is_file():
+            ui.info("set it up: offgrid training setup")
+        print()
+        return 0
+
+    if action == "history":
+        suite = TrainingSuite(workspace, config, training=setup)
+        rows = suite.history(limit=20)
+        if as_json:
+            print(json.dumps({"reports": rows}, indent=2))
+            return 0
+        print()
+        if not rows:
+            ui.info("no training reports yet")
+            return 0
+        for row in rows:
+            stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(float(row["timestamp"] or 0)))
+            state = "healthy" if row["healthy"] else "attention needed"
+            failed = ", ".join(row["failed"]) or "none"
+            print(
+                f"  {row['id']}  {stamp}  {state}  "
+                f"{row['software_files']} files, {row['lessons']} lesson(s), failed: {failed}"
+            )
+        print()
+        return 0
+
+    if action not in ("diagnose", "run"):
+        ui.error(f"unknown training action: {action}")
+        return 2
+    if getattr(args, "software", []):
+        ui.error("use --software with `offgrid training setup`, not diagnose/run")
+        return 2
+
+    changes: Dict[str, Any] = {}
+    if getattr(args, "hardware", None) is not None:
+        changes["hardware"] = bool(args.hardware)
+    if getattr(args, "run_tests", None) is not None:
+        changes["run_tests"] = bool(args.run_tests)
+    if getattr(args, "test_command", ""):
+        changes["test_command"] = str(args.test_command)
+        if getattr(args, "run_tests", None) is None:
+            changes["run_tests"] = True
+    if getattr(args, "model_summary", None) is not None:
+        changes["model_summary"] = bool(args.model_summary)
+    if getattr(args, "accept_diagnostics", None) is not None:
+        changes["accept_diagnostics"] = bool(args.accept_diagnostics)
+    if getattr(args, "interval", None) is not None:
+        changes["interval"] = float(args.interval)
+    if getattr(args, "max_files", None) is not None:
+        changes["max_files"] = int(args.max_files)
+    if getattr(args, "keep_reports", None) is not None:
+        changes["keep_reports"] = int(args.keep_reports)
+    if getattr(args, "test_timeout", None) is not None:
+        changes["test_timeout"] = int(args.test_timeout)
+    try:
+        active = replace(setup, **changes).normalized()
+    except (TypeError, ValueError) as exc:
+        ui.error(f"invalid training override: {exc}")
+        return 2
+
+    suite = TrainingSuite(workspace, config, training=active, approve=ui.approve)
+    if action == "diagnose":
+        try:
+            report = suite.run_once(
+                learn=False,
+                refresh=bool(getattr(args, "refresh", False)),
+                run_tests=active.run_tests,
+            )
+        except TrainingBusy as exc:
+            ui.error(str(exc))
+            return 2
+        except (TrainingError, OSError) as exc:
+            ui.error(f"training diagnostics failed: {exc}")
+            return 2
+        if as_json:
+            print(json.dumps(report.as_dict(), indent=2))
+        else:
+            _print_training_report(ui, report)
+        return 0 if report.healthy else 1
+
+    cycles = 1
+    if getattr(args, "cycles", None) is not None:
+        cycles = int(args.cycles)
+    if bool(getattr(args, "once", False)):
+        cycles = 1
+    if cycles < 0:
+        ui.error("cycles must be 0 (forever) or a positive number")
+        return 2
+    completed = 0
+    overall_ok = True
+    try:
+        while True:
+            try:
+                report = suite.run_once(
+                    learn=True,
+                    refresh=bool(getattr(args, "refresh", False)) and completed == 0,
+                    run_tests=active.run_tests,
+                    accept_diagnostics=active.accept_diagnostics,
+                )
+            except TrainingBusy as exc:
+                ui.error(str(exc))
+                return 2
+            except (TrainingError, OSError) as exc:
+                ui.error(f"training cycle failed: {exc}")
+                return 2
+            completed += 1
+            overall_ok = overall_ok and report.healthy
+            if as_json:
+                print(json.dumps(report.as_dict(), indent=2), flush=True)
+            else:
+                _print_training_report(ui, report)
+            if cycles and completed >= cycles:
+                break
+            time.sleep(active.interval)
+    except KeyboardInterrupt:
+        print()
+        ui.info(f"training stopped after {completed} cycle(s)")
+        return 130
+    return 0 if overall_ok else 1
+
+
 def cmd_chat(args: argparse.Namespace) -> int:
     config, ui, workspace = prepare(args)
     provider = connect(config, ui, hint=False)
@@ -1163,6 +2432,67 @@ def cmd_chat(args: argparse.Namespace) -> int:
     session = SessionLog(workspace.root, config.session_dir)
     team = Team(provider, workspace, config, ui, **build_services(config, workspace))
     team.session_source = session.session_id
+    from .model_names import (
+        ModelNameError,
+        config_for_model,
+        load_registry,
+        parse_wake_phrase,
+    )
+
+    registry = load_registry(config, workspace.root)
+    for warning in registry.warnings:
+        ui.warn(warning)
+    teams = {"": team}
+    active_team = team
+    active_config = config
+    active_name = ""
+
+    def switch_model(name: str) -> bool:
+        nonlocal active_team, active_config, active_name
+        if name.strip().casefold() == "offgrid":
+            active_team = team
+            active_config = config
+            active_name = ""
+            ui.info("model: default OffGrid team")
+            return True
+        entry = registry.resolve(name)
+        if entry is None:
+            ui.error(f"no model named '{name}' is configured; use offgrid for the default")
+            return False
+        key = entry.name.casefold()
+        target = teams.get(key)
+        if target is None:
+            target_config = config_for_model(config, entry)
+            try:
+                target_provider = open_provider(target_config)
+                ok, message = target_provider.health()
+            except ProviderError as exc:
+                ui.error(str(exc))
+                return False
+            if not ok:
+                ui.error(message)
+                return False
+            try:
+                target = Team(
+                    target_provider,
+                    workspace,
+                    target_config,
+                    ui,
+                    **build_services(target_config, workspace),
+                )
+            except Exception as exc:  # noqa: BLE001 - keep the chat usable
+                ui.error(f"could not start '{entry.name}': {exc}")
+                return False
+            target.session_source = session.session_id
+            teams[key] = target
+        active_team = target
+        active_config = config_for_model(config, entry)
+        active_name = entry.name
+        ui.info(f"model: {entry.name} ({entry.model or 'automatic'} @ {entry.endpoint})")
+        return True
+
+    if registry.entries:
+        ui.info(f"named models: {registry.describe()} (say 'hey NAME' or /model NAME)")
     improver = SelfImprover(workspace, config, provider, ui)
     watcher = None
     if config.self_improve_idle:
@@ -1196,13 +2526,71 @@ def cmd_chat(args: argparse.Namespace) -> int:
         remembered = team.memory.stats()["total"] if team.memory else 0
         if remembered:
             ui.info(f"carrying {remembered} remembered note(s) from earlier sessions")
+    if config.listen:
+        engine = find_input_engine(command=config.stt_command, model=config.stt_model)
+        if engine is None:
+            if recognizer_for_model(config.stt_model):
+                ui.warn(
+                    stt_model_setup_message(config.stt_model)
+                    + "; using the keyboard"
+                )
+            else:
+                ui.warn(NO_INPUT_MESSAGE + "; using the keyboard")
+            config.listen = False
+        elif (
+            engine.kind in ("whisper", "whisper_cpp")
+            and not model_engine_compatible(config.stt_model, engine.kind)
+        ):
+            ui.warn(
+                stt_model_setup_message(config.stt_model, engine.kind)
+                + "; using the keyboard"
+            )
+            config.listen = False
+        elif (
+            engine.kind in ("whisper", "whisper_cpp")
+            and not config.stt_model.strip()
+        ):
+            ui.warn(NO_MODEL_MESSAGE + "; using the keyboard")
+            config.listen = False
+        elif engine.kind in ("whisper", "whisper_cpp") and find_recorder() is None:
+            ui.warn(
+                "no local microphone recorder found; install arecord, ffmpeg or SoX; "
+                "using the keyboard"
+            )
+            config.listen = False
+        else:
+            ui.info(
+                f"voice input: {engine.name}; speak after the listening cue "
+                f"(a pause ends the turn; up to {config.listen_seconds:g}s)"
+            )
 
     ui.rule()
-    ui.info("describe what you want. /help for commands, /quit to leave.")
+    if config.listen:
+        ui.info("speak your request. /help for commands, /voice to toggle input, /quit to leave.")
+    else:
+        ui.info("describe what you want. /help for commands, /quit to leave.")
     ui.rule()
     while True:
         try:
-            line = ui.ask(ui.paint("you> ", "\033[1m", "\033[36m"))
+            if config.listen:
+                ui.info(
+                    f"listening (pause to finish; up to {config.listen_seconds:g}s)..."
+                )
+                ok, heard, _ = ui.listen()
+                if not ok:
+                    ui.info("continuing with the keyboard for this turn.")
+                    line = ui.ask(ui.paint("you> ", "\033[1m", "\033[36m"))
+                elif not heard.strip():
+                    ui.info("(no speech heard)")
+                    continue
+                else:
+                    print(
+                        "  " + ui.paint("you (voice)> ", "\033[1m", "\033[36m") + heard,
+                        flush=True,
+                    )
+                    line = heard
+            else:
+                line = ui.ask(ui.paint("you> ", "\033[1m", "\033[36m"))
         except (EOFError, KeyboardInterrupt):
             print()
             if watcher:
@@ -1213,6 +2601,14 @@ def cmd_chat(args: argparse.Namespace) -> int:
             watcher.touch()
         if not task:
             continue
+        wake_entry, wake_task = parse_wake_phrase(task, registry)
+        if wake_entry is not None:
+            if not switch_model(wake_entry.name):
+                continue
+            task = wake_task
+            if not task:
+                ui.info("say or type what you want after the model name.")
+                continue
         if task.startswith("/"):
             command, _, rest = task[1:].partition(" ")
             if command in ("quit", "exit", "q"):
@@ -1228,6 +2624,9 @@ def cmd_chat(args: argparse.Namespace) -> int:
                 ui.info("/library        offline library contents")
                 ui.info("/improve        pending self-improvement requests")
                 ui.info("/status         model, endpoint, settings")
+                ui.info("/model NAME     switch to a named model (offgrid = default)")
+                ui.info("/models         list named models")
+                ui.info("/voice          turn microphone input on or off")
                 ui.info("/quit           leave")
                 continue
             if command == "diff":
@@ -1238,14 +2637,22 @@ def cmd_chat(args: argparse.Namespace) -> int:
                 print("\n".join(workspace.changed_files()) or "(no changes yet)")
                 continue
             if command == "memory":
-                if team.memory is None:
+                if active_team.memory is None:
                     ui.info("memory is off")
                 else:
-                    items = team.memory.recall(rest.strip(), limit=15) if rest.strip() else team.memory.all(limit=15)
+                    items = (
+                        active_team.memory.recall(rest.strip(), limit=15)
+                        if rest.strip()
+                        else active_team.memory.all(limit=15)
+                    )
                     print("\n".join(item.line() for item in items) or "(nothing remembered yet)")
                 continue
             if command == "library":
-                stats = team.library.stats() if team.library else {"files": 0, "categories": {}}
+                stats = (
+                    active_team.library.stats()
+                    if active_team.library
+                    else {"files": 0, "categories": {}}
+                )
                 ui.info(f"{stats['files']} document(s): {stats['categories'] or 'none'}")
                 ui.info("fill it with: python3 scripts/fetch_library.py --get survival coding")
                 continue
@@ -1263,23 +2670,52 @@ def cmd_chat(args: argparse.Namespace) -> int:
                 continue
             if command == "verify":
                 if rest.strip():
+                    active_config.verify_command = rest.strip()
                     config.verify_command = rest.strip()
-                command_text = config.verify_command or team.detect_verify_command()
-                ok, output = team.verify(command_text)
+                command_text = (
+                    active_config.verify_command or active_team.detect_verify_command()
+                )
+                ok, output = active_team.verify(command_text)
                 ui.info(output[:2000] if output else "nothing to verify")
                 continue
             if command == "agents":
-                print(describe_roster())
+                print(describe_roster(active_team.custom_agents))
                 continue
             if command == "status":
-                print(config.describe())
+                label = active_name or "default"
+                print(f"model name: {label}")
+                print(active_config.describe())
+                continue
+            if command == "models":
+                if not registry.entries:
+                    ui.info("no named models; add one with: offgrid models add NAME --url URL")
+                else:
+                    for entry in registry.entries:
+                        marker = "*" if entry.name == active_name else " "
+                        print(
+                            f" {marker} {entry.name:<20} "
+                            f"{entry.model or 'automatic'} @ {entry.endpoint}"
+                        )
+                continue
+            if command == "model":
+                if not rest.strip():
+                    ui.info(f"current model: {active_name or 'default'}")
+                    ui.info("switch with: /model NAME")
+                else:
+                    switch_model(rest.strip())
+                continue
+            if command == "voice":
+                config.listen = not config.listen
+                ui.info(f"voice input {'on' if config.listen else 'off'}")
                 continue
             ui.warn(f"unknown command /{command}")
             continue
 
         with (watcher.busy() if watcher else nullcontext()):
             try:
-                result = team.run(task, verify_override=config.verify_command)
+                result = active_team.run(
+                    task, verify_override=active_config.verify_command
+                )
             except ProviderError as exc:
                 ui.error(str(exc))
                 continue
@@ -1295,7 +2731,7 @@ def cmd_chat(args: argparse.Namespace) -> int:
             ui.speak(result.summary or "")
             for line in result.disclosures:
                 ui.info(line)
-            review_new_lessons(config, ui, team)
+            review_new_lessons(active_config, ui, active_team)
             ui.rule()
 
     if watcher:
@@ -1323,6 +2759,151 @@ def _print_readiness(report: Any, ui: UI, heading: str = "") -> None:
         ui.warn("not ready; fix the failed check(s) above")
 
 
+def _recovery_latest_selection(inventory: Any) -> dict:
+    """Explain which retained archive was selected for latest recovery."""
+    archives = list(inventory.archives)
+    selected = next(
+        (
+            archive
+            for archive in archives
+            if inventory.latest_valid is not None
+            and archive.path == inventory.latest_valid
+        ),
+        None,
+    )
+    selected_index = (
+        archives.index(selected) if selected is not None else len(archives)
+    )
+    skipped = []
+    for archive in archives[:selected_index]:
+        skipped.append(
+            {
+                "generation": archive.generation,
+                "path": str(archive.path),
+                "valid": archive.valid,
+                "ready": archive.ready,
+                "reason": archive.readiness.reason,
+            }
+        )
+    return {
+        "archive": str(inventory.latest_valid or ""),
+        "generation": selected.generation if selected is not None else 0,
+        "skipped": skipped,
+    }
+
+
+def _print_restored_recovery(restored: Any, ui: UI, message: str) -> None:
+    """Print restore details with a path-only undo snapshot."""
+    ui.ok(f"{message} {restored.destination}")
+    ui.info(f"  install: {restored.install_id}")
+    ui.info(f"  version: {restored.version}")
+    ui.info(f"  archive: {restored.archive}")
+    if restored.asset_source:
+        ui.info(f"  assets reused from: {restored.asset_source}")
+    if getattr(restored, "lineage", ""):
+        ui.info(f"  lineage: {restored.lineage}")
+    if restored.safety_snapshot:
+        ui.info(f"  undo snapshot: {restored.safety_snapshot}")
+    else:
+        ui.warn(
+            "  undo snapshot: none (no reusable previous install was available)"
+        )
+    ui.info("  models and runtimes were left in place")
+
+
+def _print_restore_plan(plan: Any, ui: UI) -> None:
+    """Print a read-only recovery restore plan."""
+    ui.info(f"restore plan for {plan.destination}")
+    ui.info(f"  archive: {plan.archive}")
+    if getattr(plan, "plan_id", ""):
+        ui.info(f"  plan id: {plan.plan_id}")
+    if plan.asset_source:
+        ui.info(f"  asset source: {plan.asset_source}")
+    if getattr(plan, "lineage", ""):
+        ui.info(f"  lineage: {plan.lineage}")
+        if getattr(plan, "lineage_reason", ""):
+            ui.info(f"    {plan.lineage_reason}")
+    ui.info(
+        f"  mode: {'single-file pyz' if plan.file_restore else 'directory'}"
+    )
+    ui.info(f"  overwrite: {'yes' if plan.overwrite else 'no'}")
+    if getattr(plan, "safety_snapshot", ""):
+        ui.info(
+            f"  undo snapshot: {plan.safety_snapshot} "
+            f"(generation {plan.safety_generation}, created during restore)"
+        )
+        undo_command = getattr(plan, "undo_command", "")
+        if undo_command:
+            ui.info(f"  undo: {undo_command}")
+        else:
+            ui.info(
+                "  undo: not available; restore the snapshot above with "
+                "offgrid protect --recover"
+            )
+    else:
+        reason = (
+            "current destination is not reusable"
+            if getattr(plan, "overwrite", False)
+            else "destination does not exist yet"
+        )
+        ui.warn(f"  undo snapshot: none ({reason})")
+        ui.info("  undo: not available; no safety snapshot will be created")
+    blockers = list(getattr(plan, "blockers", ()))
+    for blocker in blockers:
+        ui.error(f"  blocker: {blocker}")
+    warnings = list(getattr(plan, "warnings", ()))
+    for warning in warnings:
+        ui.warn(f"  warning: {warning}")
+    if getattr(plan, "required_bytes", 0):
+        ui.info(
+            "  estimated space: "
+            f"{plan.required_bytes} bytes; available: "
+            f"{getattr(plan, 'available_bytes', 0)} bytes"
+        )
+    drift = list(plan.drift)
+    ui.info(f"  drift: {'none' if not drift else f'{len(drift)} item(s)'}")
+    for item in drift:
+        ui.warn(f"    {item}")
+
+    files = list(plan.affected_files)
+    if files:
+        ui.info(f"  affected files ({len(files)}):")
+        for item in files:
+            suffix = " (executable)" if item.executable else ""
+            ui.info(
+                f"    {item.action}: {item.path} "
+                f"[{item.kind}, {item.size} bytes]{suffix}"
+            )
+    else:
+        ui.info("  affected files: none")
+
+    preserved = list(plan.preserved_state)
+    ui.info(
+        "  preserved state: "
+        + (", ".join(preserved) if preserved else "none")
+    )
+    assets = list(plan.required_assets)
+    if assets:
+        ui.info("  required assets:")
+        for item in assets:
+            mark = "ok" if item.status == "ready" else "FAIL"
+            required = "required" if item.required else "optional"
+            ui.info(f"    {mark} {item.path} [{required}]: {item.status}")
+    else:
+        ui.info("  required assets: none")
+
+    if getattr(plan, "confirmation_required", False) and not getattr(
+        plan, "confirmation_supplied", False
+    ):
+        ui.warn(
+            "  explicit confirmation required; pass --confirm (or --yes)"
+        )
+    if plan.ready:
+        ui.ok("  plan is ready; nothing was changed")
+    else:
+        ui.error(f"  not ready: {plan.reason}")
+
+
 def cmd_doctor(args: argparse.Namespace) -> int:
     config, ui, workspace = prepare(args)
     as_json = bool(getattr(args, "json", False))
@@ -1337,9 +2918,12 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
     fleet = Fleet(config).load()
     live = fleet.available(limit=9, timeout=1) if fleet.peers else []
-    found = discover(config)
+    configured_endpoints = config.resolved_endpoints()
+    found = discover(config, configured_endpoints) if config.endpoints else discover(config)
+    found_endpoints = {endpoint for endpoint, _names in found}
     endpoint_answering = bool(
-        config.endpoint and any(endpoint == config.endpoint for endpoint, _ in found)
+        (config.endpoint or config.endpoints)
+        and any(endpoint in found_endpoints for endpoint in configured_endpoints)
     )
     workspace_config = (workspace.root / ".offgrid.json").is_file()
     from .semantics import load_lexicon
@@ -1356,7 +2940,10 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     readiness = primary_module.readiness(
         config, workspace.root, signing_key_path=signing_key_path
     )
-    exit_code = 0 if found or config.endpoint else 1
+    from . import runtime_identity
+
+    runtime_report = runtime_identity.inspect_app(workspace.root)
+    exit_code = 0 if found or (config.endpoint and not config.endpoints) else 1
     if strict_failed:
         exit_code = 1
 
@@ -1369,6 +2956,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             "git": git_repo,
             "config": {
                 "endpoint": config.resolved_endpoint(),
+                "endpoints": list(config.resolved_endpoints()),
                 "model": config.model,
                 "parallel": config.parallel,
                 "max_turns": config.max_turns,
@@ -1405,6 +2993,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 for endpoint, names in found
             ],
             "configured_endpoint": config.endpoint,
+            "configured_endpoints": list(config.resolved_endpoints()),
             "configured_endpoint_answering": endpoint_answering,
             "workspace_config": workspace_config,
             "lexicon": {
@@ -1418,6 +3007,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             "lexicon_warnings": list(lexicon.warnings),
             "strict": strict,
             "strict_failed": strict_failed,
+            "runtime_identity": runtime_report,
             "continuity": readiness.as_dict(),
             "exit_code": exit_code,
         }
@@ -1438,6 +3028,13 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     if capacity is not None:
         print(f"  capacity    {describe_capacity(capacity, effort)}")
     print(f"  effort      {effort.name}: {effort.description}")
+    for kind in ("python", "llama"):
+        report = runtime_report["runtimes"][kind]
+        print(f"  runtime {kind:<7} {report['summary']}")
+    if runtime_report["identity_id"]:
+        print(f"  identity    {runtime_report['identity_id']}")
+    else:
+        print("  identity    incomplete (both runtimes must be verified)")
     if not fleet.peers:
         print("  fleet       off, no peers registered")
     else:
@@ -1501,7 +3098,75 @@ def cmd_setup(args: argparse.Namespace) -> int:
 
 
 def cmd_models(args: argparse.Namespace) -> int:
-    config, ui, _workspace = prepare(args)
+    config, ui, workspace = prepare(args)
+    from .model_names import ModelNameError, load_registry
+
+    registry = load_registry(config, workspace.root)
+    for warning in registry.warnings:
+        ui.warn(warning)
+    action = str(getattr(args, "action", "list") or "list").strip().lower()
+    as_json = bool(getattr(args, "json", False))
+    if action == "names":
+        payload = [entry.as_dict() for entry in registry.entries]
+        if as_json:
+            print(json.dumps({"models": payload}, indent=2))
+            return 0
+        if not payload:
+            ui.info("no named models yet; add one with: offgrid models add NAME --url URL")
+            return 0
+        for entry in registry.entries:
+            detail = entry.model or "automatic"
+            print(f"  {entry.name:<20} {detail} @ {entry.endpoint}")
+        return 0
+    if action == "add":
+        if not str(getattr(args, "name", "") or "").strip():
+            ui.error("give the model a name: offgrid models add NAME --url URL")
+            return 2
+        endpoint = str(getattr(args, "model_url", "") or "").strip()
+        if not endpoint:
+            endpoint = config.resolved_endpoint()
+        try:
+            entry = registry.add(
+                args.name, endpoint, str(getattr(args, "model_id", "") or "")
+            )
+        except ModelNameError as exc:
+            ui.error(str(exc))
+            return 2
+        if as_json:
+            print(json.dumps(entry.as_dict(), indent=2))
+        else:
+            ui.ok(f"named '{entry.name}' -> {entry.endpoint}")
+        return 0
+    if action == "remove":
+        if not str(getattr(args, "name", "") or "").strip():
+            ui.error("give the model name to remove")
+            return 2
+        try:
+            removed = registry.remove(args.name)
+        except ModelNameError as exc:
+            ui.error(str(exc))
+            return 2
+        if not removed:
+            ui.error(f"no model named '{args.name}'")
+            return 1
+        ui.ok(f"removed '{args.name}'")
+        return 0
+    if action == "rename":
+        new_name = str(getattr(args, "new_name", "") or "").strip()
+        if not str(getattr(args, "name", "") or "").strip() or not new_name:
+            ui.error("give the old and new names: offgrid models rename OLD NEW")
+            return 2
+        try:
+            entry = registry.rename(args.name, new_name)
+        except ModelNameError as exc:
+            ui.error(str(exc))
+            return 2
+        if as_json:
+            print(json.dumps(entry.as_dict(), indent=2))
+        else:
+            ui.ok(f"renamed to '{entry.name}'")
+        return 0
+
     provider = connect(config, ui)
     if provider is None:
         return 2
@@ -1526,11 +3191,345 @@ def cmd_demo(args: argparse.Namespace) -> int:
 
 
 def cmd_agents(args: argparse.Namespace) -> int:
+    config, ui, workspace = prepare(args)
+    from .agents import load_custom_agents
+
+    extra, warnings = load_custom_agents(Path(workspace.root) / config.agents_file)
+    for warning in warnings:
+        ui.warn(warning)
     print()
     print("  the team (each one is a separate prompt, tool set and turn budget)")
-    print(describe_roster())
+    print(describe_roster(extra))
+    if extra:
+        print()
+        print(f"  {len(extra)} custom agent(s) from {config.agents_file}")
     print()
     return 0
+
+
+def cmd_devices(args: argparse.Namespace) -> int:
+    config, ui, workspace = prepare(args)
+    from .devices import DeviceError, DeviceManager
+
+    manager = DeviceManager(workspace.root, config, log=ui.info)
+    for warning in manager.warnings:
+        ui.warn(warning)
+    action = (args.action or "list").lower()
+    as_json = bool(getattr(args, "json", False))
+
+    def confirm(message: str) -> bool:
+        if getattr(args, "yes", False):
+            return True
+        if not sys.stdin.isatty():
+            ui.error("this write needs approval; rerun with --yes in a non-interactive shell")
+            return False
+        return ui.ask(f"  {message} [y/N] ").strip().lower() in ("", "y", "yes")
+
+    try:
+        if action == "list":
+            if as_json:
+                print(json.dumps(manager.list_data(), indent=2))
+            else:
+                print(manager.list_text())
+            return 0
+        if action == "read":
+            readings = manager.read(args.device, args.point)
+            if as_json:
+                print(json.dumps([item.as_dict() for item in readings], indent=2))
+            else:
+                print(manager.readings_text(readings))
+            return 0 if all(item.ok for item in readings) else 1
+        if action == "diagnose":
+            report = manager.diagnose(args.device)
+            if as_json:
+                print(json.dumps(report, indent=2))
+            else:
+                print(report["text"])
+            return 0 if report["ok"] else 1
+        if action == "set":
+            if not args.device or not args.point or args.value == "":
+                ui.error("usage: offgrid devices set DEVICE POINT VALUE [--yes]")
+                return 2
+            result = manager.set(
+                args.device,
+                args.point,
+                args.value,
+                source="cli",
+                confirm=confirm,
+            )
+            if as_json:
+                print(json.dumps(result.as_dict(), indent=2))
+            else:
+                print(result.text())
+            return 0 if result.ok else 1
+        ui.error(f"unknown device action {action!r}")
+        return 2
+    except DeviceError as exc:
+        ui.error(str(exc))
+        return 1
+    finally:
+        manager.close()
+
+
+def cmd_mechanic(args: argparse.Namespace) -> int:
+    from .mechanic import (
+        Mechanic,
+        MechanicError,
+        format_equipment,
+        format_plan,
+        format_recall,
+        manual_sources,
+        recall_info,
+    )
+    from .mechanic_knowledge import KnowledgeError, source_rows, train
+
+    config, ui, workspace = prepare(args)
+    mechanic = Mechanic(workspace.root)
+    action = (args.action or "list").lower()
+    as_json = bool(getattr(args, "json", False))
+    try:
+        if action == "list":
+            snapshot = mechanic.snapshot()
+            if as_json:
+                print(json.dumps(snapshot, indent=2))
+                return 0
+            if not snapshot["equipment"]:
+                ui.info("no equipment saved yet")
+            for item in snapshot["equipment"]:
+                print(format_equipment(item))
+                print()
+            ui.info(f"{snapshot['count']} saved · {snapshot['path']}")
+            return 0
+        if action == "add":
+            if not args.name:
+                ui.error('usage: offgrid mechanic add "NAME" --kind KIND --model-number MODEL')
+                return 2
+            item = mechanic.add(
+                {
+                    "name": args.name,
+                    "kind": args.kind or "other",
+                    "make": args.make,
+                    "model": args.model_number,
+                    "vin": args.vin,
+                    "serial": args.serial,
+                    "year": args.year,
+                    "manual": args.manual,
+                    "notes": args.notes,
+                }
+            )
+            if as_json:
+                print(json.dumps(item, indent=2))
+            else:
+                ui.ok(f"saved {item['name']} ({item['id']})")
+                print(format_equipment(item))
+                if not item["manual"]:
+                    ui.info("Add the exact manual link with --manual when you have it.")
+            return 0
+        if action == "show":
+            if not args.name:
+                ui.error("usage: offgrid mechanic show ID_OR_NAME")
+                return 2
+            item = mechanic.find(args.name)
+            if as_json:
+                print(json.dumps(item, indent=2))
+            else:
+                print(format_equipment(item))
+            return 0
+        if action == "diagnose":
+            if not args.name:
+                ui.error('usage: offgrid mechanic diagnose ID_OR_NAME --symptom "what is wrong"')
+                return 2
+            plan = mechanic.diagnose(args.name, args.symptom)
+            if as_json:
+                print(json.dumps(plan, indent=2))
+            else:
+                print(format_plan(plan))
+            return 0
+        if action == "remove":
+            if not args.name:
+                ui.error("usage: offgrid mechanic remove ID_OR_NAME")
+                return 2
+            item = mechanic.remove(args.name)
+            if as_json:
+                print(json.dumps(item, indent=2))
+            else:
+                ui.ok(f"removed {item['name']} ({item['id']})")
+            return 0
+        if action == "recalls":
+            if not args.name:
+                ui.error("usage: offgrid mechanic recalls ID_OR_NAME [--check [--yes]]")
+                return 2
+            info = recall_info(mechanic.find(args.name))
+            if as_json and getattr(args, "check", False):
+                print(
+                    "recall consent: agency="
+                    + info["agency"]
+                    + "; fields="
+                    + (", ".join(info["fields"]) or "none")
+                    + "; summary="
+                    + (info["summary"] or "not ready")
+                    + "; "
+                    + info["consent_note"]
+                    + "; a check sends only the listed fields; serial, notes "
+                    "and the manual link are not sent",
+                    file=sys.stderr,
+                )
+            if not as_json:
+                print(f"  {info['agency']} check: {info['summary'] or 'not ready'}")
+                print(
+                    f"  Fields a check would send: "
+                    f"{', '.join(info['fields']) or 'none'}"
+                )
+                print(f"  {info['consent_note']}")
+                print(
+                    "  A check sends only these fields; the serial number, "
+                    "notes and manual link are not sent."
+                )
+            if not getattr(args, "check", False):
+                result = mechanic.recall_preview(
+                    args.name,
+                    "Online check not requested. No data was sent. Use --check for a one-time check.",
+                )
+            elif getattr(config, "offline", False):
+                result = mechanic.recall_preview(
+                    args.name, "Offline mode is on. No data was sent."
+                )
+            elif getattr(config, "network", "allow") == "deny":
+                result = mechanic.recall_preview(
+                    args.name, "Network access is denied. No data was sent."
+                )
+            elif not info["ready"]:
+                result = mechanic.recall_preview(args.name, info["reason"])
+            else:
+                if not getattr(args, "yes", False):
+                    if as_json or not sys.stdin.isatty():
+                        ui.error(
+                            "the online recall check needs approval; rerun with --yes "
+                            "in a non-interactive shell"
+                        )
+                        return 2
+                    approved = ui.ask(
+                        "  Send this one-time check to "
+                        + info["agency"]
+                        + "? [y/N] "
+                    ).strip().lower() in ("y", "yes")
+                    if not approved:
+                        ui.info("No data was sent.")
+                        return 0
+                result = mechanic.check_recalls(
+                    args.name, consent=True, allow_network=True
+                )
+            if as_json:
+                print(json.dumps(result, indent=2))
+            else:
+                print(format_recall(result))
+            return 0
+        if action == "sources":
+            rows = manual_sources(args.kind, args.make) if args.kind else manual_sources()
+            if as_json:
+                print(json.dumps(rows, indent=2))
+                return 0
+            if not rows:
+                ui.info("no manual lookup sources for that kind")
+            for row in rows:
+                print(f"  {row['label']}: {row['url']}")
+            return 0
+        if action == "knowledge":
+            rows = source_rows()
+            payload = {
+                "count": len(rows),
+                "publishers": sorted({row["publisher"] for row in rows}),
+                "sources": rows,
+            }
+            if as_json:
+                print(json.dumps(payload, indent=2))
+                return 0
+            for row in rows:
+                print(f"  {row['publisher']} — {row['title']}: {row['url']}")
+            ui.info(f"{len(rows)} verified source(s); review before accepting lessons")
+            return 0
+        if action == "train":
+            if not getattr(config, "memory", True):
+                ui.error("memory is disabled; enable memory before training")
+                return 1
+            memory_dir = str(getattr(config, "memory_dir", ".offgrid") or ".offgrid")
+            result = train(
+                workspace.root / memory_dir / "memory.db",
+                accept=bool(getattr(args, "accept_training", False)),
+            )
+            if as_json:
+                print(json.dumps(result, indent=2))
+                return 0
+            ui.ok(
+                f"added {result['stored']} new mechanic lesson(s); "
+                f"{result['pending']} pending from {result['sources']} verified source(s)"
+            )
+            if result["accepted"]:
+                ui.warn("the lessons were accepted without review")
+            else:
+                ui.info(
+                    f"{result['pending']} pending lesson(s) in Training; "
+                    "review and accept them before they enter recall"
+                )
+            return 0
+        ui.error(f"unknown mechanic action {action!r}")
+        return 2
+    except (KnowledgeError, MechanicError, OSError) as exc:
+        ui.error(str(exc))
+        return 1
+
+
+def cmd_signals(args: argparse.Namespace) -> int:
+    config, ui, workspace = prepare(args)
+    from .signals import SignalBridge
+
+    bridge = SignalBridge(workspace.root, config, log=ui.info)
+    action = (args.action or "status").lower()
+    as_json = bool(getattr(args, "json", False))
+
+    def confirm(message: str) -> bool:
+        if getattr(args, "yes", False):
+            return True
+        if not sys.stdin.isatty():
+            ui.error("this IR transmission needs approval; rerun with --yes in a non-interactive shell")
+            return False
+        return ui.ask(f"  {message} [y/N] ").strip().lower() in ("", "y", "yes")
+
+    if action == "status":
+        if as_json:
+            print(json.dumps(bridge.status_data(), indent=2))
+        else:
+            print(bridge.status_text())
+        return 0
+    if action == "info":
+        result = bridge.info()
+    elif action == "read":
+        result = bridge.read(args.target, args.seconds)
+    elif action == "scan":
+        try:
+            frequency = int(args.target)
+        except (TypeError, ValueError):
+            ui.error("usage: offgrid signals scan FREQUENCY_HZ [--seconds N]")
+            return 2
+        result = bridge.scan_subghz(frequency, args.seconds)
+    elif action == "ir-send":
+        if not args.target or not args.address or not args.ir_command:
+            ui.error("usage: offgrid signals ir-send PROTOCOL ADDRESS COMMAND [--yes]")
+            return 2
+        result = bridge.send_ir(
+            args.target,
+            args.address,
+            args.ir_command,
+            confirm=confirm,
+        )
+    else:
+        ui.error(f"unknown signal action {action!r}")
+        return 2
+    if as_json:
+        print(json.dumps(result.as_dict(), indent=2))
+    else:
+        print(result.text or result.detail or "(no output)")
+    return 0 if result.ok else 1
 
 
 def cmd_config(args: argparse.Namespace) -> int:
@@ -1807,6 +3806,73 @@ def cmd_library(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_images(args: argparse.Namespace) -> int:
+    config, ui, workspace = prepare(args)
+    from .imagecli import run_images
+
+    return run_images(args, ui, workspace)
+
+
+def cmd_research(args: argparse.Namespace) -> int:
+    config, ui, workspace = prepare(args)
+    from .research import ResearchError, ResearchService
+
+    query = " ".join(getattr(args, "query", []) or []).strip()
+    if not query:
+        ui.error("research what? give a topic, e.g. offgrid research \"solar panel maintenance\" --online")
+        return 2
+    if not config.research_online:
+        ui.error("online research is disabled; pass --online (or set research_online in the config)")
+        return 2
+    service = ResearchService(workspace.root, config, log=ui.info)
+    try:
+        report = service.investigate(query, limit=args.limit, source_ids=args.source)
+    except ResearchError as exc:
+        ui.error(str(exc))
+        return 2
+    if not report.items:
+        if getattr(args, "json", False):
+            print(json.dumps(report.as_dict(), indent=2))
+        else:
+            print(report.render())
+        return 1
+
+    if getattr(args, "json", False) and not args.save:
+        print(json.dumps(report.as_dict(), indent=2))
+        return 0
+
+    if not getattr(args, "json", False):
+        print(report.render())
+
+    selected = list(getattr(args, "save", []) or [])
+    if not selected:
+        if not sys.stdin.isatty():
+            ui.info("nothing saved; rerun with --save 1 3 or --save <id> to choose offline copies")
+            return 0
+        print()
+        answer = ui.ask("  save which? [a]ll / [n]one / numbers or ids: ").strip()
+        if answer.lower() in ("", "n", "none", "no", "/quit"):
+            ui.info("nothing saved")
+            return 0
+        selected = [answer]
+
+    result = service.save(
+        report,
+        selected,
+        confirm=lambda _message: True,
+        category=args.category,
+    )
+    if getattr(args, "json", False):
+        print(json.dumps({"report": report.as_dict(), "save": result.as_dict()}, indent=2))
+    else:
+        if result.ok:
+            ui.ok(f"saved {len(result.saved)} research source(s) for offline use")
+            print(result.text())
+        else:
+            ui.error(result.text())
+    return 0 if result.ok else 1
+
+
 def cmd_council(args: argparse.Namespace) -> int:
     config, ui, _workspace = prepare(args)
     from .council import Council, CouncilUnavailable
@@ -1947,6 +4013,11 @@ def cmd_fleet(args: argparse.Namespace) -> int:
         return 0 if fleet.remove(terms[0]) else 1
 
     if action == "ping":
+        if getattr(args, "awake", False):
+            if not fleet.peers:
+                return 1
+            wait = float(getattr(args, "timeout", 1.0) or 1.0)
+            return 0 if fleet.any_awake(timeout=max(0.1, wait)) else 1
         if not fleet.peers:
             if as_json:
                 print(
@@ -1962,7 +4033,11 @@ def cmd_fleet(args: argparse.Namespace) -> int:
             else:
                 ui.info("no peers configured yet")
             return 1
-        peers = fleet.ping_all()
+        try:
+            wait = max(0.1, float(getattr(args, "timeout", 3.0) or 3.0))
+        except (TypeError, ValueError):
+            wait = 3.0
+        peers = fleet.ping_all(timeout=wait)
         if as_json:
             results = [
                 _fleet_peer_json(
@@ -2209,7 +4284,14 @@ def cmd_fleet(args: argparse.Namespace) -> int:
                 "non-destructive shell commands in this workspace"
             )
         ui.info(f"  info:   http://{address}:{port}/fleet/info")
-        ui.info(f"  add:    offgrid fleet add <name> http://{address}:{port} --token {token}")
+        if getattr(args, "no_token_hint", False):
+            ui.info(
+                "  token:  kept in .offgrid/fleet-token (not printed; the phone already has it)"
+            )
+        else:
+            ui.info(
+                f"  add:    offgrid fleet add <name> http://{address}:{port} --token {token}"
+            )
         ui.info("  ctrl-c to stop")
         try:
             while True:
@@ -2422,11 +4504,112 @@ def _security_service_remove(ui: UI, workspace: Workspace, args: argparse.Namesp
     return 0
 
 
+def _security_sentinel(config: Config, ui: UI, workspace: Workspace, args: argparse.Namespace) -> int:
+    """Show or administer the runtime immune system."""
+    from . import immune, private
+
+    sentinel = immune.sentinel_for(workspace.root)
+    block = str(getattr(args, "block", "") or "").strip()
+    unblock = str(getattr(args, "unblock", "") or "").strip()
+    if block and unblock:
+        ui.error("--block and --unblock cannot be used together")
+        return 2
+    if block:
+        try:
+            result = sentinel.block(block, seconds=3600, reason="manual block")
+        except ValueError as exc:
+            ui.error(str(exc))
+            return 2
+        if args.json:
+            print(json.dumps(result, indent=2))
+        else:
+            ui.ok(
+                f"blocked {result['source']} until {result['until']} "
+                f"({result['seconds']}s, application layer)"
+            )
+        return 0
+    if unblock:
+        try:
+            removed = sentinel.unblock(unblock)
+        except ValueError as exc:
+            ui.error(str(exc))
+            return 2
+        if args.json:
+            print(json.dumps({"source": unblock, "removed": removed}, indent=2))
+        elif removed:
+            ui.ok(f"unblocked {unblock}")
+        else:
+            ui.info(f"no active block for {unblock}")
+        return 0
+
+    try:
+        limit = max(1, min(int(getattr(args, "limit", 20) or 20), 500))
+    except (TypeError, ValueError):
+        limit = 20
+    report = sentinel.snapshot(limit=limit)
+    export = str(getattr(args, "export", "") or "").strip()
+    if export:
+        path = Path(export).expanduser()
+        try:
+            payload = sentinel.export_report()
+            private.write_private_text(
+                path, json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+            )
+        except OSError as exc:
+            ui.error(f"could not write {path}: {exc}")
+            return 1
+        if not args.json:
+            ui.ok(f"evidence report written to {path}")
+    if args.json:
+        print(json.dumps(report, indent=2))
+        return 0
+
+    print()
+    print(
+        f"  runtime immunity  {report['events_recorded']} event(s), "
+        f"{report['alerts_recorded']} alert(s)"
+    )
+    print(f"  evidence          {report['state_dir'] or '(in-memory only)'}")
+    blocks = report["active_blocks"]
+    print(f"  active blocks     {len(blocks)}")
+    for item in blocks[:limit]:
+        print(
+            f"    {item['source']:<24} until {item['blocked_until']}  "
+            f"risk={item.get('risk', 0)}  {item.get('reason', '')}"
+        )
+    alerts = report["alerts"]
+    if alerts:
+        print("  recent alerts")
+        for item in reversed(alerts[-min(limit, 10) :]):
+            print(
+                f"    {item.get('ts', '?')}  {item.get('severity', '?'):<7} "
+                f"{item.get('reason', '?'):<26} {item.get('source', '?')} "
+                f"({item.get('service', '?')}, {item.get('action', '?')})"
+            )
+    offenders = report["offenders"]
+    if offenders:
+        print("  tracked sources")
+        for item in offenders[:min(limit, 10)]:
+            print(
+                f"    {item.get('source', '?'):<24} risk={item.get('risk', 0):>3} "
+                f"events={item.get('events', 0):<4} "
+                f"auth={item.get('auth_failures', 0):<3} "
+                f"probes={item.get('probes', 0):<3} "
+                f"blocks={item.get('blocks', 0)}"
+            )
+    if not alerts and not offenders:
+        ui.info("no runtime events yet; Studio, phone, fleet, sync and setup feed this log")
+    print()
+    return 0
+
+
 def cmd_security(args: argparse.Namespace) -> int:
     config, ui, workspace = prepare(args)
     from . import audit, netmap, vault
 
     action = (args.action or "review").lower()
+    if action == "sentinel":
+        return _security_sentinel(config, ui, workspace, args)
     if action == "plan":
         print(vault.plan())
         return 0
@@ -2613,10 +4796,512 @@ def cmd_security(args: argparse.Namespace) -> int:
 
 def cmd_protect(args: argparse.Namespace) -> int:
     config, ui, workspace = prepare(args)
+    from . import install_transaction as install_transaction_module
     from . import primary as primary_module
+    from . import recovery as recovery_module
 
     sign_key_arg = getattr(args, "sign_key", "") or ""
     signing_key_path = Path(sign_key_arg).expanduser() if sign_key_arg else None
+    asset_source_arg = getattr(args, "asset_source", "") or ""
+    asset_source = (
+        Path(asset_source_arg).expanduser() if asset_source_arg else None
+    )
+    confirm = bool(getattr(args, "confirm", False))
+    expect_plan = str(getattr(args, "expect_plan", "") or "").strip()
+    verify_archive = getattr(args, "verify_archive", None)
+    recover_archive = getattr(args, "recover_archive", None)
+    recovery_status = getattr(args, "recovery_status", None)
+    recover_latest = getattr(args, "recover_latest", None)
+    quarantine_status = getattr(args, "quarantine_status", None)
+    quarantine_cleanup = getattr(args, "quarantine_cleanup", None)
+    journal_status = getattr(args, "journal_status", None)
+    quarantine_journal = getattr(args, "quarantine_journal", None)
+    storage_cleanup = getattr(args, "storage_cleanup", None)
+
+    if verify_archive is not None:
+        if not str(verify_archive).strip():
+            ui.error("--verify requires a recovery archive path")
+            return 2
+        # Keep verification read-only. --backup and --out could write if the
+        # verification branch ever fell through, so reject them. --sign-key and
+        # --model-out cannot write without --backup/--restore, so leave them
+        # ignored rather than making every harmless combination an error.
+        conflicts = []
+        if getattr(args, "backup", []):
+            conflicts.append("--backup")
+        if getattr(args, "out", ""):
+            conflicts.append("--out")
+        if conflicts:
+            ui.error(
+                "--verify cannot be combined with "
+                + " or ".join(conflicts)
+                + "; verification is read-only"
+            )
+            return 2
+        try:
+            report = recovery_module.verify_recovery_archive(
+                Path(verify_archive).expanduser()
+            )
+        except (recovery_module.RecoveryError, OSError) as exc:
+            ui.error(str(exc))
+            return 1
+        if args.json:
+            print(json.dumps(report.as_dict(), indent=2))
+        else:
+            ui.ok(f"recovery archive verified: {report.path}")
+            ui.info(f"  version: {report.version}")
+            ui.info(f"  install: {report.install_id}")
+            ui.info(f"  files: {report.files} ({report.bytes} bytes)")
+            if report.config_sanitized:
+                ui.info("  config.json is present and sanitized")
+        return 0
+
+    if journal_status is not None:
+        if not str(journal_status).strip():
+            ui.error("--journal-status requires an install destination")
+            return 2
+        conflicts = []
+        if getattr(args, "backup", []):
+            conflicts.append("--backup")
+        if getattr(args, "out", ""):
+            conflicts.append("--out")
+        if conflicts:
+            ui.error(
+                "--journal-status cannot be combined with "
+                + " or ".join(conflicts)
+                + "; journal inspection is read-only"
+            )
+            return 2
+        try:
+            status = install_transaction_module.recovery_journal_status(
+                Path(journal_status).expanduser()
+            )
+        except (install_transaction_module.InstallError, OSError) as exc:
+            ui.error(str(exc))
+            return 1
+        if args.json:
+            print(json.dumps(status, indent=2))
+        else:
+            ui.info(f"install journal for {status['destination']}")
+            if not status["present"]:
+                ui.info("  no pending journal")
+            elif status["valid"]:
+                ui.ok(
+                    f"  valid {status['kind']} journal, status "
+                    f"{status['status']}, generation {status['generation']}"
+                )
+                ui.info(f"  source: {status['source']}")
+                if status.get("action"):
+                    ui.info(f"  next recovery action: {status['action']}")
+            else:
+                ui.error(f"  journal cannot be reconciled: {status['error']}")
+            if status["active"]:
+                ui.warn("  another install currently holds the destination lock")
+            for event in status["audit"]:
+                ui.info(
+                    f"  audit {event.get('at', '')}: {event.get('event', '')} "
+                    f"{event.get('status', '')} {event.get('detail', '')}".rstrip()
+                )
+        return 0 if status["valid"] or not status["present"] else 1
+
+    if quarantine_journal is not None:
+        if not str(quarantine_journal).strip():
+            ui.error("--quarantine-journal requires an install destination")
+            return 2
+        conflicts = []
+        if getattr(args, "backup", []):
+            conflicts.append("--backup")
+        if sign_key_arg:
+            conflicts.append("--sign-key")
+        if getattr(args, "out", ""):
+            conflicts.append("--out")
+        if getattr(args, "model_out", ""):
+            conflicts.append("--model-out")
+        if conflicts:
+            ui.error(
+                "--quarantine-journal cannot be combined with "
+                + " or ".join(conflicts)
+            )
+            return 2
+        apply_journal = bool(getattr(args, "apply", False)) and not bool(
+            getattr(args, "dry_run", False)
+        )
+        if apply_journal and not confirm:
+            ui.error(
+                "--quarantine-journal --apply requires --confirm; this moves "
+                "the journal aside and unblocks the next install"
+            )
+            return 2
+        try:
+            report = install_transaction_module.quarantine_recovery_journal(
+                Path(quarantine_journal).expanduser(),
+                apply=apply_journal,
+                reason=str(getattr(args, "journal_reason", "") or ""),
+            )
+        except (install_transaction_module.InstallError, OSError) as exc:
+            ui.error(str(exc))
+            return 1
+        if args.json:
+            print(json.dumps(report, indent=2))
+        else:
+            action = "quarantined" if report["quarantined"] else "would quarantine"
+            ui.info(f"{action} {report['journal']} for {report['destination']}")
+            ui.info(f"  target: {report['quarantine']}")
+            ui.info(f"  files: {len(report['files'])}, bytes: {report['bytes']}")
+            if report["error"]:
+                ui.warn(f"  journal issue: {report['error']}")
+            if not report["quarantined"]:
+                ui.info("  nothing was changed; add --apply --confirm to move it")
+        return 0
+
+    if recovery_status is not None:
+        if not str(recovery_status).strip():
+            ui.error("--recovery-status requires an install destination")
+            return 2
+        conflicts = []
+        if getattr(args, "backup", []):
+            conflicts.append("--backup")
+        if getattr(args, "out", ""):
+            conflicts.append("--out")
+        if conflicts:
+            ui.error(
+                "--recovery-status cannot be combined with "
+                + " or ".join(conflicts)
+                + "; inventory is read-only"
+            )
+            return 2
+        try:
+            inventory = install_transaction_module.recovery_inventory(
+                Path(recovery_status).expanduser(), confirm=confirm
+            )
+        except (install_transaction_module.InstallError, OSError) as exc:
+            ui.error(str(exc))
+            return 1
+        if args.json:
+            print(json.dumps(inventory.as_dict(), indent=2))
+        else:
+            ui.info(f"recovery archive inventory for {inventory.destination}")
+            for archive in inventory.archives:
+                label = (
+                    "legacy archive"
+                    if archive.generation == 0
+                    else f"generation {archive.generation}"
+                )
+                if archive.ready:
+                    ui.ok(f"  {label}: restore-ready")
+                elif archive.valid:
+                    ui.warn(
+                        f"  {label}: valid, not restore-ready: "
+                        f"{archive.readiness.reason}"
+                    )
+                else:
+                    ui.error(
+                        f"  {label}: invalid: {archive.readiness.reason}"
+                    )
+                ui.info(f"    path: {archive.path}")
+            if inventory.latest_valid:
+                ui.info(f"  latest valid: {inventory.latest_valid}")
+            if inventory.ready:
+                ui.ok(f"  restore-ready: yes ({inventory.reason})")
+            else:
+                ui.error(f"  restore-ready: no ({inventory.reason})")
+        return 0 if inventory.ready else 1
+
+    if recover_latest is not None:
+        if not str(recover_latest).strip():
+            ui.error("--recover-latest requires an install destination")
+            return 2
+        if (
+            getattr(args, "backup", [])
+            or sign_key_arg
+            or getattr(args, "model_out", "")
+            or getattr(args, "out", "")
+        ):
+            ui.error(
+                "--recover-latest cannot be combined with --backup, "
+                "--sign-key, --model-out or --out"
+            )
+            return 2
+        if getattr(args, "dry_run", False):
+            try:
+                inventory = install_transaction_module.recovery_inventory(
+                    Path(recover_latest).expanduser()
+                )
+            except (install_transaction_module.InstallError, OSError) as exc:
+                ui.error(str(exc))
+                return 1
+            if inventory.latest_valid is None:
+                ui.error(
+                    f"no valid recovery archive for {inventory.destination}: "
+                    f"{inventory.reason}"
+                )
+                return 1
+            plan = recovery_module.recovery_restore_plan(
+                inventory.latest_valid,
+                inventory.destination,
+                asset_source=asset_source,
+                confirm=confirm,
+            )
+            selection = _recovery_latest_selection(inventory)
+            if args.json:
+                payload = plan.as_dict()
+                payload["selection"] = selection
+                print(json.dumps(payload, indent=2))
+            else:
+                _print_restore_plan(plan, ui)
+                ui.info(
+                    "  selected latest valid generation: "
+                    f"{selection['generation']} ({selection['archive']})"
+                )
+                for skipped in selection["skipped"]:
+                    ui.warn(
+                        f"    skipped generation {skipped['generation']}: "
+                        f"{skipped['reason']}"
+                    )
+            return 0 if plan.ready else 1
+        try:
+            restored = install_transaction_module.restore_latest_recovery_archive(
+                Path(recover_latest).expanduser(),
+                force=bool(args.force),
+                asset_source=asset_source,
+                confirm=confirm,
+                expect_plan=expect_plan or None,
+            )
+        except (
+            install_transaction_module.InstallError,
+            recovery_module.RecoveryError,
+            OSError,
+        ) as exc:
+            ui.error(str(exc))
+            return 1
+        if args.json:
+            print(json.dumps(restored.as_dict(), indent=2))
+        else:
+            _print_restored_recovery(
+                restored,
+                ui,
+                "restored the latest valid recovery archive to",
+            )
+        return 0
+
+    if quarantine_status is not None:
+        if not str(quarantine_status).strip():
+            ui.error("--quarantine-status requires an install destination")
+            return 2
+        conflicts = []
+        if getattr(args, "backup", []):
+            conflicts.append("--backup")
+        if getattr(args, "out", ""):
+            conflicts.append("--out")
+        if conflicts:
+            ui.error(
+                "--quarantine-status cannot be combined with "
+                + " or ".join(conflicts)
+                + "; inventory is read-only"
+            )
+            return 2
+        try:
+            inventory = install_transaction_module.quarantine_inventory(
+                Path(quarantine_status).expanduser()
+            )
+        except (install_transaction_module.InstallError, OSError) as exc:
+            ui.error(str(exc))
+            return 1
+        if args.json:
+            print(json.dumps(inventory.as_dict(), indent=2))
+        else:
+            ui.info(f"quarantine inventory for {inventory.destination}")
+            if not inventory.quarantines:
+                ui.info("  no quarantines retained")
+            for record in inventory.quarantines:
+                label = "latest" if record.latest else record.retention
+                ui.info(
+                    f"  {record.transaction_id}: {label}, "
+                    f"{record.age_days:.1f} days old, {record.bytes} bytes"
+                )
+                ui.info(f"    reason: {record.reason}")
+                if record.path:
+                    ui.info(f"    tree: {record.path}")
+                if record.state_dir:
+                    ui.info(f"    state: {record.state_dir}")
+                if record.metadata_path:
+                    ui.info(f"    metadata: {record.metadata_path}")
+                if record.error:
+                    ui.warn(f"    warning: {record.error}")
+            for error in inventory.errors:
+                ui.error(f"  warning: {error}")
+        return 0 if inventory.ok else 1
+
+    if quarantine_cleanup is not None:
+        if not str(quarantine_cleanup).strip():
+            ui.error("--quarantine-cleanup requires an install destination")
+            return 2
+        conflicts = []
+        if getattr(args, "backup", []):
+            conflicts.append("--backup")
+        if sign_key_arg:
+            conflicts.append("--sign-key")
+        if getattr(args, "out", ""):
+            conflicts.append("--out")
+        if getattr(args, "model_out", ""):
+            conflicts.append("--model-out")
+        if conflicts:
+            ui.error(
+                "--quarantine-cleanup cannot be combined with "
+                + " or ".join(conflicts)
+            )
+            return 2
+        max_age_days = getattr(args, "max_age_days", 30.0)
+        if max_age_days <= 0:
+            ui.error("--max-age-days must be greater than zero")
+            return 2
+        dry_run = not bool(getattr(args, "apply", False)) or bool(
+            getattr(args, "dry_run", False)
+        )
+        try:
+            report = install_transaction_module.prune_quarantines(
+                Path(quarantine_cleanup).expanduser(),
+                max_age_days=max_age_days,
+                dry_run=dry_run,
+            )
+        except (install_transaction_module.InstallError, ValueError, OSError) as exc:
+            ui.error(str(exc))
+            return 1
+        if args.json:
+            print(json.dumps(report.as_dict(), indent=2))
+        else:
+            action = "planned" if report.dry_run else "applied"
+            ui.info(f"quarantine cleanup {action} for {report.destination}")
+            ui.info(
+                f"  keep newest {report.keep}; age limit "
+                f"{report.max_age_days:g} day(s)"
+            )
+            for path in report.pruned:
+                ui.info(f"  {'would remove' if report.dry_run else 'removed'}: {path}")
+            for path in report.kept:
+                ui.info(f"  keep: {path}")
+            for path in report.metadata_retained:
+                ui.info(f"  metadata retained: {path}")
+            if not report.pruned:
+                ui.info("  nothing to prune")
+            for error in report.errors:
+                ui.error(f"  warning: {error}")
+        return 0 if report.ok else 1
+
+    if storage_cleanup is not None:
+        if not str(storage_cleanup).strip():
+            ui.error("--cleanup requires an install destination")
+            return 2
+        conflicts = []
+        if getattr(args, "backup", []):
+            conflicts.append("--backup")
+        if sign_key_arg:
+            conflicts.append("--sign-key")
+        if getattr(args, "out", ""):
+            conflicts.append("--out")
+        if getattr(args, "model_out", ""):
+            conflicts.append("--model-out")
+        if getattr(args, "force", False):
+            conflicts.append("--force")
+        if conflicts:
+            ui.error(
+                "--cleanup cannot be combined with "
+                + " or ".join(conflicts)
+                + "; cleanup is read-only"
+            )
+            return 2
+        max_age_days = getattr(args, "max_age_days", 30.0)
+        if max_age_days <= 0:
+            ui.error("--max-age-days must be greater than zero")
+            return 2
+        max_size_mb = getattr(args, "max_size_mb", 1024.0)
+        if max_size_mb <= 0:
+            ui.error("--max-size-mb must be greater than zero")
+            return 2
+        max_size_bytes = int(max_size_mb * 1024 * 1024)
+        if max_size_bytes < 1:
+            ui.error("--max-size-mb is too small")
+            return 2
+        try:
+            report = install_transaction_module.storage_cleanup(
+                Path(storage_cleanup).expanduser(),
+                max_age_days=max_age_days,
+                max_size_bytes=max_size_bytes,
+            )
+        except (
+            install_transaction_module.InstallError,
+            ValueError,
+            OSError,
+        ) as exc:
+            ui.error(str(exc))
+            return 1
+        if args.json:
+            print(json.dumps(report.as_dict(), indent=2))
+        else:
+            ui.info(f"storage cleanup dry run for {report.destination}")
+            ui.info(
+                f"  limits: older than {report.max_age_days:g} day(s); "
+                f"at most {report.max_size_bytes} bytes selected"
+            )
+            for item in report.candidates:
+                ui.info(
+                    f"  would remove ({item.kind}, {item.bytes} bytes): "
+                    f"{item.path}"
+                )
+            for item in report.preserved:
+                ui.info(
+                    f"  keep ({item.kind}, {item.reason}): {item.path}"
+                )
+            if report.candidates:
+                ui.ok(
+                    f"  reclaimable: {report.reclaimable_bytes} bytes; "
+                    "nothing was changed"
+                )
+            else:
+                ui.info("  nothing to remove; nothing was changed")
+            for error in report.errors:
+                ui.error(f"  warning: {error}")
+        return 0 if report.ok else 1
+
+    if recover_archive is not None:
+        if not str(recover_archive).strip():
+            ui.error("--recover requires a recovery archive path")
+            return 2
+        if getattr(args, "backup", []) or sign_key_arg or getattr(args, "model_out", ""):
+            ui.error("--recover cannot be combined with --backup, --sign-key or --model-out")
+            return 2
+        destination = Path(args.out).expanduser() if args.out else None
+        if getattr(args, "dry_run", False):
+            plan = recovery_module.recovery_restore_plan(
+                Path(recover_archive).expanduser(),
+                destination,
+                asset_source=asset_source,
+                confirm=confirm,
+            )
+            if args.json:
+                print(json.dumps(plan.as_dict(), indent=2))
+            else:
+                _print_restore_plan(plan, ui)
+            return 0 if plan.ready else 1
+        try:
+            restored = recovery_module.restore_recovery_archive(
+                Path(recover_archive).expanduser(),
+                destination,
+                force=bool(args.force),
+                asset_source=asset_source,
+                confirm=confirm,
+                expect_plan=expect_plan or None,
+            )
+        except (recovery_module.RecoveryError, OSError) as exc:
+            ui.error(str(exc))
+            return 1
+        if args.json:
+            print(json.dumps(restored.as_dict(), indent=2))
+        else:
+            _print_restored_recovery(
+                restored, ui, "restored a verified recovery archive to"
+            )
+        return 0
 
     if getattr(args, "check", False):
         max_age_days = getattr(args, "max_age_days", 30.0)
@@ -2836,7 +5521,7 @@ def _full_bundle_wizard(ui: UI, workspace_root: Optional[Path] = None) -> int:
     if destination.exists():
         ui.error(f"{destination} already exists; choose another folder")
         return 1
-    model = input("  model [7b] (3b/7b/14b/35b/80b): ").strip().lower() or "7b"
+    model = input("  model [7b] (3b/7b/12b/14b/35b/80b): ").strip().lower() or "7b"
     if model not in fullbundle.MODELS:
         ui.error(f"unknown model '{model}'; choose from: {', '.join(fullbundle.MODELS)}")
         return 2
@@ -3077,6 +5762,177 @@ def cmd_distribute(args: argparse.Namespace) -> int:
 
     if args.json:
         print(json.dumps(payload, indent=2))
+    return 0
+
+
+def cmd_easy(args: argparse.Namespace) -> int:
+    config, ui, workspace = prepare(args)
+    host = str(getattr(args, "host", "127.0.0.1") or "127.0.0.1")
+    if host.lower() not in ("127.0.0.1", "localhost", "::1"):
+        ui.error("setup must stay on this computer; use 127.0.0.1")
+        return 2
+    try:
+        port = int(getattr(args, "port", 8099))
+    except (TypeError, ValueError):
+        ui.error("port must be a whole number")
+        return 2
+    if not 0 <= port <= 65535:
+        ui.error("port must be between 0 and 65535")
+        return 2
+    config.color = False
+    config.speak = False
+    from .easy import run_easy
+
+    return run_easy(
+        config,
+        workspace.root,
+        host=host,
+        port=port,
+        open_browser=not bool(getattr(args, "no_open", False)),
+        allow_disk_model=bool(getattr(args, "allow_disk_model", False)),
+    )
+
+
+def cmd_studio(args: argparse.Namespace) -> int:
+    config, ui, workspace = prepare(args)
+    host = str(getattr(args, "host", "127.0.0.1") or "127.0.0.1")
+    access_key = (
+        str(getattr(args, "access_key", "") or "")
+        or str(os.environ.get("OFFGRID_STUDIO_KEY", ""))
+    ).strip()
+    access_key_file = (
+        str(getattr(args, "access_key_file", "") or "")
+        or str(os.environ.get("OFFGRID_STUDIO_KEY_FILE", ""))
+    ).strip()
+    if access_key and access_key_file:
+        ui.error("use either --access-key or --access-key-file, not both")
+        return 2
+    loopback = host.lower() in ("127.0.0.1", "localhost", "::1")
+    from .studio import (
+        StudioChatRunner,
+        StudioError,
+        StudioRunner,
+        StudioServer,
+        load_access_key_file,
+    )
+
+    if access_key_file:
+        try:
+            access_key = load_access_key_file(access_key_file)
+        except StudioError as exc:
+            ui.error(str(exc))
+            return 2
+    if not loopback and not access_key:
+        if sys.stdin is not None and sys.stdin.isatty():
+            try:
+                access_key = getpass.getpass("Studio access key (hidden): ").strip()
+            except (EOFError, KeyboardInterrupt, OSError):
+                access_key = ""
+            if not access_key:
+                ui.error(
+                    "an access key is required for a non-loopback Studio; use "
+                    "--access-key-file or enter one at the prompt"
+                )
+                return 2
+        else:
+            ui.error(
+                "refusing to bind Studio on a non-loopback interface without "
+                "--access-key or --access-key-file"
+            )
+            return 2
+    try:
+        port = int(getattr(args, "port", 8099))
+    except (TypeError, ValueError):
+        ui.error("port must be a whole number")
+        return 2
+    if not 0 <= port <= 65535:
+        ui.error("port must be between 0 and 65535")
+        return 2
+
+    session_file = str(getattr(args, "session_file", "") or "").strip()
+    session_path = None
+    if session_file:
+        candidate = Path(session_file).expanduser()
+        if not candidate.is_absolute():
+            candidate = Path(workspace.root) / candidate
+        session_path = candidate
+    session_options: Dict[str, float] = {}
+    session_idle = getattr(args, "session_idle_seconds", None)
+    if session_idle is not None:
+        if not math.isfinite(session_idle) or session_idle <= 0:
+            ui.error("session idle seconds must be a positive number")
+            return 2
+        session_options["session_idle_seconds"] = float(session_idle)
+    session_ttl = getattr(args, "session_ttl_seconds", None)
+    if session_ttl is not None:
+        if not math.isfinite(session_ttl) or session_ttl <= 0:
+            ui.error("session TTL seconds must be a positive number")
+            return 2
+        session_options["session_ttl_seconds"] = float(session_ttl)
+    if (
+        "session_idle_seconds" in session_options
+        and "session_ttl_seconds" in session_options
+        and session_options["session_ttl_seconds"]
+        < session_options["session_idle_seconds"]
+    ):
+        ui.error("session TTL seconds must be at least the idle seconds")
+        return 2
+
+    config.color = False
+    config.speak = False
+    if not getattr(args, "verbose", False) and not getattr(args, "quiet", False):
+        config.verbose = 1
+    ui.color = False
+
+    runner_class = (
+        StudioChatRunner if getattr(args, "chat_only", False) else StudioRunner
+    )
+    runner = runner_class(config, workspace)
+    try:
+        server = StudioServer(
+            host,
+            port,
+            runner,
+            api_key=access_key,
+            session_file=session_path,
+            **session_options,
+        )
+    except OSError as exc:
+        ui.error(f"cannot start Studio on {host}:{port}: {exc}")
+        return 1
+
+    info = runner.info()
+    print()
+    print(ui.paint("  OffGrid Studio", "\033[1m", "\033[35m"))
+    ui.info(f"workspace: {info['workspace']}")
+    ui.info(f"model: {info['model']} @ {info['endpoint']}")
+    if getattr(args, "chat_only", False):
+        ui.info("mode: chat only (hub and AI; no code tools)")
+    else:
+        ui.info(f"team: {len(info['agents'])} agent(s)")
+    print(f"  open: {server.url}")
+    if access_key:
+        ui.info("access key required: enter it on the Studio sign-in page")
+    ui.info("Ctrl+C stops Studio; the model server keeps running")
+
+    opened = False
+    if not getattr(args, "no_open", False) and sys.stdin.isatty():
+        try:
+            import webbrowser
+
+            opened = webbrowser.open(server.url)
+        except Exception:
+            opened = False
+    if opened:
+        ui.info("opened the browser")
+
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print()
+        ui.info("stopped Studio")
+    finally:
+        server.stop()
     return 0
 
 
@@ -3562,16 +6418,24 @@ COMMANDS = {
     "run": cmd_run,
     "chat": cmd_chat,
     "improve": cmd_improve,
+    "training": cmd_training,
     "maintain": cmd_maintain,
     "demo": cmd_demo,
     "doctor": cmd_doctor,
     "setup": cmd_setup,
     "models": cmd_models,
     "agents": cmd_agents,
+    "devices": cmd_devices,
+    "mechanic": cmd_mechanic,
+    "signals": cmd_signals,
+    "easy": cmd_easy,
+    "studio": cmd_studio,
     "config": cmd_config,
     "memory": cmd_memory,
     "lexicon": cmd_lexicon,
     "library": cmd_library,
+    "images": cmd_images,
+    "research": cmd_research,
     "council": cmd_council,
     "hardware": cmd_hardware,
     "fleet": cmd_fleet,

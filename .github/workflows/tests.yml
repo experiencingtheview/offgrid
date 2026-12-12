@@ -12,6 +12,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     name: Full test suite (Python ${{ matrix.python-version }})
@@ -21,8 +25,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # ubuntu-latest is 26.04, which has no Python 3.9 build.
+          # ubuntu-latest is 26.04, which has no Python 3.9/3.10 builds.
           - python-version: "3.9"
+            os: ubuntu-22.04
+          - python-version: "3.10"
             os: ubuntu-22.04
           - python-version: "3.12"
             os: ubuntu-latest
@@ -42,8 +48,59 @@ jobs:
           # which is unflagged from Node 22.13 and stable from 24. Pin it so the
           # runner image's default Node cannot silently drop the coverage.
           node-version: "24"
+      - name: Check the Studio browser scripts parse
+        run: |
+          node --check offgrid/web/offgrid-wall.js
+          node --check offgrid/web/offgrid-voice.js
+      - name: Run the Studio peer panel renderer test
+        run: node tests/offgrid_peers_panel.mjs
       - name: Run the badge worker tests
         run: node --test ci-badge/worker.test.js
+
+  rv-hub:
+    name: RV hub tests, browser auth and nginx TLS proxy
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Install nginx and OpenSSL
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nginx openssl
+          NGINX_BIN="$(command -v nginx || true)"
+          if [ -z "$NGINX_BIN" ]; then
+            NGINX_BIN=/usr/sbin/nginx
+          fi
+          test -x "$NGINX_BIN"
+          echo "RV_HUB_NGINX=$NGINX_BIN" >> "$GITHUB_ENV"
+      - name: Select Chrome for browser tests
+        run: |
+          CHROME_BIN="$(command -v google-chrome || command -v chromium || true)"
+          test -n "$CHROME_BIN"
+          echo "RV_HUB_BROWSER=$CHROME_BIN" >> "$GITHUB_ENV"
+      - name: Prove Chrome, nginx and OpenSSL are available
+        run: |
+          "$RV_HUB_BROWSER" --version
+          "$RV_HUB_NGINX" -v
+          openssl version
+      - name: Run the Studio recall browser test
+        run: node --test tests/studio_recall_browser.test.mjs
+      - name: Run the RV hub suite
+        working-directory: rv-hub
+        # One test file at a time: parallel headless Chrome starts can fail to
+        # open a DevTools port on a loaded shared runner.
+        run: |
+          node --experimental-websocket --test \
+            --test-concurrency=1 \
+            --test-skip-pattern="documented nginx server block"
+      - name: Run the documented nginx TLS proxy test
+        working-directory: rv-hub
+        run: node --experimental-websocket --test tests/nginx-proxy.test.mjs
 
   package:
     name: Installed wheel and portable bundle
@@ -56,10 +113,18 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Build the wheel and sdist
+      - name: Install pinned build tools
         run: |
-          python -m pip install --upgrade pip build
-          python -m build --outdir /tmp/offgrid-dist
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements/build.txt
+      - name: Build the sdist
+        run: python -m build --sdist --no-isolation --outdir /tmp/offgrid-dist
+      - name: Prove the wheel double-builds byte-identically and installs
+        run: python3 scripts/reproducible_wheel.py --repo . --outdir /tmp/offgrid-dist --install
+      - name: Prove the portable ZIP and .pyz are reproducible
+        run: python3 scripts/reproducible_portable.py --repo .
+      - name: Prove the full bundle is reproducible from pinned fixtures
+        run: python3 scripts/reproducible_fullbundle.py --repo .
       - name: Check wheel metadata (homepage, long description, license classifiers)
         run: |
           wheel="$(find /tmp/offgrid-dist -maxdepth 1 -name '*.whl' -print -quit)"
@@ -86,15 +151,133 @@ jobs:
               "README.md", "LICENSE", "pyproject.toml", "offgrid.pyz",
               "offgrid/cli.py", "OffGrid.sh", "OffGrid.bat",
               "launch/offgrid.sh", "launch/offgrid.bat",
-              "scripts/setup_usb.py",
+              "scripts/setup_usb.py", "scripts/termux_setup.sh",
+              "scripts/termux_hub.sh", "scripts/termux_battery.py",
+              "scripts/termux_charge.py", "docs/TERMUX_HUB.md",
           )
           for item in required:
               if not any(name.endswith(item) for name in names):
                   raise SystemExit("missing from installed-wheel bundle: " + item)
           print("installed-wheel bundle contains launchers, scripts and docs")
           PY
+      - name: Verify the install manifest inside the installed-wheel bundle
+        working-directory: /tmp/offgrid-work
+        run: |
+          /tmp/offgrid-venv/bin/python - <<'PY'
+          from offgrid.install_manifest import verify_zip
+
+          report = verify_zip("/tmp/offgrid-portable.zip")
+          if not report.ok:
+              raise SystemExit(
+                  "installed-wheel bundle manifest failed:\n"
+                  + "\n".join(report.errors)
+              )
+          print(
+              f"installed-wheel bundle manifest verified: "
+              f"{report.checked_files} files, {report.checked_bytes} bytes"
+          )
+          PY
+      - name: Upload the portable release zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: offgrid-portable-zip
+          path: /tmp/offgrid-portable.zip
+          if-no-files-found: error
+          retention-days: 7
       - name: Run the portable app
         run: python /tmp/offgrid-portable.pyz --version
+
+  windows_runtime_archive:
+    name: Pinned Windows runtime archive
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+      - name: Fetch and verify the pinned Windows runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          url_base="$(grep -oE 'https://github\.com/astral-sh/python-build-standalone/releases/download/20261110/cpython-[^"]*-install_only\.tar\.gz' launch/bootstrap.ps1 | head -1)"
+          test -n "$url_base"
+          url="${url_base/\$Triple/x86_64-pc-windows-msvc}"
+          sha="$(grep -oE '[0-9a-f]{64}' launch/bootstrap.ps1 | sed -n '2p')"
+          test "${#sha}" -eq 64
+          mkdir -p "$RUNNER_TEMP/windows-python-runtime"
+          curl -fsSL --retry 3 --retry-all-errors \
+            -o "$RUNNER_TEMP/windows-python-runtime/python-runtime.tar.gz" "$url"
+          echo "$sha  $RUNNER_TEMP/windows-python-runtime/python-runtime.tar.gz" | sha256sum -c -
+      - name: Upload the runtime archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-python-runtime
+          path: ${{ runner.temp }}/windows-python-runtime/python-runtime.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
+  portable_easy_bootstrap:
+    name: Portable release setup on ${{ matrix.os }}
+    needs: [package, windows_runtime_archive]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            launcher: linux
+          - os: macos-latest
+            launcher: macos
+          - os: windows-latest
+            launcher: windows
+    env:
+      # The setup route exits before installation; these also keep any
+      # accidental model-server start away from the model and weights.
+      OFFGRID_ENDPOINT: http://127.0.0.1:1/v1
+      OFFGRID_NO_SERVER: "1"
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+      - name: Download the portable release zip
+        uses: actions/download-artifact@v4
+        with:
+          name: offgrid-portable-zip
+          path: ${{ runner.temp }}/offgrid-portable
+      - name: Ensure unzip is available
+        if: runner.os == 'Linux'
+        run: command -v unzip || (sudo apt-get update && sudo apt-get install -y unzip)
+      # Extract with the platform's normal tool, check the layout and the Unix
+      # execute bits, then run the extracted launcher with Python hidden. The
+      # setup page must reach needs-model; nothing clicks install.
+      - name: Extract, verify and run the release zip
+        if: runner.os != 'Windows'
+        env:
+          PORTABLE_ZIP: ${{ runner.temp }}/offgrid-portable/offgrid-portable.zip
+        run: ./tests/portable_zip_smoke.sh "$PORTABLE_ZIP" "${{ matrix.launcher }}"
+      - name: Download the pinned Python runtime
+        if: runner.os == 'Windows'
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-python-runtime
+          path: ${{ runner.temp }}/windows-python-runtime
+      - name: Extract, verify and run the release zip
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          PORTABLE_ZIP: ${{ runner.temp }}/offgrid-portable/offgrid-portable.zip
+        run: ./tests/portable_zip_smoke.ps1 -Zip $env:PORTABLE_ZIP -TimeoutSeconds 900 -RuntimeArchive "${{ runner.temp }}/windows-python-runtime/python-runtime.tar.gz"
+      - name: Upload setup logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: portable-easy-logs-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/offgrid-portable-smoke
+            ${{ runner.temp }}/offgrid-linux-smoke
+            ${{ runner.temp }}/offgrid-macos-smoke
+            ${{ runner.temp }}/offgrid-easy-smoke
+          if-no-files-found: ignore
+          retention-days: 7
 
   platform-smoke:
     name: Wheel install on ${{ matrix.os }}
@@ -120,6 +303,88 @@ jobs:
           offgrid --version
           offgrid-launch --version
           python -c "from offgrid._bundle import assets_root; raise SystemExit(0 if assets_root() else 1)"
+
+  macos_tree_digest:
+    name: macOS BSD tree digest parity
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Report the BSD tree-digest toolchain
+        run: |
+          uname -srm
+          for tool in stat readlink shasum; do
+            printf '%s: ' "$tool"
+            command -v "$tool"
+          done
+          printf 'mode: '
+          stat -f '%Lp' launch/bootstrap.sh
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          ln -s target "$tmp/link"
+          printf 'readlink: '
+          readlink "$tmp/link"
+          printf 'sha256: '
+          shasum -a 256 launch/bootstrap.sh
+      - name: Run BSD shell tree-digest parity tests
+        run: |
+          python_path=$(command -v python)
+          # Keep Homebrew tools out of PATH so the launcher exercises the
+          # system BSD stat/readlink/shasum branches.
+          PATH=/usr/bin:/bin "$python_path" -m unittest tests.test_tree_digest_launchers.ShellBootstrapTreeDigestTests -v
+
+  windows_tree_digest:
+    name: Windows PowerShell tree digest parity
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Select the PowerShell used by the Windows launcher
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $powershell = (Get-Command powershell.exe -ErrorAction Stop).Source
+          $version = [string](& $powershell -NoLogo -NoProfile -NonInteractive -Command '$PSVersionTable.PSVersion.ToString()')
+          if ($LASTEXITCODE -ne 0) {
+            throw "could not read the PowerShell version from $powershell"
+          }
+          $version = $version.Trim()
+          if (-not $version.StartsWith('5.1.')) {
+            throw "expected the Windows PowerShell 5.1 bootstrap host, got $version"
+          }
+          [IO.File]::AppendAllText(
+            $env:GITHUB_ENV,
+            "OFFGRID_TEST_POWERSHELL=$powershell`n"
+          )
+          Write-Host "Tree-digest parity will use $powershell ($version)"
+      - name: Run tree-digest parity tests
+        run: python -m unittest tests.test_tree_digest_launchers -v
+
+  windows_process_times:
+    name: Windows process-time recovery
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Verify the real GetProcessTimes marker
+        run: python -m unittest tests.test_install_transaction.TransactionalInstallTests.test_windows_process_start_marker_is_real_and_stable -v
+      - name: Verify recycled-PID lock recovery with real process times
+        run: python -m unittest tests.test_install_transaction.TransactionalInstallTests.test_windows_recycled_pid_lock_is_reclaimed_with_real_marker -v
 
   windows_desktop:
     name: Desktop shortcut on Windows
@@ -407,10 +672,10 @@ jobs:
             type output.txt
             exit /b 1
           )
-          findstr /C:"launch\offgrid.bat is missing" output.txt
-          findstr /C:"Extract the whole zip" output.txt
+          findstr /C:"launch\offgrid.bat is missing" output.txt || exit /b 1
+          findstr /C:"Extract the whole zip" output.txt || exit /b 1
           type output.txt
-      - name: Explain a missing Python interpreter
+      - name: Explain a missing Python interpreter and blocked automatic setup
         shell: cmd
         run: |
           set "WORK=%RUNNER_TEMP%\offgrid-launcher-python"
@@ -418,21 +683,64 @@ jobs:
           mkdir "%WORK%\launch"
           copy /y OffGrid.bat "%WORK%\OffGrid.bat" >nul
           copy /y launch\offgrid.bat "%WORK%\launch\offgrid.bat" >nul
+          copy /y launch\bootstrap.ps1 "%WORK%\launch\bootstrap.ps1" >nul
           > "%WORK%\py.cmd" echo @exit /b 1
           > "%WORK%\python.cmd" echo @exit /b 1
           > "%WORK%\python3.cmd" echo @exit /b 1
+          > "%WORK%\powershell.cmd" echo @exit /b 1
           set "PATH=%WORK%;%SystemRoot%\System32;%SystemRoot%"
           cd /d "%WORK%"
           call OffGrid.bat < nul > output.txt 2>&1
           if not errorlevel 1 (
-            echo Expected a non-zero exit when no Python candidate runs.
+            echo Expected a non-zero exit when no Python candidate runs and the runtime download is blocked.
             type output.txt
             exit /b 1
           )
-          findstr /C:"no working Python 3.9+ was found" output.txt
-          findstr /C:"Microsoft Store" output.txt
-          findstr /C:"Smart App Control" output.txt
+          findstr /C:"could not set up its private Python runtime" output.txt || exit /b 1
+          findstr /C:"Check the internet connection" output.txt || exit /b 1
+          findstr /C:"tick Unblock" output.txt || exit /b 1
           type output.txt
+      - name: Refuse to execute a tampered private runtime
+        shell: pwsh
+        run: ./tests/windows_launcher_runtime_tamper.ps1
+      - name: Check the runtime hash under the inherited PowerShell 7 module path
+        shell: pwsh
+        run: ./tests/windows_bootstrap_checksum.ps1
+      - name: Report a failed private runtime download
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $work = Join-Path $env:RUNNER_TEMP 'offgrid-bootstrap-failure'
+          if (Test-Path -LiteralPath $work) {
+            Remove-Item -LiteralPath $work -Recurse -Force
+          }
+          $launch = Join-Path $work 'launch'
+          New-Item -ItemType Directory -Force -Path $launch | Out-Null
+          Copy-Item -LiteralPath 'launch\bootstrap.ps1' -Destination (Join-Path $launch 'bootstrap.ps1')
+          Copy-Item -LiteralPath 'launch\python-tree-digests.txt' -Destination (Join-Path $launch 'python-tree-digests.txt')
+          $script = Join-Path $launch 'bootstrap.ps1'
+          $output = Join-Path $work 'output.txt'
+          $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+          $PSNativeCommandUseErrorActionPreference = $false
+          & $powershell -NoProfile -ExecutionPolicy Bypass -File $script -Url 'http://127.0.0.1:1/offgrid-test.tar.gz' *> $output
+          if ($LASTEXITCODE -eq 0) {
+            throw 'The bootstrap script reported success after a failed download.'
+          }
+          $text = ''
+          if (Test-Path -LiteralPath $output) {
+            $text = Get-Content -LiteralPath $output -Raw
+          }
+          if ($text -notmatch 'Python download failed') {
+            throw "The bootstrap script did not explain the failed download.`n$text"
+          }
+          if (Test-Path -LiteralPath (Join-Path $work 'runtime\python\python.exe')) {
+            throw 'The failed bootstrap left a private Python runtime behind.'
+          }
+          if (Test-Path -LiteralPath (Join-Path $work '.downloads\python-runtime.tar.gz')) {
+            throw 'The failed bootstrap left a partial archive behind.'
+          }
+          Write-Host $text
+          exit 0
       - name: Start the app with a real interpreter
         shell: cmd
         run: |
@@ -455,6 +763,112 @@ jobs:
             exit /b 1
           )
           type output.txt
+
+  windows_launcher_no_python:
+    name: Windows launcher without Python
+    runs-on: windows-latest
+    timeout-minutes: 10
+    env:
+      # The route exits before the setup server starts; these also keep any
+      # accidental app start away from the model server and weights.
+      OFFGRID_ENDPOINT: http://127.0.0.1:1/v1
+      OFFGRID_NO_SERVER: "1"
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+      # This job deliberately installs no Python: the script removes Python
+      # from PATH, installs failing command shims, and executes the real public
+      # OffGrid.bat. It asserts "launch\offgrid.bat is missing", the private-
+      # runtime route messages and the blocked-bootstrap guidance; the stub
+      # bootstrap never starts the setup server or downloads model weights.
+      # windows_easy_bootstrap separately covers the real runtime download.
+      - name: Execute OffGrid.bat without system Python
+        shell: pwsh
+        run: ./tests/windows_launcher_no_python.ps1
+
+  windows_easy_bootstrap:
+    name: Windows one-click setup without Python
+    needs: [windows_runtime_archive]
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+      - name: Download the pinned Python runtime
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-python-runtime
+          path: .runtime-cache
+      - name: Place the pinned Python runtime
+        shell: pwsh
+        run: |
+          $source = Get-ChildItem -LiteralPath .runtime-cache -Recurse -Filter python-runtime.tar.gz -File | Select-Object -First 1
+          if (-not $source) { throw "runtime archive was not downloaded" }
+          New-Item -ItemType Directory -Force -Path .downloads | Out-Null
+          Copy-Item -LiteralPath $source.FullName -Destination .downloads/python-runtime.tar.gz -Force
+          $hash = (Get-FileHash -LiteralPath .downloads/python-runtime.tar.gz -Algorithm SHA256).Hash.ToLowerInvariant()
+          Write-Host "runtime archive SHA-256: $hash"
+      - name: Hide system Python and run OffGrid.bat
+        shell: pwsh
+        run: ./tests/windows_easy_smoke.ps1 -TimeoutSeconds 900
+      - name: Upload setup logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-easy-smoke-logs
+          path: ${{ runner.temp }}/offgrid-easy-smoke
+          if-no-files-found: ignore
+          retention-days: 7
+
+  portable_download_benchmark:
+    name: Portable download CPU benchmark
+    # Set OFFGRID_BENCHMARK_RUNNER to a single runner label that represents
+    # the Worker target. The hosted fallback is advisory, so shared-runner
+    # slowness does not fail the branch; it is not proof of the target margin.
+    runs-on: ${{ vars.OFFGRID_BENCHMARK_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 15
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Report the benchmark target
+        shell: bash
+        env:
+          BENCHMARK_RUNNER: ${{ vars.OFFGRID_BENCHMARK_RUNNER }}
+        run: |
+          if [ -z "$BENCHMARK_RUNNER" ]; then
+            echo "::warning::OFFGRID_BENCHMARK_RUNNER is not set; this run uses ubuntu-latest, is advisory, and is not target release evidence."
+          else
+            echo "Benchmark target runner label: $BENCHMARK_RUNNER"
+          fi
+      - name: Run the benchmark and write its JSON
+        continue-on-error: ${{ vars.OFFGRID_BENCHMARK_RUNNER == '' }}
+        timeout-minutes: 12
+        shell: bash
+        env:
+          BENCHMARK_RUNNER: ${{ vars.OFFGRID_BENCHMARK_RUNNER }}
+        run: |
+          if [ -n "$BENCHMARK_RUNNER" ]; then
+            node scripts/benchmark_release_download.mjs \
+              --output "$RUNNER_TEMP/offgrid-portable-download-benchmark.json"
+          else
+            echo "::warning::The hosted fallback is advisory and uses the hard 10 ms CPU limit without the 2 ms target reserve; this is not target release evidence."
+            node scripts/benchmark_release_download.mjs \
+              --output "$RUNNER_TEMP/offgrid-portable-download-benchmark.json" \
+              --safety-margin-ms 0
+          fi
+      - name: Upload benchmark JSON evidence
+        if: always()
+        continue-on-error: ${{ vars.OFFGRID_BENCHMARK_RUNNER == '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: offgrid-portable-download-benchmark-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/offgrid-portable-download-benchmark.json
+          if-no-files-found: error
+          retention-days: 90
 
   secret-scan:
     name: Secret scanning
@@ -500,7 +914,7 @@ jobs:
   badge:
     name: Publish public CI status
     if: always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-    needs: [test, package, platform-smoke, windows_desktop, macos_desktop, linux_desktop, windows_launcher, secret-scan]
+    needs: [test, rv-hub, package, windows_runtime_archive, portable_easy_bootstrap, platform-smoke, macos_tree_digest, windows_tree_digest, windows_process_times, windows_desktop, macos_desktop, linux_desktop, windows_launcher, windows_launcher_no_python, windows_easy_bootstrap, portable_download_benchmark, secret-scan]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -510,15 +924,24 @@ jobs:
           STATUS_URL: https://site-936361bbc8d4492da54f8727d27c6b06.freebuff.page/status
           PRODUCTION_CI_BADGE_TOKEN: ${{ secrets.PRODUCTION_CI_BADGE_TOKEN }}
           TEST_RESULT: ${{ needs.test.result }}
+          RV_HUB_RESULT: ${{ needs.rv-hub.result }}
           PACKAGE_RESULT: ${{ needs.package.result }}
+          PORTABLE_EASY_RESULT: ${{ needs.portable_easy_bootstrap.result }}
           PLATFORM_RESULT: ${{ needs.platform-smoke.result }}
+          MACOS_TREE_DIGEST_RESULT: ${{ needs.macos_tree_digest.result }}
+          WINDOWS_TREE_DIGEST_RESULT: ${{ needs.windows_tree_digest.result }}
+          WINDOWS_PROCESS_TIMES_RESULT: ${{ needs.windows_process_times.result }}
           WINDOWS_DESKTOP_RESULT: ${{ needs.windows_desktop.result }}
           MACOS_DESKTOP_RESULT: ${{ needs.macos_desktop.result }}
           LINUX_DESKTOP_RESULT: ${{ needs.linux_desktop.result }}
           WINDOWS_LAUNCHER_RESULT: ${{ needs.windows_launcher.result }}
+          WINDOWS_NO_PYTHON_RESULT: ${{ needs.windows_launcher_no_python.result }}
+          WINDOWS_RUNTIME_ARCHIVE_RESULT: ${{ needs.windows_runtime_archive.result }}
+          WINDOWS_EASY_RESULT: ${{ needs.windows_easy_bootstrap.result }}
+          PORTABLE_DOWNLOAD_BENCHMARK_RESULT: ${{ needs.portable_download_benchmark.result }}
           SECRET_SCAN_RESULT: ${{ needs.secret-scan.result }}
         run: |
-          if [ "$TEST_RESULT" = "success" ] && [ "$PACKAGE_RESULT" = "success" ] && [ "$PLATFORM_RESULT" = "success" ] && [ "$WINDOWS_DESKTOP_RESULT" = "success" ] && [ "$MACOS_DESKTOP_RESULT" = "success" ] && [ "$LINUX_DESKTOP_RESULT" = "success" ] && [ "$WINDOWS_LAUNCHER_RESULT" = "success" ] && [ "$SECRET_SCAN_RESULT" = "success" ]; then
+          if [ "$TEST_RESULT" = "success" ] && [ "$RV_HUB_RESULT" = "success" ] && [ "$PACKAGE_RESULT" = "success" ] && [ "$PORTABLE_EASY_RESULT" = "success" ] && [ "$PLATFORM_RESULT" = "success" ] && [ "$MACOS_TREE_DIGEST_RESULT" = "success" ] && [ "$WINDOWS_TREE_DIGEST_RESULT" = "success" ] && [ "$WINDOWS_PROCESS_TIMES_RESULT" = "success" ] && [ "$WINDOWS_DESKTOP_RESULT" = "success" ] && [ "$MACOS_DESKTOP_RESULT" = "success" ] && [ "$LINUX_DESKTOP_RESULT" = "success" ] && [ "$WINDOWS_LAUNCHER_RESULT" = "success" ] && [ "$WINDOWS_NO_PYTHON_RESULT" = "success" ] && [ "$WINDOWS_RUNTIME_ARCHIVE_RESULT" = "success" ] && [ "$WINDOWS_EASY_RESULT" = "success" ] && [ "$PORTABLE_DOWNLOAD_BENCHMARK_RESULT" = "success" ] && [ "$SECRET_SCAN_RESULT" = "success" ]; then
             result=passing
           else
             result=failing

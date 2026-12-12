@@ -1,6 +1,6 @@
 // The worker fills the digest in when it serves the page. The button stays
 // hidden until there is a real hash, so it never invites a copy of the
-// "see SHA256SUMS" fallback text.
+// placeholder token.
 const DIGEST = /^[0-9a-f]{64}$/;
 
 for (const button of document.querySelectorAll("[data-copy-digest]")) {

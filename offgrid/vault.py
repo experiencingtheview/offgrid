@@ -16,14 +16,13 @@ from __future__ import annotations
 import hashlib
 import hmac
 import io
-import os
 import platform
 import shutil
 import subprocess
 import tarfile
 import tempfile
 from pathlib import Path
-from typing import Iterable, List, Optional
+from typing import List, Optional
 
 MAGIC = b"OFFGRID1"
 TAG_LEN = 32
@@ -187,6 +186,9 @@ def _untar(data: bytes, dest: Path) -> None:
             archive.extractall(dest, members=members, filter="data")
         else:
             for member in members:
+                # Match the data filter on Python 3.9-3.11: never restore
+                # setuid, setgid or sticky bits from an archive.
+                member.mode &= 0o777
                 archive.extract(member, dest)
 
 

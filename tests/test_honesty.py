@@ -103,6 +103,9 @@ class ToolHonestyTests(unittest.TestCase):
         found = tools.recall("verify command")
         self.assertTrue(found.ok)
         self.assertIn("make test", found.content)
+        # Close before tearDown removes the temp dir; Windows keeps a lock on
+        # the open SQLite file, and addCleanup runs after tearDown.
+        memory.close()
 
 
 if __name__ == "__main__":

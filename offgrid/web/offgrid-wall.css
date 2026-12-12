@@ -1,0 +1,13 @@
+#offgrid-wall-toggle[aria-pressed="true"] {
+  border-color: #ff8a3d;
+  color: #ff8a3d;
+}
+
+#offgrid-wall-toggle:focus-visible {
+  outline: 2px solid #ff8a3d;
+  outline-offset: 1px;
+}
+
+body.offgrid-wall-mode {
+  overscroll-behavior: none;
+}

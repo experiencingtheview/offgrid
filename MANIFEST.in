@@ -1,6 +1,8 @@
 include README.md
 include LICENSE
 include pyproject.toml
+include fullbundle-inputs.json
+include requirements/build.txt
 include OffGrid.sh
 include OffGrid.command
 include OffGrid.bat
@@ -9,5 +11,7 @@ include CONTRIBUTING.md
 include SECURITY.md
 recursive-include docs *.md
 recursive-include launch *
-recursive-include scripts *.py
+recursive-include scripts *.py *.ps1 *.bat *.sh *.vbs
 recursive-include tests *.py
+recursive-include tests/fixtures/fullbundle *
+recursive-include offgrid/web *

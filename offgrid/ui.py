@@ -5,9 +5,10 @@ from __future__ import annotations
 import sys
 import threading
 import time
-from typing import Optional
+from typing import Optional, Tuple
 
 from .config import Config
+from .voice import listen as listen_text
 from .voice import speak as speak_text
 
 
@@ -45,6 +46,7 @@ class UI:
         self._spinner_thread: Optional[threading.Thread] = None
         self._spinner_quiet = False
         self._voice_warned = False
+        self._listen_warned = False
 
     # -- primitives ------------------------------------------------------
     def paint(self, text: str, *codes: str) -> str:
@@ -65,7 +67,10 @@ class UI:
     # -- messages --------------------------------------------------------
     def banner(self, task: str, model: str, endpoint: str) -> None:
         print()
-        print(self.paint("  OffGrid", _Colors.BOLD, _Colors.MAGENTA) + self.dim("  offline coding team"))
+        print(
+            self.paint("  OffGrid", _Colors.BOLD, _Colors.MAGENTA)
+            + self.dim("  offline coding team  ·  dry wit, on your side")
+        )
         print(self.dim(f"  model {model or '(auto)'} @ {endpoint}"))
         print(self.dim(f"  task: {task[:160]}{'...' if len(task) > 160 else ''}"))
         self.rule()
@@ -100,6 +105,23 @@ class UI:
         if not ok and not self._voice_warned:
             self.warn(message)
             self._voice_warned = True
+
+    def listen(self) -> Tuple[bool, str, str]:
+        """Record one local utterance for voice chat.
+
+        A missing recognizer is reported once; the caller can continue with
+        keyboard input without losing the session.
+        """
+        ok, text, message = listen_text(
+            self.config.listen_seconds,
+            command=self.config.stt_command,
+            model=self.config.stt_model,
+            language=self.config.stt_language,
+        )
+        if not ok and not self._listen_warned and message:
+            self.warn(message)
+            self._listen_warned = True
+        return ok, text, message
 
     def info(self, text: str) -> None:
         if self.verbose < 1:
@@ -199,6 +221,20 @@ class UI:
         if answer in ("a", "all", "always"):
             self.config.command_policy = "auto"
             return True
+        return answer in ("", "y", "yes")
+
+    def confirm_action(self, text: str) -> bool:
+        """Ask a human to approve a non-shell action, such as a device write."""
+        if not sys.stdin.isatty():
+            self.warn(f"needs approval, no terminal: {text}")
+            return False
+        print()
+        print("  " + self.paint(text, _Colors.YELLOW, _Colors.BOLD))
+        try:
+            answer = input("  [y]es / [n]o: ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return False
         return answer in ("", "y", "yes")
 
     def ask(self, text: str) -> str:

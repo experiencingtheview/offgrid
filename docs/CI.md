@@ -1,0 +1,112 @@
+# Continuous integration
+
+The `Tests` workflow is the gate for every change. The default branch is
+expected to receive changes through a pull request with verified commits.
+
+## Run the checks locally
+
+Run the Python suite from the repository root:
+
+```console
+python3 -m unittest discover -s tests -t .
+```
+
+Run the badge worker tests with Node 24:
+
+```console
+node --test ci-badge/worker.test.js
+```
+
+Run the Studio peer panel renderer test with Node 24:
+
+```console
+node tests/offgrid_peers_panel.mjs
+```
+
+Run the Studio recall browser test with Node 24 and Chrome or Edge:
+
+```console
+node --test tests/studio_recall_browser.test.mjs
+```
+
+The test skips when no browser or WebSocket support is available. CI fails
+instead of skipping. Set `RV_HUB_BROWSER` to a browser path when the browser is
+not in a standard location.
+
+Run the RV hub suite. The browser tests start real Chrome processes:
+
+```console
+cd rv-hub
+node --experimental-websocket --test \
+  --test-concurrency=1 \
+  --test-skip-pattern="documented nginx server block"
+```
+
+The documented nginx TLS proxy test is a separate step. It needs nginx,
+OpenSSL and Chrome:
+
+```console
+cd rv-hub
+RV_HUB_NGINX="$(command -v nginx)" \
+RV_HUB_BROWSER="$(command -v google-chrome || command -v chromium)" \
+node --experimental-websocket --test tests/nginx-proxy.test.mjs
+```
+
+Check shell changes for syntax:
+
+```console
+sh -n scripts/termux_hub.sh
+```
+
+Some launcher and Termux tests are POSIX-only. They skip on Windows. A skip is
+not a pass; CI runs them on Ubuntu.
+
+## Pull requests and signed commits
+
+1. Create a feature branch from the current default branch.
+2. Make one focused change. Add or update a test for new behavior.
+3. Sign the commit. For SSH signing, register the public key on GitHub as a
+   signing key, then run:
+
+   ```console
+   git config gpg.format ssh
+   git config user.signingkey ~/.ssh/id_ed25519.pub
+   git commit -S
+   ```
+
+   GPG signing works too. `git log --show-signature -1` checks the local
+   signature; GitHub shows `Verified` when it accepts the key.
+4. Push the branch and open a pull request. The pull request is the normal
+   review and CI route.
+5. Wait for every required check. Keep the branch up to date with the base
+   branch; the ruleset requires the branch to be current before merge.
+6. Merge through the pull request. Do not force-push the base branch.
+
+The repository ruleset requires a pull request, verified signatures and a
+linear history for protected branches. An administrator can bypass a rule with
+a direct or force push. That bypass is for emergencies, not for normal work. A
+bypassed push can still run CI, but it skips the review and signature gate. Do
+not use a bypass to land a feature or a test fix.
+
+## Concurrency
+
+The workflow has one concurrency group per ref:
+
+```yaml
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+```
+
+A new push to the same branch or pull request cancels the older run for that
+ref. This frees shared runners for the newest commit and keeps the queue short.
+The cancellation does not affect other branches or other pull requests.
+
+A cancelled run is not a pass. Check the newest run for the ref. If a check
+failed for a clear infrastructure reason, rerun that job once. Do not rerun
+until it turns green, and do not hide a real failure.
+
+The RV hub suite runs with `--test-concurrency=1`. One browser test file runs at
+a time. Each file starts a full Chrome instance; parallel starts can fail to
+open a DevTools port on a loaded shared runner, so the suite is serial. The
+documented nginx TLS proxy test stays in its own step and is unchanged.

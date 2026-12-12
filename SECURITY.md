@@ -31,9 +31,33 @@ OffGrid is designed around these boundaries:
   still refuses destructive commands and asks for approval on elevated or
   irreversible ones.
 - **Local state is private.** On POSIX, `.offgrid` is set to `0700` and session
-  logs, memory, security history, the continuity kit, baselines, and the sync
-  token are set to `0600`. Windows uses the account's ACLs; the POSIX chmod
-  calls are best-effort there.
+  logs, memory, security history, runtime immune evidence, the continuity kit,
+  baselines, and the sync token are set to `0600`. Windows uses the account's
+  ACLs; the POSIX chmod calls are best-effort there.
+- **Studio sessions are explicit.** A keyed Studio asks for its access key on a
+  local sign-in page; the CLI can read that key from a private file. The key is
+  never put in a URL. The browser receives a separate random HttpOnly, SameSite
+  cookie, not the key itself. Sessions are process-local, so restarting Studio
+  signs everyone out; they expire after 30 minutes idle and 8 hours maximum,
+  **Log out** revokes the current session, and failed sign-ins are limited to
+  five per minute per client address. Loopback Studio without a key stays open;
+  a non-loopback bind still requires a key. API clients can authenticate with
+  `Authorization: Bearer` instead of a browser session.
+- **Phone access is a narrow, explicit local gateway.** It starts only when you
+  show a pairing code, accepts private/link-local clients only, uses a one-time
+  expiring code and an HttpOnly session cookie, and exposes home status plus an
+  allowlist of lights, fans and simple switches. It never forwards the Studio
+  API, access key or Home Assistant token. Sessions are stored as SHA-256 hashes
+  in `.offgrid/phone-sessions.json` (mode `0600` where supported).
+- **Runtime immunity.** Studio, phone, fleet, sync and first-run setup report
+  request metadata to a per-workspace sentinel. It records vulnerability probes,
+  authentication failures, cross-origin attempts and request-rate spikes in
+  `.offgrid/immune` (private files, `0600` where supported), builds salted
+  repeat-offender profiles, raises alerts, and contains hostile non-loopback
+  sources with an application-layer `429` and an escalating, expiring block.
+  Loopback is never auto-blocked, so an attack cannot lock the owner out. Read
+  or administer it with `offgrid security sentinel` (`--block`, `--unblock`,
+  `--export`). This is containment on this machine, never retaliation.
 - **Reviewable code.** The runtime uses only the Python standard library and
   does not hide network calls behind a dependency.
 
@@ -43,6 +67,20 @@ OffGrid is designed around these boundaries:
   token, but model prompts and answers are not encrypted in transit. Use it only
   on a trusted private LAN. Do not port-forward it or expose it to an untrusted
   network. The token proves possession; it does not provide confidentiality.
+- **Keyed Studio is cleartext HTTP on the LAN.** The access key and the
+  HttpOnly session cookie protect the control surface, but they do not encrypt
+  traffic. Use a trusted private network, do not forward the Studio port, and
+  stop Studio when you no longer need it. The Termux phone hub uses this keyed
+  Studio; `scripts/termux_hub.sh` creates the private key, binds to the LAN and
+  requests a wake lock, but it does not add transport encryption. Its optional
+  charge-switch commands are trusted local configuration, saved in a mode-0600
+  config file; a command can cut charger power, so protect that file and do not
+  put untrusted text in it. `--status` never prints the command text.
+- **Phone access is cleartext HTTP on the LAN.** The pairing code and session
+  cookie protect the small phone API, but they do not encrypt traffic. Use a
+  trusted Wi-Fi network, do not forward the phone port, and stop phone access
+  when you no longer need it. A plain HTTP LAN origin can usually be added to a
+  phone's Home Screen, but browsers reserve the full install prompt for HTTPS.
 - **Sync is explicit and quarantined.** `offgrid sync` shares accepted learning
   notes only; incoming notes are pending and cannot reach a prompt until a local
   human accepts them. Peers need a shared bearer token. Public peers require
@@ -64,9 +102,22 @@ OffGrid is designed around these boundaries:
   upstream artifacts if that matters to your threat model.
 - **No secure deletion.** Encrypting a chosen file or folder does not erase its
   plaintext. Full-disk encryption is an OS operation.
+- **Runtime immunity is application-layer, not a firewall.** It sees requests
+  after TCP reaches OffGrid, so it cannot stop packet floods, on-path traffic,
+  or attacks on other services. Blocks can affect a shared NAT address; remove
+  one with `offgrid security sentinel --unblock IP`. Evidence is capped at 5,000
+  events, 1,000 alerts and 500 offender profiles, with profiles older than 90
+  days pruned; it is local and is not uploaded anywhere. The sentinel contains
+  and alerts; it never scans back, retaliates or runs a remote counter-operation.
+  Behind a reverse proxy the sentinel sees the proxy's address, not the
+  original client; enforce authentication and rate limits at the proxy.
 - **The security review is a checklist.** It cannot see a secret computed at
   runtime, and `security watch` observes this machine's connection table, not
   other devices or a phone tap.
+- **A paired phone is a trusted local device.** Anyone holding a paired phone
+  can read the selected home status and operate the enabled safe controls until
+  the session expires or you choose **Stop phone access**. Keep the phone's
+  screen lock on and revoke access if it is lost.
 
 ## Reproducible checks
 

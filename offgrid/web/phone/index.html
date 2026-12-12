@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#101114">
+  <meta name="color-scheme" content="dark">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="OffGrid Home">
+  <title>OffGrid Home</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="./icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="./icon-192.png">
+  <link rel="stylesheet" href="./phone.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="mark" aria-hidden="true">OG</span>
+      <div>
+        <strong>OffGrid Home</strong>
+        <small>local phone access</small>
+      </div>
+    </div>
+    <div class="top-actions">
+      <a class="icon-button" href="./ar/" aria-label="Open the camera AR field view">AR field</a>
+      <button id="refresh" class="icon-button" type="button" aria-label="Refresh home status">Refresh</button>
+    </div>
+  </header>
+
+  <main class="page">
+    <section id="install-card" class="card install" hidden>
+      <div>
+        <strong>Keep this close</strong>
+        <p id="install-copy">Save OffGrid Home to your phone's Home Screen for one-tap access.</p>
+      </div>
+      <button id="install-button" class="secondary" type="button">How to install</button>
+    </section>
+
+    <p id="error" class="error" role="alert" hidden></p>
+
+    <section class="card status-card" aria-labelledby="status-title">
+      <div class="card-head">
+        <h1 id="status-title">Home</h1>
+        <span id="policy" class="pill">Connecting</span>
+      </div>
+      <p id="status" class="status" role="status" aria-live="polite">Connecting to OffGrid Studio…</p>
+      <p id="updated" class="hint"></p>
+    </section>
+
+    <section id="controls-section" class="section" hidden>
+      <div class="section-head">
+        <h2>Controls</h2>
+        <span class="hint">lights, fans &amp; simple switches</span>
+      </div>
+      <div id="controls" class="stack"></div>
+    </section>
+
+    <section id="devices-section" class="section" hidden>
+      <div class="section-head">
+        <h2>Home status</h2>
+        <span id="device-count" class="hint"></span>
+      </div>
+      <div id="devices" class="stack"></div>
+    </section>
+
+    <section id="empty" class="card empty" hidden>
+      <strong>No home connected yet</strong>
+      <p>Open OffGrid Studio on your computer, choose Home, and connect Home Assistant. Then refresh this page.</p>
+    </section>
+
+    <p class="privacy">Served by OffGrid Studio on your own network. No account, cloud service or telemetry.</p>
+  </main>
+
+  <script src="./phone.js" defer></script>
+</body>
+</html>

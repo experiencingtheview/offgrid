@@ -27,6 +27,44 @@ offgrid demo --no-color
 If that succeeds, the package and orchestration work; a failure is about the
 model server or your project.
 
+## Android says it cannot find a local AI engine
+
+Use Termux, not a desktop Linux terminal. Termux packages the Bionic Python and
+llama.cpp that Android can actually run:
+
+```console
+pkg install python llama-cpp
+cd /path/to/offgrid-0.1.0
+sh scripts/termux_setup.sh
+```
+
+The setup page deliberately refuses to download the desktop Linux engine on
+Android because it needs glibc. If `pkg install llama-cpp` says the package is
+missing, run `pkg update` first. If it is still unavailable, build llama.cpp for
+Android from the upstream instructions and make sure `llama-server` is on
+`PATH`; OffGrid uses the system `llama-server` in Termux.
+
+A 32-bit Android device is not supported. The 0.5B model is the practical
+choice below 6 GB of RAM; 3B needs about 6 GB. Keep Termux in the foreground
+and the screen on while the model downloads and while a reply is generated.
+
+To serve Studio to other devices on the same Wi-Fi, run the hub launcher after
+setup:
+
+```console
+sh scripts/termux_hub.sh
+```
+
+It creates a private access key, binds Studio to the LAN, requests a wake lock,
+and restarts Studio if it exits. It also pauses Studio at 20% battery or when
+the battery is hot, then tries to resume when charged or cooler; automatic
+resume depends on Android keeping Termux alive during the pause, so start the
+hub again after plugging in if it was stopped. `--status` shows the battery
+reading and any pause. This is the no-root, no-wipe path; no Google
+account, Play Store, or Google key is required. See
+[Run OffGrid as a phone hub with Termux](TERMUX_HUB.md) for the full setup and
+the checks that still have to be done on the device.
+
 ## The installed wheel builds an incomplete USB bundle
 
 This was a real defect before `0.1.0`: an installed wheel lacked `launch/`,
@@ -55,8 +93,9 @@ PY
 The 35B option is Qwen3.6-35B-A3B Q4_K_M, about 20.5 GB on disk. It is a
 mixture-of-experts model with roughly 3B active parameters, but the full file
 still has to be read and the machine should have about 32 GB of RAM. A 16 GB
-machine should use `7b` or `14b`. CPU-only inference will be slow even when the
-file fits; a fast disk and enough memory matter.
+machine can run the `12b` option instead; below 16 GB use `7b`. CPU-only
+inference will be slow even when the file fits; a fast disk and enough memory
+matter.
 
 ```console
 python3 scripts/setup_usb.py --dry-run --model 35b
@@ -65,6 +104,20 @@ python3 scripts/setup_usb.py --target /media/USB/offgrid --model 35b
 
 Model downloads are checked against a pinned SHA-256. A mismatch deletes the
 partial download and reports the expected and actual hash.
+
+## The 12B model warns about memory
+
+The `12b` option is JetBrains Mellum2.1-12B-A2.5B-Thinking Q4_K_M, about 8.1 GB
+on disk and roughly 10 GB in memory while it runs. It is a 12B mixture-of-experts
+model with only ~2.5B active parameters, so it is fast per token on a small
+machine, but the whole file still has to be resident. The wizard and the direct
+builder warn below 15 GB of RAM and recommend 16 GB; choose `7b` on a smaller
+machine.
+
+```console
+python3 scripts/setup_usb.py --dry-run --model 12b
+python3 scripts/setup_usb.py --target /media/USB/offgrid --model 12b
+```
 
 ## The 80B model does not fit or is very slow
 
@@ -158,16 +211,17 @@ The launcher now prints why it stopped and waits for a key press, but a window
 that cannot start at all still closes quickly. Open a Command Prompt in the
 bundle folder and run `OffGrid.bat` to read the message. The usual causes are:
 
-- no Python 3.9+ installed, or only the Microsoft Store alias, which is not a
-  working interpreter; install Python from python.org and tick "Add python.exe
-  to PATH", or run `py -3 offgrid.pyz chat`;
+- the first-run Python download could not finish. Keep the window open, check
+  the internet connection and run it again; setup stores the runtime inside the
+  OffGrid folder, so it only downloads once;
 - the `.bat` was run from inside the zip viewer, so `launch\offgrid.bat` was
   never extracted; extract the whole zip first;
 - a stale `OFFGRID_PORT` points at a hung model server; unset it or run
   `offgrid doctor`.
 
-The launcher prefers a bundled `runtime\python\python.exe`, then `py -3`, then
-`python`, and only uses one that actually runs and is 3.9 or newer.
+The launcher prefers a bundled or first-run `runtime\python\python.exe`, then
+`py -3`, then `python`, and only uses one that actually runs and is 3.9 or
+newer. No separate Python installation is required.
 
 ## Windows Smart App Control refuses the bundle
 
@@ -180,11 +234,53 @@ the folder:
 powershell -Command "Get-ChildItem -Recurse | Unblock-File"
 ```
 
-The portable zip runs your installed Python, so it needs no unsigned program.
-The full USB bundle also ships `runtime/python/python.exe` and
-`llama-server.exe`, which Smart App Control can refuse even after unblocking;
-prefer the portable zip on those machines. Turning Smart App Control off is not
-reversible without resetting Windows, so try unblocking first.
+The portable zip can download a private Python runtime and `llama-server.exe`,
+which Smart App Control may refuse even after unblocking. Unblock the zip first;
+if the app still refuses them, explicitly allow the extracted folder in Windows
+Security. Turning Smart App Control off is not reversible without resetting
+Windows, so try unblocking first.
+
+## Send Windows first-run diagnostics
+
+If `OffGrid.bat` does not reach the setup page, especially on a PC without
+Python, extract the whole zip and double-click:
+
+```console
+scripts\windows_diagnostics.bat
+```
+
+It writes a zip under `%TEMP%` and prints its path. Attach that zip to your
+report. It starts a setup run, records it, then stops that run so the log is
+complete; run `OffGrid.bat` again to continue setup. It records:
+
+- launcher and bootstrap stdout/stderr;
+- whether the setup page answered, its stage, message and error;
+- Mark-of-the-Web on the extracted launchers, and on the downloaded zip when
+  you pass it;
+- SmartScreen and Smart App Control settings;
+- whether `runtime\python\python.exe` appeared and can run.
+
+The diagnostic needs no Python and uploads nothing. It does not include the
+model or runtime. If you still have the downloaded zip, pass its path so its
+blocked state is recorded too:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\windows_diagnostics.ps1 -DownloadedZip "$env:USERPROFILE\Downloads\offgrid-portable.zip"
+```
+
+Add `-Unblock` to remove the Mark-of-the-Web from the zip and extracted files
+before trying setup; the report records the state before and after. The default
+setup wait is 5 minutes; add `-TimeoutSeconds 900` on a slow connection. If Windows
+blocks the diagnostic script itself, run this once from a Command Prompt in the
+extracted folder:
+
+```console
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Unblock-File -LiteralPath '.\scripts\windows_diagnostics.ps1'; & '.\scripts\windows_diagnostics.ps1'"
+```
+
+If the script cannot create the zip, attach the files in the folder it prints.
+If the setup window closes before the page opens, also run `OffGrid.bat` from a
+Command Prompt in the extracted folder and include that window's text.
 
 ## `--speak` is silent
 
@@ -207,7 +303,12 @@ Add-Type -AssemblyName System.Speech
 
 If `--voice` names a voice the engine does not have, the run continues and
 prints one warning. Omit `--voice` to use the system default. `--speak` only
-reads responses aloud; microphone input is not implemented.
+reads responses aloud. For microphone input, use `offgrid chat --voice-chat`:
+Windows uses the built-in System.Speech recognizer; Linux and macOS also need a
+local `whisper` or `whisper.cpp` command, a local model (`--stt-model`), and
+`arecord`, `ffmpeg` or SoX. A custom recognizer can be supplied with
+`--stt-command`; without one, chat falls back to the keyboard and reports the
+missing piece once.
 
 ## A self-improvement request is waiting or broke the workspace
 

@@ -12,7 +12,11 @@ from .primary import PRINCIPAL
 
 # Popular local OpenAI-compatible servers, in the order we probe them.
 CANDIDATE_ENDPOINTS: Tuple[str, ...] = (
-    "http://127.0.0.1:8080/v1",   # llama.cpp llama-server
+    "http://127.0.0.1:8080/v1",   # llama.cpp llama-server (default)
+    "http://127.0.0.1:8089/v1",   # OffGrid-managed llama.cpp
+    "http://127.0.0.1:8090/v1",   # OffGrid-managed fallback ports
+    "http://127.0.0.1:8091/v1",
+    "http://127.0.0.1:8092/v1",
     "http://127.0.0.1:11434/v1",  # Ollama
     "http://127.0.0.1:1234/v1",   # LM Studio
     "http://127.0.0.1:8000/v1",   # vLLM / llama-cpp-python
@@ -27,6 +31,7 @@ class Config:
     """Every knob in one place. All of it works offline."""
 
     endpoint: str = ""
+    endpoints: Tuple[str, ...] = ()  # optional round-robin model servers
     model: str = ""
     api_key: str = ""
     temperature: float = 0.2
@@ -57,6 +62,17 @@ class Config:
     fleet_file: str = ".offgrid/fleet.json"
     fleet_timeout: int = 180
     fleet_exec: bool = False  # let agents run commands on registered peers
+    # -- local devices (sensors, lights, relays, inverters) ----------------
+    devices_file: str = ".offgrid/devices.json"
+    devices_audit: str = ".offgrid/devices-audit.jsonl"
+    device_policy: str = ""  # empty = use the registry's policy; read-only | ask | auto
+    device_timeout: float = 5.0
+    allow_dangerous_devices: bool = False
+    # -- Flipper Zero / signal hardware -----------------------------------
+    signals_policy: str = "read-only"  # read-only | ask | auto (only IR transmit is a write)
+    signals_port: str = ""  # empty = auto-detect USB serial
+    signals_timeout: float = 8.0
+    signals_audit: str = ".offgrid/signals-audit.jsonl"
     # -- learning sync between installations ------------------------------
     sync_peers: Tuple[str, ...] = ()
     sync_port: int = 8778
@@ -75,6 +91,11 @@ class Config:
     color: bool = True
     speak: bool = False  # read each final response aloud through an OS voice
     voice: str = ""  # system voice name; empty uses the OS default
+    listen: bool = False  # transcribe one microphone utterance for each chat turn
+    stt_command: str = ""  # custom local speech-to-text command; {audio} is filled in
+    stt_model: str = ""  # local Whisper model name or path; empty uses Whisper's default
+    stt_language: str = ""  # optional ISO language code for Whisper
+    listen_seconds: float = 8.0  # maximum length of one utterance
     session_dir: str = ".offgrid"
     max_output: int = 6000
     max_agent_history: int = 24
@@ -83,10 +104,16 @@ class Config:
     memory: bool = True
     memory_dir: str = ".offgrid"
     lexicon_file: str = ".offgrid/lexicon.json"  # project-specific synonym groups
+    agents_file: str = ".offgrid/agents.json"  # extra agents for this project
     memory_limit: int = 6
     reflect: bool = True
     review_lessons: bool = True  # ask before new lessons are allowed to influence runs
     library_dir: str = "offgrid-library"
+    research_online: bool = False  # explicit opt-in: fetch open-licensed research sources
+    research_timeout: float = 20.0
+    research_cache: str = ".offgrid/research-cache"  # private API response cache; empty disables
+    research_cache_ttl: float = 3600.0  # seconds; 0 disables the cache
+    research_refresh: bool = False  # bypass cached reads for this run
     council: bool = False
     council_members: Tuple[str, ...] = ("local",)
     allow_public_council: bool = False
@@ -136,15 +163,39 @@ class Config:
                 setattr(self, key, value)
         return self
 
+    def resolved_endpoints(self) -> Tuple[str, ...]:
+        """Configured model servers, normalized and in preference order."""
+        raw = self.endpoints if self.endpoints else ((self.endpoint,) if self.endpoint else ())
+        if isinstance(raw, str):
+            raw = (raw,)
+        seen = set()
+        values = []
+        for item in raw:
+            endpoint = str(item or "").strip().rstrip("/")
+            if endpoint and endpoint not in seen:
+                seen.add(endpoint)
+                values.append(endpoint)
+        if values:
+            return tuple(values)
+        if self.endpoint:
+            return (str(self.endpoint).strip().rstrip("/"),)
+        return (CANDIDATE_ENDPOINTS[0],)
+
     def resolved_endpoint(self) -> str:
-        return (self.endpoint or CANDIDATE_ENDPOINTS[0]).rstrip("/")
+        return self.resolved_endpoints()[0]
 
     def as_dict(self) -> Dict[str, Any]:
         return {f.name: getattr(self, f.name) for f in fields(self)}
 
     def describe(self) -> str:
+        endpoints = self.resolved_endpoints()
+        endpoint_label = (
+            f"{len(endpoints)} endpoints ({endpoints[0]} +{len(endpoints) - 1})"
+            if len(endpoints) > 1
+            else endpoints[0]
+        )
         return (
-            f"endpoint={self.resolved_endpoint()} model={self.model or '(auto)'} "
+            f"endpoint={endpoint_label} model={self.model or '(auto)'} "
             f"parallel={self.parallel} turns={self.max_turns} "
             f"commands={self.command_policy} network={self.network} "
             f"effort={self.effort} memory={'on' if self.memory else 'off'} "
@@ -152,6 +203,7 @@ class Config:
             f"fleet-exec={'on' if self.fleet_exec else 'off'} "
             f"sync={'on' if self.sync_peers else 'off'} "
             f"speech={'on' if self.speak else 'off'} "
+            f"voice-input={'on' if self.listen else 'off'} "
             f"council={'on' if self.council else 'off'} "
             f"self-improve={'idle' if self.self_improve_idle else 'manual'} "
             f"maintenance={self.maintenance_interval:g}s"
@@ -201,6 +253,10 @@ def _from_env() -> Dict[str, Any]:
         "OFFGRID_VERIFY": ("verify_command", str),
         "OFFGRID_TIMEOUT": ("request_timeout", int),
         "OFFGRID_VOICE": ("voice", str),
+        "OFFGRID_STT_COMMAND": ("stt_command", str),
+        "OFFGRID_STT_MODEL": ("stt_model", str),
+        "OFFGRID_STT_LANGUAGE": ("stt_language", str),
+        "OFFGRID_LISTEN_SECONDS": ("listen_seconds", float),
         "OFFGRID_CARETAKER": ("caretaker", str),
         "OFFGRID_SYNC_PORT": ("sync_port", int),
         "OFFGRID_SYNC_INTERVAL": ("sync_interval", int),
@@ -217,12 +273,23 @@ def _from_env() -> Dict[str, Any]:
             out[key] = caster(raw)
         except ValueError:
             continue
+    if env.get("OFFGRID_ENDPOINTS"):
+        out["endpoints"] = tuple(
+            part.strip().rstrip("/")
+            for part in env["OFFGRID_ENDPOINTS"].split(",")
+            if part.strip()
+        )
     if env.get("OFFGRID_OFFLINE", "").lower() in ("1", "true", "yes"):
         out["offline"] = True
         out["network"] = "deny"
     if env.get("OFFGRID_NO_MEMORY", "").lower() in ("1", "true", "yes"):
         out["memory"] = False
     if env.get("OFFGRID_SPEAK", "").lower() in ("1", "true", "yes"):
+        out["speak"] = True
+    if env.get("OFFGRID_LISTEN", "").lower() in ("1", "true", "yes"):
+        out["listen"] = True
+    if env.get("OFFGRID_VOICE_CHAT", "").lower() in ("1", "true", "yes"):
+        out["listen"] = True
         out["speak"] = True
     if env.get("OFFGRID_IMPROVE_WHEN_IDLE", "").lower() in ("1", "true", "yes"):
         out["self_improve_idle"] = True
@@ -271,8 +338,50 @@ def _from_env() -> Dict[str, Any]:
             pass
     if env.get("OFFGRID_LIBRARY"):
         out["library_dir"] = env["OFFGRID_LIBRARY"]
+    if env.get("OFFGRID_RESEARCH_ONLINE", "").lower() in ("1", "true", "yes"):
+        out["research_online"] = True
+    if env.get("OFFGRID_RESEARCH_TIMEOUT"):
+        try:
+            out["research_timeout"] = float(env["OFFGRID_RESEARCH_TIMEOUT"])
+        except ValueError:
+            pass
+    if env.get("OFFGRID_RESEARCH_CACHE"):
+        out["research_cache"] = env["OFFGRID_RESEARCH_CACHE"]
+    if env.get("OFFGRID_RESEARCH_CACHE_TTL"):
+        try:
+            out["research_cache_ttl"] = float(env["OFFGRID_RESEARCH_CACHE_TTL"])
+        except ValueError:
+            pass
+    if env.get("OFFGRID_RESEARCH_REFRESH", "").lower() in ("1", "true", "yes"):
+        out["research_refresh"] = True
     if env.get("OFFGRID_LEXICON"):
         out["lexicon_file"] = env["OFFGRID_LEXICON"]
+    if env.get("OFFGRID_AGENTS_FILE"):
+        out["agents_file"] = env["OFFGRID_AGENTS_FILE"]
+    if env.get("OFFGRID_DEVICES_FILE"):
+        out["devices_file"] = env["OFFGRID_DEVICES_FILE"]
+    if env.get("OFFGRID_DEVICES_AUDIT"):
+        out["devices_audit"] = env["OFFGRID_DEVICES_AUDIT"]
+    if env.get("OFFGRID_DEVICE_POLICY"):
+        out["device_policy"] = env["OFFGRID_DEVICE_POLICY"]
+    if env.get("OFFGRID_DEVICE_TIMEOUT"):
+        try:
+            out["device_timeout"] = float(env["OFFGRID_DEVICE_TIMEOUT"])
+        except ValueError:
+            pass
+    if env.get("OFFGRID_ALLOW_DANGEROUS_DEVICES", "").lower() in ("1", "true", "yes"):
+        out["allow_dangerous_devices"] = True
+    if env.get("OFFGRID_SIGNAL_POLICY"):
+        out["signals_policy"] = env["OFFGRID_SIGNAL_POLICY"]
+    if env.get("OFFGRID_SIGNALS_PORT"):
+        out["signals_port"] = env["OFFGRID_SIGNALS_PORT"]
+    if env.get("OFFGRID_SIGNAL_TIMEOUT"):
+        try:
+            out["signals_timeout"] = float(env["OFFGRID_SIGNAL_TIMEOUT"])
+        except ValueError:
+            pass
+    if env.get("OFFGRID_SIGNALS_AUDIT"):
+        out["signals_audit"] = env["OFFGRID_SIGNALS_AUDIT"]
     if env.get("OFFGRID_COUNCIL_MEMBERS"):
         out["council_members"] = tuple(
             part.strip() for part in env["OFFGRID_COUNCIL_MEMBERS"].split(",") if part.strip()

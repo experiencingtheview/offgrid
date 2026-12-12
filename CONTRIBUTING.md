@@ -18,10 +18,15 @@ tests use a scripted OpenAI-compatible server on localhost.
 
 ## What to check before opening a pull request
 
-- `python3 -m unittest discover -s tests -t .` passes on Python 3.9 and 3.12
-  (CI covers both).
+- `python3 -m unittest discover -s tests -t .` passes on Python 3.9, 3.10 and
+  3.12 (CI covers all three).
 - New behavior has a focused test. Security and permission changes need a test
   that would fail without the fix.
+- Tree-digest changes pass `python3 -m unittest tests.test_tree_digest_launchers`
+  on Linux and macOS. macOS CI runs the shared fixture against the BSD
+  `stat`, `readlink`, and `shasum` tools. On Windows, run that test with
+  `OFFGRID_TEST_POWERSHELL` set to the `powershell.exe` path that
+  `launch\offgrid.bat` invokes; CI runs this under Windows PowerShell 5.1.
 - No new runtime dependency, telemetry, hidden network call, or broad filesystem
   access.
 - User-facing changes update `README.md` and, when notable, `CHANGELOG.md`.
@@ -44,6 +49,19 @@ Administration read and write; classic: `repo`). The script is idempotent,
 updates the existing `Tests` ruleset, and accepts `--dry-run` to print the API
 body without calling GitHub. The badge job is excluded because it is skipped on
 pull requests.
+
+Check that GitHub actually enforces the list the workflow produces:
+
+```console
+GITHUB_TOKEN=... python3 scripts/check_tests_ruleset.py
+```
+
+It is read-only (Administration read is enough), compares the live ruleset with
+`REQUIRED_CHECKS`, and exits non-zero when the live ruleset is missing,
+inactive, not strict, targets another branch, or requires a different set of
+checks. The offline test suite keeps `REQUIRED_CHECKS` aligned with the job
+names in `.github/workflows/tests.yml`. Run it before tagging and after changing
+either the workflow or the ruleset.
 
 ## Packaging changes
 

@@ -1,0 +1,62 @@
+name: Post-deploy site health
+
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: Deployed site URL
+        required: false
+        type: string
+  repository_dispatch:
+    types: [site-deployed]
+  deployment_status:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify the deployed site
+    if: ${{ github.event_name != 'deployment_status' || github.event.deployment_status.state == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Resolve the deployed URL
+        id: site
+        env:
+          DISPATCH_URL: ${{ github.event.client_payload.url }}
+          DEPLOYMENT_URL: ${{ github.event.deployment_status.environment_url }}
+          INPUT_URL: ${{ github.event.inputs.url }}
+        run: |
+          set -euo pipefail
+          expected="https://site-936361bbc8d4492da54f8727d27c6b06.freebuff.page"
+          url="${INPUT_URL:-${DISPATCH_URL:-${DEPLOYMENT_URL:-$expected}}}"
+          url="${url%/}"
+          if [ "$url" != "$expected" ]; then
+            echo "post-deploy health only accepts $expected, got $url" >&2
+            exit 1
+          fi
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+      - name: Run the post-deploy health probe
+        env:
+          SITE_URL: ${{ steps.site.outputs.url }}
+        run: |
+          python3 scripts/alert_site_health.py \
+            --url "$SITE_URL" \
+            --require-validator \
+            --json \
+            --output site-health.json
+      - name: Upload health evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: site-health-${{ github.run_id }}-${{ github.run_attempt }}
+          path: site-health.json
+          if-no-files-found: error
+          retention-days: 90

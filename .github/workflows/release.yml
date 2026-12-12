@@ -22,14 +22,39 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.tag || github.ref }}
           fetch-depth: 0
 
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
+      - name: Fetch the default branch for the tag gate
+        env:
+          BASE_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          git fetch --no-tags origin \
+            "+refs/heads/${BASE_BRANCH}:refs/remotes/origin/${BASE_BRANCH}"
+
+      - name: Verify the release tag is signed and on the default branch
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BASE_REF: refs/remotes/origin/${{ github.event.repository.default_branch }}
+        run: |
+          python3 scripts/verify_release_tag.py "$TAG" \
+            --repo-slug "$GITHUB_REPOSITORY" \
+            --base-ref "$BASE_REF" \
+            --json
+
       - name: Check the tag matches the version in offgrid/__init__.py
         run: python3 scripts/check_release_version.py "$TAG"
+
+      - name: Verify the Python runtime tree digest table
+        timeout-minutes: 10
+        run: python3 scripts/reproducible_python_tree_digests.py --repo .
+
+      - name: Derive SOURCE_DATE_EPOCH from the commit
+        run: python3 scripts/reproducible_portable.py --repo . --print-epoch >> "$GITHUB_ENV"
 
       - name: Build the portable bundle
         run: |
@@ -47,15 +72,59 @@ jobs:
 
           with zipfile.ZipFile("dist/offgrid-portable.zip") as archive:
               infos = {info.filename.rsplit("/", 1)[-1]: info for info in archive.infolist()}
-              for name in ("OffGrid.sh", "OffGrid.command", "OffGrid.bat", "README-FIRST.txt"):
+              for name in ("OffGrid.sh", "OffGrid.command", "OffGrid.bat", "README-FIRST.txt", "termux_setup.sh", "termux_hub.sh", "termux_battery.py", "termux_charge.py", "TERMUX_HUB.md"):
                   if name not in infos:
                       raise SystemExit(f"release archive is missing {name}")
-              for name in ("OffGrid.sh", "OffGrid.command"):
+              for name in ("OffGrid.sh", "OffGrid.command", "termux_setup.sh", "termux_hub.sh", "termux_charge.py"):
                   mode = infos[name].external_attr >> 16
                   if not mode & stat.S_IXUSR:
                       raise SystemExit(f"{name} is not executable in the archive")
               print(f"{len(infos)} entries, launchers executable")
           PY
+
+      - name: Verify the install manifest inside the archive
+        run: |
+          python3 - <<'PY'
+          from offgrid.install_manifest import verify_zip
+
+          report = verify_zip("dist/offgrid-portable.zip")
+          if not report.ok:
+              raise SystemExit(
+                  "install manifest verification failed:\n"
+                  + "\n".join(report.errors)
+              )
+          print(
+              f"install manifest verified: {report.checked_files} files, "
+              f"{report.checked_bytes} bytes"
+          )
+          PY
+
+      - name: Prove the portable ZIP and .pyz are reproducible
+        run: |
+          python3 scripts/reproducible_portable.py \
+            --repo . \
+            --expected-zip dist/offgrid-portable.zip
+
+      - name: Sign the release manifest
+        env:
+          OFFGRID_RELEASE_KEY: ${{ secrets.OFFGRID_RELEASE_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${OFFGRID_RELEASE_KEY:-}" ]; then
+            echo "OFFGRID_RELEASE_KEY is not configured; refusing to publish an unsigned release" >&2
+            exit 1
+          fi
+          key_file="$(mktemp)"
+          trap 'rm -f "$key_file"' EXIT
+          umask 077
+          printf '%s\n' "$OFFGRID_RELEASE_KEY" > "$key_file"
+          chmod 600 "$key_file"
+          python3 scripts/sign_release.py \
+            dist/offgrid-portable.zip \
+            --key "$key_file" \
+            --output-dir dist \
+            --tag "$TAG"
+          python3 scripts/verify_release.py dist/offgrid-portable.zip --json
 
       - name: Write the checksum a download can be verified against
         run: |
@@ -63,6 +132,20 @@ jobs:
           sha256sum offgrid-portable.zip > SHA256SUMS
           sha256sum --check --strict SHA256SUMS
           cat SHA256SUMS
+
+      - name: Stage the verified site release (no deploy)
+        env:
+          DEPLOY_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          python3 scripts/stage_site_release.py \
+            --dist dist \
+            --output build/site-release \
+            --tag "$TAG" \
+            --commit "$(git rev-parse HEAD)" \
+            --deploy-id "$DEPLOY_ID" \
+            --deployed-at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --force \
+            --json
 
       - name: Write the release notes from CHANGELOG.md
         run: python3 scripts/changelog_notes.py "$TAG" > dist/notes.md
@@ -74,19 +157,29 @@ jobs:
           set -euo pipefail
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "updating the existing release $TAG"
-            gh release upload "$TAG" dist/offgrid-portable.zip dist/SHA256SUMS --clobber
+            gh release upload "$TAG" \
+              dist/offgrid-portable.zip \
+              dist/SHA256SUMS \
+              dist/offgrid-release.json \
+              dist/offgrid-release.json.sig \
+              --clobber
             gh release edit "$TAG" --notes-file dist/notes.md
           else
             target=()
             if ! git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
               target=(--target "$GITHUB_SHA")
             fi
-            gh release create "$TAG" dist/offgrid-portable.zip dist/SHA256SUMS "${target[@]}" \
+            gh release create "$TAG" \
+              dist/offgrid-portable.zip \
+              dist/SHA256SUMS \
+              dist/offgrid-release.json \
+              dist/offgrid-release.json.sig \
+              "${target[@]}" \
               --title "OffGrid $TAG" \
               --notes-file dist/notes.md
           fi
           gh release view "$TAG" --json tagName,assets,url
-          for asset in offgrid-portable.zip SHA256SUMS; do
+          for asset in offgrid-portable.zip SHA256SUMS offgrid-release.json offgrid-release.json.sig; do
             size=$(gh release view "$TAG" --json assets --jq ".assets[] | select(.name == \"$asset\") | .size")
             if [ -z "$size" ] || [ "$size" -le 0 ]; then
               echo "release $TAG has no $asset attached" >&2
@@ -94,3 +187,19 @@ jobs:
             fi
             echo "release $TAG serves $asset ($size bytes)"
           done
+
+      - name: Upload the verified site release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: offgrid-site-release
+          path: build/site-release
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Stop before the production site deploy
+        run: |
+          echo "GitHub release and the verified site bundle are ready."
+          echo "This workflow intentionally does not deploy the site to production."
+          echo "Deploy build/site-release through the Freebuff Sites flow after review."
+          echo "Then dispatch the Post-deploy site health workflow for production."
+          echo "After it passes, run scripts/check_site_deployment.py --bundle build/site-release against production."

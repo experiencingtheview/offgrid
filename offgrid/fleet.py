@@ -47,7 +47,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from .config import Config
 from .hardware import Capability, probe
 from .models import Completion, Message
-from .providers import LocalProvider, ProviderError
+from .providers import LocalProvider, ProviderError, local_http_opener
 from .tools import (
     DESTRUCTIVE,
     FORBIDDEN,
@@ -59,8 +59,12 @@ from .tools import (
 )
 
 DEFAULT_PORT = 8776
+PEER_COOLDOWN_SECONDS = 30.0
 BEACON = b"OFFGRID?/1"
 MAX_BODY = 8 * 1024 * 1024
+_METADATA_ADDRESSES = frozenset(
+    {"169.254.169.254", "100.100.100.200", "fd00:ec2::254"}
+)
 
 
 class FleetError(Exception):
@@ -70,9 +74,12 @@ class FleetError(Exception):
 def is_lan_url(url: str) -> bool:
     """True for loopback, private ranges and `.local` names. Never public IPs."""
     try:
-        host = urllib.parse.urlparse(url).hostname or ""
+        parsed = urllib.parse.urlparse(url)
     except ValueError:
         return False
+    if parsed.scheme not in ("http", "https"):
+        return False
+    host = parsed.hostname or ""
     if not host:
         return False
     if host.lower() in ("localhost", "::1"):
@@ -82,6 +89,11 @@ def is_lan_url(url: str) -> bool:
     except ValueError:
         # A LAN hostname (desk.local, thinkpad). Public DNS names are not peers.
         return host.endswith(".local") or "." not in host
+    mapped = getattr(address, "ipv4_mapped", None)
+    if mapped is not None:
+        address = mapped
+    if str(address) in _METADATA_ADDRESSES:
+        return False
     return address.is_private or address.is_loopback or address.is_link_local
 
 
@@ -96,8 +108,13 @@ def _post(url: str, payload: Dict[str, Any], token: str = "", timeout: int = 120
         method="POST",
     )
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            return json.loads(response.read().decode("utf-8", errors="replace"))
+        with local_http_opener().open(request, timeout=timeout) as response:
+            raw = response.read(MAX_BODY + 1)
+        if len(raw) > MAX_BODY:
+            raise FleetError("peer response was too large")
+        return json.loads(raw.decode("utf-8", errors="replace"))
+    except ProviderError as exc:
+        raise FleetError(str(exc)) from None
     except urllib.error.HTTPError as exc:
         detail = ""
         try:
@@ -117,8 +134,13 @@ def _get(url: str, token: str = "", timeout: int = 5) -> Dict[str, Any]:
         headers["Authorization"] = f"Bearer {token}"
     request = urllib.request.Request(url, headers=headers, method="GET")
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            return json.loads(response.read().decode("utf-8", errors="replace"))
+        with local_http_opener().open(request, timeout=timeout) as response:
+            raw = response.read(MAX_BODY + 1)
+        if len(raw) > MAX_BODY:
+            raise FleetError("peer response was too large")
+        return json.loads(raw.decode("utf-8", errors="replace"))
+    except ProviderError as exc:
+        raise FleetError(str(exc)) from None
     except urllib.error.HTTPError as exc:
         raise FleetError(f"HTTP {exc.code}") from None
     except (urllib.error.URLError, socket.timeout, TimeoutError) as exc:
@@ -225,6 +247,11 @@ class Fleet:
 
     config: Config
     peers: List[Peer] = field(default_factory=list)
+    # A peer that just failed is skipped for a short while, so a sleeping mini
+    # PC costs one slow attempt instead of one on every message.
+    _retry_after: Dict[str, float] = field(
+        default_factory=dict, repr=False, compare=False, init=False
+    )
 
     @property
     def path(self) -> Path:
@@ -250,12 +277,14 @@ class Fleet:
 
     def save(self) -> None:
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            self.path.write_text(
+            from .private import write_private_text
+
+            # Peer entries contain bearer tokens.  Use the no-follow private
+            # writer so a workspace symlink cannot redirect them elsewhere.
+            write_private_text(
+                self.path,
                 json.dumps({"peers": [peer.as_dict() for peer in self.peers]}, indent=2),
-                encoding="utf-8",
             )
-            os.chmod(self.path, 0o600)  # peer tokens live in here
         except OSError:
             pass
 
@@ -293,14 +322,22 @@ class Fleet:
         return False
 
     # -- liveness --------------------------------------------------------
-    def ping(self, peer: Peer, timeout: int = 5) -> bool:
+    def _cool_down(self, peer: Peer) -> None:
+        self._retry_after[peer.url] = time.time() + PEER_COOLDOWN_SECONDS
+
+    def ping(self, peer: Peer, timeout: float = 5.0, cooldown: bool = False) -> bool:
+        if cooldown and time.time() < self._retry_after.get(peer.url, 0.0):
+            return False
         started = time.time()
         try:
             info = _get(f"{peer.url}/fleet/info", token=peer.token, timeout=timeout)
         except FleetError as exc:
             peer.last_error = str(exc)
             peer.last_seen = 0.0
+            if cooldown:
+                self._cool_down(peer)
             return False
+        self._retry_after.pop(peer.url, None)
         peer.last_error = ""
         peer.last_seen = time.time()
         peer.latency_ms = round((peer.last_seen - started) * 1000, 1)
@@ -308,7 +345,8 @@ class Fleet:
         peer.ram_gb = float(info.get("ram_gb") or peer.ram_gb or 0.0)
         peer.vram_gb = float(info.get("vram_gb") or peer.vram_gb or 0.0)
         peer.accelerators = tuple(info.get("accelerators") or peer.accelerators)
-        peer.models = tuple(info.get("models") or peer.models)
+        if "models" in info:
+            peer.models = tuple(info.get("models") or ())
         return True
 
     def ping_all(self, timeout: int = 3) -> List[Peer]:
@@ -317,17 +355,49 @@ class Fleet:
         self.save()
         return self.peers
 
-    def available(self, limit: int = 3, timeout: int = 3) -> List[Peer]:
+    def available(
+        self, limit: int = 3, timeout: int = 3, cooldown: bool = False
+    ) -> List[Peer]:
         """Peers that answer right now, best first. Pings each at most once."""
-        answering = [peer for peer in self.peers if self.ping(peer, timeout=timeout)]
+        answering = [
+            peer
+            for peer in self.peers
+            if self.ping(peer, timeout=timeout, cooldown=cooldown)
+        ]
         answering.sort(key=lambda peer: peer.score, reverse=True)
         if answering:
             self.save()
         return answering[:limit]
 
-    def best(self) -> Optional[Peer]:
-        candidates = self.available(limit=1)
+    def best(self, cooldown: bool = False) -> Optional[Peer]:
+        candidates = self.available(limit=1, cooldown=cooldown)
         return candidates[0] if candidates else None
+
+    def any_awake(self, timeout: float = 1.0) -> Optional[Peer]:
+        """The first peer that answers right now, or None.
+
+        This is the cheap question a phone asks before it loads its own
+        model: a recently seen peer is tried first, and the search stops at
+        the first answer.  A failed peer is left alone; it is not marked for
+        cooldown, because this check runs again while the hub keeps working.
+        """
+        ordered = sorted(self.peers, key=lambda peer: peer.last_seen, reverse=True)
+        for peer in ordered:
+            if self.ping(peer, timeout=timeout) and peer.models:
+                return peer
+        return None
+
+    def mark_failed(self, peer: Peer, error: str = "") -> None:
+        """Skip a peer for a short while after its model call fails.
+
+        A peer can answer `/fleet/info` and still fail a chat, for example
+        when its model server stopped. Without this, every message would
+        wait for the same broken peer.
+        """
+        if error:
+            peer.last_error = error
+        self._cool_down(peer)
+        self.save()
 
     # -- remote commands -------------------------------------------------
     def execute(
@@ -449,11 +519,11 @@ def load_or_create_token(config: Config) -> str:
         pass
     token = secrets.token_urlsafe(24)
     try:
-        from .private import ensure_private_dir, harden_file
+        from .private import write_private_text
 
-        ensure_private_dir(path.parent)
-        path.write_text(token + "\n", encoding="utf-8")
-        harden_file(path)
+        # O_NOFOLLOW inside write_private_text prevents a workspace symlink
+        # from redirecting the shared LAN token into another file.
+        write_private_text(path, token + "\n")
     except OSError:
         pass
     return token
@@ -477,6 +547,8 @@ class FleetProvider:
         self.native_tools = local.native_tools
         self.routes: Dict[str, int] = {}
         self.failures = 0
+        self.last_route = ""
+        self.last_peer_failure = ""
 
     @property
     def endpoint(self) -> str:
@@ -490,10 +562,22 @@ class FleetProvider:
         return self.local.models()
 
     def health(self) -> Tuple[bool, str]:
-        return self.local.health()
+        local_ok, local_message = self.local.health()
+        if local_ok:
+            return True, local_message
+        peer = self.fleet.any_awake(timeout=1.0)
+        if peer is not None:
+            return True, f"peer {peer.name} answers; this machine's model is not loaded"
+        return False, local_message
 
     def _count(self, where: str) -> None:
         self.routes[where] = self.routes.get(where, 0) + 1
+
+    def _peer_failed(self, peer: Peer, error: str) -> None:
+        self.failures += 1
+        self.fleet.mark_failed(peer, error)
+        if not self.last_peer_failure:
+            self.last_peer_failure = peer.name
 
     def chat(
         self,
@@ -513,7 +597,13 @@ class FleetProvider:
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
 
-        for peer in self.fleet.available(limit=2):
+        self.last_peer_failure = ""
+        candidates = self.fleet.available(limit=2, cooldown=True)
+        if not candidates and self.fleet.peers:
+            # Every peer is asleep or cooling down. Name one, so the reply can
+            # say why the phone answered.
+            self.last_peer_failure = self.fleet.peers[0].name
+        for peer in candidates:
             started = time.time()
             try:
                 envelope = _post(
@@ -523,16 +613,18 @@ class FleetProvider:
                     timeout=self.config.fleet_timeout,
                 )
             except FleetError as exc:
-                peer.last_error = str(exc)
-                self.failures += 1
+                self._peer_failed(peer, str(exc))
+                continue
+            if not isinstance(envelope, dict):
+                self._peer_failed(peer, "peer returned an invalid answer")
+                continue
+            if not isinstance(envelope.get("choices"), list) or not envelope.get("choices"):
+                self._peer_failed(peer, "peer returned no choices")
                 continue
             peer.last_error = ""
             peer.last_seen = time.time()
-            if not envelope.get("choices"):
-                peer.last_error = "peer returned no choices"
-                self.failures += 1
-                continue
             self._count(peer.name)
+            self.last_route = peer.name
             return self.local._parse(  # reuse the same parsing, so behaviour matches
                 envelope,
                 text_protocol=self.native_tools is False,
@@ -541,6 +633,7 @@ class FleetProvider:
             )
 
         self._count("local")
+        self.last_route = "local"
         return self.local.chat(
             messages,
             tools=tools,
@@ -655,8 +748,17 @@ class FleetServer:
         with self._lock:
             self._load += 1
         try:
-            with urllib.request.urlopen(request, timeout=self.config.request_timeout) as response:
-                data = json.loads(response.read().decode("utf-8", errors="replace"))
+            with local_http_opener().open(
+                request, timeout=self.config.request_timeout
+            ) as response:
+                raw = response.read(MAX_BODY + 1)
+            if len(raw) > MAX_BODY:
+                raise FleetError("local server response was too large")
+            data = json.loads(raw.decode("utf-8", errors="replace"))
+        except FleetError:
+            raise
+        except ProviderError as exc:
+            raise FleetError(str(exc)) from None
         except urllib.error.HTTPError as exc:
             detail = ""
             try:
@@ -666,6 +768,8 @@ class FleetServer:
             raise FleetError(f"local server said HTTP {exc.code}{': ' + detail if detail else ''}") from None
         except (urllib.error.URLError, socket.timeout, TimeoutError) as exc:
             raise FleetError(f"local server unreachable ({getattr(exc, 'reason', exc)})") from None
+        except ValueError:
+            raise FleetError("local server returned invalid JSON") from None
         finally:
             with self._lock:
                 self._load -= 1
@@ -766,6 +870,7 @@ class FleetServer:
 
         class Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
+            timeout = 20
 
             def log_message(self, *args: Any) -> None:  # keep the terminal clean
                 pass
@@ -787,17 +892,22 @@ class FleetServer:
             def do_POST(self) -> None:
                 path = self.path.rstrip("/")
                 if path not in ("/fleet/v1/chat/completions", "/fleet/v1/exec"):
+                    # An unread body must not become the next keep-alive request.
+                    self.close_connection = True
                     self._send(404, {"error": "not found"})
                     return
                 if not server._authorised(self.headers.get("Authorization")):
+                    self.close_connection = True
                     self._send(401, {"error": "a fleet token is required"})
                     return
                 try:
                     length = int(self.headers.get("Content-Length") or 0)
                 except ValueError:
+                    self.close_connection = True
                     self._send(400, {"error": "bad body length"})
                     return
                 if length <= 0 or length > MAX_BODY:
+                    self.close_connection = True
                     self._send(400, {"error": "bad body length"})
                     return
                 try:
@@ -828,8 +938,12 @@ class FleetServer:
                 except FleetError as exc:
                     self._send(502, {"error": str(exc)})
 
+        from . import immune
+
+        immune.protect(Handler)
         self._httpd = ThreadingHTTPServer((host, self.port), Handler)
         self._httpd.daemon_threads = True
+        immune.attach(self._httpd, Path(self.config.workspace or "."), "fleet")
         self.port = self._httpd.server_address[1]
         self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
         self._thread.start()

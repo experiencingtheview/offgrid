@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#111316">
+  <meta name="referrer" content="no-referrer">
+  <title>OffGrid Studio · sign in</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      padding: 24px;
+      background: radial-gradient(circle at 50% 0, #27221b, #111316 46%);
+      color: #f4f4f5;
+      font: 14px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+    main {
+      width: min(100%, 390px);
+      padding: 26px;
+      border: 1px solid #3f3f46;
+      border-radius: 16px;
+      background: rgba(20, 22, 26, .96);
+      box-shadow: 0 22px 70px rgba(0, 0, 0, .45);
+    }
+    .brand { display: flex; align-items: center; gap: 10px; margin-bottom: 24px; }
+    .mark {
+      display: grid;
+      place-items: center;
+      width: 38px;
+      height: 38px;
+      border-radius: 10px;
+      background: #ff8a3d;
+      color: #17191d;
+      font-size: 13px;
+      font-weight: 800;
+      letter-spacing: -.04em;
+    }
+    .brand strong, .brand small { display: block; }
+    .brand strong { font-size: 15px; }
+    .brand small { color: #a1a1aa; font-size: 10px; letter-spacing: .08em; text-transform: uppercase; }
+    .eyebrow { margin: 0 0 5px; color: #fdba74; font-size: 10px; letter-spacing: .1em; text-transform: uppercase; }
+    h1 { margin: 0 0 8px; font-size: 24px; line-height: 1.2; }
+    .lede { margin: 0 0 20px; color: #a1a1aa; font-size: 12px; }
+    label { display: block; color: #d4d4d8; font-size: 11px; }
+    input {
+      width: 100%;
+      margin-top: 5px;
+      padding: 10px 11px;
+      border: 1px solid #52525b;
+      border-radius: 8px;
+      background: #18181b;
+      color: #f4f4f5;
+      font: inherit;
+    }
+    input:focus { border-color: #ff8a3d; outline: none; box-shadow: 0 0 0 3px rgba(255, 138, 61, .13); }
+    button {
+      width: 100%;
+      margin-top: 12px;
+      padding: 10px 12px;
+      border: 1px solid #ff8a3d;
+      border-radius: 8px;
+      background: #ff8a3d;
+      color: #17191d;
+      font: inherit;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    button:hover { filter: brightness(1.06); }
+    button:disabled { cursor: wait; opacity: .6; }
+    .error { margin: 12px 0 0; color: #fca5a5; font-size: 12px; }
+    .note { margin: 18px 0 0; color: #71717a; font-size: 10px; }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="brand">
+      <span class="mark" aria-hidden="true">OG</span>
+      <span><strong>OffGrid</strong><small>private Studio</small></span>
+    </div>
+    <p class="eyebrow">Access key required</p>
+    <h1>Sign in to Studio</h1>
+    <p class="lede">Enter the access key used to start this Studio. It is sent only to the local Studio server and is not put in the address bar.</p>
+    <form id="login-form" method="post" action="/login">
+      <label for="access-key">Access key
+        <input id="access-key" name="key" type="password" autocomplete="current-password" autofocus required spellcheck="false">
+      </label>
+      <button id="login-submit" type="submit">Open Studio</button>
+    </form>
+    <p id="login-error" class="error" role="alert" aria-live="polite" hidden></p>
+    <p class="note">Loopback access does not require a key unless one was configured.</p>
+  </main>
+  <script>
+    (() => {
+      "use strict";
+      const form = document.getElementById("login-form");
+      const input = document.getElementById("access-key");
+      const button = document.getElementById("login-submit");
+      const error = document.getElementById("login-error");
+      const next = new URLSearchParams(location.search).get("next") || "/";
+      const target = next.startsWith("/") && !next.startsWith("//") &&
+        next.indexOf("\\") === -1 && !/[\u0000-\u001f\u007f]/.test(next)
+        ? next
+        : "/";
+
+      const showError = (message) => {
+        error.textContent = message;
+        error.hidden = false;
+      };
+
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        error.hidden = true;
+        const key = input.value;
+        if (!key) {
+          showError("Enter the Studio access key.");
+          input.focus();
+          return;
+        }
+        button.disabled = true;
+        button.textContent = "Checking…";
+        try {
+          const response = await fetch("/v1/offgrid/session", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "Accept": "application/json"
+            },
+            body: JSON.stringify({ key }),
+            cache: "no-store"
+          });
+          let data = null;
+          try {
+            data = await response.json();
+          } catch (ignored) {
+            data = null;
+          }
+          if (!response.ok) {
+            if (response.status === 429) {
+              showError("Too many attempts. Wait a moment, then try again.");
+            } else {
+              showError("That access key was not accepted.");
+            }
+            input.select();
+            return;
+          }
+          if (!data || data.authenticated !== true) {
+            showError("The Studio session could not be started.");
+            return;
+          }
+          window.location.replace(target);
+        } catch (caught) {
+          showError("Studio could not be reached. Check that it is still running.");
+        } finally {
+          button.disabled = false;
+          button.textContent = "Open Studio";
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

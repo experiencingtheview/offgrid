@@ -15,6 +15,7 @@ from offgrid.memory import MemoryStore
 from offgrid.sync import (
     INFO_PATH,
     LEARNING_PATH,
+    MAX_BODY,
     SyncClient,
     SyncError,
     SyncServer,
@@ -26,6 +27,7 @@ from offgrid.sync import (
     validate_peer_url,
     write_export,
 )
+from tests.http_wire import exchange, request_bytes
 
 
 def get_json(url, token=""):
@@ -538,6 +540,29 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(pending[0].source, "sync:desk")
         self.assertIn("staging verification", pending[0].text)
 
+    def test_bulk_import_is_batched(self):
+        entries = [
+            {
+                "kind": "lesson",
+                "text": f"Remote lesson number {index} about widgets and queues.",
+            }
+            for index in range(20)
+        ]
+        statements = []
+        self.store.set_trace_callback(statements.append)
+        try:
+            counts = self.store.import_sync(entries, source="sync:desk")
+        finally:
+            self.store.set_trace_callback(None)
+        self.assertEqual(counts["new"], 20)
+        self.assertEqual(len(self.store.pending(limit=100)), 20)
+        selects = sum(
+            statement.strip().upper().startswith("SELECT")
+            for statement in statements
+            if statement.strip()
+        )
+        self.assertLessEqual(selects, 3)  # rejection keys, rejection wording, existing keys
+
     def test_duplicate_remote_lessons_do_not_pile_up(self):
         entry = {"kind": "fact", "text": "The release script lives in scripts/release.sh."}
         first = import_bundle(
@@ -659,6 +684,52 @@ class ServerTests(unittest.TestCase):
         )
         self.assertEqual(status, 401)
         self.assertIn("token", body["error"])
+
+    def _pipelined_post(self, path, token="", headers=None):
+        post_headers = {"Content-Type": "application/json", **(headers or {})}
+        if token:
+            post_headers["Authorization"] = f"Bearer {token}"
+        first = request_bytes(
+            self.port,
+            path,
+            method="POST",
+            body=b'{"offgrid": 1, "version": 1, "lessons": []}',
+            headers=post_headers,
+        )
+        second = request_bytes(self.port, INFO_PATH)
+        return exchange(self.port, first + second)
+
+    def test_unknown_post_path_closes_without_parsing_the_body(self):
+        status, _, body, closed = self._pipelined_post("/sync/v1/not-a-route")
+        self.assertEqual(status, 404)
+        self.assertIn(b"not found", body)
+        self.assertTrue(closed)
+
+    def test_unauthorised_post_closes_without_reading_the_body(self):
+        status, _, body, closed = self._pipelined_post(LEARNING_PATH)
+        self.assertEqual(status, 401)
+        self.assertIn(b"token", body)
+        self.assertTrue(closed)
+
+    def test_bad_content_length_closes_before_the_body_is_parsed(self):
+        status, _, body, closed = self._pipelined_post(
+            LEARNING_PATH,
+            token="shared-secret",
+            headers={"Content-Length": "not-a-number"},
+        )
+        self.assertEqual(status, 400)
+        self.assertIn(b"bad body length", body)
+        self.assertTrue(closed)
+
+    def test_oversized_body_closes_before_reading_it(self):
+        status, _, body, closed = self._pipelined_post(
+            LEARNING_PATH,
+            token="shared-secret",
+            headers={"Content-Length": str(MAX_BODY + 1)},
+        )
+        self.assertEqual(status, 413)
+        self.assertIn(b"too large", body)
+        self.assertTrue(closed)
 
     def test_pull_imports_peer_notes_as_pending(self):
         other_root = self.root / "other"

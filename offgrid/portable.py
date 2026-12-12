@@ -18,71 +18,151 @@ import stat
 import subprocess
 import sys
 import tempfile
-import zipapp
 import zipfile
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
-from . import __version__
+from . import __version__, install_manifest, install_transaction
 from ._bundle import assets_root, missing_assets, package_root
 
 BUNDLE_PREFIX = f"offgrid-{__version__}"
 PYZ_NAME = "offgrid.pyz"
+ZIP_TIMESTAMP = (1980, 1, 1, 0, 0, 0)
+ZIP_FILE_MODE = 0o644
+ZIP_EXECUTABLE_MODE = 0o755
+ZIP_CREATE_SYSTEM = 3
+BUNDLE_EXECUTABLE_PATHS = frozenset(
+    {
+        "OffGrid.sh",
+        "OffGrid.command",
+        "launch/offgrid.sh",
+        "launch/offgrid.command",
+        "scripts/termux_setup.sh",
+        "scripts/termux_hub.sh",
+        "scripts/termux_battery.py",
+        "scripts/termux_charge.py",
+        "scripts/termux_wall.sh",
+        "scripts/termux_boot_open.sh",
+        "scripts/termux_repair.sh",
+        "scripts/termux_bench.py",
+        "scripts/termux_voice.py",
+        "scripts/termux_voice.sh",
+        "scripts/termux_voice_setup.sh",
+        "offgrid.pyz",
+    }
+)
 DEFAULT_BUNDLE = Path("dist") / f"{BUNDLE_PREFIX}-portable.zip"
 README_FIRST = f"""\
-OffGrid portable bundle
-=======================
+OffGrid — start here
+===================
 
-This folder can be copied to a USB stick or another computer. It needs Python
-3.9 or newer and a local OpenAI-compatible model server, such as Ollama,
-llama.cpp, LM Studio or vLLM. It does not include model weights or a Python
-runtime.
+You do not need to install Python, Ollama or anything else.
 
-Quick start
------------
-  macOS (double-click)   OffGrid.command
-  Windows (double-click) OffGrid.bat
-  Linux                  ./OffGrid.sh
-  Any terminal           python3 offgrid.pyz chat
+1. Extract this whole zip into a normal folder. Do not run it from inside the
+   zip window.
 
-Windows notes
--------------
-Install Python 3.9 or newer from https://www.python.org/downloads/windows/ and
-tick "Add python.exe to PATH" in the installer. The Microsoft Store "python"
-alias is not a working interpreter.
+2. Double-click the right launcher:
 
-If OffGrid.bat opens nothing, run it from a Command Prompt in this folder so
-the message stays visible. If Windows Smart App Control or SmartScreen blocks
-the download, right-click the .zip, open Properties and tick Unblock before
-extracting. Already extracted? Run this once in this folder:
+   Windows   OffGrid.bat
+   macOS     OffGrid.command
+   Linux     OffGrid.sh
 
-  powershell -ExecutionPolicy Bypass -Command "Get-ChildItem -Recurse | Unblock-File"
+   (On Linux you can also double-click OffGrid.sh; if your file manager asks,
+   choose "Run" or "Run in Terminal".)
 
-The portable zip runs your installed Python, so it needs no unsigned program.
-The larger USB bundle also carries runtime\\python\\python.exe and
-llama-server.exe, which Smart App Control may refuse; use the portable zip on
-those machines.
+3. Your browser opens an OffGrid page. Click the big download button (or
+   choose “Skip model for now” to open the app first) and leave the black
+   window open while it works.
 
-The top-level launchers start interactive chat. The launch/ scripts are the
-same entry points for terminals and scripts. The single-file app is offgrid.pyz;
-the source tree is here if you want to read, test or change it. Both need an
-existing Python 3.9+ and a local model server.
+That is the whole setup. The first run needs an internet connection.
 
-Put a shortcut on the desktop (Windows: OffGrid.bat desktop install):
+What happens on the first run
+-----------------------------
+OffGrid downloads three things into its own folder:
 
-  ./OffGrid.sh desktop install
+  * a private Python runtime (about 65 MB), only if your computer does not
+    already have a compatible Python;
+  * a small local AI engine (about 20 MB);
+  * the starter model, Qwen2.5-Coder 0.5B (about 0.4 GB) by default. The
+    setup page also offers 3B (about 2 GB), can use an existing Ollama or
+    LM Studio server, and can skip the model download for now.
 
-A completely offline bundle, including a portable Python, llama.cpp and the
-model file, is a separate and much larger build:
+Nothing is installed system-wide. No account, API key or cloud service is
+needed. The model stays in the models folder and works fully offline after
+setup. You can move the whole OffGrid folder to another drive or computer.
+
+After that, OffGrid opens its Studio chat page. Use the buttons and text box;
+there are no commands to memorise.
+
+Android phones and tablets
+--------------------------
+Android needs Termux (install it from F-Droid), not the desktop Python or
+engine downloads. In Termux, from this extracted folder, run:
+
+  sh scripts/termux_setup.sh
+
+The script installs Termux's Python and native llama.cpp packages, then opens
+the same browser setup. Setup downloads the model into this folder and uses
+Termux's llama-server. Keep Termux open while the model downloads. If the
+browser does not open, copy the printed http://127.0.0.1 address into the
+phone's browser.
+
+To make the phone a keyed hub for other devices on the same Wi-Fi:
+
+  sh scripts/termux_hub.sh
+
+The launcher keeps a private key and state under
+$HOME/.offgrid/termux-hub, serves a chat-only Studio hub (the hub and the AI)
+on the LAN, asks Termux for a wake lock, restarts Studio if it exits, and
+pauses it when the battery is low or hot. Set OFFGRID_HUB_CHAT_ONLY=0 to run
+the full coding team on the phone. Use
+--status and --stop to manage it. No root, wipe, Google account or Play Store is
+needed. With a switched socket or relay, the hub can also stop charger power at
+80% and restore it at 75%, so the phone can stay plugged in. An unrooted phone
+cannot stop its own charger without that switch. Full setup notes, including
+the battery guard and charge switch, are included at docs/TERMUX_HUB.md in this
+folder. Wall mode, local push-to-talk speech, the phone-only hub and the repair
+check are described in docs/WALL_PHONE.md. A failed phone needs
+docs/PHONE_RECOVERY.md.
+iOS does not support local models this way; use the Phone page to reach OffGrid
+running on another computer on your LAN.
+
+If something goes wrong
+-----------------------
+* Keep the black window open. It contains the full error if the browser page
+  cannot explain something.
+* If the browser does not open, copy the local address printed in that window
+  into your browser.
+* If Windows says "Windows protected your PC", click More info, then Run
+  anyway. The launchers are not code-signed. If SmartScreen blocks the zip,
+  right-click it, choose Properties, tick Unblock, then extract again.
+* If setup does not open, run scripts\\windows_diagnostics.bat and attach the
+  ZIP it prints. It needs no Python and uploads nothing.
+* On macOS, if Gatekeeper refuses it, right-click OffGrid.command, choose Open,
+  then Open again. You only need to do that once.
+* Interrupted? Click "Try again" or run the launcher again. Completed
+  downloads are kept.
+
+If you already use Ollama or LM Studio
+--------------------------------------
+Start it before OffGrid. Setup finds it automatically and skips the model
+download.
+
+Advanced / terminal use
+-----------------------
+The launch/ scripts are the same entry points used by the top-level launchers.
+The single-file app is offgrid.pyz. Useful commands:
+
+  ./OffGrid.sh doctor
+  ./OffGrid.sh studio
+  ./OffGrid.sh chat
+
+A larger, completely offline USB bundle (portable Python, llama.cpp and the
+model) can be built with:
 
   python3 scripts/setup_usb.py --target /media/USB/offgrid --model 7b
-
-Install or copy it to a mounted device from the app itself:
-
-  python3 offgrid.pyz distribute --list
-  python3 offgrid.pyz distribute --check-drive /media/USB --bundle dist/offgrid-portable.zip
-  python3 offgrid.pyz distribute --to /media/USB
 
 OffGrid never writes to a raw block device. Install to the mounted filesystem,
 then unmount it normally.
@@ -197,13 +277,82 @@ def _make_executable(path: Path) -> None:
         pass
 
 
+def _manifest_created(created: Optional[str] = None) -> str:
+    """Return the manifest timestamp, honoring SOURCE_DATE_EPOCH."""
+    if created is not None:
+        return created
+    raw = os.environ.get("SOURCE_DATE_EPOCH")
+    if raw is None:
+        return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    try:
+        seconds = int(raw)
+    except (TypeError, ValueError) as exc:
+        raise PortableError(
+            "SOURCE_DATE_EPOCH must be an integer number of seconds"
+        ) from exc
+    if seconds < 0:
+        raise PortableError("SOURCE_DATE_EPOCH must not be negative")
+    try:
+        return datetime.fromtimestamp(seconds, timezone.utc).strftime(
+            "%Y-%m-%dT%H:%M:%SZ"
+        )
+    except (OverflowError, OSError, ValueError) as exc:
+        raise PortableError(
+            f"SOURCE_DATE_EPOCH is out of range: {raw!r}"
+        ) from exc
+
+
+def _zip_info(name: str, mode: int) -> zipfile.ZipInfo:
+    info = zipfile.ZipInfo(name, date_time=ZIP_TIMESTAMP)
+    info.compress_type = zipfile.ZIP_STORED
+    info.create_system = ZIP_CREATE_SYSTEM
+    info.external_attr = (stat.S_IFREG | mode) << 16
+    info.internal_attr = 0
+    return info
+
+
+def _write_zip_member(
+    archive: zipfile.ZipFile,
+    path: Path,
+    arcname: str,
+    mode: int = ZIP_FILE_MODE,
+) -> None:
+    archive.writestr(_zip_info(arcname, mode), path.read_bytes())
+
+
+def _write_pyz(destination: Path, staging: Path) -> None:
+    with destination.open("wb") as output:
+        output.write(b"#!/usr/bin/env python3\n")
+        with zipfile.ZipFile(
+            output, "w", compression=zipfile.ZIP_STORED
+        ) as archive:
+            for path in sorted(staging.rglob("*")):
+                if path.is_file():
+                    _write_zip_member(
+                        archive,
+                        path,
+                        path.relative_to(staging).as_posix(),
+                    )
+
+
 def _ignore(directory: str, names: List[str]) -> Iterable[str]:
-    ignored = {"__pycache__", ".offgrid", ".pytest_cache", "*.egg-info"}
-    return [name for name in names if name in ignored or name.endswith(".pyc")]
+    ignored = {
+        "__pycache__",
+        ".DS_Store",
+        ".offgrid",
+        ".pytest_cache",
+        "Thumbs.db",
+    }
+    return [
+        name
+        for name in names
+        if name in ignored
+        or name.endswith((".pyc", ".egg-info"))
+    ]
 
 
 def build_pyz(destination: Path, source: Optional[Path] = None, force: bool = False) -> Path:
-    """Build the single-file application with the standard-library zipapp."""
+    """Build the single-file application as a deterministic archive."""
     source = Path(source) if source is not None else source_root()
     destination = Path(destination).expanduser()
     if destination.exists() and not force:
@@ -215,17 +364,13 @@ def build_pyz(destination: Path, source: Optional[Path] = None, force: bool = Fa
     with tempfile.TemporaryDirectory(prefix="offgrid-pyz-") as tmp:
         staging = Path(tmp) / "app"
         shutil.copytree(source / "offgrid", staging / "offgrid", ignore=_ignore)
-        (staging / "__main__.py").write_text(
-            "import sys\n\nfrom offgrid.cli import main\n\n"
-            "if __name__ == \"__main__\":\n    sys.exit(main())\n",
-            encoding="utf-8",
+        (staging / "__main__.py").write_bytes(
+            (
+                "import sys\n\nfrom offgrid.cli import main\n\n"
+                "if __name__ == \"__main__\":\n    sys.exit(main())\n"
+            ).encode("utf-8")
         )
-        zipapp.create_archive(
-            str(staging),
-            target=str(destination),
-            interpreter="/usr/bin/env python3",
-            compressed=True,
-        )
+        _write_pyz(destination, staging)
     _make_executable(destination)
     return destination
 
@@ -242,12 +387,52 @@ def _copy_required(staging: Path, source: Path, name: str) -> None:
         shutil.copy2(source_item, destination)
 
 
-def _write_bundle_zip(staging: Path, destination: Path) -> None:
-    with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED) as archive:
-        for path in sorted(staging.rglob("*")):
-            if not path.is_file():
-                continue
-            archive.write(path, path.relative_to(staging.parent).as_posix())
+def _normalize_shell_files(root: Path) -> None:
+    """Make shell launchers portable across Windows checkouts and Android."""
+    for path in root.rglob("*"):
+        if not path.is_file() or path.suffix.lower() not in {".sh", ".command"}:
+            continue
+        data = path.read_bytes()
+        normalized = data.replace(b"\r\n", b"\n")
+        if normalized != data:
+            path.write_bytes(normalized)
+
+
+def _write_bundle_zip(
+    staging: Path,
+    destination: Path,
+    manifest: Mapping[str, Any],
+) -> None:
+    manifest_path = staging / install_manifest.MANIFEST_NAME
+    modes = {
+        str(entry["path"]): (
+            ZIP_EXECUTABLE_MODE if entry["executable"] else ZIP_FILE_MODE
+        )
+        for entry in manifest["files"]
+    }
+    paths = [
+        path
+        for path in sorted(staging.rglob("*"))
+        if path.is_file() and path != manifest_path
+    ]
+    if manifest_path.is_file():
+        paths.append(manifest_path)
+    with zipfile.ZipFile(
+        destination, "w", compression=zipfile.ZIP_STORED
+    ) as archive:
+        for path in paths:
+            relative = path.relative_to(staging).as_posix()
+            mode = (
+                ZIP_FILE_MODE
+                if path == manifest_path
+                else modes.get(relative, ZIP_FILE_MODE)
+            )
+            _write_zip_member(
+                archive,
+                path,
+                path.relative_to(staging.parent).as_posix(),
+                mode,
+            )
 
 
 def build_bundle(
@@ -256,8 +441,10 @@ def build_bundle(
     with_tests: bool = False,
     force: bool = False,
     pyz_path: Optional[Path] = None,
+    created: Optional[str] = None,
 ) -> Path:
     """Build a zip containing source, launchers and the single-file app."""
+    created = _manifest_created(created)
     source = Path(source) if source is not None else source_root()
     assets = bundle_assets_root()
     _require_assets(assets, source, with_tests)
@@ -281,16 +468,14 @@ def build_bundle(
             "pyproject.toml",
             "README.md",
             "LICENSE",
+            "docs/TERMUX_HUB.md",
+            "docs/WALL_PHONE.md",
+            "docs/PHONE_RECOVERY.md",
         ):
             _copy_required(staging, assets, name)
         if with_tests:
             _copy_required(staging, source, "tests")
-        for launcher in (
-            "launch/offgrid.sh",
-            "launch/offgrid.command",
-            "OffGrid.sh",
-            "OffGrid.command",
-        ):
+        for launcher in BUNDLE_EXECUTABLE_PATHS:
             candidate = staging / launcher
             if candidate.is_file():
                 _make_executable(candidate)
@@ -298,8 +483,43 @@ def build_bundle(
             shutil.copy2(pyz_path, staging / PYZ_NAME)
         else:
             build_pyz(staging / PYZ_NAME, source=source)
-        (staging / "README-FIRST.txt").write_text(README_FIRST, encoding="utf-8")
-        _write_bundle_zip(staging, destination)
+        _make_executable(staging / PYZ_NAME)
+        (staging / "README-FIRST.txt").write_bytes(
+            README_FIRST.encode("utf-8")
+        )
+        _normalize_shell_files(staging)
+        manifest = install_manifest.build_manifest(
+            staging,
+            artifact_kind="portable",
+            platform="any",
+            created=created,
+        )
+        # Windows cannot represent execute bits on staging files, but these
+        # paths are executable by contract and the ZIP carries their modes.
+        for entry in manifest["files"]:
+            if entry["path"] in BUNDLE_EXECUTABLE_PATHS:
+                entry["executable"] = True
+        install_manifest.write_manifest(staging, manifest)
+        report = install_manifest.verify_manifest(
+            staging, manifest, check_extra=True
+        )
+        if not report.ok:
+            raise PortableError(
+                "portable install manifest did not verify: "
+                + "; ".join(report.errors)
+            )
+        _write_bundle_zip(staging, destination, manifest)
+    try:
+        archive_report = install_manifest.verify_zip(destination)
+    except install_manifest.ManifestError as exc:
+        destination.unlink(missing_ok=True)
+        raise PortableError(f"built zip did not verify: {exc}") from exc
+    if not archive_report.ok:
+        destination.unlink(missing_ok=True)
+        raise PortableError(
+            "built zip install manifest did not verify: "
+            + "; ".join(archive_report.errors)
+        )
     return destination
 
 
@@ -308,8 +528,10 @@ def build_distribution(
     source: Optional[Path] = None,
     with_tests: bool = False,
     force: bool = False,
+    created: Optional[str] = None,
 ) -> Tuple[Path, Path]:
     """Build both the portable zip and its standalone ``.pyz`` sibling."""
+    created = _manifest_created(created)
     destination = Path(destination).expanduser()
     if destination.suffix.lower() != ".zip":
         destination = destination.with_suffix(".zip")
@@ -322,7 +544,14 @@ def build_distribution(
             if path.exists():
                 raise PortableError(f"{path} already exists; pass --force to replace it")
     build_pyz(pyz_path, source=source, force=force)
-    build_bundle(destination, source=source, with_tests=with_tests, force=force, pyz_path=pyz_path)
+    build_bundle(
+        destination,
+        source=source,
+        with_tests=with_tests,
+        force=force,
+        pyz_path=pyz_path,
+        created=created,
+    )
     return destination, pyz_path
 
 
@@ -478,7 +707,7 @@ def _verify_model_stream(name: str, handle) -> None:
     if not expected:
         raise PortableError(
             f"cannot verify {Path(name).name}: no pinned SHA-256 for that model; "
-            "use a bundled 3b/7b/14b/35b/80b model or remove it"
+            "use a bundled 3b/7b/12b/14b/35b/80b model or remove it"
         )
     actual = _hash_stream(handle)
     if actual.lower() != expected.lower():
@@ -678,40 +907,36 @@ def _bundle_destination(bundle: Path, target: Path) -> Path:
     )
 
 
+def _mark_launchers_executable(destination: Path) -> None:
+    if not destination.is_dir():
+        return
+    for name in BUNDLE_EXECUTABLE_PATHS:
+        candidate = destination / name
+        if candidate.is_file():
+            _make_executable(candidate)
+
+
 def _install_bundle_directory(
     bundle: Path,
     target: Path,
     force: bool = False,
     dry_run: bool = False,
 ) -> Path:
-    """Copy a full-bundle directory into the mounted target."""
+    """Install a full-bundle directory through the shared transaction."""
     bundle = _validate_bundle_directory(bundle)
     destination = _bundle_destination(bundle, target)
-    if destination.exists():
-        if not force:
-            raise PortableError(f"{destination} already exists; pass --force to replace it")
-        if not destination.is_dir():
-            raise PortableError(
-                f"{destination} exists and is not a directory; remove it first"
-            )
-    if not dry_run:
-        shutil.copytree(
+    try:
+        report = install_transaction.install_directory(
             bundle,
             destination,
-            dirs_exist_ok=force,
-            copy_function=shutil.copy2,
+            force=force,
+            dry_run=dry_run,
         )
-        for name in (
-            "launch/offgrid.sh",
-            "launch/offgrid.command",
-            "OffGrid.sh",
-            "OffGrid.command",
-            "offgrid.pyz",
-        ):
-            candidate = destination / name
-            if candidate.is_file():
-                _make_executable(candidate)
-    return destination
+    except install_transaction.InstallError as exc:
+        raise PortableError(str(exc)) from exc
+    if not dry_run:
+        _mark_launchers_executable(destination)
+    return report.destination
 
 
 def install_bundle(
@@ -733,18 +958,28 @@ def install_bundle(
     suffix = bundle.suffix.lower()
     if suffix == ".pyz":
         destination = target / bundle.name
-        if destination.exists() and not force:
-            raise PortableError(f"{destination} already exists; pass --force to replace it")
-        if not dry_run:
-            shutil.copy2(bundle, destination)
-            try:
-                destination.chmod(destination.stat().st_mode | stat.S_IXUSR)
-            except OSError:
-                pass
-        return destination
+        try:
+            report = install_transaction.install_file(
+                bundle,
+                destination,
+                force=force,
+                dry_run=dry_run,
+            )
+        except install_transaction.InstallError as exc:
+            raise PortableError(str(exc)) from exc
+        return report.destination
 
     if suffix != ".zip":
         raise PortableError("bundle must be a .zip or .pyz file")
+
+    try:
+        verification = install_manifest.verify_zip(bundle)
+    except install_manifest.ManifestError as exc:
+        raise PortableError(str(exc)) from exc
+    if not verification.ok:
+        raise PortableError(
+            "bundle manifest did not verify: " + "; ".join(verification.errors)
+        )
 
     with zipfile.ZipFile(bundle) as archive:
         roots = {
@@ -756,11 +991,32 @@ def install_bundle(
             raise PortableError("bundle must contain one top-level folder")
         root_name = next(iter(roots))
         destination = target / root_name
-        if destination.exists() and not force:
-            raise PortableError(f"{destination} already exists; pass --force to replace it")
-        if not dry_run:
-            _safe_extract(archive, target)
-    return destination
+        if dry_run:
+            try:
+                install_transaction.preflight_destination(
+                    destination, force=force, kind="directory"
+                )
+            except install_transaction.InstallError as exc:
+                raise PortableError(str(exc)) from exc
+            return destination
+
+        with tempfile.TemporaryDirectory(prefix=".offgrid-extract-", dir=str(target)) as tmp:
+            extract_root = Path(tmp)
+            try:
+                _safe_extract(archive, extract_root)
+            except (OSError, zipfile.BadZipFile) as exc:
+                raise PortableError(f"could not extract bundle: {exc}") from exc
+            source = extract_root / root_name
+            try:
+                report = install_transaction.install_directory(
+                    source,
+                    destination,
+                    force=force,
+                )
+            except install_transaction.InstallError as exc:
+                raise PortableError(str(exc)) from exc
+        _mark_launchers_executable(destination)
+    return report.destination
 
 
 def find_default_bundle() -> Optional[Path]:

@@ -2,14 +2,492 @@
 
 All notable changes to OffGrid are recorded here.
 
+## [Unreleased]
+
+### Added
+
+- CPSC recall checks group reannouncements for the same product. The newest
+  notice is first, and every official notice stays linked.
+- The Mechanic keeps a private list of vehicles, generators, electrical equipment and appliances with make, model, serial, VIN, year and a manual link. Every diagnosis starts with stop conditions and safety, then gives tools, checks and official manual lookups; common brake, overheating, generator-output, cooling, leak, drain and breaker symptoms get focused checks, and a known make narrows the manual lookup to that maker's page. The new cited knowledge pack loads 34 lessons from 31 official sources into the pending Training queue; `mechanic train` is idempotent and review-gated. An optional one-time online recall check asks for clear consent, queries NHTSA or CPSC with only the approved fields, stores no results, and falls back to official links when offline or when the service fails. It does not control or repair equipment. Open **Mechanic** in Studio or use `offgrid mechanic`. See [docs/MECHANIC.md](docs/MECHANIC.md) and [docs/MECHANIC_TRAINING.md](docs/MECHANIC_TRAINING.md).
+- NHTSA recall checks show urgent "do not drive" or "park outside" warnings
+  first, with a count and the official notice link.
+- NHTSA recall checks link to the full official campaign list when more than
+  10 campaigns match.
+- The Windows fleet peer can start at boot. The new
+  `scripts/windows_fleet_startup.ps1 -Install` (elevated) registers an at-startup
+  scheduled task that runs `OffGrid.bat fleet serve` through a hidden wrapper as
+  SYSTEM, before sign-in; `-SignIn` is the no-admin Startup shortcut fallback.
+  Both reuse the existing `.offgrid/fleet-token` and the port passed with
+  `-Port` (default 8776), refuse to create a token when the file is missing, and start
+  the peer again if it exits. The phone's saved peer and token keep working. Use
+  `-Status` or `-Remove` to check or undo it; the log is `logs/fleet-peer.log`
+  and does not contain the token.
+- OffGrid has a voice: witty, warm and brief. A shared prompt block asks the
+  lead and the chat-only hub to support the next step without flattery and to
+  keep jokes away from facts, risks and failures. The internal agents stay
+  plain. The CLI banner shows it.
+- The Termux phone hub can use a stronger LAN machine for the model while the
+  phone stays the hub. Start `fleet serve` on the mini PC, register it with
+  `fleet scan`, then start the hub with `OFFGRID_HUB_FLEET=1`. The chat-only
+  hub now wraps its default model in the fleet provider, uses the peer when it
+  answers, and falls back to the phone model. The phone model starts only when
+  no peer answers, so it stays off while the peer does the work. Each chat
+  reply says which computer ran it. `--status` reports the compute mode. The
+  hub page shows each registered peer as awake, asleep, or awake with no
+  model, and refreshes that state every ten seconds.
+- Studio's phone voice panel has a **Local wake** path. A small English
+  sherpa-onnx keyword-spotting model listens for **“Hey OffGrid”** through the
+  loopback Termux helper and starts local push-to-talk. Chrome speech remains
+  the fallback. `termux_voice_setup.sh --wake-model` downloads and checks the
+  model and writes its keyword file.
+- The Studio badge has a **Voice** control with a **“Hey OffGrid”** or
+  **“Hey Studio”** wake word. Start it once, then speak a message hands-free;
+  the reply is read aloud. It uses the browser's speech recognition and speech
+  synthesis, which may need a network, and holds a screen wake lock while
+  listening. Text chat and the fully local `offgrid chat --voice-chat` path are
+  unchanged.
+- The Termux phone hub has a watchdog: `scripts/termux_watchdog.sh --install`
+  schedules a Termux:API job every 15 minutes. It alerts and restarts the hub
+  after the hub or Termux stops, so the phone does not fail silently.
+- The Termux phone hub has a `--sign-out-all` command. It asks you to type
+  "sign out all" first, then stops the hub, clears every saved device sign-in,
+  and writes a new access key, so a lost device cannot keep a long session.
+  Add `--yes` to skip the question in a script.
+- Studio's **Log out** button now asks for confirmation before it ends the
+  browser session.
+- The Termux phone hub now runs **chat-only** by default: the hub page and API
+  talk directly to the local AI, with no planner, coder, reviewer, tester,
+  lead, tools, file edits, shell commands, Home control, training or Phone
+  gateway. The phone runs only the hub and the AI. Set
+  `OFFGRID_HUB_CHAT_ONLY=0` to let the hub phone run the full team again. The
+  hub records the mode in its private state folder, so `--status` reports the
+  mode that is running, not the value in the current shell.
+- The Termux phone hub starts at once on all interfaces and watches for the
+  phone's Wi-Fi address every 10 seconds. When the address appears it prints
+  the LAN URL and posts a Termux notification; if Termux:API is not ready, it
+  retries the notification. It reports a changed address, and it reports the
+  URL again after the network goes away and returns. If the address is missing
+  for 60 seconds, it replaces the LAN URL notification with a "hub is on the
+  phone only" notification and asks you to turn on Wi-Fi; each notification
+  call has a 10-second timeout. Android 10 and later do not let a normal app
+  turn Wi-Fi on; keep Wi-Fi on and let the phone reconnect.
+- The phone page has an **AR field** view that overlays the components found on
+  this computer and configured Wi-Fi devices on the phone camera. It uses real
+  `DeviceManager` readings, not a mock inventory, and explicitly says physical
+  direction is unknown because Wi-Fi discovery has no bearings. Selecting a
+  component opens a read-only diagnostic sheet for every part, with ranges,
+  warnings, endpoints and an All list for components beyond the eight labels.
+  Plain HTTP keeps a phone-camera snapshot fallback; an optional local HTTPS
+  server on port 8791 uses a private self-signed certificate so `getUserMedia`
+  can work after the browser warning is accepted. The certificate, key and
+  one-use ticket stay local, and no device writes were added.
+- Android is supported through Termux. `scripts/termux_setup.sh` installs
+  Termux's native `python` and `llama-cpp` packages, then starts the normal
+  setup page. Setup detects Termux, uses the installed `llama-server`, and
+  refuses to download the glibc desktop Linux engine that Android cannot run.
+  The model still downloads into the OffGrid folder and works offline. The
+  setup page also opens through `termux-open-url` when that helper is present.
+  Termux keeps the setup install lock in private home storage because Android's
+  shared `/sdcard` mount can reject `flock`; a `lockf` fallback covers other
+  filesystems without it.
+  The shell launcher uses `llama-server` from `PATH` for explicit commands on
+  Termux, and the README covers 64-bit ARM Linux devices and the unsupported
+  iOS/32-bit cases. A phone can also run as a keyed LAN hub:
+  `scripts/termux_hub.sh` keeps a private Studio key and state under
+  `$HOME/.offgrid/termux-hub`, binds Studio to the LAN, holds a Termux wake
+  lock, restarts Studio after an unexpected exit, tracks the Studio and model
+  processes with boot/start identity, and supports `--status` and `--stop`. A
+  battery/thermal guard reads Termux:API or Android power_supply state, pauses
+  Studio at 20% or 45 C, releases the wake lock while paused, resumes at 30% or
+  40 C, and posts a high-priority Termux notification to unplug near 80% while
+  charging. An optional charge
+  switch runs trusted off/on commands at 80% and 75%, so a switched socket,
+  relay or rooted phone can stay plugged in without holding at full. The
+  commands are saved in a private config so status and stop work from a new
+  shell, and the switch runs even when the pause guard is disabled. Missing
+  battery data warns and leaves the hub running; the guard never treats an
+  unknown reading as healthy. Its parser and policy live in
+  `scripts/termux_battery.py`, and the switch hysteresis lives in
+  `scripts/termux_charge.py`, so the shell launcher validates settings once and
+  only consumes state snapshots.
+  The no-root, no-wipe setup in
+  `docs/TERMUX_HUB.md` covers F-Droid/Termux installation without a Google
+  account, LAN and hotspot access, battery/always-on limits, and the checks
+  that still need real-device testing.
+- `offgrid training` is a configurable local training suite for selected
+  software trees and this machine's hardware. It writes private setup and run
+  reports, checks source inventory, Python syntax, optional tests, hardware,
+  devices, model health and memory, and turns measured evidence into pending
+  lessons through the existing review gate. `--accept-diagnostics` accepts only
+  measured diagnostic lessons; model-written notes always wait for a human.
+  Configured and detected test commands pass through the same shell policy as
+  agent commands, so `ask`, `deny`, `--offline`, forbidden operations and
+  destructive approvals apply to a saved setup. Setup loading reports malformed
+  values instead of coercing them: non-boolean flags such as
+  `"run_tests": "false"` are read as false with a warning, NUL-byte paths are
+  skipped or reported rather than crashing diagnostics, a newer config version
+  is refused, and config warnings now appear in reports and `training status`.
+  Training state and reports are confined to the workspace: an absolute or
+  escaping `session_dir`, a symlinked training directory, or a symlinked
+  `config.json`, `runs/` or `history.json` under it is refused before anything
+  is written. Config warnings are carried in each report's `config_warnings`
+  field, saved report JSON and the status payload, not only as diagnostic
+  checks. Long-running cycles stay bounded: reports are pruned to
+  `keep_reports` (default 50), and each run reports how many old reports it
+  removed. `history` and `status` reconcile a private index against the report
+  files instead of every report, human `training status` shows the active
+  `keep_reports` and `test_timeout`, and test output is streamed into a capped
+  buffer with a configurable
+  `test_timeout` that stops the command instead of buffering it all.
+- Training reports now include a since-last-run comparison. `training status`,
+  `training diagnose` and Studio separate required failures from optional
+  warnings, show new and fixed checks and syntax locations, and compare test
+  duration, file counts and lesson counts. Tests that did not run are
+  distinguished from a missing duration, and unchanged values are shown as no
+  change. Recognizable pytest and unittest failures are compared as individual
+  test cases, and a last-healthy baseline is included when the previous run was
+  unhealthy. Local alerts in the report, status and Studio flag new required
+  failures and meaningful test-duration regressions; alerts are stored locally
+  and are never sent off the machine.
+- OffGrid Studio has a **Training** tab for the local training suite. It edits
+  and saves the setup, runs one cycle under a dedicated lock, shows the last
+  run's failed checks and the changes since the previous run, summarizes recent
+  file and lesson counts, and lists pending `training:*` lessons with accept
+  and reject actions. It reads and writes the same
+  `.offgrid/training/config.json` and uses the same workspace confinement,
+  command policy and reviewed-learning gate as the CLI.
+- Full-bundle assembly stages now carry a sidecar lease that records their
+  owner and marks cleanly interrupted builds as abandoned. Before a build
+  checks free space, it reclaims bounded orphan stages: dead or abandoned
+  stages are eligible immediately, unleased stages wait for a one-day age
+  limit, and one cleanup pass removes at most 64 GiB. Stages referenced by a
+  journal or owned by another live build are preserved.
+- Recovery restore previews now include a stable plan ID, blockers and warnings,
+  the planned safety snapshot, per-asset provenance, free-space estimates,
+  latest-archive selection details, and platform/pyz diagnostics. Applying a
+  restore with `--expect-plan` refuses when the destination or archive has
+  changed since the preview, and unmanaged destinations now require explicit
+  confirmation before replacement.
+- Offline voice conversations: `offgrid chat --voice-chat` speaks each reply and
+  records a microphone turn through Windows SAPI, a local OpenAI Whisper or
+  whisper.cpp installation, or a custom `--stt-command`. The built-in paths
+  keep audio in a private temporary directory, and no speech model is bundled.
+  `--listen` enables microphone input without spoken replies, and `/voice`
+  toggles it inside a chat.
+- Site deployments now carry provenance. The staged bundle writes
+  `public/deployment.json` with the source commit, portable artifact SHA-256,
+  artifact size, release deploy ID and UTC timestamp; the production Worker
+  serves it from an uncached `/version` endpoint. Staging, `/version` and
+  `scripts/check_site_deployment.py` require the artifact size. The checker
+  requires HEAD availability, then always downloads and hashes the ZIP.
+- The site now publishes the portable ZIP under its SHA-256 as
+  `offgrid-portable-<sha256>.zip` and serves that file with a short, bounded
+  cache. `/offgrid-portable.zip` is an uncached compatibility redirect to the
+  current digest-named file. The page's marked download buttons point at the
+  digest-named file rendered with the page's displayed digest, so a page from
+  before a deploy gets `410` from the origin instead of receiving a different
+  build. The stable URL remains "latest" and is not covered by that page
+  binding. A missing or ambiguous manifest, or a missing current ZIP, makes the
+  page and stable link fail closed with `503`. The Worker uses HEAD for
+  availability only and hashes GET bytes before serving them, so a correctly
+  named but corrupt asset returns `503` instead of mismatched bytes. The
+  post-deploy checker verifies the page digest and links, `SHA256SUMS`, the
+  redirect target and the bounded cache; it requires the stable and artifact
+  HEAD routes to succeed, then hashes the 5.1 MB ZIP against the signed digest
+  and size. It does not use ETag or HEAD metadata as a byte proof. The Worker
+  now emits one JSON log metric only when
+  the page or stable redirect fails, and adds a safe `x-offgrid-reason` header
+  to the 503 response. `scripts/alert_site_health.py` is a single post-deploy
+  synthetic probe. It records page/stable GET and HEAD status, page/stable 503
+  counts, and validator match/mismatch, including the artifact HEAD size and ZIP
+  content type when the release publishes them. It checks that every page
+  download link names the expected artifact, and reports a partial validator as
+  `null` when a published check cannot complete. It exits non-zero on an alert.
+  The probe and the signed checker now share one set of page digest, checksum,
+  redirect, and artifact-size rules. Neither uses an ETag as a byte proof; the
+  checker still hashes the ZIP.
+  The `Post-deploy site health` workflow runs the probe from a successful
+  deployment status or a `site-deployed` repository event, accepts only the
+  production origin, requires a complete validator match, fails the CI job on
+  an alert, and keeps the JSON evidence. It does not add multi-region
+  monitoring.
+- Added `scripts/benchmark_site_download.mjs`, a runnable benchmark for the
+  portable ZIP's SHA-256 route. It records the archive size, median CPU,
+  fastest and slowest samples, CPU budget and safety reserve. The default run
+  takes 15 individual requests, so one noisy sample does not decide the
+  release; it exits non-zero when the median loses the reserve. The default
+  envelope is the Workers Free 10 ms budget with 2 ms reserved, so 8 ms is the
+  ceiling. The recorded 7.85 ms edge sample is inside the hard budget but only
+  0.15 ms under that ceiling. The Tests workflow runs the same gate on every
+  push and uploads the JSON result as
+  `offgrid-portable-download-benchmark-<run>-<attempt>` evidence. The release
+  checklist helper runs the benchmark with `--archive` on the digest-named ZIP,
+  prints `archive_bytes` and `measured_cpu_ms`, and exits with the benchmark
+  status so a lost margin cannot be recorded as a pass.
+- Signed portable releases: `offgrid-release.json` records the version, tag,
+  creation time, artifact size and SHA-256, and the install-manifest digest;
+  `offgrid-release.json.sig` is a detached Ed25519 signature over the exact
+  manifest bytes. The key is pinned in `offgrid/release_keys.py` rather than
+  fetched at verification time. `scripts/sign_release.py` signs a built zip and
+  `scripts/verify_release.py` is the standalone checker; both are included in
+  the portable bundle and the installation. The release workflow refuses to
+  publish without `OFFGRID_RELEASE_KEY`, signs after the install manifest
+  check, verifies the signature, and attaches both files. See
+  `docs/RELEASE_CHECKLIST.md` for the one-time key setup.
+- First-run setup no longer requires the 3B model download. It defaults to a
+  pinned Qwen2.5-Coder 0.5B GGUF (about 0.4 GB), offers the 3B model as a
+  choice, accepts an existing Ollama/LM Studio/OpenAI-compatible address on
+  localhost, and can prepare Studio immediately with no model configured.
+- The Studio Home tab now opens with three fixed safe-outcome recipes: freezer
+  too warm, porch light at sunset, and leak sensor wet. Each card names the
+  target home and entity, shows a plain-language preview, and can enable one
+  bounded automation through Home Assistant's configuration API. The target is
+  checked again when Enable is pressed so a stale card cannot silently use a
+  different home. When more than one device can satisfy a recipe, its card asks
+  for the target home and exact entity ID instead of silently choosing the
+  first match, so duplicate friendly names across homes or within one home stay
+  distinguishable. Each card shows the automation as **active**, **missing**,
+  or **unverified**, with the time of the latest check. Loading the Home tab
+  reconciles every fixed recipe against Home Assistant: a definite missing
+  automation clears its local record so the card can be enabled again, while an
+  unreachable or unreadable Home Assistant keeps the record and displays
+  **unverified** instead of falsely claiming the automation is active. New
+  automations carry an `OffGrid recipe: <id>` ownership marker, and enabling or
+  removing one first checks that marker so a foreign automation with the same
+  stable ID is never overwritten or deleted. Active recipe cards now have a
+  **Remove** button that deletes only the owned automation and clears its local
+  record; conflicts and unreachable homes leave both untouched. The MVP has no
+  recipe editor or arbitrary automation surface; enabled cards are recorded
+  privately and stable automation IDs prevent duplicates.
+- Studio keyed access now uses a local sign-in page instead of a `?key=` URL, so
+  the access key is not left in browser history or referrers. Browser sessions
+  get a separate random HttpOnly, SameSite cookie with a 30-minute idle timeout,
+  an 8-hour maximum, explicit **Log out** revocation, and per-client login rate
+  limiting. The CLI can read the key from a private `--access-key-file` or
+  prompt for it when binding a non-loopback interface; loopback Studio without
+  a key and keyed LAN access keep working, and Bearer API clients are unchanged.
+- A Windows launcher CI job executes the public `OffGrid.bat` with system
+  Python removed, checks the missing-layout and private-runtime route messages,
+  and stubs the bootstrap so it downloads neither a runtime nor model weights.
+- Portable-release CI extracts the shipped zip on Linux, macOS and Windows,
+  then runs the public launcher with Python removed from PATH. It downloads the
+  private runtime, waits for the real setup page, and verifies it stops at the
+  `needs-model` state without downloading the starter model.
+- Bounded, process-local caches for expensive library and memory searches.
+  Repeated identical queries skip the semantic scan; library changes are
+  detected with a file-stat snapshot, memory writes clear recall/rejection
+  entries, and the cache is never written to disk. See `docs/QUERY_CACHE.md`.
+- Offline image optimization with `offgrid images compress`: PNG files are
+  losslessly recompressed with the standard library, JPEG APPn/COM metadata can
+  be removed with `--strip-metadata`, and writes are atomic and never overwrite
+  by default. `--in-place` replaces originals deliberately; directory inputs
+  are recursive and `--output` preserves relative paths. See `docs/IMAGES.md`.
+- SQLite memory query indexes: composite status/created and
+  status/kind/created indexes cover the review queue, recent listing and
+  accepted-by-kind stats. Existing databases receive them during the normal
+  migration; no manual command is needed. The memory store also reuses a
+  bounded pool of four connections with WAL and a busy timeout; writes remain
+  serialized while reads can overlap.
+- Guided Home Assistant setup now has a dry-run preview before it saves
+  anything. It lists the exact entities that would be added, their read-only or
+  controllable access, the policy effect, and the files that would be written;
+  nothing is enabled until the user confirms. Afterward, one click undoes the
+  most recent guided connection, restoring the previous registry and removing
+  its token. Undo refuses to overwrite a registry or token edited after the
+  connection.
+- Round-robin load balancing across multiple OpenAI-compatible model endpoints:
+  `--endpoints URL[,URL...]`, repeatable `--endpoints` flags, the
+  `endpoints` config field and `OFFGRID_ENDPOINTS`. Each model call starts at
+  the next endpoint; a failed endpoint falls through to the others, and all
+  endpoints failing is reported rather than hidden. Every endpoint keeps the
+  existing loopback/`--allow-remote` guard, and the closing report shows the
+  distribution. See `docs/LOAD_BALANCER.md`.
+- Deep research with human-approved offline saves: `offgrid research "topic"
+  --online` queries only the open-licensed Wikimedia APIs (Wikipedia, Wikibooks
+  and Wikiversity), records the article URL, licence, revision id, retrieval
+  time and SHA-256, and treats the result as source-verified rather than
+  fact-checked. Nothing is saved by default; the terminal asks which results to
+  keep, or `--save` names them explicitly. Agents use `research_query` and
+  `research_save`; the save tool requires human confirmation. Saved notes land
+  in `offgrid-library/research/`, remain searchable offline, and retain their
+  attribution. `--offline` blocks the feature, and arbitrary URLs, scraped HTML
+  and redirects are not supported. Successful research API responses are cached
+  privately for one hour by default, with `--research-cache`,
+  `--research-cache-ttl` and `--refresh-research` controls; failed responses are
+  not cached. See `docs/RESEARCH.md`.
+- The project site now uses Cloudflare's edge cache for the rendered page and
+  its static assets, with a five-minute freshness window and a safe fallback
+  when the cache is unavailable. The Worker isolate also keeps the last release
+  digest in memory for five minutes, so a cache miss does not immediately go
+  back to GitHub. No third-party CDN or client script was added.
+- OffGrid Studio: `offgrid studio` serves one local browser app for the team,
+  built from llama.cpp's MIT server web UI. It adds OffGrid branding, a live
+  team/workspace panel, and an OpenAI-compatible endpoint that runs each chat
+  message through the planner/coder/reviewer/tester team. The badge and Team
+  panel use reduced-motion-aware loading skeletons until the roster request
+  resolves. Studio search inputs update their text immediately but debounce the
+  filter callback by 150 ms; clearing cancels the pending callback and Enter
+  flushes it. The optional PDF.js worker is split into its own chunk and loaded
+  only when a PDF is opened. Chat attachment thumbnails, PDF pages and inline
+  tool images use native lazy loading and async decoding, while an opened
+  full-size preview stays eager. The non-critical Studio badge and site copy
+  scripts are deferred with low fetch priority. Static files are held in a process-local server
+  cache with ETags, so repeat loads can return `304 Not Modified` without
+  rereading the bundle. The conversation sidebar shows the newest 20 chats and
+  reveals older ones in batches, keeping the active chat visible. The team
+  badge and panel poll every 30 seconds but only touch the DOM when the roster,
+  summary, or status actually changes. Hand-written Studio and website CSS and
+  JavaScript are served from minified `.min` assets; readable sources are kept
+  beside them. JSON API
+  responses are gzip-compressed when the client accepts it, and gzip request
+  bodies are accepted with the same 1 MB decompressed-size limit. Local-only by
+  default; `--access-key` is required
+  before binding to a non-loopback interface. The UI bundle and its MIT licence are in
+  `offgrid/web/`.
+- Flipper Zero signal support when suitable hardware is connected over USB
+  serial: `offgrid signals status|info|read|scan|ir-send` and the agent tools
+  `signals_status`, `signal_read`, `signal_scan` and `signal_send_ir`. RFID, NFC,
+  iButton, IR receive and Sub-GHz receive are read-only; IR transmit is the only
+  write, is `read-only` by default, requires the `ask`/`auto` signal policy and
+  is audited before it is sent. Sub-GHz transmit, replay, cloning, emulation,
+  BadUSB, GPIO writes and arbitrary Flipper commands are deliberately absent.
+  Linux/macOS only; see `docs/SIGNALS.md`.
+- Local device control: `.offgrid/devices.json` declares typed sensors, gauges,
+  lights, relays and thermostats for Home Assistant, direct HTTP JSON or Modbus
+  TCP, plus a simulator for tests. Agents gain `devices_list`, `device_read`,
+  `device_diagnose` and `device_set` tools; `offgrid devices` provides the same
+  operations from the CLI. Writes are read-only by default, require declared
+  safe ranges, gate dangerous points, refuse public hosts and are audited
+  before they are sent. See `docs/DEVICES.md` for the safety rules.
+
+### Fixed
+
+- In fleet mode, a peer that fails a chat is skipped for 30 seconds, not only
+  one that fails its status check. The phone reply now names the peer that did
+  not answer, the hub page says when no peer is registered, and `--status`
+  checks and lists the registered peers. The hub reads the peer list at start,
+  so restart it after `offgrid fleet scan`.
+- The Termux voice helper adds the private virtual environment's
+  `sherpa_onnx/lib` folder to `LD_LIBRARY_PATH`. A real Android wheel can load
+  `libonnxruntime.so` from that folder, so local speech and wake do not fail
+  with a missing native library. The setup script still uses the newly created
+  environment for its checks.
+- `offgrid doctor` probes the OffGrid-managed model ports 8089-8092 in addition
+  to the usual local servers. A hub model on one of those ports is found while
+  the normal `8080` endpoint stays the default.
+- The hosted portable-download CPU benchmark is now advisory: a slow shared
+  runner, or a missing result file, does not fail the branch. The benchmark
+  step stops after 12 minutes on the hosted fallback. The target runner keeps
+  the blocking 10 ms budget gate (8 ms ceiling).
+- The Windows launcher now hashes the downloaded Python runtime with .NET
+  instead of `Get-FileHash`. A PowerShell 7 parent can leave a module path
+  that stops the cmdlet from loading; the launcher reports the hashing error
+  instead of calling a valid archive corrupt.
+- A Studio shortcut or bookmark that opens `/login` now continues into Studio
+  when the browser already holds a session. The session cookie is
+  `SameSite=Lax` rather than `Strict` because an Android browser does not send
+  a `Strict` cookie when a home-screen shortcut starts the page, so the key was
+  requested again after the first sign-in.
+- The Termux phone hub now keeps the Studio sign-in across a Studio restart, so
+  a battery pause or a hub restart does not ask for the access key again. The
+  browser cookie is renewed when Studio opens, so a session that is used is not
+  cut at the browser's 400-day cookie limit. A hub that should stay signed in
+  can start with `OFFGRID_HUB_SESSION_IDLE_SECONDS` and
+  `OFFGRID_HUB_SESSION_TTL_SECONDS` set to 315360000; the defaults stay 7 days
+  without use and 30 days in total. `--stay-signed-in` saves the ten-year limits
+  in a private `session-limits` file, so a later manual start from a new Termux
+  session and the boot hook keep the long sign-in. The private session file
+  stores only hashed tokens. The `--status` output now shows the saved limits,
+  or the defaults.
+- A fresh Termux install now upgrades its old `libc++` package before using
+  `llama-cpp`. The native `llama-server` otherwise fails with a missing C++
+  symbol even though its package is installed. `termux_setup.sh` checks that
+  the engine actually starts and gives a clear repair command if it does not.
+- Portable ZIPs now normalize `.sh` and `.command` files to LF line endings.
+  A build from a Windows checkout previously shipped CRLF scripts, which
+  Android's shell rejected with `set: Illegal option -`. The repository now
+  also declares LF for shell launchers.
+- The shell and Windows launchers now pass the model server they start to
+  Studio as `OFFGRID_ENDPOINT`. Studio previously fell back to port 8080 while
+  the bundled model listened on 8089, so the first chat failed with connection
+  refused on a correctly loaded phone model. An explicitly set endpoint still
+  takes priority.
+- Studio sign-in ignores whitespace around the access key, so a key copied from
+  a terminal with a trailing newline is accepted instead of rejected.
+- The post-deploy site check now verifies `offgrid-release.json` and its
+  detached Ed25519 signature against the public key pinned in
+  `offgrid/release_keys.py`, verifies the staged ZIP's bytes and install
+  manifest against that signed record, and requires the deployment record from
+  the bundle's verified assets directory to carry the signed manifest's
+  artifact digest before it contacts production.
+  A bundle whose ZIP, checksum and provenance agree with each other but were
+  not signed by the release key can no longer pass.
+- The site page and `SHA256SUMS` are served uncached, and the page resolves the
+  digest on every render. Previously a cached page could keep showing the
+  previous release's digest while the stable download link already served the
+  new file, so the advertised digest and the bytes could disagree for several
+  minutes after a deploy. Static assets keep their five-minute cache and the
+  digest-named ZIP uses a short cache that is not immutable.
+- The full-bundle builder now refuses to commit a staged build when a requested
+  model or runtime is missing, leaving an existing destination untouched instead
+  of replacing it with a partial bundle.
+- Full-bundle builds now run one strict staged-tree verification pass that hashes
+  every app file, runtime and model, and rejects unexpected files before the
+  destination is touched. The resulting report is reused by the transaction so
+  large assets are not hashed again during the commit.
+- First-run setup now takes an operating-system lock scoped to the OffGrid
+  folder, so a second setup window cannot download or replace the engine and
+  runtime underneath the first. The installed llama.cpp runtime also carries
+  a fingerprint of the release and binary it was installed from; an unmarked
+  or altered runtime is treated as incomplete and reinstalled instead of being
+  started.
+- Studio now matches Host headers for scoped IPv6 bind addresses by
+  normalizing the RFC 6874 `%25` zone separator only for IPv6. IPv4
+  authorities such as `127.0.0.1%00` are still refused.
+- Studio now rejects non-loopback clients when no access key is configured,
+  even if they spoof a loopback `Host` header. CLI startup now accepts a private
+  key file or an interactive prompt for a non-loopback bind.
+- Guided Home Assistant token files are resolved and rechecked inside the
+  workspace before status, read, write or undo. A symlinked `.offgrid` directory
+  or token file that escapes the workspace is refused before credentials are
+  read or written.
+- The website quickstart no longer forces horizontal scrolling on narrow
+  phones; its grid can shrink, code blocks scroll inside their cards, and the
+  hero glow is contained at 320 px.
+- A failed release-digest lookup is no longer cached as a page. The next
+  request retries GitHub, and versioned Worker cache keys bypass old fallback
+  entries left by earlier deployments.
+- Memory review and sync import now batch SQLite reads and writes instead of
+  issuing several queries per lesson. Accept, reject, forgive and bulk import
+  stay within a small, bounded number of statements even when hundreds of rows
+  are involved.
+
 ## [0.1.0] - 2026-11-08
 
 ### Added
 
+- A workspace roster: `.offgrid/agents.json` (or `agents_file` in
+  `.offgrid.json`) can add any number of custom agents, each with its own title,
+  prompt, tool allowlist and turn budget. `"like": "coder"` clones a built-in
+  role for another worker. The planner is shown the extra agents and can assign
+  steps to them; `offgrid agents` lists the merged roster and reports entries it
+  refused. Built-in roles, the reviewer, testing and the honesty rules are
+  unchanged.
 - `scripts/apply_tests_ruleset.py`: idempotently applies (or updates) the `Tests`
   ruleset that requires every Tests job on the default branch. Run it once the
   repository's GitHub plan supports rulesets for private repositories; supports
   `--dry-run` and derives `OWNER/REPO` from the origin remote.
+- The test suite enforces the site upload budget for every file under
+  `public/`, not only the portable ZIP. Each file and the whole tree must fit
+  the per-file and total limits the staging script applies, so a large future
+  asset fails in CI before a deploy instead of during one.
+- `scripts/check_tests_ruleset.py`: a read-only live check that compares the
+  `Tests` ruleset GitHub actually enforces with the apply script's
+  `REQUIRED_CHECKS`. The offline test suite keeps that list aligned with the
+  job names in `.github/workflows/tests.yml`. It exits non-zero on a missing,
+  inactive, non-strict or wrongly targeted ruleset, or on a missing or
+  unexpected required check. Administration read access is enough; applying
+  changes stays with the apply script.
 - `offgrid sync peers list|add|remove`: manage sync peers from the CLI without
   hand-editing JSON. Add and remove accept one or more URLs in one command,
   check every URL before touching the config, and merge or remove the batch in
@@ -111,6 +589,12 @@ All notable changes to OffGrid are recorded here.
 - A real `35b` full-bundle option: Qwen3.6-35B-A3B Q4_K_M from `ggml-org`, about
   20.5 GB, with a pinned SHA-256 and Apache-2.0 licensing. `7b` remains the
   default.
+- A `12b` full-bundle option: JetBrains Mellum2.1-12B-A2.5B-Thinking Q4_K_M,
+  about 8.1 GB, with a pinned SHA-256 and Apache-2.0 licensing. It is a 12B
+  mixture-of-experts model with only ~2.5B active parameters, tuned for
+  agentic coding, so a 16 GB laptop or a 12 GB GPU gets long tool-using runs
+  without a data-centre card. The builder warns below 15 GB of RAM and
+  recommends 16 GB; `7b` remains the default.
 - An opt-in `80b` full-bundle option: Qwen3-Next-80B-A3B-Instruct Q4_K_M from
   `Qwen`, about 48.4 GB, with a pinned SHA-256 and Apache-2.0 licensing. The
   wizard warns below 64 GB RAM, and both the wizard and direct builder check

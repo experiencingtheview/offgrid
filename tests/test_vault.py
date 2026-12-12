@@ -1,6 +1,7 @@
 import io
 import os
 import shutil
+import stat
 import tarfile
 import tempfile
 import unittest
@@ -120,6 +121,34 @@ class CryptoRoundTripTests(unittest.TestCase):
             with tarfile.open(fileobj=io.BytesIO(buffer.getvalue()), mode="r:gz") as archive:
                 names = [member.name for member in _safe_members(archive, destination)]
             self.assertEqual(names, ["good.txt"])
+
+
+class UntarSafetyTests(unittest.TestCase):
+    @unittest.skipIf(os.name == "nt", "POSIX mode bits are not meaningful on Windows")
+    def test_strips_special_modes_without_data_filter(self):
+        from offgrid.vault import _untar
+
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+            info = tarfile.TarInfo("bin/tool")
+            info.mode = 0o4755
+            payload = b"ok"
+            info.size = len(payload)
+            archive.addfile(info, io.BytesIO(payload))
+        saved = getattr(tarfile, "data_filter", None)
+        had_filter = hasattr(tarfile, "data_filter")
+        if had_filter:
+            del tarfile.data_filter
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                destination = Path(tmp) / "out"
+                _untar(buffer.getvalue(), destination)
+                mode = stat.S_IMODE((destination / "bin" / "tool").stat().st_mode)
+        finally:
+            if had_filter:
+                tarfile.data_filter = saved
+        self.assertFalse(mode & 0o7000)
+        self.assertTrue(mode & 0o700)
 
 
 class PlanTests(unittest.TestCase):
