@@ -881,15 +881,37 @@ def _cpsc_query(model: str) -> Tuple[str, List[Any]]:
     return query_url, payload
 
 
+def _cpsc_model_prefix(model: Any) -> str:
+    """Return a shorter model prefix for a CPSC lookup.
+
+    CPSC records often list only a prefix, such as ``DU1`` for a
+    ``DU1055XTV`` dishwasher.  Three-letter prefixes without a digit are too
+    broad, so those grow to four characters.  A prefix equal to the model is
+    not a fallback.
+    """
+
+    raw = re.sub(r"[^A-Za-z0-9]+", "", str(model or ""))
+    compact = raw.casefold()
+    if len(compact) < 4:
+        return ""
+    prefix = raw[:3]
+    if not any(character.isdigit() for character in prefix):
+        prefix = raw[:4]
+    return prefix if prefix.casefold() != compact else ""
+
+
 def _cpsc_model_rows(
-    payload: List[Any], needle: str
+    payload: List[Any], needle: str, prefix: str = ""
 ) -> List[Dict[str, Any]]:
     rows: List[Dict[str, Any]] = []
     for row in payload:
         if not isinstance(row, dict):
             continue
         blob = _cpsc_match_text(row)
-        if needle and needle not in blob:
+        if prefix:
+            if " " + prefix.casefold() not in blob:
+                continue
+        elif needle and needle not in blob:
             continue
         rows.append(row)
     return rows
@@ -1014,7 +1036,7 @@ def _cpsc_model_key(row: Dict[str, Any]) -> str:
     return "|".join(sorted(models))
 
 
-def _cpsc_product_key(row: Dict[str, Any]) -> str:
+def _cpsc_product_key(row: Dict[str, Any], require_model: bool = False) -> str:
     names: List[str] = []
     for entry in row.get("Products") or []:
         if not isinstance(entry, dict):
@@ -1024,6 +1046,8 @@ def _cpsc_product_key(row: Dict[str, Any]) -> str:
             names.append(name)
     maker = _cpsc_maker_key(row)
     model = _cpsc_model_key(row)
+    if require_model and not model:
+        model = "notice:" + _clean(row.get("RecallNumber"), 40)
     if names:
         return (
             "product:"
@@ -1061,13 +1085,15 @@ def _cpsc_notice(row: Dict[str, Any]) -> Dict[str, str]:
 
 
 def _cpsc_groups(
-    rows: List[Dict[str, Any]],
+    rows: List[Dict[str, Any]], require_model: bool = False
 ) -> List[List[Dict[str, Any]]]:
     """Group notices for the same product, newest notice first."""
 
     groups: Dict[str, List[Dict[str, Any]]] = {}
     for row in rows:
-        groups.setdefault(_cpsc_product_key(row), []).append(row)
+        groups.setdefault(
+            _cpsc_product_key(row, require_model), []
+        ).append(row)
     ordered: List[List[Dict[str, Any]]] = []
     for group in groups.values():
         group.sort(key=_cpsc_row_sort_key, reverse=True)
@@ -1117,12 +1143,23 @@ def _cpsc_recalls(equipment: Dict[str, Any]) -> Dict[str, Any]:
         raise RecallUnavailable("add the model number before checking CPSC")
     # CPSC's Manufacturer filter drops some OEM and rebrand records: a
     # dehumidifier sold as General Electric can be listed only under LG.  Send
-    # the model alone and keep the brand check on this computer.
+    # the model alone and keep the brand check on this computer.  A full model
+    # may also be listed only by a short prefix, so retry with the prefix when
+    # the exact model finds no match for this make.
     query_url, payload = _cpsc_query(model)
     needle = _recall_token(model)
     make_tokens = _cpsc_brand_tokens(make) if make else []
     matched = _cpsc_make_rows(_cpsc_model_rows(payload, needle), make_tokens)
-    groups = _cpsc_groups(matched)
+    used_prefix = False
+    if not matched:
+        prefix = _cpsc_model_prefix(model)
+        if prefix:
+            used_prefix = True
+            query_url, payload = _cpsc_query(prefix)
+            matched = _cpsc_make_rows(
+                _cpsc_model_rows(payload, needle, prefix), make_tokens
+            )
+    groups = _cpsc_groups(matched, require_model=used_prefix)
     results = [_cpsc_result(group) for group in groups]
     count = len(groups)
     notice_count = len(matched)
