@@ -21,6 +21,7 @@ from offgrid.fleet import (
     _get,
     is_lan_url,
 )
+from offgrid.fleet_check import _is_lan_url, any_peer_awake
 from offgrid.models import Message
 from offgrid.providers import LocalProvider
 from tests.fake_llm import serve, text
@@ -52,6 +53,20 @@ class LanAddressTests(unittest.TestCase):
         self.assertTrue(is_lan_url("http://10.0.0.5:8776"))
         self.assertTrue(is_lan_url("http://127.0.0.1:8776"))
         self.assertTrue(is_lan_url("http://desk.local:8776"))
+
+    def test_the_fast_check_uses_the_same_lan_rule(self):
+        for url in (
+            "http://192.168.1.20:8776",
+            "http://10.0.0.5:8776",
+            "http://127.0.0.1:8776",
+            "http://desk.local:8776",
+            "http://8.8.8.8:8776",
+            "https://example.com",
+            "not a url",
+            "file://localhost/etc/passwd",
+            "http://169.254.169.254/latest/meta-data",
+        ):
+            self.assertEqual(_is_lan_url(url), is_lan_url(url), url)
 
     def test_public_addresses_are_refused(self):
         self.assertFalse(is_lan_url("http://8.8.8.8:8776"))
@@ -310,6 +325,16 @@ class FleetProviderTests(unittest.TestCase):
         started = time.monotonic()
         self.assertIsNone(sleeping.any_awake(timeout=0.2))
         self.assertLess(time.monotonic() - started, 3)
+
+    def test_the_fast_watcher_check_answers_the_same_question(self):
+        self.assertTrue(any_peer_awake(Path(self.config.workspace), timeout=1))
+        sleeping_root = self.root / "fast-sleeping"
+        sleeping_root.mkdir()
+        sleeping = Fleet(
+            Config(workspace=str(sleeping_root), color=False, verbose=0)
+        ).load()
+        sleeping.add("asleep", "http://127.0.0.1:1")
+        self.assertFalse(any_peer_awake(sleeping_root, timeout=0.2))
 
     def test_any_awake_ignores_a_peer_without_a_model(self):
         with mock.patch(
