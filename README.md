@@ -75,6 +75,7 @@ The interesting part is not the model — it is the **orchestration**. A 7B mode
 | **Portable** | pure Python 3.9+ standard library; build a USB bundle with a bundled runtime and model |
 | **Talks** | speaks replies and, with local Whisper or Windows SAPI, listens to you for hands-free chat |
 | **Local devices** | read sensors and gauges, diagnose faults, and control lights, relays and thermostats through Home Assistant, HTTP or Modbus; read-only until you opt in |
+| **Mechanic** | save vehicles, generators, appliances and electrical equipment with model, serial and VIN; get a safe first plan and official manual lookup |
 | **Signal hardware** | with a connected Flipper Zero, read RFID/NFC/iButton/IR and receive Sub-GHz; read-only except one explicitly authorized IR send |
 | **Safe-ish** | writes confined to the workspace, destructive commands refused or gated, shell policy per run |
 
@@ -198,6 +199,38 @@ This is an operator convenience, **not a safety-rated controller**. Keep pumps,
 heaters, locks, medical equipment and any life-support load on their own
 hardware interlocks, fuses and breakers. See [docs/DEVICES.md](docs/DEVICES.md)
 for the registry format, examples and limits.
+
+## Mechanic: saved equipment and safe first plans
+
+Save your vehicle, generator, appliance or electrical equipment with its make,
+model, serial number, VIN and a link to the official manual. Ask what is wrong
+and OffGrid builds a safe first plan: stop conditions, safety checks, tools,
+checks and the manufacturer's manual lookup. Common symptoms such as brake
+noise, overheating, no generator output, no cooling, leaks and tripped breakers
+get their own checks. When the make is known, the lookup narrows to that make's
+official manual page. It does not control equipment or pretend to replace a
+service manual.
+
+```console
+python3 -m offgrid mechanic add "Work Truck" --kind vehicle \
+  --make Ford --model-number F-150 --vin 1FTFW1E50MFA00001 \
+  --manual https://www.ford.com/support/owner-manuals
+python3 -m offgrid mechanic list
+python3 -m offgrid mechanic diagnose work-truck --symptom "will not start"
+```
+
+The **Train verified knowledge** action loads 34 cited mechanic lessons into
+the pending Training queue. Review and accept them before the model uses them:
+
+```console
+python3 -m offgrid mechanic knowledge
+python3 -m offgrid mechanic train
+```
+
+In Studio, open **Mechanic** to add equipment and build a plan. See
+[docs/MECHANIC.md](docs/MECHANIC.md) for real manual sources and limits, and
+[docs/MECHANIC_TRAINING.md](docs/MECHANIC_TRAINING.md) for the training sources
+and review gate.
 
 ## Flipper Zero and signals
 

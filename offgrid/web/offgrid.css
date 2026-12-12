@@ -1325,3 +1325,233 @@
   color: #a1a1aa;
   font-size: 10px;
 }
+
+#offgrid-badge .offgrid-actions {
+  flex-wrap: wrap;
+}
+
+#offgrid-mechanic-toggle {
+  flex: 1 1 44%;
+  padding: 4px 10px;
+  border: 1px solid #52525b;
+  border-radius: 7px;
+  background: #1f2127;
+  color: #e4e4e7;
+  font: inherit;
+  cursor: pointer;
+}
+
+#offgrid-mechanic-toggle:hover {
+  background: #27272a;
+}
+
+#offgrid-mechanic-toggle[aria-expanded="true"] {
+  border-color: #ff8a3d;
+  color: #ff8a3d;
+}
+
+#offgrid-mechanic {
+  max-height: min(70vh, 560px);
+  margin-top: 8px;
+  padding-top: 6px;
+  overflow: auto;
+  border-top: 1px solid #27272a;
+}
+
+#offgrid-mechanic[hidden],
+#offgrid-mechanic-plan[hidden],
+#offgrid-mechanic-error[hidden] {
+  display: none;
+}
+
+#offgrid-mechanic .offgrid-mechanic-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+#offgrid-mechanic .offgrid-mechanic-status {
+  color: #a1a1aa;
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+#offgrid-mechanic .offgrid-mechanic-lede,
+#offgrid-mechanic .offgrid-mechanic-hint {
+  margin: 4px 0 10px;
+  color: #a1a1aa;
+  font-size: 11px;
+}
+
+#offgrid-mechanic .offgrid-mechanic-train {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0 0 10px;
+  flex-wrap: wrap;
+}
+
+#offgrid-mechanic .offgrid-mechanic-train span {
+  color: #a1a1aa;
+  font-size: 10px;
+}
+
+#offgrid-mechanic .offgrid-mechanic-list {
+  display: grid;
+  gap: 6px;
+  margin: 0 0 10px;
+}
+
+#offgrid-mechanic .offgrid-mechanic-item {
+  padding: 7px;
+  border: 1px solid #3f3f46;
+  border-radius: 8px;
+  background: #14161a;
+}
+
+#offgrid-mechanic .offgrid-mechanic-item strong {
+  color: #f4f4f5;
+  font-size: 12px;
+}
+
+#offgrid-mechanic .offgrid-mechanic-item small {
+  display: block;
+  margin: 2px 0 5px;
+  color: #a1a1aa;
+  font-size: 10px;
+  overflow-wrap: anywhere;
+}
+
+#offgrid-mechanic .offgrid-mechanic-note {
+  display: block;
+  margin: 0 0 5px;
+  color: #d4d4d8;
+  font-size: 10px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+#offgrid-mechanic .offgrid-mechanic-item-actions {
+  display: flex;
+  gap: 5px;
+}
+
+#offgrid-mechanic .offgrid-mechanic-item-actions button {
+  padding: 2px 7px;
+  border: 1px solid #52525b;
+  border-radius: 6px;
+  background: #27272a;
+  color: #e4e4e7;
+  font: inherit;
+  cursor: pointer;
+}
+
+#offgrid-mechanic .offgrid-mechanic-item-actions button:hover {
+  border-color: #ff8a3d;
+  color: #ff8a3d;
+}
+
+#offgrid-mechanic .offgrid-mechanic-empty {
+  margin: 0 0 10px;
+  color: #a1a1aa;
+  font-size: 11px;
+}
+
+#offgrid-mechanic .offgrid-mechanic-form {
+  display: grid;
+  gap: 7px;
+  margin: 0 0 10px;
+  padding: 8px;
+  border: 1px solid #3f3f46;
+  border-radius: 9px;
+  background: #14161a;
+}
+
+#offgrid-mechanic .offgrid-mechanic-form label,
+#offgrid-mechanic > label {
+  display: grid;
+  gap: 3px;
+  color: #a1a1aa;
+  font-size: 10px;
+}
+
+#offgrid-mechanic input,
+#offgrid-mechanic select {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 4px 6px;
+  border: 1px solid #52525b;
+  border-radius: 6px;
+  background: #1f2127;
+  color: #f4f4f5;
+  font: inherit;
+  font-size: 11px;
+}
+
+#offgrid-mechanic .offgrid-mechanic-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+#offgrid-mechanic button {
+  padding: 5px 8px;
+  border: 1px solid #52525b;
+  border-radius: 6px;
+  background: #27272a;
+  color: #e4e4e7;
+  font: inherit;
+  cursor: pointer;
+}
+
+#offgrid-mechanic button:hover {
+  border-color: #ff8a3d;
+  color: #ff8a3d;
+}
+
+#offgrid-mechanic .offgrid-mechanic-error {
+  color: #fca5a5;
+  font-size: 11px;
+}
+
+#offgrid-mechanic .offgrid-mechanic-plan {
+  margin: 10px 0;
+  padding: 8px;
+  border: 1px solid #52525b;
+  border-radius: 8px;
+  background: #111316;
+  color: #d4d4d8;
+  font-size: 11px;
+}
+
+#offgrid-mechanic .offgrid-mechanic-plan h4 {
+  margin: 8px 0 4px;
+  color: #ff8a3d;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+#offgrid-mechanic .offgrid-mechanic-plan p {
+  margin: 3px 0;
+}
+
+#offgrid-mechanic .offgrid-mechanic-plan ol,
+#offgrid-mechanic .offgrid-mechanic-plan ul {
+  margin: 3px 0;
+  padding-left: 16px;
+}
+
+#offgrid-mechanic .offgrid-mechanic-plan li {
+  margin: 3px 0;
+}
+
+#offgrid-mechanic .offgrid-mechanic-plan a {
+  color: #fdba74;
+  overflow-wrap: anywhere;
+}
+
+#offgrid-mechanic .offgrid-mechanic-plan .offgrid-mechanic-stop {
+  color: #fca5a5;
+}

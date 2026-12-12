@@ -62,6 +62,29 @@
   const phoneStart = document.getElementById("offgrid-phone-start");
   const phoneStop = document.getElementById("offgrid-phone-stop");
 
+  const mechanicPanel = document.getElementById("offgrid-mechanic");
+  const mechanicToggle = document.getElementById("offgrid-mechanic-toggle");
+  const mechanicStatus = document.getElementById("offgrid-mechanic-status");
+  const mechanicList = document.getElementById("offgrid-mechanic-list");
+  const mechanicTarget = document.getElementById("offgrid-mechanic-target");
+  const mechanicSymptom = document.getElementById("offgrid-mechanic-symptom");
+  const mechanicDiagnose = document.getElementById("offgrid-mechanic-diagnose");
+  const mechanicPlan = document.getElementById("offgrid-mechanic-plan");
+  const mechanicForm = document.getElementById("offgrid-mechanic-form");
+  const mechanicName = document.getElementById("offgrid-mechanic-name");
+  const mechanicKind = document.getElementById("offgrid-mechanic-kind");
+  const mechanicYear = document.getElementById("offgrid-mechanic-year");
+  const mechanicMake = document.getElementById("offgrid-mechanic-make");
+  const mechanicModel = document.getElementById("offgrid-mechanic-model");
+  const mechanicVin = document.getElementById("offgrid-mechanic-vin");
+  const mechanicSerial = document.getElementById("offgrid-mechanic-serial");
+  const mechanicManual = document.getElementById("offgrid-mechanic-manual");
+  const mechanicNotes = document.getElementById("offgrid-mechanic-notes");
+  const mechanicAdd = document.getElementById("offgrid-mechanic-add");
+  const mechanicTrain = document.getElementById("offgrid-mechanic-train");
+  const mechanicTrainStatus = document.getElementById("offgrid-mechanic-train-status");
+  const mechanicError = document.getElementById("offgrid-mechanic-error");
+
   const trainingPanel = document.getElementById("offgrid-training");
   const trainingToggle = document.getElementById("offgrid-training-toggle");
   const trainingStatus = document.getElementById("offgrid-training-status");
@@ -859,6 +882,7 @@
   const setChatOnly = (chatOnly) => {
     const controls = [
       [homeToggle, homePanel],
+      [mechanicToggle, mechanicPanel],
       [trainingToggle, trainingPanel],
       [phoneToggle, phonePanel],
     ];
@@ -1802,4 +1826,317 @@
 
   loadPeers();
   window.setInterval(loadPeers, 10000);
+
+  /* Mechanic: saved equipment and safe first-step plans. */
+  let mechanicItems = [];
+  const MECHANIC_KINDS = {
+    vehicle: "Vehicle",
+    generator: "Generator",
+    electrical: "Electrical",
+    appliance: "Appliance",
+    other: "Other equipment",
+  };
+
+  const setMechanicError = (message) => {
+    if (!mechanicError) return;
+    setText(mechanicError, message || "");
+    if (message) mechanicError.removeAttribute("hidden");
+    else mechanicError.setAttribute("hidden", "");
+  };
+
+  const setMechanicStatus = (message) => {
+    setText(mechanicStatus, message || "checking");
+  };
+
+  const mechanicLink = (url, label) => {
+    const target = String(url || "");
+    if (!/^https?:\/\//i.test(target)) return "";
+    return '<a href="' + escape(target) + '" target="_blank" rel="noreferrer">' +
+      escape(label) + "</a>";
+  };
+
+  const renderMechanic = (snapshot) => {
+    if (!mechanicPanel) return;
+    mechanicItems = Array.isArray(snapshot.equipment) ? snapshot.equipment : [];
+    setMechanicStatus(
+      mechanicItems.length ? mechanicItems.length + " saved" : "none saved"
+    );
+    if (mechanicTarget) {
+      const current = mechanicTarget.value;
+      mechanicTarget.innerHTML = mechanicItems.length
+        ? mechanicItems.map((item) =>
+            '<option value="' + escape(item.id) + '">' +
+            escape(item.name) + "</option>"
+          ).join("")
+        : '<option value="">No equipment yet</option>';
+      if (mechanicItems.some((item) => item.id === current)) {
+        mechanicTarget.value = current;
+      }
+    }
+    if (!mechanicList) return;
+    if (!mechanicItems.length) {
+      mechanicList.innerHTML =
+        '<p class="offgrid-mechanic-empty">Add your first vehicle, generator, appliance or electrical item.</p>';
+      return;
+    }
+    mechanicList.innerHTML = mechanicItems.map((item) => {
+      const details = [
+        MECHANIC_KINDS[item.kind] || item.kind,
+        item.year,
+        item.make,
+        item.model ? "model " + item.model : "",
+        item.vin ? "VIN " + item.vin : "",
+        item.serial ? "serial " + item.serial : "",
+      ].filter(Boolean).map(escape).join(" · ");
+      const notes = item.notes
+        ? '<small class="offgrid-mechanic-note">' + escape(item.notes) + "</small>"
+        : "";
+      const manual = mechanicLink(item.manual, "Manual");
+      return (
+        '<article class="offgrid-mechanic-item" data-mechanic-id="' +
+        escape(item.id) + '">' +
+        "<strong>" + escape(item.name) + "</strong>" +
+        "<small>" + details + (manual ? " · " + manual : "") + "</small>" +
+        notes +
+        '<div class="offgrid-mechanic-item-actions">' +
+        '<button type="button" data-mechanic-diagnose="' + escape(item.id) +
+        '">Diagnose</button>' +
+        '<button type="button" data-mechanic-remove="' + escape(item.id) +
+        '">Remove</button>' +
+        "</div></article>"
+      );
+    }).join("");
+  };
+
+  const loadMechanic = async () => {
+    if (!mechanicPanel) return;
+    setMechanicStatus("checking");
+    try {
+      const response = await fetch("/v1/offgrid/mechanic", {
+        headers: { Accept: "application/json" },
+        cache: "no-store",
+      });
+      if (response.status === 401) {
+        requireLogin();
+        return;
+      }
+      if (response.status === 503) {
+        setMechanicStatus("not available");
+        return;
+      }
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      renderMechanic(await response.json());
+    } catch (error) {
+      setMechanicStatus("unavailable");
+      setMechanicError(error.message || "The equipment list could not be loaded.");
+    }
+  };
+
+  const renderMechanicPlan = (plan) => {
+    if (!mechanicPlan) return;
+    const equipment = plan.equipment || {};
+    const list = (items, className) => {
+      const rows = Array.isArray(items) ? items : [];
+      if (!rows.length) return "";
+      return '<ul' + (className ? ' class="' + className + '"' : "") + ">" +
+        rows.map((item) => "<li>" + escape(item) + "</li>").join("") + "</ul>";
+    };
+    const steps = Array.isArray(plan.steps) ? plan.steps : [];
+    const references = Array.isArray(plan.references) ? plan.references : [];
+    mechanicPlan.innerHTML =
+      "<h4>" + escape(equipment.name || "Equipment") + "</h4>" +
+      '<p><strong>Symptom:</strong> ' + escape(plan.symptom || "general inspection") + "</p>" +
+      '<h4 class="offgrid-mechanic-stop">Stop and get help if</h4>' +
+      list(plan.stop) +
+      "<h4>Safety first</h4>" + list(plan.safety) +
+      "<h4>Tools</h4>" + list(plan.tools) +
+      "<h4>Checks</h4><ol>" +
+      steps.map((step) =>
+        "<li><strong>" + escape(step.title) + "</strong><br>" +
+        escape(step.detail) + "</li>"
+      ).join("") + "</ol>" +
+      (plan.manual ? '<p><strong>Manual:</strong> ' + mechanicLink(plan.manual, plan.manual) + "</p>" : "") +
+      (references.length
+        ? "<h4>Official lookups</h4><ul>" + references.map((item) =>
+            "<li>" + mechanicLink(item.url, item.label) + "</li>"
+          ).join("") + "</ul>"
+        : "") +
+      '<p><strong>' + escape(plan.disclaimer || "This is a safe first plan, not the full service manual.") + "</strong></p>";
+    mechanicPlan.removeAttribute("hidden");
+  };
+
+  const clearMechanicPlan = (clearSymptom = true) => {
+    if (mechanicPlan) {
+      mechanicPlan.innerHTML = "";
+      mechanicPlan.setAttribute("hidden", "");
+    }
+    if (clearSymptom && mechanicSymptom) mechanicSymptom.value = "";
+  };
+
+  const trainMechanic = async () => {
+    if (!mechanicTrain) return;
+    setMechanicError("");
+    if (mechanicTrainStatus) setText(mechanicTrainStatus, "loading…");
+    busy(mechanicTrain, true, "Loading…");
+    try {
+      const data = await postJson("/v1/offgrid/mechanic/train", {});
+      const added = Number(data.stored || 0);
+      const pending = Number(data.pending || 0);
+      if (mechanicTrainStatus) {
+        setText(
+          mechanicTrainStatus,
+          added + " new lesson(s); " + pending +
+            " pending in Training. Review them before they are used."
+        );
+      }
+    } catch (error) {
+      if (mechanicTrainStatus) setText(mechanicTrainStatus, "");
+      setMechanicError(error.message || "The mechanics lessons could not be loaded.");
+    } finally {
+      busy(mechanicTrain, false);
+    }
+  };
+
+  const runMechanicDiagnosis = async () => {
+    const ident = mechanicTarget ? mechanicTarget.value : "";
+    if (!ident) {
+      setMechanicError("Add or choose an equipment item first.");
+      return;
+    }
+    setMechanicError("");
+    clearMechanicPlan(false);
+    busy(mechanicDiagnose, true, "Building plan…");
+    try {
+      const plan = await postJson("/v1/offgrid/mechanic/diagnose", {
+        id: ident,
+        symptom: mechanicSymptom ? mechanicSymptom.value : "",
+      });
+      renderMechanicPlan(plan);
+    } catch (error) {
+      setMechanicError(error.message || "The plan could not be built.");
+    } finally {
+      busy(mechanicDiagnose, false);
+    }
+  };
+
+  if (mechanicToggle && mechanicPanel) {
+    mechanicToggle.addEventListener("click", () => {
+      const opening = mechanicPanel.hasAttribute("hidden");
+      if (opening) {
+        mechanicPanel.removeAttribute("hidden");
+        for (const [button, target] of [
+          [toggle, panel],
+          [homeToggle, homePanel],
+          [modelsToggle, modelsPanel],
+          [phoneToggle, phonePanel],
+          [trainingToggle, trainingPanel],
+        ]) {
+          if (target) target.setAttribute("hidden", "");
+          if (button) button.setAttribute("aria-expanded", "false");
+        }
+        loadMechanic();
+      } else {
+        mechanicPanel.setAttribute("hidden", "");
+      }
+      mechanicToggle.setAttribute("aria-expanded", String(opening));
+    });
+  }
+
+  if (document.addEventListener) {
+    document.addEventListener("click", (event) => {
+      const target = event.target;
+      const button = target && target.closest
+        ? target.closest("#offgrid-badge .offgrid-actions button")
+        : null;
+      if (button && button !== mechanicToggle && mechanicPanel) {
+        mechanicPanel.setAttribute("hidden", "");
+        if (mechanicToggle) mechanicToggle.setAttribute("aria-expanded", "false");
+      }
+    }, true);
+  }
+
+  if (mechanicList) {
+    mechanicList.addEventListener("click", (event) => {
+      const target = event.target;
+      const removeButton = target && target.closest
+        ? target.closest("[data-mechanic-remove]")
+        : null;
+      if (removeButton) {
+        const ident = removeButton.getAttribute("data-mechanic-remove");
+        const item = mechanicItems.find((entry) => entry.id === ident);
+        if (!item) return;
+        if (!window.confirm("Remove " + item.name + " from the saved equipment?")) return;
+        setMechanicError("");
+        busy(removeButton, true, "Removing…");
+        postJson("/v1/offgrid/mechanic/remove", { id: ident })
+          .then(() => {
+            clearMechanicPlan();
+            return loadMechanic();
+          })
+          .catch((error) => setMechanicError(error.message || "The item could not be removed."))
+          .finally(() => busy(removeButton, false));
+        return;
+      }
+      const diagnoseButton = target && target.closest
+        ? target.closest("[data-mechanic-diagnose]")
+        : null;
+      if (diagnoseButton) {
+        if (mechanicTarget) {
+          mechanicTarget.value = diagnoseButton.getAttribute("data-mechanic-diagnose");
+        }
+        clearMechanicPlan();
+        if (mechanicSymptom) mechanicSymptom.focus();
+      }
+    });
+  }
+
+  if (mechanicForm) {
+    mechanicForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const name = mechanicName ? mechanicName.value.trim() : "";
+      if (!name) {
+        setMechanicError("Name is required.");
+        if (mechanicName) mechanicName.focus();
+        return;
+      }
+      setMechanicError("");
+      busy(mechanicAdd, true, "Saving…");
+      try {
+        const data = await postJson("/v1/offgrid/mechanic/add", {
+          name: name,
+          kind: mechanicKind ? mechanicKind.value : "other",
+          year: mechanicYear ? mechanicYear.value : "",
+          make: mechanicMake ? mechanicMake.value : "",
+          model: mechanicModel ? mechanicModel.value : "",
+          vin: mechanicVin ? mechanicVin.value : "",
+          serial: mechanicSerial ? mechanicSerial.value : "",
+          manual: mechanicManual ? mechanicManual.value : "",
+          notes: mechanicNotes ? mechanicNotes.value : "",
+        });
+        mechanicForm.reset();
+        clearMechanicPlan();
+        await loadMechanic();
+        if (mechanicTarget && data.equipment && data.equipment.id) {
+          mechanicTarget.value = data.equipment.id;
+        }
+        setMechanicStatus("saved");
+      } catch (error) {
+        setMechanicError(error.message || "The equipment could not be saved.");
+      } finally {
+        busy(mechanicAdd, false);
+      }
+    });
+  }
+
+  if (mechanicDiagnose) {
+    mechanicDiagnose.addEventListener("click", runMechanicDiagnosis);
+  }
+
+  if (mechanicTrain) {
+    mechanicTrain.addEventListener("click", trainMechanic);
+  }
+
+  if (mechanicTarget) {
+    mechanicTarget.addEventListener("change", clearMechanicPlan);
+  }
 })();
