@@ -3,8 +3,6 @@ import hashlib
 import http.client
 import json
 import os
-import shutil
-import subprocess
 import tempfile
 import threading
 import types
@@ -990,19 +988,6 @@ class StudioTests(unittest.TestCase):
         )
         minified = (ROOT / "offgrid" / "web" / "offgrid.min.js").read_bytes()
         self.assertLess(len(minified), len((ROOT / "offgrid" / "web" / "offgrid.js").read_bytes()))
-
-    def test_peer_panel_renders_a_reachable_peer_without_a_model(self):
-        node = shutil.which("node")
-        if node is None:
-            self.skipTest("Node is needed to run the peer panel renderer test")
-        result = subprocess.run(
-            [node, str(ROOT / "tests" / "offgrid_peers_panel.mjs")],
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("peer panel states passed", result.stdout)
 
     def test_training_comparison_guard_skips_empty_baseline(self):
         source = (ROOT / "offgrid" / "web" / "offgrid.js").read_text(

@@ -17,6 +17,12 @@ Run the badge worker tests with Node 24:
 node --test ci-badge/worker.test.js
 ```
 
+Run the Studio peer panel renderer test with Node 24:
+
+```console
+node tests/offgrid_peers_panel.mjs
+```
+
 Run the RV hub suite. The browser tests start real Chrome processes:
 
 ```console

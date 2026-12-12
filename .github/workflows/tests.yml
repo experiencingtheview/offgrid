@@ -52,6 +52,8 @@ jobs:
         run: |
           node --check offgrid/web/offgrid-wall.js
           node --check offgrid/web/offgrid-voice.js
+      - name: Run the Studio peer panel renderer test
+        run: node tests/offgrid_peers_panel.mjs
       - name: Run the badge worker tests
         run: node --test ci-badge/worker.test.js
 

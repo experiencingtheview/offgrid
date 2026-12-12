@@ -304,6 +304,29 @@ def _ruleset_detail(
 
 
 class RequiredCheckDriftTests(unittest.TestCase):
+    def test_studio_peer_panel_renderer_runs_in_tests_workflow(self):
+        text = WORKFLOW.read_text(encoding="utf-8").replace("\r\n", "\n")
+        blocks = _job_blocks(text)
+        self.assertIn("test", blocks)
+        test_job = "\n".join(blocks["test"])
+        command = "node tests/offgrid_peers_panel.mjs"
+        step = (
+            "      - name: Run the Studio peer panel renderer test\n"
+            f"        run: {command}"
+        )
+        self.assertIn(step, test_job)
+        self.assertLess(
+            test_job.index("uses: actions/setup-node@v4"),
+            test_job.index(step),
+            "the renderer test must run after the pinned Node setup",
+        )
+        start = test_job.index(step)
+        next_step = test_job.find("\n      - name:", start + len(step))
+        step_block = test_job[start : next_step if next_step != -1 else None]
+        self.assertNotIn(
+            "\n        if:", step_block, "the renderer test must not be conditional"
+        )
+
     def test_ruleset_checks_match_tests_workflow_jobs(self):
         module = _load_ruleset_module()
         blocks = _job_blocks(WORKFLOW.read_text(encoding="utf-8"))
