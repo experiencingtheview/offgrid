@@ -466,8 +466,12 @@ watch_fleet() {
     if fleet_peer_awake; then
       model=$(live_pid "$MODEL_PID_FILE" || true)
       [ -n "$model" ] || continue
-      studio_busy
-      busy=$?
+      # set -e would end the watcher when the idle check returns 1.
+      if studio_busy; then
+        busy=0
+      else
+        busy=$?
+      fi
       case "$busy" in
         0)
           say "Peer answers, but a local chat is in progress; keeping the phone model for now."
