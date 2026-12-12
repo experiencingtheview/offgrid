@@ -646,7 +646,7 @@ PY
 # model that is in the middle of a local answer when a peer wakes up again.
 studio_busy() {
   command -v python3 >/dev/null 2>&1 || return 1
-  python3 - "$PORT" "$KEY_FILE" <<'PY' >/dev/null 2>&1
+  busy_code='
 import json
 import sys
 import urllib.request
@@ -670,7 +670,12 @@ if not isinstance(data, list):
     raise SystemExit(2)
 busy = any(isinstance(item, dict) and item.get("is_processing") for item in data)
 raise SystemExit(0 if busy else 1)
-PY
+'
+  if command -v timeout >/dev/null 2>&1; then
+    timeout 5 python3 -c "$busy_code" "$PORT" "$KEY_FILE" >/dev/null 2>&1
+  else
+    python3 -c "$busy_code" "$PORT" "$KEY_FILE" >/dev/null 2>&1
+  fi
 }
 
 # The parser and policy live in scripts/termux_battery.py.  This shell keeps
