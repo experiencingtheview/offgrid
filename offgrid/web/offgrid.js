@@ -1,4 +1,4 @@
-/* OffGrid Studio: title, team badge and guided home setup, independent of the chat bundle. */
+/* OffGrid Studio: title, team badge, LAN peers, and guided home setup, independent of the chat bundle. */
 (() => {
   const TITLE = "OffGrid Studio";
 
@@ -17,6 +17,9 @@
   const status = document.getElementById("offgrid-status");
   const summary = document.getElementById("offgrid-summary");
   const logout = document.getElementById("offgrid-logout");
+  const peersPanel = document.getElementById("offgrid-peers");
+  const peersState = document.getElementById("offgrid-peers-state");
+  const peersList = document.getElementById("offgrid-peers-list");
   if (!badge || !panel || !toggle) return;
 
   const homePanel = document.getElementById("offgrid-home");
@@ -1729,121 +1732,74 @@
   loadHome();
   loadPhone();
   window.setInterval(load, 30000);
-})();
 
-/* LAN peer states: a small live list on the hub badge. */
-(() => {
-  const summary = document.getElementById("offgrid-summary");
-  if (!summary) return;
+  /* LAN peer states: a small live list on the hub badge. */
+  let peersStopped = !peersPanel;
+  let peersInFlight = false;
 
-  const panel = document.createElement("section");
-  panel.id = "offgrid-peers";
-  panel.className = "offgrid-peers";
-  panel.hidden = true;
-  panel.setAttribute("aria-label", "LAN peers");
-  panel.innerHTML =
-    '<div class="offgrid-peers-head"><strong>LAN peers</strong>' +
-    '<span id="offgrid-peers-state" role="status" aria-live="polite">checking</span></div>' +
-    '<ul id="offgrid-peers-list" class="offgrid-peers-list"></ul>';
-  summary.insertAdjacentElement("afterend", panel);
-
-  const state = panel.querySelector("#offgrid-peers-state");
-  const list = panel.querySelector("#offgrid-peers-list");
-  let unsupported = false;
-  let stopped = false;
-  let inFlight = false;
-  let lastMarkup = "";
-
-  const setText = (element, value) => {
-    if (element && element.textContent !== value) element.textContent = value;
-  };
-
-  const escape = (value) =>
-    String(value == null ? "" : value).replace(/[&<>"']/g, (character) => ({
-      "&": "&amp;",
-      "<": "&lt;",
-      ">": "&gt;",
-      '"': "&quot;",
-      "'": "&#39;",
-    }[character]));
-
-  const render = (payload) => {
-    const peers = payload && Array.isArray(payload.peers) ? payload.peers : [];
-    if (!payload || !payload.enabled) {
-      stopped = true;
-      panel.hidden = true;
+  const renderPeers = (payload) => {
+    const peers = payload.peers || [];
+    if (!payload.enabled) {
+      peersStopped = true;
+      peersPanel.hidden = true;
       return;
     }
-    panel.hidden = false;
-    if (!peers.length) {
-      setText(state, "none");
-      const empty =
-        '<li class="offgrid-peer offgrid-peer-empty">No peer registered.</li>';
-      if (lastMarkup !== empty) {
-        lastMarkup = empty;
-        list.innerHTML = empty;
-      }
-      return;
-    }
+    peersPanel.hidden = false;
     let awake = 0;
+    let noModel = 0;
     const rows = peers.map((peer) => {
-      const ready = Boolean(peer && peer.awake);
-      const reachable = Boolean(peer && peer.reachable);
+      const ready = peer.awake;
+      const reachable = peer.reachable;
       if (ready) awake += 1;
+      else if (reachable) noModel += 1;
       const kind = ready ? "awake" : reachable ? "warning" : "asleep";
       const label = ready ? "awake" : reachable ? "no model" : "asleep";
       return (
         '<li class="offgrid-peer offgrid-peer-' + kind + '">' +
         '<span class="offgrid-peer-dot" aria-hidden="true"></span>' +
-        '<span class="offgrid-peer-name">' +
-        escape(peer && peer.name ? peer.name : "peer") +
+        '<span class="offgrid-peer-name">' + escape(peer.name) +
         '</span><span class="offgrid-peer-state">' + label + "</span></li>"
       );
-    }).join("");
-    const asleep = peers.filter((peer) => peer && !peer.reachable).length;
-    const noModel = peers.filter(
-      (peer) => peer && peer.reachable && !peer.awake
-    ).length;
+    });
+    const asleep = peers.length - awake - noModel;
     const rest = [];
     if (asleep) rest.push(asleep + " asleep");
     if (noModel) rest.push(noModel + " no model");
     setText(
-      state,
+      peersState,
       awake + " awake" + (rest.length ? " · " + rest.join(" · ") : "")
     );
-    if (lastMarkup !== rows) {
-      lastMarkup = rows;
-      list.innerHTML = rows;
-    }
+    peersList.innerHTML = rows.length
+      ? rows.join("")
+      : '<li class="offgrid-peer offgrid-peer-empty">No peer registered.</li>';
   };
 
-  const load = async () => {
-    if (unsupported || stopped || inFlight) return;
-    inFlight = true;
+  const loadPeers = async () => {
+    if (peersStopped || peersInFlight) return;
+    peersInFlight = true;
     try {
       const response = await fetch("/v1/offgrid/fleet", {
         headers: { Accept: "application/json" },
         cache: "no-store",
       });
       if (response.status === 401) {
-        const target = window.location.pathname || "/";
-        window.location.replace("/login?next=" + encodeURIComponent(target));
+        requireLogin();
         return;
       }
       if (response.status === 503) {
-        unsupported = true;
-        panel.hidden = true;
+        peersStopped = true;
+        peersPanel.hidden = true;
         return;
       }
       if (!response.ok) throw new Error("HTTP " + response.status);
-      render(await response.json());
+      renderPeers(await response.json());
     } catch (error) {
-      if (!panel.hidden) setText(state, "unavailable");
+      if (!peersPanel.hidden) setText(peersState, "unavailable");
     } finally {
-      inFlight = false;
+      peersInFlight = false;
     }
   };
 
-  load();
-  window.setInterval(load, 10000);
+  loadPeers();
+  window.setInterval(loadPeers, 10000);
 })();

@@ -3,6 +3,8 @@ import hashlib
 import http.client
 import json
 import os
+import shutil
+import subprocess
 import tempfile
 import threading
 import types
@@ -720,6 +722,21 @@ class StudioChatFleetTests(unittest.TestCase):
         self.assertFalse(peers["asleep"]["reachable"])
         self.assertTrue(status["any_awake"])
 
+    def test_fleet_status_reports_a_reachable_peer_without_a_model(self):
+        # A peer that answers but has no loaded model is reachable, not awake.
+        # The LAN peers panel turns this pair into its "no model" state.
+        self.server.provider.models = lambda: []
+
+        status = self.runner.fleet_status()
+
+        self.assertTrue(status["enabled"])
+        peer = status["peers"][0]
+        self.assertEqual(peer["name"], "desk")
+        self.assertTrue(peer["reachable"])
+        self.assertFalse(peer["awake"])
+        self.assertEqual(peer["models"], [])
+        self.assertFalse(status["any_awake"])
+
     def test_fleet_status_uses_the_registry_the_hub_will_use(self):
         self.runner._fleet_registry()
         later = Fleet(self.config).load()
@@ -780,6 +797,13 @@ class StudioTests(unittest.TestCase):
         self.assertIn('id="offgrid-home-undo"', text)
         self.assertIn('id="offgrid-home-recipe-list"', text)
         self.assertIn('id="offgrid-logout"', text)
+        self.assertIn('id="offgrid-peers"', text)
+        self.assertIn('aria-label="LAN peers" hidden', text)
+        self.assertIn('id="offgrid-peers-state"', text)
+        self.assertIn('id="offgrid-peers-list"', text)
+        self.assertLess(
+            text.index('id="offgrid-summary"'), text.index('id="offgrid-peers"')
+        )
         self.assertIn("What should happen?", text)
         self.assertIn("Preview changes", text)
         self.assertIn("Preview — nothing saved yet", text)
@@ -791,6 +815,7 @@ class StudioTests(unittest.TestCase):
         self.assertIn("./offgrid.min.css", text)
         self.assertIn("./offgrid.min.js", text)
         self.assertIn('src="./offgrid.min.js" defer fetchpriority="low"', text)
+        self.assertEqual(text.count("./offgrid.min.js"), 1)
         self.assertIn("./offgrid-voice.css", text)
         self.assertIn('src="./offgrid-voice.js" defer', text)
         self.assertLess(text.index("offgrid.min.js"), text.index("</head>"))
@@ -812,6 +837,13 @@ class StudioTests(unittest.TestCase):
         self.assertIn("text/css", headers["Content-Type"])
         css = body.decode("utf-8")
         self.assertIn("offgrid-peers", css)
+        css_source = (ROOT / "offgrid" / "web" / "offgrid.css").read_text(
+            encoding="utf-8"
+        )
+        minified_css = (ROOT / "offgrid" / "web" / "offgrid.min.css").read_text(
+            encoding="utf-8"
+        )
+        self.assertLess(len(minified_css), len(css_source))
         self.assertIn("offgrid-skeleton-shimmer", css)
         self.assertIn("prefers-reduced-motion", css)
         self.assertIn("offgrid-home-entities", css)
@@ -873,11 +905,16 @@ class StudioTests(unittest.TestCase):
         self.assertIn("History trends", script)
         self.assertIn("Pending lessons", script)
         self.assertIn("data-training-lesson", script)
-        self.assertIn('t.mode==="chat-only"', script)
+        # Minified identifiers change with the build; check stable behavior.
+        self.assertIn('mode==="chat-only"', script)
         self.assertIn("hub + AI", script)
-        self.assertIn("S&&(S.hidden=!0),_&&(_.hidden=!0),N&&(N.hidden=!0)", script)
-        self.assertIn('B&&B.setAttribute("hidden","")', script)
-        self.assertIn('E&&E.setAttribute("hidden","")', script)
+        for marker in (
+            '"no model"',
+            "offgrid-peer-",
+            "offgrid-peer-empty",
+            "offgrid-peer-state",
+        ):
+            self.assertIn(marker, script)
 
         # The readable sources are kept next to the generated minified files.
         source = (ROOT / "offgrid" / "web" / "offgrid.js").read_text(encoding="utf-8")
@@ -930,6 +967,19 @@ class StudioTests(unittest.TestCase):
         self.assertIn("offgrid-peers", source)
         self.assertIn("/v1/offgrid/fleet", source)
         self.assertIn("No peer registered.", source)
+        self.assertEqual(source.count("const setText ="), 1)
+        self.assertEqual(source.count("const escape ="), 1)
+        self.assertEqual(source.count("const requireLogin ="), 1)
+        self.assertIn("const loadPeers = async () =>", source)
+        self.assertIn("window.setInterval(loadPeers, 10000)", source)
+        peers_source = source[source.index("/* LAN peer states"):]
+        self.assertNotIn("(() => {", peers_source)
+        self.assertNotIn("createElement", peers_source)
+        self.assertNotIn("const setText =", peers_source)
+        self.assertNotIn("const escape =", peers_source)
+        self.assertNotIn("const requireLogin =", peers_source)
+        self.assertIn("requireLogin();", peers_source)
+        self.assertNotIn("window.location.replace", peers_source)
         self.assertIn("offgrid-peers", script)
         self.assertIn("/v1/offgrid/fleet", script)
         self.assertIn("No peer registered.", script)
@@ -940,6 +990,19 @@ class StudioTests(unittest.TestCase):
         )
         minified = (ROOT / "offgrid" / "web" / "offgrid.min.js").read_bytes()
         self.assertLess(len(minified), len((ROOT / "offgrid" / "web" / "offgrid.js").read_bytes()))
+
+    def test_peer_panel_renders_a_reachable_peer_without_a_model(self):
+        node = shutil.which("node")
+        if node is None:
+            self.skipTest("Node is needed to run the peer panel renderer test")
+        result = subprocess.run(
+            [node, str(ROOT / "tests" / "offgrid_peers_panel.mjs")],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("peer panel states passed", result.stdout)
 
     def test_training_comparison_guard_skips_empty_baseline(self):
         source = (ROOT / "offgrid" / "web" / "offgrid.js").read_text(
