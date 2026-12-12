@@ -1098,15 +1098,16 @@ show_mode() {
 
 # Ask the fleet registry directly instead of starting the full CLI.  The
 # watcher runs this check every few seconds; `python3 -m offgrid` adds about a
-# second of imports before it reaches the same peer request.
+# second of imports before it reaches the same peer request.  The helper caps
+# its own peer search; the outer timeout only guards a wedged process.
 fleet_peer_awake() {
   command -v python3 >/dev/null 2>&1 || return 1
   if command -v timeout >/dev/null 2>&1; then
     (cd "$ROOT" && PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}" \
-      timeout 5 python3 -m offgrid.fleet_check) >/dev/null 2>&1
+      timeout 10 python3 -m offgrid.fleet_check --deadline 5) >/dev/null 2>&1
   else
     (cd "$ROOT" && PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}" \
-      python3 -m offgrid.fleet_check) >/dev/null 2>&1
+      python3 -m offgrid.fleet_check --deadline 5) >/dev/null 2>&1
   fi
 }
 
