@@ -13,6 +13,7 @@ from offgrid.mechanic import (
     MechanicError,
     RecallUnavailable,
     _NoRedirect,
+    _cpsc_product_name,
     _fetch_json,
     _vehicle_urgent_warning,
     _recall_flag,
@@ -442,82 +443,6 @@ class MechanicTests(unittest.TestCase):
         after = (self.root / ".offgrid" / "mechanic.json").read_text(encoding="utf-8")
         self.assertEqual(before, after)
 
-    def test_vehicle_recall_has_all_campaigns_link_after_ten(self):
-        item = self.mechanic.add(
-            {
-                "name": "Work Truck",
-                "kind": "vehicle",
-                "year": "2021",
-                "make": "Ford",
-                "model": "F-150",
-            }
-        )
-        rows = [
-            {
-                "NHTSACampaignNumber": f"{index:02d}V000000",
-                "Component": "Routine recall",
-            }
-            for index in range(12)
-        ]
-        with patch(
-            "offgrid.mechanic._fetch_json",
-            return_value={"Count": 12, "results": rows},
-        ):
-            result = self.mechanic.check_recalls(
-                item["id"], consent=True, allow_network=True
-            )
-
-        self.assertEqual(result["count"], 12)
-        self.assertEqual(len(result["results"]), 10)
-        self.assertEqual(
-            result["all_campaigns"],
-            {
-                "label": "All campaigns on NHTSA",
-                "url": "https://www.nhtsa.gov/recalls",
-            },
-        )
-        formatted = format_recall(result)
-        self.assertIn(
-            "All campaigns on NHTSA: https://www.nhtsa.gov/recalls", formatted
-        )
-        self.assertLess(
-            formatted.index("Showing the first 10."),
-            formatted.index("All campaigns on NHTSA"),
-        )
-        self.assertLess(
-            formatted.index("All campaigns on NHTSA"),
-            formatted.index("00V000000"),
-        )
-
-    def test_vehicle_recall_has_no_all_campaigns_link_at_ten(self):
-        item = self.mechanic.add(
-            {
-                "name": "Work Truck",
-                "kind": "vehicle",
-                "year": "2021",
-                "make": "Ford",
-                "model": "F-150",
-            }
-        )
-        rows = [
-            {
-                "NHTSACampaignNumber": f"{index:02d}V000000",
-                "Component": "Routine recall",
-            }
-            for index in range(10)
-        ]
-        with patch(
-            "offgrid.mechanic._fetch_json",
-            return_value={"Count": 10, "results": rows},
-        ):
-            result = self.mechanic.check_recalls(
-                item["id"], consent=True, allow_network=True
-            )
-
-        self.assertEqual(len(result["results"]), 10)
-        self.assertIsNone(result["all_campaigns"])
-        self.assertNotIn("All campaigns on NHTSA", format_recall(result))
-
     def test_vehicle_urgent_warning_scans_beyond_the_first_ten(self):
         item = self.mechanic.add(
             {
@@ -599,6 +524,83 @@ class MechanicTests(unittest.TestCase):
             formatted.index("00V000000"),
         )
 
+    def test_vehicle_recall_has_all_campaigns_link_after_ten(self):
+        item = self.mechanic.add(
+            {
+                "name": "Work Truck",
+                "kind": "vehicle",
+                "year": "2021",
+                "make": "Ford",
+                "model": "F-150",
+            }
+        )
+        rows = [
+            {
+                "NHTSACampaignNumber": f"{index:02d}V000000",
+                "Component": "Routine recall",
+            }
+            for index in range(12)
+        ]
+        with patch(
+            "offgrid.mechanic._fetch_json",
+            return_value={"Count": 12, "results": rows},
+        ):
+            result = self.mechanic.check_recalls(
+                item["id"], consent=True, allow_network=True
+            )
+
+        self.assertEqual(result["count"], 12)
+        self.assertEqual(len(result["results"]), 10)
+        self.assertEqual(
+            result["all_campaigns"],
+            {
+                "label": "All campaigns on NHTSA",
+                "url": "https://www.nhtsa.gov/recalls",
+            },
+        )
+        formatted = format_recall(result)
+        self.assertIn(
+            "All campaigns on NHTSA: https://www.nhtsa.gov/recalls", formatted
+        )
+        self.assertLess(
+            formatted.index("Showing the first 10."),
+            formatted.index("All campaigns on NHTSA"),
+        )
+        self.assertLess(
+            formatted.index("All campaigns on NHTSA"),
+            formatted.index("00V000000"),
+        )
+
+
+    def test_vehicle_recall_has_no_all_campaigns_link_at_ten(self):
+        item = self.mechanic.add(
+            {
+                "name": "Work Truck",
+                "kind": "vehicle",
+                "year": "2021",
+                "make": "Ford",
+                "model": "F-150",
+            }
+        )
+        rows = [
+            {
+                "NHTSACampaignNumber": f"{index:02d}V000000",
+                "Component": "Routine recall",
+            }
+            for index in range(10)
+        ]
+        with patch(
+            "offgrid.mechanic._fetch_json",
+            return_value={"Count": 10, "results": rows},
+        ):
+            result = self.mechanic.check_recalls(
+                item["id"], consent=True, allow_network=True
+            )
+
+        self.assertEqual(len(result["results"]), 10)
+        self.assertIsNone(result["all_campaigns"])
+        self.assertNotIn("All campaigns on NHTSA", format_recall(result))
+
     def test_vehicle_urgent_warning_counts_a_campaign_once(self):
         warning = _vehicle_urgent_warning(
             [
@@ -637,6 +639,8 @@ class MechanicTests(unittest.TestCase):
 
         self.assertTrue(result["online"])
         self.assertEqual(result["count"], 0)
+        self.assertIsNone(result["urgent_warning"])
+        self.assertIsNone(result["all_campaigns"])
         self.assertIn("no recall", result["message"].lower())
         self.assertEqual(result["consent"]["fields"], ["Year", "Make", "Model"])
         self.assertTrue(fetch.call_args[0][0].startswith("https://api.nhtsa.gov/"))
@@ -740,6 +744,273 @@ class MechanicTests(unittest.TestCase):
         self.assertNotIn("Manufacturer=", query)
         self.assertIn("RecallDescription=GP6500", query)
 
+    def test_cpsc_groups_reannounced_recalls_by_product_latest_first(self):
+        item = self.mechanic.add(
+            {
+                "name": "Camp Generator",
+                "kind": "generator",
+                "make": "Generac",
+                "model": "GP6500",
+            }
+        )
+        payload = [
+            {
+                "RecallNumber": "21173",
+                "RecallDate": "2021-07-29T00:00:00",
+                "Title": (
+                    "Generac Recalls Portable Generators Due to Finger "
+                    "Amputation and Crushing Hazards"
+                ),
+                "Description": "The recalled generators include GP6500.",
+                "Products": [
+                    {
+                        "Name": (
+                            "Generac® and DR® 6500 Watt and 8000 Watt "
+                            "portable generators"
+                        )
+                    }
+                ],
+                "Manufacturers": [
+                    {"Name": "Generac Power Systems, of Waukesha, Wis."}
+                ],
+                "URL": "https://www.cpsc.gov/Recalls/2021/Generac",
+            },
+            {
+                "RecallNumber": "23040",
+                "RecallDate": "2022-11-10T00:00:00",
+                "Title": (
+                    "CPSC Reannounces Recall of Generac Portable Generators"
+                ),
+                "Description": "The recalled generators include GP6500.",
+                "Products": [
+                    {
+                        "Name": (
+                            "Generac® and DR® 6500 Watt and 8000-Watt "
+                            "portable generators"
+                        )
+                    }
+                ],
+                "Manufacturers": [
+                    {"Name": "Generac Power Systems, of Waukesha, Wisconsin"}
+                ],
+                "URL": "https://www.cpsc.gov/Recalls/2023/Generac",
+            },
+            {
+                "RecallNumber": "26407",
+                "RecallDate": "2026-04-16T00:00:00",
+                "Title": "Generac Power Systems Recalls Portable Generators",
+                "Description": "The recalled generators include GP6500.",
+                "Products": [{"Name": "Generac Portable Generators"}],
+                "Manufacturers": [{"Name": "Generac Power Systems"}],
+                "URL": "https://www.cpsc.gov/Recalls/2026/Generac",
+            },
+        ]
+
+        with patch("offgrid.mechanic._fetch_json", return_value=payload):
+            result = self.mechanic.check_recalls(
+                item["id"], consent=True, allow_network=True
+            )
+
+        self.assertEqual(result["count"], 2)
+        self.assertEqual(result["notice_count"], 3)
+        self.assertEqual(
+            [row["id"] for row in result["results"]], ["26407", "23040"]
+        )
+        self.assertEqual(
+            [notice["id"] for notice in result["results"][1]["notices"]],
+            ["23040", "21173"],
+        )
+        self.assertEqual(result["results"][1]["date"], "2022-11-10")
+        self.assertIn("3 recall notices for 2 products", result["message"])
+
+        formatted = format_recall(result)
+        self.assertIn("All official notices:", formatted)
+        self.assertLess(formatted.index("26407"), formatted.index("23040"))
+        self.assertLess(formatted.index("23040"), formatted.index("21173"))
+        self.assertIn("https://www.cpsc.gov/Recalls/2021/Generac", formatted)
+        self.assertIn("https://www.cpsc.gov/Recalls/2023/Generac", formatted)
+
+    def test_cpsc_keeps_same_product_name_from_different_makers_separate(self):
+        item = self.mechanic.add(
+            {"name": "Generator", "kind": "generator", "model": "GEN-1"}
+        )
+        payload = [
+            {
+                "RecallNumber": "A1",
+                "RecallDate": "2026-01-01T00:00:00",
+                "Title": "Acme portable generator recall",
+                "Description": "The recalled generator is model GEN-1.",
+                "Products": [{"Name": "Portable generators"}],
+                "Manufacturers": [{"Name": "Acme Corporation"}],
+            },
+            {
+                "RecallNumber": "B1",
+                "RecallDate": "2026-02-01T00:00:00",
+                "Title": "Beta portable generator recall",
+                "Description": "The recalled generator is model GEN-1.",
+                "Products": [{"Name": "Portable generators"}],
+                "Manufacturers": [{"Name": "Beta Industries"}],
+            },
+        ]
+
+        with patch("offgrid.mechanic._fetch_json", return_value=payload):
+            result = self.mechanic.check_recalls(
+                item["id"], consent=True, allow_network=True
+            )
+
+        self.assertEqual(result["count"], 2)
+        self.assertEqual(result["notice_count"], 2)
+        self.assertEqual(
+            [row["id"] for row in result["results"]], ["B1", "A1"]
+        )
+
+    def test_cpsc_keeps_all_products_and_notices_past_the_display_limit(self):
+        item = self.mechanic.add(
+            {"name": "Generator", "kind": "generator", "model": "GEN-1"}
+        )
+        payload = [
+            {
+                "RecallNumber": f"{index:05d}",
+                "RecallDate": f"2026-01-{index:02d}T00:00:00",
+                "Title": f"Maker {index} portable generator recall",
+                "Description": "The recalled generator is model GEN-1.",
+                "Products": [{"Name": f"Portable generator {index}"}],
+                "Manufacturers": [{"Name": f"Maker {index}"}],
+            }
+            for index in range(1, 12)
+        ]
+
+        with patch("offgrid.mechanic._fetch_json", return_value=payload):
+            result = self.mechanic.check_recalls(
+                item["id"], consent=True, allow_network=True
+            )
+
+        self.assertEqual(result["count"], 11)
+        self.assertEqual(result["notice_count"], 11)
+        self.assertEqual(len(result["results"]), 11)
+        self.assertEqual(
+            [row["id"] for row in result["results"]],
+            [f"{index:05d}" for index in range(11, 0, -1)],
+        )
+
+    def test_cpsc_keeps_different_models_with_the_same_product_name_separate(self):
+        item = self.mechanic.add(
+            {
+                "name": "Dishwasher",
+                "kind": "appliance",
+                "make": "Whirlpool",
+                "model": "DU1055XTV",
+            }
+        )
+        payload = [
+            {
+                "RecallNumber": "A1",
+                "RecallDate": "2005-08-01T00:00:00",
+                "Title": "Whirlpool Recalls Dishwashers Due to Fire Hazard",
+                "Description": "The recalled dishwashers have model number DU1055XTV.",
+                "Products": [
+                    {"Name": "Whirlpool brand dishwashers", "Model": "DU1055XTV"}
+                ],
+                "Manufacturers": [{"Name": "Whirlpool Corporation"}],
+            },
+            {
+                "RecallNumber": "B1",
+                "RecallDate": "2005-09-01T00:00:00",
+                "Title": "Whirlpool Recalls Dishwashers Due to Fire Hazard",
+                "Description": "The recalled dishwashers have model number DU1055XTV.",
+                "Products": [
+                    {"Name": "Whirlpool brand dishwashers", "Model": "DU1100XTP"}
+                ],
+                "Manufacturers": [{"Name": "Whirlpool Corporation"}],
+            },
+        ]
+
+        with patch("offgrid.mechanic._fetch_json", return_value=payload):
+            result = self.mechanic.check_recalls(
+                item["id"], consent=True, allow_network=True
+            )
+
+        self.assertEqual(result["count"], 2)
+        self.assertEqual(result["notice_count"], 2)
+        self.assertEqual([row["id"] for row in result["results"]], ["B1", "A1"])
+
+    def test_cpsc_groups_short_and_full_maker_name(self):
+        item = self.mechanic.add(
+            {
+                "name": "Camp Generator",
+                "kind": "generator",
+                "make": "Generac",
+                "model": "GP6500",
+            }
+        )
+        payload = [
+            {
+                "RecallNumber": "21173",
+                "RecallDate": "2021-07-29T00:00:00",
+                "Title": "Generac Recalls Portable Generators",
+                "Description": "The recalled generators include GP6500.",
+                "Products": [{"Name": "Portable generators"}],
+                "Manufacturers": [{"Name": "Generac"}],
+            },
+            {
+                "RecallNumber": "23040",
+                "RecallDate": "2022-11-10T00:00:00",
+                "Title": "Generac Reannounces Portable Generators",
+                "Description": "The recalled generators include GP6500.",
+                "Products": [{"Name": "Portable generators"}],
+                "Manufacturers": [
+                    {"Name": "Generac Power Systems, of Waukesha, Wis."}
+                ],
+            },
+        ]
+
+        with patch("offgrid.mechanic._fetch_json", return_value=payload):
+            result = self.mechanic.check_recalls(
+                item["id"], consent=True, allow_network=True
+            )
+
+        self.assertEqual(result["count"], 1)
+        self.assertEqual(result["notice_count"], 2)
+        self.assertEqual(
+            [notice["id"] for notice in result["results"][0]["notices"]],
+            ["23040", "21173"],
+        )
+
+    def test_cpsc_keeps_more_than_ten_notices_for_one_product(self):
+        item = self.mechanic.add(
+            {
+                "name": "Camp Generator",
+                "kind": "generator",
+                "make": "Generac",
+                "model": "GP6500",
+            }
+        )
+        payload = [
+            {
+                "RecallNumber": f"{index:05d}",
+                "RecallDate": f"2026-01-{index:02d}T00:00:00",
+                "Title": "Generac reannounces portable generator recall",
+                "Description": "The recalled generators include GP6500.",
+                "Products": [{"Name": "Generac portable generators"}],
+                "Manufacturers": [{"Name": "Generac Power Systems"}],
+            }
+            for index in range(1, 12)
+        ]
+
+        with patch("offgrid.mechanic._fetch_json", return_value=payload):
+            result = self.mechanic.check_recalls(
+                item["id"], consent=True, allow_network=True
+            )
+
+        self.assertEqual(result["count"], 1)
+        self.assertEqual(result["notice_count"], 11)
+        self.assertEqual(len(result["results"]), 1)
+        self.assertEqual(len(result["results"][0]["notices"]), 11)
+        self.assertEqual(
+            [notice["id"] for notice in result["results"][0]["notices"]],
+            [f"{index:05d}" for index in range(11, 0, -1)],
+        )
+
     def test_cpsc_brand_filter_ignores_free_text_description_evidence(self):
         item = self.mechanic.add(
             {"name": "Camp Generator", "kind": "generator", "make": "Generac", "model": "GP6500"}
@@ -813,6 +1084,80 @@ class MechanicTests(unittest.TestCase):
         query = fetch.call_args[0][0]
         self.assertIn("RecallDescription=AHG25LAG1", query)
         self.assertNotIn("Manufacturer=", query)
+
+    def test_cpsc_product_name_ignores_model_lists_for_grouping(self):
+        self.assertEqual(
+            _cpsc_product_name(
+                "Agrish Adult Portable Bed Rails, models 12014, AG-12011 and 12016"
+            ),
+            "agrish adult portable bed rail",
+        )
+        self.assertEqual(
+            _cpsc_product_name("All models of Kids2 Rocking Sleepers"),
+            "kids2 rocking sleeper",
+        )
+        self.assertEqual(
+            _cpsc_product_name(
+                "Generac® and DR® 6500 Watt and 8000-Watt portable generators"
+            ),
+            "generac and dr 6500 watt and 8000 watt portable generator",
+        )
+        self.assertEqual(
+            _cpsc_product_name("All Models of Rock 'n Play Sleeper"),
+            "rock n play sleeper",
+        )
+        self.assertEqual(
+            _cpsc_product_name("All models of Rock 'n Play Sleepers"),
+            "rock n play sleeper",
+        )
+        self.assertEqual(
+            _cpsc_product_name("Cooluli Minifridges"),
+            _cpsc_product_name(
+                "Cooluli Minifridges, 10-Liter and 15-Liter models"
+            ),
+        )
+        self.assertEqual(
+            _cpsc_product_name(
+                "Black & Decker Spacemaker Coffeemaker "
+                "(Models 3660 TY1, 3680 TY1)"
+            ),
+            _cpsc_product_name("Black & Decker Spacemaker Coffeemaker"),
+        )
+
+    def test_cpsc_groups_singular_and_plural_reannouncement(self):
+        item = self.mechanic.add(
+            {"name": "Sleeper", "kind": "other", "model": "ROCK1"}
+        )
+        payload = [
+            {
+                "RecallNumber": "19105",
+                "RecallDate": "2019-04-12T00:00:00",
+                "Title": "Rock 'n Play Sleeper recall",
+                "Description": "The recalled sleeper is model ROCK1.",
+                "Products": [{"Name": "All Models of Rock 'n Play Sleeper"}],
+                "Manufacturers": [],
+            },
+            {
+                "RecallNumber": "23088",
+                "RecallDate": "2023-01-09T00:00:00",
+                "Title": "Kids2 Reannounces Rock 'n Play Sleeper recall",
+                "Description": "The recalled sleeper is model ROCK1.",
+                "Products": [{"Name": "All models of Rock 'n Play Sleepers"}],
+                "Manufacturers": [],
+            },
+        ]
+
+        with patch("offgrid.mechanic._fetch_json", return_value=payload):
+            result = self.mechanic.check_recalls(
+                item["id"], consent=True, allow_network=True
+            )
+
+        self.assertEqual(result["count"], 1)
+        self.assertEqual(result["notice_count"], 2)
+        self.assertEqual(
+            [notice["id"] for notice in result["results"][0]["notices"]],
+            ["23088", "19105"],
+        )
 
     def test_cpsc_ge_abbreviation_matches_the_full_brand_name(self):
         item = self.mechanic.add(
@@ -924,6 +1269,10 @@ class MechanicTests(unittest.TestCase):
             )
 
         self.assertEqual(result["results"][0]["url"], "https://www.cpsc.gov/Recalls")
+        self.assertEqual(
+            result["results"][0]["notices"][0]["url"],
+            "https://www.cpsc.gov/Recalls",
+        )
 
     def test_cpsc_handles_malformed_product_lists(self):
         item = self.mechanic.add(

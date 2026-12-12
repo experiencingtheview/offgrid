@@ -222,7 +222,7 @@ python3 -m offgrid mechanic recalls work-truck --check
 ```
 
 `recalls` is optional and asks for clear consent before it sends the approved
-identifiers to NHTSA or CPSC. A declined or offline check sends nothing. A failed check returns official links. Urgent NHTSA "do not drive" or "park outside" warnings appear first with a count and the official NHTSA link. If NHTSA has more campaigns than the 10 shown, a link opens the full official list. See
+identifiers to NHTSA or CPSC. A declined or offline check sends nothing. A failed check returns official links. Urgent NHTSA "do not drive" or "park outside" warnings appear first with a count and the official NHTSA link. If NHTSA has more campaigns than the 10 shown, a link opens the full official list. CPSC reannouncements for the same product are grouped, newest first, with every official notice kept. See
 [docs/MECHANIC.md](docs/MECHANIC.md#optional-online-recall-check).
 
 The **Train verified knowledge** action loads 34 cited mechanic lessons into

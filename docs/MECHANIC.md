@@ -61,7 +61,12 @@ default.
   searches its public recall data for the saved model. OffGrid uses the saved
   make on your computer to hide recalls for other brands. CPSC's own maker
   filter can miss products sold under another brand, so OffGrid does not send
-  the make.
+  the make. CPSC can publish a reannouncement
+  for the same product. OffGrid groups notices for the same product, shows the
+  newest notice first, and keeps every official notice in the group. The result
+  count is the number of products; each product keeps a `notices` list with
+  every official notice, newest first. Different model numbers stay in separate
+  groups, and a shortened maker name groups with the full maker name.
 
 If NHTSA marks a campaign "do not drive" or "park outside", the result starts
 with a count and the official NHTSA link. It scans every returned campaign,

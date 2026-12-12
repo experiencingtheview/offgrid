@@ -1983,6 +1983,26 @@
           if (row.url) {
             item += "<br>" + mechanicLink(row.url, "Official notice");
           }
+          if (Array.isArray(row.notices) && row.notices.length > 1) {
+            item +=
+              '<br><span class="offgrid-mechanic-recall-meta">All official notices:</span>' +
+              '<ul class="offgrid-mechanic-recall-notices">' +
+              row.notices.map((notice) => {
+                const entry = notice || {};
+                let line = "<li>";
+                if (entry.id) {
+                  line += "<strong>" + escape(entry.id) + "</strong>";
+                }
+                if (entry.date) {
+                  line += " (" + escape(entry.date) + ")";
+                }
+                if (entry.url) {
+                  line += " " + mechanicLink(entry.url, "Official notice");
+                }
+                return line + "</li>";
+              }).join("") +
+              "</ul>";
+          }
           return item + "</li>";
         }).join("") +
         "</ul>";
