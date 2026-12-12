@@ -777,6 +777,24 @@ class MechanicTests(unittest.TestCase):
                 "URL": "https://www.cpsc.gov/Recalls/2021/Generac",
             },
             {
+                "RecallNumber": "19001",
+                "RecallDate": "2019-03-01T00:00:00",
+                "Title": "Generac Recalls Portable Generators",
+                "Description": "The recalled generators include GP6500.",
+                "Products": [
+                    {
+                        "Name": (
+                            "Generac® and DR® 6500 Watt and 8000 Watt "
+                            "portable generators"
+                        )
+                    }
+                ],
+                "Manufacturers": [
+                    {"Name": "Generac Power Systems, of Waukesha, Wis."}
+                ],
+                "URL": "https://www.cpsc.gov/Recalls/2019/Generac",
+            },
+            {
                 "RecallNumber": "23040",
                 "RecallDate": "2022-11-10T00:00:00",
                 "Title": (
@@ -813,30 +831,82 @@ class MechanicTests(unittest.TestCase):
             )
 
         self.assertEqual(result["count"], 2)
-        self.assertEqual(result["notice_count"], 3)
+        self.assertEqual(result["notice_count"], 4)
         self.assertEqual(
             [row["id"] for row in result["results"]], ["26407", "23040"]
         )
         self.assertEqual(
             [notice["id"] for notice in result["results"][1]["notices"]],
-            ["23040", "21173"],
+            ["23040", "21173", "19001"],
         )
         self.assertEqual(result["results"][1]["date"], "2022-11-10")
-        self.assertIn("3 recall notices for 2 products", result["message"])
+        self.assertIn("4 recall notices for 2 products", result["message"])
 
         formatted = format_recall(result)
         self.assertIn("Earlier official notices:", formatted)
         self.assertNotIn("All official notices:", formatted)
         self.assertLess(formatted.index("26407"), formatted.index("23040"))
         self.assertLess(formatted.index("23040"), formatted.index("21173"))
+        self.assertLess(formatted.index("21173"), formatted.index("19001"))
         self.assertEqual(formatted.count("23040"), 1)
         self.assertEqual(formatted.count("21173"), 1)
+        self.assertEqual(formatted.count("19001"), 1)
         self.assertEqual(
             formatted.count("https://www.cpsc.gov/Recalls/2023/Generac"), 1
         )
         self.assertEqual(
             formatted.count("https://www.cpsc.gov/Recalls/2021/Generac"), 1
         )
+        self.assertEqual(
+            formatted.count("https://www.cpsc.gov/Recalls/2019/Generac"), 1
+        )
+
+    def test_cpsc_format_skips_the_result_notice_by_id(self):
+        result = {
+            "agency": "CPSC",
+            "online": True,
+            "sent": True,
+            "checked_at": "2026-12-12T00:00:00+00:00",
+            "message": "",
+            "results": [
+                {
+                    "agency": "CPSC",
+                    "id": "B",
+                    "title": "Current notice",
+                    "date": "2021-01-01",
+                    "url": "https://www.cpsc.gov/Recalls/B",
+                    "notices": [
+                        {
+                            "id": "A",
+                            "date": "2020-01-01",
+                            "title": "Older notice",
+                            "url": "https://www.cpsc.gov/Recalls/A",
+                        },
+                        {
+                            "id": "B",
+                            "date": "2021-01-01",
+                            "title": "Current notice",
+                            "url": "https://www.cpsc.gov/Recalls/B",
+                        },
+                        {
+                            "id": "C",
+                            "date": "2019-01-01",
+                            "title": "Oldest notice",
+                            "url": "https://www.cpsc.gov/Recalls/C",
+                        },
+                    ],
+                }
+            ],
+            "links": [],
+            "notice": "This check uses public recall data.",
+        }
+
+        formatted = format_recall(result)
+
+        self.assertIn("Earlier official notices:", formatted)
+        self.assertEqual(formatted.count("Recalls/B"), 1)
+        self.assertIn("Recalls/A", formatted)
+        self.assertIn("Recalls/C", formatted)
 
     def test_cpsc_keeps_same_product_name_from_different_makers_separate(self):
         item = self.mechanic.add(
