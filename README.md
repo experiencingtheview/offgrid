@@ -818,8 +818,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows_fleet_startu
 This registers an at-startup scheduled task that runs the hidden wrapper as
 SYSTEM, so the peer is available before anyone signs in. Without admin rights,
 `-SignIn` writes a per-user Startup shortcut instead. Both reuse the existing
-`.offgrid/fleet-token` and the saved port (`-Port <port>` if the phone's peer
-uses a custom port). The installer refuses to run if the token file is missing;
+`.offgrid/fleet-token` and the port passed with `-Port` (default 8776). The
+boot task runs as SYSTEM, which has full control of this PC; use `-SignIn` if
+you do not need the peer before sign-in. The installer refuses to run if the token file is missing;
 it never makes a new token, so the phone's saved peer and token keep working.
 It starts the same `OffGrid.bat fleet serve` command and starts it again if it
 exits. Use `-Status` or `-Remove` to check or undo it; its log is

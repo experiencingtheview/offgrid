@@ -10,8 +10,8 @@ All notable changes to OffGrid are recorded here.
   `scripts/windows_fleet_startup.ps1 -Install` (elevated) registers an at-startup
   scheduled task that runs `OffGrid.bat fleet serve` through a hidden wrapper as
   SYSTEM, before sign-in; `-SignIn` is the no-admin Startup shortcut fallback.
-  Both reuse the existing `.offgrid/fleet-token` and the saved port (`-Port` for
-  a custom port), refuse to create a token when the file is missing, and start
+  Both reuse the existing `.offgrid/fleet-token` and the port passed with
+  `-Port` (default 8776), refuse to create a token when the file is missing, and start
   the peer again if it exits. The phone's saved peer and token keep working. Use
   `-Status` or `-Remove` to check or undo it; the log is `logs/fleet-peer.log`
   and does not contain the token.
