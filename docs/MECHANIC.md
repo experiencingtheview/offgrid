@@ -63,6 +63,9 @@ default.
   filter can miss products sold under another brand, so OffGrid does not send
   the make.
 
+When NHTSA has more campaigns than the 10 shown, the result links to the full
+official list.
+
 OffGrid asks for consent first. The consent text lists the exact fields. It
 sends only those fields to the named agency. It does not send the serial
 number, private notes, manual link or the rest of the registry. It does not

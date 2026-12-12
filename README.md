@@ -222,7 +222,7 @@ python3 -m offgrid mechanic recalls work-truck --check
 ```
 
 `recalls` is optional and asks for clear consent before it sends the approved
-identifiers to NHTSA or CPSC. A declined or offline check sends nothing. A failed check returns official links. See
+identifiers to NHTSA or CPSC. A declined or offline check sends nothing. A failed check returns official links. If NHTSA has more campaigns than the 10 shown, a link opens the full official list. See
 [docs/MECHANIC.md](docs/MECHANIC.md#optional-online-recall-check).
 
 The **Train verified knowledge** action loads 34 cited mechanic lessons into

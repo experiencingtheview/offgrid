@@ -1924,6 +1924,15 @@
         : "") +
       "</p>" +
       "<p>" + escape(data.message || "No online result.") + "</p>";
+    if (data.all_campaigns && data.all_campaigns.url) {
+      html +=
+        '<p class="offgrid-mechanic-recall-more">' +
+        mechanicLink(
+          data.all_campaigns.url,
+          data.all_campaigns.label || "All campaigns on NHTSA"
+        ) +
+        "</p>";
+    }
     if (data.sent === false) {
       html +=
         '<p class="offgrid-mechanic-recall-meta">No data was sent.</p>';

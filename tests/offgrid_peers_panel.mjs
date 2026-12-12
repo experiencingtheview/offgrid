@@ -82,6 +82,157 @@ async function runPanel(source, response) {
 
 const ok = (payload) => ({ status: 200, ok: true, json: async () => payload });
 
+const makeRecallElement = (fields = {}) => {
+  const attributes = new Set();
+  const listeners = new Map();
+  const element = {
+    hidden: false,
+    textContent: "",
+    innerHTML: "",
+    className: "",
+    value: "",
+    checked: false,
+    disabled: false,
+    dataset: {},
+    classList: { toggle: noop },
+    addEventListener(type, callback) {
+      listeners.set(type, callback);
+    },
+    trigger(type) {
+      const callback = listeners.get(type);
+      if (callback) {
+        return callback({ target: element, preventDefault: noop });
+      }
+    },
+    setAttribute(name) {
+      attributes.add(name);
+      if (name === "hidden") element.hidden = true;
+    },
+    removeAttribute(name) {
+      attributes.delete(name);
+      if (name === "hidden") element.hidden = false;
+    },
+    hasAttribute(name) {
+      return attributes.has(name);
+    },
+    focus: noop,
+    ...fields,
+  };
+  return element;
+};
+
+async function runRecall(source) {
+  const panel = makeRecallElement({ hidden: true });
+  panel.setAttribute("hidden", "");
+  const toggle = makeRecallElement();
+  const target = makeRecallElement({ value: "eq-1" });
+  const recallButton = makeRecallElement();
+  const consent = makeRecallElement({ hidden: true });
+  consent.setAttribute("hidden", "");
+  const agree = makeRecallElement();
+  const send = makeRecallElement();
+  const resultBox = makeRecallElement({ hidden: true });
+  resultBox.setAttribute("hidden", "");
+  const elements = new Map([
+    ["offgrid-badge", makeRecallElement()],
+    ["offgrid-team", makeRecallElement()],
+    ["offgrid-team-toggle", makeRecallElement()],
+    ["offgrid-mechanic", panel],
+    ["offgrid-mechanic-toggle", toggle],
+    ["offgrid-mechanic-target", target],
+    ["offgrid-mechanic-recall", recallButton],
+    ["offgrid-mechanic-recall-consent", consent],
+    ["offgrid-mechanic-recall-agree", agree],
+    ["offgrid-mechanic-recall-send", send],
+    ["offgrid-mechanic-recall-result", resultBox],
+  ]);
+  const element = (id) => {
+    if (!elements.has(id)) elements.set(id, makeRecallElement());
+    return elements.get(id);
+  };
+  const snapshot = {
+    online_allowed: true,
+    equipment: [
+      {
+        id: "eq-1",
+        name: "Work Truck",
+        kind: "vehicle",
+        recall: {
+          ready: true,
+          agency: "NHTSA",
+          fields: ["Year", "Make", "Model"],
+          summary: "2021 Ford F-150",
+          links: [],
+        },
+      },
+    ],
+  };
+  const recall = {
+    agency: "NHTSA",
+    online: true,
+    sent: true,
+    checked_at: "2026-12-12T00:00:00+00:00",
+    message: "NHTSA returned 12 recall campaign(s). Showing the first 10.",
+    all_campaigns: {
+      label: "All campaigns on NHTSA",
+      url: "https://www.nhtsa.gov/recalls",
+    },
+    results: Array.from({ length: 10 }, (_, index) => ({
+      id: `0${index}V000000`,
+      title: "Routine recall",
+      agency: "NHTSA",
+    })),
+    query: {
+      summary: "2021 Ford F-150",
+      url: "https://api.nhtsa.gov/recalls/recallsByVehicle",
+    },
+    links: [],
+    notice: "This check uses public recall data.",
+  };
+  const fetch = async (url) => {
+    if (url === "/v1/offgrid/mechanic") return ok(snapshot);
+    if (url === "/v1/offgrid/mechanic/recalls") return ok(recall);
+    return ok({ equipment: [], peers: [], enabled: false });
+  };
+  const document = {
+    title: "",
+    getElementById: element,
+    querySelector: () => null,
+  };
+  const window = {
+    location: { pathname: "/", replace: noop },
+    setInterval: () => 0,
+    clearInterval: noop,
+  };
+  vm.runInNewContext(source, { document, window, fetch, console });
+  await settle();
+  await settle();
+  toggle.trigger("click");
+  await settle();
+  await settle();
+  assert.match(target.innerHTML, /value="eq-1"/);
+  agree.checked = true;
+  await send.trigger("click");
+  await settle();
+  return { resultBox };
+}
+
+async function checkAllCampaignsLink(source) {
+  const { resultBox } = await runRecall(source);
+  assert.equal(resultBox.hidden, false, "the recall result is visible");
+  const html = resultBox.innerHTML;
+  assert.match(html, /offgrid-mechanic-recall-more/);
+  assert.match(
+    html,
+    /<a href="https:\/\/www\.nhtsa\.gov\/recalls"[^>]*>All campaigns on NHTSA<\/a>/,
+  );
+  assert.ok(
+    html.indexOf("offgrid-mechanic-recall-more") <
+      html.indexOf("offgrid-mechanic-recall-results"),
+    "the all-campaigns link is before the result list",
+  );
+}
+
 async function checkPeerStates(source) {
   const noModel = await runPanel(
     source,
@@ -153,6 +304,7 @@ async function checkPeerStates(source) {
 for (const [file, source] of sources) {
   try {
     await checkPeerStates(source);
+    await checkAllCampaignsLink(source);
   } catch (error) {
     error.message = `${file}: ${error.message}`;
     throw error;

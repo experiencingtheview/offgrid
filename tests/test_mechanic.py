@@ -17,6 +17,7 @@ from offgrid.mechanic import (
     _recall_flag,
     format_equipment,
     format_plan,
+    format_recall,
     manual_sources,
 )
 
@@ -422,6 +423,10 @@ class MechanicTests(unittest.TestCase):
         self.assertTrue(result["results"][0]["urgent"])
         self.assertIn("do not drive", result["results"][0]["urgent_note"].lower())
         self.assertIn("nhtsa.gov/recalls", result["results"][0]["url"])
+        self.assertEqual(result["all_campaigns"]["label"], "All campaigns on NHTSA")
+        self.assertEqual(
+            result["all_campaigns"]["url"], "https://www.nhtsa.gov/recalls"
+        )
         self.assertEqual(result["consent"]["fields"], ["VIN"])
         self.assertIn("decodes the vin", result["consent"]["note"].lower())
         self.assertIn("modelYear=2021", calls[1][0])
@@ -429,6 +434,82 @@ class MechanicTests(unittest.TestCase):
         self.assertNotIn("parkIt", json.dumps(result["equipment"]))
         after = (self.root / ".offgrid" / "mechanic.json").read_text(encoding="utf-8")
         self.assertEqual(before, after)
+
+    def test_vehicle_recall_has_all_campaigns_link_after_ten(self):
+        item = self.mechanic.add(
+            {
+                "name": "Work Truck",
+                "kind": "vehicle",
+                "year": "2021",
+                "make": "Ford",
+                "model": "F-150",
+            }
+        )
+        rows = [
+            {
+                "NHTSACampaignNumber": f"{index:02d}V000000",
+                "Component": "Routine recall",
+            }
+            for index in range(12)
+        ]
+        with patch(
+            "offgrid.mechanic._fetch_json",
+            return_value={"Count": 12, "results": rows},
+        ):
+            result = self.mechanic.check_recalls(
+                item["id"], consent=True, allow_network=True
+            )
+
+        self.assertEqual(result["count"], 12)
+        self.assertEqual(len(result["results"]), 10)
+        self.assertEqual(
+            result["all_campaigns"],
+            {
+                "label": "All campaigns on NHTSA",
+                "url": "https://www.nhtsa.gov/recalls",
+            },
+        )
+        formatted = format_recall(result)
+        self.assertIn(
+            "All campaigns on NHTSA: https://www.nhtsa.gov/recalls", formatted
+        )
+        self.assertLess(
+            formatted.index("Showing the first 10."),
+            formatted.index("All campaigns on NHTSA"),
+        )
+        self.assertLess(
+            formatted.index("All campaigns on NHTSA"),
+            formatted.index("00V000000"),
+        )
+
+    def test_vehicle_recall_has_no_all_campaigns_link_at_ten(self):
+        item = self.mechanic.add(
+            {
+                "name": "Work Truck",
+                "kind": "vehicle",
+                "year": "2021",
+                "make": "Ford",
+                "model": "F-150",
+            }
+        )
+        rows = [
+            {
+                "NHTSACampaignNumber": f"{index:02d}V000000",
+                "Component": "Routine recall",
+            }
+            for index in range(10)
+        ]
+        with patch(
+            "offgrid.mechanic._fetch_json",
+            return_value={"Count": 10, "results": rows},
+        ):
+            result = self.mechanic.check_recalls(
+                item["id"], consent=True, allow_network=True
+            )
+
+        self.assertEqual(len(result["results"]), 10)
+        self.assertIsNone(result["all_campaigns"])
+        self.assertNotIn("All campaigns on NHTSA", format_recall(result))
 
     def test_online_vehicle_recall_uses_saved_year_make_and_model(self):
         item = self.mechanic.add(
