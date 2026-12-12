@@ -165,13 +165,14 @@ if ($Install) {
 
     Write-Host "Installed the OffGrid fleet peer at Windows startup."
     Write-Host "It runs as SYSTEM before sign-in, and starts again if it exits."
+    Write-Host "Warning: SYSTEM has full control of this PC. Use -SignIn if you do not need the peer before sign-in."
     Write-Host "Peer folder: $Root"
     Write-Host "Token: $Token (kept; the phone's saved token is not changed)"
     if ($Port -ne 0) {
         Write-Host "Port: $Port (the port the phone's saved peer uses)"
     }
     else {
-        Write-Host "Port: the saved fleet port (default 8776)"
+        Write-Host "Port: 8776 (default; pass -Port if the phone's saved peer uses another port)"
     }
     Write-Host "Log: $Log"
     return
@@ -179,6 +180,11 @@ if ($Install) {
 
 if ($SignIn) {
     Assert-PeerFiles
+
+    $Task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    if ($Task -and (Get-TaskMatchesWrapper $Task)) {
+        throw "The start-at-boot task is already installed. Run -Remove in an elevated PowerShell first, or a second peer will start when you sign in."
+    }
 
     if (-not (Test-Path -LiteralPath $StartupFolder -PathType Container)) {
         New-Item -ItemType Directory -Force -Path $StartupFolder | Out-Null
@@ -215,8 +221,13 @@ if ($SignIn) {
 if ($Remove) {
     $Task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
     if ($Task) {
-        Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
-        Write-Host "Removed the startup scheduled task: $TaskName"
+        if (Get-TaskMatchesWrapper $Task) {
+            Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
+            Write-Host "Removed the startup scheduled task: $TaskName"
+        }
+        else {
+            Write-Host "A scheduled task named '$TaskName' exists, but it does not start this wrapper. It was not removed."
+        }
     }
     else {
         Write-Host "No startup scheduled task was installed."
