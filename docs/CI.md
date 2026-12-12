@@ -29,6 +29,10 @@ Run the Studio recall browser test with Node 24 and Chrome or Edge:
 node --test tests/studio_recall_browser.test.mjs
 ```
 
+The test skips when no browser or WebSocket support is available. CI fails
+instead of skipping. Set `RV_HUB_BROWSER` to a browser path when the browser is
+not in a standard location.
+
 Run the RV hub suite. The browser tests start real Chrome processes:
 
 ```console
