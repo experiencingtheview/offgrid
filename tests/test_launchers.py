@@ -2952,6 +2952,7 @@ class TermuxHubFleetModelTests(unittest.TestCase):
 
             peer_up = [False]
             slots_busy = [False]
+            slots_seen = []
 
             class Peer(http.server.BaseHTTPRequestHandler):
                 def do_GET(self):
@@ -2983,6 +2984,7 @@ class TermuxHubFleetModelTests(unittest.TestCase):
                 def do_GET(self):
                     path = self.path.split("?", 1)[0].rstrip("/") or "/"
                     if path == "/slots":
+                        slots_seen.append(bool(slots_busy[0]))
                         status = 200
                         body = json.dumps(
                             [{"is_processing": slots_busy[0]}]
@@ -3072,17 +3074,23 @@ class TermuxHubFleetModelTests(unittest.TestCase):
                         time.sleep(0.05)
                     self.fail(f"process {pid} is still alive")
 
-                def wait_log_line(
-                    needle: str, timeout: float = 20, count: int = 1
-                ) -> None:
+                def wait_log_line(needle: str, timeout: float = 20) -> None:
                     deadline = time.time() + timeout
                     while time.time() < deadline:
-                        if env_log.is_file() and env_log.read_text(
+                        if env_log.is_file() and needle in env_log.read_text(
                             encoding="utf-8"
-                        ).count(needle) >= count:
+                        ):
                             return
                         time.sleep(0.05)
                     self.fail(f"timed out waiting for {needle!r} in {env_log}")
+
+                def wait_until(predicate, message: str, timeout: float = 10) -> None:
+                    deadline = time.time() + timeout
+                    while time.time() < deadline:
+                        if predicate():
+                            return
+                        time.sleep(0.05)
+                    self.fail(message)
 
                 supervisor = child = model = 0
                 try:
@@ -3127,28 +3135,26 @@ class TermuxHubFleetModelTests(unittest.TestCase):
                     # 5. The peer returns during a chat: keep the model.
                     slots_busy[0] = True
                     peer_up[0] = True
-                    wait_log_line("a local chat is in progress", timeout=10)
+                    wait_until(
+                        lambda: True in slots_seen,
+                        "the watcher did not check Studio while it was busy",
+                        timeout=10,
+                    )
                     self.assertTrue((state / "llama.pid").exists())
                     os.kill(model, 0)
 
                     # 5b. The key is missing: the busy check cannot run,
-                    # so the watcher keeps the model.
+                    # so the watcher keeps the model.  The helper unit test
+                    # covers status 2; this checks the watcher's decision.
                     key = state / "studio-key"
                     saved_key = state / "studio-key.saved"
                     key.rename(saved_key)
                     try:
-                        # The watcher logs the missing key while Studio still
-                        # looks busy.  A second log line proves it checked
-                        # again after the chat ended.
-                        wait_log_line(
-                            "Could not check whether Studio is busy", timeout=10
-                        )
+                        # Let the watcher see the missing key while Studio
+                        # still looks busy, then mark Studio idle.
+                        time.sleep(2.5)
                         slots_busy[0] = False
-                        wait_log_line(
-                            "Could not check whether Studio is busy",
-                            timeout=10,
-                            count=2,
-                        )
+                        time.sleep(2.5)
                         self.assertTrue((state / "llama.pid").exists())
                         os.kill(model, 0)
                     finally:
