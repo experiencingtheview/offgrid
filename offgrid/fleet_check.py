@@ -16,7 +16,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import sys
-import urllib.error
+import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -101,8 +101,14 @@ def _peer_awake(peer: Dict[str, Any], opener: Any, timeout: float) -> bool:
     return bool(models)
 
 
-def any_peer_awake(workspace: Path, timeout: float = 1.0) -> bool:
-    """True if the first answering registered peer has a model."""
+def any_peer_awake(
+    workspace: Path, timeout: float = 1.0, deadline: Optional[float] = None
+) -> bool:
+    """True if the first answering registered peer has a model.
+
+    ``deadline`` caps the whole search, in seconds.  Without it each peer gets
+    ``timeout``, which is the same rule as the full CLI.
+    """
 
     try:
         config = load_config(workspace)
@@ -120,14 +126,33 @@ def any_peer_awake(workspace: Path, timeout: float = 1.0) -> bool:
     peers = [entry for entry in entries if isinstance(entry, dict)]
     peers.sort(key=_last_seen, reverse=True)
     opener = _opener()
-    wait = max(0.1, float(timeout))
-    return any(_peer_awake(peer, opener, wait) for peer in peers)
+    end = None
+    if deadline is not None:
+        end = time.monotonic() + max(0.1, float(deadline))
+    for peer in peers:
+        wait = max(0.1, float(timeout))
+        if end is not None:
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                break
+            wait = min(wait, max(0.1, remaining))
+        if _peer_awake(peer, opener, wait):
+            return True
+    return False
 
 
 def main(argv: Optional[list] = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
+    deadline = None
+    if "--deadline" in args:
+        index = args.index("--deadline")
+        try:
+            deadline = float(args[index + 1])
+        except (IndexError, ValueError):
+            return 1
+        del args[index:index + 2]
     workspace = Path(args[0]).expanduser() if args else Path.cwd()
-    return 0 if any_peer_awake(workspace) else 1
+    return 0 if any_peer_awake(workspace, deadline=deadline) else 1
 
 
 if __name__ == "__main__":

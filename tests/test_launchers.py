@@ -3072,12 +3072,14 @@ class TermuxHubFleetModelTests(unittest.TestCase):
                         time.sleep(0.05)
                     self.fail(f"process {pid} is still alive")
 
-                def wait_log_line(needle: str, timeout: float = 20) -> None:
+                def wait_log_line(
+                    needle: str, timeout: float = 20, count: int = 1
+                ) -> None:
                     deadline = time.time() + timeout
                     while time.time() < deadline:
-                        if env_log.is_file() and needle in env_log.read_text(
+                        if env_log.is_file() and env_log.read_text(
                             encoding="utf-8"
-                        ):
+                        ).count(needle) >= count:
                             return
                         time.sleep(0.05)
                     self.fail(f"timed out waiting for {needle!r} in {env_log}")
@@ -3125,7 +3127,7 @@ class TermuxHubFleetModelTests(unittest.TestCase):
                     # 5. The peer returns during a chat: keep the model.
                     slots_busy[0] = True
                     peer_up[0] = True
-                    time.sleep(2.5)
+                    wait_log_line("a local chat is in progress", timeout=10)
                     self.assertTrue((state / "llama.pid").exists())
                     os.kill(model, 0)
 
@@ -3135,11 +3137,18 @@ class TermuxHubFleetModelTests(unittest.TestCase):
                     saved_key = state / "studio-key.saved"
                     key.rename(saved_key)
                     try:
-                        # Let the watcher see the missing key while Studio
-                        # still looks busy, then mark Studio idle.
-                        time.sleep(2.5)
+                        # The watcher logs the missing key while Studio still
+                        # looks busy.  A second log line proves it checked
+                        # again after the chat ended.
+                        wait_log_line(
+                            "Could not check whether Studio is busy", timeout=10
+                        )
                         slots_busy[0] = False
-                        time.sleep(2.5)
+                        wait_log_line(
+                            "Could not check whether Studio is busy",
+                            timeout=10,
+                            count=2,
+                        )
                         self.assertTrue((state / "llama.pid").exists())
                         os.kill(model, 0)
                     finally:
