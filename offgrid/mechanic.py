@@ -1281,18 +1281,25 @@ def format_recall(result: Dict[str, Any]) -> str:
         if row.get("url"):
             lines.append(f"     {row['url']}")
         notices = row.get("notices")
-        if isinstance(notices, list) and len(notices) > 1:
-            lines.append("     Earlier official notices:")
-            for notice in notices[1:]:
-                label = notice.get("id") or "Notice"
-                date = notice.get("date") or ""
-                url = notice.get("url") or ""
-                line = f"       - {label}"
-                if date:
-                    line += f" ({date})"
-                if url:
-                    line += f": {url}"
-                lines.append(line)
+        if isinstance(notices, list):
+            earlier = [
+                notice
+                for notice in notices
+                if isinstance(notice, dict)
+                and notice.get("id") != row.get("id")
+            ]
+            if earlier:
+                lines.append("     Earlier official notices:")
+                for notice in earlier:
+                    label = notice.get("id") or "Notice"
+                    date = notice.get("date") or ""
+                    url = notice.get("url") or ""
+                    line = f"       - {label}"
+                    if date:
+                        line += f" ({date})"
+                    if url:
+                        line += f": {url}"
+                    lines.append(line)
     links = result.get("links") or []
     if links:
         lines.extend(["", "OFFICIAL LINKS:"])

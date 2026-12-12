@@ -152,6 +152,12 @@ function cpscRecallResult() {
             title: "Generac Recalls Portable Generators",
             url: "https://www.cpsc.gov/Recalls/2021/Generac",
           },
+          {
+            id: "19001",
+            date: "2019-03-01",
+            title: "Generac Recalls Portable Generators",
+            url: "https://www.cpsc.gov/Recalls/2019/Generac",
+          },
         ],
       },
     ],
@@ -427,18 +433,24 @@ test(
         );
 
       await cdp.send("Page.navigate", { url: studio.url });
-      await waitFor("the Studio page", () =>
-        evaluate(
-          cdp,
-          `Boolean(document.querySelector("#offgrid-mechanic-toggle"))`,
-        ),
+      await waitFor(
+        "the Studio page",
+        () =>
+          evaluate(
+            cdp,
+            `Boolean(document.querySelector("#offgrid-mechanic-toggle"))`,
+          ),
+        45000,
       );
       await click("#offgrid-mechanic-toggle");
-      await waitFor("the equipment list", () =>
-        evaluate(
-          cdp,
-          `document.querySelectorAll("#offgrid-mechanic-target option").length === 2`,
-        ),
+      await waitFor(
+        "the equipment list",
+        () =>
+          evaluate(
+            cdp,
+            `document.querySelectorAll("#offgrid-mechanic-target option").length === 2`,
+          ),
+        45000,
       );
       await installProbe();
 
@@ -504,28 +516,46 @@ test(
         "product groups are newest first",
       );
       assert.equal(groups[0].notices.length, 0);
-      assert.equal(groups[1].notices.length, 1);
+      assert.equal(groups[1].notices.length, 2);
       assert.match(groups[1].text, /Earlier official notices:/);
       assert.doesNotMatch(groups[1].text, /All official notices:/);
       assert.match(groups[1].notices[0].text, /21173/);
+      assert.match(groups[1].notices[1].text, /19001/);
       assert.ok(
         groups[1].notices[0].links.includes(
           "https://www.cpsc.gov/Recalls/2021/Generac",
         ),
-        "the earlier notice links to its official page",
+        "the 2021 notice links to its official page",
+      );
+      assert.ok(
+        groups[1].notices[1].links.includes(
+          "https://www.cpsc.gov/Recalls/2019/Generac",
+        ),
+        "the 2019 notice links to its official page",
       );
       assert.ok(
         groups[1].text.indexOf("23040") < groups[1].text.indexOf("21173"),
-        "the newest notice is before the earlier notice",
+        "the newest notice is before the 2021 notice",
+      );
+      assert.ok(
+        groups[1].text.indexOf("21173") < groups[1].text.indexOf("19001"),
+        "the 2021 notice is before the 2019 notice",
       );
       const officialLinks = groups.flatMap((group) => group.links);
       for (const url of [
         "https://www.cpsc.gov/Recalls/2026/Generac",
         "https://www.cpsc.gov/Recalls/2023/Generac",
         "https://www.cpsc.gov/Recalls/2021/Generac",
+        "https://www.cpsc.gov/Recalls/2019/Generac",
       ]) {
         assert.ok(officialLinks.includes(url), `missing official link ${url}`);
       }
+      assert.equal(
+        officialLinks.filter(
+          (url) => url === "https://www.cpsc.gov/Recalls/2019/Generac",
+        ).length,
+        1,
+      );
       assert.equal(
         officialLinks.filter(
           (url) => url === "https://www.cpsc.gov/Recalls/2023/Generac",

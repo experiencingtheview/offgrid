@@ -1983,11 +1983,16 @@
           if (row.url) {
             item += "<br>" + mechanicLink(row.url, "Official notice");
           }
-          if (Array.isArray(row.notices) && row.notices.length > 1) {
+          const earlierNotices = Array.isArray(row.notices)
+            ? row.notices.filter(
+                (notice) => notice && notice.id !== row.id,
+              )
+            : [];
+          if (earlierNotices.length) {
             item +=
               '<br><span class="offgrid-mechanic-recall-meta">Earlier official notices:</span>' +
               '<ul class="offgrid-mechanic-recall-notices">' +
-              row.notices.slice(1).map((notice) => {
+              earlierNotices.map((notice) => {
                 const entry = notice || {};
                 let line = "<li>";
                 if (entry.id) {
