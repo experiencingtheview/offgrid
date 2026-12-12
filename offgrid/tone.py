@@ -1,8 +1,8 @@
 """OffGrid's voice: witty, warm, and never at the truth's expense.
 
-The same block goes into every agent prompt and the chat-only hub, so the
-product sounds like one product. It sits before the trust and honesty rules:
-good humor never outranks a fact.
+The block goes into the lead's prompt and the chat-only hub, the two voices
+the user hears, so the product sounds like one product. It sits before the
+trust and honesty rules: good humor never outranks a fact.
 """
 
 VOICE = """\
