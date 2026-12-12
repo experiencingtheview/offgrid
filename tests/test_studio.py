@@ -845,6 +845,125 @@ class StudioMechanicTests(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertIn("VIN", json.loads(body)["error"]["message"])
 
+    def test_online_recall_requires_consent(self):
+        status, _, body = request(
+            self.port,
+            "/v1/offgrid/mechanic/add",
+            "POST",
+            {
+                "name": "Work Truck",
+                "kind": "vehicle",
+                "year": "2021",
+                "make": "Ford",
+                "model": "F-150",
+            },
+        )
+        self.assertEqual(status, 200, body)
+        ident = json.loads(body)["equipment"]["id"]
+
+        status, _, body = request(
+            self.port,
+            "/v1/offgrid/mechanic/recalls",
+            "POST",
+            {"id": ident},
+        )
+
+        self.assertEqual(status, 400)
+        self.assertIn("consent", json.loads(body)["error"]["message"].lower())
+
+    def test_online_recall_returns_nhtsa_results_after_consent(self):
+        status, _, body = request(
+            self.port,
+            "/v1/offgrid/mechanic/add",
+            "POST",
+            {
+                "name": "Work Truck",
+                "kind": "vehicle",
+                "year": "2021",
+                "make": "Ford",
+                "model": "F-150",
+            },
+        )
+        self.assertEqual(status, 200, body)
+        ident = json.loads(body)["equipment"]["id"]
+        payload = {
+            "Count": 1,
+            "results": [
+                {
+                    "NHTSACampaignNumber": "21V986000",
+                    "Component": "POWER TRAIN:DRIVELINE:DRIVESHAFT",
+                    "Summary": "The driveshaft may fracture.",
+                    "parkIt": False,
+                }
+            ],
+        }
+
+        with mock.patch("offgrid.mechanic._fetch_json", return_value=payload):
+            status, _, body = request(
+                self.port,
+                "/v1/offgrid/mechanic/recalls",
+                "POST",
+                {"id": ident, "consent": True},
+            )
+
+        self.assertEqual(status, 200, body)
+        result = json.loads(body)
+        self.assertTrue(result["online"])
+        self.assertEqual(result["count"], 1)
+        self.assertEqual(result["results"][0]["id"], "21V986000")
+        self.assertEqual(result["consent"]["fields"], ["Year", "Make", "Model"])
+
+    def test_online_recall_is_off_when_offline_mode_is_on(self):
+        status, _, body = request(
+            self.port,
+            "/v1/offgrid/mechanic/add",
+            "POST",
+            {"name": "Camp Generator", "kind": "generator", "make": "Generac", "model": "GP6500"},
+        )
+        self.assertEqual(status, 200, body)
+        ident = json.loads(body)["equipment"]["id"]
+        self.config.offline = True
+
+        status, _, body = request(self.port, "/v1/offgrid/mechanic")
+        self.assertEqual(status, 200)
+        self.assertFalse(json.loads(body)["online_allowed"])
+
+        with mock.patch("offgrid.mechanic._fetch_json") as fetch:
+            status, _, body = request(
+                self.port,
+                "/v1/offgrid/mechanic/recalls",
+                "POST",
+                {"id": ident, "consent": True},
+            )
+
+        self.assertEqual(status, 200, body)
+        result = json.loads(body)
+        self.assertFalse(result["online"])
+        self.assertFalse(result["sent"])
+        self.assertIn("no data was sent", result["message"].lower())
+        fetch.assert_not_called()
+
+        self.config.offline = False
+        self.config.network = "deny"
+        status, _, body = request(self.port, "/v1/offgrid/mechanic")
+        self.assertEqual(status, 200)
+        self.assertFalse(json.loads(body)["online_allowed"])
+
+        with mock.patch("offgrid.mechanic._fetch_json") as fetch:
+            status, _, body = request(
+                self.port,
+                "/v1/offgrid/mechanic/recalls",
+                "POST",
+                {"id": ident, "consent": True},
+            )
+
+        self.assertEqual(status, 200, body)
+        result = json.loads(body)
+        self.assertFalse(result["online"])
+        self.assertFalse(result["sent"])
+        self.assertIn("no data was sent", result["message"].lower())
+        fetch.assert_not_called()
+
     def test_training_loads_cited_lessons_into_the_review_queue(self):
         status, _, body = request(
             self.port,
@@ -917,6 +1036,12 @@ class StudioTests(unittest.TestCase):
         self.assertIn('id="offgrid-mechanic-vin"', text)
         self.assertIn('id="offgrid-mechanic-symptom"', text)
         self.assertIn('id="offgrid-mechanic-plan"', text)
+        self.assertIn('id="offgrid-mechanic-recall"', text)
+        self.assertIn('id="offgrid-mechanic-recall-consent"', text)
+        self.assertIn('id="offgrid-mechanic-recall-agree"', text)
+        self.assertIn('id="offgrid-mechanic-recall-send"', text)
+        self.assertIn('id="offgrid-mechanic-recall-result"', text)
+        self.assertIn("Check official recalls online", text)
         self.assertIn("Add equipment", text)
         self.assertIn("Build safe plan", text)
         self.assertIn('id="offgrid-logout"', text)
@@ -975,6 +1100,9 @@ class StudioTests(unittest.TestCase):
         self.assertIn("offgrid-mechanic-form", css)
         self.assertIn("offgrid-mechanic-item", css)
         self.assertIn("offgrid-mechanic-plan", css)
+        self.assertIn("offgrid-mechanic-recall", css)
+        self.assertIn("offgrid-mechanic-recall-consent", css)
+        self.assertIn("offgrid-mechanic-recall-urgent", css)
         self.assertIn("offgrid-recipe", css)
         self.assertIn("offgrid-recipe-target", css)
         self.assertIn("offgrid-recipe-selection", css)
@@ -1028,12 +1156,18 @@ class StudioTests(unittest.TestCase):
         self.assertIn("/v1/offgrid/training", script)
         self.assertIn("/v1/offgrid/training/setup", script)
         self.assertIn("/v1/offgrid/training/run", script)
+        self.assertIn("/v1/offgrid/mechanic/recalls", script)
+        self.assertIn("Online checks are off", script)
         self.assertIn("/v1/offgrid/training/lessons", script)
         self.assertIn("/v1/offgrid/mechanic", script)
         self.assertIn("/v1/offgrid/mechanic/add", script)
         self.assertIn("/v1/offgrid/mechanic/diagnose", script)
         self.assertIn("/v1/offgrid/mechanic/remove", script)
+        self.assertIn("/v1/offgrid/mechanic/recalls", script)
         self.assertIn("offgrid-mechanic-plan", script)
+        self.assertIn("Check official recalls online", script)
+        self.assertIn("Show official recall links", script)
+        self.assertIn("This one-time check sends", script)
         self.assertIn("History trends", script)
         self.assertIn("Pending lessons", script)
         self.assertIn("data-training-lesson", script)

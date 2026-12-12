@@ -80,6 +80,22 @@
 				</label>
 				<button id="offgrid-mechanic-diagnose" type="button">Build safe plan</button>
 				<div id="offgrid-mechanic-plan" class="offgrid-mechanic-plan" aria-live="polite" hidden></div>
+				<div class="offgrid-mechanic-recall-check">
+					<button id="offgrid-mechanic-recall" type="button" class="offgrid-secondary">Check official recalls online</button>
+					<span>Optional. You approve the fields first.</span>
+				</div>
+				<div id="offgrid-mechanic-recall-consent" class="offgrid-mechanic-recall-consent" aria-live="polite" hidden>
+					<p id="offgrid-mechanic-recall-consent-text"></p>
+					<label class="offgrid-mechanic-consent">
+						<input id="offgrid-mechanic-recall-agree" type="checkbox">
+						<span>I agree to this one-time send.</span>
+					</label>
+					<div class="offgrid-mechanic-recall-actions">
+						<button id="offgrid-mechanic-recall-send" type="button" disabled>Send this check</button>
+						<button id="offgrid-mechanic-recall-cancel" type="button">Cancel</button>
+					</div>
+				</div>
+				<div id="offgrid-mechanic-recall-result" class="offgrid-mechanic-recall-result" aria-live="polite" hidden></div>
 				<form id="offgrid-mechanic-form" class="offgrid-mechanic-form">
 					<label>Name
 						<input id="offgrid-mechanic-name" type="text" maxlength="80" required autocomplete="off" spellcheck="false">
