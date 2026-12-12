@@ -6,6 +6,8 @@ All notable changes to OffGrid are recorded here.
 
 ### Added
 
+- CPSC recall checks group reannouncements for the same product. The newest
+  notice is first, and every official notice stays linked.
 - The Mechanic keeps a private list of vehicles, generators, electrical equipment and appliances with make, model, serial, VIN, year and a manual link. Every diagnosis starts with stop conditions and safety, then gives tools, checks and official manual lookups; common brake, overheating, generator-output, cooling, leak, drain and breaker symptoms get focused checks, and a known make narrows the manual lookup to that maker's page. The new cited knowledge pack loads 34 lessons from 31 official sources into the pending Training queue; `mechanic train` is idempotent and review-gated. An optional one-time online recall check asks for clear consent, queries NHTSA or CPSC with only the approved fields, stores no results, and falls back to official links when offline or when the service fails. It does not control or repair equipment. Open **Mechanic** in Studio or use `offgrid mechanic`. See [docs/MECHANIC.md](docs/MECHANIC.md) and [docs/MECHANIC_TRAINING.md](docs/MECHANIC_TRAINING.md).
 - NHTSA recall checks show urgent "do not drive" or "park outside" warnings
   first, with a count and the official notice link.
