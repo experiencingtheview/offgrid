@@ -70,9 +70,12 @@ class AgentSpec:
     body: str
     tools: Tuple[str, ...] = ()
     max_turns: int = 10
+    voice: bool = False
 
     def system(self, primary: Optional[str] = None) -> str:
-        text = prompt.system_prompt(self.name, self.title, self.body, primary=primary)
+        text = prompt.system_prompt(
+            self.name, self.title, self.body, primary=primary, voice=self.voice
+        )
         if self.tools:
             text += "\n" + PROTOCOL_DOC.format(tools=prompt.tool_list(self.tools))
         # Always last: models weight the tail of the prompt most heavily.
@@ -87,6 +90,7 @@ ROSTER: Dict[str, AgentSpec] = {
         body=prompt.LEAD,
         tools=(),
         max_turns=2,
+        voice=True,
     ),
     "planner": AgentSpec(
         key="planner",

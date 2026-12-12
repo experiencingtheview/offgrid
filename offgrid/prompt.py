@@ -233,9 +233,13 @@ def environment_brief() -> str:
 
 
 def system_prompt(
-    name: str, title: str, body: str, primary: Optional[str] = None
+    name: str,
+    title: str,
+    body: str,
+    primary: Optional[str] = None,
+    voice: bool = False,
 ) -> str:
-    return (
+    text = (
         (PRIMARY if primary is None else primary)
         + "\n"
         + BASE.format(name=name, title=title, environment=environment_brief())
@@ -244,10 +248,10 @@ def system_prompt(
         + "\n"
         + body
         + "\n"
-        + VOICE
-        + "\n"
-        + TRUST
     )
+    if voice:
+        text += VOICE + "\n"
+    return text + TRUST
 
 
 def tool_list(tools: Sequence[str]) -> str:

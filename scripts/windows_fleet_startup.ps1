@@ -133,6 +133,21 @@ function Test-TokenFile {
     return [bool]("$value".Trim())
 }
 
+function Test-AccessDenied {
+    param([object]$ErrorRecord)
+    if (-not $ErrorRecord) {
+        return $false
+    }
+    $Exception = $ErrorRecord.Exception
+    if ($Exception -is [System.UnauthorizedAccessException] -or $Exception -is [System.Security.SecurityException]) {
+        return $true
+    }
+    if ([string]$ErrorRecord.CategoryInfo.Category -in @("PermissionDenied", "SecurityError", "AuthorizationError")) {
+        return $true
+    }
+    return [bool](([string]$Exception.Message) -match "(?i)access is denied|access denied|unauthorized")
+}
+
 if ($Install) {
     if (-not $IsAdmin) {
         throw "Start-at-boot needs an elevated PowerShell. Right-click PowerShell, choose Run as administrator, and run this command again. Use -SignIn to start the peer when you sign in without admin rights."
@@ -245,7 +260,29 @@ if ($Remove) {
 }
 
 if ($Status) {
-    $Task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    $Task = $null
+    $TaskBlocked = $false
+    $TaskErrors = @()
+    try {
+        $Task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue -ErrorVariable TaskErrors
+    }
+    catch {
+        if (Test-AccessDenied $_) {
+            $TaskBlocked = $true
+        }
+        else {
+            throw
+        }
+    }
+    foreach ($TaskError in $TaskErrors) {
+        if (Test-AccessDenied $TaskError) {
+            $TaskBlocked = $true
+        }
+    }
+    if ($TaskBlocked) {
+        $Task = $null
+    }
+
     $Installed = $false
     if ($Task) {
         if (Get-TaskMatchesWrapper $Task) {
@@ -256,17 +293,51 @@ if ($Status) {
             Write-Host "A scheduled task named '$TaskName' exists, but it does not start this wrapper."
         }
     }
-    if (Test-Path -LiteralPath $ShortcutPath -PathType Leaf) {
-        if (Get-ShortcutMatchesWrapper) {
-            Write-Host "Installed at sign-in: $ShortcutPath"
-            $Installed = $true
+
+    $ShortcutExists = $false
+    $ShortcutBlocked = $false
+    try {
+        $null = Get-ChildItem -LiteralPath $StartupFolder -Force -ErrorAction Stop
+        $null = Get-Item -LiteralPath $ShortcutPath -ErrorAction Stop
+        $ShortcutExists = $true
+    }
+    catch {
+        if (Test-AccessDenied $_) {
+            $ShortcutBlocked = $true
+        }
+        elseif ([string]$_.CategoryInfo.Category -eq "ObjectNotFound") {
+            $ShortcutExists = $false
         }
         else {
-            Write-Host "A sign-in shortcut exists at $ShortcutPath, but it does not start this wrapper."
+            throw
         }
     }
-    if (-not $Installed) {
+    if ($ShortcutExists) {
+        try {
+            if (Get-ShortcutMatchesWrapper) {
+                Write-Host "Installed at sign-in: $ShortcutPath"
+                $Installed = $true
+            }
+            else {
+                Write-Host "A sign-in shortcut exists at $ShortcutPath, but it does not start this wrapper."
+            }
+        }
+        catch {
+            if (Test-AccessDenied $_) {
+                $ShortcutBlocked = $true
+            }
+            else {
+                throw
+            }
+        }
+    }
+
+    $Blocked = $TaskBlocked -or $ShortcutBlocked
+    if (-not $Installed -and -not $Blocked) {
         Write-Host "Not installed. Run -Install in an elevated PowerShell, or -SignIn without admin rights."
+    }
+    if ($Blocked) {
+        Write-Host "Windows blocked the check. Run this command as administrator to see the startup task."
     }
     Write-Host "Peer folder: $Root"
     if (Test-TokenFile) {

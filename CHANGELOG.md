@@ -15,9 +15,10 @@ All notable changes to OffGrid are recorded here.
   the peer again if it exits. The phone's saved peer and token keep working. Use
   `-Status` or `-Remove` to check or undo it; the log is `logs/fleet-peer.log`
   and does not contain the token.
-- OffGrid has a voice: witty, warm and brief. A shared prompt block asks every
-  agent and the chat-only hub to support the next step without flattery and to
-  keep jokes away from facts, risks and failures. The CLI banner shows it.
+- OffGrid has a voice: witty, warm and brief. A shared prompt block asks the
+  lead and the chat-only hub to support the next step without flattery and to
+  keep jokes away from facts, risks and failures. The internal agents stay
+  plain. The CLI banner shows it.
 - The Termux phone hub can use a stronger LAN machine for the model while the
   phone stays the hub. Start `fleet serve` on the mini PC, register it with
   `fleet scan`, then start the hub with `OFFGRID_HUB_FLEET=1`. The chat-only
