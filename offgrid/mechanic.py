@@ -720,6 +720,12 @@ def _vehicle_recalls(equipment: Dict[str, Any]) -> Dict[str, Any]:
             "NHTSA returned no recall campaigns for this vehicle. Recalls can be "
             "added later; check again."
         )
+    all_campaigns = None
+    if count > len(results):
+        all_campaigns = {
+            "label": "All campaigns on NHTSA",
+            "url": NHTSA_RECALLS_PAGE,
+        }
     return {
         "agency": "NHTSA",
         "source": query_url,
@@ -729,6 +735,7 @@ def _vehicle_recalls(equipment: Dict[str, Any]) -> Dict[str, Any]:
             ),
             "url": query_url,
         },
+        "all_campaigns": all_campaigns,
         "count": count,
         "results": results,
         "message": message,
@@ -946,6 +953,16 @@ def format_recall(result: Dict[str, Any]) -> str:
         lines.append(f"Query: {query['summary']} — {query.get('url', '')}")
     if result.get("message"):
         lines.append(str(result["message"]))
+    all_campaigns = result.get("all_campaigns") or {}
+    if all_campaigns.get("url"):
+        lines.extend(
+            [
+                "  "
+                + (all_campaigns.get("label") or "All campaigns on NHTSA")
+                + ": "
+                + all_campaigns["url"],
+            ]
+        )
     if not result.get("sent"):
         lines.append("No data was sent.")
     for index, row in enumerate(result.get("results") or [], 1):

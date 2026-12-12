@@ -1453,6 +1453,11 @@
   color: #fca5a5;
 }
 
+#offgrid-mechanic .offgrid-mechanic-recall-more {
+  margin: 8px 0;
+  font-weight: 600;
+}
+
 #offgrid-mechanic .offgrid-mechanic-head {
   display: flex;
   align-items: baseline;
