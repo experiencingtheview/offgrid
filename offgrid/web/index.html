@@ -52,6 +52,7 @@
 				<button id="offgrid-team-toggle" type="button" aria-expanded="false" aria-controls="offgrid-team">Team</button>
 				<button id="offgrid-models-toggle" type="button" aria-expanded="false" aria-controls="offgrid-models">Models</button>
 				<button id="offgrid-home-toggle" type="button" aria-expanded="false" aria-controls="offgrid-home">Home</button>
+				<button id="offgrid-mechanic-toggle" type="button" aria-expanded="false" aria-controls="offgrid-mechanic">Mechanic</button>
 				<button id="offgrid-training-toggle" type="button" aria-expanded="false" aria-controls="offgrid-training">Training</button>
 				<button id="offgrid-phone-toggle" type="button" aria-expanded="false" aria-controls="offgrid-phone">Phone</button>
 				<button id="offgrid-logout" type="button" hidden>Log out</button>
@@ -62,6 +63,67 @@
 			<section id="offgrid-peers" class="offgrid-peers" aria-label="LAN peers" hidden>
 				<div class="offgrid-peers-head"><strong>LAN peers</strong><span id="offgrid-peers-state" role="status" aria-live="polite">checking</span></div>
 				<ul id="offgrid-peers-list" class="offgrid-peers-list"></ul>
+			</section>
+			<section id="offgrid-mechanic" class="offgrid-mechanic" aria-label="Mechanic" hidden>
+				<div class="offgrid-mechanic-head"><strong>Mechanic</strong><span id="offgrid-mechanic-status" class="offgrid-mechanic-status" role="status" aria-live="polite">checking</span></div>
+				<p class="offgrid-mechanic-lede">Save your vehicle, generator, appliance or electrical equipment. Get a safe first plan and the official manual lookup. A plan is not a full service manual.</p>
+				<div class="offgrid-mechanic-train">
+					<button id="offgrid-mechanic-train" type="button" class="offgrid-secondary">Train verified knowledge</button>
+					<span id="offgrid-mechanic-train-status" role="status" aria-live="polite"></span>
+				</div>
+				<div id="offgrid-mechanic-list" class="offgrid-mechanic-list" aria-live="polite"></div>
+				<label class="offgrid-mechanic-target">Equipment
+					<select id="offgrid-mechanic-target"></select>
+				</label>
+				<label>What is wrong?
+					<input id="offgrid-mechanic-symptom" type="text" maxlength="1000" placeholder="example: generator will not start" autocomplete="off" spellcheck="false">
+				</label>
+				<button id="offgrid-mechanic-diagnose" type="button">Build safe plan</button>
+				<div id="offgrid-mechanic-plan" class="offgrid-mechanic-plan" aria-live="polite" hidden></div>
+				<form id="offgrid-mechanic-form" class="offgrid-mechanic-form">
+					<label>Name
+						<input id="offgrid-mechanic-name" type="text" maxlength="80" required autocomplete="off" spellcheck="false">
+					</label>
+					<div class="offgrid-mechanic-row">
+						<label>Kind
+							<select id="offgrid-mechanic-kind">
+								<option value="vehicle">Vehicle</option>
+								<option value="generator">Generator</option>
+								<option value="electrical">Electrical</option>
+								<option value="appliance">Appliance</option>
+								<option value="other">Other equipment</option>
+							</select>
+						</label>
+						<label>Year
+							<input id="offgrid-mechanic-year" type="text" inputmode="numeric" maxlength="4" autocomplete="off" spellcheck="false">
+						</label>
+					</div>
+					<div class="offgrid-mechanic-row">
+						<label>Make
+							<input id="offgrid-mechanic-make" type="text" maxlength="120" autocomplete="off" spellcheck="false">
+						</label>
+						<label>Model
+							<input id="offgrid-mechanic-model" type="text" maxlength="120" autocomplete="off" spellcheck="false">
+						</label>
+					</div>
+					<div class="offgrid-mechanic-row">
+						<label>VIN
+							<input id="offgrid-mechanic-vin" type="text" maxlength="17" autocomplete="off" spellcheck="false">
+						</label>
+						<label>Serial
+							<input id="offgrid-mechanic-serial" type="text" maxlength="120" autocomplete="off" spellcheck="false">
+						</label>
+					</div>
+					<label>Official manual link
+						<input id="offgrid-mechanic-manual" type="url" maxlength="2048" placeholder="https://" autocomplete="url" spellcheck="false">
+					</label>
+					<label>Notes
+						<input id="offgrid-mechanic-notes" type="text" maxlength="2000" autocomplete="off">
+					</label>
+					<button id="offgrid-mechanic-add" type="submit">Add equipment</button>
+				</form>
+				<p id="offgrid-mechanic-error" class="offgrid-mechanic-error" role="alert" hidden></p>
+				<p class="offgrid-mechanic-hint">Use the manufacturer's manual for your exact model. Do not open a fuel system, gas line, service panel, or sealed refrigerant system. Call a qualified technician for that work.</p>
 			</section>
 			<div id="offgrid-team" hidden>
 				<div class="offgrid-skeleton-stack" aria-hidden="true">

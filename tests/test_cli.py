@@ -803,6 +803,72 @@ class CliTests(unittest.TestCase):
         self.assertIn("--device-policy", help_proc.stdout)
         self.assertIn("--allow-dangerous-devices", help_proc.stdout)
 
+    def test_mechanic_command_saves_equipment_and_builds_a_safe_plan(self):
+        proc = self.run_cli(
+            "mechanic",
+            "add",
+            "Shop Truck",
+            "--kind",
+            "vehicle",
+            "--make",
+            "Ford",
+            "--model-number",
+            "F-150",
+            "--vin",
+            "1FTFW1E50MFA00001",
+            "--manual",
+            "https://www.ford.com/support/owner-manuals",
+            "--json",
+            "--no-color",
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+        saved = json.loads(proc.stdout)
+        self.assertEqual(saved["vin"], "1FTFW1E50MFA00001")
+        self.assertTrue((self.root / ".offgrid" / "mechanic.json").is_file())
+
+        listed = self.run_cli("mechanic", "list", "--json", "--no-color")
+        self.assertEqual(listed.returncode, 0, listed.stderr + listed.stdout)
+        self.assertEqual(json.loads(listed.stdout)["count"], 1)
+
+        plan = self.run_cli(
+            "mechanic",
+            "diagnose",
+            saved["id"],
+            "--symptom",
+            "will not start",
+            "--json",
+            "--no-color",
+        )
+        self.assertEqual(plan.returncode, 0, plan.stderr + plan.stdout)
+        payload = json.loads(plan.stdout)
+        self.assertTrue(payload["safety"])
+        self.assertTrue(payload["steps"])
+        self.assertIn("not the full service manual", json.dumps(payload))
+
+        sources = self.run_cli(
+            "mechanic",
+            "sources",
+            "--kind",
+            "vehicle",
+            "--make",
+            "Chevrolet",
+            "--json",
+            "--no-color",
+        )
+        self.assertEqual(sources.returncode, 0, sources.stderr + sources.stdout)
+        urls = json.dumps(json.loads(sources.stdout))
+        self.assertIn("chevrolet.com", urls)
+        self.assertNotIn("ford.com", urls)
+
+        trained = self.run_cli(
+            "mechanic", "train", "--json", "--no-color"
+        )
+        self.assertEqual(trained.returncode, 0, trained.stderr + trained.stdout)
+        knowledge = json.loads(trained.stdout)
+        self.assertGreaterEqual(knowledge["available"], 30)
+        self.assertGreaterEqual(knowledge["pending"], 30)
+        self.assertTrue((self.root / ".offgrid" / "memory.db").is_file())
+
     def test_images_command_exposes_compression_flags(self):
         proc = self.run_cli("images", "--help")
         self.assertEqual(proc.returncode, 0, proc.stderr)

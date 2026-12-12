@@ -47,6 +47,7 @@ OffGrid - a free, offline, multi-agent coding team on your own machine.
   offgrid models [list|names|add|remove|rename]      list or name local models
   offgrid agents                                    show the team roster
   offgrid devices [list|read|set|diagnose]            sensors, gauges, lights and relays
+  offgrid mechanic [list|add|show|diagnose|remove|sources|knowledge|train]    saved equipment and safe repair plans
   offgrid signals [status|info|read|scan|ir-send]     Flipper Zero signals, read-only except IR send
   offgrid easy                                      one-click setup in your browser (start here)
   offgrid studio                                    the team in one local browser app
@@ -417,6 +418,56 @@ def build_parser() -> argparse.ArgumentParser:
     )
     devices.add_argument("--json", action="store_true", help="machine-readable output")
     add_common(devices)
+
+    mechanic = subparsers.add_parser(
+        "mechanic", help="save equipment and get safe first-step repair plans"
+    )
+    mechanic.add_argument(
+        "action",
+        nargs="?",
+        default="list",
+        choices=[
+            "list",
+            "add",
+            "show",
+            "diagnose",
+            "remove",
+            "sources",
+            "knowledge",
+            "train",
+        ],
+    )
+    mechanic.add_argument(
+        "name",
+        nargs="?",
+        default="",
+        help="equipment name for add, or an id or name for show, diagnose or remove",
+    )
+    mechanic.add_argument(
+        "--kind",
+        default="",
+        help="vehicle, generator, electrical, appliance or other (default: other)",
+    )
+    mechanic.add_argument("--make", default="", help="manufacturer or brand")
+    mechanic.add_argument(
+        "--model-number", dest="model_number", default="", help="model number"
+    )
+    mechanic.add_argument("--vin", default="", help="vehicle identification number")
+    mechanic.add_argument("--serial", default="", help="serial number")
+    mechanic.add_argument("--year", default="", help="model year")
+    mechanic.add_argument("--manual", default="", help="http(s) link to the official manual")
+    mechanic.add_argument("--notes", default="", help="short private note")
+    mechanic.add_argument(
+        "--symptom", default="", help="what the equipment is doing wrong"
+    )
+    mechanic.add_argument(
+        "--accept",
+        dest="accept_training",
+        action="store_true",
+        help="accept the verified mechanic lessons without the Training review step",
+    )
+    mechanic.add_argument("--json", action="store_true", help="machine-readable output")
+    add_common(mechanic)
 
     signals = subparsers.add_parser(
         "signals", help="use a connected Flipper Zero for read-only signals and authorized IR"
@@ -3207,6 +3258,143 @@ def cmd_devices(args: argparse.Namespace) -> int:
         return 1
     finally:
         manager.close()
+
+
+def cmd_mechanic(args: argparse.Namespace) -> int:
+    from .mechanic import (
+        Mechanic,
+        MechanicError,
+        format_equipment,
+        format_plan,
+        manual_sources,
+    )
+    from .mechanic_knowledge import KnowledgeError, source_rows, train
+
+    config, ui, workspace = prepare(args)
+    mechanic = Mechanic(workspace.root)
+    action = (args.action or "list").lower()
+    as_json = bool(getattr(args, "json", False))
+    try:
+        if action == "list":
+            snapshot = mechanic.snapshot()
+            if as_json:
+                print(json.dumps(snapshot, indent=2))
+                return 0
+            if not snapshot["equipment"]:
+                ui.info("no equipment saved yet")
+            for item in snapshot["equipment"]:
+                print(format_equipment(item))
+                print()
+            ui.info(f"{snapshot['count']} saved · {snapshot['path']}")
+            return 0
+        if action == "add":
+            if not args.name:
+                ui.error('usage: offgrid mechanic add "NAME" --kind KIND --model-number MODEL')
+                return 2
+            item = mechanic.add(
+                {
+                    "name": args.name,
+                    "kind": args.kind or "other",
+                    "make": args.make,
+                    "model": args.model_number,
+                    "vin": args.vin,
+                    "serial": args.serial,
+                    "year": args.year,
+                    "manual": args.manual,
+                    "notes": args.notes,
+                }
+            )
+            if as_json:
+                print(json.dumps(item, indent=2))
+            else:
+                ui.ok(f"saved {item['name']} ({item['id']})")
+                print(format_equipment(item))
+                if not item["manual"]:
+                    ui.info("Add the exact manual link with --manual when you have it.")
+            return 0
+        if action == "show":
+            if not args.name:
+                ui.error("usage: offgrid mechanic show ID_OR_NAME")
+                return 2
+            item = mechanic.find(args.name)
+            if as_json:
+                print(json.dumps(item, indent=2))
+            else:
+                print(format_equipment(item))
+            return 0
+        if action == "diagnose":
+            if not args.name:
+                ui.error('usage: offgrid mechanic diagnose ID_OR_NAME --symptom "what is wrong"')
+                return 2
+            plan = mechanic.diagnose(args.name, args.symptom)
+            if as_json:
+                print(json.dumps(plan, indent=2))
+            else:
+                print(format_plan(plan))
+            return 0
+        if action == "remove":
+            if not args.name:
+                ui.error("usage: offgrid mechanic remove ID_OR_NAME")
+                return 2
+            item = mechanic.remove(args.name)
+            if as_json:
+                print(json.dumps(item, indent=2))
+            else:
+                ui.ok(f"removed {item['name']} ({item['id']})")
+            return 0
+        if action == "sources":
+            rows = manual_sources(args.kind, args.make) if args.kind else manual_sources()
+            if as_json:
+                print(json.dumps(rows, indent=2))
+                return 0
+            if not rows:
+                ui.info("no manual lookup sources for that kind")
+            for row in rows:
+                print(f"  {row['label']}: {row['url']}")
+            return 0
+        if action == "knowledge":
+            rows = source_rows()
+            payload = {
+                "count": len(rows),
+                "publishers": sorted({row["publisher"] for row in rows}),
+                "sources": rows,
+            }
+            if as_json:
+                print(json.dumps(payload, indent=2))
+                return 0
+            for row in rows:
+                print(f"  {row['publisher']} — {row['title']}: {row['url']}")
+            ui.info(f"{len(rows)} verified source(s); review before accepting lessons")
+            return 0
+        if action == "train":
+            if not getattr(config, "memory", True):
+                ui.error("memory is disabled; enable memory before training")
+                return 1
+            memory_dir = str(getattr(config, "memory_dir", ".offgrid") or ".offgrid")
+            result = train(
+                workspace.root / memory_dir / "memory.db",
+                accept=bool(getattr(args, "accept_training", False)),
+            )
+            if as_json:
+                print(json.dumps(result, indent=2))
+                return 0
+            ui.ok(
+                f"added {result['stored']} new mechanic lesson(s); "
+                f"{result['pending']} pending from {result['sources']} verified source(s)"
+            )
+            if result["accepted"]:
+                ui.warn("the lessons were accepted without review")
+            else:
+                ui.info(
+                    f"{result['pending']} pending lesson(s) in Training; "
+                    "review and accept them before they enter recall"
+                )
+            return 0
+        ui.error(f"unknown mechanic action {action!r}")
+        return 2
+    except (KnowledgeError, MechanicError, OSError) as exc:
+        ui.error(str(exc))
+        return 1
 
 
 def cmd_signals(args: argparse.Namespace) -> int:
@@ -6156,6 +6344,7 @@ COMMANDS = {
     "models": cmd_models,
     "agents": cmd_agents,
     "devices": cmd_devices,
+    "mechanic": cmd_mechanic,
     "signals": cmd_signals,
     "easy": cmd_easy,
     "studio": cmd_studio,

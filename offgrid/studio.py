@@ -36,6 +36,8 @@ from typing import Any, Dict, List, Optional, Tuple
 from .agents import ROSTER, load_custom_agents
 from .config import Config
 from .home import HomeSetup, HomeSetupError
+from .mechanic import Mechanic, MechanicError
+from .mechanic_knowledge import KnowledgeError, train as train_mechanic_lessons
 from .model_names import (
     ModelNameError,
     ModelRegistry,
@@ -431,6 +433,7 @@ class StudioRunner:
         self._teams: Dict[str, Team] = {}
         self.models: ModelRegistry = load_registry(config, workspace.root)
         self._home_setup: Optional[HomeSetup] = None
+        self._mechanic_tool: Optional[Mechanic] = None
         self._phone_gateway: Optional[PhoneGateway] = None
         self._phone_lock = threading.Lock()
         self._training_lock = threading.Lock()
@@ -566,6 +569,40 @@ class StudioRunner:
         return self._home().connect(
             url, token, name, entities, allow_control=allow_control
         )
+
+    # -- mechanic ---------------------------------------------------------
+    def _mechanic(self) -> Mechanic:
+        if self._mechanic_tool is None:
+            self._mechanic_tool = Mechanic(self.workspace.root)
+        return self._mechanic_tool
+
+    def mechanic_status(self) -> Dict[str, Any]:
+        return self._mechanic().snapshot()
+
+    def mechanic_add(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        item = self._mechanic().add(payload)
+        return {"message": f"Saved {item['name']}.", "equipment": item}
+
+    def mechanic_remove(self, ident: Any) -> Dict[str, Any]:
+        item = self._mechanic().remove(str(ident or ""))
+        return {"message": f"Removed {item['name']}.", "equipment": item}
+
+    def mechanic_diagnose(self, ident: Any, symptom: Any) -> Dict[str, Any]:
+        return self._mechanic().diagnose(str(ident or ""), symptom)
+
+    def mechanic_train(self, accept: bool = False) -> Dict[str, Any]:
+        if not getattr(self.config, "memory", True):
+            raise MechanicError("memory is disabled; enable memory before training")
+        memory_dir = str(getattr(self.config, "memory_dir", ".offgrid") or ".offgrid")
+        result = train_mechanic_lessons(
+            Path(self.workspace.root) / memory_dir / "memory.db",
+            accept=accept,
+        )
+        result["message"] = (
+            f"Loaded {result['stored']} mechanic lesson(s); "
+            + ("accepted." if accept else "review them in Training.")
+        )
+        return result
 
     # -- training --------------------------------------------------------
     def _training_pending(self) -> List[Dict[str, Any]]:
@@ -1880,6 +1917,19 @@ class StudioServer:
             except HomeSetupError as exc:
                 self._send_error(handler, 400, str(exc))
             return
+        if path == "/v1/offgrid/mechanic":
+            if not self._require_auth(handler):
+                return
+            if self.runner is None or not hasattr(self.runner, "mechanic_status"):
+                self._send_error(
+                    handler, 503, "mechanic is not available in this Studio"
+                )
+                return
+            try:
+                self._send_json(handler, 200, self.runner.mechanic_status())
+            except MechanicError as exc:
+                self._send_error(handler, 400, str(exc))
+            return
         if path in ("/props", "/slots", "/tools", "/v1/models", "/v1/offgrid/info"):
             # The app polls /v1/offgrid/info in the background.  That is not
             # user activity, so it must not keep an idle session alive.
@@ -2133,6 +2183,63 @@ class StudioServer:
             except Exception as exc:  # noqa: BLE001 - browser needs a readable error
                 action = "start" if path.endswith("/pair") else "stop"
                 self._send_error(handler, 500, f"phone access could not {action}: {exc}")
+                return
+            self._send_json(handler, 200, result)
+            return
+        if path == "/v1/offgrid/mechanic/train":
+            if not self._require_auth(handler):
+                return
+            body = self._read_json(handler)
+            if body is None:
+                return
+            if self.runner is None or not hasattr(self.runner, "mechanic_train"):
+                self._send_error(
+                    handler, 503, "mechanic training is not available in this Studio"
+                )
+                return
+            accept = body.get("accept", False)
+            if not isinstance(accept, bool):
+                self._send_error(handler, 400, "accept must be true or false")
+                return
+            try:
+                result = self.runner.mechanic_train(accept=accept)
+            except (MechanicError, KnowledgeError) as exc:
+                self._send_error(handler, 400, str(exc))
+                return
+            except Exception as exc:  # noqa: BLE001 - browser needs a readable error
+                self._send_error(handler, 500, f"mechanic training stopped: {exc}")
+                return
+            self._send_json(handler, 200, result)
+            return
+        if path in (
+            "/v1/offgrid/mechanic/add",
+            "/v1/offgrid/mechanic/remove",
+            "/v1/offgrid/mechanic/diagnose",
+        ):
+            if not self._require_auth(handler):
+                return
+            body = self._read_json(handler)
+            if body is None:
+                return
+            if self.runner is None or not hasattr(self.runner, "mechanic_add"):
+                self._send_error(
+                    handler, 503, "mechanic is not available in this Studio"
+                )
+                return
+            try:
+                if path.endswith("/add"):
+                    result = self.runner.mechanic_add(body)
+                elif path.endswith("/remove"):
+                    result = self.runner.mechanic_remove(body.get("id"))
+                else:
+                    result = self.runner.mechanic_diagnose(
+                        body.get("id"), body.get("symptom")
+                    )
+            except MechanicError as exc:
+                self._send_error(handler, 400, str(exc))
+                return
+            except Exception as exc:  # noqa: BLE001 - browser needs a readable error
+                self._send_error(handler, 500, f"mechanic stopped: {exc}")
                 return
             self._send_json(handler, 200, result)
             return

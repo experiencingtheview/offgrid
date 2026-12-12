@@ -622,6 +622,8 @@ class StudioChatRunnerTests(unittest.TestCase):
         try:
             status, _, _ = request(server.port, "/v1/offgrid/home")
             self.assertEqual(status, 503)
+            status, _, _ = request(server.port, "/v1/offgrid/mechanic")
+            self.assertEqual(status, 503)
             status, _, body = request(server.port, "/v1/offgrid/info")
             self.assertEqual(status, 200)
             self.assertEqual(json.loads(body)["mode"], "chat-only")
@@ -762,6 +764,117 @@ class StudioChatFleetTests(unittest.TestCase):
             thread.join(timeout=2)
 
 
+class StudioMechanicTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.config = Config(
+            workspace=str(self.root),
+            color=False,
+            verbose=0,
+            command_policy="deny",
+        )
+        self.runner = StudioRunner(self.config, Workspace(str(self.root)))
+        self.server = StudioServer("127.0.0.1", 0, self.runner)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.port = self.server.port
+
+    def tearDown(self):
+        self.server.stop()
+        self.thread.join(timeout=2)
+
+    def test_add_diagnose_and_remove_equipment(self):
+        status, _, body = request(self.port, "/v1/offgrid/mechanic")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["count"], 0)
+
+        status, _, body = request(
+            self.port,
+            "/v1/offgrid/mechanic/add",
+            "POST",
+            {
+                "name": "Work Truck",
+                "kind": "vehicle",
+                "make": "Ford",
+                "model": "F-150",
+                "vin": "1FTFW1E50MFA00001",
+                "manual": "https://www.ford.com/support/owner-manuals",
+            },
+        )
+        self.assertEqual(status, 200, body)
+        saved = json.loads(body)["equipment"]
+        self.assertEqual(saved["vin"], "1FTFW1E50MFA00001")
+
+        status, _, body = request(self.port, "/v1/offgrid/mechanic")
+        self.assertEqual(status, 200)
+        snapshot = json.loads(body)
+        self.assertEqual(snapshot["count"], 1)
+
+        status, _, body = request(
+            self.port,
+            "/v1/offgrid/mechanic/diagnose",
+            "POST",
+            {"id": saved["id"], "symptom": "will not start"},
+        )
+        self.assertEqual(status, 200, body)
+        plan = json.loads(body)
+        self.assertTrue(plan["safety"])
+        self.assertTrue(plan["steps"])
+        self.assertEqual(plan["equipment"]["id"], saved["id"])
+
+        status, _, body = request(
+            self.port,
+            "/v1/offgrid/mechanic/remove",
+            "POST",
+            {"id": saved["id"]},
+        )
+        self.assertEqual(status, 200, body)
+        status, _, body = request(self.port, "/v1/offgrid/mechanic")
+        self.assertEqual(json.loads(body)["count"], 0)
+
+    def test_bad_equipment_is_a_readable_400(self):
+        status, _, body = request(
+            self.port,
+            "/v1/offgrid/mechanic/add",
+            "POST",
+            {"name": "Bad VIN", "kind": "vehicle", "vin": "VIN123"},
+        )
+
+        self.assertEqual(status, 400)
+        self.assertIn("VIN", json.loads(body)["error"]["message"])
+
+    def test_training_loads_cited_lessons_into_the_review_queue(self):
+        status, _, body = request(
+            self.port,
+            "/v1/offgrid/mechanic/train",
+            "POST",
+            {"accept": False},
+        )
+        self.assertEqual(status, 200, body)
+        result = json.loads(body)
+        self.assertGreaterEqual(result["available"], 30)
+        self.assertGreaterEqual(result["pending"], 30)
+        self.assertFalse(result["accepted"])
+
+        status, _, body = request(self.port, "/v1/offgrid/training")
+        self.assertEqual(status, 200, body)
+        training = json.loads(body)
+        sources = {item["source"] for item in training["pending"]}
+        self.assertTrue(any(source.startswith("training:mechanic:") for source in sources))
+
+    def test_training_rejects_a_non_boolean_accept_flag(self):
+        status, _, body = request(
+            self.port,
+            "/v1/offgrid/mechanic/train",
+            "POST",
+            {"accept": "yes"},
+        )
+        self.assertEqual(status, 400, body)
+        self.assertIn("true or false", json.loads(body)["error"]["message"])
+
+
 class StudioTests(unittest.TestCase):
     def setUp(self):
         self.runner = FakeRunner()
@@ -794,6 +907,18 @@ class StudioTests(unittest.TestCase):
         self.assertIn('id="offgrid-home-preview"', text)
         self.assertIn('id="offgrid-home-undo"', text)
         self.assertIn('id="offgrid-home-recipe-list"', text)
+        self.assertIn('id="offgrid-mechanic-toggle"', text)
+        self.assertIn('id="offgrid-mechanic"', text)
+        self.assertIn('id="offgrid-mechanic-list"', text)
+        self.assertIn('id="offgrid-mechanic-train"', text)
+        self.assertIn('id="offgrid-mechanic-train-status"', text)
+        self.assertIn('id="offgrid-mechanic-form"', text)
+        self.assertIn('id="offgrid-mechanic-name"', text)
+        self.assertIn('id="offgrid-mechanic-vin"', text)
+        self.assertIn('id="offgrid-mechanic-symptom"', text)
+        self.assertIn('id="offgrid-mechanic-plan"', text)
+        self.assertIn("Add equipment", text)
+        self.assertIn("Build safe plan", text)
         self.assertIn('id="offgrid-logout"', text)
         self.assertIn('id="offgrid-peers"', text)
         self.assertIn('aria-label="LAN peers" hidden', text)
@@ -846,6 +971,10 @@ class StudioTests(unittest.TestCase):
         self.assertIn("prefers-reduced-motion", css)
         self.assertIn("offgrid-home-entities", css)
         self.assertIn("offgrid-home-preview", css)
+        self.assertIn("offgrid-mechanic", css)
+        self.assertIn("offgrid-mechanic-form", css)
+        self.assertIn("offgrid-mechanic-item", css)
+        self.assertIn("offgrid-mechanic-plan", css)
         self.assertIn("offgrid-recipe", css)
         self.assertIn("offgrid-recipe-target", css)
         self.assertIn("offgrid-recipe-selection", css)
@@ -900,6 +1029,11 @@ class StudioTests(unittest.TestCase):
         self.assertIn("/v1/offgrid/training/setup", script)
         self.assertIn("/v1/offgrid/training/run", script)
         self.assertIn("/v1/offgrid/training/lessons", script)
+        self.assertIn("/v1/offgrid/mechanic", script)
+        self.assertIn("/v1/offgrid/mechanic/add", script)
+        self.assertIn("/v1/offgrid/mechanic/diagnose", script)
+        self.assertIn("/v1/offgrid/mechanic/remove", script)
+        self.assertIn("offgrid-mechanic-plan", script)
         self.assertIn("History trends", script)
         self.assertIn("Pending lessons", script)
         self.assertIn("data-training-lesson", script)
@@ -970,7 +1104,9 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(source.count("const requireLogin ="), 1)
         self.assertIn("const loadPeers = async () =>", source)
         self.assertIn("window.setInterval(loadPeers, 10000)", source)
-        peers_source = source[source.index("/* LAN peer states"):]
+        peers_start = source.index("/* LAN peer states")
+        peers_end = source.find("/* Mechanic:", peers_start)
+        peers_source = source[peers_start : peers_end if peers_end >= 0 else len(source)]
         self.assertNotIn("(() => {", peers_source)
         self.assertNotIn("createElement", peers_source)
         self.assertNotIn("const setText =", peers_source)
