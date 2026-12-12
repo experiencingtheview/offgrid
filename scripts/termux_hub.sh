@@ -646,10 +646,16 @@ urllib.request.urlopen("http://127.0.0.1:%s/health" % sys.argv[1], timeout=2).re
 PY
 }
 
-# True while Studio is answering a chat.  The fleet watcher must not stop a
-# model that is in the middle of a local answer when a peer wakes up again.
+# Return 0 if Studio is busy, 1 if it is idle, and 2 if the check cannot
+# run.  The fleet watcher keeps the phone model on 2 instead of treating
+# Studio as idle when Python or the access key is missing.
 studio_busy() {
-  command -v python3 >/dev/null 2>&1 || return 1
+  if ! command -v python3 >/dev/null 2>&1; then
+    return 2
+  fi
+  if [ ! -f "$KEY_FILE" ]; then
+    return 2
+  fi
   busy_code='
 import json
 import sys
@@ -1090,10 +1096,18 @@ show_mode() {
   esac
 }
 
+# Ask the fleet registry directly instead of starting the full CLI.  The
+# watcher runs this check every few seconds; `python3 -m offgrid` adds about a
+# second of imports before it reaches the same peer request.
 fleet_peer_awake() {
   command -v python3 >/dev/null 2>&1 || return 1
-  (cd "$ROOT" && PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}" \
-    python3 -m offgrid fleet ping --awake --timeout 1) >/dev/null 2>&1
+  if command -v timeout >/dev/null 2>&1; then
+    (cd "$ROOT" && PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}" \
+      timeout 5 python3 -m offgrid.fleet_check) >/dev/null 2>&1
+  else
+    (cd "$ROOT" && PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}" \
+      python3 -m offgrid.fleet_check) >/dev/null 2>&1
+  fi
 }
 
 show_fleet_peers() {

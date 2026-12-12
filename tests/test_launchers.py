@@ -3088,9 +3088,9 @@ class TermuxHubFleetModelTests(unittest.TestCase):
                     wait_for(state / "supervisor.pid")
                     wait_for(state / "studio.pid")
                     wait_for(state / "llama.pid")
-                    # The watcher starts after the first model; on a slow CI
-                    # runner that can be later than the model itself.
-                    wait_for(state / "fleet-watch.pid", timeout=20)
+                    # The watcher starts before the model; this only covers
+                    # a slow runner.
+                    wait_for(state / "fleet-watch.pid", timeout=10)
                     wait_for(env_log)
                     model = int(
                         (state / "llama.pid").read_text(encoding="utf-8").split()[0]
@@ -3101,7 +3101,7 @@ class TermuxHubFleetModelTests(unittest.TestCase):
 
                     # 2. The peer wakes: the watcher stops the idle phone model.
                     peer_up[0] = True
-                    wait_gone(state / "llama.pid", timeout=30)
+                    wait_gone(state / "llama.pid", timeout=10)
                     wait_dead(model)
 
                     # 3. A Studio restart with the peer awake skips the model.
@@ -3109,12 +3109,12 @@ class TermuxHubFleetModelTests(unittest.TestCase):
                         (state / "studio.pid").read_text(encoding="utf-8").split()[0]
                     )
                     os.kill(child, signal.SIGKILL)
-                    wait_log_line("no_server=1", timeout=20)
-                    wait_gone(state / "llama.pid", timeout=15)
+                    wait_log_line("no_server=1", timeout=10)
+                    wait_gone(state / "llama.pid", timeout=10)
 
                     # 4. The peer sleeps: the watcher brings the model back.
                     peer_up[0] = False
-                    wait_for(state / "llama.pid", timeout=30)
+                    wait_for(state / "llama.pid", timeout=15)
                     self.assertIn(
                         "__model-start", args.read_text(encoding="utf-8")
                     )
@@ -3129,9 +3129,25 @@ class TermuxHubFleetModelTests(unittest.TestCase):
                     self.assertTrue((state / "llama.pid").exists())
                     os.kill(model, 0)
 
+                    # 5b. The key is missing: the busy check cannot run,
+                    # so the watcher keeps the model.
+                    key = state / "studio-key"
+                    saved_key = state / "studio-key.saved"
+                    key.rename(saved_key)
+                    try:
+                        # Let the watcher see the missing key while Studio
+                        # still looks busy, then mark Studio idle.
+                        time.sleep(2.5)
+                        slots_busy[0] = False
+                        time.sleep(2.5)
+                        self.assertTrue((state / "llama.pid").exists())
+                        os.kill(model, 0)
+                    finally:
+                        saved_key.rename(key)
+
                     # 6. The chat ends: stop the model and save RAM.
                     slots_busy[0] = False
-                    wait_gone(state / "llama.pid", timeout=30)
+                    wait_gone(state / "llama.pid", timeout=15)
                     wait_dead(model)
 
                     supervisor = int(
@@ -3365,7 +3381,7 @@ class WindowsFleetStartupTests(unittest.TestCase):
 
 
 class TermuxHubBusyHelperTests(unittest.TestCase):
-    """The shell busy helper must be valid Python."""
+    """The shell busy helper must compile and report check errors."""
 
     def test_the_busy_helper_compiles(self):
         script = (REPO_ROOT / "scripts" / "termux_hub.sh").read_text(
@@ -3376,3 +3392,67 @@ class TermuxHubBusyHelperTests(unittest.TestCase):
         begin = script.index(marker, start) + len(marker)
         end = script.index("'\n", begin)
         compile(script[begin:end], "termux_hub.studio_busy", "exec")
+
+    @unittest.skipUnless(os.name == "posix", "the busy helper uses a POSIX shell")
+    def test_missing_python_or_key_is_an_error(self):
+        script = (REPO_ROOT / "scripts" / "termux_hub.sh").read_text(
+            encoding="utf-8"
+        )
+        start = script.index("studio_busy() {")
+        end = script.index("\n}\n", start) + 3
+        function = script[start:end]
+        shell = shutil.which("sh") or "/bin/sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            empty_bin = root / "empty-bin"
+            empty_bin.mkdir()
+            fake_bin = root / "fake-bin"
+            fake_bin.mkdir()
+            marker = root / "python-called"
+            python = fake_bin / "python3"
+            python.write_text(
+                '#!/bin/sh\nprintf called > "$OFFGRID_TEST_PYTHON_CALLED"\nexit 1\n',
+                encoding="utf-8",
+            )
+            python.chmod(0o755)
+            key = root / "studio-key"
+            key.write_text("test-key\n", encoding="utf-8")
+            harness = root / "busy-check.sh"
+            harness.write_text(
+                "#!/bin/sh\n"
+                'KEY_FILE="$OFFGRID_TEST_KEY"\n'
+                + function
+                + "\n"
+                "studio_busy\n"
+                "status=$?\n"
+                'printf "%s\\n" "$status"\n',
+                encoding="utf-8",
+            )
+
+            def check(path, key_file):
+                env = {
+                    "HOME": str(root),
+                    "PATH": str(path),
+                    "OFFGRID_TEST_KEY": str(key_file),
+                    "OFFGRID_TEST_PYTHON_CALLED": str(marker),
+                }
+                return subprocess.run(
+                    [shell, str(harness)],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+
+            # 2 means "cannot check"; the watcher keeps the phone model.
+            missing_python = check(empty_bin, key)
+            self.assertEqual(
+                missing_python.returncode, 0, missing_python.stderr
+            )
+            self.assertEqual(missing_python.stdout.strip(), "2")
+            self.assertFalse(marker.exists())
+
+            missing_key = check(fake_bin, root / "missing-key")
+            self.assertEqual(missing_key.returncode, 0, missing_key.stderr)
+            self.assertEqual(missing_key.stdout.strip(), "2")
+            self.assertFalse(marker.exists())
