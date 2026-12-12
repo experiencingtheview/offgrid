@@ -63,8 +63,10 @@ default.
   filter can miss products sold under another brand, so OffGrid does not send
   the make.
 
-When NHTSA has more campaigns than the 10 shown, the result links to the full
-official list.
+If NHTSA marks a campaign "do not drive" or "park outside", the result starts
+with a count and the official NHTSA link. It scans every returned campaign,
+not only the first 10 shown. When NHTSA has more campaigns than the 10 shown,
+the result links to the full official list.
 
 OffGrid asks for consent first. The consent text lists the exact fields. It
 sends only those fields to the named agency. It does not send the serial

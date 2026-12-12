@@ -14,6 +14,7 @@ from offgrid.mechanic import (
     RecallUnavailable,
     _NoRedirect,
     _fetch_json,
+    _vehicle_urgent_warning,
     _recall_flag,
     format_equipment,
     format_plan,
@@ -423,6 +424,12 @@ class MechanicTests(unittest.TestCase):
         self.assertTrue(result["results"][0]["urgent"])
         self.assertIn("do not drive", result["results"][0]["urgent_note"].lower())
         self.assertIn("nhtsa.gov/recalls", result["results"][0]["url"])
+        warning = result["urgent_warning"]
+        self.assertEqual(warning["count"], 1)
+        self.assertEqual(warning["park_it"], 1)
+        self.assertEqual(warning["park_outside"], 0)
+        self.assertIn("do not drive", warning["message"].lower())
+        self.assertIn("nhtsaId=21V986000", warning["url"])
         self.assertEqual(result["all_campaigns"]["label"], "All campaigns on NHTSA")
         self.assertEqual(
             result["all_campaigns"]["url"], "https://www.nhtsa.gov/recalls"
@@ -510,6 +517,105 @@ class MechanicTests(unittest.TestCase):
         self.assertEqual(len(result["results"]), 10)
         self.assertIsNone(result["all_campaigns"])
         self.assertNotIn("All campaigns on NHTSA", format_recall(result))
+
+    def test_vehicle_urgent_warning_scans_beyond_the_first_ten(self):
+        item = self.mechanic.add(
+            {
+                "name": "Work Truck",
+                "kind": "vehicle",
+                "year": "2021",
+                "make": "Ford",
+                "model": "F-150",
+            }
+        )
+        rows = [
+            {
+                "NHTSACampaignNumber": f"{index:02d}V000000",
+                "Component": "Routine recall",
+                "parkIt": False,
+                "parkOutSide": False,
+            }
+            for index in range(10)
+        ]
+        rows.append(
+            {
+                "NHTSACampaignNumber": "11V000011",
+                "Component": "Do not drive",
+                "parkIt": True,
+                "parkOutSide": False,
+            }
+        )
+        rows.append(
+            {
+                "NHTSACampaignNumber": "12V000012",
+                "Component": "Park outside",
+                "parkIt": False,
+                "parkOutSide": True,
+            }
+        )
+        with patch(
+            "offgrid.mechanic._fetch_json",
+            return_value={"Count": len(rows), "results": rows},
+        ):
+            result = self.mechanic.check_recalls(
+                item["id"], consent=True, allow_network=True
+            )
+
+        self.assertEqual(len(result["results"]), 10)
+        shown = [row["id"] for row in result["results"]]
+        self.assertNotIn("11V000011", shown)
+        self.assertNotIn("12V000012", shown)
+        warning = result["urgent_warning"]
+        self.assertEqual(warning["count"], 2)
+        self.assertEqual(warning["park_it"], 1)
+        self.assertEqual(warning["park_outside"], 1)
+        self.assertIn("2 recall campaigns urgent", warning["message"])
+        self.assertIn("do not drive", warning["message"].lower())
+        self.assertIn("park this vehicle outside", warning["message"].lower())
+        self.assertEqual(warning["url"], "https://www.nhtsa.gov/recalls")
+        self.assertEqual(
+            result["all_campaigns"],
+            {
+                "label": "All campaigns on NHTSA",
+                "url": "https://www.nhtsa.gov/recalls",
+            },
+        )
+
+        formatted = format_recall(result)
+        self.assertIn("do not drive", formatted.lower())
+        self.assertIn("Official link: https://www.nhtsa.gov/recalls", formatted)
+        self.assertLess(
+            formatted.index("do not drive"), formatted.index("00V000000")
+        )
+        self.assertIn(
+            "All campaigns on NHTSA: https://www.nhtsa.gov/recalls", formatted
+        )
+        self.assertLess(
+            formatted.index("Showing the first 10."),
+            formatted.index("All campaigns on NHTSA"),
+        )
+        self.assertLess(
+            formatted.index("All campaigns on NHTSA"),
+            formatted.index("00V000000"),
+        )
+
+    def test_vehicle_urgent_warning_counts_a_campaign_once(self):
+        warning = _vehicle_urgent_warning(
+            [
+                {
+                    "NHTSACampaignNumber": "A",
+                    "parkIt": True,
+                    "parkOutSide": True,
+                }
+            ]
+        )
+        self.assertEqual(warning["count"], 1)
+        self.assertEqual(warning["park_it"], 1)
+        self.assertEqual(warning["park_outside"], 1)
+        self.assertIn("1 campaign says do not drive", warning["message"])
+        self.assertIn("1 campaign says park this vehicle outside", warning["message"])
+        self.assertIn("nhtsaId=A", warning["url"])
+        self.assertIsNone(_vehicle_urgent_warning([]))
 
     def test_online_vehicle_recall_uses_saved_year_make_and_model(self):
         item = self.mechanic.add(
