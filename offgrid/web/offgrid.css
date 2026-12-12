@@ -1453,6 +1453,21 @@
   color: #fca5a5;
 }
 
+#offgrid-mechanic .offgrid-mechanic-recall-warning {
+  margin: 8px 0;
+  padding: 8px 10px;
+  border: 1px solid #7f1d1d;
+  border-radius: 8px;
+  background: #2a1414;
+  color: #fecaca;
+}
+
+#offgrid-mechanic .offgrid-mechanic-recall-warning a {
+  color: #fca5a5;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
 #offgrid-mechanic .offgrid-mechanic-recall-more {
   margin: 8px 0;
   font-weight: 600;

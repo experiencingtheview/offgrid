@@ -1915,7 +1915,25 @@
     let html =
       "<h4>Official recall check" +
       (data.agency ? " — " + escape(data.agency) : "") +
-      "</h4>" +
+      "</h4>";
+    if (data.urgent_warning && data.urgent_warning.count) {
+      html +=
+        '<div class="offgrid-mechanic-recall-warning" role="alert">' +
+        "<strong>" +
+        escape(
+          data.urgent_warning.message ||
+            "NHTSA marked an urgent recall campaign."
+        ) +
+        "</strong> " +
+        mechanicLink(
+          data.urgent_warning.url || "https://www.nhtsa.gov/recalls",
+          data.urgent_warning.count === 1
+            ? "Official NHTSA notice"
+            : "Official NHTSA page"
+        ) +
+        "</div>";
+    }
+    html +=
       '<p class="offgrid-mechanic-recall-meta">' +
       escape(data.online ? "Online result" : "No online result") +
       (data.checked_at
