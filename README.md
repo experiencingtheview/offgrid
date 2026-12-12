@@ -8,7 +8,7 @@ A **free, offline, multi-agent coding team** that runs on your own machine — f
 
 One local language model, split into a small engineering team that plans the work, writes the code, reviews it, runs the tests and reports back. No account, no API key, no subscription, no telemetry, no cloud.
 
-OffGrid has a voice: witty, warm and brief. It makes a light joke when the work allows one, supports the next step without flattery, and drops the humor when a fact, a risk or a failure needs a plain sentence. The same voice runs through every agent and the chat-only hub.
+OffGrid has a voice: witty, warm and brief. It makes a light joke when the work allows one, supports the next step without flattery, and drops the humor when a fact, a risk or a failure needs a plain sentence. The voice runs through the lead and the chat-only hub; the internal agents stay plain.
 
 ```console
 $ offgrid run "add a /health endpoint to app.py and cover it with a test"
@@ -97,8 +97,11 @@ not compete with the chat app's startup. Static
 Studio files are kept in a process-local cache with ETags, so a repeat load
 revalidates with `304 Not Modified` instead of rereading the bundle. The
 hand-written Studio and website CSS/JS ship as minified `.min` assets; their
-readable source files remain alongside them. The
-conversation sidebar renders the newest 20 chats and reveals older ones in
+readable source files remain alongside them. Rebuild the Studio assets with
+`npx esbuild offgrid/web/offgrid.js --minify --outfile=offgrid/web/offgrid.min.js`
+and
+`npx esbuild offgrid/web/offgrid.css --minify --outfile=offgrid/web/offgrid.min.css`.
+The conversation sidebar renders the newest 20 chats and reveals older ones in
 batches, keeping the active chat visible. JSON API responses use gzip when the
 client accepts it, and gzip request bodies are accepted with the same 1 MB
 decompressed-size limit. A message runs through the same planner, coder, reviewer, tester and lead as `offgrid run`; custom agents

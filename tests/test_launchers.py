@@ -3346,7 +3346,85 @@ class WindowsFleetStartupTests(unittest.TestCase):
         result = self._installer("-Status")
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Not installed", result.stdout)
         self.assertIn("missing or empty", result.stdout)
+
+    def test_status_says_windows_blocked_the_check_on_access_denied(self):
+        def quote(value):
+            return "'" + str(value).replace("'", "''") + "'"
+
+        script = REPO_ROOT / "scripts" / "windows_fleet_startup.ps1"
+        command = (
+            "function Get-ScheduledTask { [CmdletBinding()] param([string]$TaskName); "
+            "$PSCmdlet.WriteError("
+            "[System.Management.Automation.ErrorRecord]::new("
+            "[System.UnauthorizedAccessException]::new('Access is denied.'), "
+            "'AccessDenied', "
+            "[System.Management.Automation.ErrorCategory]::PermissionDenied, "
+            "$null)); }; "
+            f"& {quote(script)} -Status -Root {quote(self.root)} "
+            f"-StartupFolder {quote(self.startup)} -TaskName {quote(self.task_name)}"
+        )
+        result = subprocess.run(
+            powershell_command("-Command", command),
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=90,
+        )
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Windows blocked the check", result.stdout)
+        self.assertNotIn("Not installed", result.stdout)
+
+    def test_status_says_windows_blocked_when_the_task_query_throws(self):
+        def quote(value):
+            return "'" + str(value).replace("'", "''") + "'"
+
+        script = REPO_ROOT / "scripts" / "windows_fleet_startup.ps1"
+        command = (
+            "function Get-ScheduledTask { [CmdletBinding()] param([string]$TaskName); "
+            "throw [System.UnauthorizedAccessException]::new('Access is denied.') }; "
+            f"& {quote(script)} -Status -Root {quote(self.root)} "
+            f"-StartupFolder {quote(self.startup)} -TaskName {quote(self.task_name)}"
+        )
+        result = subprocess.run(
+            powershell_command("-Command", command),
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=90,
+        )
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Windows blocked the check", result.stdout)
+        self.assertNotIn("Not installed", result.stdout)
+
+    def test_status_says_windows_blocked_when_the_shortcut_is_blocked(self):
+        def quote(value):
+            return "'" + str(value).replace("'", "''") + "'"
+
+        script = REPO_ROOT / "scripts" / "windows_fleet_startup.ps1"
+        command = (
+            "function Get-ScheduledTask { [CmdletBinding()] param([string]$TaskName); "
+            "return $null }; "
+            "function Get-ChildItem { [CmdletBinding()] param([string]$LiteralPath, "
+            "[switch]$Force); "
+            "throw [System.UnauthorizedAccessException]::new('Access is denied.') }; "
+            f"& {quote(script)} -Status -Root {quote(self.root)} "
+            f"-StartupFolder {quote(self.startup)} -TaskName {quote(self.task_name)}"
+        )
+        result = subprocess.run(
+            powershell_command("-Command", command),
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=90,
+        )
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Windows blocked the check", result.stdout)
+        self.assertNotIn("Not installed", result.stdout)
 
     def test_scripts_keep_the_token_and_start_the_peer(self):
         vbs = (REPO_ROOT / "scripts" / "windows_fleet_peer.vbs").read_text(
