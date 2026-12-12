@@ -655,19 +655,19 @@ port, path = sys.argv[1], sys.argv[2]
 try:
     with open(path, encoding="utf-8") as handle:
         key = handle.read().strip()
-        except OSError:
-            raise SystemExit(2)
-        request = urllib.request.Request(
+except OSError:
+    raise SystemExit(2)
+request = urllib.request.Request(
     "http://127.0.0.1:%s/slots" % port,
     headers={"Authorization": "Bearer " + key},
 )
 try:
     with urllib.request.urlopen(request, timeout=2) as response:
         data = json.load(response)
-        except Exception:
-            raise SystemExit(2)
-        if not isinstance(data, list):
-            raise SystemExit(2)
+except Exception:
+    raise SystemExit(2)
+if not isinstance(data, list):
+    raise SystemExit(2)
 busy = any(isinstance(item, dict) and item.get("is_processing") for item in data)
 raise SystemExit(0 if busy else 1)
 PY
