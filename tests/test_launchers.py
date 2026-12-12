@@ -3362,14 +3362,14 @@ class WindowsFleetStartupTests(unittest.TestCase):
 
 
 class TermuxHubBusyHelperTests(unittest.TestCase):
-    """The shell heredoc that checks Studio slots must be valid Python."""
+    """The shell busy helper must be valid Python."""
 
     def test_the_busy_helper_compiles(self):
         script = (REPO_ROOT / "scripts" / "termux_hub.sh").read_text(
             encoding="utf-8"
         )
         start = script.index("studio_busy() {")
-        heredoc = script.index("<<'PY'", start)
-        begin = script.index("\n", heredoc) + 1
-        end = script.index("\nPY\n", begin)
+        marker = "  busy_code='"
+        begin = script.index(marker, start) + len(marker)
+        end = script.index("'\n", begin)
         compile(script[begin:end], "termux_hub.studio_busy", "exec")
