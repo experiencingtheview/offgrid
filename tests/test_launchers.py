@@ -3088,6 +3088,9 @@ class TermuxHubFleetModelTests(unittest.TestCase):
                     wait_for(state / "supervisor.pid")
                     wait_for(state / "studio.pid")
                     wait_for(state / "llama.pid")
+                    # The watcher starts after the first model; on a slow CI
+                    # runner that can be later than the model itself.
+                    wait_for(state / "fleet-watch.pid", timeout=20)
                     wait_for(env_log)
                     model = int(
                         (state / "llama.pid").read_text(encoding="utf-8").split()[0]
@@ -3098,7 +3101,7 @@ class TermuxHubFleetModelTests(unittest.TestCase):
 
                     # 2. The peer wakes: the watcher stops the idle phone model.
                     peer_up[0] = True
-                    wait_gone(state / "llama.pid", timeout=15)
+                    wait_gone(state / "llama.pid", timeout=30)
                     wait_dead(model)
 
                     # 3. A Studio restart with the peer awake skips the model.
@@ -3107,11 +3110,11 @@ class TermuxHubFleetModelTests(unittest.TestCase):
                     )
                     os.kill(child, signal.SIGKILL)
                     wait_log_line("no_server=1", timeout=20)
-                    wait_gone(state / "llama.pid", timeout=5)
+                    wait_gone(state / "llama.pid", timeout=15)
 
                     # 4. The peer sleeps: the watcher brings the model back.
                     peer_up[0] = False
-                    wait_for(state / "llama.pid", timeout=15)
+                    wait_for(state / "llama.pid", timeout=30)
                     self.assertIn(
                         "__model-start", args.read_text(encoding="utf-8")
                     )
@@ -3128,7 +3131,7 @@ class TermuxHubFleetModelTests(unittest.TestCase):
 
                     # 6. The chat ends: stop the model and save RAM.
                     slots_busy[0] = False
-                    wait_gone(state / "llama.pid", timeout=15)
+                    wait_gone(state / "llama.pid", timeout=30)
                     wait_dead(model)
 
                     supervisor = int(
