@@ -528,9 +528,8 @@ class StudioChatRunnerTests(unittest.TestCase):
         self.assertEqual(call["tool_names"], ())
         self.assertEqual(call["messages"][-1].role, "user")
         self.assertEqual(call["messages"][-1].content, "hello")
-        self.assertTrue(
-            call["messages"][0].content.startswith("You are the local AI")
-        )
+        self.assertTrue(call["messages"][0].content.startswith("You are OffGrid"))
+        self.assertIn("witty", call["messages"][0].content)
 
         second = self.runner.run("again")
         self.assertEqual(second["content"], "reply 2")
@@ -626,6 +625,11 @@ class StudioChatRunnerTests(unittest.TestCase):
             status, _, body = request(server.port, "/v1/offgrid/info")
             self.assertEqual(status, 200)
             self.assertEqual(json.loads(body)["mode"], "chat-only")
+            status, _, body = request(server.port, "/v1/offgrid/fleet")
+            self.assertEqual(status, 200)
+            fleet = json.loads(body)
+            self.assertFalse(fleet["enabled"])
+            self.assertEqual(fleet["peers"], [])
             status, _, body = request(
                 server.port,
                 "/v1/chat/completions",
@@ -702,6 +706,46 @@ class StudioChatFleetTests(unittest.TestCase):
         self.assertIn("Computed on this phone", result["content"])
         self.assertIn("desk did not answer", result["content"])
 
+    def test_fleet_status_reports_awake_and_asleep_peers(self):
+        fleet = Fleet(self.config).load()
+        fleet.add("asleep", "http://127.0.0.1:9")
+
+        status = self.runner.fleet_status()
+
+        self.assertTrue(status["enabled"])
+        peers = {peer["name"]: peer for peer in status["peers"]}
+        self.assertTrue(peers["desk"]["awake"])
+        self.assertTrue(peers["desk"]["reachable"])
+        self.assertFalse(peers["asleep"]["awake"])
+        self.assertFalse(peers["asleep"]["reachable"])
+        self.assertTrue(status["any_awake"])
+
+    def test_fleet_status_uses_the_registry_the_hub_will_use(self):
+        self.runner._fleet_registry()
+        later = Fleet(self.config).load()
+        later.add("late", "http://127.0.0.1:9")
+
+        status = self.runner.fleet_status()
+
+        self.assertEqual([peer["name"] for peer in status["peers"]], ["desk"])
+
+    def test_the_hub_page_endpoint_reports_the_peer_state(self):
+        server = StudioServer("127.0.0.1", 0, self.runner)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            status, _, body = request(server.port, "/v1/offgrid/fleet")
+            self.assertEqual(status, 200)
+            payload = json.loads(body)
+            self.assertTrue(payload["enabled"])
+            self.assertEqual(
+                [peer["name"] for peer in payload["peers"]], ["desk"]
+            )
+            self.assertTrue(payload["peers"][0]["awake"])
+        finally:
+            server.stop()
+            thread.join(timeout=2)
+
 
 class StudioTests(unittest.TestCase):
     def setUp(self):
@@ -767,6 +811,7 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("text/css", headers["Content-Type"])
         css = body.decode("utf-8")
+        self.assertIn("offgrid-peers", css)
         self.assertIn("offgrid-skeleton-shimmer", css)
         self.assertIn("prefers-reduced-motion", css)
         self.assertIn("offgrid-home-entities", css)
@@ -882,6 +927,12 @@ class StudioTests(unittest.TestCase):
         self.assertIn('info.mode === "chat-only"', source)
         self.assertIn("setChatOnly", source)
         self.assertIn("button.hidden = chatOnly", source)
+        self.assertIn("offgrid-peers", source)
+        self.assertIn("/v1/offgrid/fleet", source)
+        self.assertIn("No peer registered.", source)
+        self.assertIn("offgrid-peers", script)
+        self.assertIn("/v1/offgrid/fleet", script)
+        self.assertIn("No peer registered.", script)
         self.assertIn("window.confirm", source)
         self.assertIn("Log out of this browser", source)
         self.assertLess(

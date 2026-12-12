@@ -42,7 +42,15 @@ class FleetScanTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def args(self, token="shared", yes=False, json_output=False, action="scan"):
+    def args(
+        self,
+        token="shared",
+        yes=False,
+        json_output=False,
+        action="scan",
+        awake=False,
+        timeout=3.0,
+    ):
         return SimpleNamespace(
             action=action,
             terms=[],
@@ -51,6 +59,8 @@ class FleetScanTests(unittest.TestCase):
             yes=yes,
             json=json_output,
             port=0,
+            awake=awake,
+            timeout=timeout,
             color=False,
             verbose=2,
             no_color=True,
@@ -113,6 +123,41 @@ class FleetScanTests(unittest.TestCase):
         code, _ = self.run_scan(interactive=False, yes=True)
         self.assertEqual(code, 0)
         self.assertEqual([peer.name for peer in self.peers()], ["desk"])
+
+    def test_awake_ping_is_silent_and_uses_the_short_timeout(self):
+        config = Config(workspace=str(self.root), color=False, verbose=0)
+        fleet = Fleet(config).load()
+        peer = fleet.add("desk", "http://192.168.1.20:8776")
+        peer.models = ("qwen2.5-coder",)
+        fleet.save()
+        output = StringIO()
+        with (
+            patch.object(Fleet, "ping", return_value=True) as ping,
+            redirect_stdout(output),
+        ):
+            code = cli.cmd_fleet(
+                self.args(action="ping", awake=True, timeout=0.5)
+            )
+        self.assertEqual(code, 0)
+        self.assertEqual(output.getvalue(), "")
+        ping.assert_called_once()
+        self.assertEqual(ping.call_args.kwargs["timeout"], 0.5)
+
+    def test_awake_ping_returns_one_when_the_peer_is_asleep(self):
+        config = Config(workspace=str(self.root), color=False, verbose=0)
+        Fleet(config).load().add("desk", "http://192.168.1.20:8776")
+        with patch.object(Fleet, "ping", return_value=False):
+            self.assertEqual(
+                cli.cmd_fleet(self.args(action="ping", awake=True)), 1
+            )
+
+    def test_awake_ping_returns_one_without_peers(self):
+        output = StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(
+                cli.cmd_fleet(self.args(action="ping", awake=True)), 1
+            )
+        self.assertEqual(output.getvalue(), "")
 
     def test_a_known_url_is_not_registered_twice(self):
         config = Config(workspace=str(self.root), color=False, verbose=0)

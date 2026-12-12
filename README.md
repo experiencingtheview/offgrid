@@ -8,9 +8,11 @@ A **free, offline, multi-agent coding team** that runs on your own machine — f
 
 One local language model, split into a small engineering team that plans the work, writes the code, reviews it, runs the tests and reports back. No account, no API key, no subscription, no telemetry, no cloud.
 
+OffGrid has a voice: witty, warm and brief. It makes a light joke when the work allows one, supports the next step without flattery, and drops the humor when a fact, a risk or a failure needs a plain sentence. The same voice runs through every agent and the chat-only hub.
+
 ```console
 $ offgrid run "add a /health endpoint to app.py and cover it with a test"
-  OffGrid  offline coding team
+  OffGrid  offline coding team  ·  dry wit, on your side
   model qwen2.5-coder-7b @ http://127.0.0.1:8080/v1
   task: add a /health endpoint to app.py and cover it with a test
 ------------------------------------------------------------------------
@@ -32,7 +34,8 @@ $ offgrid run "add a /health endpoint to app.py and cover it with a test"
         > run_command python3 -m pytest -q
         < ok 12 passed in 0.31s
 
-  Added a /health endpoint that returns {"status":"ok"}, plus a test.
+  Added a /health endpoint that returns {"status":"ok"}, plus a test — small step,
+  but now the server can tell you it is still standing.
   Files: app.py, tests/test_health.py
   Verified: python3 -m pytest -q -> 12 passed
   Nothing else needed.
@@ -419,7 +422,7 @@ To keep the phone running as a keyed hub for other devices on the same Wi-Fi, st
 sh scripts/termux_hub.sh
 ```
 
-It creates a private key under `$HOME/.offgrid/termux-hub`, binds Studio to the LAN, requests a Termux wake lock, and restarts Studio if it exits. The phone starts in chat-only mode: it serves the hub and the local AI, not the coding team or its tools. Set `OFFGRID_HUB_CHAT_ONLY=0` to run the full team on the phone. To keep the phone as the hub but run a larger model on a mini PC, run `fleet serve` there, register it with `fleet scan`, and start the hub with `OFFGRID_HUB_FLEET=1`; the phone model stays as the fallback. It also watches Android battery state and pauses Studio at 20% or when the battery is hot, then tries to resume when charged or cooler (automatic resume depends on Android keeping Termux alive during the pause), so the phone can carry a short power cut without a UPS. Use `--status` and `--stop` to manage it. This is the no-root, no-wipe path: no bootloader unlock, custom ROM, Google account, Play Store, or Google key is needed. See [Run OffGrid as a phone hub with Termux](docs/TERMUX_HUB.md) for the F-Droid/Termux setup, LAN access, key handling, always-on limits, and the checks that still have to be done on the actual phone.
+It creates a private key under `$HOME/.offgrid/termux-hub`, binds Studio to the LAN, requests a Termux wake lock, and restarts Studio if it exits. The phone starts in chat-only mode: it serves the hub and the local AI, not the coding team or its tools. Set `OFFGRID_HUB_CHAT_ONLY=0` to run the full team on the phone. To keep the phone as the hub but run a larger model on a mini PC, run `fleet serve` there, register it with `fleet scan`, and start the hub with `OFFGRID_HUB_FLEET=1`; the phone starts its model only when no peer answers, so it stays off while the peer works. It also watches Android battery state and pauses Studio at 20% or when the battery is hot, then tries to resume when charged or cooler (automatic resume depends on Android keeping Termux alive during the pause), so the phone can carry a short power cut without a UPS. Use `--status` and `--stop` to manage it. This is the no-root, no-wipe path: no bootloader unlock, custom ROM, Google account, Play Store, or Google key is needed. See [Run OffGrid as a phone hub with Termux](docs/TERMUX_HUB.md) for the F-Droid/Termux setup, LAN access, key handling, always-on limits, and the checks that still have to be done on the actual phone.
 
 For a 64-bit ARM Linux device with glibc, such as Raspberry Pi OS 64-bit or Ubuntu/Debian ARM64, use the normal Linux `OffGrid.sh` launcher. The pinned ARM64 engine does not run on 32-bit systems. iOS does not provide this Python/llama.cpp runtime; use the **Phone** button in Studio to reach a model running on another machine on your LAN.
 
@@ -804,6 +807,25 @@ offgrid run "build and test on every peer" --fleet --fleet-exec
 # manual alternative, or for a different token per machine:
 offgrid fleet add desk http://192.168.1.20:8776 --token <printed by serve>
 ```
+
+On Windows, make the peer start when the PC starts instead of keeping a window
+open. Run this in an elevated PowerShell in the OffGrid folder:
+
+```console
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows_fleet_startup.ps1 -Install
+```
+
+This registers an at-startup scheduled task that runs the hidden wrapper as
+SYSTEM, so the peer is available before anyone signs in. Without admin rights,
+`-SignIn` writes a per-user Startup shortcut instead. Both reuse the existing
+`.offgrid/fleet-token` and the saved port (`-Port <port>` if the phone's peer
+uses a custom port). The installer refuses to run if the token file is missing;
+it never makes a new token, so the phone's saved peer and token keep working.
+It starts the same `OffGrid.bat fleet serve` command and starts it again if it
+exits. Use `-Status` or `-Remove` to check or undo it; its log is
+`logs\fleet-peer.log` and does not contain the token. Keep the PC's LAN address
+stable (for example with a DHCP reservation) so the phone's saved peer address
+keeps working.
 
 `--fleet` routes each model call to the best peer that answers, ranked by its *measured* tier, RAM and VRAM. Anything that fails falls straight back to the local model, and the closing report says which machine ran what:
 
