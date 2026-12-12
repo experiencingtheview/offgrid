@@ -1282,8 +1282,8 @@ def format_recall(result: Dict[str, Any]) -> str:
             lines.append(f"     {row['url']}")
         notices = row.get("notices")
         if isinstance(notices, list) and len(notices) > 1:
-            lines.append("     All official notices:")
-            for notice in notices:
+            lines.append("     Earlier official notices:")
+            for notice in notices[1:]:
                 label = notice.get("id") or "Notice"
                 date = notice.get("date") or ""
                 url = notice.get("url") or ""

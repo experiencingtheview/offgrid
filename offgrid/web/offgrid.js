@@ -1985,9 +1985,9 @@
           }
           if (Array.isArray(row.notices) && row.notices.length > 1) {
             item +=
-              '<br><span class="offgrid-mechanic-recall-meta">All official notices:</span>' +
+              '<br><span class="offgrid-mechanic-recall-meta">Earlier official notices:</span>' +
               '<ul class="offgrid-mechanic-recall-notices">' +
-              row.notices.map((notice) => {
+              row.notices.slice(1).map((notice) => {
                 const entry = notice || {};
                 let line = "<li>";
                 if (entry.id) {

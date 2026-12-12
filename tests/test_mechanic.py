@@ -825,11 +825,18 @@ class MechanicTests(unittest.TestCase):
         self.assertIn("3 recall notices for 2 products", result["message"])
 
         formatted = format_recall(result)
-        self.assertIn("All official notices:", formatted)
+        self.assertIn("Earlier official notices:", formatted)
+        self.assertNotIn("All official notices:", formatted)
         self.assertLess(formatted.index("26407"), formatted.index("23040"))
         self.assertLess(formatted.index("23040"), formatted.index("21173"))
-        self.assertIn("https://www.cpsc.gov/Recalls/2021/Generac", formatted)
-        self.assertIn("https://www.cpsc.gov/Recalls/2023/Generac", formatted)
+        self.assertEqual(formatted.count("23040"), 1)
+        self.assertEqual(formatted.count("21173"), 1)
+        self.assertEqual(
+            formatted.count("https://www.cpsc.gov/Recalls/2023/Generac"), 1
+        )
+        self.assertEqual(
+            formatted.count("https://www.cpsc.gov/Recalls/2021/Generac"), 1
+        )
 
     def test_cpsc_keeps_same_product_name_from_different_makers_separate(self):
         item = self.mechanic.add(
