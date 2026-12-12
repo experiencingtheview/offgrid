@@ -872,6 +872,244 @@ def _cpsc_make_text(row: Dict[str, Any]) -> str:
     return _recall_token(" ".join(str(part) for part in parts if part))
 
 
+def _cpsc_query(model: str) -> Tuple[str, List[Any]]:
+    params = {"format": "json", "RecallDescription": model}
+    query_url = CPSC_RECALLS_API + "?" + urllib.parse.urlencode(params)
+    payload = _fetch_json(query_url, "www.saferproducts.gov")
+    if not isinstance(payload, list):
+        raise RecallUnavailable("CPSC returned an unexpected recall answer")
+    return query_url, payload
+
+
+def _cpsc_model_rows(
+    payload: List[Any], needle: str
+) -> List[Dict[str, Any]]:
+    rows: List[Dict[str, Any]] = []
+    for row in payload:
+        if not isinstance(row, dict):
+            continue
+        blob = _cpsc_match_text(row)
+        if needle and needle not in blob:
+            continue
+        rows.append(row)
+    return rows
+
+
+def _cpsc_make_rows(
+    rows: List[Dict[str, Any]], make_tokens: List[str]
+) -> List[Dict[str, Any]]:
+    if not make_tokens:
+        return list(rows)
+    return [
+        row
+        for row in rows
+        if any(token in _cpsc_make_text(row) for token in make_tokens)
+    ]
+
+
+_CPSC_PAREN_MODELS = re.compile(
+    r"\s*\([^)]*\bmodels?\b[^)]*\)", re.IGNORECASE
+)
+_CPSC_MODEL_TAIL = re.compile(
+    r"(?:,\s*[^,]*\bmodels?\b.*|\s+\bmodels?\b.*|"
+    r"\s+model\s+numbers?\b.*)$",
+    re.IGNORECASE,
+)
+_CPSC_ALL_MODELS = re.compile(r"^\s*all\s+models?\s+of\s+", re.IGNORECASE)
+_CPSC_REANNOUNCE_WORDS = re.compile(
+    r"\b(?:reannounces?|re-announces?|announces?|expands?|recalls?|recalled|"
+    r"additional|new|updated|update)\b",
+    re.IGNORECASE,
+)
+_CPSC_PLURAL_EXCEPTIONS = {"series", "species"}
+
+
+def _cpsc_singular(word: str) -> str:
+    """Make a product noun singular without changing short words."""
+
+    if len(word) <= 3 or word in _CPSC_PLURAL_EXCEPTIONS:
+        return word
+    if word.endswith("ies") and len(word) > 4:
+        return word[:-3] + "y"
+    if word.endswith(("ches", "shes", "xes", "zes", "sses")):
+        return word[:-2]
+    if word.endswith("s") and not word.endswith(("ss", "us", "is", "as")):
+        return word[:-1]
+    return word
+
+
+def _cpsc_product_name(value: Any) -> str:
+    """Normalize a product name for grouping reannouncements.
+
+    CPSC often adds a model list to a reannouncement, such as
+    ``Agrish Adult Portable Bed Rails, models 12014, AG-12011 and 12016``,
+    or changes a singular product noun to a plural one.  The base product
+    name is the same as the original notice.  Leading ``All models of`` is
+    also boilerplate, not part of the product name.
+    """
+
+    text = _CPSC_ALL_MODELS.sub("", str(value or ""))
+    text = _CPSC_PAREN_MODELS.sub("", text)
+    text = _CPSC_MODEL_TAIL.sub("", text)
+    words = _recall_token(text).split()
+    if words:
+        words[-1] = _cpsc_singular(words[-1])
+    return " ".join(words)
+
+
+_CPSC_MAKER_NOISE = {
+    "co",
+    "company",
+    "corp",
+    "corporation",
+    "inc",
+    "incorporated",
+    "industries",
+    "international",
+    "limited",
+    "llc",
+    "ltd",
+    "manufacturing",
+    "of",
+    "power",
+    "products",
+    "systems",
+    "the",
+}
+
+
+def _cpsc_maker_key(row: Dict[str, Any]) -> str:
+    """Use the maker name without its location or company suffix."""
+
+    makers: List[str] = []
+    for entry in row.get("Manufacturers") or []:
+        if not isinstance(entry, dict):
+            continue
+        raw = re.split(r"\s+of\s+", str(entry.get("Name") or ""), maxsplit=1)[0]
+        raw = raw.split(",")[0]
+        words = [
+            word
+            for word in _recall_token(raw).split()
+            if word not in _CPSC_MAKER_NOISE
+        ]
+        if not words:
+            words = _recall_token(entry.get("Name")).split()[:3]
+        if not words:
+            continue
+        maker = " ".join(words)
+        if maker not in makers:
+            makers.append(maker)
+    return "|".join(sorted(makers))
+
+
+def _cpsc_model_key(row: Dict[str, Any]) -> str:
+    models: List[str] = []
+    for entry in row.get("Products") or []:
+        if not isinstance(entry, dict):
+            continue
+        for field in ("Model", "ModelNumber"):
+            model = _recall_token(entry.get(field))
+            if model and model not in models:
+                models.append(model)
+    return "|".join(sorted(models))
+
+
+def _cpsc_product_key(row: Dict[str, Any]) -> str:
+    names: List[str] = []
+    for entry in row.get("Products") or []:
+        if not isinstance(entry, dict):
+            continue
+        name = _cpsc_product_name(entry.get("Name") or entry.get("Description"))
+        if name and name not in names:
+            names.append(name)
+    maker = _cpsc_maker_key(row)
+    model = _cpsc_model_key(row)
+    if names:
+        return (
+            "product:"
+            + "|".join(sorted(names))
+            + "|model:"
+            + model
+            + "|maker:"
+            + maker
+        )
+    title = _CPSC_REANNOUNCE_WORDS.sub(" ", str(row.get("Title") or ""))
+    return (
+        "title:"
+        + _recall_token(title).strip()
+        + "|model:"
+        + model
+        + "|maker:"
+        + maker
+    )
+
+
+def _cpsc_row_sort_key(row: Dict[str, Any]) -> Tuple[str, str]:
+    return (
+        _clean(row.get("RecallDate"), 10),
+        _clean(row.get("RecallNumber"), 40),
+    )
+
+
+def _cpsc_notice(row: Dict[str, Any]) -> Dict[str, str]:
+    return {
+        "id": _clean(row.get("RecallNumber"), 40),
+        "date": _clean(row.get("RecallDate"), 10),
+        "title": _clean(row.get("Title"), 180),
+        "url": _safe_cpsc_url(row.get("URL")),
+    }
+
+
+def _cpsc_groups(
+    rows: List[Dict[str, Any]],
+) -> List[List[Dict[str, Any]]]:
+    """Group notices for the same product, newest notice first."""
+
+    groups: Dict[str, List[Dict[str, Any]]] = {}
+    for row in rows:
+        groups.setdefault(_cpsc_product_key(row), []).append(row)
+    ordered: List[List[Dict[str, Any]]] = []
+    for group in groups.values():
+        group.sort(key=_cpsc_row_sort_key, reverse=True)
+        ordered.append(group)
+    ordered.sort(key=lambda group: _cpsc_row_sort_key(group[0]), reverse=True)
+    return ordered
+
+
+def _cpsc_result(notices: List[Dict[str, Any]]) -> Dict[str, Any]:
+    row = notices[0]
+    products = [
+        _clean(entry.get("Name") or entry.get("Description"), 120)
+        for entry in (row.get("Products") or [])
+        if isinstance(entry, dict) and (entry.get("Name") or entry.get("Description"))
+    ]
+    hazards = [
+        _clean(entry.get("Name"), 160)
+        for entry in (row.get("Hazards") or [])
+        if isinstance(entry, dict) and entry.get("Name")
+    ]
+    remedies = [
+        _clean(entry.get("Name"), 160)
+        for entry in (row.get("Remedies") or [])
+        if isinstance(entry, dict) and entry.get("Name")
+    ]
+    return {
+        "agency": "CPSC",
+        "id": _clean(row.get("RecallNumber"), 40),
+        "title": _clean(row.get("Title"), 180)
+        or (products[0] if products else "CPSC recall"),
+        "component": "",
+        "date": _clean(row.get("RecallDate"), 10),
+        "summary": _clean(row.get("Description"), 700),
+        "consequence": hazards[0] if hazards else "",
+        "remedy": remedies[0] if remedies else "",
+        "url": _safe_cpsc_url(row.get("URL")),
+        "urgent": False,
+        "urgent_note": "",
+        "notices": [_cpsc_notice(notice) for notice in notices],
+    }
+
+
 def _cpsc_recalls(equipment: Dict[str, Any]) -> Dict[str, Any]:
     model = equipment.get("model") or ""
     make = equipment.get("make") or ""
@@ -880,68 +1118,25 @@ def _cpsc_recalls(equipment: Dict[str, Any]) -> Dict[str, Any]:
     # CPSC's Manufacturer filter drops some OEM and rebrand records: a
     # dehumidifier sold as General Electric can be listed only under LG.  Send
     # the model alone and keep the brand check on this computer.
-    params = {"format": "json", "RecallDescription": model}
-    query_url = CPSC_RECALLS_API + "?" + urllib.parse.urlencode(params)
-    payload = _fetch_json(query_url, "www.saferproducts.gov")
-    if not isinstance(payload, list):
-        raise RecallUnavailable("CPSC returned an unexpected recall answer")
+    query_url, payload = _cpsc_query(model)
     needle = _recall_token(model)
     make_tokens = _cpsc_brand_tokens(make) if make else []
-    matched: List[Dict[str, Any]] = []
-    for row in payload:
-        if not isinstance(row, dict):
-            continue
-        blob = _cpsc_match_text(row)
-        if needle and needle not in blob:
-            continue
-        if make_tokens and not any(
-            token in _cpsc_make_text(row) for token in make_tokens
-        ):
-            continue
-        matched.append(row)
-    matched.sort(key=lambda row: str(row.get("RecallDate") or ""), reverse=True)
-    results: List[Dict[str, Any]] = []
-    for row in matched[:RECALL_RESULT_LIMIT]:
-        products = [
-            _clean(entry.get("Name") or entry.get("Description"), 120)
-            for entry in (row.get("Products") or [])
-            if isinstance(entry, dict) and (entry.get("Name") or entry.get("Description"))
-        ]
-        hazards = [
-            _clean(entry.get("Name"), 160)
-            for entry in (row.get("Hazards") or [])
-            if isinstance(entry, dict) and entry.get("Name")
-        ]
-        remedies = [
-            _clean(entry.get("Name"), 160)
-            for entry in (row.get("Remedies") or [])
-            if isinstance(entry, dict) and entry.get("Name")
-        ]
-        results.append(
-            {
-                "agency": "CPSC",
-                "id": _clean(row.get("RecallNumber"), 40),
-                "title": _clean(row.get("Title"), 180)
-                or (products[0] if products else "CPSC recall"),
-                "component": "",
-                "date": _clean(row.get("RecallDate"), 10),
-                "summary": _clean(row.get("Description"), 700),
-                "consequence": hazards[0] if hazards else "",
-                "remedy": remedies[0] if remedies else "",
-                "url": _safe_cpsc_url(row.get("URL")),
-                "urgent": False,
-                "urgent_note": "",
-            }
-        )
-    count = len(matched)
+    matched = _cpsc_make_rows(_cpsc_model_rows(payload, needle), make_tokens)
+    groups = _cpsc_groups(matched)
+    results = [_cpsc_result(group) for group in groups]
+    count = len(groups)
+    notice_count = len(matched)
     subject = "this make and model" if make else "this model"
     if count:
-        message = f"CPSC returned {count} recall(s) that name {subject}."
-        if len(results) < count:
-            message += f" Showing the first {len(results)}."
+        notice_word = "notice" if notice_count == 1 else "notices"
+        product_word = "product" if count == 1 else "products"
+        message = (
+            f"CPSC returned {notice_count} recall {notice_word} for "
+            f"{count} {product_word} matching {subject}."
+        )
     else:
         message = (
-            f"CPSC returned no recall that names {subject}. The CPSC "
+            f"CPSC returned no recall that matches {subject}. The CPSC "
             "database may not list every recall; check the official page."
         )
     return {
@@ -952,6 +1147,7 @@ def _cpsc_recalls(equipment: Dict[str, Any]) -> Dict[str, Any]:
             "url": query_url,
         },
         "count": count,
+        "notice_count": notice_count,
         "results": results,
         "message": message,
     }
@@ -1047,6 +1243,19 @@ def format_recall(result: Dict[str, Any]) -> str:
             lines.append(f"     Remedy: {row['remedy']}")
         if row.get("url"):
             lines.append(f"     {row['url']}")
+        notices = row.get("notices")
+        if isinstance(notices, list) and len(notices) > 1:
+            lines.append("     All official notices:")
+            for notice in notices:
+                label = notice.get("id") or "Notice"
+                date = notice.get("date") or ""
+                url = notice.get("url") or ""
+                line = f"       - {label}"
+                if date:
+                    line += f" ({date})"
+                if url:
+                    line += f": {url}"
+                lines.append(line)
     links = result.get("links") or []
     if links:
         lines.extend(["", "OFFICIAL LINKS:"])

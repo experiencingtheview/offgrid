@@ -121,7 +121,7 @@ const makeRecallElement = (fields = {}) => {
   return element;
 };
 
-async function runRecall(source) {
+async function runRecall(source, recallPayload = null) {
   const panel = makeRecallElement({ hidden: true });
   panel.setAttribute("hidden", "");
   const toggle = makeRecallElement();
@@ -167,7 +167,7 @@ async function runRecall(source) {
       },
     ],
   };
-  const recall = {
+  const recall = recallPayload || {
     agency: "NHTSA",
     online: true,
     sent: true,
@@ -261,6 +261,85 @@ async function checkRecallWarning(source) {
   );
 }
 
+async function checkCpscGroupedRecall(source) {
+  const { resultBox } = await runRecall(source, {
+    agency: "CPSC",
+    online: true,
+    sent: true,
+    checked_at: "2026-12-12T00:00:00+00:00",
+    message:
+      "CPSC returned 3 recall notices for 2 products matching this make and model.",
+    count: 2,
+    notice_count: 3,
+    results: [
+      {
+        agency: "CPSC",
+        id: "26407",
+        title: "Generac Power Systems Recalls Portable Generators",
+        date: "2026-04-16",
+        url: "https://www.cpsc.gov/Recalls/2026/Generac",
+        notices: [
+          {
+            id: "26407",
+            date: "2026-04-16",
+            title: "Generac Power Systems Recalls Portable Generators",
+            url: "https://www.cpsc.gov/Recalls/2026/Generac",
+          },
+        ],
+      },
+      {
+        agency: "CPSC",
+        id: "23040",
+        title: "CPSC Reannounces Recall of Generac Portable Generators",
+        date: "2022-11-10",
+        url: "https://www.cpsc.gov/Recalls/2023/Generac",
+        notices: [
+          {
+            id: "23040",
+            date: "2022-11-10",
+            title: "CPSC Reannounces Recall of Generac Portable Generators",
+            url: "https://www.cpsc.gov/Recalls/2023/Generac",
+          },
+          {
+            id: "21173",
+            date: "2021-07-29",
+            title: "Generac Recalls Portable Generators",
+            url: "https://www.cpsc.gov/Recalls/2021/Generac",
+          },
+        ],
+      },
+    ],
+    query: {
+      summary: "Generac GP6500",
+      url: "https://www.saferproducts.gov/RestWebServices/Recall?format=json&RecallDescription=GP6500",
+    },
+    links: [],
+    notice: "This check uses public recall data.",
+  });
+  assert.equal(resultBox.hidden, false, "the CPSC result is visible");
+  const html = resultBox.innerHTML;
+  assert.match(html, /offgrid-mechanic-recall-notices/);
+  assert.match(html, /All official notices:/);
+  assert.match(html, /23040/);
+  assert.match(html, /21173/);
+  assert.match(
+    html,
+    /href="https:\/\/www\.cpsc\.gov\/Recalls\/2023\/Generac"/,
+  );
+  assert.match(
+    html,
+    /href="https:\/\/www\.cpsc\.gov\/Recalls\/2021\/Generac"/,
+  );
+  assert.ok(
+    html.indexOf("26407") < html.indexOf("23040"),
+    "the newest product is first",
+  );
+  assert.ok(
+    html.indexOf("23040") < html.indexOf("21173"),
+    "the newest notice in a product group is first",
+  );
+}
+
 async function checkPeerStates(source) {
   const noModel = await runPanel(
     source,
@@ -334,6 +413,7 @@ for (const [file, source] of sources) {
     await checkPeerStates(source);
     await checkAllCampaignsLink(source);
     await checkRecallWarning(source);
+    await checkCpscGroupedRecall(source);
   } catch (error) {
     error.message = `${file}: ${error.message}`;
     throw error;
