@@ -88,6 +88,8 @@ jobs:
           "$RV_HUB_BROWSER" --version
           "$RV_HUB_NGINX" -v
           openssl version
+      - name: Run the Studio recall browser test
+        run: node --test tests/studio_recall_browser.test.mjs
       - name: Run the RV hub suite
         working-directory: rv-hub
         # One test file at a time: parallel headless Chrome starts can fail to
