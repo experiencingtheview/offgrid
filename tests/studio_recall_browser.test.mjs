@@ -22,8 +22,6 @@ const CONTENT_TYPES = {
   ".webmanifest": "application/manifest+json",
 };
 
-const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
 const snapshot = {
   online_allowed: true,
   equipment: [
@@ -130,6 +128,10 @@ async function serveStatic(pathname, response) {
 
 async function startStudioServer() {
   const requests = [];
+  let releaseFirst;
+  const firstGate = new Promise((resolve) => {
+    releaseFirst = resolve;
+  });
   const server = createServer(async (request, response) => {
     const url = new URL(request.url || "/", "http://127.0.0.1");
     try {
@@ -143,7 +145,7 @@ async function startStudioServer() {
       ) {
         const body = await readJson(request);
         requests.push(body);
-        await delay(350);
+        if (requests.length === 1) await firstGate;
         sendJson(response, recallResult(body));
         return;
       }
@@ -203,14 +205,25 @@ async function startStudioServer() {
     reset() {
       requests.length = 0;
     },
-    close: () => new Promise((resolve) => server.close(resolve)),
+    releaseFirst,
+    close() {
+      releaseFirst();
+      return new Promise((resolve) => server.close(resolve));
+    },
   };
 }
 
 const browserPath = await findBrowser();
-const skip = !browserPath
+const browserMissing = !browserPath;
+const webSocketMissing = typeof WebSocket !== "function";
+if (process.env.CI && (browserMissing || webSocketMissing)) {
+  throw new Error(
+    "CI needs Chrome or Edge and Node with built-in WebSocket support"
+  );
+}
+const skip = browserMissing
   ? "no Edge or Chrome installation found"
-  : typeof WebSocket !== "function"
+  : webSocketMissing
     ? "Node with built-in WebSocket support is required"
     : false;
 
@@ -372,6 +385,7 @@ test(
         "Send is disabled while a check runs",
       );
       await setTarget("eq-2");
+      studio.releaseFirst();
       await waitFor("the stale response to be read", async () => {
         return (await probe()).jsonReads === 1;
       });
