@@ -577,7 +577,12 @@ class StudioRunner:
         return self._mechanic_tool
 
     def mechanic_status(self) -> Dict[str, Any]:
-        return self._mechanic().snapshot()
+        snapshot = self._mechanic().snapshot()
+        snapshot["online_allowed"] = not (
+            getattr(self.config, "offline", False)
+            or getattr(self.config, "network", "allow") == "deny"
+        )
+        return snapshot
 
     def mechanic_add(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         item = self._mechanic().add(payload)
@@ -589,6 +594,15 @@ class StudioRunner:
 
     def mechanic_diagnose(self, ident: Any, symptom: Any) -> Dict[str, Any]:
         return self._mechanic().diagnose(str(ident or ""), symptom)
+
+    def mechanic_recalls(self, ident: Any, consent: bool = False) -> Dict[str, Any]:
+        allowed = not (
+            getattr(self.config, "offline", False)
+            or getattr(self.config, "network", "allow") == "deny"
+        )
+        return self._mechanic().check_recalls(
+            str(ident or ""), consent=consent is True, allow_network=allowed
+        )
 
     def mechanic_train(self, accept: bool = False) -> Dict[str, Any]:
         if not getattr(self.config, "memory", True):
@@ -2183,6 +2197,36 @@ class StudioServer:
             except Exception as exc:  # noqa: BLE001 - browser needs a readable error
                 action = "start" if path.endswith("/pair") else "stop"
                 self._send_error(handler, 500, f"phone access could not {action}: {exc}")
+                return
+            self._send_json(handler, 200, result)
+            return
+        if path == "/v1/offgrid/mechanic/recalls":
+            if not self._require_auth(handler):
+                return
+            body = self._read_json(handler)
+            if body is None:
+                return
+            if body.get("consent") is not True:
+                self._send_error(
+                    handler,
+                    400,
+                    "an online recall check needs consent=true; no data was sent",
+                )
+                return
+            if self.runner is None or not hasattr(self.runner, "mechanic_recalls"):
+                self._send_error(
+                    handler, 503, "online recall checks are not available in this Studio"
+                )
+                return
+            try:
+                result = self.runner.mechanic_recalls(
+                    body.get("id"), body.get("consent")
+                )
+            except MechanicError as exc:
+                self._send_error(handler, 400, str(exc))
+                return
+            except Exception as exc:  # noqa: BLE001 - browser needs a readable error
+                self._send_error(handler, 500, f"recall check stopped: {exc}")
                 return
             self._send_json(handler, 200, result)
             return

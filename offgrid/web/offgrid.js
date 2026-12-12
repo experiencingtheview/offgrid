@@ -77,6 +77,20 @@
   const mechanicMake = document.getElementById("offgrid-mechanic-make");
   const mechanicModel = document.getElementById("offgrid-mechanic-model");
   const mechanicVin = document.getElementById("offgrid-mechanic-vin");
+  const mechanicRecall = document.getElementById("offgrid-mechanic-recall");
+  const mechanicRecallConsent = document.getElementById(
+    "offgrid-mechanic-recall-consent"
+  );
+  const mechanicRecallConsentText = document.getElementById(
+    "offgrid-mechanic-recall-consent-text"
+  );
+  const mechanicRecallAgree = document.getElementById("offgrid-mechanic-recall-agree");
+  const mechanicRecallSend = document.getElementById("offgrid-mechanic-recall-send");
+  const mechanicRecallCancel = document.getElementById("offgrid-mechanic-recall-cancel");
+  const mechanicRecallResult = document.getElementById(
+    "offgrid-mechanic-recall-result"
+  );
+  let mechanicOnlineAllowed = true;
   const mechanicSerial = document.getElementById("offgrid-mechanic-serial");
   const mechanicManual = document.getElementById("offgrid-mechanic-manual");
   const mechanicNotes = document.getElementById("offgrid-mechanic-notes");
@@ -455,19 +469,24 @@
         '<p class="offgrid-training-empty">No pending training lessons.</p>';
       return;
     }
-    const rows = items.map((item) =>
-      '<article class="offgrid-training-lesson">' +
-      '<div class="offgrid-training-lesson-meta"><span>' +
-      escape(item.kind || "lesson") + "</span><span>" +
-      escape(item.source || "") + "</span></div>" +
-      "<p>" + escape(item.text || "") + "</p>" +
-      '<div class="offgrid-training-lesson-actions">' +
-      '<button type="button" data-training-lesson="' + escape(item.id) +
-      '" data-training-action="accept">Accept</button>' +
-      '<button type="button" class="offgrid-secondary" data-training-lesson="' +
-      escape(item.id) + '" data-training-action="reject">Reject</button>' +
-      "</div></article>"
-    ).join("");
+    const rows = items.map((item) => {
+      const source = item.url
+        ? '<a href="' + escape(item.url) + '" target="_blank" rel="noreferrer"' +
+          (item.title ? ' title="' + escape(item.title) + '"' : "") + ">" +
+          escape(item.source || "source") + "</a>"
+        : escape(item.source || "");
+      return '<article class="offgrid-training-lesson">' +
+        '<div class="offgrid-training-lesson-meta"><span>' +
+        escape(item.kind || "lesson") + "</span><span>" +
+        source + "</span></div>" +
+        "<p>" + escape(item.text || "") + "</p>" +
+        '<div class="offgrid-training-lesson-actions">' +
+        '<button type="button" data-training-lesson="' + escape(item.id) +
+        '" data-training-action="accept">Accept</button>' +
+        '<button type="button" class="offgrid-secondary" data-training-lesson="' +
+        escape(item.id) + '" data-training-action="reject">Reject</button>' +
+        "</div></article>";
+    }).join("");
     trainingLessons.innerHTML =
       '<div class="offgrid-training-section-head"><strong>Pending lessons</strong><span>' +
       items.length + " waiting for review</span></div>" + rows;
@@ -515,8 +534,17 @@
     const warnings = Array.isArray(payload.config_warnings)
       ? payload.config_warnings
       : [];
+    const pending = Array.isArray(payload.pending) ? payload.pending : [];
     setTrainingError(warnings.join(" "));
-    setTrainingNote(payload.message || "");
+    let setupNote = payload.config_notice || "";
+    if (setupNote && pending.length) {
+      setupNote += " Pending lessons can still be reviewed here.";
+    } else if (setupNote) {
+      setupNote += " Save the form above to run it.";
+    }
+    setTrainingNote(
+      [payload.message || "", setupNote].filter(Boolean).join(" ")
+    );
     renderTrainingLast(
       payload.last,
       payload.comparison || (payload.last && payload.last.comparison),
@@ -1855,9 +1883,186 @@
       escape(label) + "</a>";
   };
 
+  const mechanicSelected = () =>
+    mechanicItems.find((item) => mechanicTarget && item.id === mechanicTarget.value) ||
+    null;
+
+  let mechanicRecallAttempt = 0;
+  let mechanicRecallChecking = false;
+
+  const resetMechanicRecall = () => {
+    mechanicRecallAttempt += 1;
+    mechanicRecallChecking = false;
+    if (mechanicRecallConsent) mechanicRecallConsent.setAttribute("hidden", "");
+    if (mechanicRecallResult) {
+      mechanicRecallResult.innerHTML = "";
+      mechanicRecallResult.setAttribute("hidden", "");
+    }
+    if (mechanicRecallAgree) mechanicRecallAgree.checked = false;
+    if (mechanicRecallSend) {
+      busy(mechanicRecallSend, false);
+      mechanicRecallSend.disabled = true;
+    }
+    if (mechanicRecallCancel) mechanicRecallCancel.disabled = false;
+    if (mechanicRecall) mechanicRecall.disabled = false;
+  };
+
+  const renderRecallResult = (result) => {
+    if (!mechanicRecallResult) return;
+    const data = result || {};
+    const rows = Array.isArray(data.results) ? data.results : [];
+    const links = Array.isArray(data.links) ? data.links : [];
+    let html =
+      "<h4>Official recall check" +
+      (data.agency ? " — " + escape(data.agency) : "") +
+      "</h4>" +
+      '<p class="offgrid-mechanic-recall-meta">' +
+      escape(data.online ? "Online result" : "No online result") +
+      (data.checked_at
+        ? (data.online ? " · checked " : " · attempted ") +
+          escape(data.checked_at)
+        : "") +
+      "</p>" +
+      "<p>" + escape(data.message || "No online result.") + "</p>";
+    if (data.sent === false) {
+      html +=
+        '<p class="offgrid-mechanic-recall-meta">No data was sent.</p>';
+    }
+    if (rows.length) {
+      html +=
+        '<ul class="offgrid-mechanic-recall-results">' +
+        rows.map((row) => {
+          let item = "<li>";
+          if (row.urgent_note) {
+            item +=
+              '<strong class="offgrid-mechanic-recall-urgent">' +
+              escape(row.urgent_note) +
+              "</strong><br>";
+          }
+          item +=
+            "<strong>" + escape(row.id || "Recall") + "</strong> — " +
+            escape(row.title || "");
+          if (row.date) {
+            item += ' <span class="offgrid-mechanic-recall-meta">(' +
+              escape(row.date) + ")</span>";
+          }
+          if (row.summary) item += "<br>" + escape(row.summary);
+          if (row.consequence) {
+            item += "<br><em>Risk:</em> " + escape(row.consequence);
+          }
+          if (row.remedy) {
+            item += "<br><em>Remedy:</em> " + escape(row.remedy);
+          }
+          if (row.url) {
+            item += "<br>" + mechanicLink(row.url, "Official notice");
+          }
+          return item + "</li>";
+        }).join("") +
+        "</ul>";
+    }
+    if (data.query && data.query.url) {
+      html +=
+        '<p class="offgrid-mechanic-recall-meta">Source: ' +
+        mechanicLink(data.query.url, data.agency + " query") +
+        "</p>";
+    }
+    if (links.length) {
+      html +=
+        '<p><strong>Official links</strong></p><ul class="offgrid-mechanic-recall-links">' +
+        links.map((row) =>
+          "<li>" + mechanicLink(row.url, row.label) + "</li>"
+        ).join("") +
+        "</ul>";
+    }
+    html +=
+      '<p class="offgrid-mechanic-recall-meta">' +
+      escape(
+        data.notice ||
+          "This check uses public recall data. Confirm the result on the official page."
+      ) +
+      "</p>";
+    mechanicRecallResult.innerHTML = html;
+    mechanicRecallResult.removeAttribute("hidden");
+  };
+
+  const showMechanicRecallLinks = () => {
+    const item = mechanicSelected();
+    if (!item) {
+      setMechanicError("Add or choose an equipment item first.");
+      return;
+    }
+    setMechanicError("");
+    resetMechanicRecall();
+    const info = item.recall || {};
+    renderRecallResult({
+      equipment: item,
+      agency: info.agency || "",
+      online: false,
+      sent: false,
+      message: "Online checks are off. Use these official links.",
+      links: Array.isArray(info.links) ? info.links : [],
+      results: [],
+      notice:
+        "No fields were sent. Serial numbers, notes and the manual link are not sent. Results are not saved.",
+    });
+  };
+
+  const showMechanicRecallConsent = () => {
+    const item = mechanicSelected();
+    if (!item) {
+      setMechanicError("Add or choose an equipment item first.");
+      return;
+    }
+    setMechanicError("");
+    resetMechanicRecall();
+    const info = item.recall || {};
+    if (!info.ready) {
+      renderRecallResult({
+        equipment: item,
+        agency: info.agency || "",
+        online: false,
+        sent: false,
+        message: info.reason || "Add the model number or VIN before checking.",
+        links: Array.isArray(info.links) ? info.links : [],
+        results: [],
+        notice: "No data was sent. Add the missing details, then try again.",
+      });
+      return;
+    }
+    const fields = (Array.isArray(info.fields) ? info.fields : []).join(", ");
+    if (mechanicRecallConsentText) {
+      setText(
+        mechanicRecallConsentText,
+        "This one-time check sends " +
+          (fields || "the saved identifiers") +
+          (info.summary ? " (" + info.summary + ")" : "") +
+          " to " +
+          (info.agency || "the official agency") +
+          ". " +
+          (info.consent_note || "") +
+          " It does not send the serial number, notes or manual link. OffGrid does not save the result."
+      );
+    }
+    if (mechanicRecallAgree) mechanicRecallAgree.checked = false;
+    if (mechanicRecallSend) mechanicRecallSend.disabled = true;
+    if (mechanicRecallConsent) mechanicRecallConsent.removeAttribute("hidden");
+  };
+
   const renderMechanic = (snapshot) => {
     if (!mechanicPanel) return;
     mechanicItems = Array.isArray(snapshot.equipment) ? snapshot.equipment : [];
+    mechanicOnlineAllowed = snapshot.online_allowed !== false;
+    if (mechanicRecall) {
+      mechanicRecall.disabled = false;
+      setText(
+        mechanicRecall,
+        mechanicOnlineAllowed ? "Check official recalls online" : "Show official recall links"
+      );
+      mechanicRecall.title = mechanicOnlineAllowed
+        ? "Ask for consent before sending recall fields"
+        : "Online checks are off; show the official links without sending data";
+    }
+    resetMechanicRecall();
     setMechanicStatus(
       mechanicItems.length ? mechanicItems.length + " saved" : "none saved"
     );
@@ -1956,6 +2161,10 @@
         escape(step.detail) + "</li>"
       ).join("") + "</ol>" +
       (plan.manual ? '<p><strong>Manual:</strong> ' + mechanicLink(plan.manual, plan.manual) + "</p>" : "") +
+      (plan.manual_note
+        ? '<p class="offgrid-mechanic-manual-note">' +
+          escape(plan.manual_note) + "</p>"
+        : "") +
       (references.length
         ? "<h4>Official lookups</h4><ul>" + references.map((item) =>
             "<li>" + mechanicLink(item.url, item.label) + "</li>"
@@ -1991,7 +2200,7 @@
       }
     } catch (error) {
       if (mechanicTrainStatus) setText(mechanicTrainStatus, "");
-      setMechanicError(error.message || "The mechanics lessons could not be loaded.");
+      setMechanicError(error.message || "The mechanic lessons could not be loaded.");
     } finally {
       busy(mechanicTrain, false);
     }
@@ -2136,7 +2345,78 @@
     mechanicTrain.addEventListener("click", trainMechanic);
   }
 
+  if (mechanicRecall) {
+    mechanicRecall.addEventListener("click", () => {
+      if (!mechanicOnlineAllowed) {
+        showMechanicRecallLinks();
+        return;
+      }
+      showMechanicRecallConsent();
+    });
+  }
+
+  if (mechanicRecallAgree) {
+    mechanicRecallAgree.addEventListener("change", () => {
+      if (mechanicRecallSend) {
+        mechanicRecallSend.disabled =
+          mechanicRecallChecking || !mechanicRecallAgree.checked;
+      }
+    });
+  }
+
+  if (mechanicRecallCancel) {
+    mechanicRecallCancel.addEventListener("click", resetMechanicRecall);
+  }
+
+  if (mechanicRecallSend) {
+    mechanicRecallSend.addEventListener("click", async () => {
+      const item = mechanicSelected();
+      if (!item) {
+        setMechanicError("Add or choose an equipment item first.");
+        return;
+      }
+      if (!mechanicRecallAgree || !mechanicRecallAgree.checked) return;
+      if (mechanicRecallChecking) return;
+      const requestedId = item.id;
+      const attempt = ++mechanicRecallAttempt;
+      const stale = () =>
+        attempt !== mechanicRecallAttempt ||
+        !mechanicTarget ||
+        mechanicTarget.value !== requestedId;
+      mechanicRecallChecking = true;
+      setMechanicError("");
+      if (mechanicRecallCancel) mechanicRecallCancel.disabled = true;
+      if (mechanicRecall) mechanicRecall.disabled = true;
+      busy(mechanicRecallSend, true, "Checking…");
+      try {
+        const result = await postJson("/v1/offgrid/mechanic/recalls", {
+          id: requestedId,
+          consent: true,
+        });
+        if (stale()) return;
+        mechanicRecallChecking = false;
+        if (mechanicRecallAgree) mechanicRecallAgree.checked = false;
+        if (mechanicRecallConsent) mechanicRecallConsent.setAttribute("hidden", "");
+        renderRecallResult(result);
+      } catch (error) {
+        if (stale()) return;
+        mechanicRecallChecking = false;
+        setMechanicError(error.message || "The recall check could not finish.");
+      } finally {
+        if (attempt !== mechanicRecallAttempt) return;
+        mechanicRecallChecking = false;
+        if (mechanicRecallCancel) mechanicRecallCancel.disabled = false;
+        if (mechanicRecall) mechanicRecall.disabled = false;
+        busy(mechanicRecallSend, false);
+        mechanicRecallSend.disabled = !(mechanicRecallAgree && mechanicRecallAgree.checked);
+      }
+    });
+  }
+
   if (mechanicTarget) {
-    mechanicTarget.addEventListener("change", clearMechanicPlan);
+    mechanicTarget.addEventListener("change", () => {
+      clearMechanicPlan();
+      resetMechanicRecall();
+    });
   }
 })();

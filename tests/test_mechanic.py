@@ -6,10 +6,15 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from offgrid.mechanic import (
     Mechanic,
     MechanicError,
+    RecallUnavailable,
+    _NoRedirect,
+    _fetch_json,
+    _recall_flag,
     format_equipment,
     format_plan,
     manual_sources,
@@ -175,6 +180,12 @@ class MechanicTests(unittest.TestCase):
         self.assertIn("lg.com", urls)
         self.assertNotIn("whirlpool.com", urls)
 
+        leak = self.mechanic.diagnose(item["id"], "refrigerator leaking water")
+        leak_text = " ".join(
+            step["title"] + " " + step["detail"] for step in leak["steps"]
+        ).lower()
+        self.assertIn("record where the water appears", leak_text)
+
     def test_unknown_make_does_not_get_another_makes_manual(self):
         vehicle_urls = " ".join(
             row["url"] for row in manual_sources("vehicle", "Dodge")
@@ -256,6 +267,539 @@ class MechanicTests(unittest.TestCase):
         self.assertEqual(first["id"], "shop-fan")
         self.assertEqual(second["id"], "shop-fan-2")
         self.assertEqual(self.mechanic.snapshot()["count"], 2)
+    def test_make_with_extra_words_still_finds_the_make_page(self):
+        urls = " ".join(
+            row["url"] for row in manual_sources("vehicle", "Ford F-150")
+        )
+        self.assertIn("ford.com", urls)
+        self.assertNotIn("toyota.com", urls)
+
+    def test_unknown_make_gets_a_manual_note(self):
+        item = self.mechanic.add(
+            {"name": "Water Heater", "kind": "appliance", "make": "Rheem"}
+        )
+        plan = self.mechanic.diagnose(item["id"], "no hot water")
+
+        self.assertIn("manual link", plan["manual_note"].lower())
+        self.assertIn("MANUAL LOOKUP", format_plan(plan))
+
+        known = self.mechanic.add(
+            {"name": "Kitchen Fridge", "kind": "appliance", "make": "LG"}
+        )
+        known_plan = self.mechanic.diagnose(known["id"], "not cooling")
+        self.assertEqual(known_plan["manual_note"], "")
+
+    def test_water_heater_symptoms_route_to_the_right_plan(self):
+        item = self.mechanic.add(
+            {"name": "Water Heater", "kind": "appliance", "make": "Rheem"}
+        )
+
+        no_hot_water = self.mechanic.diagnose(item["id"], "no hot water")
+        text = " ".join(
+            step["title"] + " " + step["detail"] for step in no_hot_water["steps"]
+        ).lower()
+        self.assertIn("check power at the outlet", text)
+        self.assertNotIn("record where the water appears", text)
+
+        not_warming = self.mechanic.diagnose(item["id"], "water is not warming")
+        warming_text = " ".join(
+            step["title"] + " " + step["detail"] for step in not_warming["steps"]
+        ).lower()
+        self.assertNotIn("check the door seal", warming_text)
+
+        leaking = self.mechanic.diagnose(item["id"], "water on the floor")
+        leak_text = " ".join(
+            step["title"] + " " + step["detail"] for step in leaking["steps"]
+        ).lower()
+        self.assertIn("record where the water appears", leak_text)
+
+    def test_recall_network_guard_caps_the_answer_size(self):
+        class FakeResponse:
+            status = 200
+
+            def read(self, _size):
+                return b"x" * 11
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+        class FakeOpener:
+            def open(self, _request, timeout):
+                self.timeout = timeout
+                return FakeResponse()
+
+        with patch("offgrid.mechanic.RECALL_MAX_BYTES", 10), patch(
+            "offgrid.mechanic._RECALL_OPENER", FakeOpener()
+        ):
+            with self.assertRaisesRegex(RecallUnavailable, "too large"):
+                _fetch_json(
+                    "https://api.nhtsa.gov/recalls", "api.nhtsa.gov"
+                )
+
+    def test_recall_flag_treats_string_false_as_false(self):
+        for value in (True, 1, "true", "YES", "1"):
+            self.assertTrue(_recall_flag(value), value)
+        for value in (False, 0, None, "", "false", "no", "0", "2"):
+            self.assertFalse(_recall_flag(value), value)
+
+    def test_recall_network_guard_rejects_other_hosts_and_redirects(self):
+        with self.assertRaisesRegex(RecallUnavailable, "not allowed"):
+            _fetch_json("http://api.nhtsa.gov/recalls", "api.nhtsa.gov")
+        with self.assertRaisesRegex(RecallUnavailable, "not allowed"):
+            _fetch_json("https://evil.example/recalls", "api.nhtsa.gov")
+        with self.assertRaisesRegex(RecallUnavailable, "redirect"):
+            _NoRedirect().redirect_request(
+                None, None, 302, "Found", {}, "https://evil.example/recalls"
+            )
+
+    def test_online_recall_needs_explicit_consent(self):
+        item = self.mechanic.add(
+            {
+                "name": "Work Truck",
+                "kind": "vehicle",
+                "year": "2021",
+                "make": "Ford",
+                "model": "F-150",
+            }
+        )
+
+        with patch("offgrid.mechanic._fetch_json") as fetch:
+            with self.assertRaisesRegex(MechanicError, "consent"):
+                self.mechanic.check_recalls(
+                    item["id"], consent=False, allow_network=True
+                )
+        fetch.assert_not_called()
+
+    def test_online_vehicle_recall_decodes_vin_and_returns_nhtsa_results(self):
+        item = self.mechanic.add(
+            {
+                "name": "Work Truck",
+                "kind": "vehicle",
+                "vin": "1FTFW1E50MFA00001",
+            }
+        )
+        calls = []
+        before = (self.root / ".offgrid" / "mechanic.json").read_text(encoding="utf-8")
+
+        def fake_fetch(url, host):
+            calls.append((url, host))
+            if host == "vpic.nhtsa.dot.gov":
+                return {
+                    "Results": [
+                        {"ModelYear": "2021", "Make": "FORD", "Model": "F-150"}
+                    ]
+                }
+            if host == "api.nhtsa.gov":
+                return {
+                    "Count": 2,
+                    "results": [
+                        {
+                            "NHTSACampaignNumber": "21V986000",
+                            "Component": "POWER TRAIN:DRIVELINE:DRIVESHAFT",
+                            "ReportReceivedDate": "16/12/2021",
+                            "Summary": "The driveshaft may fracture.",
+                            "Consequence": "A loss of drive power can increase the risk of a crash.",
+                            "Remedy": "Dealers will inspect and repair the driveshaft.",
+                            "parkIt": True,
+                            "parkOutSide": False,
+                        }
+                    ],
+                }
+            raise AssertionError(host)
+
+        with patch("offgrid.mechanic._fetch_json", side_effect=fake_fetch):
+            result = self.mechanic.check_recalls(
+                item["id"], consent=True, allow_network=True
+            )
+
+        self.assertTrue(result["online"])
+        self.assertTrue(result["sent"])
+        self.assertEqual(result["count"], 2)
+        self.assertEqual(result["results"][0]["id"], "21V986000")
+        self.assertTrue(result["results"][0]["urgent"])
+        self.assertIn("do not drive", result["results"][0]["urgent_note"].lower())
+        self.assertIn("nhtsa.gov/recalls", result["results"][0]["url"])
+        self.assertEqual(result["consent"]["fields"], ["VIN"])
+        self.assertIn("decodes the vin", result["consent"]["note"].lower())
+        self.assertIn("modelYear=2021", calls[1][0])
+        self.assertNotIn("1FTFW1E50MFA00001", calls[1][0])
+        self.assertNotIn("parkIt", json.dumps(result["equipment"]))
+        after = (self.root / ".offgrid" / "mechanic.json").read_text(encoding="utf-8")
+        self.assertEqual(before, after)
+
+    def test_online_vehicle_recall_uses_saved_year_make_and_model(self):
+        item = self.mechanic.add(
+            {
+                "name": "Work Truck",
+                "kind": "vehicle",
+                "year": "2021",
+                "make": "Ford",
+                "model": "F-150",
+            }
+        )
+        with patch(
+            "offgrid.mechanic._fetch_json",
+            return_value={"Count": 0, "results": []},
+        ) as fetch:
+            result = self.mechanic.check_recalls(
+                item["id"], consent=True, allow_network=True
+            )
+
+        self.assertTrue(result["online"])
+        self.assertEqual(result["count"], 0)
+        self.assertIn("no recall", result["message"].lower())
+        self.assertEqual(result["consent"]["fields"], ["Year", "Make", "Model"])
+        self.assertTrue(fetch.call_args[0][0].startswith("https://api.nhtsa.gov/"))
+
+    def test_online_vehicle_recall_rejects_a_malformed_answer(self):
+        item = self.mechanic.add(
+            {
+                "name": "Work Truck",
+                "kind": "vehicle",
+                "year": "2021",
+                "make": "Ford",
+                "model": "F-150",
+            }
+        )
+        with patch(
+            "offgrid.mechanic._fetch_json",
+            return_value={"Count": 5, "results": None},
+        ):
+            result = self.mechanic.check_recalls(
+                item["id"], consent=True, allow_network=True
+            )
+
+        self.assertFalse(result["online"])
+        self.assertTrue(result["sent"])
+        self.assertEqual(result["results"], [])
+        self.assertIn("unexpected", result["message"].lower())
+
+    def test_online_recall_failure_returns_official_links(self):
+        item = self.mechanic.add(
+            {
+                "name": "Work Truck",
+                "kind": "vehicle",
+                "year": "2021",
+                "make": "Ford",
+                "model": "F-150",
+            }
+        )
+        with patch(
+            "offgrid.mechanic._fetch_json",
+            side_effect=RecallUnavailable("the service did not answer"),
+        ):
+            result = self.mechanic.check_recalls(
+                item["id"], consent=True, allow_network=True
+            )
+
+        self.assertFalse(result["online"])
+        self.assertTrue(result["sent"])
+        self.assertEqual(result["results"], [])
+        self.assertIn("service did not answer", result["message"])
+        urls = " ".join(row["url"] for row in result["links"])
+        self.assertIn("nhtsa.gov/recalls", urls)
+        self.assertIn("vpic.nhtsa.dot.gov/decoder", urls)
+
+    def test_online_appliance_recall_filters_cpsc_matches(self):
+        item = self.mechanic.add(
+            {"name": "Camp Generator", "kind": "generator", "make": "Generac", "model": "GP6500"}
+        )
+        payload = [
+            {
+                "RecallNumber": "26407",
+                "RecallDate": "2026-04-16T00:00:00",
+                "Title": "Generac portable generators GP6500 recall",
+                "Description": "Recalled unit types include GP6500.",
+                "URL": "https://www.cpsc.gov/Recalls/2026/Generac",
+                "Products": [{"Name": "Generac Portable Generators"}],
+                "Hazards": [{"Name": "Burn and fire hazard"}],
+                "Remedies": [{"Name": "Contact Generac for a repair"}],
+            },
+            {
+                "RecallNumber": "99999",
+                "RecallDate": "2026-01-01T00:00:00",
+                "Title": "Unrelated dishwasher recall",
+                "Description": "A different product.",
+                "URL": "https://evil.example/recall",
+            },
+            {
+                "RecallNumber": "99998",
+                "RecallDate": "2026-01-02T00:00:00",
+                "Title": "Acme GP6500 charger recall",
+                "Description": "Acme model GP6500 is not a Generac product.",
+                "URL": "https://www.cpsc.gov/Recalls/2026/Acme",
+            },
+        ]
+
+        with patch("offgrid.mechanic._fetch_json", return_value=payload) as fetch:
+            result = self.mechanic.check_recalls(
+                item["id"], consent=True, allow_network=True
+            )
+
+        self.assertTrue(result["online"])
+        self.assertEqual(result["count"], 1)
+        self.assertEqual(result["results"][0]["id"], "26407")
+        self.assertEqual(
+            result["results"][0]["url"], "https://www.cpsc.gov/Recalls/2026/Generac"
+        )
+        self.assertEqual(result["results"][0]["agency"], "CPSC")
+        self.assertEqual(result["consent"]["fields"], ["Model"])
+        self.assertEqual(result["consent"]["summary"], "GP6500")
+        self.assertIn("only on this computer", result["consent"]["note"].lower())
+        query = fetch.call_args[0][0]
+        self.assertNotIn("Manufacturer=", query)
+        self.assertIn("RecallDescription=GP6500", query)
+
+    def test_cpsc_brand_filter_ignores_free_text_description_evidence(self):
+        item = self.mechanic.add(
+            {"name": "Camp Generator", "kind": "generator", "make": "Generac", "model": "GP6500"}
+        )
+        payload = [
+            {
+                "RecallNumber": "26407",
+                "RecallDate": "2026-04-16T00:00:00",
+                "Title": "Portable generator recall",
+                "Description": "The recalled units include GP6500.",
+                "Products": [{"Name": "Portable generators"}],
+                "Manufacturers": [{"Name": "Generac Power Systems"}],
+            },
+            {
+                "RecallNumber": "99997",
+                "RecallDate": "2026-01-01T00:00:00",
+                "Title": "Acme GP6500 charger recall",
+                "Description": "A replacement part that works with Generac products.",
+                "Products": [
+                    {
+                        "Name": "Acme charger",
+                        "Description": "Works with Generac GP6500 generators",
+                    }
+                ],
+                "Manufacturers": [{"Name": "Acme Corporation"}],
+            },
+        ]
+
+        with patch("offgrid.mechanic._fetch_json", return_value=payload):
+            result = self.mechanic.check_recalls(
+                item["id"], consent=True, allow_network=True
+            )
+
+        self.assertEqual(result["count"], 1)
+        self.assertEqual(result["results"][0]["id"], "26407")
+
+    def test_cpsc_model_only_query_finds_an_oem_rebrand_recall(self):
+        item = self.mechanic.add(
+            {
+                "name": "Basement Dehumidifier",
+                "kind": "appliance",
+                "make": "General Electric",
+                "model": "AHG25LAG1",
+            }
+        )
+        payload = [
+            {
+                "RecallNumber": "01130",
+                "RecallDate": "2014-01-22T00:00:00",
+                "Title": (
+                    "CPSC, LG Electronics Inc. Announce Recall of Goldstar, "
+                    "General Electric Dehumidifiers"
+                ),
+                "Description": (
+                    "The recalled dehumidifiers have model number AHG25LAG1."
+                ),
+                "Manufacturers": [{"Name": "LG Electronics Inc."}],
+                "URL": "https://www.cpsc.gov/Recalls/2014/LG-Dehumidifiers",
+            }
+        ]
+
+        with patch("offgrid.mechanic._fetch_json", return_value=payload) as fetch:
+            result = self.mechanic.check_recalls(
+                item["id"], consent=True, allow_network=True
+            )
+
+        self.assertTrue(result["online"])
+        self.assertEqual(result["count"], 1)
+        self.assertEqual(result["results"][0]["id"], "01130")
+        self.assertEqual(result["consent"]["fields"], ["Model"])
+        query = fetch.call_args[0][0]
+        self.assertIn("RecallDescription=AHG25LAG1", query)
+        self.assertNotIn("Manufacturer=", query)
+
+    def test_cpsc_ge_abbreviation_matches_the_full_brand_name(self):
+        item = self.mechanic.add(
+            {
+                "name": "Basement Dehumidifier",
+                "kind": "appliance",
+                "make": "GE",
+                "model": "AHG25LAG1",
+            }
+        )
+        payload = [
+            {
+                "RecallNumber": "01130",
+                "RecallDate": "2014-01-22T00:00:00",
+                "Title": (
+                    "CPSC, LG Electronics Inc. Announce Recall of Goldstar, "
+                    "General Electric Dehumidifiers"
+                ),
+                "Description": (
+                    "The recalled dehumidifiers have model number AHG25LAG1."
+                ),
+                "Manufacturers": [{"Name": "LG Electronics Inc."}],
+            }
+        ]
+
+        with patch("offgrid.mechanic._fetch_json", return_value=payload):
+            result = self.mechanic.check_recalls(
+                item["id"], consent=True, allow_network=True
+            )
+
+        self.assertEqual(result["count"], 1)
+        self.assertEqual(result["results"][0]["id"], "01130")
+
+    def test_cpsc_sister_brands_do_not_match_a_whirlpool_only_recall(self):
+        payload = [
+            {
+                "RecallNumber": "16253",
+                "RecallDate": "2016-08-24T00:00:00",
+                "Title": "Whirlpool Recalls Microwaves Due to Fire Hazard",
+                "Description": "The recalled microwaves have model number WMH53520CS.",
+                "Products": [
+                    {"Name": "Whirlpool brand microwave hood combinations"}
+                ],
+                "Manufacturers": [{"Name": "Whirlpool Corporation"}],
+            }
+        ]
+
+        for make in ("KitchenAid", "Maytag", "Amana"):
+            item = self.mechanic.add(
+                {
+                    "name": make + " microwave",
+                    "kind": "appliance",
+                    "make": make,
+                    "model": "WMH53520CS",
+                }
+            )
+            with patch("offgrid.mechanic._fetch_json", return_value=payload):
+                result = self.mechanic.check_recalls(
+                    item["id"], consent=True, allow_network=True
+                )
+            self.assertEqual(result["count"], 0, make)
+            self.assertEqual(result["results"], [], make)
+
+    def test_cpsc_jennair_spellings_match(self):
+        payload = [
+            {
+                "RecallNumber": "15200",
+                "RecallDate": "2004-10-07T00:00:00",
+                "Title": "Whirlpool Recalls Jenn-Air Wall Ovens Due to Risk of Burns",
+                "Description": "The recalled wall ovens have model number JJW2.",
+                "Products": [
+                    {"Name": "Jenn-Air Single, Double Wall Ovens"}
+                ],
+                "Manufacturers": [{"Name": "Whirlpool Corporation"}],
+            }
+        ]
+
+        for make in ("JennAir", "Jenn-Air"):
+            item = self.mechanic.add(
+                {
+                    "name": make + " wall oven",
+                    "kind": "appliance",
+                    "make": make,
+                    "model": "JJW2",
+                }
+            )
+            with patch("offgrid.mechanic._fetch_json", return_value=payload):
+                result = self.mechanic.check_recalls(
+                    item["id"], consent=True, allow_network=True
+                )
+            self.assertEqual(result["count"], 1, make)
+            self.assertEqual(result["results"][0]["id"], "15200", make)
+
+    def test_online_recall_rejects_an_unsafe_result_url(self):
+        item = self.mechanic.add(
+            {"name": "Camp Generator", "kind": "generator", "make": "Generac", "model": "GP6500"}
+        )
+        payload = [
+            {
+                "RecallNumber": "26407",
+                "Title": "Generac GP6500 recall",
+                "Description": "GP6500 is included.",
+                "URL": "https://evil.example/recall",
+            }
+        ]
+        with patch("offgrid.mechanic._fetch_json", return_value=payload):
+            result = self.mechanic.check_recalls(
+                item["id"], consent=True, allow_network=True
+            )
+
+        self.assertEqual(result["results"][0]["url"], "https://www.cpsc.gov/Recalls")
+
+    def test_cpsc_handles_malformed_product_lists(self):
+        item = self.mechanic.add(
+            {"name": "Camp Generator", "kind": "generator", "make": "Generac", "model": "GP6500"}
+        )
+        payload = [
+            {
+                "RecallNumber": "26407",
+                "Title": "Generac GP6500 recall",
+                "Description": "GP6500 is included.",
+                "Products": {"Name": "not a list"},
+                "Manufacturers": "not a list",
+                "URL": "https://www.cpsc.gov/Recalls/2026/Generac",
+            }
+        ]
+        with patch("offgrid.mechanic._fetch_json", return_value=payload):
+            result = self.mechanic.check_recalls(
+                item["id"], consent=True, allow_network=True
+            )
+
+        self.assertTrue(result["online"])
+        self.assertEqual(result["count"], 1)
+        self.assertEqual(result["results"][0]["id"], "26407")
+
+    def test_online_recall_stays_offline_without_network_or_identifiers(self):
+        item = self.mechanic.add(
+            {"name": "Camp Generator", "kind": "generator", "make": "Generac", "model": "GP6500"}
+        )
+        with patch("offgrid.mechanic._fetch_json") as fetch:
+            offline = self.mechanic.check_recalls(
+                item["id"], consent=True, allow_network=False
+            )
+            missing = self.mechanic.add(
+                {"name": "Unknown Appliance", "kind": "appliance", "make": "LG"}
+            )
+            missing_result = self.mechanic.check_recalls(
+                missing["id"], consent=True, allow_network=True
+            )
+
+        self.assertFalse(offline["online"])
+        self.assertFalse(offline["sent"])
+        self.assertEqual(offline["checked_at"], "")
+        self.assertIn("online checks are off", offline["message"].lower())
+        self.assertIn("cpsc.gov/Recalls", " ".join(row["url"] for row in offline["links"]))
+        self.assertFalse(missing_result["online"])
+        self.assertFalse(missing_result["sent"])
+        self.assertIn("model number", missing_result["message"].lower())
+        fetch.assert_not_called()
+
+    def test_recall_preview_does_not_use_the_network_or_store_results(self):
+        item = self.mechanic.add(
+            {"name": "Camp Generator", "kind": "generator", "make": "Generac", "model": "GP6500"}
+        )
+        before = (self.root / ".offgrid" / "mechanic.json").read_text(encoding="utf-8")
+        with patch("offgrid.mechanic._fetch_json") as fetch:
+            preview = self.mechanic.recall_preview(item["id"])
+        after = (self.root / ".offgrid" / "mechanic.json").read_text(encoding="utf-8")
+
+        self.assertFalse(preview["online"])
+        self.assertFalse(preview["sent"])
+        self.assertIn("not requested", preview["message"].lower())
+        self.assertEqual(before, after)
+        fetch.assert_not_called()
 
 
 if __name__ == "__main__":
