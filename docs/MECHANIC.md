@@ -13,7 +13,8 @@ The tool is deliberately conservative:
 - it stops at fuel systems, gas lines, service panels, high voltage, airbags,
   sealed refrigerant systems and other work that needs a qualified technician;
 - it stores equipment on this machine. It sends recall fields only when you
-  start a one-time online check and approve the exact fields.
+  start a one-time online check and approve the exact fields. It stores only
+  the local check date, not the recall result.
 
 ## Save equipment
 
@@ -68,7 +69,9 @@ default.
   newest notice as the result, and lists earlier notices under it. The result
   count is the number of products; each product keeps a `notices` list with
   every official notice, newest first. Different model numbers stay in separate
-  groups, and a shortened maker name groups with the full maker name.
+  groups, and a shortened maker name groups with the full maker name. If CPSC
+  text says stop using, do not use, or warns of fire, burns or electric shock,
+  the result starts with an urgent warning and the official CPSC link.
 
 If NHTSA marks a campaign "do not drive" or "park outside", the result starts
 with a count and the official NHTSA link. It scans every returned campaign,
@@ -77,9 +80,24 @@ the result links to the full official list.
 
 OffGrid asks for consent first. The consent text lists the exact fields. It
 sends only those fields to the named agency. It does not send the serial
-number, private notes, manual link or the rest of the registry. It does not
-save the result. A failed or offline check returns the official NHTSA, VIN
-decoder or CPSC links instead of a guessed result.
+number, private notes, manual link or the rest of the registry. After a
+successful check, it saves only the local date in the equipment file; it does
+not save the result. A failed or offline check returns the official NHTSA, VIN
+decoder or CPSC links instead of a guessed result, and it does not change the
+saved date.
+
+The saved equipment list shows the last local check date. It marks an item
+for a recheck when it was never checked or when the date is 90 days old or
+more. The reminder is local text. Opening the list or seeing a reminder sends
+no network request. A new check still needs the consent prompt.
+
+The diagnosis plan starts with a recall status banner. Before a check it says
+that no recall result is stored and that a check needs your consent. After a
+check in the same Studio page, the banner shows the session result: no recalls,
+a count, an urgent warning, or a failed check. The equipment item also gets a
+short badge. Both the banner and the badge live only in the open page; a
+reload removes them. OffGrid never writes a recall result to the equipment
+file.
 
 ```console
 python3 -m offgrid mechanic recalls work-truck
@@ -95,8 +113,10 @@ returns the official links.
 
 In Studio, select **Check official recalls online**. Review the fields, tick
 **I agree to this one-time send**, then select **Send this check**. The result
-appears below the plan. It is never stored. In offline mode the button reads
-**Show official recall links** and sends nothing.
+appears below the plan. The plan banner and the item badge show the session
+status, and the item shows the local check date and its next recheck date.
+Only that date is stored; the result is never stored. In offline mode the
+button reads **Show official recall links** and sends nothing.
 
 A recall result is public data, not a repair order. It can be incomplete or
 out of date. Confirm the campaign on the official agency page and follow the

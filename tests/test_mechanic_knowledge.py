@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import re
 import tempfile
 import unittest
 import urllib.parse
+from dataclasses import replace
 from pathlib import Path
+from unittest import mock
 
+import offgrid.mechanic_knowledge as pack
 from offgrid.mechanic_knowledge import (
     KNOWLEDGE,
     SOURCES,
@@ -14,6 +18,7 @@ from offgrid.mechanic_knowledge import (
     source_rows,
     train,
 )
+from offgrid.memory import MemoryStore
 
 ALLOWED_DOMAINS = (
     "cdc.gov",
@@ -58,6 +63,31 @@ class MechanicKnowledgeTests(unittest.TestCase):
                 f"unverified source host for {item.slug}: {host}",
             )
 
+    def test_every_listed_source_is_cited_by_a_lesson(self):
+        cited = {item.source for item in KNOWLEDGE}
+        self.assertEqual(set(SOURCES), cited)
+        rows = source_rows()
+        self.assertEqual({row["id"] for row in rows}, cited)
+        with tempfile.TemporaryDirectory() as temp:
+            result = train(Path(temp) / "memory.db")
+        self.assertEqual(result["sources"], len(cited))
+
+    def test_training_docs_list_only_cited_sources_and_the_cited_count(self):
+        doc = (
+            Path(__file__).resolve().parents[1]
+            / "docs"
+            / "MECHANIC_TRAINING.md"
+        ).read_text(encoding="utf-8")
+        section = doc.split("## Verified sources", 1)[1].split("## Checks", 1)[0]
+        urls = set(re.findall(r"https://[^\s<>)]+", section))
+        self.assertEqual(urls, {source.url for source in SOURCES.values()})
+        cited = {item.source for item in KNOWLEDGE}
+        flat = " ".join(doc.split())
+        self.assertIn(
+            f"{len(KNOWLEDGE)} short lessons from {len(cited)} verified sources",
+            flat,
+        )
+
     def test_source_rows_are_stable_and_named(self):
         rows = source_rows()
         self.assertGreaterEqual(len(rows), 20)
@@ -88,6 +118,46 @@ class MechanicKnowledgeTests(unittest.TestCase):
             result = train(db, accept=True)
             self.assertEqual(result["pending"], 0)
             self.assertTrue(result["accepted"])
+
+    def test_plain_train_does_not_rewrite_an_accepted_lesson(self):
+        with tempfile.TemporaryDirectory() as temp:
+            db = Path(temp) / "memory.db"
+            train(db)
+            train(db, accept=True)
+            store = MemoryStore(db)
+            try:
+                original = store.get_by_key("mechanic:vin-format")
+            finally:
+                store.close()
+
+            changed = [
+                replace(
+                    pack.KNOWLEDGE[0],
+                    text="A changed VIN lesson that was never reviewed.",
+                )
+            ] + pack.KNOWLEDGE[1:]
+            with mock.patch.object(pack, "KNOWLEDGE", changed):
+                result = train(db)
+            self.assertGreaterEqual(result["skipped"], 1)
+
+            store = MemoryStore(db)
+            try:
+                reviewed = store.get_by_key("mechanic:vin-format")
+            finally:
+                store.close()
+            self.assertEqual(reviewed.text, original.text)
+            self.assertEqual(reviewed.status, "accepted")
+
+            with mock.patch.object(pack, "KNOWLEDGE", changed):
+                updated = train(db, accept=True)
+            self.assertTrue(updated["accepted"])
+            store = MemoryStore(db)
+            try:
+                accepted = store.get_by_key("mechanic:vin-format")
+            finally:
+                store.close()
+            self.assertEqual(accepted.text, changed[0].text)
+            self.assertEqual(accepted.status, "accepted")
 
     def test_missing_memory_parent_is_created(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -1889,6 +1889,8 @@
 
   let mechanicRecallAttempt = 0;
   let mechanicRecallChecking = false;
+  // Recall results are never saved.  This map lives only in this page.
+  const mechanicRecallStatus = new Map();
 
   const resetMechanicRecall = () => {
     mechanicRecallAttempt += 1;
@@ -1912,6 +1914,7 @@
     const data = result || {};
     const rows = Array.isArray(data.results) ? data.results : [];
     const links = Array.isArray(data.links) ? data.links : [];
+    const warningAgency = data.agency || "NHTSA";
     let html =
       "<h4>Official recall check" +
       (data.agency ? " — " + escape(data.agency) : "") +
@@ -1922,14 +1925,18 @@
         "<strong>" +
         escape(
           data.urgent_warning.message ||
-            "NHTSA marked an urgent recall campaign."
+            warningAgency + " marked an urgent recall campaign."
         ) +
         "</strong> " +
         mechanicLink(
-          data.urgent_warning.url || "https://www.nhtsa.gov/recalls",
-          data.urgent_warning.count === 1
-            ? "Official NHTSA notice"
-            : "Official NHTSA page"
+          data.urgent_warning.url ||
+            (warningAgency === "CPSC"
+              ? "https://www.cpsc.gov/Recalls"
+              : "https://www.nhtsa.gov/recalls"),
+          data.urgent_warning.label ||
+            "Official " +
+              warningAgency +
+              (data.urgent_warning.count === 1 ? " notice" : " page")
         ) +
         "</div>";
     }
@@ -2092,7 +2099,7 @@
           (info.agency || "the official agency") +
           ". " +
           (info.consent_note || "") +
-          " It does not send the serial number, notes or manual link. OffGrid does not save the result."
+          " It does not send the serial number, notes or manual link. OffGrid saves only the check date, not the result."
       );
     }
     if (mechanicRecallAgree) mechanicRecallAgree.checked = false;
@@ -2100,36 +2107,99 @@
     if (mechanicRecallConsent) mechanicRecallConsent.removeAttribute("hidden");
   };
 
-  const renderMechanic = (snapshot) => {
-    if (!mechanicPanel) return;
-    mechanicItems = Array.isArray(snapshot.equipment) ? snapshot.equipment : [];
-    mechanicOnlineAllowed = snapshot.online_allowed !== false;
-    if (mechanicRecall) {
-      mechanicRecall.disabled = false;
-      setText(
-        mechanicRecall,
-        mechanicOnlineAllowed ? "Check official recalls online" : "Show official recall links"
-      );
-      mechanicRecall.title = mechanicOnlineAllowed
-        ? "Ask for consent before sending recall fields"
-        : "Online checks are off; show the official links without sending data";
+  const recallStatusFromResult = (result) => {
+    const data = result || {};
+    const groups = Number(data.count || 0) || 0;
+    const notices = Number(data.notice_count || 0) || 0;
+    const count = notices > groups
+      ? notices
+      : groups || (Array.isArray(data.results) ? data.results.length : 0);
+    const noun = notices > groups
+      ? (count === 1 ? "notice" : "notices")
+      : (count === 1 ? "recall" : "recalls");
+    const urgent = Number(
+      data.urgent_warning && data.urgent_warning.count
+    ) > 0;
+    if (data.online && urgent) {
+      return {
+        tone: "danger",
+        label: "Urgent recall",
+        title: "Urgent recall warning",
+        note:
+          (data.urgent_warning.message || "An official recall is urgent.") +
+          " This result is not saved and disappears on reload.",
+      };
     }
-    resetMechanicRecall();
-    setMechanicStatus(
-      mechanicItems.length ? mechanicItems.length + " saved" : "none saved"
+    if (data.online && count) {
+      return {
+        tone: "warn",
+        label: count + " " + noun,
+        title: count + " " + noun + " found",
+        note:
+          (data.message || "The official check found a recall.") +
+          " This result is not saved and disappears on reload.",
+      };
+    }
+    if (data.online) {
+      return {
+        tone: "ok",
+        label: "No recalls",
+        title: "No recalls found",
+        note:
+          "The official check found no recalls. This result is not saved " +
+          "and disappears on reload.",
+      };
+    }
+    if (data.sent) {
+      return {
+        tone: "warn",
+        label: "Check failed",
+        title: "Recall check did not finish",
+        note:
+          (data.message || "The official service did not answer.") +
+          " No result is saved.",
+      };
+    }
+    return null;
+  };
+
+  const rememberRecallStatus = (result, fallbackId) => {
+    const ident =
+      result && result.equipment && result.equipment.id
+        ? result.equipment.id
+        : fallbackId || "";
+    if (!ident) return;
+    const status = recallStatusFromResult(result);
+    if (status) mechanicRecallStatus.set(ident, status);
+  };
+
+  const recallBannerHtml = (banner) => {
+    if (!banner || !banner.title) return "";
+    return (
+      '<div class="offgrid-mechanic-recall-banner is-' +
+      escape(banner.tone || "info") +
+      '" role="status"><strong>' +
+      escape(banner.title) +
+      "</strong>" +
+      (banner.note ? "<br>" + escape(banner.note) : "") +
+      "</div>"
     );
-    if (mechanicTarget) {
-      const current = mechanicTarget.value;
-      mechanicTarget.innerHTML = mechanicItems.length
-        ? mechanicItems.map((item) =>
-            '<option value="' + escape(item.id) + '">' +
-            escape(item.name) + "</option>"
-          ).join("")
-        : '<option value="">No equipment yet</option>';
-      if (mechanicItems.some((item) => item.id === current)) {
-        mechanicTarget.value = current;
-      }
-    }
+  };
+
+  const updateMechanicPlanBanner = (ident) => {
+    if (!mechanicPlan || mechanicPlan.hidden) return;
+    if (typeof mechanicPlan.querySelector !== "function") return;
+    if (typeof mechanicPlan.insertAdjacentHTML !== "function") return;
+    if (mechanicPlan.getAttribute("data-mechanic-plan-id") !== ident) return;
+    const status = mechanicRecallStatus.get(ident);
+    if (!status) return;
+    const html = recallBannerHtml(status);
+    const current = mechanicPlan.querySelector(".offgrid-mechanic-recall-banner");
+    if (current) current.outerHTML = html;
+    else mechanicPlan.insertAdjacentHTML("afterbegin", html);
+  };
+
+  const renderMechanicList = () => {
     if (!mechanicList) return;
     if (!mechanicItems.length) {
       mechanicList.innerHTML =
@@ -2148,13 +2218,25 @@
       const notes = item.notes
         ? '<small class="offgrid-mechanic-note">' + escape(item.notes) + "</small>"
         : "";
+      const recheck = item.recheck && item.recheck.note
+        ? '<small class="offgrid-mechanic-recheck' +
+          (item.recheck.due ? " is-due" : "") +
+          '">' + escape(item.recheck.note) + "</small>"
+        : "";
       const manual = mechanicLink(item.manual, "Manual");
+      const recallStatus = mechanicRecallStatus.get(item.id);
+      const recallBadge = recallStatus
+        ? '<span class="offgrid-mechanic-recall-badge is-' +
+          escape(recallStatus.tone) + '">' +
+          escape(recallStatus.label) + "</span>"
+        : "";
       return (
         '<article class="offgrid-mechanic-item" data-mechanic-id="' +
         escape(item.id) + '">' +
-        "<strong>" + escape(item.name) + "</strong>" +
+        "<strong>" + escape(item.name) + recallBadge + "</strong>" +
         "<small>" + details + (manual ? " · " + manual : "") + "</small>" +
         notes +
+        recheck +
         '<div class="offgrid-mechanic-item-actions">' +
         '<button type="button" data-mechanic-diagnose="' + escape(item.id) +
         '">Diagnose</button>' +
@@ -2163,6 +2245,52 @@
         "</div></article>"
       );
     }).join("");
+  };
+
+  const renderMechanicStatus = () => {
+    const due = mechanicItems.filter(
+      (item) => item.recheck && item.recheck.due
+    ).length;
+    setMechanicStatus(
+      mechanicItems.length
+        ? mechanicItems.length + " saved" + (due ? " · " + due + " recheck due" : "")
+        : "none saved"
+    );
+  };
+
+  const renderMechanic = (snapshot) => {
+    if (!mechanicPanel) return;
+    mechanicItems = Array.isArray(snapshot.equipment) ? snapshot.equipment : [];
+    const activeIds = new Set(mechanicItems.map((item) => item.id));
+    for (const ident of mechanicRecallStatus.keys()) {
+      if (!activeIds.has(ident)) mechanicRecallStatus.delete(ident);
+    }
+    mechanicOnlineAllowed = snapshot.online_allowed !== false;
+    if (mechanicRecall) {
+      mechanicRecall.disabled = false;
+      setText(
+        mechanicRecall,
+        mechanicOnlineAllowed ? "Check official recalls online" : "Show official recall links"
+      );
+      mechanicRecall.title = mechanicOnlineAllowed
+        ? "Ask for consent before sending recall fields"
+        : "Online checks are off; show the official links without sending data";
+    }
+    resetMechanicRecall();
+    renderMechanicStatus();
+    if (mechanicTarget) {
+      const current = mechanicTarget.value;
+      mechanicTarget.innerHTML = mechanicItems.length
+        ? mechanicItems.map((item) =>
+            '<option value="' + escape(item.id) + '">' +
+            escape(item.name) + "</option>"
+          ).join("")
+        : '<option value="">No equipment yet</option>';
+      if (mechanicItems.some((item) => item.id === current)) {
+        mechanicTarget.value = current;
+      }
+    }
+    renderMechanicList();
   };
 
   const loadMechanic = async () => {
@@ -2200,9 +2328,14 @@
     };
     const steps = Array.isArray(plan.steps) ? plan.steps : [];
     const references = Array.isArray(plan.references) ? plan.references : [];
+    const sessionStatus = equipment.id
+      ? mechanicRecallStatus.get(equipment.id)
+      : null;
+    mechanicPlan.setAttribute("data-mechanic-plan-id", equipment.id || "");
     mechanicPlan.innerHTML =
       "<h4>" + escape(equipment.name || "Equipment") + "</h4>" +
       '<p><strong>Symptom:</strong> ' + escape(plan.symptom || "general inspection") + "</p>" +
+      recallBannerHtml(sessionStatus || plan.recall_banner) +
       '<h4 class="offgrid-mechanic-stop">Stop and get help if</h4>' +
       list(plan.stop) +
       "<h4>Safety first</h4>" + list(plan.safety) +
@@ -2331,6 +2464,7 @@
         busy(removeButton, true, "Removing…");
         postJson("/v1/offgrid/mechanic/remove", { id: ident })
           .then(() => {
+            mechanicRecallStatus.delete(ident);
             clearMechanicPlan();
             return loadMechanic();
           })
@@ -2380,7 +2514,6 @@
         if (mechanicTarget && data.equipment && data.equipment.id) {
           mechanicTarget.value = data.equipment.id;
         }
-        setMechanicStatus("saved");
       } catch (error) {
         setMechanicError(error.message || "The equipment could not be saved.");
       } finally {
@@ -2445,6 +2578,23 @@
           id: requestedId,
           consent: true,
         });
+        if (result.online && result.equipment && result.equipment.id) {
+          const changed = mechanicItems.findIndex(
+            (item) => item.id === result.equipment.id
+          );
+          if (changed >= 0) {
+            mechanicItems[changed] = Object.assign({}, mechanicItems[changed], {
+              last_checked:
+                result.equipment.last_checked || result.last_checked || "",
+              recheck:
+                result.equipment.recheck || mechanicItems[changed].recheck,
+            });
+            renderMechanicStatus();
+          }
+        }
+        rememberRecallStatus(result, requestedId);
+        renderMechanicList();
+        updateMechanicPlanBanner(requestedId);
         if (stale()) return;
         mechanicRecallChecking = false;
         if (mechanicRecallAgree) mechanicRecallAgree.checked = false;
@@ -2453,6 +2603,14 @@
       } catch (error) {
         if (stale()) return;
         mechanicRecallChecking = false;
+        mechanicRecallStatus.set(requestedId, {
+          tone: "warn",
+          label: "Check failed",
+          title: "Recall check did not finish",
+          note: "The check did not complete. No result is saved.",
+        });
+        renderMechanicList();
+        updateMechanicPlanBanner(requestedId);
         setMechanicError(error.message || "The recall check could not finish.");
       } finally {
         if (attempt !== mechanicRecallAttempt) return;

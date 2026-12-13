@@ -3521,6 +3521,7 @@ class TrainingSuite:
             "running": bool(lock_status.get("running")),
             "lock": lock_status,
             "config_path": str(self.paths.config),
+            "config_ready": self.paths.config.is_file(),
             "config": self.training.as_dict(),
             "config_warnings": list(self.config_warnings),
             "reports": str(self.paths.runs),

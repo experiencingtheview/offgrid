@@ -839,6 +839,7 @@ class CliTests(unittest.TestCase):
         self.assertFalse(payload["sent"])
         self.assertIn("network access is denied", payload["message"].lower())
         self.assertIn("only the listed fields", proc.stderr.lower())
+        self.assertIn("only the local check date is saved", proc.stderr.lower())
 
     def test_mechanic_command_saves_equipment_and_builds_a_safe_plan(self):
         proc = self.run_cli(
@@ -861,11 +862,23 @@ class CliTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
         saved = json.loads(proc.stdout)
         self.assertEqual(saved["vin"], "1FTFW1E50MFA00001")
+        self.assertTrue(saved["recheck"]["due"])
+        self.assertEqual(saved["recheck"]["next"], "")
         self.assertTrue((self.root / ".offgrid" / "mechanic.json").is_file())
+
+        shown = self.run_cli("mechanic", "show", saved["id"], "--json", "--no-color")
+        self.assertEqual(shown.returncode, 0, shown.stderr + shown.stdout)
+        self.assertTrue(json.loads(shown.stdout)["recheck"]["due"])
 
         listed = self.run_cli("mechanic", "list", "--json", "--no-color")
         self.assertEqual(listed.returncode, 0, listed.stderr + listed.stdout)
-        self.assertEqual(json.loads(listed.stdout)["count"], 1)
+        listed_payload = json.loads(listed.stdout)
+        self.assertEqual(listed_payload["count"], 1)
+        self.assertEqual(listed_payload["equipment"][0]["last_checked"], "")
+        self.assertTrue(listed_payload["equipment"][0]["recheck"]["due"])
+        listed_text = self.run_cli("mechanic", "list", "--no-color")
+        self.assertEqual(listed_text.returncode, 0, listed_text.stderr + listed_text.stdout)
+        self.assertIn("Last checked: never", listed_text.stdout)
 
         plan = self.run_cli(
             "mechanic",
@@ -881,6 +894,14 @@ class CliTests(unittest.TestCase):
         self.assertTrue(payload["safety"])
         self.assertTrue(payload["steps"])
         self.assertIn("not the full service manual", json.dumps(payload))
+        self.assertEqual(payload["recall_banner"]["status"], "not_checked")
+
+        plan_text = self.run_cli(
+            "mechanic", "diagnose", saved["id"], "--symptom", "will not start", "--no-color"
+        )
+        self.assertEqual(plan_text.returncode, 0, plan_text.stderr + plan_text.stdout)
+        self.assertIn("RECALL STATUS", plan_text.stdout)
+        self.assertIn("No recall result is stored", plan_text.stdout)
 
         recall_links = self.run_cli(
             "mechanic",

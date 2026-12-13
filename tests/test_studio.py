@@ -471,6 +471,43 @@ class StudioTrainingRunnerTests(unittest.TestCase):
             any(item["id"] == lesson_id for item in reviewed["pending"])
         )
 
+    def test_status_marks_missing_setup_without_a_red_error(self):
+        status = self.runner.training_status()
+        self.assertFalse(status["config_ready"])
+        self.assertEqual(
+            status["config_notice"], "Diagnostic training is not set up yet."
+        )
+        self.assertEqual(status["config_warnings"], [])
+
+        setup = self.runner.training_setup(
+            {
+                "software_paths": ["."],
+                "hardware": False,
+                "run_tests": False,
+                "model_summary": False,
+            }
+        )
+        self.assertTrue(setup["config_ready"])
+        self.assertEqual(setup["config_notice"], "")
+        self.assertEqual(setup["config_warnings"], [])
+
+    def test_a_broken_config_stays_a_warning(self):
+        setup = self.runner.training_setup(
+            {
+                "software_paths": ["."],
+                "hardware": False,
+                "run_tests": False,
+                "model_summary": False,
+            }
+        )
+        Path(setup["config_path"]).write_text("{not json", encoding="utf-8")
+        status = self.runner.training_status()
+        self.assertTrue(status["config_ready"])
+        self.assertEqual(status["config_notice"], "")
+        self.assertTrue(
+            any("could not read training config" in item for item in status["config_warnings"])
+        )
+
     def test_run_reports_pruned_reports(self):
         self.runner.training_setup(
             {
@@ -811,6 +848,8 @@ class StudioMechanicTests(unittest.TestCase):
         self.assertEqual(status, 200)
         snapshot = json.loads(body)
         self.assertEqual(snapshot["count"], 1)
+        self.assertEqual(snapshot["equipment"][0]["last_checked"], "")
+        self.assertTrue(snapshot["equipment"][0]["recheck"]["due"])
 
         status, _, body = request(
             self.port,
@@ -912,6 +951,23 @@ class StudioMechanicTests(unittest.TestCase):
         self.assertEqual(result["count"], 1)
         self.assertEqual(result["results"][0]["id"], "21V986000")
         self.assertEqual(result["consent"]["fields"], ["Year", "Make", "Model"])
+        self.assertTrue(result["last_checked"])
+        self.assertEqual(result["equipment"]["last_checked"], result["last_checked"])
+        self.assertFalse(result["equipment"]["recheck"]["due"])
+
+        status, _, body = request(self.port, "/v1/offgrid/mechanic")
+        self.assertEqual(status, 200, body)
+        snapshot = json.loads(body)
+        self.assertEqual(
+            snapshot["equipment"][0]["last_checked"], result["last_checked"]
+        )
+        self.assertFalse(snapshot["equipment"][0]["recheck"]["due"])
+        stored = (self.root / ".offgrid" / "mechanic.json").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn("21V986000", stored)
+        self.assertNotIn("urgent_warning", stored)
+        self.assertNotIn("recall", stored)
 
     def test_online_recall_is_off_when_offline_mode_is_on(self):
         status, _, body = request(
@@ -980,8 +1036,52 @@ class StudioMechanicTests(unittest.TestCase):
         status, _, body = request(self.port, "/v1/offgrid/training")
         self.assertEqual(status, 200, body)
         training = json.loads(body)
+        self.assertTrue(training["pending"])
         sources = {item["source"] for item in training["pending"]}
         self.assertTrue(any(source.startswith("training:mechanic:") for source in sources))
+        for item in training["pending"]:
+            self.assertTrue(item["url"].startswith("https://"), item)
+            self.assertTrue(item["publisher"], item)
+            self.assertTrue(item["title"], item)
+
+    def test_training_rejects_a_pending_lesson(self):
+        status, _, body = request(
+            self.port,
+            "/v1/offgrid/mechanic/train",
+            "POST",
+            {"accept": False},
+        )
+        self.assertEqual(status, 200, body)
+
+        status, _, body = request(self.port, "/v1/offgrid/training")
+        self.assertEqual(status, 200, body)
+        pending = json.loads(body)["pending"]
+        self.assertTrue(pending)
+        lesson = pending[0]["id"]
+
+        status, _, body = request(
+            self.port,
+            "/v1/offgrid/training/lessons",
+            "POST",
+            {"action": "reject", "ids": [lesson]},
+        )
+        self.assertEqual(status, 200, body)
+        result = json.loads(body)
+        self.assertEqual(result["message"], "Rejected 1 training lesson(s).")
+        self.assertFalse(any(item["id"] == lesson for item in result["pending"]))
+
+    def test_training_can_accept_all_lessons_explicitly(self):
+        status, _, body = request(
+            self.port,
+            "/v1/offgrid/mechanic/train",
+            "POST",
+            {"accept": True},
+        )
+        self.assertEqual(status, 200, body)
+        result = json.loads(body)
+        self.assertTrue(result["accepted"])
+        self.assertGreaterEqual(result["available"], 30)
+        self.assertEqual(result["pending"], 0)
 
     def test_training_rejects_a_non_boolean_accept_flag(self):
         status, _, body = request(
@@ -1161,11 +1261,10 @@ class StudioTests(unittest.TestCase):
         self.assertIn("/v1/offgrid/training/run", script)
         self.assertIn("/v1/offgrid/mechanic/recalls", script)
         self.assertIn("Online checks are off", script)
-        self.assertIn("all_campaigns", script)
-        self.assertIn("offgrid-mechanic-recall-more", script)
         self.assertIn("urgent_warning", script)
         self.assertIn("offgrid-mechanic-recall-warning", script)
-        self.assertIn("offgrid-mechanic-recall-notices", script)
+        self.assertIn("all_campaigns", script)
+        self.assertIn("All campaigns on NHTSA", script)
         self.assertIn("/v1/offgrid/training/lessons", script)
         self.assertIn("/v1/offgrid/mechanic", script)
         self.assertIn("/v1/offgrid/mechanic/add", script)
@@ -1173,6 +1272,8 @@ class StudioTests(unittest.TestCase):
         self.assertIn("/v1/offgrid/mechanic/remove", script)
         self.assertIn("/v1/offgrid/mechanic/recalls", script)
         self.assertIn("offgrid-mechanic-plan", script)
+        self.assertIn("offgrid-mechanic-recall-badge", script)
+        self.assertIn("recall_banner", script)
         self.assertIn("Check official recalls online", script)
         self.assertIn("Show official recall links", script)
         self.assertIn("This one-time check sends", script)
@@ -1231,7 +1332,20 @@ class StudioTests(unittest.TestCase):
         self.assertIn("current run did not report a duration", source)
         self.assertIn("renderTrainingTrends", source)
         self.assertIn("renderTrainingLessons", source)
+        self.assertIn("urgent_warning", source)
+        self.assertIn("offgrid-mechanic-recall-warning", source)
+        self.assertIn("all_campaigns", source)
+        self.assertIn("offgrid-mechanic-recall-more", source)
+        self.assertIn("offgrid-mechanic-recall-notices", source)
+        self.assertIn("offgrid-mechanic-recall-badge", source)
+        self.assertIn("recall_banner", source)
+        self.assertIn("This result is not saved", source)
+        self.assertIn("item.url", source)
         self.assertIn("trainingState", source)
+        self.assertIn("plan.manual_note", source)
+        self.assertIn("payload.config_notice", source)
+        self.assertIn("Pending lessons can still be reviewed here.", source)
+        self.assertIn("Save the form above to run it.", source)
         self.assertIn("data-training-lesson", source)
         self.assertIn("updateRecipeSelection", source)
         self.assertIn("entity_id", source)
