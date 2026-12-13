@@ -2501,7 +2501,9 @@
     }
   };
 
-  window.addEventListener("pagehide", flushGuideMarks);
+  if (typeof window.addEventListener === "function") {
+    window.addEventListener("pagehide", flushGuideMarks);
+  }
 
   const renderGuideResult = (guide, progress = null) => {
     if (!guidesResult) return;
