@@ -221,6 +221,23 @@ class GuideTests(unittest.TestCase):
                 "a forced rebuild starts with no marks",
             )
 
+    def test_forced_rebuild_reports_when_old_marks_cannot_be_cleared(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            guide = extract_guide(TRANSCRIPT, title="Roof Solar", source="test.txt")
+            target = default_path(root, guide.title)
+            write_guide(guide, target)
+            progress_path(target).mkdir()
+
+            with self.assertRaisesRegex(
+                GuideError, "old marks could not be cleared"
+            ):
+                write_guide(guide, target, force=True)
+
+            self.assertIn(
+                "# Build guide: Roof Solar", target.read_text(encoding="utf-8")
+            )
+
     def test_progress_rejects_bad_marks_and_ignores_bad_files(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

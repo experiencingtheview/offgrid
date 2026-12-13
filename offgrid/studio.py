@@ -42,6 +42,7 @@ from .guide import (
     default_path,
     extract_guide,
     guide_fingerprint,
+    guide_generation,
     guide_title,
     guides_directory,
     list_guides,
@@ -682,16 +683,21 @@ class StudioRunner:
         except OSError as exc:
             raise StudioError(str(exc)) from None
         result = guide.as_dict()
-        result["relative_path"] = target.relative_to(root).as_posix()
         try:
             data = target.read_bytes()
+            generation = guide_generation(target)
         except OSError as exc:
             raise StudioError(f"guide was saved but could not be checked: {exc}") from None
-        result["bytes"] = len(data)
         checklist = checklist_from_markdown(
             data.decode("utf-8", errors="replace"), target.stem
         )
+        # Use the checklist parsed from the saved Markdown, not the in-memory
+        # guide.  The browser and the fingerprint must describe the same items.
+        result.update(checklist)
+        result["relative_path"] = target.relative_to(root).as_posix()
+        result["bytes"] = len(data)
         result["sha256"] = guide_fingerprint(checklist)
+        result["generation"] = generation
         return result
 
     def _saved_guide(self, rel_path: Any) -> Tuple[Path, Path]:
@@ -719,6 +725,7 @@ class StudioRunner:
             if stat.st_size > MAX_GUIDE_BYTES:
                 raise StudioError("saved guide is too large to open")
             data = path.read_bytes()
+            generation = guide_generation(path)
         except StudioError:
             raise
         except OSError as exc:
@@ -736,6 +743,7 @@ class StudioRunner:
             "markdown": markdown,
             "bytes": len(data),
             "sha256": digest,
+            "generation": generation,
             "guide": checklist,
             "progress": read_guide_progress(path, digest, checklist),
         }
@@ -748,6 +756,7 @@ class StudioRunner:
             if stat.st_size > MAX_GUIDE_BYTES:
                 raise StudioError("saved guide is too large to open")
             data = path.read_bytes()
+            generation = guide_generation(path)
         except StudioError:
             raise
         except OSError as exc:
@@ -755,6 +764,9 @@ class StudioRunner:
         markdown = data.decode("utf-8", errors="replace")
         checklist = checklist_from_markdown(markdown, path.stem)
         digest = guide_fingerprint(checklist)
+        supplied_generation = str(body.get("generation") or "")
+        if supplied_generation != generation:
+            raise StudioError("the guide changed; reopen it before saving marks")
         supplied = str(body.get("sha256") or "").strip().lower()
         if supplied != digest:
             raise StudioError("the guide changed; reopen it before saving marks")

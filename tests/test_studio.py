@@ -1161,6 +1161,7 @@ class StudioGuideTests(unittest.TestCase):
         self.assertIn("Install the vent fan on the roof.", text)
         self.assertEqual(guide["bytes"], saved.stat().st_size)
         self.assertTrue(guide["sha256"])
+        self.assertTrue(guide["generation"])
 
         status, _, body = request(
             self.port,
@@ -1173,8 +1174,18 @@ class StudioGuideTests(unittest.TestCase):
         self.assertIn("# Build guide: Roof Vent Tutorial", opened["markdown"])
         self.assertEqual(opened["bytes"], guide["bytes"])
         self.assertEqual(opened["sha256"], guide["sha256"])
-        self.assertEqual(opened["guide"]["steps"], guide["steps"])
-        self.assertEqual(opened["guide"]["start_checks"], guide["start_checks"])
+        self.assertEqual(opened["generation"], guide["generation"])
+        for key in (
+            "title",
+            "source",
+            "start_checks",
+            "warnings",
+            "parts",
+            "tools",
+            "steps",
+            "unsafe",
+        ):
+            self.assertEqual(opened["guide"][key], guide[key])
         self.assertTrue(
             all(not values for values in opened["progress"]["marks"].values())
         )
@@ -1213,6 +1224,7 @@ class StudioGuideTests(unittest.TestCase):
             {
                 "path": guide["relative_path"],
                 "sha256": guide["sha256"],
+                "generation": guide["generation"],
                 "marks": {"checks": [0], "steps": [1]},
             },
         )
@@ -1248,6 +1260,7 @@ class StudioGuideTests(unittest.TestCase):
             {
                 "path": guide["relative_path"],
                 "sha256": guide["sha256"],
+                "generation": guide["generation"],
                 "marks": {},
             },
         )
@@ -1271,7 +1284,23 @@ class StudioGuideTests(unittest.TestCase):
             {"file": "roof-vent-tutorial.txt", "force": True},
         )
         self.assertEqual(status, 200, body)
+        rebuilt = json.loads(body)
+        self.assertTrue(rebuilt["generation"])
+        self.assertNotEqual(rebuilt["generation"], guide["generation"])
         self.assertFalse(path.exists(), "a forced rebuild starts with no marks")
+        status, _, body = request(
+            self.port,
+            "/v1/offgrid/guides/progress",
+            "POST",
+            {
+                "path": guide["relative_path"],
+                "sha256": guide["sha256"],
+                "generation": guide["generation"],
+                "marks": {"steps": [0]},
+            },
+        )
+        self.assertEqual(status, 400, body)
+        self.assertFalse(path.exists(), "an old save cannot restore marks")
 
     def test_guide_marks_travel_to_a_fresh_workspace(self):
         self._transcript()
@@ -1290,6 +1319,7 @@ class StudioGuideTests(unittest.TestCase):
             {
                 "path": guide["relative_path"],
                 "sha256": guide["sha256"],
+                "generation": guide["generation"],
                 "marks": {"checks": [0], "steps": [1]},
             },
         )
@@ -1364,7 +1394,22 @@ class StudioGuideTests(unittest.TestCase):
             {
                 "path": guide["relative_path"],
                 "sha256": "0" * 64,
+                "generation": guide["generation"],
                 "marks": {"steps": [0]},
+            },
+        )
+        self.assertEqual(status, 400, body)
+        self.assertIn("guide changed", json.loads(body)["error"]["message"])
+
+        status, _, body = request(
+            self.port,
+            "/v1/offgrid/guides/progress",
+            "POST",
+            {
+                "path": guide["relative_path"],
+                "sha256": guide["sha256"],
+                "generation": "stale",
+                "marks": {},
             },
         )
         self.assertEqual(status, 400, body)
@@ -1382,6 +1427,7 @@ class StudioGuideTests(unittest.TestCase):
                 {
                     "path": guide["relative_path"],
                     "sha256": guide["sha256"],
+                    "generation": guide["generation"],
                     "marks": marks,
                 },
             )
@@ -1395,6 +1441,7 @@ class StudioGuideTests(unittest.TestCase):
             {
                 "path": "../outside.md",
                 "sha256": guide["sha256"],
+                "generation": guide["generation"],
                 "marks": {},
             },
         )
