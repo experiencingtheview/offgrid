@@ -13,6 +13,10 @@ All notable changes to OffGrid are recorded here.
 - The RV Hub power panel shows a load breakdown by base load, climate and
   outlets, so the total load can be read by area. The parts are scaled when a
   low battery caps the supplied load.
+- `rv-hub/security-check.mjs` is a read-only configuration check for the hub. It
+  checks the bind address, token/PIN choice, public origin, adapter transport
+  and state-file permissions, and exits `2` on critical or high findings. It
+  does not scan the network or change settings.
 - `offgrid guide` turns a saved tutorial transcript, SRT or VTT captions into
   a draft Markdown checklist of steps, parts, tools and warnings, with safety
   checks for electrical, battery, propane, generator, solar, roof and water work.

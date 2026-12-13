@@ -18,6 +18,11 @@ import {
 } from "./js/adapter.js";
 import { loadAdapterFromModule } from "./js/adapter-loader.js";
 import {
+  isAllowedBindHost,
+  normalizeAuthCredential,
+  parsePublicOrigin,
+} from "./js/config-policy.js";
+import {
   BLOCKED_CODES,
   STATE_VERSION,
   TELEMETRY_GROUP_KEYS,
@@ -38,8 +43,6 @@ const ADAPTER_STALE_MS = 15_000;
 const DEFAULT_ADAPTER_TIMEOUT_MS = 5_000;
 const MAX_BODY_BYTES = 8 * 1024;
 const REQUEST_ID_RE = /^[A-Za-z0-9_-]{8,128}$/;
-const PIN_RE = /^\d{4,12}$/;
-const MAX_AUTH_TOKEN_LENGTH = 512;
 const DEFAULT_AUTH_MAX_FAILURES = 5;
 const DEFAULT_AUTH_FAILURE_WINDOW_MS = 60_000;
 const DEFAULT_AUTH_LOCKOUT_MS = 30_000;
@@ -112,40 +115,6 @@ function sendError(res, status, message, extra = {}) {
   sendJson(res, status, { error: message }, extra);
 }
 
-function normalizeAuthCredential({ authToken = null, authPin = null } = {}) {
-  const hasToken = authToken !== null && authToken !== undefined;
-  const hasPin = authPin !== null && authPin !== undefined;
-  if (hasToken && hasPin) {
-    throw new Error("configure only one of authToken or authPin");
-  }
-  if (hasToken) {
-    if (typeof authToken !== "string") {
-      throw new Error("authToken must be a string");
-    }
-    if (authToken.length === 0) {
-      throw new Error("authToken must not be empty");
-    }
-    if (authToken.length > MAX_AUTH_TOKEN_LENGTH) {
-      throw new Error(`authToken must be at most ${MAX_AUTH_TOKEN_LENGTH} characters`);
-    }
-    if (/[\u0000-\u001f\u007f]/.test(authToken)) {
-      throw new Error("authToken must not contain control characters");
-    }
-    if (authToken.trim() !== authToken) {
-      throw new Error("authToken must not be blank or have surrounding whitespace");
-    }
-    return authToken;
-  }
-  if (hasPin) {
-    const pin = String(authPin);
-    if (!PIN_RE.test(pin)) {
-      throw new Error("authPin must be 4 to 12 digits");
-    }
-    return pin;
-  }
-  return null;
-}
-
 function secretMatches(expected, supplied) {
   const expectedBuffer = Buffer.from(expected, "utf8");
   const actualBuffer = Buffer.from(supplied, "utf8");
@@ -186,34 +155,6 @@ function sendTooManyAttempts(res, retryAfterMs) {
   return sendError(res, 429, "too many failed access attempts; retry later", {
     "retry-after": String(Math.max(1, Math.ceil(retryAfterMs / 1000))),
   });
-}
-
-function parsePublicOrigin(value) {
-  if (value === null || value === undefined || value === "") return null;
-  if (typeof value !== "string") {
-    throw new Error("publicOrigin must be an absolute http(s) origin");
-  }
-  let parsed;
-  try {
-    parsed = new URL(value);
-  } catch {
-    throw new Error("publicOrigin must be an absolute http(s) origin");
-  }
-  if (
-    !["http:", "https:"].includes(parsed.protocol) ||
-    parsed.username ||
-    parsed.password ||
-    parsed.pathname !== "/" ||
-    parsed.search ||
-    parsed.hash
-  ) {
-    throw new Error("publicOrigin must be an absolute http(s) origin without a path");
-  }
-  return {
-    origin: parsed.origin,
-    host: parsed.host.toLowerCase(),
-    protocol: parsed.protocol,
-  };
 }
 
 function requestHostUrl(req, publicOrigin = null) {
@@ -847,7 +788,7 @@ async function main() {
     process.exitCode = 2;
     return;
   }
-  if (host !== "127.0.0.1" && host !== "::1" && host !== "localhost") {
+  if (!isAllowedBindHost(host)) {
     console.error(
       "rv-hub: refusing a non-loopback bind. This demo has no TLS. " +
         "Set RV_HUB_TOKEN or RV_HUB_PIN and put it behind a TLS reverse proxy before exposing it to a LAN.",

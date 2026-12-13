@@ -152,6 +152,23 @@ requests. The listener itself remains loopback-only. Do not put
 it on an untrusted network until you add TLS and a reviewed reverse proxy; an
 access credential alone is not a substitute for transport encryption.
 
+## Read-only security check
+
+The hub includes a small configuration check. It reads environment variables
+and local file permissions only; it does not open a port, scan the network,
+change settings, or test the adapter. Run it from `rv-hub/`:
+
+```console
+node security-check.mjs
+node security-check.mjs --json
+```
+
+It checks the bind address, token/PIN choice and length, public origin, adapter
+transport and the state-file permissions. It exits `2` when it finds a critical
+or high item. This is a first-pass check, not a security certification or a
+substitute for a reviewed TLS reverse proxy. See the limits in the script and
+in the sections above.
+
 ## TLS reverse proxy
 
 The hub itself stays on loopback and speaks plain HTTP. Terminate TLS at a
