@@ -208,6 +208,13 @@ class GuideTests(unittest.TestCase):
             stale = read_guide_progress(target, "0" * 64, checklist)
             self.assertEqual(stale["marks"]["checks"], [])
 
+            wrong = dict(checklist)
+            wrong["steps"] = []
+            self.assertEqual(
+                read_guide_progress(target, digest, wrong)["marks"]["steps"],
+                [],
+            )
+
             write_guide(guide, target, force=True)
             self.assertFalse(
                 progress_path(target).exists(),
