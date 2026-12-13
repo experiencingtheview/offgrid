@@ -836,6 +836,32 @@ test("unknown actions are rejected", () => {
   );
 });
 
+test("the load breakdown adds up to the total load", () => {
+  let state = createInitialState(AT);
+  let derived = derive(state);
+  assert.ok(
+    Math.abs(
+      derived.loadBreakdown.baseW +
+        derived.loadBreakdown.climateW +
+        derived.loadBreakdown.outletsW -
+        derived.loadW,
+    ) < 0.001,
+  );
+
+  state.power.batteryPct = 0;
+  state.power.shoreConnected = false;
+  state.power.generatorOn = false;
+  state.power.inverterOn = false;
+  derived = derive(state);
+  assert.equal(derived.loadW, 0);
+  assert.equal(
+    derived.loadBreakdown.baseW +
+      derived.loadBreakdown.climateW +
+      derived.loadBreakdown.outletsW,
+    0,
+  );
+});
+
 test("humidity drifts toward outside and clamps bad values", () => {
   let state = createInitialState(AT);
   const before = state.climate.zones.cabin.humidity;

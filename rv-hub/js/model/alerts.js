@@ -461,7 +461,7 @@ export function derive(state) {
     (state.devices.porchLight ? 8 : 0) +
     (state.devices.ventFan ? 25 : 0) +
     (state.devices.awning ? 15 : 0);
-  const baseLoadW = batteryAlive || externalW > 0 ? 95 + deviceLoadW : 0;
+  let baseLoadW = batteryAlive || externalW > 0 ? 95 + deviceLoadW : 0;
   let acLoadW = acAvailable ? 155 : 0;
   let hvacW = hvac.anyActive ? hvac.totalW : 0;
   let loadW = baseLoadW + acLoadW + hvacW;
@@ -493,6 +493,18 @@ export function derive(state) {
   // pretending the battery supplied it.
   if (!batteryAlive && externalW > 0) loadW = Math.min(loadW, externalW);
   if (!batteryAlive && externalW === 0) loadW = 0;
+  const requestedW = baseLoadW + acLoadW + hvacW;
+  if (loadW < requestedW && requestedW > 0) {
+    const scale = loadW / requestedW;
+    baseLoadW *= scale;
+    acLoadW *= scale;
+    hvacW *= scale;
+  }
+  const loadBreakdown = {
+    baseW: baseLoadW,
+    climateW: hvacW,
+    outletsW: acLoadW,
+  };
 
   const solarW = Math.min(power.solarW, power.solarMaxW);
   const alternatorW = state.vehicle.engineOn
@@ -533,6 +545,7 @@ export function derive(state) {
     acAvailable,
     hvac,
     loadW,
+    loadBreakdown,
     deviceLoadW,
     shedLoads,
     solarW,

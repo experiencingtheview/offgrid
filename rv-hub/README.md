@@ -85,7 +85,8 @@ browser state only if the server is unavailable. State is persisted to
 
 ## What is here
 
-- **Power:** battery state of charge, solar, load, net flow and runtime; shore,
+- **Power:** battery state of charge, solar, load with a base/climate/outlets
+  breakdown, net flow and runtime; shore,
   generator and inverter controls; auto, shore, boondock and generator profiles
   (auto manages generator starts/stops around the battery thresholds; manual
   generator control remains available in auto, boondock or generator mode, but
