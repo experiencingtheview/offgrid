@@ -78,6 +78,7 @@ const emptyMarks = () => ({
 });
 const CLI_GUIDE = {
   title: "CLI Solar Guide",
+  generation: "gen-cli",
   source: "cli-transcript.txt",
   relative_path: CLI_PATH,
   steps: ["Mount the solar panel."],
@@ -155,6 +156,8 @@ async function startStudioServer() {
   const requests = [];
   const progress = new Map();
   const progressUpdated = new Map();
+  let progressDelayMs = 0;
+  let guideGeneration = "gen-main";
   const marksFor = (path) => progress.get(path) || emptyMarks();
   const saveMarks = (path, marks) => {
     progress.set(path, marks || emptyMarks());
@@ -178,7 +181,7 @@ async function startStudioServer() {
       }
       if (url.pathname === "/v1/offgrid/guides" && request.method === "POST") {
         const body = await readJson(request);
-        const record = { path: url.pathname, body };
+        const record = { path: url.pathname, body, startedAt: Date.now() };
         requests.push(record);
         if (built && body.force !== true) {
           record.status = 400;
@@ -196,9 +199,10 @@ async function startStudioServer() {
         }
         record.status = 200;
         built = true;
+        if (body.force === true) guideGeneration = "gen-" + Date.now();
         progress.delete(GUIDE.relative_path);
         progressUpdated.delete(GUIDE.relative_path);
-        sendJson(response, GUIDE);
+        sendJson(response, { ...GUIDE, generation: guideGeneration });
         return;
       }
       if (
@@ -206,14 +210,29 @@ async function startStudioServer() {
         request.method === "POST"
       ) {
         const body = await readJson(request);
-        requests.push({ path: url.pathname, body });
+        const record = { path: url.pathname, body, startedAt: Date.now() };
+        requests.push(record);
+        if (progressDelayMs) {
+          await new Promise((resolve) => setTimeout(resolve, progressDelayMs));
+        }
+        record.completedAt = Date.now();
         const expected =
           body.path === GUIDE.relative_path
             ? GUIDE.sha256
             : body.path === CLI_PATH
               ? CLI_HASH
               : null;
-        if (!expected || body.sha256 !== expected) {
+        const expectedGeneration =
+          body.path === GUIDE.relative_path
+            ? guideGeneration
+            : body.path === CLI_PATH
+              ? CLI_GUIDE.generation
+              : null;
+        if (
+          !expected ||
+          body.sha256 !== expected ||
+          body.generation !== expectedGeneration
+        ) {
           sendJson(
             response,
             { error: { message: "the guide changed; reopen it before saving marks" } },
@@ -253,6 +272,7 @@ async function startStudioServer() {
             markdown: CLI_MARKDOWN,
             bytes: CLI_BYTES,
             sha256: CLI_HASH,
+            generation: CLI_GUIDE.generation,
             guide: CLI_GUIDE,
             progress: {
               marks: marksFor(CLI_PATH),
@@ -274,9 +294,10 @@ async function startStudioServer() {
           title: GUIDE.title,
           markdown: MARKDOWN,
           bytes: GUIDE.bytes,
-          sha256: GUIDE.sha256,
-          guide: GUIDE,
-          progress: {
+                      sha256: GUIDE.sha256,
+            generation: guideGeneration,
+            guide: { ...GUIDE, generation: guideGeneration },
+            progress: {
             marks: marksFor(GUIDE.relative_path),
             updated_at: progressUpdated.get(GUIDE.relative_path) || "",
           },
@@ -317,6 +338,10 @@ async function startStudioServer() {
   return {
     url: `http://127.0.0.1:${server.address().port}`,
     requests,
+    progress,
+    setProgressDelay(value) {
+      progressDelayMs = value;
+    },
     close() {
       return new Promise((resolve) => server.close(resolve));
     },
@@ -432,6 +457,175 @@ test(
             Array.isArray(item.body.marks.steps) &&
             item.body.marks.steps.includes(0),
         ),
+      );
+    } finally {
+      try {
+        if (browser) await browser.close();
+      } finally {
+        await studio.close();
+      }
+    }
+  },
+);
+
+test(
+  "Studio Guides flushes the latest marks on page hide",
+  { skip, timeout: BROWSER_TEST_TIMEOUT_MS },
+  async () => {
+    const studio = await startStudioServer();
+    let browser = null;
+    try {
+      browser = await startBrowser(browserPath);
+      const { cdp } = browser;
+      const { click, isVisible, setInput } = browserActions(cdp);
+
+      await cdp.send("Page.navigate", { url: studio.url });
+      await waitFor("the Studio page", () =>
+        evaluate(cdp, 'Boolean(document.querySelector("#offgrid-guides-toggle"))'),
+      );
+      await click("#offgrid-guides-toggle");
+      await waitFor("the Guides form", () => isVisible("#offgrid-guides-form"));
+      await setInput("#offgrid-guides-file", "roof-vent-tutorial.txt");
+      await click("#offgrid-guides-build");
+      await waitFor("the built checklist", () => isVisible("#offgrid-guides-result"));
+      await waitFor("the build button to become ready", () =>
+        evaluate(cdp, '!document.querySelector("#offgrid-guides-build").disabled'),
+      );
+
+      studio.setProgressDelay(400);
+      await evaluate(
+        cdp,
+        `document.querySelector(
+          '#offgrid-guides-result input[data-guide-group="steps"][data-guide-index="0"]'
+        ).click(); true`,
+      );
+      await waitFor("the first delayed save", () =>
+        studio.requests.some(
+          (item) =>
+            item.path === "/v1/offgrid/guides/progress" &&
+            item.body &&
+            Array.isArray(item.body.marks.steps) &&
+            item.body.marks.steps.includes(0),
+        ),
+      );
+      await evaluate(
+        cdp,
+        `document.querySelector(
+          '#offgrid-guides-result input[data-guide-group="steps"][data-guide-index="1"]'
+        ).click(); true`,
+      );
+
+      await evaluate(cdp, 'window.dispatchEvent(new Event("pagehide")); true');
+      await waitFor("the latest marks to flush on page hide", () =>
+        studio.requests.some(
+          (item) =>
+            item.path === "/v1/offgrid/guides/progress" &&
+            item.body &&
+            Array.isArray(item.body.marks.steps) &&
+            item.body.marks.steps.includes(0) &&
+            item.body.marks.steps.includes(1),
+        ),
+      );
+    } finally {
+      try {
+        if (browser) await browser.close();
+      } finally {
+        await studio.close();
+      }
+    }
+  },
+);
+
+test(
+  "Studio Guides waits for a pending mark save before a rebuild",
+  { skip, timeout: BROWSER_TEST_TIMEOUT_MS },
+  async () => {
+    const studio = await startStudioServer();
+    let browser = null;
+    try {
+      browser = await startBrowser(browserPath);
+      const { cdp } = browser;
+      const { click, isVisible, setInput } = browserActions(cdp);
+
+      await cdp.send("Page.navigate", { url: studio.url });
+      await waitFor("the Studio page", () =>
+        evaluate(cdp, 'Boolean(document.querySelector("#offgrid-guides-toggle"))'),
+      );
+      await click("#offgrid-guides-toggle");
+      await waitFor("the Guides form", () => isVisible("#offgrid-guides-form"));
+      await setInput("#offgrid-guides-file", "roof-vent-tutorial.txt");
+      await click("#offgrid-guides-build");
+      await waitFor("the built checklist", () => isVisible("#offgrid-guides-result"));
+      await waitFor("the build button to become ready", () =>
+        evaluate(cdp, '!document.querySelector("#offgrid-guides-build").disabled'),
+      );
+
+      studio.setProgressDelay(400);
+      await evaluate(
+        cdp,
+        `(() => {
+          const box = document.querySelector(
+            '#offgrid-guides-result input[data-guide-group="steps"][data-guide-index="0"]'
+          );
+          box.click();
+          return box.checked;
+        })()`,
+      );
+      await waitFor("the delayed progress request", () =>
+        studio.requests.some(
+          (item) =>
+            item.path === "/v1/offgrid/guides/progress" &&
+            item.body &&
+            Array.isArray(item.body.marks.steps) &&
+            item.body.marks.steps.includes(0),
+        ),
+      );
+      const progressRequest = studio.requests.find(
+        (item) =>
+          item.path === "/v1/offgrid/guides/progress" &&
+          item.body &&
+          Array.isArray(item.body.marks.steps) &&
+          item.body.marks.steps.includes(0),
+      );
+
+      await click("#offgrid-guides-force");
+      await click("#offgrid-guides-build");
+      await waitFor("the forced rebuild request", () =>
+        studio.requests.some(
+          (item) =>
+            item.path === "/v1/offgrid/guides" &&
+            item.body &&
+            item.body.force === true,
+        ),
+      );
+      const rebuild = studio.requests.find(
+        (item) =>
+          item.path === "/v1/offgrid/guides" &&
+          item.body &&
+          item.body.force === true,
+      );
+      assert.ok(
+        rebuild.startedAt >= progressRequest.completedAt,
+        "the rebuild waited for the pending mark save",
+      );
+      await waitFor("the rebuilt checklist", () =>
+        isVisible("#offgrid-guides-result"),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      assert.equal(
+        studio.progress.has(GUIDE.relative_path),
+        false,
+        "the rebuild clears marks after the pending save finishes",
+      );
+      assert.equal(
+        await evaluate(
+          cdp,
+          `document.querySelector(
+            '#offgrid-guides-result input[data-guide-group="steps"][data-guide-index="0"]'
+          ).checked`,
+        ),
+        false,
+        "the rebuilt checklist starts unchecked",
       );
     } finally {
       try {

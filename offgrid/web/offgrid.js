@@ -2346,6 +2346,8 @@
   let activeGuide = null;
   let guideRequest = 0;
   let guideSaveQueue = Promise.resolve();
+  const guideSaveQueued = new Map();
+  const guideSaveLatest = new Map();
 
   const readLastGuide = () => {
     try {
@@ -2432,33 +2434,74 @@
 
   const saveGuideMarks = () => {
     const guide = activeGuide;
-    if (!guide || !guide.relative_path || !guide.sha256) return;
-    const marks = collectGuideMarks();
-    guideSaveQueue = guideSaveQueue
-      .then(async () => {
+    if (
+      !guide ||
+      !guide.relative_path ||
+      !guide.sha256 ||
+      !guide.generation
+    ) {
+      return;
+    }
+    const path = guide.relative_path;
+    guideSaveLatest.set(path, { guide: guide, marks: collectGuideMarks() });
+    if (guideSaveQueued.get(path)) return;
+    guideSaveQueued.set(path, true);
+    guideSaveQueue = guideSaveQueue.then(async () => {
+      const pending = guideSaveLatest.get(path);
+      guideSaveLatest.delete(path);
+      guideSaveQueued.set(path, false);
+      if (!pending) return;
+      try {
         await postJson(
           "/v1/offgrid/guides/progress",
           {
-            path: guide.relative_path,
-            sha256: guide.sha256,
-            marks: marks,
+            path: pending.guide.relative_path,
+            sha256: pending.guide.sha256,
+            generation: pending.guide.generation,
+            marks: pending.marks,
           },
           { keepalive: true },
         );
-        if (activeGuide && activeGuide.relative_path === guide.relative_path) {
+        if (
+          activeGuide &&
+          activeGuide.relative_path === pending.guide.relative_path
+        ) {
           setGuideProgressNote(guideProgressNote(), false);
         }
-      })
-      .catch((error) => {
-        if (activeGuide && activeGuide.relative_path === guide.relative_path) {
+      } catch (error) {
+        if (
+          activeGuide &&
+          activeGuide.relative_path === pending.guide.relative_path
+        ) {
           setGuideProgressNote(
             "Marks are not saved: " +
               (error.message || "the progress file could not be written."),
             true
           );
         }
-      });
+      }
+    }).catch(() => {});
   };
+
+  const flushGuideMarks = () => {
+    if (!guideSaveLatest.size) return;
+    const pending = Array.from(guideSaveLatest.values());
+    guideSaveLatest.clear();
+    for (const item of pending) {
+      postJson(
+        "/v1/offgrid/guides/progress",
+        {
+          path: item.guide.relative_path,
+          sha256: item.guide.sha256,
+          generation: item.guide.generation,
+          marks: item.marks,
+        },
+        { keepalive: true },
+      ).catch(() => {});
+    }
+  };
+
+  window.addEventListener("pagehide", flushGuideMarks);
 
   const renderGuideResult = (guide, progress = null) => {
     if (!guidesResult) return;
@@ -2597,6 +2640,7 @@
       if (interactive) {
         guide.relative_path = (data && data.path) || "";
         guide.sha256 = (data && data.sha256) || "";
+        guide.generation = (data && data.generation) || "";
         guide.bytes = data && data.bytes;
         renderGuideResult(guide, data.progress);
       } else {
@@ -2661,6 +2705,10 @@
     const request = ++guideRequest;
     busy(guidesBuild, true, "Building…");
     try {
+      // A rebuild clears the progress file.  Let any mark save finish first,
+      // so an older save cannot put marks back after the clear.
+      await guideSaveQueue;
+      if (request !== guideRequest) return;
       const guide = await postJson("/v1/offgrid/guides", {
         file: file,
         name: guidesName ? guidesName.value.trim() : "",

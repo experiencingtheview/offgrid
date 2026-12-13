@@ -833,6 +833,27 @@ def progress_path(guide_path: Path) -> Path:
     return Path(guide_path).with_suffix(PROGRESS_SUFFIX)
 
 
+def guide_generation(guide_path: Path) -> str:
+    """Return a token that changes when the guide file is replaced.
+
+    The token is not stored in the progress file.  It only proves that a save
+    belongs to the guide the browser opened, so a force rebuild can reject a
+    save that was already in flight.
+    """
+
+    stat = Path(guide_path).stat()
+    return ":".join(
+        str(value)
+        for value in (
+            getattr(stat, "st_dev", 0),
+            getattr(stat, "st_ino", 0),
+            getattr(stat, "st_mtime_ns", 0),
+            getattr(stat, "st_ctime_ns", 0),
+            stat.st_size,
+        )
+    )
+
+
 def _empty_marks() -> Dict[str, List[int]]:
     return {group: [] for group in PROGRESS_GROUPS}
 
@@ -1012,8 +1033,10 @@ def write_guide(guide: Guide, target: Path, *, force: bool = False) -> Path:
         raise
     try:
         progress_path(target).unlink(missing_ok=True)
-    except OSError:
-        pass
+    except OSError as exc:
+        raise GuideError(
+            f"guide was saved, but old marks could not be cleared: {exc}"
+        ) from exc
     return target
 
 
