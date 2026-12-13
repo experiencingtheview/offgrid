@@ -150,21 +150,12 @@ test("climate humidity is optional and a temperature patch keeps it", () => {
   assert.ok(telemetryGroups({ climate }).includes("climate"));
 });
 
-test("a temperature-only climate snapshot marks humidity as estimated", () => {
+test("a temperature-only climate patch clears the reported humidity mark", () => {
   const state = createInitialState(AT);
   state.climate.humidityReported = true;
   const next = applyTelemetry(
     state,
-    {
-      climate: {
-        outsideF: 60,
-        zones: {
-          cabin: { insideF: 70 },
-          bedroom: { insideF: 68 },
-          garage: { insideF: 58 },
-        },
-      },
-    },
+    { climate: { zones: { cabin: { insideF: 70 } } } },
     AT + 1000,
   );
   assert.equal(next.climate.humidityReported, false);

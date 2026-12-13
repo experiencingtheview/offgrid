@@ -16,8 +16,9 @@ All notable changes to OffGrid are recorded here.
   a draft, not a safety certification. See [docs/GUIDE.md](docs/GUIDE.md).
 - The RV Hub climate panel shows relative humidity for the active zone, every
   zone and outside. Humidity is optional: an adapter that sends only
-  temperatures still has a complete climate group. When humidity is absent or
-  simulated, the readout marks it `est.` as a hub estimate.
+  temperatures still has a complete climate group. When the adapter omits
+  humidity or its climate feed is not live, the readout says `not reported`;
+  simulated values are marked `est.`.
 - The Mechanic diagnosis plan shows a recall status banner. After a recall
   check, the equipment list shows a short badge (clear, count, urgent or
   failed). The banner and badge live only in the open page; recall results are

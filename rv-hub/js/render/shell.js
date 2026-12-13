@@ -170,7 +170,12 @@ export function renderView({ state, transport, connectionNote, telemetry }) {
   renderMode(state);
   renderPower(state, derived);
   renderWater(state);
-  renderClimate(state, derived);
+  renderClimate(state, derived, {
+    simulated: telemetry.simulated,
+    available: telemetry.available,
+    stale: telemetry.stale,
+    groups: telemetry.groups,
+  });
   renderSecurity(state, { simulated: telemetry.simulated });
   renderComms(state, derived);
   renderDevices(state);

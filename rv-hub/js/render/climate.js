@@ -14,11 +14,29 @@ import {
 
 const HVAC_RUNNING_LABELS = { heating: "Heating", cooling: "Cooling", fan: "Fan" };
 
-export function renderClimate(state, derived) {
+export function renderClimate(
+  state,
+  derived,
+  { simulated = true, available = true, stale = false, groups = [] } = {},
+) {
   const activeKey = state.climate.activeZone;
   const activeZone = state.climate.zones[activeKey];
-  const humidityText = (value) =>
-    `${state.climate.humidityReported ? "" : "est. "}${Math.round(value)}% RH`;
+  const climateLive =
+    !simulated && available && !stale && groups.includes("climate");
+  const measured = climateLive && state.climate.humidityReported;
+  const estimated = simulated;
+  const humidityText = (value) => {
+    if (measured) return `${Math.round(value)}% RH`;
+    if (estimated) return `est. ${Math.round(value)}% RH`;
+    return "not reported";
+  };
+  const humidityHint = measured
+    ? "Reported humidity from the adapter."
+    : estimated
+      ? "Estimated humidity; no hardware reading."
+      : "Humidity was not reported by the adapter.";
+  $("inside-humidity").title = humidityHint;
+  $("outside-humidity").title = humidityHint;
   setText("climate-zone-name", CLIMATE_ZONE_LABELS[activeKey]);
   setText("inside-f", `${Math.round(activeZone.insideF)}°F`);
   setText("inside-humidity", humidityText(activeZone.humidity));
@@ -42,8 +60,7 @@ export function renderClimate(state, derived) {
   setActiveGroup("[data-climate-zone]", "climateZone", activeKey);
   setActiveGroup("[data-climate]", "climate", activeZone.mode);
   const grid = $("climate-zone-grid");
-  grid.title =
-    "Reported humidity when the adapter provides it; est. means a hub estimate.";
+  grid.title = humidityHint;
   grid.replaceChildren();
   for (const key of CLIMATE_ZONE_KEYS) {
     const zone = state.climate.zones[key];
