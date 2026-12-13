@@ -1308,11 +1308,11 @@ class StudioGuideTests(unittest.TestCase):
         (other_guides / sidecar.name).write_bytes(sidecar.read_bytes())
 
         portable = other_guides / "portable.md"
-        portable.write_text(
-            "\ufeff"
-            + markdown.read_text(encoding="utf-8").replace("\n", "\r\n"),
-            encoding="utf-8",
-            newline="",
+        portable.write_bytes(
+            b"\xef\xbb\xbf"
+            + markdown.read_text(encoding="utf-8")
+            .replace("\n", "\r\n")
+            .encode("utf-8")
         )
         (other_guides / "portable.progress.json").write_bytes(
             sidecar.read_bytes()
