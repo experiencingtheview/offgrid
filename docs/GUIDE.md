@@ -41,9 +41,16 @@ Input options:
 Open **Guides** in OffGrid Studio, enter a transcript path inside the workspace,
 choose an optional name, and select **Build checklist**. The panel lists saved
 drafts and shows the same checklist beside the form. Click a saved draft to
-open it. For a draft built here, check marks stay in this browser. It calls
-the same local parser as `offgrid guide`: no model or network is used, and an
-existing guide is not replaced unless you tick the replace box.
+open it. Check marks save in a small `<guide>.progress.json` file beside the
+Markdown, for example `roof-solar.progress.json`. They survive a browser reset
+and travel with the guide when you copy both files to another device. The
+sidecar is private, stays out of git, and stores item indexes and a fingerprint
+of the checklist, not the guide text. It is tied to the checklist items, not
+the file name, so a renamed copy and line-ending changes keep their marks. If
+the checklist changes, old marks are ignored. Replacing a guide starts a new
+checklist, so its old marks are cleared. Studio calls the same local parser as
+`offgrid guide`: no model or network is used, and an existing guide is not
+replaced unless you tick the replace box.
 
 ## What it looks for
 

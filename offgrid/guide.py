@@ -10,10 +10,13 @@ A video is not a manual.  A draft guide is never a safety certification.
 
 from __future__ import annotations
 
+import hashlib
 import html
+import json
 import os
 import re
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
@@ -25,6 +28,11 @@ MAX_STEPS = 40
 MAX_PARTS = 40
 MAX_TOOLS = 20
 MAX_ITEM_CHARS = 320
+MAX_PROGRESS_BYTES = 64_000
+MAX_PROGRESS_ITEMS = 5_000
+PROGRESS_SUFFIX = ".progress.json"
+PROGRESS_GROUPS = ("checks", "warnings", "parts", "tools", "steps")
+FINGERPRINT_GROUPS = ("start_checks", "warnings", "parts", "tools", "steps")
 
 SAFETY_CHECKS = {
     "electrical": (
@@ -296,6 +304,17 @@ _LEADING_FILLER = re.compile(
     re.IGNORECASE,
 )
 _SAFE_SLUG = re.compile(r"[^a-z0-9]+")
+_GUIDE_SOURCE_RE = re.compile(r"^Source:\s*(?P<text>.*?)\s*$")
+_GUIDE_CHECK_RE = re.compile(r"^\s*[-*]\s+\[[ xX]\]\s+(?P<text>.+?)\s*$")
+_GUIDE_STEP_RE = re.compile(r"^\s*\d{1,3}[.)]\s+\[[ xX]\]\s+(?P<text>.+?)\s*$")
+_GUIDE_UNSAFE_RE = re.compile(r"^\s*-\s+\*\*(?P<text>.+?)\*\*\s*$")
+_GUIDE_REASON_RE = re.compile(r"^\s{2,}-\s+Why:\s+(?P<text>.+?)\s*$")
+_GUIDE_PART_PLACEHOLDER = (
+    "None found. Add the parts list from the video or the manual."
+)
+_GUIDE_TOOL_PLACEHOLDER = (
+    "None found. Add the tools you will use before you start."
+)
 
 STEP_VERBS = {
     "add",
@@ -707,6 +726,255 @@ def guide_title(markdown: str, fallback: str = "") -> str:
     return title or fallback
 
 
+def checklist_from_markdown(
+    markdown: str, fallback_title: str = ""
+) -> Dict[str, Any]:
+    """Rebuild the interactive checklist from a saved guide's Markdown.
+
+    The Markdown is the portable record.  Parsing it lets a second device show
+    checkboxes without a local browser cache.  The parser accepts the format
+    written by :meth:`Guide.markdown` and ignores prose and unknown sections.
+    """
+
+    sections = {
+        "safety checks": "checks",
+        "warnings found": "warnings",
+        "unsafe instructions found": "unsafe",
+        "parts and materials": "parts",
+        "tools": "tools",
+        "steps": "steps",
+    }
+    groups: Dict[str, List[str]] = {
+        "checks": [],
+        "warnings": [],
+        "parts": [],
+        "tools": [],
+        "steps": [],
+    }
+    unsafe: List[Tuple[str, List[str]]] = []
+    title = str(fallback_title or "")
+    source = ""
+    section = ""
+    for line in (
+        str(markdown or "")
+        .replace("\r\n", "\n")
+        .replace("\r", "\n")
+        .splitlines()
+    ):
+        if line.startswith("# Build guide: "):
+            value = line.removeprefix("# Build guide: ").strip()
+            if value:
+                title = value
+            continue
+        source_match = _GUIDE_SOURCE_RE.match(line)
+        if source_match and not source:
+            source = source_match.group("text").strip()
+            continue
+        if line.startswith("## "):
+            section = sections.get(line[3:].strip().lower(), "")
+            continue
+        if section == "unsafe":
+            unsafe_match = _GUIDE_UNSAFE_RE.match(line)
+            if unsafe_match:
+                unsafe.append((unsafe_match.group("text").strip(), []))
+                continue
+            reason_match = _GUIDE_REASON_RE.match(line)
+            if reason_match and unsafe:
+                unsafe[-1][1].append(reason_match.group("text").strip())
+            continue
+        if section not in groups:
+            continue
+        item = _GUIDE_CHECK_RE.match(line)
+        if section == "steps" and not item:
+            item = _GUIDE_STEP_RE.match(line)
+        if not item:
+            continue
+        value = item.group("text").strip()
+        if not value:
+            continue
+        if section == "parts" and value == _GUIDE_PART_PLACEHOLDER:
+            continue
+        if section == "tools" and value == _GUIDE_TOOL_PLACEHOLDER:
+            continue
+        groups[section].append(value)
+    return {
+        "title": title,
+        "source": source,
+        "start_checks": groups["checks"],
+        "warnings": groups["warnings"],
+        "parts": groups["parts"],
+        "tools": groups["tools"],
+        "steps": groups["steps"],
+        "unsafe": [
+            {"text": text, "reasons": reasons} for text, reasons in unsafe
+        ],
+    }
+
+
+def guide_fingerprint(checklist: Dict[str, Any]) -> str:
+    """Hash the checklist items that can carry marks.
+
+    The fingerprint ignores the file name, line endings, a UTF-8 BOM and prose
+    around the checklist, so marks follow a guide copied to another device.
+    """
+
+    payload = {
+        group: list(checklist.get(group) or []) for group in FINGERPRINT_GROUPS
+    }
+    encoded = json.dumps(
+        payload, ensure_ascii=False, separators=(",", ":")
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def progress_path(guide_path: Path) -> Path:
+    """Return the private progress file beside a Markdown guide."""
+
+    return Path(guide_path).with_suffix(PROGRESS_SUFFIX)
+
+
+def _empty_marks() -> Dict[str, List[int]]:
+    return {group: [] for group in PROGRESS_GROUPS}
+
+
+def _mark_lengths(checklist: Dict[str, Any]) -> Dict[str, int]:
+    return {
+        "checks": len(checklist.get("start_checks") or []),
+        "warnings": len(checklist.get("warnings") or []),
+        "parts": len(checklist.get("parts") or []),
+        "tools": len(checklist.get("tools") or []),
+        "steps": len(checklist.get("steps") or []),
+    }
+
+
+def normalize_guide_marks(
+    marks: Any, checklist: Dict[str, Any], *, strict: bool = True
+) -> Dict[str, List[int]]:
+    """Keep only whole, in-range item indexes for each checklist group.
+
+    A saved file is untrusted.  Reads ignore bad entries; writes reject them so
+    a client cannot silently save a mark for an item that does not exist.
+    """
+
+    lengths = _mark_lengths(checklist)
+    if marks is None:
+        if strict:
+            raise GuideError("marks must be an object")
+        return _empty_marks()
+    if not isinstance(marks, dict):
+        if strict:
+            raise GuideError("marks must be an object")
+        return _empty_marks()
+    result = _empty_marks()
+    total = 0
+    for group, values in marks.items():
+        if group not in lengths:
+            if strict:
+                raise GuideError("marks contain an unknown checklist group")
+            continue
+        if not isinstance(values, list):
+            if strict:
+                raise GuideError(f"marks for {group} must be a list")
+            continue
+        seen = set()
+        for value in values:
+            if isinstance(value, bool) or not isinstance(value, int):
+                if strict:
+                    raise GuideError(f"marks for {group} must use whole numbers")
+                continue
+            if value < 0 or value >= lengths[group]:
+                if strict:
+                    raise GuideError(
+                        f"mark {value} is outside the {group} checklist"
+                    )
+                continue
+            if value in seen:
+                continue
+            seen.add(value)
+            result[group].append(value)
+            total += 1
+            if total > MAX_PROGRESS_ITEMS:
+                if strict:
+                    raise GuideError("too many checklist marks")
+                return _empty_marks()
+    for group in result:
+        result[group].sort()
+    return result
+
+
+def read_guide_progress(
+    guide_path: Path, sha256: str, checklist: Dict[str, Any]
+) -> Dict[str, Any]:
+    """Read marks for the current checklist fingerprint.
+
+    Missing, oversized, malformed, stale or symlinked sidecars are treated as
+    no marks.  Progress is a convenience, never part of the safety decision.
+    The stored file name is only a hint: a sidecar renamed with its guide still
+    applies when the checklist fingerprint matches.
+    """
+
+    empty = {"marks": _empty_marks(), "updated_at": ""}
+    path = progress_path(guide_path)
+    try:
+        if path.is_symlink():
+            return empty
+        stat = path.stat()
+        if not path.is_file() or stat.st_size > MAX_PROGRESS_BYTES:
+            return empty
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeError, RecursionError):
+        return empty
+    if not isinstance(payload, dict) or payload.get("version") != 1:
+        return empty
+    if str(payload.get("sha256") or "").lower() != str(sha256 or "").lower():
+        return empty
+    updated_at = payload.get("updated_at")
+    return {
+        "marks": normalize_guide_marks(
+            payload.get("marks"), checklist, strict=False
+        ),
+        "updated_at": updated_at if isinstance(updated_at, str) else "",
+    }
+
+
+def write_guide_progress(
+    guide_path: Path,
+    sha256: str,
+    marks: Any,
+    checklist: Dict[str, Any],
+    *,
+    now: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    """Write a small, atomic progress file beside the Markdown guide."""
+
+    target = Path(guide_path)
+    if target.suffix.lower() != ".md":
+        raise GuideError("progress needs a Markdown guide")
+    digest = str(sha256 or "").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise GuideError("guide fingerprint is not valid")
+    if digest != guide_fingerprint(checklist):
+        raise GuideError("the guide changed; reopen it before saving marks")
+    normalized = normalize_guide_marks(marks, checklist, strict=True)
+    stamp = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    updated_at = stamp.isoformat(timespec="seconds").replace("+00:00", "Z")
+    payload = {
+        "version": 1,
+        "guide": target.name,
+        "sha256": digest,
+        "updated_at": updated_at,
+        "marks": normalized,
+    }
+    text = json.dumps(
+        payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ) + "\n"
+    if len(text.encode("utf-8")) > MAX_PROGRESS_BYTES:
+        raise GuideError("checklist marks are too large")
+    path = progress_path(target)
+    write_private_text(path, text)
+    return {"marks": normalized, "updated_at": updated_at, "file": path.name}
+
+
 def write_guide(guide: Guide, target: Path, *, force: bool = False) -> Path:
     """Write the draft checklist.  Never replace one without ``force``.
 
@@ -739,6 +1007,10 @@ def write_guide(guide: Guide, target: Path, *, force: bool = False) -> Path:
             except OSError:
                 pass
         raise
+    try:
+        progress_path(target).unlink(missing_ok=True)
+    except OSError:
+        pass
     return target
 
 

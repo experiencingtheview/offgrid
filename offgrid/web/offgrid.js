@@ -1044,7 +1044,7 @@
     window.location.replace("/login?next=" + encodeURIComponent(target));
   };
 
-  const postJson = async (path, body) => {
+  const postJson = async (path, body, { keepalive = false } = {}) => {
     const response = await fetch(path, {
       method: "POST",
       headers: {
@@ -1053,6 +1053,7 @@
       },
       body: JSON.stringify(body),
       cache: "no-store",
+      keepalive,
     });
     let data = null;
     try {
@@ -2341,51 +2342,15 @@
     setText(guidesStatus, message || "not checked");
   };
 
-  const GUIDE_STORE_PREFIX = "offgrid.guides.v1.";
-  const GUIDE_LAST_KEY = GUIDE_STORE_PREFIX + "last";
+  const GUIDE_LAST_KEY = "offgrid.guides.v1.last";
   let activeGuide = null;
   let guideRequest = 0;
-  let guideStorageAvailable = true;
-  try {
-    const probe = GUIDE_STORE_PREFIX + "probe";
-    window.localStorage.setItem(probe, "1");
-    window.localStorage.removeItem(probe);
-  } catch (error) {
-    guideStorageAvailable = false;
-  }
-
-  const readGuideStore = (path) => {
-    if (!path) return null;
-    try {
-      const raw = window.localStorage.getItem(GUIDE_STORE_PREFIX + path);
-      if (!raw) return null;
-      const value = JSON.parse(raw);
-      return value && typeof value === "object" ? value : null;
-    } catch (error) {
-      guideStorageAvailable = false;
-      return null;
-    }
-  };
-
-  const writeGuideStore = (path, value) => {
-    if (!path) return false;
-    try {
-      window.localStorage.setItem(
-        GUIDE_STORE_PREFIX + path,
-        JSON.stringify(value)
-      );
-      return true;
-    } catch (error) {
-      guideStorageAvailable = false;
-      return false;
-    }
-  };
+  let guideSaveQueue = Promise.resolve();
 
   const readLastGuide = () => {
     try {
       return window.localStorage.getItem(GUIDE_LAST_KEY) || "";
     } catch (error) {
-      guideStorageAvailable = false;
       return "";
     }
   };
@@ -2395,27 +2360,12 @@
     try {
       window.localStorage.setItem(GUIDE_LAST_KEY, path);
     } catch (error) {
-      guideStorageAvailable = false;
+      // The saved list still works when browser storage is off.
     }
   };
 
-  const guideStorageNote = () =>
-    guideStorageAvailable
-      ? "Marks stay in this browser. The saved Markdown is the portable record."
-      : "Marks are not saved because browser storage is off. The saved Markdown is the portable record.";
-
-  const syncGuideStorageState = () => {
-    if (guideStorageAvailable || !guidesResult) return;
-    if (typeof guidesResult.querySelectorAll === "function") {
-      for (const box of guidesResult.querySelectorAll("input[data-guide-group]")) {
-        box.disabled = true;
-      }
-    }
-    if (typeof guidesResult.querySelector === "function") {
-      const note = guidesResult.querySelector(".offgrid-guides-storage-note");
-      if (note) note.textContent = guideStorageNote();
-    }
-  };
+  const guideProgressNote = () =>
+    "Marks save in a small file beside the guide. They survive a browser reset and move with the guide files.";
 
   const clearGuideResult = () => {
     activeGuide = null;
@@ -2456,35 +2406,68 @@
       ).join("") + "</ul>";
   };
 
-  const saveGuideMarks = () => {
-    if (!activeGuide || !activeGuide.relative_path || !guidesResult) return;
-    const state = readGuideStore(activeGuide.relative_path) || {};
+  const collectGuideMarks = () => {
     const marks = {};
-    if (typeof guidesResult.querySelectorAll === "function") {
-      for (const box of guidesResult.querySelectorAll("input[data-guide-group]")) {
-        if (!box.checked) continue;
-        const group = box.getAttribute("data-guide-group") || "";
-        const index = Number(box.getAttribute("data-guide-index"));
-        if (!group || !Number.isFinite(index)) continue;
-        if (!Array.isArray(marks[group])) marks[group] = [];
-        marks[group].push(index);
-      }
+    if (!guidesResult || typeof guidesResult.querySelectorAll !== "function") {
+      return marks;
     }
-    state.guide = activeGuide;
-    state.marks = marks;
-    writeGuideStore(activeGuide.relative_path, state);
-    syncGuideStorageState();
+    for (const box of guidesResult.querySelectorAll("input[data-guide-group]")) {
+      if (!box.checked) continue;
+      const group = box.getAttribute("data-guide-group") || "";
+      const index = Number(box.getAttribute("data-guide-index"));
+      if (!group || !Number.isFinite(index)) continue;
+      if (!Array.isArray(marks[group])) marks[group] = [];
+      marks[group].push(index);
+    }
+    return marks;
   };
 
-  const renderGuideResult = (guide) => {
+  const setGuideProgressNote = (message, isError) => {
+    if (!guidesResult || typeof guidesResult.querySelector !== "function") return;
+    const note = guidesResult.querySelector(".offgrid-guides-storage-note");
+    if (!note) return;
+    note.textContent = message;
+    note.classList.toggle("offgrid-guides-progress-error", Boolean(isError));
+  };
+
+  const saveGuideMarks = () => {
+    const guide = activeGuide;
+    if (!guide || !guide.relative_path || !guide.sha256) return;
+    const marks = collectGuideMarks();
+    guideSaveQueue = guideSaveQueue
+      .then(async () => {
+        await postJson(
+          "/v1/offgrid/guides/progress",
+          {
+            path: guide.relative_path,
+            sha256: guide.sha256,
+            marks: marks,
+          },
+          { keepalive: true },
+        );
+        if (activeGuide && activeGuide.relative_path === guide.relative_path) {
+          setGuideProgressNote(guideProgressNote(), false);
+        }
+      })
+      .catch((error) => {
+        if (activeGuide && activeGuide.relative_path === guide.relative_path) {
+          setGuideProgressNote(
+            "Marks are not saved: " +
+              (error.message || "the progress file could not be written."),
+            true
+          );
+        }
+      });
+  };
+
+  const renderGuideResult = (guide, progress = null) => {
     if (!guidesResult) return;
-    const disabled = guideStorageAvailable ? "" : " disabled";
     const items = (rows, className, group) => {
       if (!Array.isArray(rows) || !rows.length) return "";
       return (
         '<ul class="' + className + '">' +
         rows.map((item, index) =>
-          '<li><label><input type="checkbox"' + disabled +
+          '<li><label><input type="checkbox"' +
           ' data-guide-group="' + escape(group) + '" data-guide-index="' +
           index + '"> <span>' + escape(item) + '</span></label></li>'
         ).join("") + "</ul>"
@@ -2501,8 +2484,8 @@
       escape(guide.title || "Build guide") + "</strong><span>" +
       escape(guide.relative_path || "") + "</span></div>" +
       '<p class="offgrid-guides-draft">Draft saved. Every step is unverified; check it against the official manual.</p>' +
-      '<p class="offgrid-guides-hint offgrid-guides-storage-note">' +
-      escape(guideStorageNote()) + "</p>" +
+      '<p class="offgrid-guides-hint offgrid-guides-storage-note" role="status" aria-live="polite">' +
+      escape(guideProgressNote()) + "</p>" +
       "<h4>Safety checks</h4>" +
       items(checks, "offgrid-guides-checks", "checks") +
       (warnings.length
@@ -2530,7 +2513,7 @@
       (steps.length
         ? '<ol class="offgrid-guides-steps">' +
           steps.map((step, index) =>
-            '<li><label><input type="checkbox"' + disabled +
+            '<li><label><input type="checkbox"' +
             ' data-guide-group="steps" data-guide-index="' + index +
             '"> <span>' + escape(step) + '</span></label></li>'
           ).join("") + "</ol>"
@@ -2538,8 +2521,10 @@
       '<p class="offgrid-guides-source">Source: ' +
       escape(guide.source || "saved transcript") + "</p>";
     activeGuide = guide;
-    const state = readGuideStore(guide.relative_path);
-    const marks = state && state.marks && typeof state.marks === "object" ? state.marks : {};
+    const marks =
+      progress && progress.marks && typeof progress.marks === "object"
+        ? progress.marks
+        : {};
     if (typeof guidesResult.querySelectorAll === "function") {
       for (const box of guidesResult.querySelectorAll("input[data-guide-group]")) {
         const group = box.getAttribute("data-guide-group") || "";
@@ -2551,7 +2536,6 @@
       }
     }
     rememberLastGuide(guide.relative_path);
-    syncGuideStorageState();
     guidesResult.removeAttribute("hidden");
     revealGuideResult();
   };
@@ -2601,15 +2585,20 @@
         const message = data && data.error && data.error.message;
         throw new Error(message || "HTTP " + response.status);
       }
-      const saved = readGuideStore(path);
-      if (
-        saved &&
-        saved.guide &&
-        saved.bytes === data.bytes &&
-        saved.sha256 &&
-        saved.sha256 === data.sha256
-      ) {
-        renderGuideResult(saved.guide);
+      const guide =
+        data && data.guide && typeof data.guide === "object"
+          ? data.guide
+          : null;
+      const interactive =
+        guide &&
+        ["start_checks", "warnings", "parts", "tools", "steps"].some(
+          (key) => Array.isArray(guide[key]) && guide[key].length
+        );
+      if (interactive) {
+        guide.relative_path = (data && data.path) || "";
+        guide.sha256 = (data && data.sha256) || "";
+        guide.bytes = data && data.bytes;
+        renderGuideResult(guide, data.progress);
       } else {
         renderSavedMarkdown(data || {});
       }
@@ -2678,13 +2667,7 @@
         force: Boolean(guidesForce && guidesForce.checked),
       });
       if (request !== guideRequest) return;
-      writeGuideStore(guide.relative_path, {
-        guide: guide,
-        marks: {},
-        bytes: guide.bytes,
-        sha256: guide.sha256,
-      });
-      renderGuideResult(guide);
+      renderGuideResult(guide, { marks: {} });
       if (guidesForce) guidesForce.checked = false;
       await loadGuides();
       setGuidesStatus("draft saved");

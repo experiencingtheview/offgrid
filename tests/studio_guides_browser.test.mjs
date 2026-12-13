@@ -69,6 +69,26 @@ Status: draft — not a safety certification.
 `;
 const CLI_BYTES = Buffer.byteLength(CLI_MARKDOWN);
 const CLI_HASH = digest(CLI_MARKDOWN);
+const emptyMarks = () => ({
+  checks: [],
+  warnings: [],
+  parts: [],
+  tools: [],
+  steps: [],
+});
+const CLI_GUIDE = {
+  title: "CLI Solar Guide",
+  source: "cli-transcript.txt",
+  relative_path: CLI_PATH,
+  steps: ["Mount the solar panel."],
+  start_checks: [],
+  warnings: [],
+  parts: [],
+  tools: [],
+  unsafe: [],
+  bytes: CLI_BYTES,
+  sha256: CLI_HASH,
+};
 const GUIDE = {
   title: "Roof Vent Tutorial",
   source: "roof-vent-tutorial.txt",
@@ -133,6 +153,14 @@ async function serveStatic(pathname, response) {
 async function startStudioServer() {
   let built = false;
   const requests = [];
+  const progress = new Map();
+  const progressUpdated = new Map();
+  const marksFor = (path) => progress.get(path) || emptyMarks();
+  const saveMarks = (path, marks) => {
+    progress.set(path, marks || emptyMarks());
+    progressUpdated.set(path, new Date().toISOString());
+    return progress.get(path);
+  };
   const server = createServer(async (request, response) => {
     const url = new URL(request.url || "/", "http://127.0.0.1");
     try {
@@ -168,7 +196,37 @@ async function startStudioServer() {
         }
         record.status = 200;
         built = true;
+        progress.delete(GUIDE.relative_path);
+        progressUpdated.delete(GUIDE.relative_path);
         sendJson(response, GUIDE);
+        return;
+      }
+      if (
+        url.pathname === "/v1/offgrid/guides/progress" &&
+        request.method === "POST"
+      ) {
+        const body = await readJson(request);
+        requests.push({ path: url.pathname, body });
+        const expected =
+          body.path === GUIDE.relative_path
+            ? GUIDE.sha256
+            : body.path === CLI_PATH
+              ? CLI_HASH
+              : null;
+        if (!expected || body.sha256 !== expected) {
+          sendJson(
+            response,
+            { error: { message: "the guide changed; reopen it before saving marks" } },
+            400,
+          );
+          return;
+        }
+        const marks = saveMarks(body.path, body.marks);
+        sendJson(response, {
+          relative_path: body.path,
+          marks,
+          updated_at: progressUpdated.get(body.path),
+        });
         return;
       }
       if (
@@ -195,6 +253,11 @@ async function startStudioServer() {
             markdown: CLI_MARKDOWN,
             bytes: CLI_BYTES,
             sha256: CLI_HASH,
+            guide: CLI_GUIDE,
+            progress: {
+              marks: marksFor(CLI_PATH),
+              updated_at: progressUpdated.get(CLI_PATH) || "",
+            },
           });
           return;
         }
@@ -212,6 +275,11 @@ async function startStudioServer() {
           markdown: MARKDOWN,
           bytes: GUIDE.bytes,
           sha256: GUIDE.sha256,
+          guide: GUIDE,
+          progress: {
+            marks: marksFor(GUIDE.relative_path),
+            updated_at: progressUpdated.get(GUIDE.relative_path) || "",
+          },
         });
         return;
       }
@@ -301,7 +369,7 @@ const browserActions = (cdp) => ({
 });
 
 test(
-  "Studio Guides shows static marks when browser storage is off",
+  "Studio Guides saves marks when browser storage is off",
   { skip, timeout: BROWSER_TEST_TIMEOUT_MS },
   async () => {
     const studio = await startStudioServer();
@@ -331,7 +399,7 @@ test(
         cdp,
         'document.querySelector(".offgrid-guides-storage-note").textContent',
       );
-      assert.match(note, /not saved because browser storage is off/);
+      assert.match(note, /Marks save in a small file beside the guide/);
       const boxes = await evaluate(
         cdp,
         `(() => {
@@ -344,7 +412,27 @@ test(
         })()`,
       );
       assert.ok(boxes.count > 0);
-      assert.equal(boxes.disabled, true);
+      assert.equal(boxes.disabled, false);
+      const marked = await evaluate(
+        cdp,
+        `(() => {
+          const box = document.querySelector(
+            '#offgrid-guides-result input[data-guide-group="steps"][data-guide-index="0"]'
+          );
+          box.click();
+          return box.checked;
+        })()`,
+      );
+      assert.equal(marked, true);
+      await waitFor("the saved mark without browser storage", () =>
+        studio.requests.some(
+          (item) =>
+            item.path === "/v1/offgrid/guides/progress" &&
+            item.body &&
+            Array.isArray(item.body.marks.steps) &&
+            item.body.marks.steps.includes(0),
+        ),
+      );
     } finally {
       try {
         if (browser) await browser.close();
@@ -634,8 +722,19 @@ test(
       assert.equal(marked, true);
       assert.match(
         await text("#offgrid-guides-result"),
-        /Marks stay in this browser/,
+        /Marks save in a small file beside the guide/,
       );
+      await waitFor("the step mark saved to the hub", () =>
+        studio.requests.some(
+          (item) =>
+            item.path === "/v1/offgrid/guides/progress" &&
+            item.body &&
+            item.body.path === GUIDE.relative_path &&
+            Array.isArray(item.body.marks.steps) &&
+            item.body.marks.steps.includes(0),
+        ),
+      );
+      await evaluate(cdp, "window.localStorage.clear(); true");
 
       await click("#offgrid-guides-toggle");
       await click("#offgrid-guides-toggle");
@@ -659,13 +758,15 @@ test(
       );
       await click("#offgrid-guides-toggle");
       await waitFor("the reloaded saved draft", () =>
-        evaluate(cdp, 'Boolean(document.querySelector("[data-guide-open]"))'),
+        evaluate(
+          cdp,
+          `Boolean(document.querySelector(
+            '[data-guide-open="${GUIDE.relative_path}"]'
+          ))`,
+        ),
       );
-      assert.match(
-        await text("#offgrid-guides-saved"),
-        /Resume last checklist/,
-      );
-      await click("[data-guide-open]");
+      assert.match(await text("#offgrid-guides-saved"), /Roof Vent Tutorial/);
+      await click(`[data-guide-open="${GUIDE.relative_path}"]`);
       await waitFor("the reopened checklist", () =>
         isVisible("#offgrid-guides-result"),
       );
@@ -698,8 +799,13 @@ test(
       );
 
       await click(`[data-guide-open="${CLI_PATH}"]`);
-      await waitFor("the saved Markdown view", () =>
-        isVisible("#offgrid-guides-result .offgrid-guides-markdown"),
+      await waitFor("the portable CLI checklist", () =>
+        evaluate(
+          cdp,
+          `Boolean(document.querySelector(
+            '#offgrid-guides-result input[data-guide-group="steps"][data-guide-index="0"]'
+          ))`,
+        ),
       );
       assert.match(await text("#offgrid-guides-result"), /CLI Solar Guide/);
       assert.equal(
@@ -709,8 +815,29 @@ test(
             '#offgrid-guides-result input[type="checkbox"]'
           ).length`,
         ),
-        0,
-        "a draft without a local cache is shown as static Markdown",
+        1,
+        "a saved Markdown guide opens as an interactive checklist",
+      );
+      const cliMarked = await evaluate(
+        cdp,
+        `(() => {
+          const box = document.querySelector(
+            '#offgrid-guides-result input[data-guide-group="steps"][data-guide-index="0"]'
+          );
+          box.click();
+          return box.checked;
+        })()`,
+      );
+      assert.equal(cliMarked, true);
+      await waitFor("the CLI mark saved beside the guide", () =>
+        studio.requests.some(
+          (item) =>
+            item.path === "/v1/offgrid/guides/progress" &&
+            item.body &&
+            item.body.path === CLI_PATH &&
+            Array.isArray(item.body.marks.steps) &&
+            item.body.marks.steps.includes(0),
+        ),
       );
       assert.ok(
         studio.requests.some(

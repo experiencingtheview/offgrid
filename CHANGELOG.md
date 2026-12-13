@@ -6,6 +6,11 @@ All notable changes to OffGrid are recorded here.
 
 ### Added
 
+- Guide check marks now save in a small `<guide>.progress.json` file beside
+  the Markdown. They survive a browser reset and move with the guide to another
+  device. A saved Markdown guide opens as an interactive checklist without a
+  local browser cache, and the sidecar stores only item indexes and a guide
+  fingerprint.
 - `offgrid memory insights` counts repeated words, phrases, warnings and
   corrections across accepted and pending lessons. It is deterministic and
   local, changes nothing, and has a `--json` form. This is the short insights
@@ -27,10 +32,10 @@ All notable changes to OffGrid are recorded here.
   a draft, not a safety certification. See [docs/GUIDE.md](docs/GUIDE.md).
 - OffGrid Studio has a **Guides** action for the same local workflow: enter a
   saved transcript path, build the checklist beside the form, open saved drafts
-  and keep check marks in this browser. It uses the shared parser and private
-  guide store, and refuses to replace an existing guide unless **Replace a
-  saved guide** is ticked. A saved draft from another tool opens as read-only
-  Markdown.
+  and keep check marks beside each guide in a small private progress file. It
+  uses the shared parser and private guide store, and refuses to replace an
+  existing guide unless **Replace a saved guide** is ticked. A saved draft from
+  another tool opens as an interactive checklist when it has checklist items.
 - The RV Hub climate panel shows relative humidity for the active zone, every
   zone and outside. Humidity is optional: an adapter that sends only
   temperatures still has a complete climate group. When the adapter omits

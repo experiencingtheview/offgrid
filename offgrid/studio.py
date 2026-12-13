@@ -38,13 +38,17 @@ from .config import Config
 from .guide import (
     MAX_GUIDE_BYTES,
     GuideError,
+    checklist_from_markdown,
     default_path,
     extract_guide,
+    guide_fingerprint,
     guide_title,
     guides_directory,
     list_guides,
+    read_guide_progress,
     read_transcript,
     write_guide,
+    write_guide_progress,
 )
 from .home import HomeSetup, HomeSetupError
 from .mechanic import Mechanic, MechanicError
@@ -666,9 +670,7 @@ class StudioRunner:
         try:
             guide = extract_guide(text, title=title, source=path.name)
             target = self.workspace.resolve(str(default_path(root, guide.title)))
-            target = write_guide(
-                guide, target, force=body.get("force") is True
-            )
+            target = write_guide(guide, target, force=body.get("force") is True)
         except WorkspaceError as exc:
             raise StudioError(str(exc)) from None
         except GuideError as exc:
@@ -686,10 +688,13 @@ class StudioRunner:
         except OSError as exc:
             raise StudioError(f"guide was saved but could not be checked: {exc}") from None
         result["bytes"] = len(data)
-        result["sha256"] = hashlib.sha256(data).hexdigest()
+        checklist = checklist_from_markdown(
+            data.decode("utf-8", errors="replace"), target.stem
+        )
+        result["sha256"] = guide_fingerprint(checklist)
         return result
 
-    def guide_open(self, rel_path: Any) -> Dict[str, Any]:
+    def _saved_guide(self, rel_path: Any) -> Tuple[Path, Path]:
         value = str(rel_path or "").strip()
         if not value:
             raise StudioError("choose a saved guide")
@@ -705,6 +710,10 @@ class StudioRunner:
             raise StudioError(str(exc)) from None
         if path.suffix.lower() != ".md" or path.parent != guides_dir:
             raise StudioError("that file is not a saved build guide")
+        return root, path
+
+    def guide_open(self, rel_path: Any) -> Dict[str, Any]:
+        root, path = self._saved_guide(rel_path)
         try:
             stat = path.stat()
             if stat.st_size > MAX_GUIDE_BYTES:
@@ -715,13 +724,50 @@ class StudioRunner:
         except OSError as exc:
             raise StudioError(f"could not open saved guide: {exc}") from None
         markdown = data.decode("utf-8", errors="replace")
+        checklist = checklist_from_markdown(markdown, path.stem)
+        digest = guide_fingerprint(checklist)
+        relative = path.relative_to(root).as_posix()
+        checklist.update(
+            {"relative_path": relative, "bytes": len(data), "sha256": digest}
+        )
         return {
-            "path": path.relative_to(root).as_posix(),
+            "path": relative,
             "title": guide_title(markdown, path.stem),
             "markdown": markdown,
             "bytes": len(data),
-            "sha256": hashlib.sha256(data).hexdigest(),
+            "sha256": digest,
+            "guide": checklist,
+            "progress": read_guide_progress(path, digest, checklist),
         }
+
+    def guide_progress(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        body = payload if isinstance(payload, dict) else {}
+        root, path = self._saved_guide(body.get("path"))
+        try:
+            stat = path.stat()
+            if stat.st_size > MAX_GUIDE_BYTES:
+                raise StudioError("saved guide is too large to open")
+            data = path.read_bytes()
+        except StudioError:
+            raise
+        except OSError as exc:
+            raise StudioError(f"could not open saved guide: {exc}") from None
+        markdown = data.decode("utf-8", errors="replace")
+        checklist = checklist_from_markdown(markdown, path.stem)
+        digest = guide_fingerprint(checklist)
+        supplied = str(body.get("sha256") or "").strip().lower()
+        if supplied != digest:
+            raise StudioError("the guide changed; reopen it before saving marks")
+        try:
+            result = write_guide_progress(
+                path, digest, body.get("marks"), checklist
+            )
+        except GuideError as exc:
+            raise StudioError(str(exc)) from None
+        except OSError as exc:
+            raise StudioError(f"could not save guide marks: {exc}") from None
+        result["relative_path"] = path.relative_to(root).as_posix()
+        return result
 
     # -- training --------------------------------------------------------
     def _training_pending(self) -> List[Dict[str, Any]]:
@@ -2288,6 +2334,29 @@ class StudioServer:
                     ],
                 },
             )
+            return
+        if path == "/v1/offgrid/guides/progress":
+            if not self._require_auth(handler):
+                return
+            body = self._read_json(handler)
+            if body is None:
+                return
+            if self.runner is None or not hasattr(self.runner, "guide_progress"):
+                self._send_error(
+                    handler, 503, "build guides are not available in this Studio"
+                )
+                return
+            try:
+                result = self.runner.guide_progress(body)
+            except StudioError as exc:
+                self._send_error(handler, 400, str(exc))
+                return
+            except Exception as exc:  # noqa: BLE001 - browser needs a readable error
+                self._send_error(
+                    handler, 500, f"guide marks could not be saved: {exc}"
+                )
+                return
+            self._send_json(handler, 200, result)
             return
         if path == "/v1/offgrid/guides":
             if not self._require_auth(handler):
