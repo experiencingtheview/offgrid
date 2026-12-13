@@ -81,6 +81,8 @@ test("new control panels are present and the auth dialog is usable", async () =>
   ]) {
     assert.match(html, new RegExp(`id="${id}"`), `missing ${id}`);
   }
+  assert.match(html, /id="inside-humidity"[^>]*title="[^"]*estimate/);
+  assert.match(html, /id="outside-humidity"[^>]*title="[^"]*estimate/);
   assert.match(html, /data-climate-zone="cabin"/);
   assert.match(html, /data-climate-zone="bedroom"/);
   assert.match(html, /data-climate-zone="garage"/);

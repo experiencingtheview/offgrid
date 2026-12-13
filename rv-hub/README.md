@@ -101,9 +101,10 @@ browser state only if the server is unavailable. State is persisted to
   and generator fuel. Closing the last supply stops the heater instead of
   letting it run dry.
 - **Climate:** independent living-area (cabin), bedroom and garage zones with
-  their own inside temperature, target, auto/heat/cool/fan/off mode and load
-  priority; outside temperature; AC-power availability; a zone summary and zone
-  tabs. The default leaves only the living area active. With one active zone,
+  their own inside temperature and relative humidity, target,
+  auto/heat/cool/fan/off mode and load priority; outside temperature and
+  humidity; AC-power availability; a zone summary and zone tabs. The default
+  leaves only the living area active. With one active zone,
   the original all-off overload behavior is preserved. With multiple zones,
   overload shedding drops lower-priority climate zones first, then drops the AC
   outlets before the last remaining zone, keeping the highest-priority zone
@@ -251,7 +252,13 @@ The browser never talks to a relay. To connect the hub:
    actuator feedback listed in `TELEMETRY_KEYS` and the top-level `propanePct`
    reading. It cannot change settings, capacities, security alarm state, the
    event log, commands or user choices. For climate, it accepts `outsideF` and
-   each zone's `insideF`; zone modes, targets and priorities stay with the hub.
+   optional `outsideHumidity`, plus each zone's `insideF` and optional
+   `humidity`; zone modes, targets and priorities stay with the hub. Humidity
+   is 0-100 and is optional, so an adapter that reports only temperatures still
+   has a complete climate group. When humidity is absent, the hub keeps its
+   last or simulated value and marks the readout `est.`. When the adapter
+   reports outside and all three zone humidities, the simulator leaves them
+   unchanged.
    Reading values must use the same JSON types as the hub state: finite numbers,
    booleans, the enum strings below, and objects with known fields. Numeric
    strings, unknown keys and malformed nested values are ignored. A lone safety
@@ -264,11 +271,12 @@ The browser never talks to a relay. To connect the hub:
      `rearRight`.
    - `comms.links`: keys `starlink`, `cellular`, `wifi`, `radio`; each value can
      contain `online` (boolean), `quality` (number 0-4) and `dataGb` (number).
-   - `climate.zones`: keys `cabin`, `bedroom`, `garage`; only `{ insideF: number }`
-     is read.
-   A group is complete only when every reading listed for that group is present
-   and valid. A group with only some readings is partial and keeps commands
-   locked. The complete snapshot must include every group and `propanePct`.
+   - `climate.zones`: keys `cabin`, `bedroom`, `garage`; only
+     `{ insideF: number, humidity?: number }` is read.
+   A group is complete only when every required reading for that group is
+   present and valid. Optional humidity does not count against completeness. A
+   group with only some required readings is partial and keeps commands locked.
+   The complete snapshot must include every group and `propanePct`.
 2. Point `RV_HUB_ADAPTER_URL` at the adapter's HTTP endpoint,
    `RV_HUB_ADAPTER_MODULE` at a local module exporting `createAdapter()` or a
    default factory, or pass a custom adapter object to

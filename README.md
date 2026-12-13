@@ -76,6 +76,7 @@ The interesting part is not the model — it is the **orchestration**. A 7B mode
 | **Talks** | speaks replies and, with local Whisper or Windows SAPI, listens to you for hands-free chat |
 | **Local devices** | read sensors and gauges, diagnose faults, and control lights, relays and thermostats through Home Assistant, HTTP or Modbus; read-only until you opt in |
 | **Mechanic** | save vehicles, generators, appliances and electrical equipment with model, serial and VIN; get a safe first plan and official manual lookup |
+| **Build guides** | turn a saved tutorial transcript into a draft checklist of steps, parts, tools, warnings and safety checks; no model or network |
 | **Signal hardware** | with a connected Flipper Zero, read RFID/NFC/iButton/IR and receive Sub-GHz; read-only except one explicitly authorized IR send |
 | **Safe-ish** | writes confined to the workspace, destructive commands refused or gated, shell policy per run |
 
@@ -237,6 +238,29 @@ In Studio, open **Mechanic** to add equipment and build a plan. See
 [docs/MECHANIC.md](docs/MECHANIC.md) for real manual sources and limits, and
 [docs/MECHANIC_TRAINING.md](docs/MECHANIC_TRAINING.md) for the training sources
 and review gate.
+
+## Build guides from a tutorial
+
+Paste or save a tutorial transcript and turn it into a draft build checklist.
+This runs fully offline, needs no model, and is deterministic: the same text
+gives the same guide. It extracts likely steps, parts, tools and warnings, then
+adds safety checks for any electrical, battery, propane, generator, solar,
+roof or water work it notices. Unsafe instructions such as backfeeding or
+bypassing a fuse go into a separate do-not-follow list, not the checklist.
+
+```console
+python3 -m offgrid guide --file tutorial.txt --name "Roof solar"
+python3 -m offgrid guide --file captions.srt --name "Roof solar"
+python3 -m offgrid guide --text "1. Turn off shore power. 2. Mount the panel."
+python3 -m offgrid guide list
+```
+
+The guide is saved under `.offgrid/guides/`, which stays out of git. It refuses
+to replace an existing guide without `--force`. This is a draft, not a manual
+or a safety certification: check the official instructions and ask a qualified
+person before wiring, propane, battery, generator or roof work. It reads plain
+text and saved SRT/VTT captions; it does not download video or audio. See
+[docs/GUIDE.md](docs/GUIDE.md).
 
 ## Flipper Zero and signals
 

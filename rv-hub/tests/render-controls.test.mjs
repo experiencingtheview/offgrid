@@ -127,6 +127,27 @@ function valveButtons(document) {
     .children.filter((button) => button.dataset.action === "set-water-valve");
 }
 
+test("climate readout shows temperature and humidity for the active zone", () => {
+  const state = createInitialState(AT);
+  const document = render(state);
+  assert.equal(document.getElementById("inside-f").textContent, "69°F");
+  assert.equal(document.getElementById("inside-humidity").textContent, "est. 51% RH");
+  assert.equal(document.getElementById("outside-f").textContent, "57°F");
+  assert.equal(document.getElementById("outside-humidity").textContent, "est. 46% RH");
+  const grid = document.getElementById("climate-zone-grid");
+  assert.match(grid.title, /estimate/);
+  const firstZone = grid.children[0];
+  assert.match(firstZone.children.at(-1).textContent, /est\. 51% RH/);
+});
+
+test("reported humidity is not marked as an estimate", () => {
+  const state = createInitialState(AT);
+  state.climate.humidityReported = true;
+  const document = render(state);
+  assert.equal(document.getElementById("inside-humidity").textContent, "51% RH");
+  assert.equal(document.getElementById("outside-humidity").textContent, "46% RH");
+});
+
 test("generator and inverter controls mirror reducer interlock state", () => {
   const base = createInitialState(AT);
   const baseDocument = render(base);

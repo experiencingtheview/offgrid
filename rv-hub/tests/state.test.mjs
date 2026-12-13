@@ -86,7 +86,12 @@ test("normalization clamps unsafe persisted values and shore wins over generator
         generatorOn: true,
       },
       water: { freshPct: -4, blackPct: 120 },
-      climate: { targetF: 150, mode: "nonsense" },
+      climate: {
+        targetF: 150,
+        mode: "nonsense",
+        outsideHumidity: 150,
+        zones: { cabin: { humidity: -5 } },
+      },
       security: { armed: "nobody" },
       comms: { primary: "nonsense" },
     },
@@ -99,6 +104,8 @@ test("normalization clamps unsafe persisted values and shore wins over generator
   assert.equal(state.water.freshPct, 0);
   assert.equal(state.water.blackPct, 100);
   assert.equal(state.climate.zones.cabin.targetF, 85);
+  assert.equal(state.climate.outsideHumidity, 100);
+  assert.equal(state.climate.zones.cabin.humidity, 0);
   assert.equal(state.security.armed, "disarmed");
   assert.equal(state.comms.primary, "starlink");
 });
@@ -827,6 +834,28 @@ test("unknown actions are rejected", () => {
     () => reduce(createInitialState(AT), { type: "openPodBayDoors" }, AT),
     /unknown action/i,
   );
+});
+
+test("humidity drifts toward outside and clamps bad values", () => {
+  let state = createInitialState(AT);
+  const before = state.climate.zones.cabin.humidity;
+  state.climate.outsideHumidity = 90;
+  state = tick(state, at(3600));
+  assert.ok(state.climate.zones.cabin.humidity > before);
+  assert.ok(state.climate.zones.cabin.humidity <= 100);
+
+  state.climate.zones.cabin.humidity = Number.NaN;
+  state = tick(state, at(7200));
+  assert.ok(Number.isFinite(state.climate.zones.cabin.humidity));
+});
+
+test("reported humidity is not changed by the simulator", () => {
+  let state = createInitialState(AT);
+  const before = state.climate.zones.cabin.humidity;
+  state.climate.humidityReported = true;
+  state.climate.outsideHumidity = 90;
+  state = tick(state, at(3600));
+  assert.equal(state.climate.zones.cabin.humidity, before);
 });
 
 test("tick does not mutate its input", () => {

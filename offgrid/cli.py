@@ -34,7 +34,7 @@ from .voice import (
     recognizer_for_model,
     stt_model_setup_message,
 )
-from .workspace import Workspace
+from .workspace import Workspace, WorkspaceError
 
 HELP = """\
 OffGrid - a free, offline, multi-agent coding team on your own machine.
@@ -48,6 +48,7 @@ OffGrid - a free, offline, multi-agent coding team on your own machine.
   offgrid agents                                    show the team roster
   offgrid devices [list|read|set|diagnose]            sensors, gauges, lights and relays
   offgrid mechanic [list|add|show|diagnose|remove|recalls|sources|knowledge|train]    saved equipment and safe repair plans
+  offgrid guide [plan|list] --file TRANSCRIPT        draft a build checklist from a tutorial
   offgrid signals [status|info|read|scan|ir-send]     Flipper Zero signals, read-only except IR send
   offgrid easy                                      one-click setup in your browser (start here)
   offgrid studio                                    the team in one local browser app
@@ -479,6 +480,30 @@ def build_parser() -> argparse.ArgumentParser:
     )
     mechanic.add_argument("--json", action="store_true", help="machine-readable output")
     add_common(mechanic)
+
+    guide = subparsers.add_parser(
+        "guide", help="turn a saved tutorial transcript into a review checklist"
+    )
+    guide.add_argument(
+        "action",
+        nargs="?",
+        default="plan",
+        choices=["plan", "list"],
+        help="plan: draft a checklist; list: show saved guides",
+    )
+    guide.add_argument(
+        "--file", default="", help="workspace text file with the tutorial transcript"
+    )
+    guide.add_argument("--text", default="", help="transcript text instead of --file")
+    guide.add_argument("--name", default="", help="short guide name")
+    guide.add_argument(
+        "--out", default="", help="output path inside the workspace (optional)"
+    )
+    guide.add_argument(
+        "--force", action="store_true", help="replace an existing guide"
+    )
+    guide.add_argument("--json", action="store_true", help="machine-readable output")
+    add_common(guide)
 
     signals = subparsers.add_parser(
         "signals", help="use a connected Flipper Zero for read-only signals and authorized IR"
@@ -3769,6 +3794,122 @@ def cmd_lexicon(args: argparse.Namespace) -> int:
     return 1 if strict_failed else 0
 
 
+def cmd_guide(args: argparse.Namespace) -> int:
+    _config, ui, workspace = prepare(args)
+    from .guide import (
+        MAX_INPUT_CHARS,
+        GuideError,
+        default_path,
+        extract_guide,
+        list_guides,
+        read_transcript,
+        write_guide,
+    )
+
+    action = (getattr(args, "action", None) or "plan").lower()
+    as_json = bool(getattr(args, "json", False))
+    root = Path(workspace.root)
+
+    if action == "list":
+        rows = list_guides(root)
+        if as_json:
+            print(json.dumps(rows, indent=2))
+            return 0
+        if not rows:
+            ui.info("no build guides saved yet")
+            return 0
+        for row in rows:
+            print(f"  {row['title']}  [{row['path']}]")
+        return 0
+
+    file_arg = str(getattr(args, "file", "") or "").strip()
+    text_arg = str(getattr(args, "text", "") or "")
+    if file_arg and text_arg:
+        ui.error("give one of --file or --text, not both")
+        return 2
+
+    source = "pasted text"
+    if file_arg:
+        try:
+            path = workspace.resolve(file_arg)
+            if not path.is_file():
+                ui.error(f"transcript not found: {file_arg}")
+                return 2
+            text = read_transcript(path)
+        except (WorkspaceError, GuideError) as exc:
+            ui.error(str(exc))
+            return 2
+        source = path.name
+    elif text_arg:
+        text = text_arg
+    elif not sys.stdin.isatty():
+        text = sys.stdin.read(MAX_INPUT_CHARS + 1)
+        if not text.strip():
+            ui.error("no transcript on stdin")
+            return 2
+        if len(text) > MAX_INPUT_CHARS:
+            ui.error(
+                f"transcript is too long; keep it under {MAX_INPUT_CHARS:,} "
+                "characters"
+            )
+            return 2
+    else:
+        ui.error("give a transcript with --file, --text or stdin")
+        return 2
+
+    title = str(getattr(args, "name", "") or "").strip()
+    if not title and file_arg:
+        title = Path(file_arg).stem.replace("_", " ").replace("-", " ").title()
+    title = title or "Build guide"
+    try:
+        guide = extract_guide(text, title=title, source=source)
+    except GuideError as exc:
+        ui.error(str(exc))
+        return 1
+
+    output = str(getattr(args, "out", "") or "").strip()
+    raw_target = output or str(default_path(root, guide.title))
+    try:
+        target = workspace.resolve(raw_target)
+    except WorkspaceError as exc:
+        ui.error(str(exc))
+        return 2
+    try:
+        target = write_guide(
+            guide, target, force=bool(getattr(args, "force", False))
+        )
+    except (GuideError, OSError) as exc:
+        ui.error(str(exc))
+        return 1
+
+    payload = guide.as_dict()
+    payload["path"] = str(target)
+    try:
+        payload["relative_path"] = target.relative_to(root).as_posix()
+    except ValueError:
+        payload["relative_path"] = str(target)
+    if as_json:
+        print(json.dumps(payload, indent=2))
+        return 0
+    ui.ok(f"draft guide: {payload['relative_path']}")
+    ui.info(
+        f"  {len(guide.steps)} step(s), {len(guide.parts)} part(s), "
+        f"{len(guide.tools)} tool(s), {len(guide.warnings)} warning(s)"
+    )
+    if guide.unsafe:
+        ui.warn(
+            f"{len(guide.unsafe)} unsafe instruction(s) were moved to a "
+            "do-not-follow section"
+        )
+    if guide.safety:
+        ui.warn("check before you act: " + ", ".join(guide.safety))
+    ui.info(
+        "This is a draft from a transcript. Check the official manual and ask a "
+        "qualified person before you act."
+    )
+    return 0
+
+
 def cmd_library(args: argparse.Namespace) -> int:
     config, ui, workspace = prepare(args)
     from .library import COLLECTIONS, Library
@@ -6431,6 +6572,7 @@ COMMANDS = {
     "agents": cmd_agents,
     "devices": cmd_devices,
     "mechanic": cmd_mechanic,
+    "guide": cmd_guide,
     "signals": cmd_signals,
     "easy": cmd_easy,
     "studio": cmd_studio,

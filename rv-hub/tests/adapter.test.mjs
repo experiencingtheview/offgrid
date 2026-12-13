@@ -98,16 +98,20 @@ test("climate telemetry accepts temperatures but not user zone settings", () => 
     state,
     {
       climate: {
+        outsideHumidity: 65,
         zones: {
-          cabin: { insideF: 72, mode: "cool", targetF: 90 },
-          bedroom: { mode: "cool" },
-          garage: { targetF: 58 },
+          cabin: { insideF: 72, humidity: 58, mode: "cool", targetF: 90 },
+          bedroom: { insideF: 66, humidity: 55, mode: "cool" },
+          garage: { insideF: 57, humidity: 60, targetF: 58 },
         },
       },
     },
     AT + 1000,
   );
   assert.equal(next.climate.zones.cabin.insideF, 72);
+  assert.equal(next.climate.outsideHumidity, 65);
+  assert.equal(next.climate.zones.cabin.humidity, 58);
+  assert.equal(next.climate.humidityReported, true);
   assert.equal(next.climate.zones.cabin.mode, state.climate.zones.cabin.mode);
   assert.equal(next.climate.zones.cabin.targetF, state.climate.zones.cabin.targetF);
   assert.equal(next.climate.zones.bedroom.mode, state.climate.zones.bedroom.mode);
@@ -116,6 +120,54 @@ test("climate telemetry accepts temperatures but not user zone settings", () => 
     [next.climate.zones.cabin.priority, next.climate.zones.bedroom.priority, next.climate.zones.garage.priority],
     [3, 2, 1],
   );
+});
+
+test("climate humidity is optional and a temperature patch keeps it", () => {
+  const state = createInitialState(AT);
+  const first = applyTelemetry(
+    state,
+    {
+      climate: {
+        outsideHumidity: 65,
+        zones: { cabin: { insideF: 72, humidity: 58 } },
+      },
+    },
+    AT + 1000,
+  );
+  const second = applyTelemetry(
+    first,
+    { climate: { zones: { cabin: { insideF: 71 } } } },
+    AT + 2000,
+  );
+  assert.equal(second.climate.zones.cabin.insideF, 71);
+  assert.equal(second.climate.zones.cabin.humidity, 58);
+  assert.equal(second.climate.outsideHumidity, 65);
+  assert.equal(second.climate.humidityReported, false);
+
+  const climate = JSON.parse(JSON.stringify(state.climate));
+  delete climate.outsideHumidity;
+  for (const zone of Object.values(climate.zones)) delete zone.humidity;
+  assert.ok(telemetryGroups({ climate }).includes("climate"));
+});
+
+test("a temperature-only climate snapshot marks humidity as estimated", () => {
+  const state = createInitialState(AT);
+  state.climate.humidityReported = true;
+  const next = applyTelemetry(
+    state,
+    {
+      climate: {
+        outsideF: 60,
+        zones: {
+          cabin: { insideF: 70 },
+          bedroom: { insideF: 68 },
+          garage: { insideF: 58 },
+        },
+      },
+    },
+    AT + 1000,
+  );
+  assert.equal(next.climate.humidityReported, false);
 });
 
 test("telemetry cannot overwrite settings, capacities, or zone selections", () => {

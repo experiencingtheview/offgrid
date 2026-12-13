@@ -146,6 +146,16 @@ export function normalizeState(raw, now = Date.now()) {
     propanePct: asNumber(src.propanePct, base.propanePct, 0, 100),
     climate: {
       outsideF: asNumber(climate.outsideF, base.climate.outsideF, -40, 130),
+      outsideHumidity: asNumber(
+        climate.outsideHumidity,
+        base.climate.outsideHumidity,
+        0,
+        100,
+      ),
+      humidityReported: asBool(
+        climate.humidityReported,
+        base.climate.humidityReported,
+      ),
       activeZone: asEnum(
         climate.activeZone,
         CLIMATE_ZONE_KEYS,
@@ -164,6 +174,12 @@ export function normalizeState(raw, now = Date.now()) {
                 fallback.insideF,
                 -20,
                 120,
+              ),
+              humidity: asNumber(
+                zone.humidity,
+                fallback.humidity,
+                0,
+                100,
               ),
               targetF: asNumber(
                 zone.targetF ?? legacy.targetF,
