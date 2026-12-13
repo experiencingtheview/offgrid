@@ -14,4 +14,4 @@ regexes = ['''^abcdefghijklmnop$''', '''^qrstuvwxyz123456$''']
 
 [[allowlists]]
 description = "Fake RV hub token in the security-check test fixture"
-paths = ['''^rv-hub/tests/security-check\.test\.mjs$''']
+commits = ["73ec3ff81bebb1bffb6f0a7c1b1d8b8e5ea24c88"]
