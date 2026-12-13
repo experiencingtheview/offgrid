@@ -274,6 +274,7 @@ main { padding-top: 16px; }
 .metric { min-height: 56px; padding: 9px 10px; background: var(--panel-strong); }
 .metric span { display: block; color: var(--muted); font-size: 11px; }
 .metric strong { display: block; margin-top: 3px; font: 600 16px var(--mono); font-variant-numeric: tabular-nums; }
+.metric-sub { display: block; margin-top: 3px; color: var(--muted); font: 10px var(--mono); }
 .metric strong.is-positive { color: var(--green); }
 .metric strong.is-negative { color: var(--amber); }
 

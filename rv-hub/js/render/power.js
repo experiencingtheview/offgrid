@@ -22,6 +22,11 @@ export function renderPower(state, derived) {
   $("battery-ring").setAttribute("aria-label", `Battery at ${pct} percent`);
   setText("solar-w", formatWatts(derived.solarW));
   setText("load-w", formatWatts(derived.loadW));
+  const keepTogether = (value) => String(value).replace(/ /g, "\u00a0");
+  setText(
+    "load-breakdown",
+    `Base ${keepTogether(formatWatts(derived.loadBreakdown.baseW))} · Climate ${keepTogether(formatWatts(derived.loadBreakdown.climateW))} · Outlets ${keepTogether(formatWatts(derived.loadBreakdown.outletsW))}`,
+  );
   const net = $("net-w");
   net.textContent = derived.netW >= 0
     ? `+${formatWatts(derived.netW)}`

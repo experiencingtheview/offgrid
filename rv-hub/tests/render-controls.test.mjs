@@ -127,6 +127,15 @@ function valveButtons(document) {
     .children.filter((button) => button.dataset.action === "set-water-valve");
 }
 
+test("power load shows the base, climate and AC breakdown", () => {
+  const document = render(createInitialState(AT));
+  assert.match(document.getElementById("load-w").textContent, /W$/);
+  assert.match(
+    document.getElementById("load-breakdown").textContent,
+    /^Base .+ · Climate .+ · Outlets .+$/,
+  );
+});
+
 test("climate readout shows temperature and humidity for the active zone", () => {
   const state = createInitialState(AT);
   const document = render(state);

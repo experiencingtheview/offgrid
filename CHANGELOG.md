@@ -10,6 +10,9 @@ All notable changes to OffGrid are recorded here.
   corrections across accepted and pending lessons. It is deterministic and
   local, changes nothing, and has a `--json` form. This is the short insights
   pass for finding recurring mistakes without rereading old logs.
+- The RV Hub power panel shows a load breakdown by base load, climate and
+  outlets, so the total load can be read by area. The parts are scaled when a
+  low battery caps the supplied load.
 - `offgrid guide` turns a saved tutorial transcript, SRT or VTT captions into
   a draft Markdown checklist of steps, parts, tools and warnings, with safety
   checks for electrical, battery, propane, generator, solar, roof and water work.
