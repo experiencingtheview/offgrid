@@ -36,6 +36,15 @@ Input options:
 `guide list` shows saved guides. The command exits `2` for a usage problem and
 `1` when extraction or writing fails.
 
+## In OffGrid Studio
+
+Open **Guides** in OffGrid Studio, enter a transcript path inside the workspace,
+choose an optional name, and select **Build checklist**. The panel lists saved
+drafts and shows the same checklist beside the form. Click a saved draft to
+open it. For a draft built here, check marks stay in this browser. It calls
+the same local parser as `offgrid guide`: no model or network is used, and an
+existing guide is not replaced unless you tick the replace box.
+
 ## What it looks for
 
 - Headings such as `Steps`, `Parts`, `Materials`, `Tools`, `Warnings` and

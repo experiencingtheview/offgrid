@@ -7,10 +7,12 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
 from offgrid.guide import (
+    MAX_GUIDE_BYTES,
     GuideError,
     clean_captions,
     default_path,
@@ -116,6 +118,81 @@ class GuideTests(unittest.TestCase):
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0]["title"], "Roof Solar")
             self.assertEqual(rows[0]["path"], target.relative_to(root).as_posix())
+
+    def test_force_write_replaces_a_symlink_without_following_it(self):
+        if os.name != "posix":
+            self.skipTest("symlink test needs POSIX")
+        with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as outside:
+            root = Path(temp)
+            outside_file = Path(outside) / "outside.md"
+            outside_file.write_text("keep me\n", encoding="utf-8")
+            guide = extract_guide(TRANSCRIPT, title="Roof Solar", source="test.txt")
+            target = default_path(root, guide.title)
+            target.parent.mkdir(parents=True)
+            target.symlink_to(outside_file)
+
+            write_guide(guide, target, force=True)
+
+            self.assertEqual(outside_file.read_text(encoding="utf-8"), "keep me\n")
+            self.assertFalse(target.is_symlink())
+            self.assertIn("# Build guide: Roof Solar", target.read_text(encoding="utf-8"))
+
+    def test_list_guides_skips_oversized_files(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            guides = root / ".offgrid" / "guides"
+            guides.mkdir(parents=True)
+            (guides / "small.md").write_text(
+                "# Build guide: Small\n", encoding="utf-8"
+            )
+            (guides / "large.md").write_bytes(
+                b"# Build guide: Large\n" + b"x" * (MAX_GUIDE_BYTES + 1)
+            )
+
+            rows = list_guides(root)
+
+            self.assertEqual([row["title"] for row in rows], ["Small"])
+
+    def test_a_symlinked_guides_dir_does_not_list_outside_files(self):
+        if os.name != "posix":
+            self.skipTest("symlink test needs POSIX")
+        with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as outside:
+            root = Path(temp)
+            (root / ".offgrid").mkdir()
+            (Path(outside) / "secret.md").write_text(
+                "# Build guide: Secret\n", encoding="utf-8"
+            )
+            (root / ".offgrid" / "guides").symlink_to(
+                Path(outside), target_is_directory=True
+            )
+
+            self.assertEqual(list_guides(root), [])
+
+    def test_concurrent_writes_cannot_overwrite_without_force(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            guide = extract_guide(TRANSCRIPT, title="Roof Solar", source="test.txt")
+            target = default_path(root, guide.title)
+            barrier = threading.Barrier(2)
+            outcomes = []
+
+            def attempt():
+                barrier.wait()
+                try:
+                    write_guide(guide, target)
+                except GuideError:
+                    outcomes.append("blocked")
+                else:
+                    outcomes.append("saved")
+
+            threads = [threading.Thread(target=attempt) for _ in range(2)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+
+            self.assertCountEqual(outcomes, ["saved", "blocked"])
+            self.assertIn("# Build guide: Roof Solar", target.read_text(encoding="utf-8"))
 
     def test_unsafe_instructions_are_flagged_not_checklisted(self):
         guide = extract_guide(

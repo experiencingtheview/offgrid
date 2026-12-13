@@ -1,0 +1,756 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { createServer } from "node:http";
+import { readFile } from "node:fs/promises";
+import { extname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import test from "node:test";
+import {
+  BROWSER_TEST_TIMEOUT_MS,
+  evaluate,
+  findBrowser,
+  startBrowser,
+  waitFor,
+} from "../rv-hub/tests/browser-cdp.mjs";
+
+const WEB_ROOT = fileURLToPath(new URL("../offgrid/web/", import.meta.url));
+const CONTENT_TYPES = {
+  ".css": "text/css; charset=utf-8",
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".json": "application/json",
+  ".svg": "image/svg+xml",
+};
+
+const MARKDOWN = `# Build guide: Roof Vent Tutorial
+
+Source: roof-vent-tutorial.txt
+Status: draft — not a safety certification.
+
+## Safety checks
+
+- [ ] Wear eye protection before battery work.
+- [ ] Use a stable ladder and a spotter.
+
+## Warnings found
+
+- [ ] Use a stable ladder and a spotter.
+
+## Parts and materials
+
+- [ ] vent fan
+- [ ] butyl tape
+
+## Tools
+
+- [ ] drill
+- [ ] screwdriver
+
+## Steps
+
+1. [ ] Turn off the battery disconnect.
+2. [ ] Install the vent fan on the roof.
+`;
+const digest = (value) => createHash("sha256").update(value).digest("hex");
+const CLI_PATH = ".offgrid/guides/cli-guide.md";
+const BROKEN_PATH = ".offgrid/guides/broken-guide.md";
+const LONG_PATH =
+  ".offgrid/guides/roofventfaninstallwithbutyltapeanddicorlapsealantonafiberglassroofrev2finalapprovedversion.md";
+const LONG_TITLE =
+  "Roof Vent Fan Install with Butyl Tape and Dicor Lap Sealant on a Fiberglass Roof";
+const CLI_MARKDOWN = `# Build guide: CLI Solar Guide
+
+Source: cli-transcript.txt
+Status: draft — not a safety certification.
+
+## Steps
+
+1. [ ] Mount the solar panel.
+`;
+const CLI_BYTES = Buffer.byteLength(CLI_MARKDOWN);
+const CLI_HASH = digest(CLI_MARKDOWN);
+const GUIDE = {
+  title: "Roof Vent Tutorial",
+  source: "roof-vent-tutorial.txt",
+  relative_path: ".offgrid/guides/roof-vent-tutorial.md",
+  steps: [
+    "Turn off the battery disconnect.",
+    "Install the vent fan on the roof.",
+  ],
+  parts: ["vent fan", "butyl tape"],
+  tools: ["drill", "screwdriver"],
+  warnings: ["Use a stable ladder and a spotter."],
+  unsafe: [
+    {
+      text: "Connect the generator to the house panel without a transfer switch.",
+      reasons: [
+        "Connecting a generator or inverter to a panel without a transfer switch can backfeed the grid.",
+      ],
+    },
+  ],
+  start_checks: [
+    "Wear eye protection before battery work.",
+    "Use a stable ladder and a spotter.",
+  ],
+  bytes: Buffer.byteLength(MARKDOWN),
+  sha256: digest(MARKDOWN),
+};
+
+function sendJson(response, payload, status = 200) {
+  response.writeHead(status, {
+    "Cache-Control": "no-store",
+    "Content-Type": "application/json",
+  });
+  response.end(JSON.stringify(payload));
+}
+
+async function readJson(request) {
+  let data = "";
+  for await (const chunk of request) data += chunk;
+  return data ? JSON.parse(data) : {};
+}
+
+async function serveStatic(pathname, response) {
+  const relative = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
+  const file = join(WEB_ROOT, relative);
+  if (!file.startsWith(WEB_ROOT)) {
+    response.writeHead(404);
+    response.end("not found");
+    return;
+  }
+  try {
+    const data = await readFile(file);
+    response.writeHead(200, {
+      "Content-Type": CONTENT_TYPES[extname(file)] || "application/octet-stream",
+    });
+    response.end(data);
+  } catch {
+    response.writeHead(404);
+    response.end("not found");
+  }
+}
+
+async function startStudioServer() {
+  let built = false;
+  const requests = [];
+  const server = createServer(async (request, response) => {
+    const url = new URL(request.url || "/", "http://127.0.0.1");
+    try {
+      if (url.pathname === "/v1/offgrid/guides" && request.method === "GET") {
+        const guides = built
+          ? [
+              { path: GUIDE.relative_path, title: GUIDE.title },
+              { path: CLI_PATH, title: "CLI Solar Guide" },
+              { path: BROKEN_PATH, title: "Broken Guide" },
+              { path: LONG_PATH, title: LONG_TITLE },
+            ]
+          : [];
+        sendJson(response, { guides });
+        return;
+      }
+      if (url.pathname === "/v1/offgrid/guides" && request.method === "POST") {
+        const body = await readJson(request);
+        const record = { path: url.pathname, body };
+        requests.push(record);
+        if (built && body.force !== true) {
+          record.status = 400;
+          sendJson(
+            response,
+            {
+              error: {
+                message:
+                  "guide already exists: .offgrid/guides/roof-vent-tutorial.md (tick Replace a saved guide to replace it)",
+              },
+            },
+            400,
+          );
+          return;
+        }
+        record.status = 200;
+        built = true;
+        sendJson(response, GUIDE);
+        return;
+      }
+      if (
+        url.pathname === "/v1/offgrid/guides/content" &&
+        request.method === "GET"
+      ) {
+        requests.push({
+          path: url.pathname,
+          query: url.searchParams.get("path"),
+        });
+        const path = url.searchParams.get("path");
+        if (path === BROKEN_PATH) {
+          sendJson(
+            response,
+            { error: { message: "could not open saved guide: file is missing" } },
+            400,
+          );
+          return;
+        }
+        if (path === CLI_PATH) {
+          sendJson(response, {
+            path: CLI_PATH,
+            title: "CLI Solar Guide",
+            markdown: CLI_MARKDOWN,
+            bytes: CLI_BYTES,
+            sha256: CLI_HASH,
+          });
+          return;
+        }
+        if (path !== GUIDE.relative_path) {
+          sendJson(
+            response,
+            { error: { message: "that file is not a saved build guide" } },
+            400,
+          );
+          return;
+        }
+        sendJson(response, {
+          path: GUIDE.relative_path,
+          title: GUIDE.title,
+          markdown: MARKDOWN,
+          bytes: GUIDE.bytes,
+          sha256: GUIDE.sha256,
+        });
+        return;
+      }
+      if (url.pathname === "/v1/offgrid/info") {
+        sendJson(response, {
+          app: "OffGrid Studio",
+          workspace: "/tmp/offgrid",
+          endpoint: "",
+          model: "fake",
+          agents: [],
+          warnings: [],
+          mode: "studio",
+        });
+        return;
+      }
+      if (url.pathname === "/v1/offgrid/session") {
+        sendJson(response, { required: false, authenticated: true });
+        return;
+      }
+      if (url.pathname === "/v1/offgrid/fleet") {
+        sendJson(response, { enabled: false, peers: [] });
+        return;
+      }
+      if (url.pathname.startsWith("/v1/")) {
+        sendJson(response, {});
+        return;
+      }
+      await serveStatic(url.pathname, response);
+    } catch (error) {
+      response.writeHead(500, { "Content-Type": "text/plain" });
+      response.end(String(error));
+    }
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return {
+    url: `http://127.0.0.1:${server.address().port}`,
+    requests,
+    close() {
+      return new Promise((resolve) => server.close(resolve));
+    },
+  };
+}
+
+const browserPath = await findBrowser();
+const browserMissing = !browserPath;
+const webSocketMissing = typeof WebSocket !== "function";
+if (process.env.CI && (browserMissing || webSocketMissing)) {
+  throw new Error(
+    "CI needs Chrome or Edge and Node with built-in WebSocket support"
+  );
+}
+const skip = browserMissing
+  ? "no Edge or Chrome installation found"
+  : webSocketMissing
+    ? "Node with built-in WebSocket support is required"
+    : false;
+
+const browserActions = (cdp) => ({
+  click: (selector) =>
+    evaluate(
+      cdp,
+      `document.querySelector(${JSON.stringify(selector)}).click(); true`,
+    ),
+  isVisible: (selector) =>
+    evaluate(
+      cdp,
+      `(() => {
+        const element = document.querySelector(${JSON.stringify(selector)});
+        return Boolean(element && !element.hidden);
+      })()`,
+    ),
+  text: (selector) =>
+    evaluate(
+      cdp,
+      `document.querySelector(${JSON.stringify(selector)}).textContent`,
+    ),
+  setInput: (selector, value) =>
+    evaluate(
+      cdp,
+      `(() => {
+        const input = document.querySelector(${JSON.stringify(selector)});
+        input.value = ${JSON.stringify(value)};
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        return true;
+      })()`,
+    ),
+});
+
+test(
+  "Studio Guides shows static marks when browser storage is off",
+  { skip, timeout: BROWSER_TEST_TIMEOUT_MS },
+  async () => {
+    const studio = await startStudioServer();
+    let browser = null;
+    try {
+      browser = await startBrowser(browserPath);
+      const { cdp } = browser;
+      const { click, isVisible, setInput } = browserActions(cdp);
+      await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `
+          Object.defineProperty(Storage.prototype, "setItem", {
+            value: function () { throw new Error("storage blocked"); },
+            configurable: true,
+          });
+        `,
+      });
+      await cdp.send("Page.navigate", { url: studio.url });
+      await waitFor("the Studio page", () =>
+        evaluate(cdp, 'Boolean(document.querySelector("#offgrid-guides-toggle"))'),
+      );
+      await click("#offgrid-guides-toggle");
+      await waitFor("the Guides form", () => isVisible("#offgrid-guides-form"));
+      await setInput("#offgrid-guides-file", "roof-vent-tutorial.txt");
+      await click("#offgrid-guides-build");
+      await waitFor("the guide result", () => isVisible("#offgrid-guides-result"));
+      const note = await evaluate(
+        cdp,
+        'document.querySelector(".offgrid-guides-storage-note").textContent',
+      );
+      assert.match(note, /not saved because browser storage is off/);
+      const boxes = await evaluate(
+        cdp,
+        `(() => {
+          const all = [
+            ...document.querySelectorAll(
+              '#offgrid-guides-result input[data-guide-group]'
+            ),
+          ];
+          return { count: all.length, disabled: all.every((box) => box.disabled) };
+        })()`,
+      );
+      assert.ok(boxes.count > 0);
+      assert.equal(boxes.disabled, true);
+    } finally {
+      try {
+        if (browser) await browser.close();
+      } finally {
+        await studio.close();
+      }
+    }
+  },
+);
+
+test(
+  "Studio Guides renders safety and unsafe sections and refuses a no-force rebuild",
+  { skip, timeout: BROWSER_TEST_TIMEOUT_MS },
+  async () => {
+    const studio = await startStudioServer();
+    let browser = null;
+    try {
+      browser = await startBrowser(browserPath);
+      const { cdp } = browser;
+      const { click, isVisible, text, setInput } = browserActions(cdp);
+
+      await cdp.send("Page.navigate", { url: studio.url });
+      await waitFor("the Studio page", () =>
+        evaluate(cdp, 'Boolean(document.querySelector("#offgrid-guides-toggle"))'),
+      );
+      await click("#offgrid-guides-toggle");
+      await waitFor("the Guides form", () => isVisible("#offgrid-guides-form"));
+      await setInput("#offgrid-guides-file", "roof-vent-tutorial.txt");
+      await click("#offgrid-guides-build");
+      await waitFor("the built checklist", () => isVisible("#offgrid-guides-result"));
+
+      const rendered = await evaluate(
+        cdp,
+        `(() => {
+          const texts = (selector) => [
+            ...document.querySelectorAll(selector),
+          ].map((element) => element.textContent.trim());
+          return {
+            headings: texts("#offgrid-guides-result h4"),
+            safety: texts(".offgrid-guides-checks li"),
+            warnings: texts(".offgrid-guides-warnings li"),
+            unsafe: texts(".offgrid-guides-unsafe-list li strong"),
+            reasons: texts(".offgrid-guides-unsafe-list li span"),
+            safetyBoxes: document.querySelectorAll(
+              ".offgrid-guides-checks input[type=checkbox]"
+            ).length,
+            unsafeBoxes: document.querySelectorAll(
+              ".offgrid-guides-unsafe-list input[type=checkbox]"
+            ).length,
+          };
+        })()`,
+      );
+      assert.ok(rendered.headings.includes("Safety checks"));
+      assert.ok(rendered.headings.includes("Warnings found"));
+      assert.ok(rendered.headings.includes("Do not follow these"));
+      assert.deepEqual(rendered.safety, GUIDE.start_checks);
+      assert.deepEqual(rendered.warnings, GUIDE.warnings);
+      assert.deepEqual(rendered.unsafe, [
+        "Connect the generator to the house panel without a transfer switch.",
+      ]);
+      assert.match(rendered.reasons[0], /backfeed the grid/);
+      assert.equal(rendered.safetyBoxes, GUIDE.start_checks.length);
+      assert.equal(rendered.unsafeBoxes, 0);
+
+      await waitFor("the build button to become ready", () =>
+        evaluate(cdp, '!document.querySelector("#offgrid-guides-build").disabled'),
+      );
+      await click("#offgrid-guides-build");
+      await waitFor("the no-force rebuild error", () =>
+        isVisible("#offgrid-guides-error"),
+      );
+      assert.match(await text("#offgrid-guides-error"), /already exists/);
+      assert.equal(
+        await isVisible("#offgrid-guides-result"),
+        false,
+        "a refused rebuild clears the old checklist",
+      );
+      const posts = studio.requests.filter(
+        (item) => item.path === "/v1/offgrid/guides" && item.body,
+      );
+      assert.equal(posts.length, 2);
+      assert.equal(posts[1].body.force, false);
+      assert.deepEqual(
+        posts.map((item) => item.status),
+        [200, 400],
+        "the no-force rebuild is refused by the API",
+      );
+    } finally {
+      try {
+        if (browser) await browser.close();
+      } finally {
+        await studio.close();
+      }
+    }
+  },
+);
+
+test(
+  "Studio Guides builds, keeps marks across reload, and reopens a saved draft",
+  { skip, timeout: BROWSER_TEST_TIMEOUT_MS },
+  async () => {
+    const studio = await startStudioServer();
+    let browser = null;
+    try {
+      browser = await startBrowser(browserPath);
+      const { cdp } = browser;
+      const { click, isVisible, text, setInput } = browserActions(cdp);
+
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 390,
+        height: 844,
+        deviceScaleFactor: 1,
+        mobile: true,
+      });
+      await cdp.send("Page.navigate", { url: studio.url });
+      await waitFor("the Studio page", () =>
+        evaluate(cdp, 'Boolean(document.querySelector("#offgrid-guides-toggle"))'),
+      );
+      await click("#offgrid-guides-toggle");
+      await waitFor("the Guides form", () => isVisible("#offgrid-guides-form"));
+      const styles = await evaluate(
+        cdp,
+        `(() => {
+          const style = (selector) =>
+            getComputedStyle(document.querySelector(selector));
+          const panel = style("#offgrid-guides");
+          const form = style("#offgrid-guides-form");
+          const input = style("#offgrid-guides-file");
+          const button = style("#offgrid-guides-build");
+          const error = style("#offgrid-guides-error");
+          return {
+            overflow: panel.overflowY,
+            paddingRight: panel.paddingRight,
+            formDisplay: form.display,
+            formGap: form.gap,
+            inputPadding: input.padding,
+            inputBorder: input.borderTopColor,
+            buttonBackground: button.backgroundColor,
+            buttonSize: button.fontSize,
+            errorColor: error.color,
+          };
+        })()`,
+      );
+      assert.deepEqual(styles, {
+        overflow: "auto",
+        paddingRight: "2px",
+        formDisplay: "grid",
+        formGap: "6px",
+        inputPadding: "5px 7px",
+        inputBorder: "rgb(63, 63, 70)",
+        buttonBackground: "rgb(39, 39, 42)",
+        buttonSize: "11px",
+        errorColor: "rgb(252, 165, 165)",
+      });
+      await setInput("#offgrid-guides-file", "roof-vent-tutorial.txt");
+      await click("#offgrid-guides-build");
+      await waitFor("the built checklist", () => isVisible("#offgrid-guides-result"));
+      assert.match(await text("#offgrid-guides-result"), /Roof Vent Tutorial/);
+      assert.match(await text("#offgrid-guides-result"), /Install the vent fan/);
+      const stepList = await evaluate(
+        cdp,
+        `(() => {
+          const style = getComputedStyle(
+            document.querySelector("#offgrid-guides .offgrid-guides-steps")
+          );
+          return {
+            listStyleType: style.listStyleType,
+            listStylePosition: style.listStylePosition,
+            paddingLeft: style.paddingLeft,
+          };
+        })()`,
+      );
+      assert.deepEqual(stepList, {
+        listStyleType: "decimal",
+        listStylePosition: "outside",
+        paddingLeft: "22px",
+      });
+      await waitFor("the saved draft button", () =>
+        evaluate(cdp, 'Boolean(document.querySelector("[data-guide-open]"))'),
+      );
+      assert.match(
+        await text("#offgrid-guides-saved"),
+        /Choose a draft to open it/,
+      );
+      const savedStyles = await evaluate(
+        cdp,
+        `(() => {
+          const style = (selector) =>
+            getComputedStyle(document.querySelector(selector));
+          const resume = style(".offgrid-guides-resume");
+          const open = style(".offgrid-guides-open");
+          return {
+            resumeBackground: resume.backgroundColor,
+            resumeBorder: resume.borderTopColor,
+            resumeSize: resume.fontSize,
+            openBackground: open.backgroundColor,
+            openBorder: open.borderTopColor,
+            openDisplay: open.display,
+            openPadding: open.padding,
+          };
+        })()`,
+      );
+      assert.deepEqual(savedStyles, {
+        resumeBackground: "rgb(31, 33, 39)",
+        resumeBorder: "rgb(82, 82, 91)",
+        resumeSize: "10px",
+        openBackground: "rgb(24, 24, 27)",
+        openBorder: "rgb(63, 63, 70)",
+        openDisplay: "flex",
+        openPadding: "4px 6px",
+      });
+
+      const longRow = await evaluate(
+        cdp,
+        `(() => {
+          const panel = document.querySelector("#offgrid-guides");
+          const saved = document.querySelector("#offgrid-guides-saved");
+          const button = document.querySelector(
+            '[data-guide-open=${JSON.stringify(LONG_PATH)}]'
+          );
+          const title = button.querySelector("strong");
+          const path = button.querySelector("span");
+          const panelRect = panel.getBoundingClientRect();
+          const buttonRect = button.getBoundingClientRect();
+          const titleRect = title.getBoundingClientRect();
+          const pathRect = path.getBoundingClientRect();
+          const inside = (rect) =>
+            rect.left >= buttonRect.left &&
+            rect.right <= buttonRect.right &&
+            rect.top >= buttonRect.top &&
+            rect.bottom <= buttonRect.bottom;
+          return {
+            title: title.textContent,
+            path: path.textContent,
+            panelRight: panelRect.right,
+            viewportWidth: document.documentElement.clientWidth,
+            buttonLeft: buttonRect.left,
+            buttonRight: buttonRect.right,
+            buttonWidth: buttonRect.width,
+            savedScrollWidth: saved.scrollWidth,
+            savedClientWidth: saved.clientWidth,
+            titleScrollWidth: title.scrollWidth,
+            titleClientWidth: title.clientWidth,
+            pathScrollWidth: path.scrollWidth,
+            pathClientWidth: path.clientWidth,
+            titleInside: inside(titleRect),
+            pathInside: inside(pathRect),
+          };
+        })()`,
+      );
+      assert.equal(longRow.title, LONG_TITLE, "the long title renders in full");
+      assert.equal(longRow.path, LONG_PATH, "the long path renders in full");
+      assert.ok(longRow.buttonWidth > 0, "the long saved row has a width");
+      assert.ok(
+        longRow.buttonLeft >= 0 && longRow.buttonRight <= longRow.panelRight,
+        "the long saved row stays inside the panel",
+      );
+      assert.ok(
+        longRow.buttonRight <= longRow.viewportWidth,
+        "the long saved row stays inside the 390 px viewport",
+      );
+      assert.ok(
+        longRow.savedScrollWidth <= longRow.savedClientWidth + 1,
+        "the long saved row does not overflow sideways",
+      );
+      assert.ok(
+        longRow.titleScrollWidth <= longRow.titleClientWidth + 1,
+        "the long title wraps instead of clipping",
+      );
+      assert.ok(
+        longRow.pathScrollWidth <= longRow.pathClientWidth + 1,
+        "the long path wraps instead of clipping",
+      );
+      assert.equal(longRow.titleInside, true, "the long title stays in the row");
+      assert.equal(longRow.pathInside, true, "the long path stays in the row");
+
+      const marked = await evaluate(
+        cdp,
+        `(() => {
+          const box = document.querySelector(
+            '#offgrid-guides-result input[data-guide-group="steps"][data-guide-index="0"]'
+          );
+          box.click();
+          return box.checked;
+        })()`,
+      );
+      assert.equal(marked, true);
+      assert.match(
+        await text("#offgrid-guides-result"),
+        /Marks stay in this browser/,
+      );
+
+      await click("#offgrid-guides-toggle");
+      await click("#offgrid-guides-toggle");
+      await waitFor("the reopened Guides panel", () =>
+        isVisible("#offgrid-guides-form"),
+      );
+      assert.equal(
+        await evaluate(
+          cdp,
+          `document.querySelector(
+            '#offgrid-guides-result input[data-guide-group="steps"][data-guide-index="0"]'
+          ).checked`,
+        ),
+        true,
+        "the step mark survives closing and reopening the panel",
+      );
+
+      await cdp.send("Page.navigate", { url: studio.url });
+      await waitFor("the reloaded Studio page", () =>
+        evaluate(cdp, 'Boolean(document.querySelector("#offgrid-guides-toggle"))'),
+      );
+      await click("#offgrid-guides-toggle");
+      await waitFor("the reloaded saved draft", () =>
+        evaluate(cdp, 'Boolean(document.querySelector("[data-guide-open]"))'),
+      );
+      assert.match(
+        await text("#offgrid-guides-saved"),
+        /Resume last checklist/,
+      );
+      await click("[data-guide-open]");
+      await waitFor("the reopened checklist", () =>
+        isVisible("#offgrid-guides-result"),
+      );
+      assert.match(await text("#offgrid-guides-result"), /Roof Vent Tutorial/);
+      await waitFor("the reopened checklist in view", () =>
+        evaluate(
+          cdp,
+          `(() => {
+            const panel = document.querySelector("#offgrid-guides");
+            const result = document.querySelector("#offgrid-guides-result");
+            const panelRect = panel.getBoundingClientRect();
+            const resultRect = result.getBoundingClientRect();
+            return (
+              panel.scrollTop > 0 &&
+              resultRect.bottom > panelRect.top &&
+              resultRect.top < panelRect.bottom
+            );
+          })()`,
+        ),
+      );
+      assert.equal(
+        await evaluate(
+          cdp,
+          `document.querySelector(
+            '#offgrid-guides-result input[data-guide-group="steps"][data-guide-index="0"]'
+          ).checked`,
+        ),
+        true,
+        "the step mark survives a reload and reopen",
+      );
+
+      await click(`[data-guide-open="${CLI_PATH}"]`);
+      await waitFor("the saved Markdown view", () =>
+        isVisible("#offgrid-guides-result .offgrid-guides-markdown"),
+      );
+      assert.match(await text("#offgrid-guides-result"), /CLI Solar Guide/);
+      assert.equal(
+        await evaluate(
+          cdp,
+          `document.querySelectorAll(
+            '#offgrid-guides-result input[type="checkbox"]'
+          ).length`,
+        ),
+        0,
+        "a draft without a local cache is shown as static Markdown",
+      );
+      assert.ok(
+        studio.requests.some(
+          (item) =>
+            item.path === "/v1/offgrid/guides/content" &&
+            item.query === GUIDE.relative_path,
+        ),
+        "the saved draft was opened through the content endpoint",
+      );
+
+      await click(`[data-guide-open="${BROKEN_PATH}"]`);
+      await waitFor("the open error", () => isVisible("#offgrid-guides-error"));
+      assert.match(await text("#offgrid-guides-error"), /could not open/);
+      assert.equal(
+        await isVisible("#offgrid-guides-result"),
+        false,
+        "a failed open clears the old content",
+      );
+
+      await click("#offgrid-guides-toggle");
+      await click("#offgrid-guides-toggle");
+      await waitFor("the cleared open error", () =>
+        evaluate(cdp, 'document.querySelector("#offgrid-guides-error").hidden'),
+      );
+
+      await setInput("#offgrid-guides-file", "roof-vent-tutorial.txt");
+      await click("#offgrid-guides-build");
+      await waitFor("the force error", () => isVisible("#offgrid-guides-error"));
+      assert.match(await text("#offgrid-guides-error"), /already exists/);
+      assert.equal(
+        await isVisible("#offgrid-guides-result"),
+        false,
+        "a failed build clears the old checklist",
+      );
+    } finally {
+      try {
+        if (browser) await browser.close();
+      } finally {
+        await studio.close();
+      }
+    }
+  },
+);

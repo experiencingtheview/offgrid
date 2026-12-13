@@ -9,10 +9,12 @@ import types
 import unittest
 from unittest import mock
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
 from offgrid.config import Config
+from offgrid.guide import MAX_GUIDE_BYTES
 from offgrid.fleet import Fleet, FleetServer
 from offgrid.home import HomeSetupError
 from offgrid.providers import LocalProvider
@@ -1094,6 +1096,196 @@ class StudioMechanicTests(unittest.TestCase):
         self.assertIn("true or false", json.loads(body)["error"]["message"])
 
 
+class StudioGuideTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.config = Config(
+            workspace=str(self.root),
+            color=False,
+            verbose=0,
+            command_policy="deny",
+        )
+        self.runner = StudioRunner(self.config, Workspace(str(self.root)))
+        self.server = StudioServer("127.0.0.1", 0, self.runner)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.port = self.server.port
+
+    def tearDown(self):
+        self.server.stop()
+        self.thread.join(timeout=2)
+
+    def _transcript(self):
+        path = self.root / "roof-vent-tutorial.txt"
+        path.write_text(
+            "Parts: vent fan, butyl tape\n"
+            "Tools: drill, screwdriver\n"
+            "1. Turn off the battery disconnect.\n"
+            "2. Install the vent fan on the roof.\n"
+            "Warning: use a stable ladder and a spotter.\n"
+            "Connect the generator to the house panel without a transfer switch.\n",
+            encoding="utf-8",
+        )
+        return path
+
+    def test_builds_a_guide_from_a_saved_transcript_and_lists_it(self):
+        self._transcript()
+        status, _, body = request(self.port, "/v1/offgrid/guides")
+        self.assertEqual(status, 200, body)
+        self.assertEqual(json.loads(body)["guides"], [])
+
+        status, _, body = request(
+            self.port,
+            "/v1/offgrid/guides",
+            "POST",
+            {"file": "roof-vent-tutorial.txt"},
+        )
+        self.assertEqual(status, 200, body)
+        guide = json.loads(body)
+        self.assertEqual(guide["title"], "Roof Vent Tutorial")
+        self.assertEqual(guide["source"], "roof-vent-tutorial.txt")
+        self.assertEqual(
+            guide["relative_path"], ".offgrid/guides/roof-vent-tutorial.md"
+        )
+        self.assertIn("Install the vent fan on the roof.", guide["steps"])
+        self.assertIn("vent fan", guide["parts"])
+        self.assertTrue(guide["safety"])
+        self.assertTrue(guide["unsafe"])
+        self.assertIn("transfer switch", guide["unsafe"][0]["reasons"][0])
+        saved = self.root / ".offgrid" / "guides" / "roof-vent-tutorial.md"
+        self.assertTrue(saved.is_file())
+        text = saved.read_text(encoding="utf-8")
+        self.assertIn("# Build guide: Roof Vent Tutorial", text)
+        self.assertIn("Install the vent fan on the roof.", text)
+        self.assertEqual(guide["bytes"], saved.stat().st_size)
+        self.assertTrue(guide["sha256"])
+
+        status, _, body = request(
+            self.port,
+            "/v1/offgrid/guides/content?path="
+            + guide["relative_path"],
+        )
+        self.assertEqual(status, 200, body)
+        opened = json.loads(body)
+        self.assertEqual(opened["title"], "Roof Vent Tutorial")
+        self.assertIn("# Build guide: Roof Vent Tutorial", opened["markdown"])
+        self.assertEqual(opened["bytes"], guide["bytes"])
+        self.assertEqual(opened["sha256"], guide["sha256"])
+
+        status, _, body = request(
+            self.port,
+            "/v1/offgrid/guides/content?path=roof-vent-tutorial.txt",
+        )
+        self.assertEqual(status, 400, body)
+        self.assertIn("not a saved build guide", json.loads(body)["error"]["message"])
+
+        status, _, body = request(self.port, "/v1/offgrid/guides")
+        self.assertEqual(status, 200, body)
+        listing = json.loads(body)
+        self.assertEqual(len(listing["guides"]), 1)
+        self.assertEqual(listing["guides"][0]["title"], "Roof Vent Tutorial")
+        self.assertEqual(
+            set(listing["guides"][0]), {"path", "title"}
+        )
+
+    def test_an_existing_guide_needs_force(self):
+        self._transcript()
+        first = request(
+            self.port,
+            "/v1/offgrid/guides",
+            "POST",
+            {"file": "roof-vent-tutorial.txt"},
+        )
+        self.assertEqual(first[0], 200, first[2])
+
+        status, _, body = request(
+            self.port,
+            "/v1/offgrid/guides",
+            "POST",
+            {"file": "roof-vent-tutorial.txt"},
+        )
+        self.assertEqual(status, 400, body)
+        message = json.loads(body)["error"]["message"]
+        self.assertIn("already exists", message)
+        self.assertIn("Replace a saved guide", message)
+
+        status, _, body = request(
+            self.port,
+            "/v1/offgrid/guides",
+            "POST",
+            {"file": "roof-vent-tutorial.txt", "force": True},
+        )
+        self.assertEqual(status, 200, body)
+
+    def test_opening_a_saved_guide_stays_inside_the_guides_directory(self):
+        self._transcript()
+        status, _, body = request(
+            self.port,
+            "/v1/offgrid/guides/content?path=../outside.md",
+        )
+        self.assertEqual(status, 400, body)
+
+        outside_dir = tempfile.TemporaryDirectory(prefix="offgrid-guide-open-")
+        self.addCleanup(outside_dir.cleanup)
+        outside = Path(outside_dir.name) / "outside.md"
+        outside.write_text("# Build guide: Outside\n", encoding="utf-8")
+        status, _, body = request(
+            self.port,
+            "/v1/offgrid/guides/content?path="
+            + urllib.parse.quote(outside.as_posix()),
+        )
+        self.assertEqual(status, 400, body)
+
+    def test_opening_a_symlinked_guide_cannot_escape(self):
+        if os.name != "posix":
+            self.skipTest("symlink test needs POSIX")
+        guides = self.root / ".offgrid" / "guides"
+        guides.mkdir(parents=True)
+        outside_dir = tempfile.TemporaryDirectory(prefix="offgrid-guide-link-")
+        self.addCleanup(outside_dir.cleanup)
+        outside = Path(outside_dir.name) / "outside.md"
+        outside.write_text("# Build guide: Outside\n", encoding="utf-8")
+        (guides / "link.md").symlink_to(outside)
+
+        status, _, body = request(
+            self.port,
+            "/v1/offgrid/guides/content?path=.offgrid/guides/link.md",
+        )
+        self.assertEqual(status, 400, body)
+
+    def test_opening_an_oversized_guide_is_refused(self):
+        guides = self.root / ".offgrid" / "guides"
+        guides.mkdir(parents=True)
+        (guides / "huge.md").write_bytes(
+            b"# Build guide: Huge\n" + b"x" * MAX_GUIDE_BYTES
+        )
+
+        status, _, body = request(
+            self.port,
+            "/v1/offgrid/guides/content?path=.offgrid/guides/huge.md",
+        )
+        self.assertEqual(status, 400, body)
+        self.assertIn("too large", json.loads(body)["error"]["message"])
+
+    def test_a_transcript_outside_the_workspace_is_rejected(self):
+        outside_dir = tempfile.TemporaryDirectory(prefix="offgrid-guide-outside-")
+        self.addCleanup(outside_dir.cleanup)
+        outside = Path(outside_dir.name) / "outside-transcript.txt"
+        outside.write_text("Install a vent fan.\n", encoding="utf-8")
+        relative = os.path.relpath(outside, self.root).replace("\\", "/")
+
+        status, _, body = request(
+            self.port,
+            "/v1/offgrid/guides",
+            "POST",
+            {"file": relative},
+        )
+        self.assertEqual(status, 400, body)
+        self.assertIn("outside", json.loads(body)["error"]["message"].lower())
+
+
 class StudioTests(unittest.TestCase):
     def setUp(self):
         self.runner = FakeRunner()
@@ -1127,6 +1319,14 @@ class StudioTests(unittest.TestCase):
         self.assertIn('id="offgrid-home-undo"', text)
         self.assertIn('id="offgrid-home-recipe-list"', text)
         self.assertIn('id="offgrid-mechanic-toggle"', text)
+        self.assertIn('id="offgrid-guides-toggle"', text)
+        self.assertIn('id="offgrid-guides"', text)
+        self.assertIn('id="offgrid-guides-form"', text)
+        self.assertIn('id="offgrid-guides-file"', text)
+        self.assertIn('id="offgrid-guides-force"', text)
+        self.assertIn('id="offgrid-guides-result"', text)
+        self.assertIn("Build checklist", text)
+        self.assertIn("Every step is unverified", text)
         self.assertIn('id="offgrid-mechanic"', text)
         self.assertIn('id="offgrid-mechanic-list"', text)
         self.assertIn('id="offgrid-mechanic-train"', text)
@@ -1216,6 +1416,13 @@ class StudioTests(unittest.TestCase):
         self.assertIn("offgrid-recipe-state-unverified", css)
         self.assertIn("offgrid-recipe-remove", css)
         self.assertIn("offgrid-phone", css)
+        self.assertIn("offgrid-guides", css)
+        self.assertIn("offgrid-guides-form", css)
+        self.assertIn("offgrid-guides-result", css)
+        self.assertIn("offgrid-guides-open", css)
+        self.assertIn("offgrid-guides-resume", css)
+        self.assertIn("offgrid-guides-markdown", css)
+        self.assertIn("offgrid-guides-unsafe", css)
         self.assertIn("offgrid-training", css)
         self.assertIn("offgrid-training-form", css)
         self.assertIn("offgrid-training-trend", css)
@@ -1266,6 +1473,18 @@ class StudioTests(unittest.TestCase):
         self.assertIn("all_campaigns", script)
         self.assertIn("All campaigns on NHTSA", script)
         self.assertIn("/v1/offgrid/training/lessons", script)
+        self.assertIn("/v1/offgrid/guides", script)
+        self.assertIn("/v1/offgrid/guides/content", script)
+        self.assertIn("offgrid-guides-result", script)
+        self.assertIn("offgrid-guides-markdown", script)
+        self.assertIn("data-guide-open", script)
+        self.assertIn("data-guide-group", script)
+        self.assertIn("localStorage", script)
+        self.assertIn("Resume last checklist", script)
+        self.assertIn("Marks stay in this browser", script)
+        self.assertIn("Marks are not saved", script)
+        self.assertIn("Draft saved", script)
+        self.assertIn("Do not follow these", script)
         self.assertIn("/v1/offgrid/mechanic", script)
         self.assertIn("/v1/offgrid/mechanic/add", script)
         self.assertIn("/v1/offgrid/mechanic/diagnose", script)

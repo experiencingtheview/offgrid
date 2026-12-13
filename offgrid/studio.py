@@ -35,6 +35,17 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from .agents import ROSTER, load_custom_agents
 from .config import Config
+from .guide import (
+    MAX_GUIDE_BYTES,
+    GuideError,
+    default_path,
+    extract_guide,
+    guide_title,
+    guides_directory,
+    list_guides,
+    read_transcript,
+    write_guide,
+)
 from .home import HomeSetup, HomeSetupError
 from .mechanic import Mechanic, MechanicError
 from .mechanic_knowledge import (
@@ -68,7 +79,7 @@ from .training import (
     training_paths,
 )
 from .ui import UI
-from .workspace import Workspace
+from .workspace import Workspace, WorkspaceError
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
 MODEL_ID = "offgrid"
@@ -621,6 +632,96 @@ class StudioRunner:
             + ("accepted." if accept else "review them in Training.")
         )
         return result
+
+    # -- guides ----------------------------------------------------------
+    def guide_status(self) -> Dict[str, Any]:
+        return {"guides": list_guides(Path(self.workspace.root))}
+
+    def guide_plan(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        body = payload if isinstance(payload, dict) else {}
+        file_arg = str(body.get("file") or "").strip()
+        if not file_arg:
+            raise StudioError("choose a saved transcript file")
+        if len(file_arg) > 4096:
+            raise StudioError("transcript path is too long")
+        root = Path(self.workspace.root)
+        try:
+            path = self.workspace.resolve(file_arg)
+        except (WorkspaceError, OSError, ValueError) as exc:
+            raise StudioError(str(exc)) from None
+        if not path.is_file():
+            raise StudioError(f"transcript not found: {file_arg}")
+        try:
+            text = read_transcript(path)
+        except GuideError as exc:
+            raise StudioError(str(exc)) from None
+        title = str(body.get("name") or "").strip()
+        if not title:
+            title = (
+                Path(file_arg).stem.replace("_", " ").replace("-", " ").title()
+            )
+        title = title or "Build guide"
+        if len(title) > 120:
+            raise StudioError("guide name is too long; use 120 characters or less")
+        try:
+            guide = extract_guide(text, title=title, source=path.name)
+            target = self.workspace.resolve(str(default_path(root, guide.title)))
+            target = write_guide(
+                guide, target, force=body.get("force") is True
+            )
+        except WorkspaceError as exc:
+            raise StudioError(str(exc)) from None
+        except GuideError as exc:
+            message = str(exc).replace(
+                "use --force to replace it",
+                "tick Replace a saved guide to replace it",
+            )
+            raise StudioError(message) from None
+        except OSError as exc:
+            raise StudioError(str(exc)) from None
+        result = guide.as_dict()
+        result["relative_path"] = target.relative_to(root).as_posix()
+        try:
+            data = target.read_bytes()
+        except OSError as exc:
+            raise StudioError(f"guide was saved but could not be checked: {exc}") from None
+        result["bytes"] = len(data)
+        result["sha256"] = hashlib.sha256(data).hexdigest()
+        return result
+
+    def guide_open(self, rel_path: Any) -> Dict[str, Any]:
+        value = str(rel_path or "").strip()
+        if not value:
+            raise StudioError("choose a saved guide")
+        if len(value) > 4096:
+            raise StudioError("guide path is too long")
+        root = Path(self.workspace.root)
+        guides_dir = guides_directory(root)
+        if guides_dir is None:
+            raise StudioError("saved guides are not available")
+        try:
+            path = self.workspace.resolve(value)
+        except (WorkspaceError, OSError, ValueError) as exc:
+            raise StudioError(str(exc)) from None
+        if path.suffix.lower() != ".md" or path.parent != guides_dir:
+            raise StudioError("that file is not a saved build guide")
+        try:
+            stat = path.stat()
+            if stat.st_size > MAX_GUIDE_BYTES:
+                raise StudioError("saved guide is too large to open")
+            data = path.read_bytes()
+        except StudioError:
+            raise
+        except OSError as exc:
+            raise StudioError(f"could not open saved guide: {exc}") from None
+        markdown = data.decode("utf-8", errors="replace")
+        return {
+            "path": path.relative_to(root).as_posix(),
+            "title": guide_title(markdown, path.stem),
+            "markdown": markdown,
+            "bytes": len(data),
+            "sha256": hashlib.sha256(data).hexdigest(),
+        }
 
     # -- training --------------------------------------------------------
     def _training_pending(self) -> List[Dict[str, Any]]:
@@ -1974,6 +2075,34 @@ class StudioServer:
             except MechanicError as exc:
                 self._send_error(handler, 400, str(exc))
             return
+        if path == "/v1/offgrid/guides":
+            if not self._require_auth(handler):
+                return
+            if self.runner is None or not hasattr(self.runner, "guide_status"):
+                self._send_error(
+                    handler, 503, "build guides are not available in this Studio"
+                )
+                return
+            try:
+                self._send_json(handler, 200, self.runner.guide_status())
+            except StudioError as exc:
+                self._send_error(handler, 400, str(exc))
+            return
+        if path == "/v1/offgrid/guides/content":
+            if not self._require_auth(handler):
+                return
+            if self.runner is None or not hasattr(self.runner, "guide_open"):
+                self._send_error(
+                    handler, 503, "saved guides are not available in this Studio"
+                )
+                return
+            try:
+                query = urllib.parse.parse_qs(parsed.query)
+                rel_path = (query.get("path") or [""])[0]
+                self._send_json(handler, 200, self.runner.guide_open(rel_path))
+            except StudioError as exc:
+                self._send_error(handler, 400, str(exc))
+            return
         if path in ("/props", "/slots", "/tools", "/v1/models", "/v1/offgrid/info"):
             # The app polls /v1/offgrid/info in the background.  That is not
             # user activity, so it must not keep an idle session alive.
@@ -2159,6 +2288,27 @@ class StudioServer:
                     ],
                 },
             )
+            return
+        if path == "/v1/offgrid/guides":
+            if not self._require_auth(handler):
+                return
+            body = self._read_json(handler)
+            if body is None:
+                return
+            if self.runner is None or not hasattr(self.runner, "guide_plan"):
+                self._send_error(
+                    handler, 503, "build guides are not available in this Studio"
+                )
+                return
+            try:
+                result = self.runner.guide_plan(body)
+            except StudioError as exc:
+                self._send_error(handler, 400, str(exc))
+                return
+            except Exception as exc:  # noqa: BLE001 - browser needs a readable error
+                self._send_error(handler, 500, f"guide could not be built: {exc}")
+                return
+            self._send_json(handler, 200, result)
             return
         if path in (
             "/v1/offgrid/training/setup",

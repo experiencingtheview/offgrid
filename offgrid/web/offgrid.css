@@ -80,6 +80,7 @@
 #offgrid-home-toggle,
 #offgrid-training-toggle,
 #offgrid-phone-toggle,
+#offgrid-guides-toggle,
 #offgrid-logout {
   flex: 1;
   padding: 4px 10px;
@@ -95,7 +96,8 @@
 #offgrid-models-toggle:hover,
 #offgrid-home-toggle:hover,
 #offgrid-training-toggle:hover,
-#offgrid-phone-toggle:hover {
+#offgrid-phone-toggle:hover,
+#offgrid-guides-toggle:hover {
   background: #27272a;
 }
 
@@ -103,7 +105,8 @@
 #offgrid-models-toggle[aria-expanded="true"],
 #offgrid-home-toggle[aria-expanded="true"],
 #offgrid-training-toggle[aria-expanded="true"],
-#offgrid-phone-toggle[aria-expanded="true"] {
+#offgrid-phone-toggle[aria-expanded="true"],
+#offgrid-guides-toggle[aria-expanded="true"] {
   border-color: #ff8a3d;
   color: #ff8a3d;
 }
@@ -119,7 +122,8 @@
 #offgrid-models,
 #offgrid-home,
 #offgrid-training,
-#offgrid-phone {
+#offgrid-phone,
+#offgrid-guides {
   margin-top: 8px;
   padding-top: 6px;
   border-top: 1px solid #27272a;
@@ -130,6 +134,7 @@
 #offgrid-home[hidden],
 #offgrid-training[hidden],
 #offgrid-phone[hidden],
+#offgrid-guides[hidden],
 #offgrid-home-connected[hidden],
 #offgrid-home-form[hidden],
 #offgrid-home-devices[hidden],
@@ -912,62 +917,60 @@
   margin-top: 4px;
 }
 
-/* training panel */
-#offgrid-training {
-  max-height: min(74vh, 620px);
+/* shared studio panel, form, buttons and errors */
+#offgrid-training,
+#offgrid-guides {
   overflow: auto;
   padding-right: 2px;
 }
 
 #offgrid-training .offgrid-training-head,
-#offgrid-training .offgrid-training-section-head {
+#offgrid-training .offgrid-training-section-head,
+#offgrid-guides .offgrid-guides-head,
+#offgrid-guides .offgrid-guides-result-head {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
   gap: 8px;
 }
 
-#offgrid-training .offgrid-training-status {
+#offgrid-training .offgrid-training-status,
+#offgrid-guides .offgrid-guides-status {
   color: #a1a1aa;
   font-size: 10px;
   white-space: nowrap;
 }
 
-#offgrid-training .offgrid-training-attention {
-  color: #fca5a5;
-}
-
-#offgrid-training .offgrid-training-lede {
+#offgrid-training .offgrid-training-lede,
+#offgrid-guides .offgrid-guides-lede {
   margin: 4px 0 8px;
   color: #a1a1aa;
   font-size: 11px;
 }
 
-#offgrid-training .offgrid-training-form {
+#offgrid-training .offgrid-training-form,
+#offgrid-guides .offgrid-guides-form {
   display: grid;
   gap: 6px;
 }
 
-#offgrid-training .offgrid-training-row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px;
-}
-
-#offgrid-training label {
+#offgrid-training label,
+#offgrid-guides .offgrid-guides-form label {
   display: grid;
   gap: 3px;
   color: #d4d4d8;
   font-size: 11px;
 }
 
-#offgrid-training label span {
+#offgrid-training label span,
+#offgrid-guides .offgrid-guides-form label span {
   color: #71717a;
   font-size: 10px;
 }
 
 #offgrid-training input[type="text"],
-#offgrid-training input[type="number"] {
+#offgrid-training input[type="number"],
+#offgrid-guides input[type="text"] {
   width: 100%;
   box-sizing: border-box;
   padding: 5px 7px;
@@ -979,12 +982,14 @@
   font-size: 12px;
 }
 
-#offgrid-training input:focus {
+#offgrid-training input:focus,
+#offgrid-guides input[type="text"]:focus {
   outline: none;
   border-color: #ff8a3d;
 }
 
-#offgrid-training label.offgrid-training-check {
+#offgrid-training label.offgrid-training-check,
+#offgrid-guides .offgrid-guides-form label.offgrid-guides-check {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -992,13 +997,15 @@
   font-size: 11px;
 }
 
-#offgrid-training .offgrid-training-actions {
+#offgrid-training .offgrid-training-actions,
+#offgrid-guides .offgrid-guides-actions {
   display: flex;
   gap: 6px;
   margin-top: 2px;
 }
 
-#offgrid-training button {
+#offgrid-training button,
+#offgrid-guides button {
   padding: 5px 9px;
   border: 1px solid #52525b;
   border-radius: 6px;
@@ -1009,23 +1016,238 @@
   cursor: pointer;
 }
 
-#offgrid-training button:hover {
+#offgrid-training button:hover,
+#offgrid-guides button:hover {
   border-color: #ff8a3d;
 }
 
-#offgrid-training button:disabled {
+#offgrid-training button:disabled,
+#offgrid-guides button:disabled {
   opacity: 0.55;
   cursor: wait;
 }
 
-#offgrid-training button.offgrid-secondary {
-  background: #1f2127;
-}
-
-#offgrid-training .offgrid-training-error {
+#offgrid-training .offgrid-training-error,
+#offgrid-guides .offgrid-guides-error {
   margin: 6px 0 0;
   color: #fca5a5;
   font-size: 11px;
+}
+
+/* build guides panel */
+#offgrid-guides {
+  max-height: min(72vh, 600px);
+}
+
+#offgrid-guides-result[hidden],
+#offgrid-guides-error[hidden] {
+  display: none;
+}
+
+#offgrid-guides .offgrid-guides-result-head span {
+  max-width: 62%;
+  color: #a1a1aa;
+  font-size: 10px;
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+
+#offgrid-guides .offgrid-guides-hint,
+#offgrid-guides .offgrid-guides-saved-hint,
+#offgrid-guides .offgrid-guides-source,
+#offgrid-guides .offgrid-guides-empty,
+#offgrid-guides .offgrid-guides-none {
+  color: #71717a;
+  font-size: 10px;
+}
+
+#offgrid-guides .offgrid-guides-hint {
+  margin: 8px 0 0;
+}
+
+#offgrid-guides .offgrid-guides-saved {
+  margin: 0 0 8px;
+}
+
+#offgrid-guides .offgrid-guides-saved-label {
+  margin: 0 0 4px;
+  color: #a1a1aa;
+  font-size: 10px;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+#offgrid-guides .offgrid-guides-saved-hint {
+  margin: -2px 0 5px;
+}
+
+#offgrid-guides .offgrid-guides-resume,
+#offgrid-guides .offgrid-guides-open {
+  width: 100%;
+  font-size: 10px;
+  text-align: left;
+}
+
+#offgrid-guides .offgrid-guides-resume {
+  margin: 0 0 6px;
+  padding: 5px 6px;
+  background: #1f2127;
+  color: #e4e4e7;
+}
+
+#offgrid-guides .offgrid-guides-resume strong {
+  color: #ff8a3d;
+}
+
+#offgrid-guides .offgrid-guides-saved ul {
+  display: grid;
+  gap: 3px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+#offgrid-guides .offgrid-guides-saved li {
+  margin: 0;
+}
+
+#offgrid-guides .offgrid-guides-open {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 6px;
+  border-color: #3f3f46;
+  background: #18181b;
+  color: #d4d4d8;
+}
+
+#offgrid-guides .offgrid-guides-open strong,
+#offgrid-guides .offgrid-guides-open span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+#offgrid-guides .offgrid-guides-open span {
+  color: #71717a;
+  text-align: right;
+}
+
+#offgrid-guides .offgrid-guides-open b {
+  flex: none;
+  color: #ff8a3d;
+  font-size: 14px;
+  line-height: 1;
+}
+
+#offgrid-guides .offgrid-guides-empty,
+#offgrid-guides .offgrid-guides-none {
+  margin: 0 0 6px;
+}
+
+#offgrid-guides .offgrid-guides-result {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid #27272a;
+}
+
+#offgrid-guides .offgrid-guides-draft {
+  margin: 4px 0 8px;
+  color: #fbbf24;
+  font-size: 11px;
+}
+
+#offgrid-guides h4 {
+  margin: 8px 0 4px;
+  color: #ff8a3d;
+  font-size: 10px;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+#offgrid-guides ul,
+#offgrid-guides ol {
+  margin: 0 0 6px;
+  padding-left: 16px;
+}
+
+/* The host page removes list markers. Keep the numbered steps numbered. */
+#offgrid-guides .offgrid-guides-steps {
+  list-style: decimal outside;
+  padding-left: 22px;
+}
+
+#offgrid-guides li {
+  margin: 3px 0;
+  color: #d4d4d8;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+#offgrid-guides li label {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  color: inherit;
+  font-size: inherit;
+}
+
+#offgrid-guides li input[type="checkbox"] {
+  margin: 2px 0 0;
+  accent-color: #ff8a3d;
+}
+
+#offgrid-guides .offgrid-guides-unsafe {
+  color: #fca5a5;
+}
+
+#offgrid-guides .offgrid-guides-unsafe-list li {
+  padding-left: 6px;
+  border-left: 2px solid #991b1b;
+}
+
+#offgrid-guides .offgrid-guides-unsafe-list li strong {
+  display: block;
+  color: #fca5a5;
+}
+
+#offgrid-guides .offgrid-guides-unsafe-list li span {
+  color: #a1a1aa;
+  font-size: 10px;
+}
+
+#offgrid-guides .offgrid-guides-source {
+  margin: 8px 0 0;
+}
+
+#offgrid-guides .offgrid-guides-markdown {
+  margin: 0;
+  padding: 8px;
+  border: 1px solid #3f3f46;
+  border-radius: 6px;
+  background: #18181b;
+  color: #d4d4d8;
+  font: 10px/1.45 ui-monospace, SFMono-Regular, Consolas, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* training panel */
+#offgrid-training {
+  max-height: min(74vh, 620px);
+}
+
+#offgrid-training .offgrid-training-attention {
+  color: #fca5a5;
+}
+
+#offgrid-training .offgrid-training-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+#offgrid-training button.offgrid-secondary {
+  background: #1f2127;
 }
 
 #offgrid-training .offgrid-training-note {
@@ -1335,7 +1557,8 @@
   flex-wrap: wrap;
 }
 
-#offgrid-mechanic-toggle {
+#offgrid-mechanic-toggle,
+#offgrid-guides-toggle {
   flex: 1 1 44%;
   padding: 4px 10px;
   border: 1px solid #52525b;
@@ -1346,11 +1569,13 @@
   cursor: pointer;
 }
 
-#offgrid-mechanic-toggle:hover {
+#offgrid-mechanic-toggle:hover,
+#offgrid-guides-toggle:hover {
   background: #27272a;
 }
 
-#offgrid-mechanic-toggle[aria-expanded="true"] {
+#offgrid-mechanic-toggle[aria-expanded="true"],
+#offgrid-guides-toggle[aria-expanded="true"] {
   border-color: #ff8a3d;
   color: #ff8a3d;
 }

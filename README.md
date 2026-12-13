@@ -265,6 +265,13 @@ adds safety checks for any electrical, battery, propane, generator, solar,
 roof or water work it notices. Unsafe instructions such as backfeeding or
 bypassing a fuse go into a separate do-not-follow list, not the checklist.
 
+The same action is in OffGrid Studio: open **Guides**, enter a saved transcript
+path inside the workspace, choose an optional name, and select **Build
+checklist**. The panel shows the draft and lists saved guides. Click a saved
+draft to open it. For a draft built here, check marks stay in this browser. It
+calls the same local parser as the CLI, so it needs no model or network and
+does not replace an existing guide unless you tick the replace box.
+
 ```console
 python3 -m offgrid guide --file tutorial.txt --name "Roof solar"
 python3 -m offgrid guide --file captions.srt --name "Roof solar"

@@ -11,14 +11,16 @@ A video is not a manual.  A draft guide is never a safety certification.
 from __future__ import annotations
 
 import html
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from .private import write_private_text
+from .private import ensure_private_dir, harden_file, write_private_text
 
 MAX_INPUT_CHARS = 400_000
+MAX_GUIDE_BYTES = 2_000_000
 MAX_STEPS = 40
 MAX_PARTS = 40
 MAX_TOOLS = 20
@@ -697,42 +699,90 @@ def default_path(root: Path, title: str) -> Path:
     return Path(root) / ".offgrid" / "guides" / (slugify(title) + ".md")
 
 
+def guide_title(markdown: str, fallback: str = "") -> str:
+    """Read the title from the first line of a saved guide."""
+
+    first = markdown.splitlines()[:1]
+    title = first[0].removeprefix("# Build guide: ").strip() if first else ""
+    return title or fallback
+
+
 def write_guide(guide: Guide, target: Path, *, force: bool = False) -> Path:
-    """Write the draft checklist.  Never replace one without ``force``."""
+    """Write the draft checklist.  Never replace one without ``force``.
+
+    A no-force write reserves the target with an exclusive create, so two
+    callers cannot both pass an existence check and overwrite each other.
+    """
 
     target = Path(target)
-    if target.exists() and not force:
-        raise GuideError(
-            f"guide already exists: {target} (use --force to replace it)"
-        )
-    write_private_text(target, guide.markdown().rstrip() + "\n")
+    ensure_private_dir(target.parent)
+    if not force:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        if hasattr(os, "O_NOFOLLOW"):
+            flags |= os.O_NOFOLLOW
+        if hasattr(os, "O_BINARY"):
+            flags |= os.O_BINARY
+        try:
+            descriptor = os.open(str(target), flags, 0o600)
+        except FileExistsError:
+            raise GuideError(
+                f"guide already exists: {target} (use --force to replace it)"
+            ) from None
+        os.close(descriptor)
+        harden_file(target)
+    try:
+        write_private_text(target, guide.markdown().rstrip() + "\n")
+    except BaseException:
+        if not force:
+            try:
+                target.unlink()
+            except OSError:
+                pass
+        raise
     return target
 
 
+def guides_directory(root: Path) -> Optional[Path]:
+    """Return the private guides directory, or ``None`` if it escapes the root."""
+
+    root = Path(root).resolve()
+    try:
+        directory = (root / ".offgrid" / "guides").resolve()
+        directory.relative_to(root)
+    except (OSError, ValueError):
+        return None
+    return directory
+
+
 def list_guides(root: Path) -> List[Dict[str, Any]]:
-    directory = Path(root) / ".offgrid" / "guides"
-    if not directory.is_dir():
+    root = Path(root).resolve()
+    directory = guides_directory(root)
+    if directory is None or not directory.is_dir():
         return []
-    rows: List[Dict[str, Any]] = []
-    for path in directory.glob("*.md"):
+    found: List[Tuple[float, Dict[str, Any]]] = []
+    for candidate in directory.glob("*.md"):
         try:
-            if not path.is_file():
+            path = candidate.resolve()
+            if path.parent != directory or not path.is_file():
                 continue
-            first = path.read_text(encoding="utf-8", errors="replace").splitlines()[:1]
             stat = path.stat()
+            if stat.st_size > MAX_GUIDE_BYTES:
+                continue
+            with path.open("rb") as handle:
+                first = handle.readline(4096).decode("utf-8", errors="replace")
         except OSError:
             continue
-        title = first[0].removeprefix("# Build guide: ").strip() if first else path.stem
-        rows.append(
-            {
-                "path": path.relative_to(root).as_posix(),
-                "title": title or path.stem,
-                "bytes": stat.st_size,
-                "modified": stat.st_mtime,
-            }
+        found.append(
+            (
+                stat.st_mtime,
+                {
+                    "path": path.relative_to(root).as_posix(),
+                    "title": guide_title(first, path.stem),
+                },
+            )
         )
-    rows.sort(key=lambda row: row["modified"], reverse=True)
-    return rows
+    found.sort(key=lambda item: item[0], reverse=True)
+    return [row for _, row in found]
 
 
 def clean_captions(text: str) -> str:

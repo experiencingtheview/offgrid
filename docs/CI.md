@@ -23,13 +23,14 @@ Run the Studio peer panel renderer test with Node 24:
 node tests/offgrid_peers_panel.mjs
 ```
 
-Run the Studio recall browser test with Node 24 and Chrome or Edge:
+Run the Studio browser tests with Node 24 and Chrome or Edge:
 
 ```console
 node --test tests/studio_recall_browser.test.mjs
+node --test tests/studio_guides_browser.test.mjs
 ```
 
-The test skips when no browser or WebSocket support is available. CI fails
+These tests skip when no browser or WebSocket support is available. CI fails
 instead of skipping. Set `RV_HUB_BROWSER` to a browser path when the browser is
 not in a standard location.
 
