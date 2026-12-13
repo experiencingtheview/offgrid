@@ -11,6 +11,13 @@ All notable changes to OffGrid are recorded here.
   device. A saved Markdown guide opens as an interactive checklist without a
   local browser cache, and the sidecar stores item indexes and a checklist
   fingerprint, not the guide text.
+- The RV Hub keeps a bounded local history of battery charge, solar, load,
+  fresh, grey and black tanks and inside, outside and battery temperatures.
+  It samples once a minute for seven days, stores only on the hub in
+  `history.json`, and shows 24-hour and 7-day charts. Old points are pruned at
+  load and save. Hardware mode waits for a fresh, complete adapter read, charts
+  break across gaps, and the file is flushed at most every five minutes and on
+  shutdown.
 - `offgrid memory insights` counts repeated words, phrases, warnings and
   corrections across accepted and pending lessons. It is deterministic and
   local, changes nothing, and has a `--json` form. This is the short insights

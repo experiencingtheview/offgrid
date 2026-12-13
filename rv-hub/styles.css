@@ -233,6 +233,7 @@ main { padding-top: 16px; }
 .coach-panel { grid-column: span 5; }
 .vehicle-panel { grid-column: span 5; }
 .safety-panel { grid-column: span 7; }
+.history-panel { grid-column: span 12; }
 .events-panel { grid-column: span 12; }
 
 .panel-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
@@ -280,6 +281,24 @@ main { padding-top: 16px; }
 
 .inline-note { margin: 10px 0 0; color: var(--muted); font-size: 12px; }
 .inline-note.is-danger { color: var(--red); }
+
+.history-status { margin: 0 0 10px; color: var(--muted); font-size: 12px; }
+.history-chart-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.history-figure { min-width: 0; margin: 0; padding: 10px 10px 7px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel-strong); }
+.history-figure-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 5px; }
+.history-figure-head strong { font-size: 12px; }
+.history-figure-head span { color: var(--faint); font: 10px var(--mono); }
+.history-legend { display: flex; flex-wrap: wrap; gap: 4px 10px; }
+.history-legend-item { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: 10px; }
+.history-swatch { width: 10px; height: 3px; border-radius: 2px; }
+.history-chart-wrap { min-width: 0; }
+.history-chart { display: block; width: 100%; height: auto; overflow: visible; }
+.history-grid-line { stroke: var(--line); stroke-width: 1; }
+.history-line { stroke-linejoin: round; stroke-linecap: round; }
+.history-dot { stroke: none; }
+.history-axis { display: flex; justify-content: space-between; gap: 8px; margin-top: 2px; color: var(--faint); font: 10px var(--mono); }
+.history-empty { margin: 0; padding: 16px 0; color: var(--faint); font-size: 12px; }
+.history-note { margin: 10px 0 0; color: var(--faint); font-size: 10px; }
 .control-grid { display: grid; gap: 8px; margin-top: 13px; }
 .control-grid.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .control-grid.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -457,7 +476,7 @@ select:focus, input:focus { outline: 2px solid var(--lime); outline-offset: 1px;
 
 @media (max-width: 860px) {
   .dashboard-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .power-panel, .water-panel, .climate-panel, .security-panel, .comms-panel, .devices-panel, .coach-panel, .vehicle-panel, .safety-panel, .events-panel { grid-column: span 2; }
+  .power-panel, .water-panel, .climate-panel, .security-panel, .comms-panel, .devices-panel, .coach-panel, .vehicle-panel, .safety-panel, .history-panel, .events-panel { grid-column: span 2; }
   .power-main { grid-template-columns: auto 1fr; }
   .topbar { grid-template-columns: 1fr auto; }
   .status-cluster { grid-column: 1 / -1; grid-row: 2; justify-content: flex-start; }
@@ -470,7 +489,8 @@ select:focus, input:focus { outline: 2px solid var(--lime); outline-offset: 1px;
   .status-cluster { gap: 7px; }
   .clock { margin-left: auto; }
   .dashboard-grid { grid-template-columns: 1fr; gap: 10px; }
-  .power-panel, .water-panel, .climate-panel, .security-panel, .comms-panel, .devices-panel, .coach-panel, .vehicle-panel, .safety-panel, .events-panel { grid-column: span 1; }
+  .power-panel, .water-panel, .climate-panel, .security-panel, .comms-panel, .devices-panel, .coach-panel, .vehicle-panel, .safety-panel, .history-panel, .events-panel { grid-column: span 1; }
+  .history-chart-grid { grid-template-columns: 1fr; }
   .panel { padding: 14px; }
   .mode-strip { grid-template-columns: 1fr; gap: 9px; }
   .mode-strip .segmented { width: 100%; }

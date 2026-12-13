@@ -11,6 +11,15 @@ const POLL_INTERVAL_MS = 1500;
 let pollRunner = null;
 let idleLock = null;
 
+const emptyHistory = () => ({
+  range: "24h",
+  data: null,
+  loading: false,
+  error: "",
+  fetchedAt: 0,
+  lastAttemptAt: 0,
+});
+
 export const hub = {
   state: createInitialState(),
   localLoaded: false,
@@ -24,6 +33,7 @@ export const hub = {
   authMessage: "",
   lockEpoch: 0,
   telemetry: demoTelemetry(),
+  history: emptyHistory(),
 };
 
 export function render() {
@@ -32,6 +42,7 @@ export function render() {
     transport: hub.transport,
     connectionNote: hub.connectionNote,
     telemetry: hub.telemetry,
+    history: hub.history,
   });
 }
 
@@ -154,6 +165,7 @@ export function resetViewState() {
   hub.localDirty = false;
   hub.localLoaded = true;
   hub.state = createInitialState();
+  hub.history = emptyHistory();
   if (hub.saveTimer) {
     clearTimeout(hub.saveTimer);
     hub.saveTimer = null;

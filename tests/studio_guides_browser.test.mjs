@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
@@ -13,7 +15,10 @@ import {
   waitFor,
 } from "../rv-hub/tests/browser-cdp.mjs";
 
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const WEB_ROOT = fileURLToPath(new URL("../offgrid/web/", import.meta.url));
+const PYTHON =
+  process.env.PYTHON || (process.platform === "win32" ? "python" : "python3");
 const CONTENT_TYPES = {
   ".css": "text/css; charset=utf-8",
   ".html": "text/html; charset=utf-8",
@@ -156,12 +161,31 @@ async function startStudioServer() {
   const requests = [];
   const progress = new Map();
   const progressUpdated = new Map();
+  const progressRevision = new Map();
   let progressDelayMs = 0;
   let guideGeneration = "gen-main";
   const marksFor = (path) => progress.get(path) || emptyMarks();
-  const saveMarks = (path, marks) => {
+  const revisionFor = (path) => progressRevision.get(path) || 0;
+  const mergeMarks = (current, base, incoming) => {
+    const merged = emptyMarks();
+    for (const group of Object.keys(merged)) {
+      const currentValues = new Set(current[group] || []);
+      const baseValues = new Set(base[group] || []);
+      const incomingValues = new Set(incoming[group] || []);
+      for (const value of baseValues) {
+        if (!incomingValues.has(value)) currentValues.delete(value);
+      }
+      for (const value of incomingValues) {
+        if (!baseValues.has(value)) currentValues.add(value);
+      }
+      merged[group] = [...currentValues].sort((left, right) => left - right);
+    }
+    return merged;
+  };
+  const saveMarks = (path, marks, revision) => {
     progress.set(path, marks || emptyMarks());
     progressUpdated.set(path, new Date().toISOString());
+    progressRevision.set(path, revision);
     return progress.get(path);
   };
   const server = createServer(async (request, response) => {
@@ -202,6 +226,7 @@ async function startStudioServer() {
         if (body.force === true) guideGeneration = "gen-" + Date.now();
         progress.delete(GUIDE.relative_path);
         progressUpdated.delete(GUIDE.relative_path);
+        progressRevision.delete(GUIDE.relative_path);
         sendJson(response, { ...GUIDE, generation: guideGeneration });
         return;
       }
@@ -240,10 +265,22 @@ async function startStudioServer() {
           );
           return;
         }
-        const marks = saveMarks(body.path, body.marks);
+        const currentRevision = revisionFor(body.path);
+        const baseRevision = Number(body.base_revision) || 0;
+        const baseMarks =
+          body.base_marks && typeof body.base_marks === "object"
+            ? body.base_marks
+            : emptyMarks();
+        const nextMarks =
+          currentRevision > baseRevision
+            ? mergeMarks(marksFor(body.path), baseMarks, body.marks)
+            : body.marks;
+        const marks = saveMarks(body.path, nextMarks, currentRevision + 1);
         sendJson(response, {
           relative_path: body.path,
           marks,
+          revision: revisionFor(body.path),
+          merged: currentRevision > baseRevision,
           updated_at: progressUpdated.get(body.path),
         });
         return;
@@ -276,6 +313,7 @@ async function startStudioServer() {
             guide: CLI_GUIDE,
             progress: {
               marks: marksFor(CLI_PATH),
+              revision: revisionFor(CLI_PATH),
               updated_at: progressUpdated.get(CLI_PATH) || "",
             },
           });
@@ -299,6 +337,7 @@ async function startStudioServer() {
             guide: { ...GUIDE, generation: guideGeneration },
             progress: {
             marks: marksFor(GUIDE.relative_path),
+            revision: revisionFor(GUIDE.relative_path),
             updated_at: progressUpdated.get(GUIDE.relative_path) || "",
           },
         });
@@ -339,11 +378,95 @@ async function startStudioServer() {
     url: `http://127.0.0.1:${server.address().port}`,
     requests,
     progress,
+    seedProgress(path, marks) {
+      progress.set(path, marks || emptyMarks());
+      progressUpdated.set(path, new Date().toISOString());
+      progressRevision.set(path, revisionFor(path) + 1);
+    },
     setProgressDelay(value) {
       progressDelayMs = value;
     },
     close() {
       return new Promise((resolve) => server.close(resolve));
+    },
+  };
+}
+
+async function startLiveStudioServer() {
+  const root = await mkdtemp(join(tmpdir(), "offgrid-studio-live-"));
+  const child = spawn(
+    PYTHON,
+    [join(ROOT, "tests", "studio_guides_live_server.py"), root],
+    {
+      cwd: ROOT,
+      env: { ...process.env, PYTHONPATH: ROOT },
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    },
+  );
+  child.stdin.on("error", () => {});
+  child.stdout.setEncoding("utf8");
+  child.stderr.setEncoding("utf8");
+  let stdout = "";
+  let stderr = "";
+  child.stderr.on("data", (chunk) => {
+    stderr += chunk;
+  });
+  let ready;
+  try {
+    ready = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        reject(new Error(`Studio server did not start: ${stderr.trim()}`));
+      }, 30000);
+      const finish = (error, value) => {
+        clearTimeout(timer);
+        child.stdout.off("data", onData);
+        child.off("exit", onExit);
+        child.off("error", onError);
+        if (error) reject(error);
+        else resolve(value);
+      };
+      const onData = (chunk) => {
+        stdout += chunk;
+        const match = stdout.match(/^READY (.+)$/m);
+        if (!match) return;
+        try {
+          finish(null, JSON.parse(match[1]));
+        } catch (error) {
+          finish(error);
+        }
+      };
+      const onExit = (code) => {
+        finish(new Error(`Studio server exited ${code}: ${stderr.trim()}`));
+      };
+      const onError = (error) => finish(error);
+      child.stdout.on("data", onData);
+      child.once("exit", onExit);
+      child.once("error", onError);
+    });
+  } catch (error) {
+    child.kill();
+    await rm(root, { recursive: true, force: true });
+    throw error;
+  }
+  return {
+    url: ready.url,
+    root,
+    stderr: () => stderr.trim(),
+    close: async () => {
+      try {
+        child.stdin.end();
+      } catch {
+        // The server has already stopped.
+      }
+      if (child.exitCode === null) {
+        await Promise.race([
+          new Promise((resolve) => child.once("exit", resolve)),
+          new Promise((resolve) => setTimeout(resolve, 5000)),
+        ]);
+      }
+      if (child.exitCode === null) child.kill();
+      await rm(root, { recursive: true, force: true });
     },
   };
 }
@@ -469,6 +592,70 @@ test(
 );
 
 test(
+  "Studio Guides merges marks saved by another tab",
+  { skip, timeout: BROWSER_TEST_TIMEOUT_MS },
+  async () => {
+    const studio = await startStudioServer();
+    let browser = null;
+    try {
+      browser = await startBrowser(browserPath);
+      const { cdp } = browser;
+      const { click, isVisible, setInput } = browserActions(cdp);
+
+      await cdp.send("Page.navigate", { url: studio.url });
+      await waitFor("the Studio page", () =>
+        evaluate(cdp, 'Boolean(document.querySelector("#offgrid-guides-toggle"))'),
+      );
+      await click("#offgrid-guides-toggle");
+      await waitFor("the Guides form", () => isVisible("#offgrid-guides-form"));
+      await setInput("#offgrid-guides-file", "roof-vent-tutorial.txt");
+      await click("#offgrid-guides-build");
+      await waitFor("the built checklist", () => isVisible("#offgrid-guides-result"));
+
+      studio.seedProgress(GUIDE.relative_path, { steps: [1] });
+      await evaluate(
+        cdp,
+        `document.querySelector(
+          '#offgrid-guides-result input[data-guide-group="steps"][data-guide-index="0"]'
+        ).click(); true`,
+      );
+      await waitFor("the save to carry the empty base", () =>
+        studio.requests.some(
+          (item) =>
+            item.path === "/v1/offgrid/guides/progress" &&
+            item.body &&
+            item.body.base_revision === 0 &&
+            item.body.base_marks &&
+            Array.isArray(item.body.base_marks.steps) &&
+            item.body.base_marks.steps.length === 0 &&
+            Array.isArray(item.body.marks.steps) &&
+            item.body.marks.steps.includes(0),
+        ),
+      );
+      await waitFor("the merged mark from the other tab", () =>
+        evaluate(
+          cdp,
+          `document.querySelector(
+            '#offgrid-guides-result input[data-guide-group="steps"][data-guide-index="1"]'
+          ).checked`,
+        ),
+      );
+      const note = await evaluate(
+        cdp,
+        'document.querySelector(".offgrid-guides-storage-note").textContent',
+      );
+      assert.match(note, /another tab were merged/);
+    } finally {
+      try {
+        if (browser) await browser.close();
+      } finally {
+        await studio.close();
+      }
+    }
+  },
+);
+
+test(
   "Studio Guides flushes the latest marks on page hide",
   { skip, timeout: BROWSER_TEST_TIMEOUT_MS },
   async () => {
@@ -526,6 +713,15 @@ test(
             item.body.marks.steps.includes(1),
         ),
       );
+      await waitFor("the final flushed marks", () => {
+        const saved = studio.progress.get(GUIDE.relative_path);
+        return Boolean(
+          saved &&
+            Array.isArray(saved.steps) &&
+            saved.steps.includes(0) &&
+            saved.steps.includes(1)
+        );
+      });
     } finally {
       try {
         if (browser) await browser.close();
@@ -1066,6 +1262,180 @@ test(
         false,
         "a failed build clears the old checklist",
       );
+    } finally {
+      try {
+        if (browser) await browser.close();
+      } finally {
+        await studio.close();
+      }
+    }
+  },
+);
+
+test(
+  "Studio Guides real server keeps a mark after browser storage is cleared",
+  { skip, timeout: BROWSER_TEST_TIMEOUT_MS },
+  async () => {
+    const studio = await startLiveStudioServer();
+    let browser = null;
+    try {
+      browser = await startBrowser(browserPath);
+      const { cdp } = browser;
+      const { click, isVisible, text, setInput } = browserActions(cdp);
+
+      await cdp.send("Page.navigate", { url: studio.url });
+      await waitFor("the real Studio page", () =>
+        evaluate(cdp, 'Boolean(document.querySelector("#offgrid-guides-toggle"))'),
+      );
+      await click("#offgrid-guides-toggle");
+      await waitFor("the real Guides form", () =>
+        isVisible("#offgrid-guides-form"),
+      );
+      const listResponse = await fetch(
+        new URL("/v1/offgrid/guides", studio.url),
+        { signal: AbortSignal.timeout(10000) },
+      );
+      assert.equal(
+        listResponse.status,
+        200,
+        `the live server guide list failed: ${studio.stderr()}`,
+      );
+      await setInput("#offgrid-guides-file", "roof-vent-tutorial.txt");
+      await click("#offgrid-guides-build");
+      try {
+        await waitFor(
+          "the real built checklist",
+          () => isVisible("#offgrid-guides-result"),
+          60000,
+        );
+      } catch (error) {
+        const message = await evaluate(
+          cdp,
+          'document.querySelector("#offgrid-guides-error").textContent',
+        );
+        throw new Error(
+          `${error.message}: ${message} server=${studio.stderr()}`,
+        );
+      }
+      assert.match(await text("#offgrid-guides-result"), /Roof Vent Tutorial/);
+
+      const marked = await evaluate(
+        cdp,
+        `(() => {
+          const box = document.querySelector(
+            '#offgrid-guides-result input[data-guide-group="steps"][data-guide-index="0"]'
+          );
+          box.click();
+          return box.checked;
+        })()`,
+      );
+      assert.equal(marked, true);
+
+      const sidecarPath = join(
+        studio.root,
+        ".offgrid",
+        "guides",
+        "roof-vent-tutorial.progress.json",
+      );
+      let sidecar = null;
+      await waitFor("the real progress sidecar", async () => {
+        try {
+          sidecar = JSON.parse(await readFile(sidecarPath, "utf8"));
+        } catch {
+          return false;
+        }
+        return Boolean(
+          sidecar &&
+            Array.isArray(sidecar.marks && sidecar.marks.steps) &&
+            sidecar.marks.steps.includes(0)
+        );
+      });
+
+      const contentResponse = await fetch(
+        new URL(
+          "/v1/offgrid/guides/content?path=" +
+            encodeURIComponent(GUIDE.relative_path),
+          studio.url,
+        ),
+      );
+      assert.equal(contentResponse.status, 200);
+      const opened = await contentResponse.json();
+      assert.match(sidecar.sha256, /^[0-9a-f]{64}$/);
+      assert.equal(
+        sidecar.sha256,
+        opened.sha256,
+        "the sidecar stores the guide fingerprint",
+      );
+      assert.equal(opened.progress.marks.steps.includes(0), true);
+
+      await evaluate(
+        cdp,
+        "localStorage.clear(); sessionStorage.clear(); true",
+      );
+      // Browser storage may keep the last-opened guide path. The marks are not
+      // stored there: the sidecar above is the source, and the reload below
+      // must bring the mark back after storage is cleared.
+      const cached = await evaluate(
+        cdp,
+        "JSON.stringify({ local: { ...localStorage }, session: { ...sessionStorage } })",
+      );
+      assert.doesNotMatch(
+        cached,
+        /"(?:steps|checks|warnings|parts|tools)"\s*:\s*\[[^\]]*\b0\b/,
+        "guide marks are not cached in browser storage",
+      );
+      await cdp.send("Page.navigate", {
+        url: studio.url + "?after-storage-clear=1",
+      });
+      await waitFor("the reloaded real Studio page", () =>
+        evaluate(
+          cdp,
+          `location.search === "?after-storage-clear=1" &&
+            Boolean(document.querySelector("#offgrid-guides-toggle"))`,
+        ),
+      );
+      await click("#offgrid-guides-toggle");
+      try {
+        await waitFor("the saved guide after storage clear", () =>
+          evaluate(
+            cdp,
+            `Boolean(document.querySelector(
+              '[data-guide-open="${GUIDE.relative_path}"]'
+            ))`,
+          ),
+        );
+      } catch (error) {
+        const state = await evaluate(
+          cdp,
+          `({
+            status: document.querySelector("#offgrid-guides-status").textContent,
+            saved: document.querySelector("#offgrid-guides-saved").textContent,
+            error: document.querySelector("#offgrid-guides-error").textContent,
+            url: location.href,
+            storage: localStorage.length + sessionStorage.length,
+          })`,
+        );
+        throw new Error(`${error.message}: ${JSON.stringify(state)}`);
+      }
+      await click(`[data-guide-open="${GUIDE.relative_path}"]`);
+      await waitFor("the reopened real checklist", () =>
+        isVisible("#offgrid-guides-result"),
+      );
+      assert.match(await text("#offgrid-guides-result"), /Roof Vent Tutorial/);
+      assert.equal(
+        await evaluate(
+          cdp,
+          `document.querySelector(
+            '#offgrid-guides-result input[data-guide-group="steps"][data-guide-index="0"]'
+          ).checked`,
+        ),
+        true,
+        "the sidecar mark returns after browser storage is cleared",
+      );
+
+      const afterReload = JSON.parse(await readFile(sidecarPath, "utf8"));
+      assert.equal(afterReload.marks.steps.includes(0), true);
+      assert.equal(afterReload.sha256, sidecar.sha256);
     } finally {
       try {
         if (browser) await browser.close();

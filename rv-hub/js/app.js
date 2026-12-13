@@ -1,10 +1,12 @@
 // Browser entry point: connect, poll and keep the dashboard current.
 import { tick } from "./state.js";
 import {
+  HISTORY_REFRESH_MS,
   adoptServerState,
   connectServer,
   goLocal,
   handleAuthFailure,
+  loadHistory,
   refreshHealth,
   request,
 } from "./app/client.js";
@@ -29,6 +31,13 @@ async function loop() {
       const next = await request("/api/state");
       if (hub.lockEpoch !== epoch) return;
       adoptServerState(next);
+      if (
+        Date.now() -
+          Math.max(hub.history.fetchedAt, hub.history.lastAttemptAt) >=
+        HISTORY_REFRESH_MS
+      ) {
+        void loadHistory(hub.history.range, { silent: true });
+      }
       render();
     } catch (error) {
       if (error && (error.status === 401 || error.status === 429)) {
@@ -47,6 +56,13 @@ async function loop() {
       hub.reconnectAt = Date.now() + 5000;
       if (await connectServer()) {
         resumeSession();
+        if (
+          Date.now() -
+            Math.max(hub.history.fetchedAt, hub.history.lastAttemptAt) >=
+          HISTORY_REFRESH_MS
+        ) {
+          void loadHistory(hub.history.range, { silent: true });
+        }
         render();
         return;
       }
@@ -60,6 +76,7 @@ async function boot() {
   render();
   await connectServer();
   render();
+  if (hub.transport === "server") void loadHistory();
   resumeSession();
 }
 
