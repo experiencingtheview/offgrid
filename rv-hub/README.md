@@ -255,10 +255,10 @@ The browser never talks to a relay. To connect the hub:
    optional `outsideHumidity`, plus each zone's `insideF` and optional
    `humidity`; zone modes, targets and priorities stay with the hub. Humidity
    is 0-100 and is optional, so an adapter that reports only temperatures still
-   has a complete climate group. When humidity is absent, the hub keeps its
-   last or simulated value and marks the readout `est.`. When the adapter
-   reports outside and all three zone humidities, the simulator leaves them
-   unchanged.
+   has a complete climate group. When the adapter omits humidity or its climate
+   feed is not live, the readout says `not reported`; simulated values are
+   marked `est.`. When the adapter reports outside and all three zone
+   humidities, the simulator leaves them unchanged.
    Reading values must use the same JSON types as the hub state: finite numbers,
    booleans, the enum strings below, and objects with known fields. Numeric
    strings, unknown keys and malformed nested values are ignored. A lone safety

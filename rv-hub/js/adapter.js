@@ -322,7 +322,7 @@ export function applyTelemetryPatch(state, patch, now = Date.now()) {
         });
       if (Object.hasOwn(values, "outsideHumidity") && allZonesHumidity) {
         next.climate.humidityReported = true;
-      } else if (Object.hasOwn(values, "outsideF")) {
+      } else if (Object.keys(values).length > 0) {
         next.climate.humidityReported = false;
       }
       continue;

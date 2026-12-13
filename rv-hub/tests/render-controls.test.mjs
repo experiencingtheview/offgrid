@@ -110,13 +110,13 @@ after(() => {
   else globalThis.document = originalDocument;
 });
 
-function render(state, document = new Document()) {
+function render(state, document = new Document(), telemetryOverride = {}) {
   globalThis.document = document;
   renderView({
     state,
     transport: "server",
     connectionNote: "",
-    telemetry,
+    telemetry: { ...telemetry, ...telemetryOverride },
   });
   return document;
 }
@@ -135,7 +135,7 @@ test("climate readout shows temperature and humidity for the active zone", () =>
   assert.equal(document.getElementById("outside-f").textContent, "57°F");
   assert.equal(document.getElementById("outside-humidity").textContent, "est. 46% RH");
   const grid = document.getElementById("climate-zone-grid");
-  assert.match(grid.title, /estimate/);
+  assert.match(grid.title, /estimated/i);
   const firstZone = grid.children[0];
   assert.match(firstZone.children.at(-1).textContent, /est\. 51% RH/);
 });
@@ -143,9 +143,57 @@ test("climate readout shows temperature and humidity for the active zone", () =>
 test("reported humidity is not marked as an estimate", () => {
   const state = createInitialState(AT);
   state.climate.humidityReported = true;
-  const document = render(state);
+  const document = render(state, undefined, { simulated: false });
   assert.equal(document.getElementById("inside-humidity").textContent, "51% RH");
   assert.equal(document.getElementById("outside-humidity").textContent, "46% RH");
+});
+
+test("adapter mode shows when humidity was not reported", () => {
+  const state = createInitialState(AT);
+  const document = render(state, undefined, { simulated: false });
+  assert.equal(
+    document.getElementById("inside-humidity").textContent,
+    "not reported",
+  );
+  assert.equal(
+    document.getElementById("outside-humidity").textContent,
+    "not reported",
+  );
+  assert.equal(
+    document.getElementById("inside-humidity").title,
+    "Humidity was not reported by the adapter.",
+  );
+  const firstZone = document.getElementById("climate-zone-grid").children[0];
+  assert.match(firstZone.children.at(-1).textContent, /^not reported · /);
+});
+
+test("humidity follows the current live adapter state", () => {
+  const state = createInitialState(AT);
+  state.climate.humidityReported = true;
+
+  let document = render(state, undefined, { simulated: true });
+  assert.equal(document.getElementById("inside-humidity").textContent, "est. 51% RH");
+
+  document = render(state, undefined, { simulated: false, stale: true });
+  assert.equal(
+    document.getElementById("inside-humidity").textContent,
+    "not reported",
+  );
+
+  document = render(state, undefined, { simulated: false, available: false });
+  assert.equal(
+    document.getElementById("inside-humidity").textContent,
+    "not reported",
+  );
+
+  document = render(state, undefined, {
+    simulated: false,
+    groups: telemetry.groups.filter((group) => group !== "climate"),
+  });
+  assert.equal(
+    document.getElementById("inside-humidity").textContent,
+    "not reported",
+  );
 });
 
 test("generator and inverter controls mirror reducer interlock state", () => {
