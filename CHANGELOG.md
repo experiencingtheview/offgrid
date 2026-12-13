@@ -6,9 +6,17 @@ All notable changes to OffGrid are recorded here.
 
 ### Added
 
+- The Mechanic diagnosis plan shows a recall status banner. After a recall
+  check, the equipment list shows a short badge (clear, count, urgent or
+  failed). The banner and badge live only in the open page; recall results are
+  still not stored.
+- Saved Mechanic equipment keeps a local last-checked date. A reminder marks
+  a recheck due after 90 days; the reminder is local text and needs no
+  network. The date changes only after an online recall check you approve,
+  and recall results are not stored.
 - CPSC recall checks group reannouncements for the same product. The newest
   notice is first, and every official notice stays linked.
-- The Mechanic keeps a private list of vehicles, generators, electrical equipment and appliances with make, model, serial, VIN, year and a manual link. Every diagnosis starts with stop conditions and safety, then gives tools, checks and official manual lookups; common brake, overheating, generator-output, cooling, leak, drain and breaker symptoms get focused checks, and a known make narrows the manual lookup to that maker's page. The new cited knowledge pack loads 34 lessons from 31 official sources into the pending Training queue; `mechanic train` is idempotent and review-gated. An optional one-time online recall check asks for clear consent, queries NHTSA or CPSC with only the approved fields, stores no results, and falls back to official links when offline or when the service fails. It does not control or repair equipment. Open **Mechanic** in Studio or use `offgrid mechanic`. See [docs/MECHANIC.md](docs/MECHANIC.md) and [docs/MECHANIC_TRAINING.md](docs/MECHANIC_TRAINING.md).
+- The Mechanic keeps a private list of vehicles, generators, electrical equipment and appliances with make, model, serial, VIN, year and a manual link. Every diagnosis starts with stop conditions and safety, then gives tools, checks and official manual lookups; common brake, overheating, generator-output, cooling, leak, drain and breaker symptoms get focused checks, and a known make narrows the manual lookup to that maker's page. The new cited knowledge pack loads 34 lessons from 24 official sources into the pending Training queue; `mechanic train` is idempotent and review-gated. An optional one-time online recall check asks for clear consent, queries NHTSA or CPSC with only the approved fields, stores no results, and falls back to official links when offline or when the service fails. It does not control or repair equipment. Open **Mechanic** in Studio or use `offgrid mechanic`. See [docs/MECHANIC.md](docs/MECHANIC.md) and [docs/MECHANIC_TRAINING.md](docs/MECHANIC_TRAINING.md).
 - NHTSA recall checks show urgent "do not drive" or "park outside" warnings
   first, with a count and the official notice link.
 - NHTSA recall checks link to the full official campaign list when more than
@@ -21,7 +29,9 @@ All notable changes to OffGrid are recorded here.
   `-Port` (default 8776), refuse to create a token when the file is missing, and start
   the peer again if it exits. The phone's saved peer and token keep working. Use
   `-Status` or `-Remove` to check or undo it; the log is `logs/fleet-peer.log`
-  and does not contain the token.
+  and does not contain the token. `-Status` says when Windows blocks the check;
+  an unexpected task-query error stops with that error instead of looking like
+  no task.
 - OffGrid has a voice: witty, warm and brief. A shared prompt block asks the
   lead and the chat-only hub to support the next step without flattery and to
   keep jokes away from facts, risks and failures. The internal agents stay

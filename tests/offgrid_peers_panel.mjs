@@ -12,77 +12,7 @@ const sources = await Promise.all(
 const noop = () => {};
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
-const makeElement = (fields = {}) => ({
-  hidden: false,
-  textContent: "",
-  innerHTML: "",
-  className: "",
-  value: "",
-  classList: { toggle: noop },
-  addEventListener: noop,
-  setAttribute: noop,
-  removeAttribute: noop,
-  ...fields,
-});
-
-async function runPanel(source, response) {
-  const panel = makeElement({ hidden: true });
-  const state = makeElement({ textContent: "checking" });
-  const list = makeElement();
-  const elements = new Map([
-    ["offgrid-peers", panel],
-    ["offgrid-peers-state", state],
-    ["offgrid-peers-list", list],
-  ]);
-  const element = (id) => {
-    if (!elements.has(id)) elements.set(id, makeElement());
-    return elements.get(id);
-  };
-  let intervalMs = 0;
-  let intervalCallback = noop;
-  let requestedUrl = "";
-  let fleetFetches = 0;
-  let replaced = "";
-  const document = {
-    title: "",
-    getElementById: element,
-    querySelector: () => null,
-  };
-  const window = {
-    location: {
-      pathname: "/",
-      replace(url) {
-        replaced = url;
-      },
-    },
-    setInterval(callback, milliseconds) {
-      intervalCallback = callback;
-      intervalMs = milliseconds;
-    },
-    clearInterval: noop,
-  };
-  const fetch = async (url) => {
-    requestedUrl = url;
-    if (url === "/v1/offgrid/fleet") fleetFetches += 1;
-    return response;
-  };
-  vm.runInNewContext(source, { document, window, fetch, console });
-  await settle();
-  return {
-    panel,
-    state,
-    list,
-    intervalMs,
-    requestedUrl,
-    tick: () => intervalCallback(),
-    fleetFetches: () => fleetFetches,
-    replaced: () => replaced,
-  };
-}
-
-const ok = (payload) => ({ status: 200, ok: true, json: async () => payload });
-
-const makeRecallElement = (fields = {}) => {
+const makeElement = (fields = {}) => {
   const attributes = new Set();
   const listeners = new Map();
   const element = {
@@ -121,22 +51,82 @@ const makeRecallElement = (fields = {}) => {
   return element;
 };
 
+async function runPanel(source, response, nextResponse = response) {
+  const panel = makeElement({ hidden: true });
+  const state = makeElement({ textContent: "checking" });
+  const list = makeElement();
+  const elements = new Map([
+    ["offgrid-peers", panel],
+    ["offgrid-peers-state", state],
+    ["offgrid-peers-list", list],
+  ]);
+  const element = (id) => {
+    if (!elements.has(id)) elements.set(id, makeElement());
+    return elements.get(id);
+  };
+  let intervalMs = 0;
+  let intervalCallback = noop;
+  let requestedUrl = "";
+  let fleetFetches = 0;
+  let replaced = "";
+  const document = {
+    title: "",
+    getElementById: element,
+    querySelector: () => null,
+  };
+  const window = {
+    location: {
+      pathname: "/",
+      replace(url) {
+        replaced = url;
+      },
+    },
+    setInterval(callback, milliseconds) {
+      intervalCallback = callback;
+      intervalMs = milliseconds;
+    },
+    clearInterval: noop,
+  };
+  const fetch = async (url) => {
+    requestedUrl = url;
+    if (url === "/v1/offgrid/fleet") {
+      fleetFetches += 1;
+      return fleetFetches === 1 ? response : nextResponse;
+    }
+    return response;
+  };
+  vm.runInNewContext(source, { document, window, fetch, console });
+  await settle();
+  return {
+    panel,
+    state,
+    list,
+    intervalMs,
+    requestedUrl,
+    tick: () => intervalCallback(),
+    fleetFetches: () => fleetFetches,
+    replaced: () => replaced,
+  };
+}
+
+const ok = (payload) => ({ status: 200, ok: true, json: async () => payload });
+
 async function runRecall(source, recallPayload = null) {
-  const panel = makeRecallElement({ hidden: true });
+  const panel = makeElement({ hidden: true });
   panel.setAttribute("hidden", "");
-  const toggle = makeRecallElement();
-  const target = makeRecallElement({ value: "eq-1" });
-  const recallButton = makeRecallElement();
-  const consent = makeRecallElement({ hidden: true });
+  const toggle = makeElement();
+  const target = makeElement({ value: "eq-1" });
+  const recallButton = makeElement();
+  const consent = makeElement({ hidden: true });
   consent.setAttribute("hidden", "");
-  const agree = makeRecallElement();
-  const send = makeRecallElement();
-  const resultBox = makeRecallElement({ hidden: true });
+  const agree = makeElement();
+  const send = makeElement();
+  const resultBox = makeElement({ hidden: true });
   resultBox.setAttribute("hidden", "");
   const elements = new Map([
-    ["offgrid-badge", makeRecallElement()],
-    ["offgrid-team", makeRecallElement()],
-    ["offgrid-team-toggle", makeRecallElement()],
+    ["offgrid-badge", makeElement()],
+    ["offgrid-team", makeElement()],
+    ["offgrid-team-toggle", makeElement()],
     ["offgrid-mechanic", panel],
     ["offgrid-mechanic-toggle", toggle],
     ["offgrid-mechanic-target", target],
@@ -147,7 +137,7 @@ async function runRecall(source, recallPayload = null) {
     ["offgrid-mechanic-recall-result", resultBox],
   ]);
   const element = (id) => {
-    if (!elements.has(id)) elements.set(id, makeRecallElement());
+    if (!elements.has(id)) elements.set(id, makeElement());
     return elements.get(id);
   };
   const snapshot = {
@@ -224,27 +214,13 @@ async function runRecall(source, recallPayload = null) {
   agree.checked = true;
   await send.trigger("click");
   await settle();
-  return { resultBox };
-}
-
-async function checkAllCampaignsLink(source) {
-  const { resultBox } = await runRecall(source);
-  assert.equal(resultBox.hidden, false, "the recall result is visible");
-  const html = resultBox.innerHTML;
-  assert.match(html, /offgrid-mechanic-recall-more/);
-  assert.match(
-    html,
-    /<a href="https:\/\/www\.nhtsa\.gov\/recalls"[^>]*>All campaigns on NHTSA<\/a>/,
-  );
-  assert.ok(
-    html.indexOf("offgrid-mechanic-recall-more") <
-      html.indexOf("offgrid-mechanic-recall-results"),
-    "the all-campaigns link is before the result list",
-  );
+  return { resultBox, recallButton, list: element("offgrid-mechanic-list") };
 }
 
 async function checkRecallWarning(source) {
-  const { resultBox } = await runRecall(source);
+  const { resultBox, list } = await runRecall(source);
+  assert.match(list.innerHTML, /offgrid-mechanic-recall-badge is-danger/);
+  assert.match(list.innerHTML, /Urgent recall/);
   assert.equal(resultBox.hidden, false, "the recall result is visible");
   const html = resultBox.innerHTML;
   assert.match(html, /role="alert"/);
@@ -254,10 +230,19 @@ async function checkRecallWarning(source) {
   assert.match(html, /park this vehicle outside/);
   assert.match(html, /https:\/\/www\.nhtsa\.gov\/recalls/);
   assert.match(html, /Official NHTSA page/);
+  assert.match(
+    html,
+    /<a href="https:\/\/www\.nhtsa\.gov\/recalls"[^>]*>All campaigns on NHTSA<\/a>/,
+  );
   assert.ok(
     html.indexOf("offgrid-mechanic-recall-warning") <
       html.indexOf("offgrid-mechanic-recall-results"),
     "the urgent warning is before the result list",
+  );
+  assert.ok(
+    html.indexOf("offgrid-mechanic-recall-more") <
+      html.indexOf("offgrid-mechanic-recall-results"),
+    "the all-campaigns link is before the result list",
   );
 }
 
@@ -341,6 +326,39 @@ async function checkCpscGroupedRecall(source) {
   );
 }
 
+async function checkRecallBadges(source) {
+  const clean = await runRecall(source, {
+    agency: "NHTSA",
+    online: true,
+    sent: true,
+    checked_at: "2026-12-12T00:00:00+00:00",
+    last_checked: "2026-12-12",
+    equipment: { id: "eq-1", name: "Work Truck", last_checked: "2026-12-12" },
+    message: "NHTSA returned no recall campaigns.",
+    count: 0,
+    results: [],
+    links: [],
+    notice: "This check uses public recall data.",
+  });
+  assert.match(clean.list.innerHTML, /offgrid-mechanic-recall-badge is-ok/);
+  assert.match(clean.list.innerHTML, /No recalls/);
+
+  const failed = await runRecall(source, {
+    agency: "NHTSA",
+    online: false,
+    sent: true,
+    checked_at: "",
+    equipment: { id: "eq-1", name: "Work Truck" },
+    message: "The official recall service did not answer.",
+    count: 0,
+    results: [],
+    links: [],
+    notice: "This check uses public recall data.",
+  });
+  assert.match(failed.list.innerHTML, /offgrid-mechanic-recall-badge is-warn/);
+  assert.match(failed.list.innerHTML, /Check failed/);
+}
+
 async function checkPeerStates(source) {
   const noModel = await runPanel(
     source,
@@ -391,6 +409,17 @@ async function checkPeerStates(source) {
   assert.match(escaped.list.innerHTML, /&lt;b&gt;x&lt;\/b&gt;/);
   assert.doesNotMatch(escaped.list.innerHTML, /<b>x<\/b>/);
 
+  const failedRefresh = await runPanel(
+    source,
+    ok({ enabled: true, peers: [] }),
+    { status: 500, ok: false },
+  );
+  failedRefresh.tick();
+  await settle();
+  assert.equal(failedRefresh.fleetFetches(), 2);
+  assert.equal(failedRefresh.panel.hidden, false);
+  assert.equal(failedRefresh.state.textContent, "unavailable");
+
   const disabled = await runPanel(source, ok({ enabled: false, peers: [] }));
   assert.equal(disabled.panel.hidden, true);
   assert.equal(disabled.fleetFetches(), 1);
@@ -412,13 +441,13 @@ async function checkPeerStates(source) {
 for (const [file, source] of sources) {
   try {
     await checkPeerStates(source);
-    await checkAllCampaignsLink(source);
     await checkRecallWarning(source);
     await checkCpscGroupedRecall(source);
+    await checkRecallBadges(source);
   } catch (error) {
     error.message = `${file}: ${error.message}`;
     throw error;
   }
 }
 
-console.log("peer panel states passed");
+console.log("peer and recall panel states passed");

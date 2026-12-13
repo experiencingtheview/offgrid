@@ -37,7 +37,11 @@ from .agents import ROSTER, load_custom_agents
 from .config import Config
 from .home import HomeSetup, HomeSetupError
 from .mechanic import Mechanic, MechanicError
-from .mechanic_knowledge import KnowledgeError, train as train_mechanic_lessons
+from .mechanic_knowledge import (
+    KnowledgeError,
+    source_rows as mechanic_source_rows,
+    train as train_mechanic_lessons,
+)
 from .model_names import (
     ModelNameError,
     ModelRegistry,
@@ -636,28 +640,54 @@ class StudioRunner:
                 store.close()
         except Exception:  # noqa: BLE001 - a broken store must not hide setup/results
             return []
-        return [
-            {
-                "id": item.id,
-                "kind": item.kind,
-                "text": item.text,
-                "source": item.source,
-                "confidence": item.confidence,
-                "created": item.created,
+        try:
+            source_map = {
+                f"training:mechanic:{row['id']}": row
+                for row in mechanic_source_rows()
             }
-            for item in rows
-        ]
+        except KnowledgeError:
+            source_map = {}
+        pending: List[Dict[str, Any]] = []
+        for item in rows:
+            source = str(item.source or "")
+            details = source_map.get(source, {})
+            pending.append(
+                {
+                    "id": item.id,
+                    "kind": item.kind,
+                    "text": item.text,
+                    "source": source,
+                    "confidence": item.confidence,
+                    "created": item.created,
+                    "url": details.get("url", ""),
+                    "publisher": details.get("publisher", ""),
+                    "title": details.get("title", ""),
+                }
+            )
+        return pending
 
     def _training_snapshot(self, message: str = "") -> Dict[str, Any]:
         suite = TrainingSuite(self.workspace, self.config)
         status = suite.status()
         lock_status = status.get("lock") or {}
         last = suite.last_report()
+        config_ready = bool(status.get("config_ready"))
+        config_warnings = list(status.get("config_warnings") or [])
+        config_notice = ""
+        if not config_ready:
+            config_notice = "Diagnostic training is not set up yet."
+            config_warnings = [
+                warning
+                for warning in config_warnings
+                if not str(warning).startswith("training is not set up yet:")
+            ]
         payload: Dict[str, Any] = {
             "available": True,
             "config": status.get("config") or suite.training.as_dict(),
             "config_path": status.get("config_path") or "",
-            "config_warnings": list(status.get("config_warnings") or []),
+            "config_ready": config_ready,
+            "config_notice": config_notice,
+            "config_warnings": config_warnings,
             "last": last,
             "comparison": (
                 last.get("comparison")

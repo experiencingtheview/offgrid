@@ -14,7 +14,7 @@ python3 -m offgrid mechanic train
 python3 -m offgrid mechanic train --accept
 ```
 
-`knowledge` lists the sources. `train` adds 34 short lessons from 31 verified
+`knowledge` lists the sources. `train` adds 34 short lessons from 24 verified
 sources to the pending review queue. The command is safe to run again: a stable
 key stops duplicate rows. `--accept` skips the review step; use it only after
 you have checked the sources.
@@ -33,6 +33,33 @@ The lessons live in the local memory database, usually
 Pending lessons are not used for recall. `offgrid mechanic train --accept` and
 the Training panel accept action are explicit human decisions. A rejected
 lesson is kept in the rejection ledger and is not offered again as pending.
+
+A plain `train` never changes a lesson that is already accepted. To revise an
+accepted lesson, check the new text and run `train --accept`, or give the
+lesson a new slug and review it as a new item.
+
+## Why not fine-tune model weights?
+
+OffGrid must stay useful on a phone or a 16 GB laptop. Fine-tuning needs a
+dedicated graphics card (GPU), much more power and time, and a new model or
+adapter file for every run. The result is also hard to inspect: the change
+lives inside the weights, not in a lesson you can open and check. A wrong fact
+can reach many answers before anyone notices. The current 34-lesson pack is
+also too small for a stable fine-tune.
+
+A future experiment would need a workstation-class GPU machine: a practical
+baseline today is one 24 GB GPU and 64 GB of system RAM for a 7B model (about
+7 billion parameters) with a small trained add-on. Training all the weights
+would need several 40 to 80 GB GPUs and much more time.
+
+Reviewed memory stays the source of truth. Each lesson keeps its source URL,
+stable key and review state. Pending lessons are not used. You can accept or
+reject a lesson in Training, or correct it with
+`offgrid memory edit ID TEXT`. The rejection ledger keeps a rejected item
+from being offered again as a pending lesson. The knowledge is separate from
+the model, so a model upgrade does not lose it. If a future experiment runs,
+it must use the same reviewed lessons, pass the same checks, and never bypass
+the review gate.
 
 ## What the pack covers
 
@@ -60,7 +87,8 @@ Every source in the pack must meet all of these rules:
 - the lesson is a short summary in our own words, not manual text;
 - the URL is kept next to the lesson so a reviewer can check it.
 
-The source list was checked on 2026-12-12. Manufacturer pages change; if a link
+The Training panel opens the source URL from each pending Mechanic lesson. The
+source list was checked on 2026-12-12. Manufacturer pages change; if a link
 moves, update the source entry and run the tests.
 
 ## Verified sources
@@ -117,16 +145,12 @@ moves, update the source entry and run the tests.
 
 ### Manufacturer manual lookups
 
-- Ford: <https://www.ford.com/support/owner-manuals>
-- Toyota: <https://www.toyota.com/owners/warranty-owners-manuals>
-- Chevrolet: <https://www.chevrolet.com/support/vehicle/manuals-guides>
-- Honda: <https://mygarage.honda.com/s/manuals-search?brand=honda>
-- Nissan: <https://www.nissanusa.com/owners/manuals-guides.html>
+Only manual pages that a lesson cites are listed here. The Mechanic's wider
+lookup list is in [MECHANIC.md](MECHANIC.md#real-manual-sources).
+
 - Whirlpool: <https://www.whirlpool.com/services/manuals.html>
 - GE Appliances:
   <https://www.geappliances.com/ge/service-and-support/literature.htm>
-- Samsung: <https://www.samsung.com/us/support/downloads>
-- LG: <https://www.lg.com/us/support/manuals>
 
 ## Checks
 
@@ -140,6 +164,6 @@ idempotent and that `--accept` moves lessons out of the review queue.
 
 ## Limits
 
-This does not fine-tune model weights. It does not download a manual, call a
-recall API, or repair equipment. It gives the model short, reviewed facts and
-links so a later answer can point to the right official source.
+It does not download a manual, call a recall API, or repair equipment. It
+gives the model short, reviewed facts and links so a later answer can point
+to the right official source.

@@ -32,6 +32,14 @@ const snapshot = {
       year: "2021",
       make: "Ford",
       model: "F-150",
+      last_checked: "2026-09-01",
+      recheck: {
+        due: true,
+        last_checked: "2026-09-01",
+        next: "2026-11-30",
+        note:
+          "Last checked: 2026-09-01. Recheck due; nothing is sent without your consent.",
+      },
       recall: {
         ready: true,
         agency: "NHTSA",
@@ -47,6 +55,13 @@ const snapshot = {
       year: "2019",
       make: "Ford",
       model: "F-250",
+      last_checked: "2026-12-01",
+      recheck: {
+        due: false,
+        last_checked: "2026-12-01",
+        next: "2027-03-01",
+        note: "Last checked: 2026-12-01. Next recheck after 2027-03-01.",
+      },
       recall: {
         ready: true,
         agency: "NHTSA",
@@ -58,15 +73,36 @@ const snapshot = {
   ],
 };
 
+const CHECKED_ON = "2026-12-12";
+
+function recallEquipment(body) {
+  return {
+    id: body.id,
+    name: body.id === "eq-2" ? "Backup Truck" : "Work Truck",
+    last_checked: CHECKED_ON,
+    recheck: {
+      due: false,
+      last_checked: CHECKED_ON,
+      next: "2027-03-12",
+      note: "Last checked: 2026-12-12. Next recheck after 2027-03-12.",
+    },
+  };
+}
+
 function recallResult(body) {
   if (body.id === "eq-2") {
-    return cpscRecallResult();
+    const result = cpscRecallResult();
+    result.last_checked = CHECKED_ON;
+    result.equipment = recallEquipment(body);
+    return result;
   }
   return {
     agency: "NHTSA",
     online: true,
     sent: true,
     checked_at: "2026-12-12T00:00:00+00:00",
+    last_checked: CHECKED_ON,
+    equipment: recallEquipment(body),
     message: "NHTSA returned 1 recall campaign(s).",
     urgent_warning: null,
     all_campaigns: null,
@@ -75,7 +111,7 @@ function recallResult(body) {
       {
         agency: "NHTSA",
         id: "21V986000",
-        title: "Recall for " + body.id,
+        title: "POWER TRAIN",
         component: "POWER TRAIN",
         date: "2021-12-16",
         summary: "The driveshaft may fracture.",
@@ -95,6 +131,54 @@ function recallResult(body) {
   };
 }
 
+function urgentNhtsaRecallResult(body) {
+  return {
+    agency: "NHTSA",
+    online: true,
+    sent: true,
+    checked_at: "2026-12-12T00:00:00+00:00",
+    last_checked: CHECKED_ON,
+    equipment: recallEquipment(body),
+    message: "NHTSA returned 12 recall campaign(s). Showing the first 10.",
+    urgent_warning: {
+      count: 2,
+      park_it: 1,
+      park_outside: 1,
+      message:
+        "NHTSA marked 2 recall campaigns urgent. " +
+        "1 campaign says do not drive this vehicle. " +
+        "1 campaign says park this vehicle outside.",
+      url: "https://www.nhtsa.gov/recalls",
+    },
+    all_campaigns: {
+      label: "All campaigns on NHTSA",
+      url: "https://www.nhtsa.gov/recalls",
+    },
+    count: 12,
+    results: Array.from({ length: 10 }, (_, index) => ({
+      agency: "NHTSA",
+      id: "21V9860" + String(index).padStart(2, "0"),
+      title: "POWER TRAIN",
+      component: "POWER TRAIN",
+      date: "2021-12-16",
+      summary: "The driveshaft may fracture.",
+      consequence: "A loss of drive power can increase the risk of a crash.",
+      remedy: "Dealers will inspect and repair the driveshaft.",
+      url:
+        "https://www.nhtsa.gov/recalls?nhtsaId=21V9860" +
+        String(index).padStart(2, "0"),
+      urgent: index === 0,
+      urgent_note: index === 0 ? "NHTSA says: do not drive this vehicle." : "",
+    })),
+    query: {
+      summary: "2021 Ford F-150",
+      url: "https://api.nhtsa.gov/recalls/recallsByVehicle",
+    },
+    links: [],
+    notice: "This check uses public recall data.",
+  };
+}
+
 function cpscRecallResult() {
   return {
     agency: "CPSC",
@@ -102,9 +186,18 @@ function cpscRecallResult() {
     sent: true,
     checked_at: "2026-12-12T00:00:00+00:00",
     message:
-      "CPSC returned 3 recall notices for 2 products matching this make and model.",
+      "CPSC returned 4 recall notices for 2 products matching this make and model.",
+    urgent_warning: {
+      count: 2,
+      message:
+        "CPSC marked 2 recall notices urgent. " +
+        "Official text says stop using this product. " +
+        "Official text warns of burns.",
+      url: "https://www.cpsc.gov/Recalls",
+      label: "Official CPSC page",
+    },
     count: 2,
-    notice_count: 3,
+    notice_count: 4,
     results: [
       {
         agency: "CPSC",
@@ -206,6 +299,7 @@ async function serveStatic(pathname, response) {
 
 async function startStudioServer() {
   const requests = [];
+  let nhtsaChecks = 0;
   let releaseFirst;
   const firstGate = new Promise((resolve) => {
     releaseFirst = resolve;
@@ -218,13 +312,47 @@ async function startStudioServer() {
         return;
       }
       if (
+        url.pathname === "/v1/offgrid/mechanic/diagnose" &&
+        request.method === "POST"
+      ) {
+        const body = await readJson(request);
+        sendJson(response, {
+          equipment: {
+            id: body.id,
+            name: body.id === "eq-2" ? "Backup Truck" : "Work Truck",
+            kind: "vehicle",
+          },
+          symptom: body.symptom || "general inspection",
+          stop: ["Stop if you smell fuel."],
+          safety: ["Work in a ventilated area."],
+          tools: ["Flashlight"],
+          steps: [{ title: "Inspect", detail: "Look for damage." }],
+          manual: "",
+          manual_note: "",
+          recall_banner: {
+            status: "not_checked",
+            tone: "info",
+            title: "Recall check: not run",
+            note: "No recall result is stored. Run a check with your consent to see the official result.",
+          },
+          references: [],
+          disclaimer: "This is a safe first plan, not the full service manual.",
+        });
+        return;
+      }
+      if (
         url.pathname === "/v1/offgrid/mechanic/recalls" &&
         request.method === "POST"
       ) {
         const body = await readJson(request);
         requests.push(body);
+        if (body.id === "eq-1") nhtsaChecks += 1;
+        const result =
+          body.id === "eq-1" && nhtsaChecks >= 3
+            ? urgentNhtsaRecallResult(body)
+            : recallResult(body);
         if (requests.length === 1) await firstGate;
-        sendJson(response, recallResult(body));
+        sendJson(response, result);
         return;
       }
       if (url.pathname === "/v1/offgrid/info") {
@@ -306,7 +434,7 @@ const skip = browserMissing
     : false;
 
 test(
-  "Studio recall flow covers Cancel, item switch, double-click and CPSC groups",
+  "Studio recall flow covers Cancel, switch, double-click, NHTSA warnings and CPSC groups",
   { skip, timeout: BROWSER_TEST_TIMEOUT_MS },
   async () => {
     const studio = await startStudioServer();
@@ -367,6 +495,24 @@ test(
         evaluate(
           cdp,
           `document.querySelector("#offgrid-mechanic-recall-result").textContent`,
+        );
+      const recheckText = (id) =>
+        evaluate(
+          cdp,
+          `document.querySelector('[data-mechanic-id="${id}"] .offgrid-mechanic-recheck').textContent`,
+        );
+      const badgeText = (id) =>
+        evaluate(
+          cdp,
+          `(() => {
+            const badge = document.querySelector('[data-mechanic-id="${id}"] .offgrid-mechanic-recall-badge');
+            return badge ? badge.textContent : "";
+          })()`,
+        );
+      const mechanicStatusText = () =>
+        evaluate(
+          cdp,
+          `document.querySelector("#offgrid-mechanic-status").textContent`,
         );
       const resultGroups = () =>
         evaluate(
@@ -452,6 +598,19 @@ test(
           ),
         45000,
       );
+      assert.match(await mechanicStatusText(), /1 recheck due/);
+      assert.match(await recheckText("eq-1"), /Recheck due/);
+      assert.match(await recheckText("eq-2"), /Next recheck after 2027-03-01/);
+      await click("#offgrid-mechanic-diagnose");
+      await waitFor("the first diagnosis plan", () =>
+        isVisible("#offgrid-mechanic-plan"),
+      );
+      const initialBanner = await evaluate(
+        cdp,
+        `document.querySelector("#offgrid-mechanic-plan .offgrid-mechanic-recall-banner").textContent`,
+      );
+      assert.match(initialBanner, /Recall check: not run/);
+      assert.match(initialBanner, /No recall result is stored/);
       await installProbe();
 
       await resetProbe();
@@ -497,6 +656,25 @@ test(
         false,
         "a stale response stays hidden after the item switch",
       );
+      assert.match(
+        await recheckText("eq-1"),
+        /Last checked: 2026-12-12/,
+        "a completed check updates the saved item even when its result is stale",
+      );
+      assert.match(
+        await badgeText("eq-1"),
+        /1 recall/,
+        "a completed check adds a list badge",
+      );
+      assert.equal(
+        await evaluate(
+          cdp,
+          `Boolean(document.querySelector('[data-mechanic-id="eq-2"] .offgrid-mechanic-recall-badge'))`,
+        ),
+        false,
+        "a badge appears only after a check for that item",
+      );
+      assert.doesNotMatch(await mechanicStatusText(), /recheck due/);
 
       await openConsent();
       await sendCheck();
@@ -509,6 +687,39 @@ test(
         await resultText(),
         /Generac Power Systems Recalls Portable Generators/,
       );
+      assert.match(
+        await recheckText("eq-2"),
+        /Last checked: 2026-12-12/,
+      );
+      assert.match(
+        await recheckText("eq-2"),
+        /Next recheck after 2027-03-12/,
+      );
+      const warningText = await evaluate(
+        cdp,
+        `document.querySelector(".offgrid-mechanic-recall-warning").textContent`,
+      );
+      assert.match(warningText, /CPSC marked 2 recall notices urgent/);
+      assert.match(warningText, /Official CPSC page/);
+      const warningHtml = await evaluate(
+        cdp,
+        `document.querySelector(".offgrid-mechanic-recall-warning").innerHTML`,
+      );
+      assert.match(warningHtml, /https:\/\/www\.cpsc\.gov\/Recalls/);
+      const warningFirst = await evaluate(
+        cdp,
+        `(() => {
+          const warning = document.querySelector(".offgrid-mechanic-recall-warning");
+          const results = document.querySelector(".offgrid-mechanic-recall-results");
+          return Boolean(
+            warning &&
+              results &&
+              warning.compareDocumentPosition(results) &
+                Node.DOCUMENT_POSITION_FOLLOWING
+          );
+        })()`,
+      );
+      assert.equal(warningFirst, true, "the CPSC warning is before the results");
       const groups = await resultGroups();
       assert.deepEqual(
         groups.map((group) => group.id),
@@ -609,7 +820,114 @@ test(
       await waitFor("the visible NHTSA result", () =>
         isVisible("#offgrid-mechanic-recall-result"),
       );
-      assert.match(await resultText(), /Recall for eq-1/);
+      assert.match(await resultText(), /21V986000/);
+      assert.match(await resultText(), /POWER TRAIN/);
+      assert.match(await recheckText("eq-1"), /Next recheck after 2027-03-12/);
+      assert.doesNotMatch(await mechanicStatusText(), /recheck due/);
+      assert.match(await badgeText("eq-1"), /1 recall/);
+      await click("#offgrid-mechanic-diagnose");
+      await waitFor("the diagnosis plan", () =>
+        isVisible("#offgrid-mechanic-plan"),
+      );
+      const planBanner = await evaluate(
+        cdp,
+        `document.querySelector("#offgrid-mechanic-plan .offgrid-mechanic-recall-banner").textContent`,
+      );
+      assert.match(planBanner, /1 recall found/);
+      assert.match(planBanner, /not saved/);
+
+      await openConsent();
+      await sendCheck();
+      await waitFor("the follow-up recall request", () =>
+        studio.requests.length === 2,
+      );
+      await waitFor("the follow-up result", () =>
+        isVisible("#offgrid-mechanic-recall-result"),
+      );
+      assert.match(await resultText(), /NHTSA says: do not drive this vehicle/);
+      const nhtsaWarningText = await evaluate(
+        cdp,
+        `document.querySelector(".offgrid-mechanic-recall-warning").textContent`,
+      );
+      assert.match(nhtsaWarningText, /NHTSA marked 2 recall campaigns urgent/);
+      assert.match(nhtsaWarningText, /do not drive this vehicle/);
+      assert.match(nhtsaWarningText, /park this vehicle outside/);
+      assert.match(nhtsaWarningText, /Official NHTSA page/);
+      const nhtsaWarningHtml = await evaluate(
+        cdp,
+        `document.querySelector(".offgrid-mechanic-recall-warning").innerHTML`,
+      );
+      assert.match(nhtsaWarningHtml, /https:\/\/www\.nhtsa\.gov\/recalls/);
+      assert.doesNotMatch(nhtsaWarningHtml, /nhtsaId=/);
+      const nhtsaAllCampaigns = await evaluate(
+        cdp,
+        `(() => {
+          const link = document.querySelector(".offgrid-mechanic-recall-more a");
+          return link ? { text: link.textContent, href: link.href } : null;
+        })()`,
+      );
+      assert.deepEqual(
+        nhtsaAllCampaigns,
+        {
+          text: "All campaigns on NHTSA",
+          href: "https://www.nhtsa.gov/recalls",
+        },
+        "the NHTSA all-campaigns link is present",
+      );
+      const nhtsaBeforeResults = await evaluate(
+        cdp,
+        `(() => {
+          const more = document.querySelector(".offgrid-mechanic-recall-more");
+          const results = document.querySelector(".offgrid-mechanic-recall-results");
+          return Boolean(
+            more &&
+              results &&
+              more.compareDocumentPosition(results) &
+                Node.DOCUMENT_POSITION_FOLLOWING
+          );
+        })()`,
+      );
+      assert.equal(
+        nhtsaBeforeResults,
+        true,
+        "the NHTSA all-campaigns link is before the results",
+      );
+      assert.match(await badgeText("eq-1"), /Urgent recall/);
+      const updatedBanner = await evaluate(
+        cdp,
+        `document.querySelector("#offgrid-mechanic-plan .offgrid-mechanic-recall-banner").textContent`,
+      );
+      assert.match(updatedBanner, /Urgent recall warning/);
+      assert.match(updatedBanner, /not saved/);
+
+      await cdp.send("Page.navigate", { url: studio.url });
+      await waitFor(
+        "the reloaded Studio page",
+        () =>
+          evaluate(
+            cdp,
+            `Boolean(document.querySelector("#offgrid-mechanic-toggle"))`,
+          ),
+        45000,
+      );
+      await click("#offgrid-mechanic-toggle");
+      await waitFor(
+        "the reloaded equipment list",
+        () =>
+          evaluate(
+            cdp,
+            `document.querySelectorAll("#offgrid-mechanic-target option").length === 2`,
+          ),
+        45000,
+      );
+      assert.equal(
+        await evaluate(
+          cdp,
+          `Boolean(document.querySelector(".offgrid-mechanic-recall-badge"))`,
+        ),
+        false,
+        "recall badges are not saved",
+      );
     } finally {
       try {
         if (browser) await browser.close();

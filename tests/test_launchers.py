@@ -3263,6 +3263,28 @@ class WindowsFleetStartupTests(unittest.TestCase):
             timeout=90,
         )
 
+    def _status_with_prelude(self, prelude):
+        def quote(value):
+            return "'" + str(value).replace("'", "''") + "'"
+
+        script = REPO_ROOT / "scripts" / "windows_fleet_startup.ps1"
+        command = (
+            f"{prelude}; & {quote(script)} -Status -Root {quote(self.root)} "
+            f"-StartupFolder {quote(self.startup)} -TaskName {quote(self.task_name)}"
+        )
+        return subprocess.run(
+            powershell_command("-Command", command),
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=90,
+        )
+
+    def _assert_blocked(self, result):
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Windows blocked the check", result.stdout)
+        self.assertNotIn("Not installed", result.stdout)
+
     def test_wrapper_starts_fleet_serve_with_the_saved_token(self):
         before = self.token.read_bytes()
 
@@ -3350,80 +3372,84 @@ class WindowsFleetStartupTests(unittest.TestCase):
         self.assertIn("missing or empty", result.stdout)
 
     def test_status_says_windows_blocked_the_check_on_access_denied(self):
-        def quote(value):
-            return "'" + str(value).replace("'", "''") + "'"
-
-        script = REPO_ROOT / "scripts" / "windows_fleet_startup.ps1"
-        command = (
+        prelude = (
             "function Get-ScheduledTask { [CmdletBinding()] param([string]$TaskName); "
             "$PSCmdlet.WriteError("
             "[System.Management.Automation.ErrorRecord]::new("
             "[System.UnauthorizedAccessException]::new('Access is denied.'), "
             "'AccessDenied', "
             "[System.Management.Automation.ErrorCategory]::PermissionDenied, "
-            "$null)); }; "
-            f"& {quote(script)} -Status -Root {quote(self.root)} "
-            f"-StartupFolder {quote(self.startup)} -TaskName {quote(self.task_name)}"
-        )
-        result = subprocess.run(
-            powershell_command("-Command", command),
-            cwd=str(REPO_ROOT),
-            capture_output=True,
-            text=True,
-            timeout=90,
+            "$null)) }"
         )
 
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("Windows blocked the check", result.stdout)
-        self.assertNotIn("Not installed", result.stdout)
+        result = self._status_with_prelude(prelude)
+
+        self._assert_blocked(result)
 
     def test_status_says_windows_blocked_when_the_task_query_throws(self):
-        def quote(value):
-            return "'" + str(value).replace("'", "''") + "'"
-
-        script = REPO_ROOT / "scripts" / "windows_fleet_startup.ps1"
-        command = (
+        prelude = (
             "function Get-ScheduledTask { [CmdletBinding()] param([string]$TaskName); "
-            "throw [System.UnauthorizedAccessException]::new('Access is denied.') }; "
-            f"& {quote(script)} -Status -Root {quote(self.root)} "
-            f"-StartupFolder {quote(self.startup)} -TaskName {quote(self.task_name)}"
-        )
-        result = subprocess.run(
-            powershell_command("-Command", command),
-            cwd=str(REPO_ROOT),
-            capture_output=True,
-            text=True,
-            timeout=90,
+            "throw [System.UnauthorizedAccessException]::new('Access is denied.') }"
         )
 
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("Windows blocked the check", result.stdout)
-        self.assertNotIn("Not installed", result.stdout)
+        result = self._status_with_prelude(prelude)
+
+        self._assert_blocked(result)
 
     def test_status_says_windows_blocked_when_the_shortcut_is_blocked(self):
-        def quote(value):
-            return "'" + str(value).replace("'", "''") + "'"
-
-        script = REPO_ROOT / "scripts" / "windows_fleet_startup.ps1"
-        command = (
+        prelude = (
             "function Get-ScheduledTask { [CmdletBinding()] param([string]$TaskName); "
-            "return $null }; "
+            "$null }; "
             "function Get-ChildItem { [CmdletBinding()] param([string]$LiteralPath, "
             "[switch]$Force); "
-            "throw [System.UnauthorizedAccessException]::new('Access is denied.') }; "
-            f"& {quote(script)} -Status -Root {quote(self.root)} "
-            f"-StartupFolder {quote(self.startup)} -TaskName {quote(self.task_name)}"
-        )
-        result = subprocess.run(
-            powershell_command("-Command", command),
-            cwd=str(REPO_ROOT),
-            capture_output=True,
-            text=True,
-            timeout=90,
+            "throw [System.UnauthorizedAccessException]::new('Access is denied.') }"
         )
 
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("Windows blocked the check", result.stdout)
+        result = self._status_with_prelude(prelude)
+
+        self._assert_blocked(result)
+
+    def test_status_says_windows_blocked_when_the_shortcut_read_is_blocked(self):
+        prelude = (
+            "function Get-ScheduledTask { [CmdletBinding()] param([string]$TaskName); "
+            "$null }; "
+            "function Get-ChildItem { [CmdletBinding()] param([string]$LiteralPath, "
+            "[switch]$Force); $null }; "
+            "function Get-Item { [CmdletBinding()] param([string]$LiteralPath); "
+            "throw [System.UnauthorizedAccessException]::new('Access is denied.') }"
+        )
+
+        result = self._status_with_prelude(prelude)
+
+        self._assert_blocked(result)
+
+    def test_status_stops_on_an_unexpected_task_query_error(self):
+        prelude = (
+            "function Get-ScheduledTask { [CmdletBinding()] param([string]$TaskName); "
+            "$PSCmdlet.WriteError("
+            "[System.Management.Automation.ErrorRecord]::new("
+            "[System.InvalidOperationException]::new('query failed'), "
+            "'QueryFailed', "
+            "[System.Management.Automation.ErrorCategory]::InvalidOperation, "
+            "$null)) }"
+        )
+
+        result = self._status_with_prelude(prelude)
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("query failed", result.stdout + result.stderr)
+        self.assertNotIn("Not installed", result.stdout)
+
+    def test_status_stops_on_a_terminating_task_query_error(self):
+        prelude = (
+            "function Get-ScheduledTask { [CmdletBinding()] param([string]$TaskName); "
+            "throw [System.InvalidOperationException]::new('query failed') }"
+        )
+
+        result = self._status_with_prelude(prelude)
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("query failed", result.stdout + result.stderr)
         self.assertNotIn("Not installed", result.stdout)
 
     def test_scripts_keep_the_token_and_start_the_peer(self):

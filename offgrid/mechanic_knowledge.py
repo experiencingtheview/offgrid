@@ -144,31 +144,6 @@ SOURCES: Dict[str, Source] = {
         "Food safety during a power outage",
         "https://www.foodsafety.gov/food-safety-charts/food-safety-during-power-outage",
     ),
-    "ford_manuals": Source(
-        "Ford",
-        "Owner manuals",
-        "https://www.ford.com/support/owner-manuals",
-    ),
-    "toyota_manuals": Source(
-        "Toyota",
-        "Owner's manuals",
-        "https://www.toyota.com/owners/warranty-owners-manuals",
-    ),
-    "chevrolet_manuals": Source(
-        "Chevrolet",
-        "Owner manuals",
-        "https://www.chevrolet.com/support/vehicle/manuals-guides",
-    ),
-    "honda_manuals": Source(
-        "Honda",
-        "Owner's manuals",
-        "https://mygarage.honda.com/s/manuals-search?brand=honda",
-    ),
-    "nissan_manuals": Source(
-        "Nissan",
-        "Owner manuals",
-        "https://www.nissanusa.com/owners/manuals-guides.html",
-    ),
     "cummins_manuals": Source(
         "Cummins",
         "Onan RV generator manuals",
@@ -188,16 +163,6 @@ SOURCES: Dict[str, Source] = {
         "GE Appliances",
         "Manuals",
         "https://www.geappliances.com/ge/service-and-support/literature.htm",
-    ),
-    "samsung_manuals": Source(
-        "Samsung",
-        "Manuals",
-        "https://www.samsung.com/us/support/downloads",
-    ),
-    "lg_manuals": Source(
-        "LG",
-        "Manuals and documents",
-        "https://www.lg.com/us/support/manuals",
     ),
 }
 
@@ -450,17 +415,26 @@ def _check() -> None:
             raise KnowledgeError(f"source is not a secure link: {item.source}")
 
 
-def source_rows() -> List[Dict[str, str]]:
+def cited_source_ids() -> List[str]:
+    """Return the source ids that at least one lesson cites."""
     _check()
-    return [
-        {
-            "id": key,
-            "publisher": source.publisher,
-            "title": source.title,
-            "url": source.url,
-        }
-        for key, source in SOURCES.items()
-    ]
+    cited = {item.source for item in KNOWLEDGE}
+    return [key for key in SOURCES if key in cited]
+
+
+def source_rows() -> List[Dict[str, str]]:
+    rows: List[Dict[str, str]] = []
+    for key in cited_source_ids():
+        source = SOURCES[key]
+        rows.append(
+            {
+                "id": key,
+                "publisher": source.publisher,
+                "title": source.title,
+                "url": source.url,
+            }
+        )
+    return rows
 
 
 def lessons() -> List[Dict[str, Any]]:
@@ -474,7 +448,6 @@ def lessons() -> List[Dict[str, Any]]:
             "key": f"mechanic:{item.slug}",
             "source": f"training:mechanic:{item.source}",
             "slug": item.slug,
-            "url": SOURCES[item.source].url,
         }
         for item in KNOWLEDGE
     ]
@@ -501,6 +474,10 @@ def train(
     skipped = 0
     try:
         for row in lessons():
+            existing = store.get_by_key(row["key"])
+            if existing is not None and existing.status == "accepted" and not accept:
+                skipped += 1
+                continue
             new_id = store.remember(
                 row["text"],
                 kind=row["kind"],
@@ -522,7 +499,7 @@ def train(
         store.close()
     return {
         "available": len(KNOWLEDGE),
-        "sources": len(SOURCES),
+        "sources": len(cited_source_ids()),
         "stored": stored,
         "skipped": skipped,
         "pending": len(pending),

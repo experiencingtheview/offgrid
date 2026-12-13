@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
+from datetime import date, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -15,6 +16,8 @@ from offgrid.mechanic import (
     _NoRedirect,
     _cpsc_model_prefix,
     _cpsc_product_name,
+    _cpsc_urgent_note,
+    _cpsc_urgent_warning,
     _fetch_json,
     _vehicle_urgent_warning,
     _recall_flag,
@@ -22,6 +25,7 @@ from offgrid.mechanic import (
     format_plan,
     format_recall,
     manual_sources,
+    recheck_info,
 )
 
 
@@ -49,9 +53,11 @@ class MechanicTests(unittest.TestCase):
         self.assertEqual(item["id"], "garage-generator")
         self.assertEqual(item["kind"], "generator")
         self.assertEqual(item["vin"], "")
+        self.assertEqual(item["last_checked"], "")
         self.assertEqual(self.mechanic.snapshot()["count"], 1)
         self.assertEqual(self.mechanic.find("garage generator")["serial"], "ABC-123")
         self.assertIn("Garage Generator", format_equipment(item))
+        self.assertIn("Last checked: never", format_equipment(item))
 
         removed = self.mechanic.remove("garage-generator")
 
@@ -111,6 +117,9 @@ class MechanicTests(unittest.TestCase):
         self.assertTrue(any("cdc.gov" in row["url"] for row in plan["references"]))
         self.assertIn("STOP AND GET HELP", format_plan(plan))
         self.assertIn("not the full service manual", format_plan(plan))
+        self.assertEqual(plan["recall_banner"]["status"], "not_checked")
+        self.assertIn("RECALL STATUS", format_plan(plan))
+        self.assertIn("No recall result is stored", format_plan(plan))
 
     def test_brake_symptom_routes_to_brake_checks_and_brand_manual(self):
         item = self.mechanic.add(
@@ -386,7 +395,9 @@ class MechanicTests(unittest.TestCase):
             }
         )
         calls = []
-        before = (self.root / ".offgrid" / "mechanic.json").read_text(encoding="utf-8")
+        before = json.loads(
+            (self.root / ".offgrid" / "mechanic.json").read_text(encoding="utf-8")
+        )
 
         def fake_fetch(url, host):
             calls.append((url, host))
@@ -441,8 +452,19 @@ class MechanicTests(unittest.TestCase):
         self.assertIn("modelYear=2021", calls[1][0])
         self.assertNotIn("1FTFW1E50MFA00001", calls[1][0])
         self.assertNotIn("parkIt", json.dumps(result["equipment"]))
-        after = (self.root / ".offgrid" / "mechanic.json").read_text(encoding="utf-8")
-        self.assertEqual(before, after)
+        self.assertEqual(result["equipment"]["last_checked"], result["last_checked"])
+        self.assertFalse(result["equipment"]["recheck"]["due"])
+        after = json.loads(
+            (self.root / ".offgrid" / "mechanic.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(before["equipment"][0]["last_checked"], "")
+        self.assertRegex(after["equipment"][0]["last_checked"], r"^\d{4}-\d{2}-\d{2}$")
+        self.assertEqual(result["last_checked"], after["equipment"][0]["last_checked"])
+        stored = json.dumps(after)
+        self.assertNotIn("NHTSACampaignNumber", stored)
+        self.assertNotIn("21V986000", stored)
+        self.assertNotIn("urgent_warning", stored)
+        self.assertNotIn("recall", stored)
 
     def test_vehicle_urgent_warning_scans_beyond_the_first_ten(self):
         item = self.mechanic.add(
@@ -907,6 +929,116 @@ class MechanicTests(unittest.TestCase):
         self.assertEqual(formatted.count("Recalls/B"), 1)
         self.assertIn("Recalls/A", formatted)
         self.assertIn("Recalls/C", formatted)
+
+    def test_cpsc_urgent_note_recognizes_official_safety_text(self):
+        cases = (
+            ("Stop using the generator immediately.", "stop using"),
+            ("Stop use immediately.", "stop using"),
+            ("Do not use the charger.", "do not use"),
+            ("Should not be used.", "do not use"),
+            ("Fire hazard.", "fire"),
+            ("Burn hazard.", "burns"),
+            ("Burning smell.", "burns"),
+            ("Electric shock hazard.", "shock"),
+            ("Shocking hazard.", "shock"),
+        )
+        for text, expected in cases:
+            note = _cpsc_urgent_note({"Title": text})
+            self.assertIn(expected, note.lower(), text)
+
+        for text in (
+            "Burner assembly",
+            "Contact your local fire department.",
+            "Shock absorber assembly.",
+            "Fire extinguisher included.",
+        ):
+            self.assertEqual(_cpsc_urgent_note({"Title": text}), "", text)
+        self.assertIsNone(
+            _cpsc_urgent_warning(
+                [{"Title": "Portable generator recall", "Description": "Normal use."}]
+            )
+        )
+        single = _cpsc_urgent_warning(
+            [
+                {
+                    "RecallNumber": "A",
+                    "URL": "https://www.cpsc.gov/Recalls/2026/Generac",
+                    "Title": "Do not use the generator.",
+                }
+            ]
+        )
+        self.assertEqual(single["count"], 1)
+        self.assertEqual(single["label"], "Official CPSC notice")
+        self.assertEqual(single["url"], "https://www.cpsc.gov/Recalls/2026/Generac")
+        self.assertIn("1 recall notice urgent", single["message"])
+        self.assertIn(
+            "fire",
+            _cpsc_urgent_note(
+                {
+                    "Title": "Portable generator recall",
+                    "Hazards": [{"Name": "Fire"}],
+                }
+            ).lower(),
+        )
+        self.assertIn(
+            "stop using",
+            _cpsc_urgent_note(
+                {
+                    "Title": "Portable generator recall",
+                    "Remedies": [{"Name": "Consumers should stop using it."}],
+                }
+            ).lower(),
+        )
+
+    def test_cpsc_urgent_warning_shows_first_in_cli(self):
+        item = self.mechanic.add(
+            {
+                "name": "Camp Generator",
+                "kind": "generator",
+                "make": "Generac",
+                "model": "GP6500",
+            }
+        )
+        payload = [
+            {
+                "RecallNumber": "A1",
+                "RecallDate": "2026-04-16T00:00:00",
+                "Title": "Generac Recalls Portable Generators Due to Fire Hazard",
+                "Description": "Consumers should stop using the GP6500 generators.",
+                "Products": [{"Name": "Generac portable generators"}],
+                "Manufacturers": [{"Name": "Generac Power Systems"}],
+                "URL": "https://www.cpsc.gov/Recalls/2026/Generac",
+            },
+            {
+                "RecallNumber": "B1",
+                "RecallDate": "2025-01-01T00:00:00",
+                "Title": "Generac Recalls Portable Generators",
+                "Description": "The GP6500 generators can cause burns.",
+                "Products": [{"Name": "Generac portable generators"}],
+                "Manufacturers": [{"Name": "Generac Power Systems"}],
+                "URL": "https://www.cpsc.gov/Recalls/2025/Generac",
+            },
+        ]
+
+        with patch("offgrid.mechanic._fetch_json", return_value=payload):
+            result = self.mechanic.check_recalls(
+                item["id"], consent=True, allow_network=True
+            )
+
+        warning = result["urgent_warning"]
+        self.assertEqual(warning["count"], 2)
+        self.assertIn("2 recall notices urgent", warning["message"])
+        self.assertIn("stop using", warning["message"].lower())
+        self.assertIn("burns", warning["message"].lower())
+        self.assertEqual(warning["url"], "https://www.cpsc.gov/Recalls")
+        self.assertEqual(warning["label"], "Official CPSC page")
+        self.assertTrue(result["results"][0]["urgent"])
+        self.assertIn("stop using", result["results"][0]["urgent_note"].lower())
+
+        formatted = format_recall(result)
+        self.assertIn("URGENT:", formatted)
+        self.assertIn("Official link: https://www.cpsc.gov/Recalls", formatted)
+        self.assertLess(formatted.index("URGENT:"), formatted.index("CPSC returned"))
 
     def test_cpsc_keeps_same_product_name_from_different_makers_separate(self):
         item = self.mechanic.add(
@@ -1556,6 +1688,122 @@ class MechanicTests(unittest.TestCase):
         self.assertTrue(result["online"])
         self.assertEqual(result["count"], 1)
         self.assertEqual(result["results"][0]["id"], "26407")
+
+    def test_recheck_reminder_is_local_and_snapshot_does_not_use_network(self):
+        item = self.mechanic.add(
+            {"name": "Camp Generator", "kind": "generator", "make": "Generac", "model": "GP6500"}
+        )
+        today = date(2026, 12, 12)
+
+        self.assertTrue(recheck_info(item, today)["due"])
+        stale = dict(item, last_checked="2026-09-01")
+        stale_info = recheck_info(stale, today)
+        self.assertTrue(stale_info["due"])
+        self.assertEqual(stale_info["next"], "2026-11-30")
+        self.assertIn("Last checked: 2026-09-01", stale_info["note"])
+        self.assertIn("Recheck due", stale_info["note"])
+        self.assertIn("nothing is sent without your consent", stale_info["note"].lower())
+
+        fresh = dict(item, last_checked="2026-12-12")
+        fresh_info = recheck_info(fresh, today)
+        self.assertFalse(fresh_info["due"])
+        self.assertEqual(fresh_info["next"], "2027-03-12")
+        self.assertIn("Next recheck after 2027-03-12", fresh_info["note"])
+
+        with patch("offgrid.mechanic._fetch_json") as fetch:
+            snapshot = self.mechanic.snapshot()
+        fetch.assert_not_called()
+        self.assertEqual(snapshot["equipment"][0]["last_checked"], "")
+        self.assertTrue(snapshot["equipment"][0]["recheck"]["due"])
+
+    def test_recheck_survives_unreadable_and_far_future_saved_dates(self):
+        item = self.mechanic.add(
+            {"name": "Camp Generator", "kind": "generator", "make": "Generac", "model": "GP6500"}
+        )
+        path = self.root / ".offgrid" / "mechanic.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["equipment"][0]["last_checked"] = "2026-02-30"
+        path.write_text(json.dumps(data), encoding="utf-8")
+
+        corrupt = self.mechanic.snapshot()["equipment"][0]
+        self.assertEqual(corrupt["last_checked"], "2026-02-30")
+        self.assertTrue(corrupt["recheck"]["due"])
+        self.assertIn("unreadable", corrupt["recheck"]["note"])
+        preview = self.mechanic.recall_preview(item["id"])
+        self.assertIn("Last local check: 2026-02-30", format_recall(preview))
+        added = self.mechanic.add({"name": "Shop Fan", "kind": "other"})
+        self.assertEqual(added["last_checked"], "")
+
+        data["equipment"][0]["last_checked"] = "9999-12-31"
+        path.write_text(json.dumps(data), encoding="utf-8")
+        far = self.mechanic.snapshot()["equipment"][0]
+        self.assertEqual(far["last_checked"], "9999-12-31")
+        self.assertFalse(far["recheck"]["due"])
+        self.assertEqual(far["recheck"]["next"], "")
+
+    def test_diagnosis_plan_banner_uses_only_the_local_check_date(self):
+        item = self.mechanic.add(
+            {"name": "Camp Generator", "kind": "generator", "make": "Generac", "model": "GP6500"}
+        )
+        path = self.root / ".offgrid" / "mechanic.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+
+        with patch("offgrid.mechanic._fetch_json") as fetch:
+            plan = self.mechanic.diagnose(item["id"], "will not start")
+        fetch.assert_not_called()
+        self.assertEqual(plan["recall_banner"]["status"], "not_checked")
+        self.assertIn("not run", plan["recall_banner"]["title"].lower())
+
+        fresh = date.today() - timedelta(days=1)
+        data["equipment"][0]["last_checked"] = fresh.isoformat()
+        path.write_text(json.dumps(data), encoding="utf-8")
+        plan = self.mechanic.diagnose(item["id"], "will not start")
+        self.assertEqual(plan["recall_banner"]["status"], "current")
+        self.assertIn(
+            "Next recheck after "
+            + (fresh + timedelta(days=90)).isoformat(),
+            plan["recall_banner"]["note"],
+        )
+
+        data["equipment"][0]["last_checked"] = (
+            date.today() - timedelta(days=200)
+        ).isoformat()
+        path.write_text(json.dumps(data), encoding="utf-8")
+        plan = self.mechanic.diagnose(item["id"], "will not start")
+        self.assertEqual(plan["recall_banner"]["status"], "due")
+        self.assertIn("Recall check due", format_plan(plan))
+        self.assertIn("No recall result is stored", plan["recall_banner"]["note"])
+
+        data["equipment"][0]["last_checked"] = "9999-12-31"
+        path.write_text(json.dumps(data), encoding="utf-8")
+        plan = self.mechanic.diagnose(item["id"], "will not start")
+        self.assertEqual(plan["recall_banner"]["status"], "current")
+        self.assertEqual(plan["recall_banner"]["note"], "No recall result is stored.")
+
+        data["equipment"][0]["last_checked"] = "2026-02-30"
+        path.write_text(json.dumps(data), encoding="utf-8")
+        plan = self.mechanic.diagnose(item["id"], "will not start")
+        self.assertEqual(plan["recall_banner"]["status"], "unreadable")
+        self.assertIn("unreadable", plan["recall_banner"]["title"].lower())
+
+    def test_failed_online_recall_does_not_update_local_check_date(self):
+        item = self.mechanic.add(
+            {"name": "Camp Generator", "kind": "generator", "make": "Generac", "model": "GP6500"}
+        )
+        with patch(
+            "offgrid.mechanic._fetch_json",
+            side_effect=RecallUnavailable("the service did not answer"),
+        ):
+            result = self.mechanic.check_recalls(
+                item["id"], consent=True, allow_network=True
+            )
+
+        self.assertTrue(result["sent"])
+        self.assertFalse(result["online"])
+        saved = json.loads(
+            (self.root / ".offgrid" / "mechanic.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(saved["equipment"][0]["last_checked"], "")
 
     def test_online_recall_stays_offline_without_network_or_identifiers(self):
         item = self.mechanic.add(

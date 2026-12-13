@@ -278,6 +278,10 @@ if ($Status) {
         if (Test-AccessDenied $TaskError) {
             $TaskBlocked = $true
         }
+        elseif ([string]$TaskError.CategoryInfo.Category -ne "ObjectNotFound") {
+            # A missing task is normal. Any other failure must not be hidden.
+            throw $TaskError
+        }
     }
     if ($TaskBlocked) {
         $Task = $null

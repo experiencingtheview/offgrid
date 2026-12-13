@@ -3280,6 +3280,7 @@ def cmd_mechanic(args: argparse.Namespace) -> int:
         format_recall,
         manual_sources,
         recall_info,
+        recheck_info,
     )
     from .mechanic_knowledge import KnowledgeError, source_rows, train
 
@@ -3318,7 +3319,7 @@ def cmd_mechanic(args: argparse.Namespace) -> int:
                 }
             )
             if as_json:
-                print(json.dumps(item, indent=2))
+                print(json.dumps(dict(item, recheck=recheck_info(item)), indent=2))
             else:
                 ui.ok(f"saved {item['name']} ({item['id']})")
                 print(format_equipment(item))
@@ -3331,7 +3332,7 @@ def cmd_mechanic(args: argparse.Namespace) -> int:
                 return 2
             item = mechanic.find(args.name)
             if as_json:
-                print(json.dumps(item, indent=2))
+                print(json.dumps(dict(item, recheck=recheck_info(item)), indent=2))
             else:
                 print(format_equipment(item))
             return 0
@@ -3371,7 +3372,8 @@ def cmd_mechanic(args: argparse.Namespace) -> int:
                     + "; "
                     + info["consent_note"]
                     + "; a check sends only the listed fields; serial, notes "
-                    "and the manual link are not sent",
+                    "and the manual link are not sent; only the local check "
+                    "date is saved; results are not saved",
                     file=sys.stderr,
                 )
             if not as_json:
@@ -3383,7 +3385,8 @@ def cmd_mechanic(args: argparse.Namespace) -> int:
                 print(f"  {info['consent_note']}")
                 print(
                     "  A check sends only these fields; the serial number, "
-                    "notes and manual link are not sent."
+                    "notes and manual link are not sent. Only the local check "
+                    "date is saved; results are not saved."
                 )
             if not getattr(args, "check", False):
                 result = mechanic.recall_preview(
@@ -3411,7 +3414,8 @@ def cmd_mechanic(args: argparse.Namespace) -> int:
                     approved = ui.ask(
                         "  Send this one-time check to "
                         + info["agency"]
-                        + "? [y/N] "
+                        + "? Only the local check date is saved; results are "
+                        "not saved. [y/N] "
                     ).strip().lower() in ("y", "yes")
                     if not approved:
                         ui.info("No data was sent.")

@@ -51,6 +51,7 @@ CPSC_RECALLS_PAGE = "https://www.cpsc.gov/Recalls"
 RECALL_TIMEOUT = 8.0
 RECALL_MAX_BYTES = 4 * 1024 * 1024
 RECALL_RESULT_LIMIT = 10
+RECHECK_DAYS = 90
 RECALL_NOTICE = (
     "This check uses public recall data. It is not a repair order. Results may "
     "cover a model range, not one exact unit. Recalls can change; confirm the "
@@ -359,6 +360,12 @@ def _id_for(name: str, taken: set[str]) -> str:
     return candidate
 
 
+def _checked_date(value: Any) -> str:
+    """Keep the saved date text so a bad value cannot block the list."""
+
+    return _clean(value, 10)
+
+
 def _record(row: Any) -> Dict[str, Any]:
     if not isinstance(row, dict):
         raise MechanicError("the equipment file contains an invalid record")
@@ -383,8 +390,113 @@ def _record(row: Any) -> Dict[str, Any]:
         "year": _year(row.get("year")),
         "manual": _manual_url(row.get("manual")),
         "notes": _clean(row.get("notes"), MAX_NOTES),
+        "last_checked": _checked_date(row.get("last_checked")),
         "created": created,
         "updated": updated,
+    }
+
+
+def recheck_info(
+    item: Dict[str, Any], today: Optional[datetime.date] = None
+) -> Dict[str, Any]:
+    """Return a local-only recheck reminder for saved equipment."""
+
+    current = today or datetime.date.today()
+    last = str(item.get("last_checked") or "")
+    if not last:
+        return {
+            "due": True,
+            "last_checked": "",
+            "next": "",
+            "note": (
+                "Last checked: never. Recheck when ready; nothing is sent "
+                "without your consent."
+            ),
+        }
+    try:
+        checked = datetime.date.fromisoformat(last)
+    except ValueError:
+        return {
+            "due": True,
+            "last_checked": "",
+            "next": "",
+            "note": (
+                "Last checked date is unreadable. Recheck when ready; nothing "
+                "is sent without your consent."
+            ),
+        }
+    try:
+        due_date = checked + datetime.timedelta(days=RECHECK_DAYS)
+    except OverflowError:
+        return {
+            "due": False,
+            "last_checked": last,
+            "next": "",
+            "note": f"Last checked: {last}. Next recheck is past the calendar range.",
+        }
+    if current >= due_date:
+        note = (
+            f"Last checked: {last}. Recheck due; nothing is sent without your "
+            "consent."
+        )
+    else:
+        note = f"Last checked: {last}. Next recheck after {due_date.isoformat()}."
+    return {
+        "due": current >= due_date,
+        "last_checked": last,
+        "next": due_date.isoformat(),
+        "note": note,
+    }
+
+
+def recall_banner(
+    item: Dict[str, Any], today: Optional[datetime.date] = None
+) -> Dict[str, Any]:
+    """Return a local-only recall status for the diagnosis plan.
+
+    No recall result is stored.  A browser can replace this banner with the
+    transient result of a check made in the current session.
+    """
+
+    info = recheck_info(item, today)
+    last = info["last_checked"]
+    raw = str(item.get("last_checked") or "")
+    if not last and raw:
+        status, tone = "unreadable", "warn"
+        title = "Recall check date is unreadable"
+        note = (
+            "The saved local date cannot be read. No recall result is stored. "
+            "Run a check with your consent to save a new date."
+        )
+    elif not last:
+        status, tone = "not_checked", "info"
+        title = "Recall check: not run"
+        note = (
+            "No recall result is stored. Run a check with your consent to see "
+            "the official result."
+        )
+    elif info["due"]:
+        status, tone = "due", "warn"
+        title = f"Recall check due — last local check {last}"
+        note = (
+            "No recall result is stored. Run a check with your consent to see "
+            "the official result."
+        )
+    elif info["next"]:
+        status, tone = "current", "ok"
+        title = f"Recall check current — last local check {last}"
+        note = f"Next recheck after {info['next']}. No recall result is stored."
+    else:
+        status, tone = "current", "ok"
+        title = f"Recall check current — last local check {last}"
+        note = "No recall result is stored."
+    return {
+        "status": status,
+        "tone": tone,
+        "title": title,
+        "note": note,
+        "last_checked": last,
+        "next": info["next"],
     }
 
 
@@ -513,7 +625,8 @@ def recall_info(equipment: Dict[str, Any]) -> Dict[str, Any]:
         "links": _offline_recall_links(kind),
         "notice": (
             "A check sends only the listed fields. Serial numbers, notes and "
-            "the manual link are not sent. Results are not saved."
+            "the manual link are not sent. Only the local check date is saved; "
+            "results are not saved."
         ),
     }
 
@@ -1102,6 +1215,81 @@ def _cpsc_groups(
     return ordered
 
 
+_CPSC_HAZARD_TEXT = re.compile(
+    r"\b(?:fire|burn(?:s|ing|ed)?|shock(?:s|ing|ed)?)\b"
+)
+_CPSC_HAZARD_NOISE = re.compile(
+    r"\b(?:fire (?:department|station|extinguisher|truck|alarm|pit)|"
+    r"shock absorber)\b"
+)
+
+
+def _cpsc_urgent_text(row: Dict[str, Any]) -> str:
+    parts = [row.get("Title"), row.get("Description")]
+    for key in ("Hazards", "Remedies"):
+        for entry in row.get(key) or []:
+            if isinstance(entry, dict):
+                parts.append(entry.get("Name"))
+            elif isinstance(entry, str):
+                parts.append(entry)
+    return _recall_token(" ".join(str(part) for part in parts if part))
+
+
+def _cpsc_urgent_note(row: Dict[str, Any]) -> str:
+    """Return a safety note from the official CPSC text, if present."""
+
+    text = _CPSC_HAZARD_NOISE.sub(" ", _cpsc_urgent_text(row))
+    if not text.strip():
+        return ""
+    if " stop using " in text or " stop use " in text:
+        return "Official text says stop using this product."
+    if " do not use " in text or " should not be used " in text:
+        return "Official text says do not use this product."
+    hazard = _CPSC_HAZARD_TEXT.search(text)
+    if hazard:
+        word = hazard.group(0)
+        if word == "fire":
+            return "Official text warns of fire."
+        if word.startswith("burn"):
+            return "Official text warns of burns."
+        return "Official text warns of electric shock."
+    return ""
+
+
+def _cpsc_urgent_warning(
+    rows: List[Dict[str, Any]],
+) -> Optional[Dict[str, Any]]:
+    notes: List[str] = []
+    count = 0
+    first_url = ""
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        note = _cpsc_urgent_note(row)
+        if not note:
+            continue
+        count += 1
+        if note not in notes:
+            notes.append(note)
+        if not first_url:
+            first_url = _safe_cpsc_url(row.get("URL"))
+    if not count:
+        return None
+    noun = "notice" if count == 1 else "notices"
+    if count == 1 and first_url:
+        url = first_url
+        label = "Official CPSC notice"
+    else:
+        url = CPSC_RECALLS_PAGE
+        label = "Official CPSC page"
+    return {
+        "count": count,
+        "message": f"CPSC marked {count} recall {noun} urgent. " + " ".join(notes),
+        "url": url,
+        "label": label,
+    }
+
+
 def _cpsc_result(notices: List[Dict[str, Any]]) -> Dict[str, Any]:
     row = notices[0]
     products = [
@@ -1119,6 +1307,7 @@ def _cpsc_result(notices: List[Dict[str, Any]]) -> Dict[str, Any]:
         for entry in (row.get("Remedies") or [])
         if isinstance(entry, dict) and entry.get("Name")
     ]
+    urgent_note = _cpsc_urgent_note(row)
     return {
         "agency": "CPSC",
         "id": _clean(row.get("RecallNumber"), 40),
@@ -1130,8 +1319,8 @@ def _cpsc_result(notices: List[Dict[str, Any]]) -> Dict[str, Any]:
         "consequence": hazards[0] if hazards else "",
         "remedy": remedies[0] if remedies else "",
         "url": _safe_cpsc_url(row.get("URL")),
-        "urgent": False,
-        "urgent_note": "",
+        "urgent": bool(urgent_note),
+        "urgent_note": urgent_note,
         "notices": [_cpsc_notice(notice) for notice in notices],
     }
 
@@ -1161,6 +1350,7 @@ def _cpsc_recalls(equipment: Dict[str, Any]) -> Dict[str, Any]:
             )
     groups = _cpsc_groups(matched, require_model=used_prefix)
     results = [_cpsc_result(group) for group in groups]
+    urgent_warning = _cpsc_urgent_warning(matched)
     count = len(groups)
     notice_count = len(matched)
     subject = "this make and model" if make else "this model"
@@ -1183,6 +1373,7 @@ def _cpsc_recalls(equipment: Dict[str, Any]) -> Dict[str, Any]:
             "summary": " ".join(value for value in (make, model) if value),
             "url": query_url,
         },
+        "urgent_warning": urgent_warning,
         "count": count,
         "notice_count": notice_count,
         "results": results,
@@ -1244,6 +1435,8 @@ def format_recall(result: Dict[str, Any]) -> str:
         lines.append(f"Checked: {result.get('checked_at', '')}")
     else:
         lines.append("No online result.")
+        if equipment.get("last_checked"):
+            lines.append(f"Last local check: {equipment['last_checked']}")
     query = result.get("query") or {}
     if query.get("summary"):
         lines.append(f"Query: {query['summary']} — {query.get('url', '')}")
@@ -1964,6 +2157,7 @@ def format_equipment(item: Dict[str, Any]) -> str:
     lines = [f"{item['name']}  [{item['id']}]", "  " + " · ".join(details)]
     if item.get("manual"):
         lines.append("  manual: " + item["manual"])
+    lines.append("  " + recheck_info(item)["note"])
     if item.get("notes"):
         lines.append("  notes: " + item["notes"])
     return "\n".join(lines)
@@ -1975,9 +2169,17 @@ def format_plan(plan: Dict[str, Any]) -> str:
         "",
         f"{equipment['name']} — {KIND_LABELS.get(equipment['kind'], equipment['kind'])}",
         f"Symptom: {plan['symptom']}",
-        "",
-        "STOP AND GET HELP IF:",
     ]
+    banner = plan.get("recall_banner") or {}
+    if banner.get("title"):
+        lines.extend(
+            [
+                "",
+                "RECALL STATUS: " + str(banner["title"]),
+                "  " + str(banner.get("note") or ""),
+            ]
+        )
+    lines.extend(["", "STOP AND GET HELP IF:"])
     lines.extend("  - " + item for item in plan["stop"])
     lines.extend(["", "SAFETY FIRST:"])
     lines.extend("  - " + item for item in plan["safety"])
@@ -2048,7 +2250,8 @@ class Mechanic:
     def snapshot(self) -> Dict[str, Any]:
         data = self._read()
         equipment = [
-            dict(item, recall=recall_info(item)) for item in data["equipment"]
+            dict(item, recall=recall_info(item), recheck=recheck_info(item))
+            for item in data["equipment"]
         ]
         return {
             "version": REGISTRY_VERSION,
@@ -2094,6 +2297,7 @@ class Mechanic:
                 "year": year,
                 "manual": manual,
                 "notes": notes,
+                "last_checked": "",
                 "created": now,
                 "updated": now,
             }
@@ -2103,6 +2307,14 @@ class Mechanic:
 
     def find(self, ident: str) -> Dict[str, Any]:
         return _find_row(self._read()["equipment"], ident)
+
+    def _mark_checked(self, ident: str, checked_on: str) -> Dict[str, Any]:
+        with self._lock:
+            data = self._read()
+            target = _find_row(data["equipment"], ident)
+            target["last_checked"] = checked_on
+            self._write(data)
+            return dict(target, recheck=recheck_info(target))
 
     def recall_preview(self, ident: str, message: str = "") -> Dict[str, Any]:
         """Return the offline recall card without touching the network."""
@@ -2158,11 +2370,14 @@ class Mechanic:
                 str(exc) or "the official recall service did not answer",
                 sent=True,
             )
+        checked_on = datetime.date.today().isoformat()
+        equipment = self._mark_checked(equipment["id"], checked_on)
         result.update(
             {
                 "equipment": equipment,
                 "online": True,
                 "sent": True,
+                "last_checked": checked_on,
                 "checked_at": datetime.datetime.now(datetime.timezone.utc)
                 .replace(microsecond=0)
                 .isoformat(),
@@ -2202,6 +2417,7 @@ class Mechanic:
             "manual": equipment.get("manual") or "",
             "manual_note": _manual_note(equipment),
             "recall": recall_info(equipment),
+            "recall_banner": recall_banner(equipment),
             "references": _manual_sources(
                 equipment["kind"], equipment.get("make")
             )
