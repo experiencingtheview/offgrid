@@ -6,6 +6,18 @@ All notable changes to OffGrid are recorded here.
 
 ### Added
 
+- `offgrid guide` turns a saved tutorial transcript, SRT or VTT captions into
+  a draft Markdown checklist of steps, parts, tools and warnings, with safety
+  checks for electrical, battery, propane, generator, solar, roof and water work.
+  Unsafe instructions such as backfeeding, bypassed fuses or undersized wire go
+  into a separate do-not-follow list, not the checklist. It is local and
+  deterministic, needs no model or network, writes privately to
+  `.offgrid/guides/`, and refuses to overwrite a guide without `--force`. It is
+  a draft, not a safety certification. See [docs/GUIDE.md](docs/GUIDE.md).
+- The RV Hub climate panel shows relative humidity for the active zone, every
+  zone and outside. Humidity is optional: an adapter that sends only
+  temperatures still has a complete climate group. When humidity is absent or
+  simulated, the readout marks it `est.` as a hub estimate.
 - The Mechanic diagnosis plan shows a recall status banner. After a recall
   check, the equipment list shows a short badge (clear, count, urgent or
   failed). The banner and badge live only in the open page; recall results are

@@ -323,6 +323,7 @@ main { padding-top: 16px; }
 .climate-readout > div { min-height: 68px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-strong); }
 .readout-label { display: block; color: var(--muted); font-size: 11px; }
 .climate-readout strong { display: block; margin-top: 2px; font: 600 25px/1 var(--mono); }
+.climate-readout .readout-sub { display: block; margin-top: 4px; color: var(--muted); font: 500 11px var(--mono); }
 .target-controls { display: flex; align-items: center; justify-content: space-between; gap: 4px; margin-top: 3px; }
 .target-controls strong { margin: 0; font-size: 22px; }
 .round-button { display: grid; place-items: center; width: 36px; height: 36px; border: 1px solid var(--line-bright); border-radius: 50%; color: var(--ink); background: #101a14; font-size: 18px; line-height: 1; }

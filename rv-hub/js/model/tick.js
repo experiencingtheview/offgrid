@@ -154,6 +154,17 @@ export function tick(input, now = Date.now()) {
       zone.insideF += (state.climate.outsideF - zone.insideF) * 0.0008 * dtSec;
     }
     zone.insideF = round(clamp(zone.insideF, -20, 120), 1);
+    const outsideHumidity = Number.isFinite(state.climate.outsideHumidity)
+      ? state.climate.outsideHumidity
+      : 46;
+    if (!Number.isFinite(zone.humidity)) {
+      zone.humidity = outsideHumidity;
+    }
+    if (!state.climate.humidityReported) {
+      // A rough estimate; this is not a model of a real HVAC or dehumidifier.
+      zone.humidity += (outsideHumidity - zone.humidity) * 0.0008 * dtSec;
+    }
+    zone.humidity = round(clamp(zone.humidity, 0, 100), 1);
   }
 
   setAlarm(state, now);

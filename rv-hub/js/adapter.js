@@ -48,7 +48,7 @@ export const TELEMETRY_KEYS = {
     "valves",
     "shutoff",
   ],
-  climate: ["outsideF", "zones"],
+  climate: ["outsideF", "outsideHumidity", "zones"],
   security: ["door", "motion", "storageOpen"],
   safety: ["smoke", "co", "propaneLeak", "waterLeak"],
   coach: ["parkingBrake", "jacks", "slideOut", "tires"],
@@ -150,6 +150,13 @@ export function parseTelemetry(snapshot) {
         TELEMETRY_SAMPLE.climate.outsideF,
       );
       if (outsideF !== undefined) climate.outsideF = outsideF;
+      const outsideHumidity = filteredReading(
+        snapshot.climate.outsideHumidity,
+        TELEMETRY_SAMPLE.climate.outsideHumidity,
+      );
+      if (outsideHumidity !== undefined) {
+        climate.outsideHumidity = outsideHumidity;
+      }
       const zones = {};
       if (isObject(snapshot.climate.zones)) {
         for (const zoneKey of CLIMATE_ZONE_KEYS) {
@@ -159,7 +166,15 @@ export function parseTelemetry(snapshot) {
             zone.insideF,
             TELEMETRY_SAMPLE.climate.zones[zoneKey].insideF,
           );
-          if (insideF !== undefined) zones[zoneKey] = { insideF };
+          if (insideF === undefined) continue;
+          const humidity = filteredReading(
+            zone.humidity,
+            TELEMETRY_SAMPLE.climate.zones[zoneKey].humidity,
+          );
+          zones[zoneKey] =
+            humidity === undefined
+              ? { insideF }
+              : { insideF, humidity };
         }
       }
       if (Object.keys(zones).length > 0) climate.zones = zones;
@@ -278,6 +293,9 @@ export function applyTelemetryPatch(state, patch, now = Date.now()) {
       if (Object.hasOwn(values, "outsideF")) {
         next.climate.outsideF = clone(values.outsideF);
       }
+      if (Object.hasOwn(values, "outsideHumidity")) {
+        next.climate.outsideHumidity = clone(values.outsideHumidity);
+      }
       if (Object.hasOwn(values, "zones")) {
         next.climate.zones = isObject(next.climate.zones)
           ? next.climate.zones
@@ -286,11 +304,26 @@ export function applyTelemetryPatch(state, patch, now = Date.now()) {
           const current = isObject(next.climate.zones[zoneKey])
             ? next.climate.zones[zoneKey]
             : {};
-          next.climate.zones[zoneKey] = {
-            ...current,
-            insideF: clone(zone.insideF),
-          };
+          const merged = { ...current };
+          if (Object.hasOwn(zone, "insideF")) {
+            merged.insideF = clone(zone.insideF);
+          }
+          if (Object.hasOwn(zone, "humidity")) {
+            merged.humidity = clone(zone.humidity);
+          }
+          next.climate.zones[zoneKey] = merged;
         }
+      }
+      const allZonesHumidity =
+        isObject(values.zones) &&
+        CLIMATE_ZONE_KEYS.every((zoneKey) => {
+          const zone = values.zones[zoneKey];
+          return isObject(zone) && Object.hasOwn(zone, "humidity");
+        });
+      if (Object.hasOwn(values, "outsideHumidity") && allZonesHumidity) {
+        next.climate.humidityReported = true;
+      } else if (Object.hasOwn(values, "outsideF")) {
+        next.climate.humidityReported = false;
       }
       continue;
     }

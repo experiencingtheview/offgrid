@@ -353,11 +353,13 @@ export function defaultState(now = Date.now()) {
     propanePct: 61,
     climate: {
       outsideF: 57,
+      outsideHumidity: 46,
+      humidityReported: false,
       activeZone: "cabin",
       zones: {
-        cabin: { insideF: 69, targetF: 68, mode: "auto", priority: 1 },
-        bedroom: { insideF: 66, targetF: 65, mode: "off", priority: 2 },
-        garage: { insideF: 57, targetF: 60, mode: "off", priority: 3 },
+        cabin: { insideF: 69, humidity: 51, targetF: 68, mode: "auto", priority: 1 },
+        bedroom: { insideF: 66, humidity: 54, targetF: 65, mode: "off", priority: 2 },
+        garage: { insideF: 57, humidity: 58, targetF: 60, mode: "off", priority: 3 },
       },
     },
     security: {

@@ -17,9 +17,13 @@ const HVAC_RUNNING_LABELS = { heating: "Heating", cooling: "Cooling", fan: "Fan"
 export function renderClimate(state, derived) {
   const activeKey = state.climate.activeZone;
   const activeZone = state.climate.zones[activeKey];
+  const humidityText = (value) =>
+    `${state.climate.humidityReported ? "" : "est. "}${Math.round(value)}% RH`;
   setText("climate-zone-name", CLIMATE_ZONE_LABELS[activeKey]);
   setText("inside-f", `${Math.round(activeZone.insideF)}°F`);
+  setText("inside-humidity", humidityText(activeZone.humidity));
   setText("outside-f", `${Math.round(state.climate.outsideF)}°F`);
+  setText("outside-humidity", humidityText(state.climate.outsideHumidity));
   setText("target-f", `${Math.round(activeZone.targetF)}°F`);
   const hvac = derived.hvac;
   const activeZoneShed = Boolean(hvac.zones[activeKey].shed);
@@ -38,6 +42,8 @@ export function renderClimate(state, derived) {
   setActiveGroup("[data-climate-zone]", "climateZone", activeKey);
   setActiveGroup("[data-climate]", "climate", activeZone.mode);
   const grid = $("climate-zone-grid");
+  grid.title =
+    "Reported humidity when the adapter provides it; est. means a hub estimate.";
   grid.replaceChildren();
   for (const key of CLIMATE_ZONE_KEYS) {
     const zone = state.climate.zones[key];
@@ -62,7 +68,7 @@ export function renderClimate(state, derived) {
       makeElement(
         "small",
         "",
-        `${zone.mode} · target ${Math.round(zone.targetF)}°F${
+        `${humidityText(zone.humidity)} · ${zone.mode} · target ${Math.round(zone.targetF)}°F${
           zoneDerived.shed ? " · shed" : zoneDerived.active ? " · running" : ""
         }`,
       ),
