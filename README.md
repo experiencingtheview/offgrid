@@ -66,6 +66,7 @@ The interesting part is not the model — it is the **orchestration**. A 7B mode
 | **Real edits** | writes files, applies targeted edits, searches the repo, runs commands, reads git state |
 | **Self-checking** | reviews its own diff, then runs your test command and fixes failures |
 | **Remembers** | durable notes with confidence and provenance; a project's verify command is learned once |
+| **Spots patterns** | deterministic insights count repeated words, phrases and warnings in memory; no model needed |
 | **Caches lookups** | repeated library and memory searches reuse a bounded process-local cache; edits invalidate it |
 | **Shares learning** | accepted notes only, explicit peers and token; incoming lessons stay pending for review |
 | **Carries knowledge** | offline library of survival, medicine and coding references it can search |
@@ -238,6 +239,22 @@ In Studio, open **Mechanic** to add equipment and build a plan. See
 [docs/MECHANIC.md](docs/MECHANIC.md) for real manual sources and limits, and
 [docs/MECHANIC_TRAINING.md](docs/MECHANIC_TRAINING.md) for the training sources
 and review gate.
+
+## See repeated mistakes
+
+`offgrid memory insights` reads the newest 500 accepted and pending lessons
+and counts what repeats. It is deterministic and local: no model, no network,
+and it does not change or accept anything. It counts each lesson once per word,
+so one long note cannot hide a pattern.
+
+```console
+python3 -m offgrid memory insights
+python3 -m offgrid memory insights --json
+```
+
+It shows repeated words, repeated two-word phrases, and warnings or
+corrections. This is the short "insights pass" that finds recurring failures
+without rereading every accepted lesson.
 
 ## Build guides from a tutorial
 

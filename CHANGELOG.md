@@ -6,6 +6,10 @@ All notable changes to OffGrid are recorded here.
 
 ### Added
 
+- `offgrid memory insights` counts repeated words, phrases, warnings and
+  corrections across accepted and pending lessons. It is deterministic and
+  local, changes nothing, and has a `--json` form. This is the short insights
+  pass for finding recurring mistakes without rereading old logs.
 - `offgrid guide` turns a saved tutorial transcript, SRT or VTT captions into
   a draft Markdown checklist of steps, parts, tools and warnings, with safety
   checks for electrical, battery, propane, generator, solar, roof and water work.

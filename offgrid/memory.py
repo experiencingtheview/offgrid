@@ -17,6 +17,7 @@ import re
 import sqlite3
 import threading
 import time
+from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
@@ -35,6 +36,10 @@ REJECTION_SEMANTIC_SCORE = 0.62
 MAX_EVIDENCE_CHARS = 2000  # verification output kept with a lesson, for review
 REVIEW_EVIDENCE_CHARS = 600  # how much of it the review prompt prints
 SQL_CHUNK = 400  # stay below SQLite's bound-parameter limit for IN (...)
+INSIGHT_FAILURE_WORDS = frozenset(
+    "fail failed failing error errors timeout timed forgot missing broke broken blocked crash crashed slow".split()
+)
+INSIGHT_SCAN_LIMIT = 500  # enough history for a useful pass, bounded for speed
 POOL_SIZE = 4  # reusable SQLite connections for concurrent readers
 BUSY_TIMEOUT_MS = 5000
 
@@ -800,6 +805,78 @@ class MemoryStore:
             return
         with self._lock, self._pool.borrow() as db, db:
             db.executemany("UPDATE memories SET uses = uses + 1 WHERE id = ?", [(i,) for i in ids])
+
+    def insights(
+        self,
+        *,
+        limit: int = 8,
+        min_count: int = 2,
+        include_pending: bool = True,
+    ) -> Dict[str, object]:
+        """Find repeated words, phrases and warnings in what was learned.
+
+        This is a deterministic review aid, not a model call.  It counts each
+        lesson once per term, so one long lesson cannot drown out a pattern.
+        Nothing is changed or accepted.
+        """
+
+        limit = max(1, int(limit))
+        min_count = max(2, int(min_count))
+        items = self.all(
+            limit=INSIGHT_SCAN_LIMIT, include_pending=include_pending
+        )
+        stats = self.stats()
+        accepted = int(stats.get("total", 0))
+        pending = int(stats.get("pending", 0)) if include_pending else 0
+        term_counts: Counter = Counter()
+        phrase_counts: Counter = Counter()
+        for item in items:
+            words = tokens(item.text)
+            term_counts.update(set(words))
+            phrases = {
+                f"{left} {right}"
+                for left, right in zip(words, words[1:])
+                if left not in STOPWORDS and right not in STOPWORDS
+            }
+            phrase_counts.update(phrases)
+
+        top_terms = [
+            {"term": term, "lessons": count}
+            for term, count in term_counts.most_common(limit * 3)
+            if count >= min_count
+        ][:limit]
+        top_phrases = [
+            {"phrase": phrase, "lessons": count}
+            for phrase, count in phrase_counts.most_common(limit * 3)
+            if count >= min_count
+        ][:limit]
+
+        flagged = []
+        for item in items:
+            words = set(tokens(item.text))
+            if item.kind in ("warning", "correction") or words & INSIGHT_FAILURE_WORDS:
+                flagged.append(
+                    {
+                        "id": item.id,
+                        "kind": item.kind,
+                        "status": item.status,
+                        "text": item.text,
+                        "created": item.created,
+                    }
+                )
+        flagged.sort(key=lambda row: (row["created"], row["id"]), reverse=True)
+        return {
+            "accepted": accepted,
+            "pending": pending,
+            "rejected": stats.get("rejected", 0),
+            "scanned": len(items),
+            "truncated": accepted + pending > len(items),
+            "scan_limit": INSIGHT_SCAN_LIMIT,
+            "min_count": min_count,
+            "top_terms": top_terms,
+            "top_phrases": top_phrases,
+            "flagged": flagged[:limit],
+        }
 
     def stats(self) -> Dict[str, object]:
         with self._pool.borrow() as db:

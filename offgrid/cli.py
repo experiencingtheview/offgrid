@@ -52,7 +52,7 @@ OffGrid - a free, offline, multi-agent coding team on your own machine.
   offgrid signals [status|info|read|scan|ir-send]     Flipper Zero signals, read-only except IR send
   offgrid easy                                      one-click setup in your browser (start here)
   offgrid studio                                    the team in one local browser app
-  offgrid memory [list|search|add|forget|review|reject|forgive|rejected] what it remembers
+  offgrid memory [list|search|insights|add|forget|review|reject|forgive|rejected] what it remembers
   offgrid library [list|search|verify|index]        offline reference library
   offgrid images [compress]                         lossless PNG / JPEG metadata optimization
   offgrid research "topic" --online                 deep research, human-approved offline saves
@@ -607,6 +607,7 @@ def build_parser() -> argparse.ArgumentParser:
         choices=[
             "list",
             "search",
+            "insights",
             "add",
             "forget",
             "stats",
@@ -623,6 +624,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--dry-run",
         action="store_true",
         help="forgive/forget: preview records without removing them",
+    )
+    memory.add_argument(
+        "--json", action="store_true", help="machine-readable output for insights"
     )
     add_common(memory)
 
@@ -3591,6 +3595,43 @@ def cmd_memory(args: argparse.Namespace) -> int:
 
     if action == "stats":
         print(json.dumps(store.stats(), indent=2))
+        return 0
+    if action == "insights":
+        report = store.insights(limit=8)
+        if getattr(args, "json", False):
+            print(json.dumps(report, indent=2))
+            return 0
+        scan_note = (
+            f"{report['scanned']} most recent scanned"
+            if report.get("truncated")
+            else f"{report['scanned']} scanned"
+        )
+        print(
+            f"  memory insights  {report['accepted']} accepted, "
+            f"{report['pending']} pending, {report['rejected']} rejected "
+            f"({scan_note})"
+        )
+        if not report["top_terms"]:
+            print(
+                "  not enough repeated lessons yet; insights need two lessons "
+                "that share a word"
+            )
+        else:
+            print("  repeated words")
+            for row in report["top_terms"]:
+                print(f"    {row['term']}  ({row['lessons']} lessons)")
+        if report["top_phrases"]:
+            print("  repeated phrases")
+            for row in report["top_phrases"]:
+                print(f"    {row['phrase']}  ({row['lessons']} lessons)")
+        if report["flagged"]:
+            print("  warnings and corrections")
+            for row in report["flagged"]:
+                status = "" if row["status"] == "accepted" else f" [{row['status']}]"
+                print(
+                    f"    #{row['id']} {row['kind']}{status} "
+                    f"{row['text'][:140]}"
+                )
         return 0
     if action == "rejected":
         items = store.rejected(limit=100, query=terms)
