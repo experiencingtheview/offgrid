@@ -9,8 +9,8 @@ All notable changes to OffGrid are recorded here.
 - Guide check marks now save in a small `<guide>.progress.json` file beside
   the Markdown. They survive a browser reset and move with the guide to another
   device. A saved Markdown guide opens as an interactive checklist without a
-  local browser cache, and the sidecar stores only item indexes and a guide
-  fingerprint.
+  local browser cache, and the sidecar stores item indexes and a checklist
+  fingerprint, not the guide text.
 - `offgrid memory insights` counts repeated words, phrases, warnings and
   corrections across accepted and pending lessons. It is deterministic and
   local, changes nothing, and has a `--json` form. This is the short insights

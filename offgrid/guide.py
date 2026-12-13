@@ -910,10 +910,13 @@ def read_guide_progress(
     Missing, oversized, malformed, stale or symlinked sidecars are treated as
     no marks.  Progress is a convenience, never part of the safety decision.
     The stored file name is only a hint: a sidecar renamed with its guide still
-    applies when the checklist fingerprint matches.
+    applies when the checklist fingerprint matches.  The supplied fingerprint
+    must also match the supplied checklist.
     """
 
     empty = {"marks": _empty_marks(), "updated_at": ""}
+    if guide_fingerprint(checklist) != str(sha256 or "").lower():
+        return empty
     path = progress_path(guide_path)
     try:
         if path.is_symlink():
