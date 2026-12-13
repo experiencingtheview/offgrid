@@ -53,6 +53,7 @@
 				<button id="offgrid-models-toggle" type="button" aria-expanded="false" aria-controls="offgrid-models">Models</button>
 				<button id="offgrid-home-toggle" type="button" aria-expanded="false" aria-controls="offgrid-home">Home</button>
 				<button id="offgrid-mechanic-toggle" type="button" aria-expanded="false" aria-controls="offgrid-mechanic">Mechanic</button>
+				<button id="offgrid-guides-toggle" type="button" aria-expanded="false" aria-controls="offgrid-guides">Guides</button>
 				<button id="offgrid-training-toggle" type="button" aria-expanded="false" aria-controls="offgrid-training">Training</button>
 				<button id="offgrid-phone-toggle" type="button" aria-expanded="false" aria-controls="offgrid-phone">Phone</button>
 				<button id="offgrid-logout" type="button" hidden>Log out</button>
@@ -140,6 +141,24 @@
 				</form>
 				<p id="offgrid-mechanic-error" class="offgrid-mechanic-error" role="alert" hidden></p>
 				<p class="offgrid-mechanic-hint">Use the manufacturer's manual for your exact model. Do not open a fuel system, gas line, service panel, or sealed refrigerant system. Call a qualified technician for that work.</p>
+			</section>
+			<section id="offgrid-guides" class="offgrid-guides" aria-label="Build guides" hidden>
+				<div class="offgrid-guides-head"><strong>Build guides</strong><span id="offgrid-guides-status" class="offgrid-guides-status" role="status" aria-live="polite">not checked</span></div>
+				<p class="offgrid-guides-lede">Turn a saved tutorial transcript into a review checklist. It stays on this device, and it is a draft — not a manual.</p>
+				<div id="offgrid-guides-saved" class="offgrid-guides-saved" aria-live="polite"></div>
+				<form id="offgrid-guides-form" class="offgrid-guides-form">
+					<label>Transcript file <span>workspace path, .txt, .srt or .vtt</span>
+						<input id="offgrid-guides-file" type="text" maxlength="4096" placeholder="tutorial.txt" autocomplete="off" spellcheck="false" required>
+					</label>
+					<label>Guide name <span>optional</span>
+						<input id="offgrid-guides-name" type="text" maxlength="120" placeholder="MaxxFan install" autocomplete="off">
+					</label>
+					<label class="offgrid-guides-check"><input id="offgrid-guides-force" type="checkbox"> Replace a saved guide with the same name</label>
+					<div class="offgrid-guides-actions"><button id="offgrid-guides-build" type="submit">Build checklist</button></div>
+				</form>
+				<p id="offgrid-guides-error" class="offgrid-guides-error" role="alert" hidden></p>
+				<div id="offgrid-guides-result" class="offgrid-guides-result" aria-live="polite" hidden></div>
+				<p class="offgrid-guides-hint">Every step is unverified. Check the official manual and ask a qualified person before propane, AC power, battery, generator or roof work.</p>
 			</section>
 			<div id="offgrid-team" hidden>
 				<div class="offgrid-skeleton-stack" aria-hidden="true">

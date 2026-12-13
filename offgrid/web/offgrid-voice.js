@@ -127,6 +127,7 @@
     "offgrid-home-toggle",
     "offgrid-training-toggle",
     "offgrid-phone-toggle",
+    "offgrid-guides-toggle",
   ];
   const otherPanels = [
     "offgrid-team",
@@ -134,6 +135,7 @@
     "offgrid-home",
     "offgrid-training",
     "offgrid-phone",
+    "offgrid-guides",
   ];
 
   const closeVoicePanel = () => {

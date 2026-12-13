@@ -99,6 +99,18 @@
   const mechanicTrainStatus = document.getElementById("offgrid-mechanic-train-status");
   const mechanicError = document.getElementById("offgrid-mechanic-error");
 
+  const guidesPanel = document.getElementById("offgrid-guides");
+  const guidesToggle = document.getElementById("offgrid-guides-toggle");
+  const guidesStatus = document.getElementById("offgrid-guides-status");
+  const guidesSaved = document.getElementById("offgrid-guides-saved");
+  const guidesForm = document.getElementById("offgrid-guides-form");
+  const guidesFile = document.getElementById("offgrid-guides-file");
+  const guidesName = document.getElementById("offgrid-guides-name");
+  const guidesForce = document.getElementById("offgrid-guides-force");
+  const guidesBuild = document.getElementById("offgrid-guides-build");
+  const guidesError = document.getElementById("offgrid-guides-error");
+  const guidesResult = document.getElementById("offgrid-guides-result");
+
   const trainingPanel = document.getElementById("offgrid-training");
   const trainingToggle = document.getElementById("offgrid-training-toggle");
   const trainingStatus = document.getElementById("offgrid-training-status");
@@ -913,6 +925,7 @@
       [mechanicToggle, mechanicPanel],
       [trainingToggle, trainingPanel],
       [phoneToggle, phonePanel],
+      [guidesToggle, guidesPanel],
     ];
     for (const [button, target] of controls) {
       if (button) button.hidden = chatOnly;
@@ -2317,6 +2330,404 @@
     }
   };
 
+  const setGuidesError = (message) => {
+    if (!guidesError) return;
+    setText(guidesError, message || "");
+    if (message) guidesError.removeAttribute("hidden");
+    else guidesError.setAttribute("hidden", "");
+  };
+
+  const setGuidesStatus = (message) => {
+    setText(guidesStatus, message || "not checked");
+  };
+
+  const GUIDE_STORE_PREFIX = "offgrid.guides.v1.";
+  const GUIDE_LAST_KEY = GUIDE_STORE_PREFIX + "last";
+  let activeGuide = null;
+  let guideRequest = 0;
+  let guideStorageAvailable = true;
+  try {
+    const probe = GUIDE_STORE_PREFIX + "probe";
+    window.localStorage.setItem(probe, "1");
+    window.localStorage.removeItem(probe);
+  } catch (error) {
+    guideStorageAvailable = false;
+  }
+
+  const readGuideStore = (path) => {
+    if (!path) return null;
+    try {
+      const raw = window.localStorage.getItem(GUIDE_STORE_PREFIX + path);
+      if (!raw) return null;
+      const value = JSON.parse(raw);
+      return value && typeof value === "object" ? value : null;
+    } catch (error) {
+      guideStorageAvailable = false;
+      return null;
+    }
+  };
+
+  const writeGuideStore = (path, value) => {
+    if (!path) return false;
+    try {
+      window.localStorage.setItem(
+        GUIDE_STORE_PREFIX + path,
+        JSON.stringify(value)
+      );
+      return true;
+    } catch (error) {
+      guideStorageAvailable = false;
+      return false;
+    }
+  };
+
+  const readLastGuide = () => {
+    try {
+      return window.localStorage.getItem(GUIDE_LAST_KEY) || "";
+    } catch (error) {
+      guideStorageAvailable = false;
+      return "";
+    }
+  };
+
+  const rememberLastGuide = (path) => {
+    if (!path) return;
+    try {
+      window.localStorage.setItem(GUIDE_LAST_KEY, path);
+    } catch (error) {
+      guideStorageAvailable = false;
+    }
+  };
+
+  const guideStorageNote = () =>
+    guideStorageAvailable
+      ? "Marks stay in this browser. The saved Markdown is the portable record."
+      : "Marks are not saved because browser storage is off. The saved Markdown is the portable record.";
+
+  const syncGuideStorageState = () => {
+    if (guideStorageAvailable || !guidesResult) return;
+    if (typeof guidesResult.querySelectorAll === "function") {
+      for (const box of guidesResult.querySelectorAll("input[data-guide-group]")) {
+        box.disabled = true;
+      }
+    }
+    if (typeof guidesResult.querySelector === "function") {
+      const note = guidesResult.querySelector(".offgrid-guides-storage-note");
+      if (note) note.textContent = guideStorageNote();
+    }
+  };
+
+  const clearGuideResult = () => {
+    activeGuide = null;
+    if (!guidesResult) return;
+    guidesResult.innerHTML = "";
+    guidesResult.setAttribute("hidden", "");
+  };
+
+  const revealGuideResult = () => {
+    if (!guidesResult || typeof guidesResult.scrollIntoView !== "function") return;
+    guidesResult.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+
+  const renderGuidesSaved = (rows) => {
+    if (!guidesSaved) return;
+    if (!rows.length) {
+      guidesSaved.innerHTML =
+        '<p class="offgrid-guides-empty">No guides saved yet. A build makes a private draft here.</p>';
+      return;
+    }
+    const lastPath = readLastGuide();
+    const lastRow = rows.find((row) => row.path === lastPath);
+    guidesSaved.innerHTML =
+      '<p class="offgrid-guides-saved-label">Saved drafts</p>' +
+      '<p class="offgrid-guides-saved-hint">Choose a draft to open it.</p>' +
+      (lastRow
+        ? '<button type="button" class="offgrid-guides-resume" data-guide-open="' +
+          escape(lastRow.path) + '">Resume last checklist: <strong>' +
+          escape(lastRow.title) + "</strong></button>"
+        : "") +
+      "<ul>" +
+      rows.map((row) =>
+        '<li><button type="button" class="offgrid-guides-open" data-guide-open="' +
+        escape(row.path) + '" title="Open this saved draft" aria-label="Open saved guide: ' +
+        escape(row.title) + '"><strong>' + escape(row.title) +
+        "</strong><span>" + escape(row.path) +
+        '</span><b aria-hidden="true">›</b></button></li>'
+      ).join("") + "</ul>";
+  };
+
+  const saveGuideMarks = () => {
+    if (!activeGuide || !activeGuide.relative_path || !guidesResult) return;
+    const state = readGuideStore(activeGuide.relative_path) || {};
+    const marks = {};
+    if (typeof guidesResult.querySelectorAll === "function") {
+      for (const box of guidesResult.querySelectorAll("input[data-guide-group]")) {
+        if (!box.checked) continue;
+        const group = box.getAttribute("data-guide-group") || "";
+        const index = Number(box.getAttribute("data-guide-index"));
+        if (!group || !Number.isFinite(index)) continue;
+        if (!Array.isArray(marks[group])) marks[group] = [];
+        marks[group].push(index);
+      }
+    }
+    state.guide = activeGuide;
+    state.marks = marks;
+    writeGuideStore(activeGuide.relative_path, state);
+    syncGuideStorageState();
+  };
+
+  const renderGuideResult = (guide) => {
+    if (!guidesResult) return;
+    const disabled = guideStorageAvailable ? "" : " disabled";
+    const items = (rows, className, group) => {
+      if (!Array.isArray(rows) || !rows.length) return "";
+      return (
+        '<ul class="' + className + '">' +
+        rows.map((item, index) =>
+          '<li><label><input type="checkbox"' + disabled +
+          ' data-guide-group="' + escape(group) + '" data-guide-index="' +
+          index + '"> <span>' + escape(item) + '</span></label></li>'
+        ).join("") + "</ul>"
+      );
+    };
+    const steps = Array.isArray(guide.steps) ? guide.steps : [];
+    const warnings = Array.isArray(guide.warnings) ? guide.warnings : [];
+    const unsafe = Array.isArray(guide.unsafe) ? guide.unsafe : [];
+    const checks = Array.isArray(guide.start_checks) ? guide.start_checks : [];
+    const parts = Array.isArray(guide.parts) ? guide.parts : [];
+    const tools = Array.isArray(guide.tools) ? guide.tools : [];
+    guidesResult.innerHTML =
+      '<div class="offgrid-guides-result-head"><strong>' +
+      escape(guide.title || "Build guide") + "</strong><span>" +
+      escape(guide.relative_path || "") + "</span></div>" +
+      '<p class="offgrid-guides-draft">Draft saved. Every step is unverified; check it against the official manual.</p>' +
+      '<p class="offgrid-guides-hint offgrid-guides-storage-note">' +
+      escape(guideStorageNote()) + "</p>" +
+      "<h4>Safety checks</h4>" +
+      items(checks, "offgrid-guides-checks", "checks") +
+      (warnings.length
+        ? "<h4>Warnings found</h4>" +
+          items(warnings, "offgrid-guides-warnings", "warnings")
+        : "") +
+      (unsafe.length
+        ? '<h4 class="offgrid-guides-unsafe">Do not follow these</h4>' +
+          '<ul class="offgrid-guides-unsafe-list">' +
+          unsafe.map((item) =>
+            '<li><strong>' + escape(item.text) + "</strong><span>" +
+            escape((Array.isArray(item.reasons) ? item.reasons : []).join(" ")) +
+            "</span></li>"
+          ).join("") + "</ul>"
+        : "") +
+      "<h4>Parts and materials</h4>" +
+      (parts.length
+        ? items(parts, "offgrid-guides-parts", "parts")
+        : '<p class="offgrid-guides-none">None found. Add the parts list from the video or manual.</p>') +
+      "<h4>Tools</h4>" +
+      (tools.length
+        ? items(tools, "offgrid-guides-tools", "tools")
+        : '<p class="offgrid-guides-none">None found. Add the tools you will use before you start.</p>') +
+      "<h4>Steps</h4>" +
+      (steps.length
+        ? '<ol class="offgrid-guides-steps">' +
+          steps.map((step, index) =>
+            '<li><label><input type="checkbox"' + disabled +
+            ' data-guide-group="steps" data-guide-index="' + index +
+            '"> <span>' + escape(step) + '</span></label></li>'
+          ).join("") + "</ol>"
+        : '<p class="offgrid-guides-none">No clear steps found. Read the transcript again or add your own notes.</p>') +
+      '<p class="offgrid-guides-source">Source: ' +
+      escape(guide.source || "saved transcript") + "</p>";
+    activeGuide = guide;
+    const state = readGuideStore(guide.relative_path);
+    const marks = state && state.marks && typeof state.marks === "object" ? state.marks : {};
+    if (typeof guidesResult.querySelectorAll === "function") {
+      for (const box of guidesResult.querySelectorAll("input[data-guide-group]")) {
+        const group = box.getAttribute("data-guide-group") || "";
+        const index = Number(box.getAttribute("data-guide-index"));
+        box.checked = Boolean(Array.isArray(marks[group]) && marks[group].includes(index));
+        if (typeof box.addEventListener === "function") {
+          box.addEventListener("change", saveGuideMarks);
+        }
+      }
+    }
+    rememberLastGuide(guide.relative_path);
+    syncGuideStorageState();
+    guidesResult.removeAttribute("hidden");
+    revealGuideResult();
+  };
+
+  const renderSavedMarkdown = (data) => {
+    if (!guidesResult) return;
+    activeGuide = null;
+    guidesResult.innerHTML =
+      '<div class="offgrid-guides-result-head"><strong>' +
+      escape(data.title || "Saved build guide") + "</strong><span>" +
+      escape(data.path || "") + "</span></div>" +
+      '<p class="offgrid-guides-draft">This view is read-only. The saved Markdown file holds the checklist.</p>' +
+      '<pre class="offgrid-guides-markdown">' +
+      escape(data.markdown || "") + "</pre>";
+    rememberLastGuide(data.path);
+    guidesResult.removeAttribute("hidden");
+    revealGuideResult();
+  };
+
+  const openSavedGuide = async (path) => {
+    if (!path) return;
+    const request = ++guideRequest;
+    setGuidesError("");
+    clearGuideResult();
+    setGuidesStatus("opening…");
+    try {
+      const response = await fetch(
+        "/v1/offgrid/guides/content?path=" + encodeURIComponent(path),
+        { headers: { Accept: "application/json" }, cache: "no-store" }
+      );
+      if (response.status === 401) {
+        requireLogin();
+        return;
+      }
+      if (response.status === 503) {
+        if (request === guideRequest) setGuidesStatus("not available");
+        return;
+      }
+      let data = null;
+      try {
+        data = await response.json();
+      } catch (error) {
+        data = null;
+      }
+      if (request !== guideRequest) return;
+      if (!response.ok) {
+        const message = data && data.error && data.error.message;
+        throw new Error(message || "HTTP " + response.status);
+      }
+      const saved = readGuideStore(path);
+      if (
+        saved &&
+        saved.guide &&
+        saved.bytes === data.bytes &&
+        saved.sha256 &&
+        saved.sha256 === data.sha256
+      ) {
+        renderGuideResult(saved.guide);
+      } else {
+        renderSavedMarkdown(data || {});
+      }
+      setGuidesStatus("saved draft");
+    } catch (error) {
+      if (request !== guideRequest) return;
+      setGuidesStatus("could not open");
+      setGuidesError(error.message || "The saved guide could not be opened.");
+    }
+  };
+
+  if (guidesSaved) {
+    guidesSaved.addEventListener("click", (event) => {
+      const target = event.target;
+      const button = target && target.closest
+        ? target.closest("[data-guide-open]")
+        : null;
+      if (button) openSavedGuide(button.getAttribute("data-guide-open"));
+    });
+  }
+
+  const loadGuides = async () => {
+    if (!guidesPanel) return;
+    setGuidesStatus("checking");
+    try {
+      const response = await fetch("/v1/offgrid/guides", {
+        headers: { Accept: "application/json" },
+        cache: "no-store",
+      });
+      if (response.status === 401) {
+        requireLogin();
+        return;
+      }
+      if (response.status === 503) {
+        setGuidesStatus("not available");
+        return;
+      }
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      const data = await response.json();
+      const rows = Array.isArray(data.guides) ? data.guides : [];
+      setGuidesError("");
+      renderGuidesSaved(rows);
+      setGuidesStatus(rows.length ? rows.length + " saved" : "none saved");
+    } catch (error) {
+      setGuidesStatus("unavailable");
+      setGuidesError(error.message || "Saved guides could not be loaded.");
+    }
+  };
+
+  const buildGuide = async () => {
+    if (!guidesPanel) return;
+    const file = guidesFile ? guidesFile.value.trim() : "";
+    setGuidesError("");
+    clearGuideResult();
+    if (!file) {
+      setGuidesError("Enter a saved transcript path, for example tutorial.txt.");
+      if (guidesFile) guidesFile.focus();
+      return;
+    }
+    const request = ++guideRequest;
+    busy(guidesBuild, true, "Building…");
+    try {
+      const guide = await postJson("/v1/offgrid/guides", {
+        file: file,
+        name: guidesName ? guidesName.value.trim() : "",
+        force: Boolean(guidesForce && guidesForce.checked),
+      });
+      if (request !== guideRequest) return;
+      writeGuideStore(guide.relative_path, {
+        guide: guide,
+        marks: {},
+        bytes: guide.bytes,
+        sha256: guide.sha256,
+      });
+      renderGuideResult(guide);
+      if (guidesForce) guidesForce.checked = false;
+      await loadGuides();
+      setGuidesStatus("draft saved");
+    } catch (error) {
+      if (request !== guideRequest) return;
+      setGuidesStatus("not built");
+      setGuidesError(error.message || "The checklist could not be built.");
+    } finally {
+      busy(guidesBuild, false);
+    }
+  };
+
+  if (guidesForm) {
+    guidesForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      buildGuide();
+    });
+  }
+
+  if (guidesToggle && guidesPanel) {
+    guidesToggle.addEventListener("click", () => {
+      const opening = guidesPanel.hasAttribute("hidden");
+      if (opening) {
+        guidesPanel.removeAttribute("hidden");
+        for (const [button, target] of [
+          [toggle, panel],
+          [homeToggle, homePanel],
+          [modelsToggle, modelsPanel],
+          [phoneToggle, phonePanel],
+          [trainingToggle, trainingPanel],
+          [mechanicToggle, mechanicPanel],
+        ]) {
+          if (target) target.setAttribute("hidden", "");
+          if (button) button.setAttribute("aria-expanded", "false");
+        }
+        loadGuides();
+      } else {
+        guidesPanel.setAttribute("hidden", "");
+      }
+      guidesToggle.setAttribute("aria-expanded", String(opening));
+    });
+  }
+
   const renderMechanicPlan = (plan) => {
     if (!mechanicPlan) return;
     const equipment = plan.equipment || {};
@@ -2445,6 +2856,10 @@
       if (button && button !== mechanicToggle && mechanicPanel) {
         mechanicPanel.setAttribute("hidden", "");
         if (mechanicToggle) mechanicToggle.setAttribute("aria-expanded", "false");
+      }
+      if (button && button !== guidesToggle && guidesPanel) {
+        guidesPanel.setAttribute("hidden", "");
+        if (guidesToggle) guidesToggle.setAttribute("aria-expanded", "false");
       }
     }, true);
   }

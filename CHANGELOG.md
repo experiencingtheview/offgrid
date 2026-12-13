@@ -25,6 +25,12 @@ All notable changes to OffGrid are recorded here.
   deterministic, needs no model or network, writes privately to
   `.offgrid/guides/`, and refuses to overwrite a guide without `--force`. It is
   a draft, not a safety certification. See [docs/GUIDE.md](docs/GUIDE.md).
+- OffGrid Studio has a **Guides** action for the same local workflow: enter a
+  saved transcript path, build the checklist beside the form, open saved drafts
+  and keep check marks in this browser. It uses the shared parser and private
+  guide store, and refuses to replace an existing guide unless **Replace a
+  saved guide** is ticked. A saved draft from another tool opens as read-only
+  Markdown.
 - The RV Hub climate panel shows relative humidity for the active zone, every
   zone and outside. Humidity is optional: an adapter that sends only
   temperatures still has a complete climate group. When the adapter omits
