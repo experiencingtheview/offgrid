@@ -1065,6 +1065,10 @@
   margin: 8px 0 0;
 }
 
+#offgrid-guides .offgrid-guides-storage-note.offgrid-guides-progress-error {
+  color: #fca5a5;
+}
+
 #offgrid-guides .offgrid-guides-saved {
   margin: 0 0 8px;
 }

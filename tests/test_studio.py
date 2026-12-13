@@ -1173,6 +1173,11 @@ class StudioGuideTests(unittest.TestCase):
         self.assertIn("# Build guide: Roof Vent Tutorial", opened["markdown"])
         self.assertEqual(opened["bytes"], guide["bytes"])
         self.assertEqual(opened["sha256"], guide["sha256"])
+        self.assertEqual(opened["guide"]["steps"], guide["steps"])
+        self.assertEqual(opened["guide"]["start_checks"], guide["start_checks"])
+        self.assertTrue(
+            all(not values for values in opened["progress"]["marks"].values())
+        )
 
         status, _, body = request(
             self.port,
@@ -1189,6 +1194,212 @@ class StudioGuideTests(unittest.TestCase):
         self.assertEqual(
             set(listing["guides"][0]), {"path", "title"}
         )
+
+    def test_saves_guide_marks_beside_the_markdown_and_reloads_them(self):
+        self._transcript()
+        status, _, body = request(
+            self.port,
+            "/v1/offgrid/guides",
+            "POST",
+            {"file": "roof-vent-tutorial.txt"},
+        )
+        self.assertEqual(status, 200, body)
+        guide = json.loads(body)
+
+        status, _, body = request(
+            self.port,
+            "/v1/offgrid/guides/progress",
+            "POST",
+            {
+                "path": guide["relative_path"],
+                "sha256": guide["sha256"],
+                "marks": {"checks": [0], "steps": [1]},
+            },
+        )
+        self.assertEqual(status, 200, body)
+        saved = json.loads(body)
+        self.assertEqual(saved["marks"]["checks"], [0])
+        self.assertEqual(saved["marks"]["steps"], [1])
+        self.assertEqual(saved["relative_path"], guide["relative_path"])
+        self.assertTrue(saved["updated_at"].endswith("Z"))
+
+        path = self.root / ".offgrid" / "guides" / "roof-vent-tutorial.progress.json"
+        self.assertTrue(path.is_file())
+        if os.name == "posix":
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        text = path.read_text(encoding="utf-8")
+        self.assertNotIn("# Build guide", text)
+        self.assertNotIn("Roof Vent Tutorial", text)
+        self.assertLess(len(text), 4000)
+
+        status, _, body = request(
+            self.port,
+            "/v1/offgrid/guides/content?path=" + guide["relative_path"],
+        )
+        self.assertEqual(status, 200, body)
+        opened = json.loads(body)
+        self.assertEqual(opened["progress"]["marks"], saved["marks"])
+        self.assertEqual(opened["guide"]["steps"], guide["steps"])
+
+        status, _, body = request(
+            self.port,
+            "/v1/offgrid/guides/progress",
+            "POST",
+            {
+                "path": guide["relative_path"],
+                "sha256": guide["sha256"],
+                "marks": {},
+            },
+        )
+        self.assertEqual(status, 200, body)
+        cleared = json.loads(body)
+        self.assertTrue(all(not values for values in cleared["marks"].values()))
+        reopened = json.loads(
+            request(
+                self.port,
+                "/v1/offgrid/guides/content?path=" + guide["relative_path"],
+            )[2]
+        )
+        self.assertTrue(
+            all(not values for values in reopened["progress"]["marks"].values())
+        )
+
+        status, _, body = request(
+            self.port,
+            "/v1/offgrid/guides",
+            "POST",
+            {"file": "roof-vent-tutorial.txt", "force": True},
+        )
+        self.assertEqual(status, 200, body)
+        self.assertFalse(path.exists(), "a forced rebuild starts with no marks")
+
+    def test_guide_marks_travel_to_a_fresh_workspace(self):
+        self._transcript()
+        guide = json.loads(
+            request(
+                self.port,
+                "/v1/offgrid/guides",
+                "POST",
+                {"file": "roof-vent-tutorial.txt"},
+            )[2]
+        )
+        status, _, body = request(
+            self.port,
+            "/v1/offgrid/guides/progress",
+            "POST",
+            {
+                "path": guide["relative_path"],
+                "sha256": guide["sha256"],
+                "marks": {"checks": [0], "steps": [1]},
+            },
+        )
+        self.assertEqual(status, 200, body)
+
+        guides = self.root / ".offgrid" / "guides"
+        markdown = guides / "roof-vent-tutorial.md"
+        sidecar = guides / "roof-vent-tutorial.progress.json"
+
+        other = tempfile.TemporaryDirectory(prefix="offgrid-guide-device-")
+        self.addCleanup(other.cleanup)
+        other_root = Path(other.name)
+        other_guides = other_root / ".offgrid" / "guides"
+        other_guides.mkdir(parents=True)
+        (other_guides / markdown.name).write_bytes(markdown.read_bytes())
+        (other_guides / sidecar.name).write_bytes(sidecar.read_bytes())
+
+        portable = other_guides / "portable.md"
+        portable.write_text(
+            "\ufeff"
+            + markdown.read_text(encoding="utf-8").replace("\n", "\r\n"),
+            encoding="utf-8",
+            newline="",
+        )
+        (other_guides / "portable.progress.json").write_bytes(
+            sidecar.read_bytes()
+        )
+
+        config = Config(
+            workspace=str(other_root),
+            color=False,
+            verbose=0,
+            command_policy="deny",
+        )
+        device = StudioServer(
+            "127.0.0.1", 0, StudioRunner(config, Workspace(str(other_root)))
+        )
+        thread = threading.Thread(target=device.serve_forever, daemon=True)
+        thread.start()
+        try:
+            for name in (markdown.name, portable.name):
+                status, _, body = request(
+                    device.port,
+                    "/v1/offgrid/guides/content?path=.offgrid/guides/" + name,
+                )
+                self.assertEqual(status, 200, body)
+                opened = json.loads(body)
+                self.assertEqual(opened["progress"]["marks"]["checks"], [0])
+                self.assertEqual(opened["progress"]["marks"]["steps"], [1])
+        finally:
+            device.stop()
+            thread.join(timeout=2)
+
+    def test_guide_progress_rejects_stale_and_invalid_marks(self):
+        self._transcript()
+        guide = json.loads(
+            request(
+                self.port,
+                "/v1/offgrid/guides",
+                "POST",
+                {"file": "roof-vent-tutorial.txt"},
+            )[2]
+        )
+        progress_path = (
+            self.root / ".offgrid" / "guides" / "roof-vent-tutorial.progress.json"
+        )
+
+        status, _, body = request(
+            self.port,
+            "/v1/offgrid/guides/progress",
+            "POST",
+            {
+                "path": guide["relative_path"],
+                "sha256": "0" * 64,
+                "marks": {"steps": [0]},
+            },
+        )
+        self.assertEqual(status, 400, body)
+        self.assertIn("guide changed", json.loads(body)["error"]["message"])
+
+        for marks in (
+            {"steps": [99]},
+            {"unknown": []},
+            {"steps": "0"},
+        ):
+            status, _, body = request(
+                self.port,
+                "/v1/offgrid/guides/progress",
+                "POST",
+                {
+                    "path": guide["relative_path"],
+                    "sha256": guide["sha256"],
+                    "marks": marks,
+                },
+            )
+            self.assertEqual(status, 400, body)
+        self.assertFalse(progress_path.exists())
+
+        status, _, body = request(
+            self.port,
+            "/v1/offgrid/guides/progress",
+            "POST",
+            {
+                "path": "../outside.md",
+                "sha256": guide["sha256"],
+                "marks": {},
+            },
+        )
+        self.assertEqual(status, 400, body)
+        self.assertFalse(progress_path.exists())
 
     def test_an_existing_guide_needs_force(self):
         self._transcript()
@@ -1475,13 +1686,16 @@ class StudioTests(unittest.TestCase):
         self.assertIn("/v1/offgrid/training/lessons", script)
         self.assertIn("/v1/offgrid/guides", script)
         self.assertIn("/v1/offgrid/guides/content", script)
+        self.assertIn("/v1/offgrid/guides/progress", script)
         self.assertIn("offgrid-guides-result", script)
         self.assertIn("offgrid-guides-markdown", script)
         self.assertIn("data-guide-open", script)
         self.assertIn("data-guide-group", script)
         self.assertIn("localStorage", script)
         self.assertIn("Resume last checklist", script)
-        self.assertIn("Marks stay in this browser", script)
+        self.assertIn("Marks save in a small file beside the guide", script)
+        self.assertIn("offgrid-guides-progress-error", script)
+        self.assertIn("keepalive", script)
         self.assertIn("Marks are not saved", script)
         self.assertIn("Draft saved", script)
         self.assertIn("Do not follow these", script)

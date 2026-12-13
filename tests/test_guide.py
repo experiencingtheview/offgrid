@@ -13,14 +13,20 @@ from pathlib import Path
 
 from offgrid.guide import (
     MAX_GUIDE_BYTES,
+    MAX_PROGRESS_BYTES,
     GuideError,
+    checklist_from_markdown,
     clean_captions,
     default_path,
     extract_guide,
+    guide_fingerprint,
     list_guides,
+    progress_path,
+    read_guide_progress,
     read_transcript,
     slugify,
     write_guide,
+    write_guide_progress,
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -136,6 +142,146 @@ class GuideTests(unittest.TestCase):
             self.assertEqual(outside_file.read_text(encoding="utf-8"), "keep me\n")
             self.assertFalse(target.is_symlink())
             self.assertIn("# Build guide: Roof Solar", target.read_text(encoding="utf-8"))
+
+    def test_markdown_round_trips_to_an_interactive_checklist(self):
+        guide = extract_guide(TRANSCRIPT, title="Solar test", source="test.txt")
+        parsed = checklist_from_markdown(guide.markdown(), "fallback")
+
+        self.assertEqual(parsed["title"], "Solar test")
+        self.assertEqual(parsed["source"], "test.txt")
+        self.assertEqual(parsed["start_checks"], list(guide.start_checks()))
+        self.assertEqual(parsed["warnings"], list(guide.warnings))
+        self.assertEqual(parsed["parts"], list(guide.parts))
+        self.assertEqual(parsed["tools"], list(guide.tools))
+        self.assertEqual(parsed["steps"], list(guide.steps))
+        self.assertEqual(
+            parsed["unsafe"],
+            [
+                {"text": text, "reasons": list(reasons)}
+                for text, reasons in guide.unsafe
+            ],
+        )
+
+    def test_placeholders_do_not_become_checklist_items(self):
+        guide = extract_guide("1. Turn off the shore power.\n")
+        parsed = checklist_from_markdown(guide.markdown())
+        self.assertEqual(parsed["parts"], [])
+        self.assertEqual(parsed["tools"], [])
+        self.assertEqual(parsed["steps"], ["Turn off the shore power."])
+
+    def test_progress_is_a_small_private_file_beside_the_markdown(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            guide = extract_guide(TRANSCRIPT, title="Roof Solar", source="test.txt")
+            target = default_path(root, guide.title)
+            write_guide(guide, target)
+            markdown = target.read_text(encoding="utf-8")
+            checklist = checklist_from_markdown(markdown)
+            digest = guide_fingerprint(checklist)
+            last_check = len(checklist["start_checks"]) - 1
+
+            saved = write_guide_progress(
+                target,
+                digest,
+                {"checks": [last_check, 0, 0], "steps": [1]},
+                checklist,
+            )
+
+            path = progress_path(target)
+            self.assertEqual(path.name, "roof-solar.progress.json")
+            self.assertTrue(path.is_file())
+            self.assertEqual(saved["file"], path.name)
+            self.assertEqual(saved["marks"]["checks"], [0, last_check])
+            self.assertEqual(saved["marks"]["steps"], [1])
+            text = path.read_text(encoding="utf-8")
+            self.assertNotIn("# Build guide", text)
+            self.assertLess(len(text), 4000)
+            self.assertLess(path.stat().st_size, MAX_PROGRESS_BYTES)
+            if os.name == "posix":
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+            opened = read_guide_progress(target, digest, checklist)
+            self.assertEqual(opened["marks"]["checks"], [0, last_check])
+            self.assertEqual(opened["marks"]["steps"], [1])
+            self.assertTrue(opened["updated_at"].endswith("Z"))
+
+            stale = read_guide_progress(target, "0" * 64, checklist)
+            self.assertEqual(stale["marks"]["checks"], [])
+
+            write_guide(guide, target, force=True)
+            self.assertFalse(
+                progress_path(target).exists(),
+                "a forced rebuild starts with no marks",
+            )
+
+    def test_progress_rejects_bad_marks_and_ignores_bad_files(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            guide = extract_guide(TRANSCRIPT, title="Roof Solar", source="test.txt")
+            target = default_path(root, guide.title)
+            write_guide(guide, target)
+            markdown = target.read_text(encoding="utf-8")
+            checklist = checklist_from_markdown(markdown)
+            digest = guide_fingerprint(checklist)
+
+            for marks in (
+                {"steps": [999]},
+                {"steps": [True]},
+                {"steps": ["0"]},
+                {"unknown": []},
+                {"steps": "0"},
+                None,
+            ):
+                with self.assertRaises(GuideError):
+                    write_guide_progress(target, digest, marks, checklist)
+
+            path = progress_path(target)
+            path.write_text("{not json", encoding="utf-8")
+            self.assertEqual(read_guide_progress(target, digest, checklist)["marks"]["steps"], [])
+
+            path.write_text(
+                "[" * 1200 + "0" + "]" * 1200, encoding="utf-8"
+            )
+            self.assertEqual(read_guide_progress(target, digest, checklist)["marks"]["steps"], [])
+
+            path.write_bytes(b"x" * (MAX_PROGRESS_BYTES + 1))
+            self.assertEqual(read_guide_progress(target, digest, checklist)["marks"]["steps"], [])
+
+            if os.name == "posix":
+                outside = root / "outside-progress.json"
+                outside.write_text(
+                    json.dumps(
+                        {
+                            "version": 1,
+                            "guide": target.name,
+                            "sha256": digest,
+                            "marks": {"steps": [0]},
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                path.unlink()
+                path.symlink_to(outside)
+                self.assertEqual(
+                    read_guide_progress(target, digest, checklist)["marks"]["steps"],
+                    [],
+                )
+
+    def test_empty_progress_clears_marks(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            guide = extract_guide(TRANSCRIPT, title="Roof Solar", source="test.txt")
+            target = default_path(root, guide.title)
+            write_guide(guide, target)
+            markdown = target.read_text(encoding="utf-8")
+            checklist = checklist_from_markdown(markdown)
+            digest = guide_fingerprint(checklist)
+
+            write_guide_progress(target, digest, {"steps": [0]}, checklist)
+            write_guide_progress(target, digest, {}, checklist)
+
+            opened = read_guide_progress(target, digest, checklist)
+            self.assertTrue(all(not values for values in opened["marks"].values()))
 
     def test_list_guides_skips_oversized_files(self):
         with tempfile.TemporaryDirectory() as temp:
