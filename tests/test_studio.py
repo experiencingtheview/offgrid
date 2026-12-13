@@ -1225,6 +1225,10 @@ class StudioGuideTests(unittest.TestCase):
                 "path": guide["relative_path"],
                 "sha256": guide["sha256"],
                 "generation": guide["generation"],
+                "session": "page-1",
+                "revision": 1,
+                "base_revision": 0,
+                "base_marks": {},
                 "marks": {"checks": [0], "steps": [1]},
             },
         )
@@ -1261,6 +1265,10 @@ class StudioGuideTests(unittest.TestCase):
                 "path": guide["relative_path"],
                 "sha256": guide["sha256"],
                 "generation": guide["generation"],
+                "session": "page-1",
+                "revision": 2,
+                "base_revision": saved["revision"],
+                "base_marks": saved["marks"],
                 "marks": {},
             },
         )
@@ -1296,6 +1304,10 @@ class StudioGuideTests(unittest.TestCase):
                 "path": guide["relative_path"],
                 "sha256": guide["sha256"],
                 "generation": guide["generation"],
+                "session": "page-1",
+                "revision": 3,
+                "base_revision": 0,
+                "base_marks": {},
                 "marks": {"steps": [0]},
             },
         )
@@ -1313,7 +1325,7 @@ class StudioGuideTests(unittest.TestCase):
             )[2]
         )
 
-        def save(session, revision, marks):
+        def save(session, revision, marks, base_marks=None, base_revision=0):
             status, _, body = request(
                 self.port,
                 "/v1/offgrid/guides/progress",
@@ -1324,13 +1336,15 @@ class StudioGuideTests(unittest.TestCase):
                     "generation": guide["generation"],
                     "session": session,
                     "revision": revision,
+                    "base_revision": base_revision,
+                    "base_marks": {} if base_marks is None else base_marks,
                     "marks": marks,
                 },
             )
             self.assertEqual(status, 200, body)
             return json.loads(body)
 
-        save("page-1", 2, {"steps": [0, 1]})
+        newest = save("page-1", 2, {"steps": [0, 1]})
         stale = save("page-1", 1, {"steps": [0]})
         self.assertEqual(stale["marks"]["steps"], [0, 1])
         opened = json.loads(
@@ -1341,8 +1355,75 @@ class StudioGuideTests(unittest.TestCase):
         )
         self.assertEqual(opened["progress"]["marks"]["steps"], [0, 1])
 
-        other_page = save("page-2", 1, {"steps": [0]})
+        other_page = save(
+            "page-2",
+            1,
+            {"steps": [0]},
+            base_marks=newest["marks"],
+            base_revision=newest["revision"],
+        )
         self.assertEqual(other_page["marks"]["steps"], [0])
+
+    def test_concurrent_guide_tabs_merge_marks(self):
+        self._transcript()
+        guide = json.loads(
+            request(
+                self.port,
+                "/v1/offgrid/guides",
+                "POST",
+                {"file": "roof-vent-tutorial.txt"},
+            )[2]
+        )
+
+        def save(session, revision, marks, base_marks, base_revision):
+            status, _, body = request(
+                self.port,
+                "/v1/offgrid/guides/progress",
+                "POST",
+                {
+                    "path": guide["relative_path"],
+                    "sha256": guide["sha256"],
+                    "generation": guide["generation"],
+                    "session": session,
+                    "revision": revision,
+                    "base_revision": base_revision,
+                    "base_marks": base_marks,
+                    "marks": marks,
+                },
+            )
+            self.assertEqual(status, 200, body)
+            return json.loads(body)
+
+        first = save("tab-a", 1, {"steps": [0]}, {}, 0)
+        self.assertEqual(first["marks"]["steps"], [0])
+        self.assertFalse(first["merged"])
+
+        second = save("tab-b", 1, {"steps": [1]}, {}, 0)
+        self.assertEqual(
+            second["marks"]["steps"],
+            [0, 1],
+            "a second tab keeps the first tab's mark",
+        )
+        self.assertTrue(second["merged"])
+
+        third = save(
+            "tab-a", 2, {}, first["marks"], first["revision"]
+        )
+        self.assertEqual(
+            third["marks"]["steps"],
+            [1],
+            "unchecking one item keeps another tab's new item",
+        )
+        self.assertTrue(third["merged"])
+
+        opened = json.loads(
+            request(
+                self.port,
+                "/v1/offgrid/guides/content?path=" + guide["relative_path"],
+            )[2]
+        )
+        self.assertEqual(opened["progress"]["marks"]["steps"], [1])
+        self.assertEqual(opened["progress"]["revision"], third["revision"])
 
     def test_guide_marks_travel_to_a_fresh_workspace(self):
         self._transcript()
@@ -1362,6 +1443,10 @@ class StudioGuideTests(unittest.TestCase):
                 "path": guide["relative_path"],
                 "sha256": guide["sha256"],
                 "generation": guide["generation"],
+                "session": "page-1",
+                "revision": 1,
+                "base_revision": 0,
+                "base_marks": {},
                 "marks": {"checks": [0], "steps": [1]},
             },
         )
@@ -1437,6 +1522,10 @@ class StudioGuideTests(unittest.TestCase):
                 "path": guide["relative_path"],
                 "sha256": "0" * 64,
                 "generation": guide["generation"],
+                "session": "page-1",
+                "revision": 1,
+                "base_revision": 0,
+                "base_marks": {},
                 "marks": {"steps": [0]},
             },
         )
@@ -1451,6 +1540,10 @@ class StudioGuideTests(unittest.TestCase):
                 "path": guide["relative_path"],
                 "sha256": guide["sha256"],
                 "generation": "stale",
+                "session": "page-1",
+                "revision": 2,
+                "base_revision": 0,
+                "base_marks": {},
                 "marks": {},
             },
         )
@@ -1470,6 +1563,10 @@ class StudioGuideTests(unittest.TestCase):
                     "path": guide["relative_path"],
                     "sha256": guide["sha256"],
                     "generation": guide["generation"],
+                    "session": "page-1",
+                    "revision": 3,
+                    "base_revision": 0,
+                    "base_marks": {},
                     "marks": marks,
                 },
             )
@@ -1484,6 +1581,10 @@ class StudioGuideTests(unittest.TestCase):
                 "path": "../outside.md",
                 "sha256": guide["sha256"],
                 "generation": guide["generation"],
+                "session": "page-1",
+                "revision": 4,
+                "base_revision": 0,
+                "base_marks": {},
                 "marks": {},
             },
         )

@@ -37,8 +37,8 @@ RV_HUB_PORT=8788 RV_HUB_DATA=/var/lib/rv-hub RV_HUB_TOKEN='long-random-token' no
 ```
 
 - `RV_HUB_PORT` defaults to `8787`.
-- `RV_HUB_DATA` is the directory containing `state.json`; it defaults to
-  `rv-hub/data`.
+- `RV_HUB_DATA` is the directory containing `state.json` and `history.json`;
+  it defaults to `rv-hub/data`.
 - `RV_HUB_HOST` accepts `127.0.0.1`, `localhost` or `::1`. A non-loopback bind
   is refused; add TLS and an authenticated reverse proxy first. Loopback
   `Host` headers are accepted on any local port, so an SSH forward such as
@@ -81,7 +81,8 @@ RV_HUB_PORT=8788 RV_HUB_DATA=/var/lib/rv-hub RV_HUB_TOKEN='long-random-token' no
 
 The browser uses the server as the source of truth and falls back to local
 browser state only if the server is unavailable. State is persisted to
-`rv-hub/data/state.json`; the browser can also be used as a standalone demo.
+`rv-hub/data/state.json`; history is persisted to `history.json`. The browser
+can also be used as a standalone demo.
 
 ## What is here
 
@@ -130,6 +131,13 @@ browser state only if the server is unavailable. State is persisted to
   Until a sensor feed marks a sensor connected, the panel says `Not connected`
   and raises a warning rather than claiming an all-clear. A feed that stops
   refreshing for two minutes fails closed.
+- **History:** battery charge, solar, load, fresh, grey and black tanks and
+  inside, outside and battery temperatures are sampled once a minute and kept
+  locally for seven days. The History panel draws 24-hour and 7-day charts. Old
+  points are pruned at load and save, so `history.json` stays bounded, and the
+  data is not sent anywhere. Hardware mode records a point only after a fresh,
+  complete adapter read, and chart lines break across missing samples. The file
+  is flushed at most every five minutes and on shutdown.
 - **Audit:** recent events, active alerts and a settings dialog for battery
   capacity, tank and fuel capacity, charge limits, inverter limit and load
   shedding.

@@ -8,6 +8,7 @@ import {
 import { renderClimate } from "./climate.js";
 import { renderCoach, renderVehicle } from "./coach.js";
 import { renderComms } from "./comms.js";
+import { renderHistory } from "./history.js";
 import { makeElement, setActiveGroup, setText } from "./helpers.js";
 import { renderPower } from "./power.js";
 import { renderDevices, renderEvents, renderSafety } from "./safety.js";
@@ -154,7 +155,7 @@ function restoreFocus(snapshot) {
   if (target && !target.disabled) target.focus({ preventScroll: true });
 }
 
-export function renderView({ state, transport, connectionNote, telemetry }) {
+export function renderView({ state, transport, connectionNote, telemetry, history = null }) {
   const focus = captureFocus();
   const derived = derive(state);
   renderTransport({ transport, connectionNote, telemetry });
@@ -182,6 +183,7 @@ export function renderView({ state, transport, connectionNote, telemetry }) {
   renderCoach(state);
   renderVehicle(state, derived);
   renderSafety(state);
+  renderHistory(history, { transport });
   renderEvents(state);
   renderTelemetryProvenance({ telemetry });
   restoreFocus(focus);

@@ -237,6 +237,7 @@ export async function auditConfig(
     const directory =
       dataDir || (env.RV_HUB_DATA ? resolve(env.RV_HUB_DATA) : resolve(HERE, "data"));
     await checkPrivateFile(findings, resolve(directory, "state.json"), "state");
+    await checkPrivateFile(findings, resolve(directory, "history.json"), "history");
   }
 
   findings.sort(

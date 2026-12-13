@@ -794,6 +794,9 @@ class StudioRunner:
         supplied = str(body.get("sha256") or "").strip().lower()
         if supplied != digest:
             raise StudioError("the guide changed; reopen it before saving marks")
+        base_marks = body.get("base_marks")
+        if base_marks is None:
+            raise StudioError("reopen the guide before saving marks")
         try:
             return write_guide_progress(
                 path,
@@ -802,6 +805,8 @@ class StudioRunner:
                 checklist,
                 session=body.get("session") or "",
                 revision=body.get("revision", 0),
+                base_marks=base_marks,
+                base_revision=body.get("base_revision", 0),
             )
         except GuideError as exc:
             raise StudioError(str(exc)) from None

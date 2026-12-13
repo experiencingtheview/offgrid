@@ -110,13 +110,19 @@ after(() => {
   else globalThis.document = originalDocument;
 });
 
-function render(state, document = new Document(), telemetryOverride = {}) {
+function render(
+  state,
+  document = new Document(),
+  telemetryOverride = {},
+  historyOverride = null,
+) {
   globalThis.document = document;
   renderView({
     state,
     transport: "server",
     connectionNote: "",
     telemetry: { ...telemetry, ...telemetryOverride },
+    history: historyOverride,
   });
   return document;
 }
@@ -134,6 +140,105 @@ test("power load shows the base, climate and AC breakdown", () => {
     document.getElementById("load-breakdown").textContent,
     /^Base .+ · Climate .+ · Outlets .+$/,
   );
+});
+
+test("history charts render four local charts for the selected range", () => {
+  const from = AT - 60 * 60 * 1000;
+  const points = [
+    {
+      at: new Date(AT - 10 * 60 * 1000).toISOString(),
+      batteryPct: 60,
+      solarW: 300,
+      loadW: 200,
+      freshPct: 70,
+      greyPct: 20,
+      blackPct: 10,
+      cabinF: 68,
+      bedroomF: 66,
+      garageF: 58,
+      outsideF: 50,
+      batteryTempF: 75,
+    },
+    {
+      at: new Date(AT).toISOString(),
+      batteryPct: 70,
+      solarW: 500,
+      loadW: 260,
+      freshPct: 68,
+      greyPct: 22,
+      blackPct: 11,
+      cabinF: 69,
+      bedroomF: 67,
+      garageF: 59,
+      outsideF: 52,
+      batteryTempF: 76,
+    },
+  ];
+  const document = render(createInitialState(AT), undefined, {}, {
+    range: "24h",
+    data: {
+      range: "24h",
+      from: new Date(from).toISOString(),
+      to: new Date(AT).toISOString(),
+      bucketMs: 600_000,
+      points,
+    },
+    loading: false,
+    error: "",
+    fetchedAt: AT,
+  });
+  const panel = document.getElementById("history-panel");
+  const charts = document.getElementById("history-charts");
+  assert.equal(panel.dataset.range, "24h");
+  assert.match(document.getElementById("history-status").textContent, /Last 24 hours/);
+  assert.equal(charts.children.length, 4);
+  for (const figure of charts.children) {
+    const host = figure.children.at(-2);
+    assert.match(host.innerHTML, /<svg/);
+    assert.match(host.innerHTML, /history-grid-line/);
+    assert.match(host.innerHTML, /history-line/);
+  }
+  assert.equal(
+    charts.children[0].children[0].children[0].textContent,
+    "Battery charge",
+  );
+});
+
+test("history charts break the line across a sample gap", () => {
+  const from = AT - 24 * 60 * 60 * 1000;
+  const points = [
+    {
+      at: new Date(AT - 20 * 60 * 60 * 1000).toISOString(),
+      batteryPct: 50,
+    },
+    {
+      at: new Date(AT - 20 * 60 * 60 * 1000 + 5 * 60 * 1000).toISOString(),
+      batteryPct: 55,
+    },
+    {
+      at: new Date(AT - 60 * 60 * 1000).toISOString(),
+      batteryPct: 60,
+    },
+    {
+      at: new Date(AT - 55 * 60 * 1000).toISOString(),
+      batteryPct: 65,
+    },
+  ];
+  const document = render(createInitialState(AT), undefined, {}, {
+    range: "24h",
+    data: {
+      range: "24h",
+      from: new Date(from).toISOString(),
+      to: new Date(AT).toISOString(),
+      bucketMs: 600_000,
+      points,
+    },
+    loading: false,
+    error: "",
+    fetchedAt: AT,
+  });
+  const host = document.getElementById("history-charts").children[0].children.at(-2);
+  assert.equal((host.innerHTML.match(/class="history-line"/g) || []).length, 2);
 });
 
 test("climate readout shows temperature and humidity for the active zone", () => {

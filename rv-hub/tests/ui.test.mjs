@@ -96,6 +96,26 @@ test("new control panels are present and the auth dialog is usable", async () =>
   assert.match(html, /Local outbox · never transmitted/);
 });
 
+test("the history panel and local chart assets are wired", async () => {
+  const html = await readFile(join(root, "index.html"), "utf8");
+  const render = await renderSource();
+  const server = await readFile(join(root, "server.mjs"), "utf8");
+  for (const id of [
+    "history-panel",
+    "history-title",
+    "history-status",
+    "history-charts",
+  ]) {
+    assert.match(html, new RegExp(`id="${id}"`), `missing ${id}`);
+  }
+  assert.match(html, /data-history-range="24h"/);
+  assert.match(html, /data-history-range="7d"/);
+  assert.match(render, /renderHistory/);
+  assert.match(server, /\/api\/history/);
+  assert.match(server, /js\/history\.js/);
+  assert.match(server, /js\/render\/history\.js/);
+});
+
 test("the server serves the split model modules", async () => {
   const server = await readFile(join(root, "server.mjs"), "utf8");
   for (const file of [

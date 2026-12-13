@@ -324,6 +324,8 @@ class GuideTests(unittest.TestCase):
                 checklist,
                 session="page-1",
                 revision=2,
+                base_marks={},
+                base_revision=0,
             )
             self.assertEqual(newest["marks"]["steps"], [0, 1])
 
@@ -334,6 +336,8 @@ class GuideTests(unittest.TestCase):
                 checklist,
                 session="page-1",
                 revision=1,
+                base_marks={"steps": [0, 1]},
+                base_revision=newest["revision"],
             )
             self.assertEqual(stale["marks"]["steps"], [0, 1])
             self.assertEqual(
@@ -348,6 +352,8 @@ class GuideTests(unittest.TestCase):
                 checklist,
                 session="page-2",
                 revision=1,
+                base_marks=newest["marks"],
+                base_revision=newest["revision"],
             )
             self.assertEqual(other_page["marks"]["steps"], [0])
 
@@ -360,7 +366,95 @@ class GuideTests(unittest.TestCase):
                         checklist,
                         session="page-1",
                         revision=revision,
+                        base_marks={},
+                        base_revision=0,
                     )
+
+            with self.assertRaisesRegex(GuideError, "base revision"):
+                write_guide_progress(
+                    target,
+                    digest,
+                    {"steps": [0]},
+                    checklist,
+                    session="page-1",
+                    revision=4,
+                    base_marks={},
+                    base_revision=-1,
+                )
+
+            with self.assertRaises(GuideError):
+                write_guide_progress(
+                    target,
+                    digest,
+                    {"steps": [0]},
+                    checklist,
+                    session="page-1",
+                    revision=5,
+                    base_marks={"steps": [999]},
+                    base_revision=0,
+                )
+
+    def test_concurrent_progress_sessions_merge_marks(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            guide = extract_guide(TRANSCRIPT, title="Roof Solar", source="test.txt")
+            target = default_path(root, guide.title)
+            write_guide(guide, target)
+            markdown = target.read_text(encoding="utf-8")
+            checklist = checklist_from_markdown(markdown)
+            digest = guide_fingerprint(checklist)
+
+            first = write_guide_progress(
+                target,
+                digest,
+                {"steps": [0]},
+                checklist,
+                session="tab-a",
+                revision=1,
+                base_marks={},
+                base_revision=0,
+            )
+            self.assertEqual(first["marks"]["steps"], [0])
+            self.assertFalse(first["merged"])
+
+            second = write_guide_progress(
+                target,
+                digest,
+                {"steps": [1]},
+                checklist,
+                session="tab-b",
+                revision=1,
+                base_marks={},
+                base_revision=0,
+            )
+            self.assertEqual(
+                second["marks"]["steps"],
+                [0, 1],
+                "a second tab keeps the first tab's mark",
+            )
+            self.assertEqual(second["revision"], first["revision"] + 1)
+            self.assertTrue(second["merged"])
+
+            third = write_guide_progress(
+                target,
+                digest,
+                {},
+                checklist,
+                session="tab-a",
+                revision=2,
+                base_marks=first["marks"],
+                base_revision=first["revision"],
+            )
+            self.assertEqual(
+                third["marks"]["steps"],
+                [1],
+                "unchecking one item keeps another tab's new item",
+            )
+            self.assertTrue(third["merged"])
+            self.assertEqual(
+                read_guide_progress(target, digest, checklist)["marks"]["steps"],
+                [1],
+            )
 
     def test_list_guides_skips_oversized_files(self):
         with tempfile.TemporaryDirectory() as temp:

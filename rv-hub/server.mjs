@@ -28,17 +28,26 @@ import {
   TELEMETRY_GROUP_KEYS,
   confirmationFor,
   createInitialState,
+  derive,
   normalizeState,
   reduce,
   tick,
   logEvent,
 } from "./js/state.js";
+import {
+  HISTORY_SAMPLE_MS,
+  appendHistorySample,
+  createHistoryPoint,
+  historyResponse,
+  normalizeHistorySamples,
+} from "./js/history.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_HOST = "127.0.0.1";
 const DEFAULT_PORT = 8787;
 const DEFAULT_TICK_MS = 1000;
 const DEFAULT_SAVE_MS = 5000;
+const HISTORY_FLUSH_MS = 5 * 60_000;
 const ADAPTER_STALE_MS = 15_000;
 const DEFAULT_ADAPTER_TIMEOUT_MS = 5_000;
 const MAX_BODY_BYTES = 8 * 1024;
@@ -61,7 +70,9 @@ const STATIC_FILES = new Map([
   ["/js/app/idle.js", { file: "js/app/idle.js", type: "text/javascript; charset=utf-8" }],
   ["/js/adapter.js", { file: "js/adapter.js", type: "text/javascript; charset=utf-8" }],
   ["/js/state.js", { file: "js/state.js", type: "text/javascript; charset=utf-8" }],
+  ["/js/history.js", { file: "js/history.js", type: "text/javascript; charset=utf-8" }],
   ["/js/render.js", { file: "js/render.js", type: "text/javascript; charset=utf-8" }],
+  ["/js/render/history.js", { file: "js/render/history.js", type: "text/javascript; charset=utf-8" }],
   ["/js/render/helpers.js", { file: "js/render/helpers.js", type: "text/javascript; charset=utf-8" }],
   ["/js/render/power.js", { file: "js/render/power.js", type: "text/javascript; charset=utf-8" }],
   ["/js/render/water.js", { file: "js/render/water.js", type: "text/javascript; charset=utf-8" }],
@@ -224,6 +235,10 @@ function commandLedgerFile(dataDir) {
   return resolve(dataDir, "commands.json");
 }
 
+function historyFile(dataDir) {
+  return resolve(dataDir, "history.json");
+}
+
 async function loadCommandLedger(dataDir) {
   const ledger = new Map();
   let raw;
@@ -298,6 +313,30 @@ async function saveState(dataDir, state) {
   await rename(temporary, file);
 }
 
+async function loadHistory(dataDir) {
+  const file = historyFile(dataDir);
+  try {
+    const parsed = JSON.parse(await readFile(file, "utf8"));
+    return normalizeHistorySamples(parsed, Date.now());
+  } catch (error) {
+    if (error && error.code !== "ENOENT") {
+      console.warn(`rv-hub: ignoring unreadable history at ${file}: ${error.message}`);
+    }
+    return [];
+  }
+}
+
+async function saveHistory(dataDir, samples) {
+  await mkdir(dataDir, { recursive: true });
+  const file = historyFile(dataDir);
+  const temporary = `${file}.${process.pid}.tmp`;
+  await writeFile(temporary, `${JSON.stringify({ version: 1, samples })}\n`, {
+    encoding: "utf8",
+    mode: 0o600,
+  });
+  await rename(temporary, file);
+}
+
 async function serveStatic(req, res, pathname) {
   const entry = STATIC_FILES.get(pathname);
   if (!entry) return sendError(res, 404, "not found");
@@ -325,6 +364,7 @@ export async function createHub({
   tickMs = DEFAULT_TICK_MS,
   saveMs = DEFAULT_SAVE_MS,
   adapterTimeoutMs = DEFAULT_ADAPTER_TIMEOUT_MS,
+  historySampleMs = HISTORY_SAMPLE_MS,
   authToken = process.env.RV_HUB_TOKEN ?? null,
   authPin = process.env.RV_HUB_PIN ?? null,
   publicOrigin = process.env.RV_HUB_PUBLIC_ORIGIN ?? null,
@@ -337,6 +377,9 @@ export async function createHub({
   assertAdapter(adapter);
   if (!Number.isFinite(adapterTimeoutMs) || adapterTimeoutMs <= 0) {
     throw new AdapterError("adapterTimeoutMs must be a positive number");
+  }
+  if (!Number.isFinite(historySampleMs) || historySampleMs <= 0) {
+    throw new Error("historySampleMs must be a positive number");
   }
   const authCredential = normalizeAuthCredential({ authToken, authPin });
   const allowedPublicOrigin = parsePublicOrigin(publicOrigin);
@@ -389,6 +432,12 @@ export async function createHub({
     return false;
   };
   let state = await loadState(dataDir);
+  let historySamples = await loadHistory(dataDir);
+  let historyDirty = false;
+  let lastHistorySampleAt = historySamples.length
+    ? Date.parse(historySamples.at(-1).at)
+    : 0;
+  let lastHistorySaveAt = 0;
   let dirty = false;
   let lastSave = Date.now();
   let closed = false;
@@ -398,6 +447,37 @@ export async function createHub({
   let adapterError = simulated ? null : "waiting for first telemetry";
   let adapterGroups = [];
   const seenRequests = await loadCommandLedger(dataDir);
+
+  const persistHistory = async () => {
+    if (!historyDirty) return true;
+    try {
+      await saveHistory(dataDir, historySamples);
+      historyDirty = false;
+      lastHistorySaveAt = Date.now();
+      return true;
+    } catch (error) {
+      console.error("rv-hub history save failed:", error);
+      return false;
+    }
+  };
+
+  const recordHistory = async (now, { force = false } = {}) => {
+    // A hardware history must not record defaults or stale readings while the
+    // adapter is down or still filling in its telemetry groups.
+    if (!simulated && (adapterIsStale() || !adapterIsComplete())) return false;
+    if (!force && now - lastHistorySampleAt < historySampleMs) return false;
+    const point = createHistoryPoint(state, derive(state), now);
+    if (!point) return false;
+    historySamples = appendHistorySample(historySamples, point, { now });
+    lastHistorySampleAt = now;
+    historyDirty = true;
+    // Rewriting a full week of samples every minute wears flash. Keep the
+    // in-memory history exact and flush it at most every five minutes.
+    if (force || Date.now() - lastHistorySaveAt >= HISTORY_FLUSH_MS) {
+      await persistHistory();
+    }
+    return true;
+  };
 
   const rememberRequest = async (requestId, status) => {
     if (!requestId) return;
@@ -451,6 +531,10 @@ export async function createHub({
     );
     dirty = true;
   }
+
+  // Seed the demo charts immediately. In hardware mode the first point waits
+  // for a fresh, complete telemetry read in the tick loop.
+  if (simulated) await recordHistory(Date.now(), { force: true });
 
   // Every state mutation (HTTP command, adapter write and tick) runs through
   // this queue. Without it, two requests that both await a slow adapter can
@@ -527,6 +611,19 @@ export async function createHub({
           if (method !== "GET" && method !== "HEAD") return sendError(res, 405, "method not allowed");
           if (!authGate(req, res)) return;
           return sendJson(res, 200, state);
+        }
+
+        if (pathname === "/api/history") {
+          if (method !== "GET" && method !== "HEAD") return sendError(res, 405, "method not allowed");
+          if (!authGate(req, res)) return;
+          const range = url.searchParams.get("range") || "24h";
+          const payload = historyResponse(historySamples, range, Date.now(), {
+            sampleMs: historySampleMs,
+          });
+          if (!payload) {
+            return sendError(res, 400, "range must be 24h or 7d");
+          }
+          return sendJson(res, 200, payload);
         }
 
         if (pathname === "/api/action") {
@@ -715,6 +812,7 @@ export async function createHub({
           }
         }
         dirty = true;
+        await recordHistory(now);
         if (Date.now() - lastSave >= saveMs) {
           await persist().catch((error) => console.error("rv-hub save failed:", error));
         }
@@ -737,7 +835,13 @@ export async function createHub({
     let closeSucceeded = true;
     if (timer) clearInterval(timer);
     await mutationQueue.catch(() => {});
-    await persist();
+    try {
+      await persist();
+    } catch (error) {
+      closeSucceeded = false;
+      console.error("rv-hub state save failed on close:", error);
+    }
+    if (!(await persistHistory())) closeSucceeded = false;
     await new Promise((resolveClose) => {
       if (!server.listening) return resolveClose();
       server.close(() => resolveClose());

@@ -1,5 +1,10 @@
 // Hub client: HTTP requests, auth failure handling and telemetry state.
 import { normalizeState } from "../state.js";
+import {
+  HISTORY_FIELDS,
+  HISTORY_RANGES,
+  HISTORY_SAMPLE_MS,
+} from "../history.js";
 import { normalizeTelemetry, unavailableTelemetry } from "../telemetry.js";
 import {
   blockOrigin,
@@ -15,6 +20,8 @@ import {
 } from "./runtime.js";
 
 const SERVER_TIMEOUT_MS = 2500;
+export const HISTORY_REFRESH_MS = HISTORY_SAMPLE_MS;
+let historyRequestId = 0;
 
 export async function request(path, options = {}) {
   const credential = readAccessCredential();
@@ -64,6 +71,88 @@ function handleAuthFailure(error) {
 
 function adoptTelemetry(value) {
   hub.telemetry = normalizeTelemetry(value) || unavailableTelemetry();
+}
+
+function validHistoryPayload(value, range) {
+  if (!value || typeof value !== "object") return false;
+  if (!HISTORY_RANGES[range] || value.range !== range) return false;
+  if (typeof value.from !== "string" || !Number.isFinite(Date.parse(value.from))) {
+    return false;
+  }
+  if (typeof value.to !== "string" || !Number.isFinite(Date.parse(value.to))) {
+    return false;
+  }
+  if (!Array.isArray(value.points)) return false;
+  return value.points.every(
+    (point) =>
+      point &&
+      typeof point === "object" &&
+      typeof point.at === "string" &&
+      Number.isFinite(Date.parse(point.at)) &&
+      HISTORY_FIELDS.every((key) => Number.isFinite(point[key])),
+  );
+}
+
+export async function loadHistory(range = hub.history.range, { silent = false } = {}) {
+  if (!HISTORY_RANGES[range]) return false;
+  if (hub.transport !== "server") {
+    hub.history = { ...hub.history, range, loading: false };
+    render();
+    return false;
+  }
+  const epoch = hub.lockEpoch;
+  const requestId = ++historyRequestId;
+  const changed = range !== hub.history.range;
+  hub.history = {
+    ...hub.history,
+    range,
+    data: changed ? null : hub.history.data,
+    loading: !silent,
+    error: "",
+    lastAttemptAt: Date.now(),
+  };
+  if (!silent) render();
+  try {
+    const data = await request(`/api/history?range=${encodeURIComponent(range)}`);
+    if (
+      epoch !== hub.lockEpoch ||
+      requestId !== historyRequestId ||
+      hub.transport !== "server"
+    ) {
+      return false;
+    }
+    if (!validHistoryPayload(data, range)) {
+      throw new Error("History response was not valid");
+    }
+    hub.history = {
+      range,
+      data,
+      loading: false,
+      error: "",
+      fetchedAt: Date.now(),
+      lastAttemptAt: Date.now(),
+    };
+    render();
+    return true;
+  } catch (error) {
+    if (epoch !== hub.lockEpoch || requestId !== historyRequestId) return false;
+    if (error && (error.status === 401 || error.status === 429)) {
+      handleAuthFailure(error);
+      return false;
+    }
+    if (error && error.status === 403) {
+      blockOrigin();
+      return false;
+    }
+    hub.history = {
+      ...hub.history,
+      range,
+      loading: false,
+      error: error instanceof Error ? error.message : "History unavailable",
+    };
+    render();
+    return false;
+  }
 }
 
 export async function refreshHealth() {
@@ -120,6 +209,7 @@ export function goLocal(note = "Hub server unavailable — local demo") {
   hub.transport = "local";
   hub.connectionNote = note;
   resetTelemetry();
+  hub.history = { ...hub.history, loading: false };
   hub.state = normalizeState(hub.state);
   saveLocal();
   render();

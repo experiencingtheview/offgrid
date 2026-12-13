@@ -2,7 +2,7 @@
 import { SETTING_FIELDS } from "../state.js";
 import { $ } from "../dom.js";
 import { closeSettings, handleAction } from "./actions.js";
-import { connectServer } from "./client.js";
+import { connectServer, loadHistory } from "./client.js";
 import { dispatch } from "./dispatch.js";
 import {
   hub,
@@ -33,6 +33,12 @@ export function installEventHandlers() {
     const climateButton = event.target.closest("[data-climate]");
     if (climateButton) {
       void dispatch({ type: "setClimateMode", mode: climateButton.dataset.climate });
+      return;
+    }
+    const historyButton = event.target.closest("[data-history-range]");
+    if (historyButton) {
+      const range = historyButton.dataset.historyRange;
+      if (range !== hub.history.range) void loadHistory(range);
       return;
     }
     const securityButton = event.target.closest("[data-security]");
@@ -81,6 +87,7 @@ export function installEventHandlers() {
       if (ok) {
         if (input) input.value = "";
         resumeSession();
+        void loadHistory();
         render();
       } else if (error) {
         error.textContent =

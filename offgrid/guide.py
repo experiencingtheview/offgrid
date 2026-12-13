@@ -935,7 +935,7 @@ def read_guide_progress(
     must also match the supplied checklist.
     """
 
-    empty = {"marks": _empty_marks(), "updated_at": ""}
+    empty = {"marks": _empty_marks(), "updated_at": "", "revision": 0}
     if guide_fingerprint(checklist) != str(sha256 or "").lower():
         return empty
     path = progress_path(guide_path)
@@ -953,16 +953,20 @@ def read_guide_progress(
     if str(payload.get("sha256") or "").lower() != str(sha256 or "").lower():
         return empty
     updated_at = payload.get("updated_at")
+    revision = payload.get("revision")
+    if isinstance(revision, bool) or not isinstance(revision, int) or revision < 0:
+        revision = 0
     return {
         "marks": normalize_guide_marks(
             payload.get("marks"), checklist, strict=False
         ),
         "updated_at": updated_at if isinstance(updated_at, str) else "",
+        "revision": revision,
     }
 
 
-def _progress_revision(path: Path) -> Tuple[str, int]:
-    '''Return the stored save session and revision, or empty values.'''
+def _progress_page_revision(path: Path) -> Tuple[str, int]:
+    """Return the stored page session and that page's last accepted revision."""
 
     try:
         if path.is_symlink():
@@ -976,7 +980,7 @@ def _progress_revision(path: Path) -> Tuple[str, int]:
     if not isinstance(payload, dict) or payload.get("version") != 1:
         return "", 0
     session = payload.get("session")
-    revision = payload.get("revision")
+    revision = payload.get("page_revision")
     if (
         isinstance(session, str)
         and isinstance(revision, int)
@@ -987,6 +991,23 @@ def _progress_revision(path: Path) -> Tuple[str, int]:
     return "", 0
 
 
+def _merge_guide_marks(
+    current: Dict[str, Any], base: Dict[str, Any], incoming: Dict[str, Any]
+) -> Dict[str, List[int]]:
+    """Apply the changes from base to incoming onto the current marks."""
+
+    merged: Dict[str, List[int]] = {}
+    for group in PROGRESS_GROUPS:
+        current_values = set(current.get(group) or [])
+        base_values = set(base.get(group) or [])
+        incoming_values = set(incoming.get(group) or [])
+        values = (current_values - (base_values - incoming_values)) | (
+            incoming_values - base_values
+        )
+        merged[group] = sorted(values)
+    return merged
+
+
 def write_guide_progress(
     guide_path: Path,
     sha256: str,
@@ -995,6 +1016,8 @@ def write_guide_progress(
     *,
     session: str = "",
     revision: int = 0,
+    base_marks: Any = None,
+    base_revision: int = 0,
     now: Optional[datetime] = None,
 ) -> Dict[str, Any]:
     """Write a small, atomic progress file beside the Markdown guide.
@@ -1002,6 +1025,10 @@ def write_guide_progress(
     A save may carry a page session and a revision.  When the session matches
     the stored file, an older revision is ignored, so a page-hide flush cannot
     be overwritten by an earlier request that finishes later.
+
+    A save can also carry the marks and file revision it started from.  If
+    another tab or device saved first, only this save's added and removed
+    checks are applied to the latest marks.  That keeps both tabs' checks.
     """
 
     target = Path(guide_path)
@@ -1018,16 +1045,33 @@ def write_guide_progress(
     if digest != guide_fingerprint(checklist):
         raise GuideError("the guide changed; reopen it before saving marks")
     normalized = normalize_guide_marks(marks, checklist, strict=True)
+    base = None
+    if base_marks is not None:
+        if (
+            isinstance(base_revision, bool)
+            or not isinstance(base_revision, int)
+            or base_revision < 0
+        ):
+            raise GuideError("guide base revision is not valid")
+        base = normalize_guide_marks(base_marks, checklist, strict=True)
     path = progress_path(target)
     if session:
-        stored_session, stored_revision = _progress_revision(path)
+        stored_session, stored_revision = _progress_page_revision(path)
         if stored_session == session and revision <= stored_revision:
             current = read_guide_progress(target, digest, checklist)
             return {
                 "marks": current["marks"],
                 "updated_at": current["updated_at"],
+                "revision": current["revision"],
+                "merged": False,
                 "file": path.name,
             }
+    current = read_guide_progress(target, digest, checklist)
+    merged = base is not None and current["revision"] > base_revision
+    next_marks = normalized
+    if merged:
+        next_marks = _merge_guide_marks(current["marks"], base, normalized)
+    next_revision = current["revision"] + 1
     stamp = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     updated_at = stamp.isoformat(timespec="seconds").replace("+00:00", "Z")
     payload = {
@@ -1036,8 +1080,9 @@ def write_guide_progress(
         "sha256": digest,
         "updated_at": updated_at,
         "session": session,
-        "revision": revision,
-        "marks": normalized,
+        "revision": next_revision,
+        "page_revision": revision,
+        "marks": next_marks,
     }
     text = json.dumps(
         payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
@@ -1045,7 +1090,13 @@ def write_guide_progress(
     if len(text.encode("utf-8")) > MAX_PROGRESS_BYTES:
         raise GuideError("checklist marks are too large")
     write_private_text(path, text)
-    return {"marks": normalized, "updated_at": updated_at, "file": path.name}
+    return {
+        "marks": next_marks,
+        "updated_at": updated_at,
+        "revision": next_revision,
+        "merged": merged,
+        "file": path.name,
+    }
 
 
 def write_guide(guide: Guide, target: Path, *, force: bool = False) -> Path:

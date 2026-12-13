@@ -2349,6 +2349,7 @@
   const guideSaveQueued = new Map();
   const guideSaveLatest = new Map();
   const guideSaveRevision = new Map();
+  const guideProgressBase = new Map();
   const guideSaveSession =
     "page-" +
     Date.now().toString(36) +
@@ -2438,6 +2439,54 @@
     note.classList.toggle("offgrid-guides-progress-error", Boolean(isError));
   };
 
+  const copyGuideMarks = (marks) => {
+    const copy = {};
+    for (const group of ["checks", "warnings", "parts", "tools", "steps"]) {
+      copy[group] = Array.isArray(marks && marks[group])
+        ? marks[group].slice()
+        : [];
+    }
+    return copy;
+  };
+
+  const guideMarksEqual = (left, right) => {
+    for (const group of ["checks", "warnings", "parts", "tools", "steps"]) {
+      const a = Array.isArray(left && left[group]) ? left[group].slice().sort() : [];
+      const b = Array.isArray(right && right[group])
+        ? right[group].slice().sort()
+        : [];
+      if (a.length !== b.length || a.some((value, index) => value !== b[index])) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  const applyGuideMarks = (marks) => {
+    if (!guidesResult || typeof guidesResult.querySelectorAll !== "function") {
+      return;
+    }
+    for (const box of guidesResult.querySelectorAll("input[data-guide-group]")) {
+      const group = box.getAttribute("data-guide-group") || "";
+      const index = Number(box.getAttribute("data-guide-index"));
+      box.checked = Boolean(
+        Array.isArray(marks && marks[group]) && marks[group].includes(index)
+      );
+    }
+  };
+
+  const rememberGuideBaseline = (guide, progress) => {
+    const marks =
+      progress && progress.marks && typeof progress.marks === "object"
+        ? progress.marks
+        : {};
+    const revision = Number(progress && progress.revision);
+    guideProgressBase.set(guide.relative_path, {
+      marks: copyGuideMarks(marks),
+      revision: Number.isFinite(revision) && revision > 0 ? revision : 0,
+    });
+  };
+
   const saveGuideMarks = () => {
     const guide = activeGuide;
     if (
@@ -2449,11 +2498,14 @@
       return;
     }
     const path = guide.relative_path;
+    const base = guideProgressBase.get(path) || { marks: {}, revision: 0 };
     const revision = (guideSaveRevision.get(path) || 0) + 1;
     guideSaveRevision.set(path, revision);
     guideSaveLatest.set(path, {
       guide: guide,
       marks: collectGuideMarks(),
+      baseMarks: copyGuideMarks(base.marks),
+      baseRevision: base.revision || 0,
       session: guideSaveSession,
       revision: revision,
     });
@@ -2465,7 +2517,7 @@
       guideSaveQueued.set(path, false);
       if (!pending) return;
       try {
-        await postJson(
+        const saved = await postJson(
           "/v1/offgrid/guides/progress",
           {
             path: pending.guide.relative_path,
@@ -2473,15 +2525,38 @@
             generation: pending.guide.generation,
             session: pending.session,
             revision: pending.revision,
+            base_marks: pending.baseMarks,
+            base_revision: pending.baseRevision,
             marks: pending.marks,
           },
           { keepalive: true },
         );
-        if (
-          activeGuide &&
-          activeGuide.relative_path === pending.guide.relative_path
-        ) {
-          setGuideProgressNote(guideProgressNote(), false);
+        if (guideSaveRevision.get(path) === pending.revision) {
+          const savedMarks =
+            saved && saved.marks && typeof saved.marks === "object"
+              ? saved.marks
+              : pending.marks;
+          const savedRevision = Number(saved && saved.revision);
+          const wasMerged = Boolean(saved && saved.merged);
+          guideProgressBase.set(path, {
+            marks: copyGuideMarks(savedMarks),
+            revision:
+              Number.isFinite(savedRevision) && savedRevision > 0
+                ? savedRevision
+                : 0,
+          });
+          if (
+            activeGuide &&
+            activeGuide.relative_path === pending.guide.relative_path
+          ) {
+            applyGuideMarks(savedMarks);
+            setGuideProgressNote(
+              wasMerged || !guideMarksEqual(savedMarks, pending.marks)
+                ? "Marks saved. Marks from another tab were merged."
+                : guideProgressNote(),
+              false
+            );
+          }
         }
       } catch (error) {
         if (
@@ -2511,6 +2586,8 @@
           generation: item.guide.generation,
           session: item.session,
           revision: item.revision,
+          base_marks: item.baseMarks,
+          base_revision: item.baseRevision,
           marks: item.marks,
         },
         { keepalive: true },
@@ -2587,11 +2664,10 @@
       progress && progress.marks && typeof progress.marks === "object"
         ? progress.marks
         : {};
+    rememberGuideBaseline(guide, progress);
+    applyGuideMarks(marks);
     if (typeof guidesResult.querySelectorAll === "function") {
       for (const box of guidesResult.querySelectorAll("input[data-guide-group]")) {
-        const group = box.getAttribute("data-guide-group") || "";
-        const index = Number(box.getAttribute("data-guide-index"));
-        box.checked = Boolean(Array.isArray(marks[group]) && marks[group].includes(index));
         if (typeof box.addEventListener === "function") {
           box.addEventListener("change", saveGuideMarks);
         }

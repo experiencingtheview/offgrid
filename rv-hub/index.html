@@ -414,6 +414,22 @@
             <p class="inline-note">These are independent safety sensors. The hub cannot silence or reset them; keep physical alarms and emergency communications installed.</p>
           </section>
 
+          <section class="panel history-panel" id="history-panel" data-range="24h" aria-labelledby="history-title">
+            <div class="panel-heading">
+              <div>
+                <p class="eyebrow">Stored on this hub</p>
+                <h2 id="history-title">History</h2>
+              </div>
+              <div class="segmented compact" role="group" aria-label="History range">
+                <button type="button" class="segment" data-history-range="24h" aria-pressed="true">24 hours</button>
+                <button type="button" class="segment" data-history-range="7d" aria-pressed="false">7 days</button>
+              </div>
+            </div>
+            <p id="history-status" class="history-status" role="status" aria-live="polite">History is available when the hub server is connected.</p>
+            <div id="history-charts" class="history-chart-grid"></div>
+            <p class="history-note">One sample each minute. Up to seven days stay on this hub. Values are unverified telemetry.</p>
+          </section>
+
           <section class="panel events-panel" aria-labelledby="events-title">
             <div class="panel-heading">
               <div>
