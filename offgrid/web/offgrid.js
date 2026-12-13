@@ -2348,6 +2348,12 @@
   let guideSaveQueue = Promise.resolve();
   const guideSaveQueued = new Map();
   const guideSaveLatest = new Map();
+  const guideSaveRevision = new Map();
+  const guideSaveSession =
+    "page-" +
+    Date.now().toString(36) +
+    "-" +
+    Math.random().toString(36).slice(2);
 
   const readLastGuide = () => {
     try {
@@ -2443,7 +2449,14 @@
       return;
     }
     const path = guide.relative_path;
-    guideSaveLatest.set(path, { guide: guide, marks: collectGuideMarks() });
+    const revision = (guideSaveRevision.get(path) || 0) + 1;
+    guideSaveRevision.set(path, revision);
+    guideSaveLatest.set(path, {
+      guide: guide,
+      marks: collectGuideMarks(),
+      session: guideSaveSession,
+      revision: revision,
+    });
     if (guideSaveQueued.get(path)) return;
     guideSaveQueued.set(path, true);
     guideSaveQueue = guideSaveQueue.then(async () => {
@@ -2458,6 +2471,8 @@
             path: pending.guide.relative_path,
             sha256: pending.guide.sha256,
             generation: pending.guide.generation,
+            session: pending.session,
+            revision: pending.revision,
             marks: pending.marks,
           },
           { keepalive: true },
@@ -2494,6 +2509,8 @@
           path: item.guide.relative_path,
           sha256: item.guide.sha256,
           generation: item.guide.generation,
+          session: item.session,
+          revision: item.revision,
           marks: item.marks,
         },
         { keepalive: true },
