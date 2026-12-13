@@ -457,6 +457,8 @@ class StudioRunner:
         self._phone_gateway: Optional[PhoneGateway] = None
         self._phone_lock = threading.Lock()
         self._training_lock = threading.Lock()
+        self._guide_locks: Dict[str, threading.Lock] = {}
+        self._guide_locks_lock = threading.Lock()
         self._session = SessionLog(workspace.root, config.session_dir)
         self.custom_agents, self.warnings = load_custom_agents(
             Path(workspace.root)
@@ -671,7 +673,18 @@ class StudioRunner:
         try:
             guide = extract_guide(text, title=title, source=path.name)
             target = self.workspace.resolve(str(default_path(root, guide.title)))
-            target = write_guide(guide, target, force=body.get("force") is True)
+            with self._guide_lock(target):
+                target = write_guide(
+                    guide, target, force=body.get("force") is True
+                )
+                result = guide.as_dict()
+                try:
+                    data = target.read_bytes()
+                    generation = guide_generation(target)
+                except OSError as exc:
+                    raise StudioError(
+                        f"guide was saved but could not be checked: {exc}"
+                    ) from None
         except WorkspaceError as exc:
             raise StudioError(str(exc)) from None
         except GuideError as exc:
@@ -682,12 +695,6 @@ class StudioRunner:
             raise StudioError(message) from None
         except OSError as exc:
             raise StudioError(str(exc)) from None
-        result = guide.as_dict()
-        try:
-            data = target.read_bytes()
-            generation = guide_generation(target)
-        except OSError as exc:
-            raise StudioError(f"guide was saved but could not be checked: {exc}") from None
         checklist = checklist_from_markdown(
             data.decode("utf-8", errors="replace"), target.stem
         )
@@ -699,6 +706,15 @@ class StudioRunner:
         result["sha256"] = guide_fingerprint(checklist)
         result["generation"] = generation
         return result
+
+    def _guide_lock(self, path: Path) -> threading.Lock:
+        key = str(Path(path).resolve())
+        with self._guide_locks_lock:
+            lock = self._guide_locks.get(key)
+            if lock is None:
+                lock = threading.Lock()
+                self._guide_locks[key] = lock
+            return lock
 
     def _saved_guide(self, rel_path: Any) -> Tuple[Path, Path]:
         value = str(rel_path or "").strip()
@@ -751,6 +767,14 @@ class StudioRunner:
     def guide_progress(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         body = payload if isinstance(payload, dict) else {}
         root, path = self._saved_guide(body.get("path"))
+        with self._guide_lock(path):
+            result = self._guide_progress_locked(path, body)
+        result["relative_path"] = path.relative_to(root).as_posix()
+        return result
+
+    def _guide_progress_locked(
+        self, path: Path, body: Dict[str, Any]
+    ) -> Dict[str, Any]:
         try:
             stat = path.stat()
             if stat.st_size > MAX_GUIDE_BYTES:
@@ -771,15 +795,18 @@ class StudioRunner:
         if supplied != digest:
             raise StudioError("the guide changed; reopen it before saving marks")
         try:
-            result = write_guide_progress(
-                path, digest, body.get("marks"), checklist
+            return write_guide_progress(
+                path,
+                digest,
+                body.get("marks"),
+                checklist,
+                session=body.get("session") or "",
+                revision=body.get("revision", 0),
             )
         except GuideError as exc:
             raise StudioError(str(exc)) from None
         except OSError as exc:
             raise StudioError(f"could not save guide marks: {exc}") from None
-        result["relative_path"] = path.relative_to(root).as_posix()
-        return result
 
     # -- training --------------------------------------------------------
     def _training_pending(self) -> List[Dict[str, Any]]:

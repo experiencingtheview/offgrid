@@ -270,7 +270,8 @@ path inside the workspace, choose an optional name, and select **Build
 checklist**. The panel shows the draft and lists saved guides. Click a saved
 draft to open it. Check marks save in a small `<guide>.progress.json` file
 beside the Markdown, so they survive a browser reset and travel with the guide
-when you copy both files to another device. It calls the same local parser as
+when you copy both files to another device. A pending save finishes when you
+close or hide the page. It calls the same local parser as
 the CLI, so it needs no
 model or network and does not replace an existing guide unless you tick the
 replace box.

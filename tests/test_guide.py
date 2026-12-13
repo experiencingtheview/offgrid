@@ -307,6 +307,61 @@ class GuideTests(unittest.TestCase):
             opened = read_guide_progress(target, digest, checklist)
             self.assertTrue(all(not values for values in opened["marks"].values()))
 
+    def test_older_progress_revision_cannot_overwrite_a_newer_save(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            guide = extract_guide(TRANSCRIPT, title="Roof Solar", source="test.txt")
+            target = default_path(root, guide.title)
+            write_guide(guide, target)
+            markdown = target.read_text(encoding="utf-8")
+            checklist = checklist_from_markdown(markdown)
+            digest = guide_fingerprint(checklist)
+
+            newest = write_guide_progress(
+                target,
+                digest,
+                {"steps": [0, 1]},
+                checklist,
+                session="page-1",
+                revision=2,
+            )
+            self.assertEqual(newest["marks"]["steps"], [0, 1])
+
+            stale = write_guide_progress(
+                target,
+                digest,
+                {"steps": [0]},
+                checklist,
+                session="page-1",
+                revision=1,
+            )
+            self.assertEqual(stale["marks"]["steps"], [0, 1])
+            self.assertEqual(
+                read_guide_progress(target, digest, checklist)["marks"]["steps"],
+                [0, 1],
+            )
+
+            other_page = write_guide_progress(
+                target,
+                digest,
+                {"steps": [0]},
+                checklist,
+                session="page-2",
+                revision=1,
+            )
+            self.assertEqual(other_page["marks"]["steps"], [0])
+
+            for revision in (-1, True, "2"):
+                with self.assertRaises(GuideError):
+                    write_guide_progress(
+                        target,
+                        digest,
+                        {"steps": [0]},
+                        checklist,
+                        session="page-1",
+                        revision=revision,
+                    )
+
     def test_list_guides_skips_oversized_files(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

@@ -961,25 +961,73 @@ def read_guide_progress(
     }
 
 
+def _progress_revision(path: Path) -> Tuple[str, int]:
+    '''Return the stored save session and revision, or empty values.'''
+
+    try:
+        if path.is_symlink():
+            return "", 0
+        stat = path.stat()
+        if not path.is_file() or stat.st_size > MAX_PROGRESS_BYTES:
+            return "", 0
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeError, RecursionError):
+        return "", 0
+    if not isinstance(payload, dict) or payload.get("version") != 1:
+        return "", 0
+    session = payload.get("session")
+    revision = payload.get("revision")
+    if (
+        isinstance(session, str)
+        and isinstance(revision, int)
+        and not isinstance(revision, bool)
+        and revision >= 0
+    ):
+        return session, revision
+    return "", 0
+
+
 def write_guide_progress(
     guide_path: Path,
     sha256: str,
     marks: Any,
     checklist: Dict[str, Any],
     *,
+    session: str = "",
+    revision: int = 0,
     now: Optional[datetime] = None,
 ) -> Dict[str, Any]:
-    """Write a small, atomic progress file beside the Markdown guide."""
+    """Write a small, atomic progress file beside the Markdown guide.
+
+    A save may carry a page session and a revision.  When the session matches
+    the stored file, an older revision is ignored, so a page-hide flush cannot
+    be overwritten by an earlier request that finishes later.
+    """
 
     target = Path(guide_path)
     if target.suffix.lower() != ".md":
         raise GuideError("progress needs a Markdown guide")
+    session = str(session or "")
+    if len(session) > 128:
+        raise GuideError("progress session is too long")
+    if isinstance(revision, bool) or not isinstance(revision, int) or revision < 0:
+        raise GuideError("progress revision is not valid")
     digest = str(sha256 or "").strip().lower()
     if not re.fullmatch(r"[0-9a-f]{64}", digest):
         raise GuideError("guide fingerprint is not valid")
     if digest != guide_fingerprint(checklist):
         raise GuideError("the guide changed; reopen it before saving marks")
     normalized = normalize_guide_marks(marks, checklist, strict=True)
+    path = progress_path(target)
+    if session:
+        stored_session, stored_revision = _progress_revision(path)
+        if stored_session == session and revision <= stored_revision:
+            current = read_guide_progress(target, digest, checklist)
+            return {
+                "marks": current["marks"],
+                "updated_at": current["updated_at"],
+                "file": path.name,
+            }
     stamp = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     updated_at = stamp.isoformat(timespec="seconds").replace("+00:00", "Z")
     payload = {
@@ -987,6 +1035,8 @@ def write_guide_progress(
         "guide": target.name,
         "sha256": digest,
         "updated_at": updated_at,
+        "session": session,
+        "revision": revision,
         "marks": normalized,
     }
     text = json.dumps(
@@ -994,7 +1044,6 @@ def write_guide_progress(
     ) + "\n"
     if len(text.encode("utf-8")) > MAX_PROGRESS_BYTES:
         raise GuideError("checklist marks are too large")
-    path = progress_path(target)
     write_private_text(path, text)
     return {"marks": normalized, "updated_at": updated_at, "file": path.name}
 

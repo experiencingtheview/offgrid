@@ -1302,6 +1302,48 @@ class StudioGuideTests(unittest.TestCase):
         self.assertEqual(status, 400, body)
         self.assertFalse(path.exists(), "an old save cannot restore marks")
 
+    def test_an_older_guide_save_cannot_overwrite_a_newer_one(self):
+        self._transcript()
+        guide = json.loads(
+            request(
+                self.port,
+                "/v1/offgrid/guides",
+                "POST",
+                {"file": "roof-vent-tutorial.txt"},
+            )[2]
+        )
+
+        def save(session, revision, marks):
+            status, _, body = request(
+                self.port,
+                "/v1/offgrid/guides/progress",
+                "POST",
+                {
+                    "path": guide["relative_path"],
+                    "sha256": guide["sha256"],
+                    "generation": guide["generation"],
+                    "session": session,
+                    "revision": revision,
+                    "marks": marks,
+                },
+            )
+            self.assertEqual(status, 200, body)
+            return json.loads(body)
+
+        save("page-1", 2, {"steps": [0, 1]})
+        stale = save("page-1", 1, {"steps": [0]})
+        self.assertEqual(stale["marks"]["steps"], [0, 1])
+        opened = json.loads(
+            request(
+                self.port,
+                "/v1/offgrid/guides/content?path=" + guide["relative_path"],
+            )[2]
+        )
+        self.assertEqual(opened["progress"]["marks"]["steps"], [0, 1])
+
+        other_page = save("page-2", 1, {"steps": [0]})
+        self.assertEqual(other_page["marks"]["steps"], [0])
+
     def test_guide_marks_travel_to_a_fresh_workspace(self):
         self._transcript()
         guide = json.loads(
