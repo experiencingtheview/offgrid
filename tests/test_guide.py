@@ -163,7 +163,7 @@ class GuideTests(unittest.TestCase):
         self.assertIn("low-voltage", reasons)
         self.assertIn("flame", reasons)
         self.assertIn("ground", reasons)
-        self.assertIn("larger breaker", reasons)
+        self.assertIn("larger or higher-rated", reasons)
         text = guide.markdown()
         self.assertIn("## Unsafe instructions found", text)
         self.assertIn("Do not follow these", text)
@@ -179,10 +179,35 @@ class GuideTests(unittest.TestCase):
             "Make sure you never bypass the fuse.\n"
             "You must not remove the ground wire.\n"
             "Warning: You should never backfeed the panel.\n"
+            "Bypassing the fuse is dangerous.\n"
+            "Backfeeding is dangerous.\n"
+            "Cutting the ground wire is dangerous.\n"
         )
         self.assertEqual(guide.unsafe, ())
         self.assertEqual(guide.steps, ())
-        self.assertEqual(len(guide.warnings), 6)
+        self.assertEqual(len(guide.warnings), 9)
+
+    def test_inflected_and_panel_hazards_are_flagged(self):
+        guide = extract_guide(
+            """1. Wiring it without a fuse.
+2. Cutting the ground wire.
+3. Removing the ground.
+4. Increasing the breaker size.
+5. Use a fuse with a higher rating.
+6. Connect the generator to the house panel.
+7. Connect the generator to the house panel with a transfer switch.
+"""
+        )
+        self.assertEqual(len(guide.unsafe), 6)
+        self.assertEqual(
+            guide.steps,
+            ("Connect the generator to the house panel with a transfer switch.",),
+        )
+        reasons = " ".join(reason for _, items in guide.unsafe for reason in items)
+        self.assertIn("no overload protection", reasons)
+        self.assertIn("safety path", reasons)
+        self.assertIn("larger or higher-rated", reasons)
+        self.assertIn("without a transfer switch", reasons)
 
     def test_warning_list_is_not_silently_capped(self):
         many = "\n".join(

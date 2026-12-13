@@ -95,7 +95,8 @@ UNSAFE_PATTERNS: Tuple[Tuple[re.Pattern, str], ...] = (
     ),
     (
         re.compile(
-            r"\b(?:wire|connect|run|install|use|put)\w*\b.{0,40}"
+            r"\b(?:wire|wiring|connect|connecting|run|running|install|installing|"
+            r"use|using|put|putting)\b.{0,40}"
             r"\b(?:without|no)\s+(?:a\s+|the\s+)?(?:fuse|breaker|gfci)\b",
             re.IGNORECASE,
         ),
@@ -124,7 +125,8 @@ UNSAFE_PATTERNS: Tuple[Tuple[re.Pattern, str], ...] = (
     ),
     (
         re.compile(
-            r"\b(?:bypass|by-pass|jump(?:er)?|disable|defeat)\b.{0,50}"
+            r"\b(?:bypass(?:ing|ed)?|by-pass(?:ing|ed)?|jump(?:er|ing|ed)?|"
+            r"disabl(?:e|ing|ed)|defeat(?:ing|ed)?)\b.{0,50}"
             r"\b(?:fuse|breaker|gfci|interlock|safety|ground|relay|bms|"
             r"battery management|alarm|lvd|low[- ]voltage disconnect)\b",
             re.IGNORECASE,
@@ -176,19 +178,40 @@ UNSAFE_PATTERNS: Tuple[Tuple[re.Pattern, str], ...] = (
     ),
     (
         re.compile(
-            r"\b(?:cut|remove|disconnect)\b.{0,30}\bground(?:ing)?\b",
+            r"\b(?:cut(?:ting)?|remov(?:e|ing|ed)|disconnect(?:ing|ed)?)\b"
+            r".{0,30}\bground(?:ing)?\b",
             re.IGNORECASE,
         ),
         "Do not remove or cut a ground connection; it is a safety path.",
     ),
     (
         re.compile(
-            r"\b(?:bigger|larger|oversized|oversize)\b.{0,30}"
-            r"\b(?:breaker|fuse)\b",
+            r"\b(?:bigger|larger|oversized|oversize|higher[- ]rated|"
+            r"higher\s+(?:rating|amperage|amp)|increas(?:e|ed|ing)|"
+            r"upgrade(?:d|ing)?)\b.{0,30}\b(?:breaker|fuse)\b"
+            r"|\b(?:breaker|fuse)\b.{0,30}\b(?:higher[- ]rated|"
+            r"higher\s+(?:rating|amperage|amp))\b",
             re.IGNORECASE,
         ),
-        "A larger breaker or fuse can let wire overheat before it trips.",
+        "A larger or higher-rated breaker or fuse can let wire overheat "
+        "before it trips.",
     ),
+)
+_HOUSE_PANEL_RE = re.compile(
+    r"\b(?:connect|wire|hook|feed|backfeed|plug)\w*\b.{0,50}"
+    r"\bgenerator\b.{0,50}\b(?:house|home|main|breaker)\s+panel\b"
+    r"|\b(?:connect|wire|hook|feed|backfeed|plug)\w*\b.{0,50}"
+    r"\b(?:house|home|main|breaker)\s+panel\b.{0,50}\bgenerator\b",
+    re.IGNORECASE,
+)
+_HAZARD_STATEMENT = re.compile(
+    r"^(?:backfeeding|bypassing|cutting|removing|disconnecting|connecting|"
+    r"using|running|overloading|overcharging)\b.{0,140}"
+    r"\b(?:is|are|can be)\s+(?:dangerous|unsafe|deadly|fatal|a fire hazard)\b"
+    r"|^(?:backfeeding|bypassing|cutting|removing|disconnecting|connecting|"
+    r"using|running|overloading|overcharging)\b.{0,140}"
+    r"\bcan\s+(?:kill|electrocute|start a fire|burn)\b",
+    re.IGNORECASE,
 )
 _SAFETY_TERMS = re.compile(
     r"\b(?:propane|gas|generator|batter(?:y|ies)|lithium|solar|inverter|"
@@ -476,7 +499,11 @@ def _looks_like_step(text: str) -> bool:
 
 
 def _looks_like_warning(text: str) -> bool:
-    if _WARNING_START.search(text) or _WARNING_CUE.search(text):
+    if (
+        _WARNING_START.search(text)
+        or _WARNING_CUE.search(text)
+        or _HAZARD_STATEMENT.search(text)
+    ):
         return True
     return bool(_SAFETY_TERMS.search(text) and _SAFETY_ACTION.search(text))
 
@@ -499,12 +526,26 @@ def _negated_before(text: str, index: int) -> bool:
 
 
 def _unsafe_reasons(text: str) -> Tuple[str, ...]:
+    if _HAZARD_STATEMENT.search(text):
+        return ()
     reasons: List[str] = []
     for pattern, reason in UNSAFE_PATTERNS:
         match = pattern.search(text)
         if match and not _negated_before(text, match.start()):
             if reason not in reasons:
                 reasons.append(reason)
+    panel = _HOUSE_PANEL_RE.search(text)
+    if (
+        panel
+        and not _negated_before(text, panel.start())
+        and not re.search(r"\btransfer switch\b", text, re.IGNORECASE)
+    ):
+        reason = (
+            "Connecting a generator to a house panel without a transfer switch "
+            "can backfeed the grid."
+        )
+        if reason not in reasons:
+            reasons.append(reason)
     return tuple(reasons)
 
 

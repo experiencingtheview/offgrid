@@ -55,10 +55,10 @@ tools.
 Unsafe instructions are listed separately and are **not** checklist items.
 The checks look for backfeeding, missing transfer switches, a circuit without
 a fuse or breaker, suicide or male-to-male cords, a generator plugged into a
-dryer or range outlet or run inside the RV, reversed battery polarity, a penny
-in a fuse box, bypassed protection, undersized wire, a flame leak check,
-removed grounds and oversized breakers. This is a short list, not a complete
-hazard scanner.
+dryer or range outlet, run inside the RV, or tied to a house panel without a
+transfer switch, reversed battery polarity, a penny in a fuse box, bypassed
+protection, undersized wire, a flame leak check, removed grounds and larger or
+higher-rated breakers. This is a short list, not a complete hazard scanner.
 
 ## The output
 
