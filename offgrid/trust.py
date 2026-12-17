@@ -104,9 +104,20 @@ def disclosures(result: Any, config: Config) -> List[str]:
     return lines
 
 
+def _hub_peer_count(config: Config) -> int:
+    """Lazy, safe lookup so trust does not import the whole hub module."""
+    try:
+        from .hub import hub_peer_count
+
+        return int(hub_peer_count(config))
+    except Exception:
+        return 0
+
+
 def posture(config: Config) -> List[str]:
     """What this build is allowed to do right now, stated without spin."""
     endpoint = config.resolved_endpoint()
+    hub_peers = _hub_peer_count(config)
     lines = [
         f"model          {endpoint} " + ("(on this machine)" if is_loopback(endpoint) else "(a remote host)"),
         f"network        {'denied' if config.network == 'deny' or config.offline else 'allowed to this endpoint only'}",
@@ -126,11 +137,18 @@ def posture(config: Config) -> List[str]:
         ),
         f"sync           "
         + (
-            f"{len(config.sync_peers)} peer(s); accepted notes only, incoming lessons stay pending"
+            f"{len(config.sync_peers)} peer(s); accepted notes only, incoming lessons are scanned and stay pending or quarantined"
             if config.sync_peers
             else "off"
         ),
-        f"memory         pending lessons are never used before you accept them",
+        f"hub            "
+        + (
+            f"{hub_peers} friend(s); signed envelopes, sealed private "
+            "messages and channels; shared lessons are scanned and stay pending or quarantined, reviews are advisory"
+            if hub_peers
+            else "off"
+        ),
+        f"memory         new lessons are scanned offline; pending lessons and quarantined lessons are never used before you accept them",
         f"security       reviews {'on' if config.security_review else 'off'}, logged to {config.security_history}",
     ]
     return lines

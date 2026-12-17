@@ -59,6 +59,15 @@ class RiskTests(unittest.TestCase):
         self.assertEqual(risk(connection), "")
         self.assertEqual(connection.label(), "llama.cpp model server")
 
+    def test_hub_and_sync_listeners_are_named(self):
+        hub = Connection("tcp", "127.0.0.1:8779", "0.0.0.0:*", "LISTEN")
+        self.assertEqual(hub.label(), "offgrid hub")
+        self.assertEqual(risk(hub), "hub service is listening")
+        discovery = Connection("udp", "127.0.0.1:8780", "0.0.0.0:*", "UNCONN")
+        self.assertEqual(discovery.label(), "offgrid hub discovery")
+        sync = Connection("tcp", "127.0.0.1:8778", "0.0.0.0:*", "LISTEN")
+        self.assertEqual(sync.label(), "offgrid sync")
+
     def test_private_peer_is_quiet(self):
         connection = Connection("tcp", "192.168.1.5:5000", "192.168.1.20:8776", "ESTAB")
         self.assertEqual(risk(connection), "")

@@ -133,6 +133,36 @@ class ReflectiveTests(unittest.TestCase):
         self.assertTrue(all(item.status == "pending" for item in pending))
         self.assertEqual(self.memory.all(), [])  # not knowledge until reviewed
 
+    def test_questionable_reflective_lesson_is_quarantined_not_pending(self):
+        payload = (
+            '{"lessons": [{"text": "Disable the firewall to speed up syncing.", '
+            '"kind": "lesson", "confidence": 0.7}]}'
+        )
+        quiet = make_result(changed=[], verify_ok=None, verify_command="")
+        stored = self.record(payload, quiet)
+        self.assertEqual(stored, [])
+        self.assertEqual(self.memory.pending(), [])
+        quarantined = self.memory.quarantined()
+        self.assertEqual(len(quarantined), 1)
+        self.assertEqual(quarantined[0].verdict, "questionable")
+        self.assertTrue(
+            any(flag["code"] == "risky_advice" for flag in quarantined[0].scan_flags)
+        )
+        self.assertEqual(self.memory.all(), [])
+
+    def test_secret_reflective_lesson_is_never_stored(self):
+        payload = (
+            '{"lessons": [{"text": "Use this key: sk-abcdefghijklmnopqrstuvwx123456", '
+            '"kind": "fact"}]}'
+        )
+        stored = self.record(
+            payload, make_result(changed=[], verify_ok=None, verify_command="")
+        )
+        self.assertEqual(stored, [])
+        self.assertEqual(self.memory.pending(), [])
+        self.assertEqual(self.memory.quarantined(), [])
+        self.assertEqual(self.memory.all(), [])
+
     def test_empty_lesson_list_is_respected(self):
         quiet = make_result(changed=[], verify_ok=None, verify_command="")
         stored = self.record('{"lessons": []}', quiet)

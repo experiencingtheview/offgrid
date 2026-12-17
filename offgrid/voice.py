@@ -3,7 +3,9 @@
 No network, no API key and no Python dependency: macOS uses ``say``, Windows
 uses SAPI through PowerShell, and Linux uses espeak-ng, espeak or Festival.
 Only the final response is spoken; microphone input is deliberately not part
-of this module because it needs a separate local speech-to-text model.
+of this module. Opt-in wake-word voice call software lives in
+``offgrid/voice_call.py`` with a deterministic simulated backend for tests and
+demos; real microphone capture needs hardware validation.
 """
 
 from __future__ import annotations

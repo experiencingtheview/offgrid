@@ -8,6 +8,8 @@ A **free, offline, multi-agent coding team** that runs on your own machine — f
 
 One local language model, split into a small engineering team that plans the work, writes the code, reviews it, runs the tests and reports back. No account, no API key, no subscription, no telemetry, no cloud.
 
+OffGrid starts small: a private coding and knowledge assistant on one machine. The staged path in [docs/MISSION.md](docs/MISSION.md) grows the same local core into a household, motorhome, business, farm, village or convoy hub. The interface keeps a clear, honest line between features that work now and ones that are still planned.
+
 ```console
 $ offgrid run "add a /health endpoint to app.py and cover it with a test"
   OffGrid  offline coding team
@@ -62,12 +64,70 @@ The interesting part is not the model — it is the **orchestration**. A 7B mode
 | **Real edits** | writes files, applies targeted edits, searches the repo, runs commands, reads git state |
 | **Self-checking** | reviews its own diff, then runs your test command and fixes failures |
 | **Remembers** | durable notes with confidence and provenance; a project's verify command is learned once |
-| **Shares learning** | accepted notes only, explicit peers and token; incoming lessons stay pending for review |
+| **Shares learning** | accepted notes only, explicit peers and token; incoming lessons are scanned and stay pending or quarantined for review |
+| **Meshes with friends** | invite-linked hubs relay learning, help requests and improvement reviews across 2+ installations; hop-limited, token-authenticated, nothing auto-applied |
 | **Carries knowledge** | offline library of survival, medicine and coding references it can search |
+| **Starts anywhere** | `offgrid home` saves a room-to-convoy place plan and shows a plain dashboard and numbered menu |
+| **Warm companion** | chat adds dry wit before the honesty rules; `--no-companion` keeps replies plain |
 | **Admits ignorance** | the honesty rule is in every prompt, every tool and the test suite |
 | **Portable** | pure Python 3.9+ standard library; build a USB bundle with a bundled runtime and model |
 | **Speaks** | final reports read aloud through the voice already on your machine; no cloud TTS |
+| **Voice call** | opt-in local wake-word call; deterministic simulated backend works now, real microphone capture needs hardware validation |
 | **Safe-ish** | writes confined to the workspace, destructive commands refused or gated, shell policy per run |
+
+---
+
+## Start small, grow later
+
+The first step is a place plan and a simple home screen. Setup stores your choices in `.offgrid/home.json` with mode 0600. It does not switch on any module:
+
+```console
+$ offgrid home setup --profile motorhome --name "Road rig"
+$ offgrid home            # plain dashboard in a pipe; numbered menu in a terminal
+$ offgrid home menu       # numbered chat, library, setup, security, pairing and camera actions
+$ offgrid home status --json
+$ offgrid home welcome    # guided first-run tour (asks your place and name)
+
+# Local camera motion capture (needs ffmpeg and a local camera; no recognition)
+$ offgrid home camera check
+$ offgrid home camera watch --seconds 60
+
+# Pair a phone or laptop on your local network (HTTP on a trusted LAN only)
+$ offgrid home pair status
+$ offgrid home pair code "My phone"   # then: offgrid home pair serve
+$ offgrid home pair serve
+
+# Local evidence ledger: record incidents, cycle clips, pin or share explicitly
+$ offgrid home record camera motion "Motion at the gate" --clip clip.mp4 --severity warning --share-opt-in
+$ offgrid home incidents
+$ offgrid home pin 1
+$ offgrid home clear 1     # unpin is an accepted alias
+$ offgrid home limits --max-mb 64 --max-age-days 7
+$ offgrid home sharing on
+$ offgrid home share 1 /path/outside/the/ledger   # add --share-opt-in to mark first
+$ offgrid home sharing off
+
+# Low-tech guide, local notices and offline starter guides
+$ offgrid home guide
+$ offgrid home guide --html > offgrid-quickstart.html   # print or open offline
+$ offgrid home notices
+$ offgrid library guides --install
+
+# Local-only advice helpers (read local JSON files; no hardware control)
+$ offgrid home survey readings.json --save   # clear / caution / blocked / unknown with uncertainty
+$ offgrid home survey list
+$ offgrid home greenhouse readings.json --limits limits.json
+```
+
+Place profiles are `room`, `motorhome`, `property`, `business`, `farm`, `village` and `convoy`. Each plan stores limits and privacy defaults before the hardware exists: road survey stays on that vehicle, camera footage cycles locally under a GB limit and keeps saved event clips for a set number of days, and footage sharing, wake-word audio and phone pairing default to local-only and opt-in. Setup also applies the plan's footage cycle and keep limits to the evidence ledger: an existing ledger gets those limits, and a new ledger uses them when it is first created.
+
+The local evidence ledger is real now: one private SQLite store and media folder under `.offgrid/evidence` accepts incidents and clips from any existing feed or person, cycles unpinned clips oldest-first under stored size and age limits (a saved plan's footage limits, otherwise 128 MB and 14 days), keeps pinned clips until cleared, preserves incident metadata and timestamps through pruning, and refuses sharing by default. Cycling also runs on any `offgrid` command when a ledger exists and during `offgrid maintain`. Sharing outside the ledger is a local folder export only after explicit system opt-in (`offgrid home sharing on`), an incident marked okay to share (`--share-opt-in` at record time or on the share command) and an explicit `share` request. Each share replaces any earlier OffGrid export for that incident with owner-only files (`incident.json` plus available clips, so pruned clips do not linger), and records the decision, time and destination on the incident. `offgrid home status --json` reports real incident, clip, disk-use and oldest-kept counts; read-only queries (`status`, `incidents`, `sharing status`, `limits` without values, `prune` with no ledger) do not create a ledger. `offgrid home camera watch` can add local frame-change motion incidents and clips to the ledger; neither the ledger nor camera capture runs recognition.
+
+**Ready now:** code and chat, offline library plus six bundled MIT starter guides, scanned memory, explicit learning sync, hub mesh, local security review/watch/encryption with one-action key rotation (clears paired devices and codes; running hub, sync, fleet and pairing servers load new keys without a restart), decoy keys and fail-closed lockdown, local evidence ledger, local maintenance notices, idle-gated maintenance (`offgrid maintain --improve --idle-only`), printable quickstart, guided first-run tour (`offgrid home welcome`) and accessibility review, local camera frame-change motion capture (`offgrid home camera check|watch`; needs ffmpeg and a local camera; no recognition; not field-tested on real camera hardware), LAN phone/laptop pairing (`offgrid home pair`; browser page, one-time codes, alerts, local dictation inbox, opt-in clip downloads; HTTP on a trusted LAN only), opt-in local wake-word voice call software (`offgrid voice status|call|log`; configurable wake word, deterministic simulated audio backend and private local exchange log; real microphone capture needs hardware validation), manual local road-clearance checks, advice-only greenhouse sensor checks, read-aloud replies, and the companion style. **Planned, not active in this build:** cameras with smart recognition, local drones, automatic vehicle road survey, greenhouse hardware control, real microphone capture and hardware validation for wake-word voice calls, a native phone/laptop app, push notifications while the pairing page is closed, encrypted pairing transport, and pairing across the internet. The dashboard says which is which instead of implying hardware support. [docs/MISSION.md](docs/MISSION.md) lists the staged path and hard safety rules for adding them.
+
+Chat uses the companion style by default. It adds short, kind wit when it fits, puts bad news and evidence first, and never invents good news. The honesty rules stay last in the prompt. Use `offgrid chat --no-companion` for plain replies. Repair prompts now ask for safe reuse of on-hand materials and spare parts, a test for any salvaged part, and refusal of unsafe reuse such as unknown lithium cells, high-voltage capacitors, damaged pressure vessels or gas fittings, and medical waste.
+
+**More local helpers (honest limits):** `offgrid library guides --install` copies six OffGrid-authored MIT starter guides (mechanical/electrical repair, safe scavenging, agriculture, construction/landscaping, sciences, honest comfort) into the offline library; they are starter checklists, not full verified external packs. `offgrid home guide` prints the quickstart and `--html` prints a self-contained printable page; `docs/ACCESSIBILITY.md` records what is easy to use and what still needs work. `offgrid maintain` records deduped local change notices shown by `offgrid home` and read with `offgrid home notices`; no network alert is sent. `offgrid home survey READINGS.json [--save]` evaluates manual or local sensor left/right/top clearance readings with uncertainty and a safety margin, keeps saved reports owner-only under `.offgrid/road_survey`, and never flies a drone or drives a vehicle. `offgrid home greenhouse READINGS.json [--limits LIMITS.json]` gives advice from local readings with fail-safe defaults for missing or stale data and never switches hardware. The driver or operator always makes the final decision.
 
 ---
 
@@ -247,7 +307,25 @@ offgrid chat --speak --voice Samantha
 
 macOS uses `say`; Windows uses SAPI through PowerShell; Linux uses `espeak-ng`, then `espeak`, then `festival`. On Linux install one first (`sudo apt install espeak-ng` on Debian/Ubuntu). `--voice` takes a name that engine understands: `say -v ?` on macOS, `espeak-ng --voices` on Linux, or a Windows voice such as `Microsoft Zira Desktop`.
 
-Only the final report is spoken, so tool calls and intermediate chatter stay quiet. Markdown is reduced to prose, code blocks are skipped, and long reports stop with a spoken note. Set `"speak": true` in configuration or `OFFGRID_SPEAK=1`; `OFFGRID_VOICE` selects the voice. Speech is output only: microphone input would need a local speech-to-text model, which this zero-dependency build does not bundle.
+Only the final report is spoken, so tool calls and intermediate chatter stay quiet. Markdown is reduced to prose, code blocks are skipped, and long reports stop with a spoken note. Set `"speak": true` in configuration or `OFFGRID_SPEAK=1`; `OFFGRID_VOICE` selects the voice. Speech is output only; microphone input is handled separately by the opt-in voice call below.
+
+## Local wake-word voice call (opt-in)
+
+Voice mode is off until a local hub enables it. Turn it on with `offgrid voice call --enable-voice`, `"voice_call": true` in configuration, or `OFFGRID_VOICE_CALL=1`. `--wake-word PHRASE`, `wake_word` in configuration or `OFFGRID_WAKE_WORD` sets the wake phrase (default `hey offgrid`).
+
+```console
+offgrid voice status
+# simulated backend: deterministic scripted utterances for tests and demos
+# wake-script.txt has one utterance per line (or a JSON list of strings)
+offgrid voice call --enable-voice --backend simulated --script wake-script.txt
+offgrid voice call --enable-voice --backend simulated \
+  --utterance "hey offgrid what can you do" --utterance "goodbye"
+offgrid voice log
+```
+
+After the wake word the software opens a hands-free call, greets the user, accepts dictated tasks or local commands, speaks replies through the backend, and records each exchange and result in a private local JSONL log at `.offgrid/voice/calls.jsonl` (mode 0600, folder 0700). `help` and `what can you do` are answered locally. Other dictated tasks go through the normal OffGrid team and command policy, so `--no-shell` or an explicit `--auto` work as they do in chat. Say `goodbye`, `hang up`, `stop`, `cancel` or `that's all` to end a call; calls also stop at the turn limit, script end or Ctrl-C.
+
+**Honest limits:** the simulated backend is deterministic scripted text with no microphone and no network, built for CI and demos. Real microphone capture needs a physical microphone, a local speech-to-text engine and validation on real hardware; that backend is not enabled or validated in this build, and `offgrid voice call --backend local` says so instead of pretending. Voice mode uses no cloud audio, account or telemetry. The transcript log can contain personal dictation, so it stays private and local. No remote user can start or join a call.
 
 ## Models that work well
 
@@ -272,17 +350,20 @@ Models without native tool calling still work: OffGrid detects the refusal and f
 ```console
 offgrid run "fix the failing login test"     one-shot team run
 offgrid chat                                 interactive session
+offgrid voice [status|call|log]              opt-in local wake-word voice call (simulated backend for tests/demos)
 offgrid demo                                 scripted end-to-end demo, no model needed
 offgrid doctor [--strict] [--json]          model setup, hardware and continuity readiness
 offgrid models                               models the server is serving
 offgrid agents                               the team roster
-offgrid memory [list|search|add|forget|stats|review|reject|forgive|rejected] what it remembers
-offgrid library [list|search|verify|index]    the offline document library
+offgrid home [status|setup|menu|welcome|guide|record|incidents|pin|clear|clip|share|sharing|limits|prune|notices|survey|greenhouse|pair|camera]  home screen, setup, tour, pairing, camera, local advice and evidence ledger
+offgrid memory [list|search|add|forget|stats|review|quarantine|scan|research|reject|forgive|rejected] what it remembers
+offgrid library [list|search|verify|index|guides]  the offline document library and bundled starter guides
 offgrid council [members|ping|ask]           independent advisors
 offgrid hardware                             what this machine can do, and will run
 offgrid fleet [list|add|remove|ping|scan|serve] use your other devices' power
 offgrid sync [status|peers|serve|push|pull|run|schedule|export|import]  share accepted learning, reviewed locally
-offgrid security [review|map|watch|history|plan|encrypt|decrypt] reviews, changes, encryption
+offgrid hub [status|serve|invite|join|peers|ping|discover|share|ask|inbox|show|answer|share-improve|review|channel|alert|drone|dm|flush]  secure mesh for friends and villages
+offgrid security [review|map|watch|history|plan|encrypt|decrypt|rotate|status|lockdown|unlock|unblock]  reviews, encryption, key rotation and lockdown
 offgrid protect [--kit|--check|--backup PATH|--restore PATH] continuity kit, backups, restore
 offgrid trust                                the promises, and the current posture
 offgrid protect [--kit|--check|--backup PATH] whose side it is on, and a household kit
@@ -290,8 +371,8 @@ offgrid lexicon [--json] [--strict]          the merged meaning vocabulary
 offgrid distribute [--wizard|--build|--list|--to|--check-drive]  build, check or copy a portable app
 offgrid desktop [install|remove|path]          put a shortcut on the desktop
 offgrid improve [terminal|list|propose|show|approve|reject|restore|undo]  gated self-improvement
-offgrid maintain [--once] [--interval SECONDS] [--improve]  self-debug and housekeeping loop
-offgrid config                               the fully resolved configuration
+offgrid maintain [--once] [--interval SECONDS] [--improve] [--idle-only]  self-debug and housekeeping loop
+offgrid config                               the fully resolved configuration, with secrets masked
 ```
 
 `offgrid doctor --json` emits one JSON object instead of the human report. It includes the resolved config, hardware/capacity/effort, fleet and server summaries, continuity checks, and a `lexicon` object with `warnings`, `strict`, and `strict_failed`. The warnings and strict result are also available as top-level `lexicon_warnings`, `strict`, and `strict_failed`, alongside `exit_code`. API keys and fleet tokens are not included.
@@ -309,7 +390,7 @@ Useful flags (all subcommands):
 --effort PROFILE    best (default) | balanced | fast - see "Effort" below
 --fleet             also use other devices on this network running `offgrid fleet serve`
 --no-scale          ignore measured hardware; use the effort profile exactly as written
---no-review         do not ask about new lessons at the end; they stay pending
+--no-review         do not ask about new lessons at the end; they stay pending or quarantined
 --max-turns N       tool turns per agent (default 12)
 --verify "CMD"      command that proves the work (default: auto-detected, or remembered)
 --no-memory         do not read or write long-term memory
@@ -483,7 +564,7 @@ What that buys you straight away:
 - a project's verify command is **remembered**, so `--verify` only has to be given once;
 - corrections from rejected reviews come back as high-weight `correction` entries.
 
-Self-learning is deliberately conservative, but the bigger safeguard is that **nothing it learns is trusted on its own**. Every new lesson - deterministic or reflective - is written as **pending**, and pending notes are excluded from every prompt, recall and pinned block until you decide otherwise. At the end of a run you get one decision per lesson:
+Self-learning is deliberately conservative, but the bigger safeguard is that **nothing it learns is trusted on its own**. Every new lesson - deterministic or reflective - passes the offline lesson scan and is written as **pending** (clean) or **quarantined** (questionable or conflicting). Neither pending nor quarantined notes are used in any prompt, recall or pinned block until you decide otherwise. At the end of a run you get one decision per clean lesson:
 
 ```console
 $ offgrid run "add the retry loop"
@@ -521,8 +602,12 @@ $ offgrid memory forgive "Always run pytest before the tests"
 $ offgrid memory forgive "test suite before commit"   # exact text first, else search
 $ offgrid memory forgive "test suite before commit" --dry-run   # preview only
 $ offgrid memory edit 7 <new wording>
-$ offgrid memory                        # accepted notes; pending count flagged
+$ offgrid memory                        # accepted notes; pending and quarantined counts flagged
 $ offgrid memory rejected               # the rejection ledger
+$ offgrid memory quarantine             # scanned lessons that need research or review
+$ offgrid memory scan [ID ...]          # rescan one lesson, or all pending and quarantined
+$ offgrid memory research 12            # cite offline-library sources, with why
+$ offgrid memory research 12 --online   # also query Wikipedia, Crossref and PubMed
 ```
 
 `offgrid memory forget ID [ID...]` deletes active-memory rows; add `--dry-run` to preview the same rows before deleting them. Rejections are remembered too, but only as a negative record: the text goes into a separate `lesson_rejections` table, not into recall or any prompt as knowledge. The archivist is shown the recent ledger and skips exact, near-identical, or semantically equivalent re-proposals — the same lesson in different words, matched through the offline lexicon and n-gram scorer. The semantic threshold is deliberately above mere topical similarity, so a genuinely new lesson sharing the subject still gets proposed. A deliberately re-added note is allowed if you use `offgrid memory add` yourself.
@@ -531,9 +616,48 @@ If a rejection was a mistake, `offgrid memory forgive ID` removes that record fr
 
 `--no-review` skips the end-of-run questions without accepting anything. The archivist may still answer `{"lessons": []}`, its output is schema-validated and noise-filtered, and reflection can never fail a run.
 
+### Scanning and researching new lessons
+
+Every new lesson that enters memory from reflection, sync import, hub share, a synced bundle or the agent's `remember` tool first passes `offgrid/lesson_scan.py`, a deterministic, offline scan. Nothing leaves the machine during the scan. Explicit human commands (`offgrid memory add`) are the human override. The result is one of four verdicts:
+
+- **clean** - enters the pending queue; it stays inert until you accept it.
+- **questionable** - goes to **quarantine**: prompt-injection wording, hidden or bidirectional characters, unsafe advice, high-stakes claims without a cited source, a remote source with at least 3 rejections and more rejections than acceptances, or an overfull queue.
+- **conflict** - goes to quarantine when it contradicts the numbers, polarity (always/never) or negation of a related accepted note; the flag names that note's id.
+- **blocked** - not stored at all when it looks like a secret or credential (private keys, API tokens, passwords in URLs, cloud keys). The secret is not echoed into flags or logs.
+
+For automatic lessons (reflection, sync/hub import, bundle import), clean notes enter the pending queue and stay inert until you accept them. The agent's explicit `remember` tool keeps its old behaviour for clean notes (stored accepted with scan metadata) but quarantines questionable or conflicting notes and refuses secret-like notes. `offgrid memory add` is the explicit human override and is not scanned.
+
+```console
+$ offgrid memory quarantine
+  #12 [lesson, conf 0.7, quarantined] Boil drinking water for at least three minutes. (from sync:peer)
+    scan: quarantined: questionable claim: needs research
+    - [warning] needs_research: high-stakes health statement without a cited source; research before accepting
+    research: offgrid memory research 12
+$ offgrid memory research 12
+  #12  lesson: Boil drinking water for at least three minutes.
+    query: boil drinking water least three minutes
+    [library] Water - library:survival/water.txt
+        why: Local copy in the offline library; ... Matched the query terms '...'. Open survival/water.txt and check it directly. Matching terms is not proof that the lesson is right.
+        excerpt: ...
+$ offgrid memory accept 12
+```
+
+`offgrid memory research ID [ID...]` attaches citations to the lesson and never changes its status or accepts it. By default it searches only the offline library. Each citation shows the title, identifier or URL, a `why` line that says how it matched, and an excerpt; citations are saved with the lesson and shown again by `offgrid memory quarantine`, `review` and `scan`. Add `--online` to also query English Wikipedia, Crossref and PubMed (PubMed only for health topics) over HTTPS. Online research is explicit opt-in: it sends only keywords derived from the lesson text, no paths, tokens or local configuration, and refuses to run with `--offline` or `network: deny`. Source errors are printed, not hidden. Matching query terms is **not** proof that a citation supports the claim; check the source before you accept the lesson.
+
+`offgrid memory scan [ID...]` rescans pending or quarantined lessons against current accepted memory (for example after you accept or reject a related note). Clean lessons return to pending if there is room; conflicting ones move to quarantine. Accepted notes are never rescanned or changed.
+
+Information attacks that flood or poison learning are bounded:
+
+- at most **200 pending** lessons; extra clean lessons are quarantined with `queue_full`;
+- at most **1,000 quarantined** lessons; further flagged lessons are dropped and counted as `overflow`;
+- at most **25 clean pending** lessons from a new remote source (`hub:` or `sync:`) that has no accepted lesson here; later clean lessons from it are quarantined with `volume_cap` until you accept one. Duplicates merge instead of taking room;
+- secrets are dropped before storage; rejected wording stays rejected; every remote lesson still needs human acceptance.
+
+These limits protect local storage and the review queue; transport-level rate and size limits protect hubs and sync peers. The scan is a deterministic filter, not proof of truth: it can miss a novel secret shape, a cleverly worded falsehood, a contradiction that does not share wording with an accepted note, or slow poisoning across many sources. Queue limits mean an attacker can still fill the 1,000-item quarantine and make you review or reject it; use `offgrid memory scan` and `offgrid memory quarantine` to inspect, and reject bad batches. Research sources can themselves be wrong or incomplete, and a keyword match is not verification.
+
 ### Sharing learning between systems
 
-Memory is local by default, and syncing is a command you run, not a background uploader. `offgrid sync` shares **accepted lessons only**; every incoming lesson is written as **pending** and cannot influence a run until you accept it with `offgrid memory review`. That is what makes a remote update visible and controllable instead of silently trusted. The `sync schedule` loop below is explicitly opt-in: it is off until you start it, and every pass refuses to run unless networking is enabled.
+Memory is local by default, and syncing is a command you run, not a background uploader. `offgrid sync` shares **accepted lessons only**; every incoming lesson passes the lesson scan. Clean lessons are written as **pending**, questionable or conflicting ones as **quarantined**, and secret-like ones are dropped. None can influence a run until you accept it with `offgrid memory review`; inspect flagged lessons with `offgrid memory quarantine`. That is what makes a remote update visible and controllable instead of silently trusted. The `sync schedule` loop below is explicitly opt-in: it is off until you start it, and every pass refuses to run unless networking is enabled.
 
 ```console
 # on the machine that will receive accepted lessons
@@ -573,13 +697,316 @@ The first `serve`, `push`, `run`, or `schedule` pass creates `.offgrid/sync-toke
 
 Rules that are enforced, not just documented:
 
-- only accepted notes are exported; pending and rejected notes never leave the machine;
-- incoming notes are always pending, deduplicated locally, and blocked if their wording was already rejected;
+- only accepted notes are exported; pending, quarantined and rejected notes never leave the machine;
+- incoming notes are scanned offline, stored as pending (clean) or quarantined (questionable or conflicting), deduplicated locally, and blocked if their wording was already rejected; secret-like notes are dropped;
+- remote learning floods are bounded: 25 clean pending lessons per new remote source, 200 pending and 1,000 quarantined lessons in total; overflow is dropped and counted;
 - public peers must use `https://`. Plain HTTP is allowed only for loopback, or with the explicit `--allow-http` / `sync_allow_http` escape hatch on a trusted network;
 - the sync server itself speaks HTTP, so put it behind a TLS reverse proxy before exposing it to the internet. The bearer token authenticates a peer; it does not encrypt traffic;
 - scheduled sync is opt-in and checks `network: allow` on every pass; `--offline` or `network: deny` stops it before any exchange;
 - every push and pull, plus each scheduled pass, writes counts, peer, and error only to `.offgrid/sync.jsonl`; lesson text and the token are not logged;
 - `sync` only talks to the peers you list. There is no central account, discovery, relay, or telemetry; add every peer to every system that should update it.
+
+### A secure mesh hub for friends and villages
+
+`offgrid sync` copies learning between machines you run. `offgrid hub` goes one
+step further: it links **your** OffGrid with friends' OffGrids and with whole
+communities as a Meshtastic-style mesh. Each installation is a node; a node
+talks to the friends it explicitly invited, and every node relays signed
+envelopes for the others, so Alice can reach Carol through Bob without anyone
+owning a server. Envelopes carry a hop limit (6) and a deduplication table, so
+a loop settles instead of spinning. There is no fixed limit on the number of
+nodes: 300 people in 2 square miles is one example deployment, not a ceiling.
+
+```console
+# on Alice's machine
+$ offgrid hub serve --url https://alice.example
+$ offgrid hub invite Bob --url https://alice.example
+  invite for Bob created (single use, expires in 7 days)
+  eyJvZmZncmlkX2h1YiI6Miwi...
+
+# on Bob's machine (his hub is running too)
+$ offgrid hub serve --url https://bob.example
+$ offgrid hub join "eyJvZmZncmlkX2h1YiI6Miwi..."
+  ok joined the hub of alice at https://alice.example
+
+# both sides can now check the link
+$ offgrid hub ping
+$ offgrid hub status
+```
+
+A node receives only while `offgrid hub serve` is running. Outgoing commands
+(`share`, `ask`, `answer`, `review`, `share-improve`, `channel send`, `alert
+send`, `drone report`, `dm`) work without it, but replies and relayed envelopes
+arrive only when it runs, and queued envelopes leave when a server flushes them.
+
+Identity and signing:
+
+- on first use each node creates an Ed25519 signing key and an X25519 key
+  exchange key in `.offgrid/hub/identity.json`; private keys are never printed,
+  logged or sent;
+- the node id is a 24-hex fingerprint of the signing key;
+- every envelope is signed. A relay may lower `ttl` and re-send, but it cannot
+  change the origin, recipient, kind, time or payload without the signature
+  failing. Timestamps are accepted only between 14 days ago and 5 minutes ahead;
+- an invite code carries the inviter's URL, node id, signing key, key exchange
+  key and a single-use random token, and expires after 7 days. `join` performs a
+  signed handshake: both sides verify the token and the responder's keys and
+  ack against the invite code, so a tampered invite or a fake hub at that URL
+  is rejected. `offgrid hub peers remove NAME` revokes that friend's token on
+  your side;
+- `offgrid hub discover` broadcasts on the LAN (UDP port 8780) to show nearby
+  hubs, but discovery never adds or trusts anyone: only an invite code does.
+
+What the mesh carries:
+
+| Need | Command | What happens |
+|---|---|---|
+| Learning | `offgrid hub share` | accepted lessons only are broadcast and relayed; every receiving node scans them and imports clean lessons as **pending**, questionable or conflicting ones as **quarantined** (secrets are dropped), so they stay inert until that friend accepts them with `offgrid memory review` |
+| Debugging | `offgrid hub ask "..."` | a help request is broadcast and relayed; friends see it in `offgrid hub inbox`, read it with `offgrid hub show ID`, and reply with `offgrid hub answer ID "..."`; the answer is sealed to the asker and marks the request answered |
+| Self-improvement | `offgrid hub share-improve REQUEST_ID` | shares a pending `offgrid improve` request (summary, files, diff) with the mesh; friends read it and send a sealed, advisory verdict with `offgrid hub review ID approve\|reject --note "..."`; the verdict appears in the owner's inbox and in `offgrid improve show REQUEST_ID` |
+| Mesh health | `offgrid hub ping [--mesh]` | direct check calls each friend's info endpoint; `--mesh` sends a hop-limited ping envelope and every node that hears it answers with a pong in your inbox |
+| Village chat | `offgrid hub channel create NAME` / `channel invite NAME` / `channel join CODE` / `channel send NAME "..."` / `channel read NAME` / `channel list` / `channel leave NAME` | a chat channel sealed with a random 32-byte channel key; members who joined with the invite code read and send, relays without the key forward the sealed envelope blindly |
+| Alerts | `offgrid hub channel create NAME --alert [--warden NODE_ID ...]` / `alert send "text" [--level info\|warning\|emergency] [--channel NAME] [--minutes N]` / `alert list [--all]` / `alert ack ID` | alert channels have wardens (the creator plus `--warden`). Only wardens send alerts and invite new members with the owner-signed roster; only the channel owner can add or change wardens. Levels default to 60, 240 and 720 minutes (maximum 7 days). Receivers see a notice in `hub serve` and acknowledge with a sealed, channel-keyed direct ack; the sender's list shows who acknowledged |
+| Drone net | `offgrid hub drone report --drone ID [--status ok\|patrol\|low_battery\|alert\|lost_link\|offline] [--battery 0-100] [--lat X --lon Y] [--alt M] [--note TEXT] [--channel NAME]` / `drone list` | sealed status reports from a pilot to an alert channel (or the chosen channel); the list shows the latest report for each drone. Reports only: the hub has no remote drone command channel |
+| Direct message | `offgrid hub dm NAME "text"` | sealed to that linked friend's key exchange key, routed through relays; only that friend can read it |
+| Offline queue | `offgrid hub flush` | retries queued durable envelopes for unreachable friends; `hub serve` also flushes every 5 seconds |
+
+Village flow:
+
+```console
+# on Alice's machine
+$ offgrid hub channel create village
+$ offgrid hub channel invite village
+  eyJvZmZncmlkX2h1Yl9jaGFubmVsIjoxLC...
+$ offgrid hub channel create alerts --alert --warden <Bob's node id>
+$ offgrid hub alert send "Boil water for 3 minutes" --level emergency --channel alerts
+$ offgrid hub drone report --drone scout-1 --status patrol --battery 72 --lat 51.5 --lon -0.1
+$ offgrid hub dm Bob "bring the spare radio"
+
+# on Bob's machine
+$ offgrid hub channel join "eyJvZmZncmlkX2h1Yl9jaGFubmVsIjoxLC..."
+$ offgrid hub channel send village "water point open at noon"
+$ offgrid hub alert list
+$ offgrid hub alert ack 3f9a2c1b
+```
+
+Channels: a channel is either `chat` or `alert`. A channel id is derived from
+the kind, the channel key and the creator's (owner's) node id, so a different
+key or owner can never keep the same channel id. Channel invite codes are
+signed and carry the id, name, kind, key, owner, owner key, warden list, the
+inviter's key and a 7-day expiry. On alert channels the roster is signed by the
+owner, and an invite is accepted only if it is signed by the owner or a listed
+warden and the roster signature and channel id check out. A member cannot
+change the name, kind, key, owner or wardens on another node: rejoining with a
+new code is refused unless only the owner-signed warden list changed. Only the
+owner can add a warden; other wardens can send alerts and invite new members
+with the unchanged roster. Chat channels have no wardens; any member can invite
+with a signed code.
+
+Encryption and signatures, precisely:
+
+- **private** envelopes (`direct_msg`, `channel_msg`, `alert`, `alert_ack`,
+  `drone_report`, `help_answer`, `improve_review`) must be sealed. A plaintext
+  copy is ignored;
+- direct messages, help answers and improvement reviews use X25519 static-
+  static key agreement + HKDF-SHA256 + ChaCha20-Poly1305. The authenticated data
+  binds the signed envelope fields, the recipient or the channel id;
+- channel messages, alerts and drone reports use ChaCha20-Poly1305 with the
+  channel's 32-byte key. The channel key never appears in channel listings,
+  events, wire metadata or logs;
+- alert acknowledgements are sealed to the alert sender and also carry an
+  HMAC-SHA256 proof made with the channel key over the alert id and the
+  acknowledging node id. A node outside the channel cannot forge an ack;
+- channel invite codes are Ed25519-signed by the inviter and, for alert
+  channels, carry an owner-signed warden roster. Ed25519 verification rejects
+  small-order and non-canonical keys and signature points;
+- public broadcasts (`lesson_batch`, `help_request`, `improve_share`, `ping`,
+  `pong`) are signed but **not** encrypted. Relays can read them.
+
+```console
+$ offgrid hub inbox
+  #4  help_request  from carol  [open]  2026-12-16 12:04
+      How do I fix the failing build?
+      answer: offgrid hub answer 4 "..."
+  #3  improve_review  from bob  [new]  2026-12-16 11:58
+      request 20261216-120000-abc123: approve - looks safe
+  #2  lesson_batch  from alice  [new]  2026-12-16 11:52
+      received 3, new 2, duplicates 1, skipped 0, rejected 0, quarantined 0, blocked 0, overflow 0
+      new lessons are pending; review with: offgrid memory review
+```
+
+Debugging help is human-mediated. A friend's node stores your question in its
+inbox; nothing runs on their machine until they choose to answer it. The mesh
+never gives a remote friend a trigger to run your model, your shell, your drone
+or your agent.
+
+Rules that are enforced, not just documented:
+
+- nothing runs unless a person runs `offgrid hub ...`; there is no auto-join, no
+  background uploader, no default peer and no central relay;
+- every HTTP request needs a bearer token exchanged through a single-use invite
+  code; unused invite tokens can only handshake, never read data or send
+  envelopes; unknown or wrong tokens are rejected before any data is served;
+- public friends must use `https://`. Plain HTTP is allowed only for loopback,
+  or with `--allow-http` / `hub_allow_http` on a trusted LAN or VPN. The token
+  authenticates a friend and the envelope seals protect private payloads; HTTP
+  still exposes metadata and public broadcasts to the network path. The hub
+  server speaks HTTP, so put it behind a TLS reverse proxy before exposing it to
+  the internet;
+- the hub listens on TCP `8779` and answers LAN discovery on UDP `8780`; allow
+  both through the firewall once;
+- messages from friends are **data**: they are stored in `.offgrid/hub/hub.db`
+  and printed with terminal escapes stripped. They are never executed and never
+  put into agent prompts. Incoming lessons are scanned offline and go through
+  the pending/quarantine gate, and a friend's improvement verdict is advice
+  only - nothing is applied by a remote reply;
+- an alert sealed on an alert channel by a member who is not a warden is
+  rejected and logged as `alert_rejected`; an alert that is already past its
+  lifetime on arrival is ignored; a sealed envelope that fails to open is
+  ignored and logged as undecryptable, without its ciphertext;
+- an alert acknowledgement with a missing or wrong channel-key proof is ignored
+  and logged as `alert_ack_rejected`; each node's acknowledgement is stored
+  once per alert, with no fixed cap on how many nodes can acknowledge;
+- a direct friend's display name is bound to the label you stored for that
+  friend. Any origin that is **not** a direct friend is shown as
+  `name (unverified <node id first 8>)`, never as a bare name, in the inbox,
+  channel reads, alerts, acks and live serve notices;
+- channel invites and alert warden rosters are verified signatures; a member
+  who knows the channel key cannot promote itself to warden or replace the
+  channel key on another node (see Channels above);
+- sharing an improvement sends its diff off your machine; run
+  `offgrid hub share-improve` only for requests you are willing to show;
+- only accepted lessons leave your node; pending, quarantined and rejected notes stay local;
+- every invite, handshake, share, ask, answer, review, channel join, alert and
+  drone report is logged to `.offgrid/hub/events.jsonl` with counts, peer and
+  error only - never tokens, private keys, channel keys or message text;
+- `--offline` or `network: deny` stops every hub network action, including
+  `serve`, `join`, `share`, `ask`, `answer`, `ping`, `discover`, `channel send`,
+  `alert send`, `dm` and `flush`.
+
+Resource limits and abuse controls (local to each node; they do not limit the
+size of the mesh):
+
+- per-peer receive rate limit: 240-envelope burst, then 4 per second, answered
+  with HTTP 429; failed authentication attempts are throttled per client
+  address (60 burst, then 0.5 per second), and handshake attempts per client
+  address (20 burst, then 0.2 per second), also with 429; failed handshakes
+  also spend the auth bucket;
+- at most 128 connections are handled at once (extra connections get 503), and
+  each connection has a 10-second socket timeout; the listen backlog is 128;
+- HTTP bodies must have a positive `Content-Length` of at most 1 MiB, strict
+  UTF-8 JSON; chunked transfer encoding is refused; responses set
+  `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`;
+- local storage caps: 128 outstanding invites, 5,000 inbox items (one row per
+  envelope id), 2,000 alerts, 5,000 channel/drone messages, and 2,000 queued
+  envelopes (200 per peer). The oldest rows are trimmed first. There is no
+  fixed cap on linked peers, nodes, channel members, wardens or alert
+  acknowledgements. Envelope ids are kept for the full 14-day acceptance
+  window with no count cut-off, so replay protection does not weaken when
+  traffic grows; disk use for ids follows the traffic a node hears in that
+  window;
+- learning import budgets: at most 200 pending lessons, 1,000 quarantined lessons, and 25 clean pending lessons per new/unaccepted remote source; secret-like lessons are dropped and overflow counts are reported;
+- payload caps: channel text 4,000 characters, alert text 500, drone note 500,
+  drone id 24, answer 8,000, question 4,000, an invite or channel code at most
+  8,192 characters, and an envelope body at most 1 MiB;
+- store-and-forward: durable kinds (`direct_msg`, `channel_msg`, `alert`,
+  `alert_ack`, `drone_report`, `help_request`, `help_answer`, `lesson_batch`,
+  `improve_share`, `improve_review`) are queued when a peer is unreachable or
+  returns a transient error, kept for up to 3 days, and retried by `hub serve`
+  every 5 seconds and by `hub flush`. When a direct envelope's recipient is
+  itself a direct peer, the queue holds it only for that peer, not for every
+  offline neighbour; broadcasts (and direct envelopes whose recipient is only
+  reachable through a relay) are queued for offline neighbours as relays.
+  Delivered, permanently rejected, expired or removed-peer entries are dropped.
+  Delivery is best effort: a node offline for more than 3 days, or a receiver
+  that rejects a stale envelope (older than 14 days), misses the message.
+
+Threat model and honest limits:
+
+- **protected**: forged or tampered envelopes; origin spoofing and bare
+  display-name spoofing (unknown senders are marked unverified with their node
+  id); reading of direct messages, channel messages, alerts and drone reports
+  by relays or outsiders; alert spoofing and warden-roster forgery by ordinary
+  channel members; forged alert acks from outside the channel; token guessing,
+  handshake flooding and slow connection floods up to the server limits; basic
+  resource flooding (rate, size and storage caps); replayed envelopes are
+  dropped by the deduplication table and by unique inbox envelope ids;
+- **lesson scanning is a filter, not proof**: deterministic checks catch
+  common secret shapes, injection wording, hidden characters, unsafe advice,
+  uncited high-stakes claims and simple number or polarity conflicts. They
+  cannot prove a lesson true or catch cleverly worded poisoning; research
+  matches query terms and is not verification. Quarantine keeps flagged lessons
+  inert and shows the flags and citations so a human can decide;
+- **not confidential**: public broadcasts (lessons, help questions, improvement
+  shares, pings) are visible to relays and anyone on a plain HTTP path; a relay
+  always sees who sent an envelope, the recipient or channel id, the kind, the
+  time and the size;
+- **pure-Python cryptography**: the module uses the project's stdlib-only rule
+  and passes the RFC test vectors (Ed25519, X25519, ChaCha20-Poly1305, HKDF), but
+  Python big-integer math is not constant-time. Timing or cache side channels
+  on a shared, hostile machine are possible. This is solid for a village or
+  larger community mesh and ordinary privacy; it is not a replacement for
+  audited hardware cryptography against a nation-state attacker;
+- **no forward secrecy**: keys are long-term. If a device, link token, invite
+  code or channel key leaks, messages recorded earlier with that key can be
+  read by whoever holds the leaked key and the recording. To rotate, remove and
+  re-link a friend (new keys, new token), or create a new channel and leave the
+  old one; there is no automatic rotation;
+- **owner, wardens and members are trusted within their role**: the channel
+  owner controls the warden list and can send invites that add wardens; a
+  compromised warden can send alerts and invite people with the existing
+  roster but cannot change the roster or the channel key; any member or anyone
+  who gets a channel key can read that channel's messages, send chat messages
+  and, on alert channels, send valid acknowledgements (marked unverified unless
+  they are a direct friend). Use 2-3 wardens per alert channel, keep the
+  owner's device safe and keep invite codes out of public posts. Signed invite
+  codes stay valid until their 7-day expiry, so removing a warden stops new
+  invites from them but does not cancel codes already handed out; create a new
+  channel with a fresh key if a code leaked;
+- **local files are not encrypted by the hub**: `.offgrid/hub/identity.json`,
+  `hub.db` and `peers.json` are plain local files. Protect the OS
+  account and use full-disk encryption (`offgrid security plan`);
+- **upgrades**: old key-less identity files are upgraded on first use to a new
+  key pair and a new node id. Old invite codes, old links and channel invite
+  codes from the earlier unsigned format stop working, so friends must invite
+  and join again and channel members need a fresh signed channel code;
+- this is not an anonymity network, and there is no central server, no
+  telemetry and no automatic trust from discovery.
+
+Sizing a mesh (300 people in 2 square miles is one example, not a ceiling):
+
+- there is no top on node scale in the design: no central member list and no
+  fixed limit on nodes, linked peers, channel members, wardens or
+  acknowledgements. The same design works for a few friends or for a much
+  larger area with more nodes, relays and channels;
+- each node should link to **2-8 neighbours** (for example 3-6), not to
+  everyone. For the 300-person, 2-square-mile example, a sparse mesh of about
+  900-1,500 links gives several paths through the area, and the hop limit of 6
+  lets an envelope cross it while keeping traffic small. Larger areas need
+  more links and more relays;
+- put hubs on high ground or rooftops as relays; every relay forwards for its
+  links even if nobody there reads the channel;
+- channels are key-based and carry no member list, so they have no member cap:
+  create one `chat` channel per neighbourhood or area and one `alert` channel
+  per area with 2-3 wardens; add more channels as more areas join. Keep alert
+  text short;
+- direct messages and alert acks route to one node; public broadcasts flood
+  once and are deduplicated by id. If a node is offline, the sender or a relay
+  queues the envelope for up to 3 days, so run `hub serve` during the day or
+  keep it running on a low-power box;
+- the local storage caps above bound what one device keeps, not how many nodes
+  can take part. A busier node trims its oldest inbox, channel, alert and
+  queue entries first; spread relay traffic across more nodes if one box is
+  busy;
+- plan for power and clocks: nodes with wrong clocks (more than 5 minutes ahead
+  or 14 days behind) have their envelopes rejected. Phones, laptops and cheap
+  single-board computers keep time from GPS or the local network;
+- test the mesh before an emergency: run `offgrid hub ping --mesh`, send a test
+  alert, acknowledge it, send a test drone report and a direct message, and
+  check `offgrid hub status`.
+
+Use it with people you trust, on links you trust, and keep a copy of the
+channel invite codes where the right people can find them when the grid is down.
 
 ## Improving itself, with your approval
 
@@ -689,6 +1116,12 @@ broken deployment or changing code around the problem.
 health probe. The continuous form logs one report per pass to stdout (or one
 JSON object per line with `--json`) and stops with Ctrl-C.
 
+Add `--idle-only` to run the `--improve` pass only when the machine is quiet.
+The idle gate checks recent workspace activity and system load; when you are
+active, the improvement pass is skipped with a `not idle: ...` reason while the
+health checks and housekeeping still run every pass. That avoids starting
+model work while someone is using the machine.
+
 ## Matching meaning, not just keywords
 
 Both memory and the offline library rank results with `offgrid/semantics.py`, a deliberate stand-in for embeddings that needs no model, no GPU and no network:
@@ -744,7 +1177,7 @@ $ offgrid library search "how do I make drinking water safe"
   survival/water.txt:1: To disinfect water, boil for one minute, then let it cool.
 ```
 
-Unrelated queries still return nothing rather than the nearest available text: a hit needs a shared concept or shared wording, or genuinely close character overlap (0.42 cosine). Pending lessons stay invisible to meaning search because the review filter runs before ranking.
+Unrelated queries still return nothing rather than the nearest available text: a hit needs a shared concept or shared wording, or genuinely close character overlap (0.42 cosine). Pending and quarantined lessons stay invisible to meaning search because the review filter runs before ranking.
 
 ## What it can carry offline
 
@@ -857,6 +1290,12 @@ offgrid security map               read-only map of this machine's connections
 offgrid security plan              the honest full-disk encryption route
 offgrid security encrypt PATH      one file or folder -> PATH.ogv
 offgrid security decrypt FILE      restore it with the same passphrase
+offgrid security rotate            one action: new local keys, trust reset, fresh decoys
+offgrid security rotate --backup-key PATH  also replace a backup signing key
+  offgrid security status          key generation, lockdown, blocks, decoys and incidents
+  offgrid security lockdown [--reason TEXT]  stop inbound hub/sync/fleet services now
+  offgrid security unlock          clear lockdown after you check the machine
+  offgrid security unblock IP|all  remove local source blocks
 ```
 
 The review is deterministic and offline: private keys, cloud/GitHub/Slack tokens, hard-coded credentials, passwords in URLs, world-readable fleet tokens, `.offgrid`/`.env` missing from `.gitignore`, public council members and remote endpoints. Findings are severity-ranked with the file, line and a fix; the secret itself is masked. Changed files are reviewed automatically at the end of every agent run and appended to `.offgrid/security.jsonl`; `--no-security-review` turns that off. The command exits `2` when a critical finding exists, so it can gate a script.
@@ -873,7 +1312,15 @@ For a long-running review loop instead of a periodic timer, `offgrid security wa
 
 It will not encrypt the running system. Full-disk encryption is a pre-boot, platform operation (BitLocker, FileVault, LUKS); doing it live can leave the machine unbootable with no way back. `security plan` gives the supported route and the backup warning. For data, `encrypt` uses OpenSSL AES-256-CBC with a fresh salt and PBKDF2, adds an HMAC-SHA256 tag so a wrong passphrase or a modified file is caught before any plaintext is written, refuses system paths, the home directory, the workspace and anything inside it, and takes the passphrase from `--passphrase-env` or a TTY prompt, never from argv. It also says plainly that encrypting a file does not erase the plaintext.
 
-Limits: the review is a checklist, not a firewall or an antivirus; it cannot see a secret computed at runtime, and phrase-based checks can miss unusual wording. The connection map is a snapshot of this machine, not a history and not other devices. There is no key management beyond the passphrase: lose it and the data is gone.
+Limits: the review is a checklist, not a firewall or an antivirus; it cannot see a secret computed at runtime, and phrase-based checks can miss unusual wording. The connection map is a snapshot of this machine, not a history and not other devices. Encrypted files have no recovery key beyond the passphrase: lose it and the data is gone.
+
+### One-action key rotation, decoy keys and lockdown
+
+`offgrid security rotate` (or option 16 in `offgrid home menu`) is the local emergency button. In one action it generates a new hub identity, replaces the sync and fleet tokens, clears stored hub peers, invites, channels, inbox, alerts, outbox and stored fleet peer tokens, revokes paired phone/laptop devices and pending pairing codes, arms a fresh set of valid-looking decoy keys, and clears lockdown. Running hub, sync, fleet and pairing servers load the current keys and tokens automatically without a restart; start again only a server that had stopped, and friends must re-link with fresh invites. `--backup-key PATH` also replaces that backup signing key; backups signed with the old key must be re-signed. `--reason TEXT` records a short local note, so do not put a secret in it.
+
+Decoy credentials live under the private `.offgrid/security/honey/` folder (mode `0600`): a fake hub identity, hub, sync and fleet tokens, a backup signing key, a channel key and an invite code. They look usable to an intruder, but only their hashes and node ids are recorded in `.offgrid/security/state.json`; the real credentials never appear there. Using a decoy token or identity on a local hub, sync or fleet server, receiving a decoy hub envelope, or supplying the decoy backup key to `protect` trips the guard: it blocks that source address for 24 hours, activates a fail-closed lockdown, records a local incident and notice, and rotates all local keys again. Lockdown makes inbound hub, sync and fleet services answer `503` and stops their serve loops until a local operator runs `offgrid security rotate` or `offgrid security unlock`. `offgrid security status` shows the details, `lockdown`/`unlock` control the gate, and `unblock IP|all` clears source blocks.
+
+`offgrid config` masks `api_key` and `fleet_token`; the audit also checks permissions on the sync token, hub identity and peer files, security state and honey files, and reports an active lockdown. Deleted or replaced files are not securely erased. It covers local rotation, blocking, lockdown, revocation, notification and evidence only: it does not attack back, touch another device, report to a third party, or erase copies someone already took. A decoy is a tripwire, not a guarantee; a process running as your user can still read what your user can read. If state is corrupt, the guard fails closed until a local rotation repairs it.
 
 ## Safety
 
@@ -885,7 +1332,7 @@ This runs on your real machine, so the defaults are conservative:
 - **Approval required**: `sudo`, `git push`, `git reset --hard`, `git clean -fd`, recursive `rm`, `chmod -R 777`, `killall`.
 - **Offline mode** — `--offline` refuses `curl`/`wget`/`ssh`, package installs and remote git, so an offline machine never fails on a download it cannot do.
 - **Loopback only** — a provider pointing anywhere other than localhost is refused unless you pass `--allow-remote`.
-- **No hidden egress** — no telemetry, no update checks, no analytics. Network features are opt-in: the model endpoint, `--fleet`, `--council-public`, explicit `offgrid sync` peers, and scheduled sync passes. Sync sends accepted notes only, and incoming notes stay pending.
+- **No hidden egress** — no telemetry, no update checks, no analytics. Network features are opt-in: the model endpoint, `--fleet`, `--council-public`, explicit `offgrid sync` peers, scheduled sync passes, explicit `offgrid hub` commands, and explicit `offgrid memory research --online`. Sync and hub sharing send accepted notes only; incoming notes are scanned offline and stay pending or quarantined; online lesson research sends keywords only and respects `--offline`/`network: deny`.
 
 ## Configuration
 
@@ -907,6 +1354,10 @@ Defaults are fine. Override per project with `.offgrid.json` in the workspace, g
   "sync_port": 8778,
   "sync_interval": 900,
   "sync_allow_http": false,
+  "hub_port": 8779,
+  "hub_timeout": 10,
+  "hub_allow_http": false,
+  "hub_dir": ".offgrid/hub",
   "security_review": true,
   "household": [],
   "caretaker": "",
@@ -917,6 +1368,15 @@ Defaults are fine. Override per project with `.offgrid.json` in the workspace, g
   "verbose": 2,
   "speak": false,
   "voice": "",
+  "voice_call": false,
+  "wake_word": "hey offgrid",
+  "voice_call_dir": ".offgrid/voice",
+  "companion": true,
+  "home_file": ".offgrid/home.json",
+  "evidence_dir": ".offgrid/evidence",
+  "evidence_max_mb": 128,
+  "evidence_max_age_days": 14,
+  "evidence_sharing": false,
   "self_improve_idle": false,
   "self_improve_idle_minutes": 15,
   "self_improve_retention_days": 30,
@@ -926,9 +1386,11 @@ Defaults are fine. Override per project with `.offgrid.json` in the workspace, g
 }
 ```
 
-Environment: `OFFGRID_ENDPOINT`, `OFFGRID_MODEL`, `OFFGRID_API_KEY`, `OFFGRID_TEMPERATURE`, `OFFGRID_MAX_TOKENS`, `OFFGRID_MAX_TURNS`, `OFFGRID_PARALLEL`, `OFFGRID_COMMAND_POLICY`, `OFFGRID_VERIFY`, `OFFGRID_TIMEOUT`, `OFFGRID_OFFLINE=1`, `OFFGRID_NO_MEMORY=1`, `OFFGRID_COUNCIL=1`, `OFFGRID_COUNCIL_PUBLIC=1`, `OFFGRID_COUNCIL_MEMBERS`, `OFFGRID_LIBRARY`, `OFFGRID_FLEET=1`, `OFFGRID_FLEET_PORT`, `OFFGRID_FLEET_TOKEN`, `OFFGRID_SYNC_PEERS`, `OFFGRID_SYNC_PORT`, `OFFGRID_SYNC_ALLOW_HTTP=1`, `OFFGRID_SYNC_TOKEN`, `OFFGRID_HOUSEHOLD`, `OFFGRID_CARETAKER`, `OFFGRID_CARETAKER_HOUSEHOLD`, `OFFGRID_NO_SCALE=1`, `OFFGRID_CONTEXT`, `OFFGRID_COUNCIL_AUTO=0`, `OFFGRID_SPEAK=1`, `OFFGRID_VOICE`, `OFFGRID_IMPROVE_WHEN_IDLE=1`, `OFFGRID_IMPROVE_IDLE_MINUTES`, `OFFGRID_IMPROVE_RETENTION_DAYS`, `OFFGRID_IMPROVE_KEEP`, `OFFGRID_MAINTENANCE_INTERVAL`, `OFFGRID_MAINTENANCE_IMPROVE=1`, `NO_COLOR=1`.
+Environment: `OFFGRID_ENDPOINT`, `OFFGRID_MODEL`, `OFFGRID_API_KEY`, `OFFGRID_TEMPERATURE`, `OFFGRID_MAX_TOKENS`, `OFFGRID_MAX_TURNS`, `OFFGRID_PARALLEL`, `OFFGRID_COMMAND_POLICY`, `OFFGRID_VERIFY`, `OFFGRID_TIMEOUT`, `OFFGRID_OFFLINE=1`, `OFFGRID_NO_MEMORY=1`, `OFFGRID_COUNCIL=1`, `OFFGRID_COUNCIL_PUBLIC=1`, `OFFGRID_COUNCIL_MEMBERS`, `OFFGRID_LIBRARY`, `OFFGRID_FLEET=1`, `OFFGRID_FLEET_PORT`, `OFFGRID_FLEET_TOKEN`, `OFFGRID_SYNC_PEERS`, `OFFGRID_SYNC_PORT`, `OFFGRID_SYNC_ALLOW_HTTP=1`, `OFFGRID_SYNC_TOKEN`, `OFFGRID_HUB_PORT`, `OFFGRID_HUB_TIMEOUT`, `OFFGRID_HUB_ALLOW_HTTP=1`, `OFFGRID_COMPANION=0`, `OFFGRID_EVIDENCE_DIR`, `OFFGRID_EVIDENCE_MAX_MB`, `OFFGRID_EVIDENCE_MAX_AGE_DAYS`, `OFFGRID_EVIDENCE_SHARING=1`, `OFFGRID_HOUSEHOLD`, `OFFGRID_CARETAKER`, `OFFGRID_CARETAKER_HOUSEHOLD`, `OFFGRID_NO_SCALE=1`, `OFFGRID_CONTEXT`, `OFFGRID_COUNCIL_AUTO=0`, `OFFGRID_SPEAK=1`, `OFFGRID_VOICE`, `OFFGRID_VOICE_CALL=1`, `OFFGRID_WAKE_WORD`, `OFFGRID_VOICE_CALL_DIR`, `OFFGRID_IMPROVE_WHEN_IDLE=1`, `OFFGRID_IMPROVE_IDLE_MINUTES`, `OFFGRID_IMPROVE_RETENTION_DAYS`, `OFFGRID_IMPROVE_KEEP`, `OFFGRID_MAINTENANCE_INTERVAL`, `OFFGRID_MAINTENANCE_IMPROVE=1`, `NO_COLOR=1`.
 
 `-1` on `review_rounds`, `test_fix_rounds`, `review_passes`, `plan_candidates` and `quality_rounds` means "use the effort profile"; any explicit number wins over it. Verification auto-detects `pytest`, `cargo test`, `go test ./...` and `npm test`.
+
+Evidence settings (`evidence_max_mb`, `evidence_max_age_days`, `evidence_sharing`) and their environment variables only initialize a new ledger. Limits stored in an existing ledger win until you change them with `offgrid home limits` or `offgrid home sharing`; `offgrid home setup` applies the saved plan's footage limits to an existing ledger. Without a saved plan, a new ledger uses the evidence settings above.
 
 ## How it works
 
@@ -1002,9 +1464,13 @@ result, so a badge that stopped updating does not keep looking green.
 - Prebuilt llama.cpp builds are per-platform; a USB stick built on x86-64 Linux will not run on an Apple Silicon laptop. Run the builder once per platform, or install Ollama on the target.
 - The security review is a finite checklist, not a proof. It cannot see a secret computed at runtime, and it does not watch the network.
 - Full-disk encryption remains an OS operation. OffGrid encrypts chosen files and folders only, and cannot erase their plaintext.
-- `--speak` is output only. It uses the OS voice; microphone input needs a local speech-to-text model that is not bundled.
+- `--speak` is output only. It uses the OS voice. `offgrid voice call` adds opt-in local wake-word call software with a deterministic simulated backend; real microphone capture and speech-to-text are not validated on hardware in this build and remain a hardware-dependent gap.
 - Self-improvement is gated but still model-generated. Review the diff; snapshots cover only the files in the request and are not a substitute for git or a full backup.
+- The friend hub is a relay mesh, not an anonymity network: relay friends see envelope metadata (sender, recipient or channel id, kind, time, size) and can read signed public broadcasts; link tokens are symmetric, offline nodes miss broadcasts, and private payloads are end-to-end encrypted. There is no fixed limit on the number of nodes.
 - The server maintenance loop is not a process supervisor and does not expose an HTTP service. Run it under systemd or your existing supervisor; it only prunes old terminal request snapshots and never applies code.
+- Phone/laptop pairing is LAN-only over unencrypted HTTP on a trusted private network. The pairing page is a browser page, not a native app; it has no push notifications while closed, and the server is off until you start `offgrid home pair serve`. Never port-forward it. Revoke a lost device with `offgrid home pair revoke ID`; key rotation clears all paired devices and pending codes.
+- Local camera motion capture is frame-change detection, not recognition. It needs `ffmpeg` and a local camera device, stores frames and clips locally, does not control a camera, light or drone, and can false-alarm on lighting changes. It is not field-tested on real camera hardware in this build.
+- Recognition, local drones, real microphone capture and hardware validation for wake-word voice calls, automatic greenhouse control, a native phone app and encrypted pairing remain planned.
 
 ## License
 

@@ -17,11 +17,19 @@ import re
 import sqlite3
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
+from .lesson_scan import (
+    LessonScanner,
+    MAX_NEW_SOURCE_PENDING,
+    MAX_PENDING,
+    MAX_QUARANTINE,
+    VERDICT_BLOCKED,
+    VERDICT_CLEAN,
+)
 from .private import ensure_private_dir, harden_file
 from .semantics import Lexicon, load_lexicon, match
 
@@ -65,11 +73,16 @@ class Memory:
     confidence: float
     created: float
     uses: int
-    status: str = "accepted"  # accepted | pending. Rejected text lives in the ledger.
+    status: str = "accepted"  # accepted | pending | quarantined. Rejected text lives in the ledger.
     score: float = 0.0
     reason: str = ""  # why recall picked it, for the human reading the list
     verify_command: str = ""
     verify_output: str = ""
+    verdict: str = ""  # clean | questionable | conflict | blocked
+    scan_flags: List[Dict[str, Any]] = field(default_factory=list)
+    scan_sources: List[Dict[str, Any]] = field(default_factory=list)
+    scan_summary: str = ""
+    scanned_at: float = 0.0
 
     @property
     def age_days(self) -> float:
@@ -109,6 +122,51 @@ class Memory:
             lines.extend(
                 "      " + part for part in clip_evidence(output, max_chars).splitlines()
             )
+        return lines
+
+    def scan_lines(self) -> List[str]:
+        """The scan verdict, flags and cited sources for the human reviewer."""
+        if not self.verdict and not self.scan_flags and not self.scan_sources:
+            return []
+        lines: List[str] = []
+        if self.scan_summary or self.verdict:
+            lines.append(f"    scan: {self.scan_summary or self.verdict}")
+        for flag in self.scan_flags:
+            if not isinstance(flag, dict):
+                continue
+            code = str(flag.get("code") or "").strip()
+            severity = str(flag.get("severity") or "").strip()
+            message = str(flag.get("message") or "").strip()
+            prefix = f"[{severity}] " if severity else ""
+            if code:
+                lines.append(f"    - {prefix}{code}: {message}")
+            elif message:
+                lines.append(f"    - {prefix}{message}")
+        for citation in self.scan_sources:
+            if not isinstance(citation, dict):
+                continue
+            source = str(citation.get("source") or "source")
+            title = str(citation.get("title") or "(untitled)")
+            year = str(citation.get("year") or "")
+            target = str(citation.get("url") or citation.get("identifier") or "")
+            head = f"    source [{source}] {title}"
+            if year:
+                head += f" ({year})"
+            if target:
+                head += f" - {target}"
+            lines.append(head)
+            why = str(citation.get("why") or "")
+            if why:
+                lines.append(f"      why: {why}")
+            excerpt = str(citation.get("excerpt") or "")
+            if excerpt:
+                lines.append(f"      excerpt: {excerpt}")
+        if (
+            self.verdict in ("questionable", "conflict")
+            and self.status in ("pending", "quarantined")
+            and not self.scan_sources
+        ):
+            lines.append(f"    research: offgrid memory research {self.id}")
         return lines
 
 
@@ -154,6 +212,26 @@ def normalize(text: str) -> str:
 
 def make_key(kind: str, text: str) -> str:
     return hashlib.sha1(f"{kind}|{normalize(text)}".encode("utf-8")).hexdigest()[:16]
+
+
+def _utf8_text(value: Any) -> bool:
+    """True when a value can be stored as UTF-8 text (no lone surrogates)."""
+    try:
+        str(value or "").encode("utf-8")
+        return True
+    except UnicodeEncodeError:
+        return False
+
+
+def _json_blob(items: Any) -> str:
+    """JSON text that is always UTF-8 safe, escaping surrogates if needed."""
+    payload = list(items or [])
+    blob = json.dumps(payload, ensure_ascii=False, default=str)
+    try:
+        blob.encode("utf-8")
+    except UnicodeEncodeError:
+        blob = json.dumps(payload, ensure_ascii=True, default=str)
+    return blob
 
 
 def clip_evidence(text: str, max_chars: int = MAX_EVIDENCE_CHARS) -> str:
@@ -210,7 +288,12 @@ class MemoryStore:
                     created REAL NOT NULL,
                     uses INTEGER DEFAULT 0,
                     verify_command TEXT DEFAULT '',
-                    verify_output TEXT DEFAULT ''
+                    verify_output TEXT DEFAULT '',
+                    verdict TEXT DEFAULT '',
+                    scan_flags TEXT DEFAULT '[]',
+                    scan_sources TEXT DEFAULT '[]',
+                    scan_summary TEXT DEFAULT '',
+                    scanned_at REAL DEFAULT 0
                 )
                 """
             )
@@ -251,6 +334,19 @@ class MemoryStore:
                 self._db.execute(
                     "ALTER TABLE memories ADD COLUMN verify_output TEXT DEFAULT ''"
                 )
+            # Scan metadata arrived with the lesson scanner. Older rows have
+            # no scan and stay as they were.
+            for column, ddl in (
+                ("verdict", "TEXT DEFAULT ''"),
+                ("scan_flags", "TEXT DEFAULT '[]'"),
+                ("scan_sources", "TEXT DEFAULT '[]'"),
+                ("scan_summary", "TEXT DEFAULT ''"),
+                ("scanned_at", "REAL DEFAULT 0"),
+            ):
+                if column not in columns:
+                    self._db.execute(
+                        f"ALTER TABLE memories ADD COLUMN {column} {ddl}"
+                    )
 
     # -- writing ---------------------------------------------------------
     def remember(
@@ -263,21 +359,47 @@ class MemoryStore:
         status: str = "accepted",
         verify_command: str = "",
         verify_output: str = "",
+        verdict: str = "",
+        scan_flags: Optional[Sequence[Dict[str, Any]]] = None,
+        scan_sources: Optional[Sequence[Dict[str, Any]]] = None,
+        scan_summary: str = "",
+        scanned_at: float = 0.0,
     ) -> Optional[int]:
         """Store a note. Returns the row id, or None if it was a duplicate.
 
-        `status="pending"` keeps the note out of every prompt and recall until a
-        human accepts it. A duplicate bumps the use count and keeps the higher
-        confidence instead of piling up near-identical rows.
+        `status="pending"` or `"quarantined"` keeps the note out of every prompt
+        and recall until a human accepts it. A duplicate bumps the use count and
+        keeps the higher confidence instead of piling up near-identical rows.
         """
         text = (text or "").strip()
         if len(text) < 4:
             return None
+        if not all(
+            _utf8_text(value)
+            for value in (
+                text,
+                source,
+                key,
+                verify_command,
+                verify_output,
+                verdict,
+                scan_summary,
+            )
+        ):
+            return None
         kind = kind if kind in KINDS else "fact"
         confidence = max(0.0, min(1.0, float(confidence)))
-        status = "pending" if status == "pending" else "accepted"
+        status = status if status in ("pending", "quarantined") else "accepted"
         command = (verify_command or "").strip()[:300]
         output = clip_evidence(verify_output)
+        verdict = str(verdict or "").strip()[:32]
+        flags_blob = _json_blob(scan_flags)
+        sources_blob = _json_blob(scan_sources)
+        scan_summary = str(scan_summary or "").strip()[:300]
+        try:
+            scanned = float(scanned_at or 0.0)
+        except (TypeError, ValueError):
+            scanned = 0.0
         row_key = key or make_key(kind, text)
         # Automatic lessons are checked against the ledger. An explicit accepted
         # `remember` is a human/agent override and is still allowed.
@@ -289,6 +411,14 @@ class MemoryStore:
                 "SELECT id, confidence, status FROM memories WHERE key = ?", (row_key,)
             ).fetchone()
             if existing:
+                if status != "accepted" and existing["status"] == "accepted":
+                    # Incoming unaccepted text never rewrites an accepted note.
+                    self._db.execute(
+                        "UPDATE memories SET uses = uses + 1, "
+                        "confidence = MAX(confidence, ?) WHERE id = ?",
+                        (confidence, existing["id"]),
+                    )
+                    return None
                 # An explicit `remember` accepts; a repeated pending lesson stays pending.
                 new_status = "accepted" if status == "accepted" else existing["status"]
                 self._db.execute(
@@ -312,9 +442,25 @@ class MemoryStore:
             cursor = self._db.execute(
                 "INSERT INTO memories "
                 "(kind, text, key, source, confidence, created, uses, status, "
-                "verify_command, verify_output) "
-                "VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)",
-                (kind, text, row_key, source[:200], confidence, now, status, command, output),
+                "verify_command, verify_output, verdict, scan_flags, scan_sources, "
+                "scan_summary, scanned_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    kind,
+                    text,
+                    row_key,
+                    source[:200],
+                    confidence,
+                    now,
+                    status,
+                    command,
+                    output,
+                    verdict,
+                    flags_blob,
+                    sources_blob,
+                    scan_summary,
+                    scanned,
+                ),
             )
             return int(cursor.lastrowid)
 
@@ -333,6 +479,93 @@ class MemoryStore:
             ).fetchall()
         return [self._row(row) for row in rows]
 
+    def quarantined(self, limit: int = 20) -> List[Memory]:
+        """Lessons that failed the scan; kept out of prompts and normal review."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM memories WHERE status = 'quarantined' "
+                "ORDER BY created ASC, id ASC LIMIT ?",
+                (int(limit),),
+            ).fetchall()
+        return [self._row(row) for row in rows]
+
+    def _status_count(self, status: str) -> int:
+        with self._lock:
+            row = self._db.execute(
+                "SELECT COUNT(*) AS c FROM memories WHERE status = ?", (status,)
+            ).fetchone()
+        return int(row["c"] or 0)
+
+    def source_counts(self, source: str) -> Dict[str, int]:
+        """Acceptance history for one source, used by the scanner's trust check."""
+        if not _utf8_text(source):
+            return {"accepted": 0, "pending": 0, "quarantined": 0, "rejected": 0}
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT status, COUNT(*) AS c FROM memories WHERE source = ? GROUP BY status",
+                (str(source),),
+            ).fetchall()
+            rejected = self._db.execute(
+                "SELECT COUNT(*) AS c FROM lesson_rejections WHERE source = ?",
+                (str(source),),
+            ).fetchone()
+        counts = {
+            "accepted": 0,
+            "pending": 0,
+            "quarantined": 0,
+            "rejected": int(rejected["c"] or 0),
+        }
+        for row in rows:
+            key = str(row["status"] or "")
+            if key in counts:
+                counts[key] = int(row["c"] or 0)
+        return counts
+
+    def update_scan(
+        self,
+        ident: int,
+        *,
+        status: Optional[str] = None,
+        verdict: Optional[str] = None,
+        scan_flags: Optional[Sequence[Dict[str, Any]]] = None,
+        scan_sources: Optional[Sequence[Dict[str, Any]]] = None,
+        scan_summary: Optional[str] = None,
+        scanned_at: Optional[float] = None,
+    ) -> Optional[Memory]:
+        """Update scan metadata on a lesson; leaves omitted fields unchanged."""
+        assignments: List[str] = []
+        params: List[Any] = []
+        if status in ("pending", "quarantined", "accepted"):
+            assignments.append("status = ?")
+            params.append(status)
+        if verdict is not None:
+            assignments.append("verdict = ?")
+            params.append(str(verdict)[:32])
+        if scan_flags is not None:
+            assignments.append("scan_flags = ?")
+            params.append(
+                json.dumps(list(scan_flags), ensure_ascii=False, default=str)
+            )
+        if scan_sources is not None:
+            assignments.append("scan_sources = ?")
+            params.append(
+                json.dumps(list(scan_sources), ensure_ascii=False, default=str)
+            )
+        if scan_summary is not None:
+            assignments.append("scan_summary = ?")
+            params.append(str(scan_summary)[:300])
+        if scanned_at is not None:
+            assignments.append("scanned_at = ?")
+            params.append(float(scanned_at))
+        if assignments:
+            params.append(int(ident))
+            with self._lock, self._db:
+                self._db.execute(
+                    f"UPDATE memories SET {', '.join(assignments)} WHERE id = ?",
+                    params,
+                )
+        return self.get(ident)
+
     def get_by_key(self, key: str) -> Optional[Memory]:
         with self._lock:
             row = self._db.execute("SELECT * FROM memories WHERE key = ?", (key,)).fetchone()
@@ -343,7 +576,8 @@ class MemoryStore:
         with self._lock, self._db:
             for ident in ids:
                 cursor = self._db.execute(
-                    "UPDATE memories SET status = 'accepted' WHERE id = ? AND status = 'pending'",
+                    "UPDATE memories SET status = 'accepted' "
+                    "WHERE id = ? AND status IN ('pending', 'quarantined')",
                     (int(ident),),
                 )
                 changed += max(0, cursor.rowcount)
@@ -607,6 +841,9 @@ class MemoryStore:
             pending = self._db.execute(
                 "SELECT COUNT(*) AS c FROM memories WHERE status = 'pending'"
             ).fetchone()["c"]
+            quarantined = self._db.execute(
+                "SELECT COUNT(*) AS c FROM memories WHERE status = 'quarantined'"
+            ).fetchone()["c"]
             rejected = self._db.execute(
                 "SELECT COUNT(*) AS c FROM lesson_rejections"
             ).fetchone()["c"]
@@ -619,6 +856,7 @@ class MemoryStore:
         return {
             "total": total,
             "pending": pending,
+            "quarantined": quarantined,
             "rejected": rejected,
             "by_kind": by_kind,
             "path": str(self.path),
@@ -637,21 +875,47 @@ class MemoryStore:
         return items
 
     def import_sync(self, entries: Iterable[Any], source: str = "sync") -> Dict[str, int]:
-        """Quarantine incoming notes until a human accepts them.
+        """Scan incoming notes, then quarantine every one until a human accepts.
 
         Remote keys are deliberately not trusted: deduplication uses the local
         kind+text key, so a peer cannot overwrite an unrelated accepted note by
-        guessing its key. Rejected wording stays rejected.
+        guessing its key. Rejected wording stays rejected. Clean lessons enter
+        the pending queue; questionable or conflicting ones go to quarantine;
+        secrets are dropped. Queue budgets and a new-source allowance stop a
+        flood from burying normal review.
         """
-        counts = {"received": 0, "new": 0, "duplicates": 0, "skipped": 0, "rejected": 0}
+        counts = {
+            "received": 0,
+            "new": 0,
+            "duplicates": 0,
+            "skipped": 0,
+            "rejected": 0,
+            "quarantined": 0,
+            "blocked": 0,
+            "overflow": 0,
+        }
         source = (source or "sync").strip()[:180] or "sync"
+        source_ok = _utf8_text(source)
+        scanner = LessonScanner(self)
+        history = self.source_counts(source) if source_ok else {}
+        pending_room = max(0, MAX_PENDING - self._status_count("pending"))
+        quarantine_room = max(0, MAX_QUARANTINE - self._status_count("quarantined"))
+        limited_source = (
+            source.lower().startswith(("hub:", "sync:"))
+            and history.get("accepted", 0) == 0
+        )
+        source_room = (
+            max(0, MAX_NEW_SOURCE_PENDING - history.get("pending", 0))
+            if limited_source
+            else pending_room
+        )
         for raw in entries:
             counts["received"] += 1
-            if not isinstance(raw, dict):
+            if not isinstance(raw, dict) or not source_ok:
                 counts["skipped"] += 1
                 continue
             text = str(raw.get("text") or "").strip()
-            if len(text) < 8 or len(text) > 4000:
+            if len(text) < 8 or len(text) > 4000 or not _utf8_text(text):
                 counts["skipped"] += 1
                 continue
             kind = str(raw.get("kind") or "fact")
@@ -661,23 +925,85 @@ class MemoryStore:
                 confidence = max(0.0, min(1.0, float(raw.get("confidence") or 0.6)))
             except (TypeError, ValueError):
                 confidence = 0.6
+            verify_command = str(raw.get("verify_command") or "")[:300]
+            verify_output = str(raw.get("verify_output") or "")
+            if not (_utf8_text(verify_command) and _utf8_text(verify_output)):
+                counts["skipped"] += 1
+                continue
             if self.was_rejected(text):
                 counts["rejected"] += 1
+                continue
+            row_key = make_key(kind, text)
+            if self.get_by_key(row_key) is not None:
+                # A duplicate never rewrites an existing note or its evidence.
+                counts["duplicates"] += 1
+                continue
+            scan = scanner.scan(
+                text,
+                kind=kind,
+                source=source,
+                confidence=confidence,
+                verify_command=verify_command,
+                verify_output=verify_output,
+            )
+            if scan.verdict == VERDICT_BLOCKED:
+                counts["blocked"] += 1
+                continue
+            flags = scan.flag_dicts()
+            summary = scan.summary
+            status = "pending" if scan.verdict == VERDICT_CLEAN else "quarantined"
+            if status == "pending":
+                if pending_room <= 0:
+                    status = "quarantined"
+                    flags.append(
+                        {
+                            "code": "queue_full",
+                            "severity": "warning",
+                            "message": "pending review queue is full; accept or reject older lessons first",
+                        }
+                    )
+                    summary = "quarantined: pending review queue is full"
+                elif source_room <= 0:
+                    status = "quarantined"
+                    flags.append(
+                        {
+                            "code": "volume_cap",
+                            "severity": "warning",
+                            "message": (
+                                f"new source limit reached ({MAX_NEW_SOURCE_PENDING} pending "
+                                "lessons without an accepted lesson); review this source first"
+                            ),
+                        }
+                    )
+                    summary = "quarantined: new source limit reached"
+            if status == "quarantined" and quarantine_room <= 0:
+                counts["overflow"] += 1
                 continue
             new_id = self.remember(
                 text,
                 kind=kind,
                 source=source,
                 confidence=confidence,
-                key=make_key(kind, text),
-                status="pending",
-                verify_command=str(raw.get("verify_command") or "")[:300],
-                verify_output=str(raw.get("verify_output") or ""),
+                key=row_key,
+                status=status,
+                verify_command=verify_command,
+                verify_output=verify_output,
+                verdict=scan.verdict,
+                scan_flags=flags,
+                scan_summary=summary,
+                scanned_at=time.time(),
             )
             if new_id is None:
                 counts["duplicates"] += 1
-            else:
+                continue
+            if status == "pending":
                 counts["new"] += 1
+                pending_room -= 1
+                if limited_source:
+                    source_room -= 1
+            else:
+                counts["quarantined"] += 1
+                quarantine_room -= 1
         return counts
 
     @staticmethod
@@ -709,6 +1035,16 @@ class MemoryStore:
         )
 
     @staticmethod
+    def _json_dicts(value: Any) -> List[Dict[str, Any]]:
+        try:
+            data = json.loads(value or "[]")
+        except (TypeError, ValueError):
+            return []
+        if not isinstance(data, list):
+            return []
+        return [item for item in data if isinstance(item, dict)]
+
+    @staticmethod
     def _row(row: sqlite3.Row) -> Memory:
         return Memory(
             id=row["id"],
@@ -722,6 +1058,11 @@ class MemoryStore:
             status=str(row["status"] or "accepted"),
             verify_command=str(row["verify_command"] or ""),
             verify_output=str(row["verify_output"] or ""),
+            verdict=str(row["verdict"] or ""),
+            scan_flags=MemoryStore._json_dicts(row["scan_flags"]),
+            scan_sources=MemoryStore._json_dicts(row["scan_sources"]),
+            scan_summary=str(row["scan_summary"] or ""),
+            scanned_at=float(row["scanned_at"] or 0.0),
         )
 
     def close(self) -> None:

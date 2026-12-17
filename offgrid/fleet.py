@@ -46,6 +46,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from .config import Config
 from .hardware import Capability, probe
+from .keyrotation import SecurityGuard
 from .models import Completion, Message
 from .providers import LocalProvider, ProviderError
 from .tools import (
@@ -459,6 +460,28 @@ def load_or_create_token(config: Config) -> str:
     return token
 
 
+def current_fleet_token(config: Config) -> str:
+    """The token a running fleet server should accept now.
+
+    A configured ``fleet_token`` (config file or ``OFFGRID_FLEET_TOKEN``) wins
+    and key rotation warns about it. Otherwise this reads the rotated token
+    file and never creates one: a missing or empty file raises
+    :class:`FleetError` so the server can fail closed instead of keeping an
+    old token.
+    """
+    override = str(getattr(config, "fleet_token", "") or "").strip()
+    if override:
+        return override
+    path = token_path(config)
+    try:
+        token = path.read_text(encoding="utf-8").strip()
+    except OSError as exc:
+        raise FleetError(f"could not read the fleet token: {exc}") from None
+    if not token:
+        raise FleetError(f"the fleet token file is empty: {path}")
+    return token
+
+
 # --------------------------------------------------------------------------
 # requesting side
 # --------------------------------------------------------------------------
@@ -589,6 +612,10 @@ class FleetServer:
         self.name = name or socket.gethostname()
         self.capability = capability or probe(config.workspace or ".")
         self.allow_exec = bool(allow_exec)
+        self.security = SecurityGuard(config)
+        self._generation = self.security.generation()
+        self._token_lock = threading.Lock()
+        self._token_error = ""
         self._httpd: Optional[ThreadingHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
         self._beacon: Optional[threading.Thread] = None
@@ -597,6 +624,32 @@ class FleetServer:
         self._load = 0
         self.served = 0
         self.executed = 0
+
+    def _refresh_token(self) -> str:
+        """Reload the shared token when key rotation changed the generation.
+
+        Returns an empty string on success or a plain error reason. Old tokens
+        are never kept after a rotation; unreadable state or a missing token
+        file fails closed until it can be read.
+        """
+        current = self.security.generation()
+        if current is None:
+            return "security state is unreadable"
+        with self._token_lock:
+            if current == self._generation and not self._token_error:
+                return ""
+            try:
+                token = current_fleet_token(self.config)
+            except FleetError as exc:
+                self._token_error = str(exc)
+                return self._token_error
+            if not token:
+                self._token_error = "the fleet token is empty"
+                return self._token_error
+            self.token = token
+            self._generation = current
+            self._token_error = ""
+            return ""
 
     # -- info ------------------------------------------------------------
     def info(self) -> Dict[str, Any]:
@@ -623,6 +676,8 @@ class FleetServer:
 
     # -- request handling -------------------------------------------------
     def _authorised(self, header: Optional[str]) -> bool:
+        if self._refresh_token():
+            return False
         if not self.token:
             return False
         expected = f"Bearer {self.token}"
@@ -778,16 +833,51 @@ class FleetServer:
                 self.end_headers()
                 self.wfile.write(blob)
 
+            def _client_ip(self) -> str:
+                try:
+                    return str(self.client_address[0])
+                except Exception:
+                    return "?"
+
+            def _security_denied(self) -> bool:
+                if server.security.request_verdict(self._client_ip()) != "ok":
+                    self._send(503, {"error": "service temporarily unavailable"})
+                    return True
+                if server._refresh_token():
+                    self._send(503, {"error": "service temporarily unavailable"})
+                    return True
+                return False
+
+            def _decoy_token(self) -> bool:
+                raw = (self.headers.get("Authorization") or "").strip()
+                token = raw[7:].strip() if raw[:7].lower() == "bearer " else ""
+                if token and server.security.is_decoy_token(token):
+                    try:
+                        server.security.tripwire(
+                            "decoy_fleet_token", source=self._client_ip()
+                        )
+                    except Exception:
+                        pass
+                    self._send(401, {"error": "a fleet token is required"})
+                    return True
+                return False
+
             def do_GET(self) -> None:
+                if self._security_denied():
+                    return
                 if self.path.rstrip("/") == "/fleet/info":
                     self._send(200, server.info())
                 else:
                     self._send(404, {"error": "not found"})
 
             def do_POST(self) -> None:
+                if self._security_denied():
+                    return
                 path = self.path.rstrip("/")
                 if path not in ("/fleet/v1/chat/completions", "/fleet/v1/exec"):
                     self._send(404, {"error": "not found"})
+                    return
+                if self._decoy_token():
                     return
                 if not server._authorised(self.headers.get("Authorization")):
                     self._send(401, {"error": "a fleet token is required"})

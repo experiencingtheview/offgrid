@@ -35,6 +35,9 @@ KNOWN_PORTS: Dict[int, str] = {
     1234: "lm studio",
     8776: "offgrid fleet",
     8777: "offgrid discovery",
+    8778: "offgrid sync",
+    8779: "offgrid hub",
+    8780: "offgrid hub discovery",
 }
 
 WILDCARD_HOSTS = {"0.0.0.0", "::", "*", "[::]", ""}
@@ -187,6 +190,8 @@ def risk(connection: Connection) -> str:
         return f"listening on all interfaces ({connection.label()}) - reachable from your network"
     if connection.listening and connection.local_port in (8776, 8777):
         return "fleet service is listening"
+    if connection.listening and connection.local_port in (8779, 8780):
+        return "hub service is listening"
     if not connection.listening and connection.remote_public:
         return "traffic leaves your local network"
     return ""

@@ -10,6 +10,7 @@ import fnmatch
 import os
 import re
 import subprocess
+import time
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from .config import Config
@@ -230,7 +231,7 @@ class ToolBox:
                 },
             },
             "remember": {
-                "description": "Save a durable note for future sessions (a fact about this repo, a rule, a correction).",
+                "description": "Save a durable note for future sessions (a fact about this repo, a rule, a correction). New notes are scanned; questionable ones are quarantined for review.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -616,9 +617,43 @@ class ToolBox:
     ) -> ToolResult:
         if self.memory is None:
             return ToolResult(False, "memory is disabled for this run (--no-memory)")
-        new_id = self.memory.remember(text, kind=kind, source="agent", confidence=confidence, key=key)
+        from .lesson_scan import VERDICT_BLOCKED, VERDICT_CLEAN, LessonScanner
+
+        try:
+            str(text or "").encode("utf-8")
+        except UnicodeEncodeError:
+            return ToolResult(False, "not saved: the note contains invalid characters")
+        scan = LessonScanner(self.memory).scan(
+            text,
+            kind=kind,
+            source="agent",
+            confidence=confidence,
+        )
+        if scan.verdict == VERDICT_BLOCKED:
+            return ToolResult(
+                False, "not saved: this note looks like secret or credential material"
+            )
+        status = "accepted" if scan.verdict == VERDICT_CLEAN else "quarantined"
+        new_id = self.memory.remember(
+            text,
+            kind=kind,
+            source="agent",
+            confidence=confidence,
+            key=key,
+            status=status,
+            verdict=scan.verdict,
+            scan_flags=scan.flag_dicts(),
+            scan_summary=scan.summary,
+            scanned_at=time.time(),
+        )
         if new_id is None:
             return ToolResult(True, "already remembered; strengthened the existing note")
+        if status == "quarantined":
+            return ToolResult(
+                True,
+                f"quarantined as #{new_id} for review: {scan.summary}; "
+                "inspect with: offgrid memory quarantine",
+            )
         return ToolResult(True, f"remembered as #{new_id}")
 
     def library_search(self, query: str, limit: int = 6) -> ToolResult:

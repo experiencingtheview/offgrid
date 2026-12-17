@@ -253,6 +253,51 @@ def _check_permissions(root: Path) -> List[Finding]:
                     remediation="chmod 600 .offgrid/fleet-token",
                 )
             )
+    if os.name == "posix":
+        sensitive = [
+            (root / ".offgrid" / "sync-token", ".offgrid/sync-token", "sync token"),
+            (
+                root / ".offgrid" / "hub" / "identity.json",
+                ".offgrid/hub/identity.json",
+                "hub private keys",
+            ),
+            (
+                root / ".offgrid" / "hub" / "peers.json",
+                ".offgrid/hub/peers.json",
+                "hub link tokens",
+            ),
+            (
+                root / ".offgrid" / "security" / "state.json",
+                ".offgrid/security/state.json",
+                "security state",
+            ),
+        ]
+        honey = root / ".offgrid" / "security" / "honey"
+        if honey.is_dir():
+            for decoy in sorted(honey.iterdir()):
+                if decoy.is_file() and not decoy.is_symlink():
+                    sensitive.append(
+                        (
+                            decoy,
+                            str(decoy.relative_to(root)),
+                            "decoy key file",
+                        )
+                    )
+        for path, relative, label in sensitive:
+            if not path.is_file() or path.is_symlink():
+                continue
+            mode = stat.S_IMODE(path.stat().st_mode)
+            if mode & 0o077:
+                findings.append(
+                    Finding(
+                        severity="high",
+                        check="permissions",
+                        message=f"{label} is readable by other users",
+                        path=relative,
+                        evidence=oct(mode),
+                        remediation=f"chmod 600 {relative}",
+                    )
+                )
     database = root / ".offgrid" / "memory.db"
     if database.is_file() and os.name == "posix":
         mode = stat.S_IMODE(database.stat().st_mode)
@@ -340,6 +385,47 @@ def _check_posture(config: Any) -> List[Finding]:
                 remediation="use only peers you own and serve with --allow-exec deliberately",
             )
         )
+    from .hub import hub_peer_count
+
+    if getattr(config, "workspace", "") and hub_peer_count(config) > 0:
+        findings.append(
+            Finding(
+                severity="info",
+                check="exposure",
+                message=(
+                    "hub links are configured: friends and village channels can "
+                    "exchange signed learning, help, alerts and drone reports"
+                ),
+                path=".offgrid/hub/peers.json",
+                remediation=(
+                    "use HTTPS or a trusted LAN/VPN; hub tokens, invite codes and "
+                    "identity keys are credentials; public broadcasts are not "
+                    "encrypted, incoming lessons are scanned and stay pending or "
+                    "quarantined, and queued envelopes expire after 3 days"
+                ),
+            )
+        )
+    if getattr(config, "workspace", ""):
+        try:
+            from .keyrotation import SecurityGuard
+
+            guard = SecurityGuard(config).summary()
+            if guard.get("locked_down"):
+                reason = str(guard.get("lockdown_reason") or "security state unreadable")
+                findings.append(
+                    Finding(
+                        severity="high",
+                        check="lockdown",
+                        message=f"security lockdown is active ({reason})",
+                        path=".offgrid/security/state.json",
+                        remediation=(
+                            "check `offgrid security status`; after checking the machine, "
+                            "run `offgrid security rotate` or `offgrid security unlock`"
+                        ),
+                    )
+                )
+        except Exception:
+            pass
     return findings
 
 

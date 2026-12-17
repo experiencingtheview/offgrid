@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 from .config import CONFIG_FILENAMES, Config
+from .keyrotation import SecurityGuard
 from .memory import MemoryStore
 from .private import append_private_text, harden_file, write_private_text
 
@@ -250,6 +251,27 @@ def token_ready(config: Config) -> bool:
         return bool(token_path(config).read_text(encoding="utf-8").strip())
     except OSError:
         return False
+
+
+def current_sync_token(config: Config) -> str:
+    """The token a running sync server should accept now.
+
+    An explicit ``OFFGRID_SYNC_TOKEN`` override wins (key rotation warns about
+    it). Otherwise this reads the rotated token file. Unlike
+    :func:`load_or_create_token` it never creates a token, so a server can fail
+    closed instead of keeping an old token when the file is missing or empty.
+    """
+    override = os.environ.get("OFFGRID_SYNC_TOKEN", "").strip()
+    if override:
+        return override
+    path = token_path(config)
+    try:
+        token = path.read_text(encoding="utf-8").strip()
+    except OSError as exc:
+        raise SyncError(f"could not read the sync token: {exc}") from None
+    if not token:
+        raise SyncError(f"the sync token file is empty: {path}")
+    return token
 
 
 def _log_path(config: Config) -> Path:
@@ -510,11 +532,41 @@ class SyncServer:
         self.token = token
         self.port = int(port if port is not None else config.sync_port)
         self.name = name or socket.gethostname() or "OffGrid"
+        self.security = SecurityGuard(config)
+        self._generation = self.security.generation()
+        self._token_lock = threading.Lock()
+        self._token_error = ""
         self._httpd: Optional[ThreadingHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
         self.served = 0
         self.received = 0
+
+    def _refresh_token(self) -> str:
+        """Reload the shared token when key rotation changed the generation.
+
+        Returns an empty string on success or a plain error reason. Old tokens
+        are never kept after a rotation; unreadable state or a missing token
+        file fails closed until it can be read.
+        """
+        current = self.security.generation()
+        if current is None:
+            return "security state is unreadable"
+        with self._token_lock:
+            if current == self._generation and not self._token_error:
+                return ""
+            try:
+                token = current_sync_token(self.config)
+            except SyncError as exc:
+                self._token_error = str(exc)
+                return self._token_error
+            if not token:
+                self._token_error = "the sync token is empty"
+                return self._token_error
+            self.token = token
+            self._generation = current
+            self._token_error = ""
+            return ""
 
     def info(self) -> Dict[str, Any]:
         stats = self.store.stats()
@@ -528,6 +580,10 @@ class SyncServer:
         }
 
     def _authorised(self, header: Optional[str]) -> bool:
+        if self._refresh_token():
+            return False
+        if not self.token:
+            return False
         expected = f"Bearer {self.token}"
         return hmac.compare_digest((header or "").strip(), expected)
 
@@ -565,11 +621,44 @@ class SyncServer:
             def _path(self) -> str:
                 return urllib.parse.urlparse(self.path).path.rstrip("/")
 
+            def _client_ip(self) -> str:
+                try:
+                    return str(self.client_address[0])
+                except Exception:
+                    return "?"
+
+            def _security_denied(self) -> bool:
+                if server.security.request_verdict(self._client_ip()) != "ok":
+                    self._send(503, {"error": "service temporarily unavailable"})
+                    return True
+                if server._refresh_token():
+                    self._send(503, {"error": "service temporarily unavailable"})
+                    return True
+                return False
+
+            def _decoy_token(self) -> bool:
+                raw = (self.headers.get("Authorization") or "").strip()
+                token = raw[7:].strip() if raw[:7].lower() == "bearer " else ""
+                if token and server.security.is_decoy_token(token):
+                    try:
+                        server.security.tripwire(
+                            "decoy_sync_token", source=self._client_ip()
+                        )
+                    except Exception:
+                        pass
+                    self._send(401, {"error": "a sync token is required"})
+                    return True
+                return False
+
             def do_GET(self) -> None:
+                if self._security_denied():
+                    return
                 if self._path() == INFO_PATH:
                     self._send(200, server.info())
                     return
                 if self._path() == LEARNING_PATH:
+                    if self._decoy_token():
+                        return
                     if not server._authorised(self.headers.get("Authorization")):
                         self._send(401, {"error": "a sync token is required"})
                         return
@@ -581,8 +670,12 @@ class SyncServer:
                 self._send(404, {"error": "not found"})
 
             def do_POST(self) -> None:
+                if self._security_denied():
+                    return
                 if self._path() != LEARNING_PATH:
                     self._send(404, {"error": "not found"})
+                    return
+                if self._decoy_token():
                     return
                 if not server._authorised(self.headers.get("Authorization")):
                     self._send(401, {"error": "a sync token is required"})

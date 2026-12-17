@@ -51,8 +51,10 @@ class AgentSpec:
     tools: Tuple[str, ...] = ()
     max_turns: int = 10
 
-    def system(self, primary: Optional[str] = None) -> str:
-        text = prompt.system_prompt(self.name, self.title, self.body, primary=primary)
+    def system(self, primary: Optional[str] = None, companion: bool = False) -> str:
+        text = prompt.system_prompt(
+            self.name, self.title, self.body, primary=primary, companion=companion
+        )
         if self.tools:
             text += "\n" + PROTOCOL_DOC.format(tools=prompt.tool_list(self.tools))
         # Always last: models weight the tail of the prompt most heavily.

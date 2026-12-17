@@ -207,7 +207,25 @@ Add-Type -AssemblyName System.Speech
 
 If `--voice` names a voice the engine does not have, the run continues and
 prints one warning. Omit `--voice` to use the system default. `--speak` only
-reads responses aloud; microphone input is not implemented.
+reads responses aloud; microphone input is not implemented there. See the next
+section for the opt-in voice call.
+
+## The voice call does not start or ignores the wake word
+
+Voice mode is opt-in. Enable it with `offgrid voice call --enable-voice`, set
+`"voice_call": true` in config, or set `OFFGRID_VOICE_CALL=1`. Check the
+current state with `offgrid voice status`. The wake word defaults to
+`hey offgrid`; set another phrase with `--wake-word`, `wake_word` in config, or
+`OFFGRID_WAKE_WORD`. The simulated backend is deterministic and needs a script
+(`--backend simulated --script FILE`, one utterance per line or a JSON list)
+or `--utterance TEXT`; it uses no microphone. `--backend local` refuses because
+real microphone capture needs microphone hardware, a local speech-to-text
+engine and validation on real hardware, which this build does not provide.
+If a dictated task says no local model is available, start your model server or
+run `offgrid doctor`; `help` and `what can you do` work without a model. The
+call uses the normal command policy; use `--no-shell` or an explicit `--auto`.
+Calls are recorded in `.offgrid/voice/calls.jsonl` (mode 0600); read them with
+`offgrid voice log`. See `docs/MISSION.md` for the hardware gap.
 
 ## A self-improvement request is waiting or broke the workspace
 
@@ -250,7 +268,16 @@ local server is not answering or the configured model is unavailable. `disk`
 means less than 1 GB is free. Maintenance still repairs state permissions and
 prunes only old `rejected`, `restored`, or `rolled_back` requests; it never
 removes pending or applied snapshots and never applies code. A failed `--improve`
-pass leaves the workspace unchanged.
+pass leaves the workspace unchanged. With `--idle-only`, a skipped improvement
+pass is not a FAIL; the health checks and housekeeping still ran.
+
+## Maintenance skips the improvement pass
+
+With `offgrid maintain --improve --idle-only`, the report can say
+`not idle: ...` and skip the model pass while the machine is in use. Health
+checks and housekeeping still ran. This is normal. Run without `--idle-only` or
+wait for a quiet period; the gate looks at recent workspace activity and system
+load.
 
 ## A command was refused
 
@@ -264,3 +291,28 @@ so it can be improved.
 The finding masks the value, but the file still contains it. Remove it from the
 file and, if it was a real credential, rotate it. Deleting the line is not
 enough if it was committed or copied into a backup.
+
+## A phone or laptop cannot pair
+
+Check that the phone or laptop is on the same trusted local network, the
+pairing server is running (`offgrid home pair serve`), and the address and port
+printed by the server are the ones you opened. A pairing code expires (default
+300 seconds) and works once; make a new one with `offgrid home pair code`.
+`offgrid home pair status` shows pending codes and paired devices. If security
+lockdown is active, the server refuses to start or stops, and returns 503:
+check `offgrid security status`, then `offgrid security unlock` after you have
+checked the machine. Key rotation clears all paired devices and codes, so pair
+again. Pairing uses unencrypted HTTP on your local network: use only a network
+you trust, check that your firewall allows the port on that LAN, and never
+port-forward the port to the internet.
+
+## Camera motion does not start
+
+Run `offgrid home camera check` first. Motion capture needs a locally installed
+`ffmpeg` and a local camera device. On Linux the device is usually
+`/dev/video0`; pass another with `--device`. If capture fails repeatedly the
+watch stops and records the errors in its summary. Close other programs that
+may be using the camera. Motion is frame-to-frame brightness change only: it
+does not recognize people, animals or threats, and lighting changes can trigger
+false alarms. Frames and clips stay in the local evidence ledger; nothing is
+uploaded.

@@ -209,6 +209,9 @@ class Team:
         self.notes: List[str] = []
         self.history: List[Tuple[str, str]] = []  # (task, summary) across REPL turns
         self.session_source = "session"
+        # Chat turns on the companion style for the lead and analyst only;
+        # strict JSON roles must never be nudged into prose.
+        self.companion = False
         self.primary = primary_block(
             getattr(config, "principal", "the local user"),
             getattr(config, "household", ("the household",)),
@@ -268,7 +271,8 @@ class Team:
 
     def _system(self, spec: AgentSpec) -> str:
         """The shared loyalty block, built from this installation's config."""
-        return spec.system(self.primary)
+        companion = self.companion and spec.key in ("lead", "analyst")
+        return spec.system(self.primary, companion=companion)
 
     # -- the agent loop --------------------------------------------------
     def run_agent(

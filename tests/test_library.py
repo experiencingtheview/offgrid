@@ -5,7 +5,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from offgrid.library import COLLECTIONS, Library, download, sha256_of
+from offgrid.library import (
+    COLLECTIONS,
+    STARTER_GUIDES,
+    STARTER_GUIDES_NOTE,
+    Library,
+    download,
+    sha256_of,
+)
 from offgrid.semantics import load_lexicon
 
 LISTING = """
@@ -179,6 +186,221 @@ class DownloadTests(unittest.TestCase):
             self.assertEqual(library.download(entry), target)
             self.assertEqual(target.read_bytes(), b"already here")
 
+
+class StarterGuideTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name) / "library"
+        self.library = Library(root=self.root)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_catalog_guides_exist_and_state_source_licence_and_cautions(self):
+        self.assertGreaterEqual(len(STARTER_GUIDES), 5)
+        ids = {guide.id for guide in STARTER_GUIDES}
+        for required in (
+            "mechanical-electrical",
+            "scavenging",
+            "agriculture",
+            "construction-landscaping",
+            "sciences",
+            "comfort",
+        ):
+            self.assertIn(required, ids)
+        self.assertIn("not full verified external packs", STARTER_GUIDES_NOTE)
+        expected_cautions = {
+            "mechanical-electrical": ["lock out", "Multimeter", "lithium cells"],
+            "scavenging": ["Refuse these", "pressure vessels", "test a salvaged part"],
+            "agriculture": ["compost", "Do not eat a plant", "local planting calendar"],
+            "construction-landscaping": ["local rules and permits", "drainage", "swale"],
+            "sciences": ["uncertainty", "SI units", "Never look directly at the sun"],
+            "comfort": ["emergency services", "not medical", "never lies"],
+        }
+        for guide in STARTER_GUIDES:
+            with self.subTest(guide=guide.id):
+                path = guide.path
+                self.assertTrue(path.is_file())
+                text = path.read_text(encoding="utf-8")
+                self.assertGreater(len(text), 1000)
+                self.assertTrue(text.startswith("# "))
+                self.assertIn("Source: OffGrid project starter guide.", text)
+                self.assertIn("Licence: MIT (OffGrid project).", text)
+                self.assertEqual(guide.license, "MIT (OffGrid project)")
+                self.assertEqual(guide.source, "OffGrid project")
+                self.assertTrue(guide.title and guide.category and guide.description)
+                for phrase in expected_cautions[guide.id]:
+                    self.assertIn(phrase, text)
+
+    def test_metadata_listing_is_read_only_and_does_not_create_library(self):
+        listed = self.library.starter_guides()
+        self.assertEqual(len(listed), len(STARTER_GUIDES))
+        self.assertFalse(self.root.exists())
+        self.assertTrue(all(item["installed"] is False for item in listed))
+        self.assertTrue(all(item["license"] == "MIT (OffGrid project)" for item in listed))
+
+    def test_install_copies_all_guides_offline_and_search_finds_topics(self):
+        offline = Library(
+            root=self.root,
+            fetch_text=lambda url: self.fail("starter guides must not use the network"),
+        )
+        outcome = offline.install_starter_guides()
+        self.assertEqual(outcome["guides"], len(STARTER_GUIDES))
+        self.assertEqual(len(outcome["installed"]), len(STARTER_GUIDES))
+        self.assertEqual(outcome["updated"], [])
+        self.assertEqual(outcome["unchanged"], [])
+        for guide in STARTER_GUIDES:
+            installed = self.root / "guides" / guide.filename
+            self.assertTrue(installed.is_file())
+            self.assertEqual(installed.read_bytes(), guide.path.read_bytes())
+        entries = {entry["path"]: entry for entry in offline.downloaded()}
+        for guide in STARTER_GUIDES:
+            entry = entries[f"guides/{guide.filename}"]
+            self.assertEqual(entry["collection"], "starter-guides")
+            self.assertEqual(entry["license"], "MIT (OffGrid project)")
+            self.assertEqual(entry["source"], "OffGrid project")
+            self.assertEqual(entry["title"], guide.title)
+        self.assertTrue(all(item["installed"] for item in offline.starter_guides()))
+
+        queries = {
+            "multimeter": "mechanical_electrical.md",
+            "scavenge safe reuse": "scavenging.md",
+            "compost soil": "agriculture.md",
+            "drainage landscaping": "construction_landscaping.md",
+            "measurement uncertainty science": "sciences.md",
+            "comfort honesty humor": "comfort.md",
+        }
+        for query, filename in queries.items():
+            with self.subTest(query=query):
+                hits = offline.search(query, limit=4)
+                self.assertTrue(
+                    any(filename in hit for hit in hits),
+                    f"{query!r} did not find {filename}: {hits}",
+                )
+        excerpt = offline.read("guides/mechanical_electrical.md", offset=1, limit=8)
+        self.assertIn("1| # Mechanical and Electrical Diagnostics and Repair", excerpt)
+
+    def test_reinstall_is_idempotent_and_updates_changed_content(self):
+        first = self.library.install_starter_guides()
+        self.assertEqual(len(first["installed"]), len(STARTER_GUIDES))
+        second = self.library.install_starter_guides()
+        self.assertEqual(second["installed"], [])
+        self.assertEqual(second["updated"], [])
+        self.assertEqual(len(second["unchanged"]), len(STARTER_GUIDES))
+
+        target = self.root / "guides" / "agriculture.md"
+        target.write_text("tampered local copy", encoding="utf-8")
+        third = self.library.install_starter_guides()
+        self.assertEqual(third["updated"], ["guides/agriculture.md"])
+        self.assertEqual(third["installed"], [])
+        source = next(g.path for g in STARTER_GUIDES if g.filename == "agriculture.md")
+        self.assertEqual(target.read_bytes(), source.read_bytes())
+        self.assertFalse(any(p.name.endswith(".tmp") for p in (self.root / "guides").iterdir()))
+
+    def test_refuses_symlinked_guide_file_or_directory(self):
+        self.root.mkdir(parents=True)
+        guides = self.root / "guides"
+        guides.mkdir()
+        outside = Path(self.tmp.name) / "victim.md"
+        outside.write_text("do not overwrite", encoding="utf-8")
+        (guides / "mechanical_electrical.md").symlink_to(outside)
+        with self.assertRaises(ValueError) as ctx:
+            self.library.install_starter_guides()
+        self.assertIn("symlink", str(ctx.exception))
+        self.assertEqual(outside.read_text(encoding="utf-8"), "do not overwrite")
+
+        other_root = Path(self.tmp.name) / "library2"
+        other_root.mkdir()
+        outside_dir = Path(self.tmp.name) / "outside-dir"
+        outside_dir.mkdir()
+        (other_root / "guides").symlink_to(outside_dir)
+        with self.assertRaises(ValueError) as ctx:
+            Library(root=other_root).install_starter_guides()
+        self.assertIn("symlink", str(ctx.exception))
+        self.assertEqual(list(outside_dir.iterdir()), [])
+
+
+class StarterGuideCliTests(unittest.TestCase):
+    def test_library_guides_cli_lists_and_installs_offline(self):
+        import contextlib
+        import io
+        from offgrid.cli import main
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = main(
+                    ["library", "guides", "--workspace", str(root), "--no-color"]
+                )
+            self.assertEqual(code, 0)
+            listing = out.getvalue()
+            self.assertIn("starter guides: 6 built-in", listing)
+            self.assertIn("mechanical-electrical", listing)
+            self.assertIn("install offline: offgrid library guides --install", listing)
+            self.assertFalse((root / "offgrid-library" / "guides").exists())
+
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = main(
+                    [
+                        "library",
+                        "guides",
+                        "--install",
+                        "--workspace",
+                        str(root),
+                        "--no-color",
+                    ]
+                )
+            self.assertEqual(code, 0)
+            self.assertIn("6 installed", out.getvalue())
+            installed = root / "offgrid-library" / "guides"
+            self.assertTrue((installed / "mechanical_electrical.md").is_file())
+            self.assertTrue((installed / "comfort.md").is_file())
+
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = main(
+                    [
+                        "library",
+                        "search",
+                        "compost",
+                        "--workspace",
+                        str(root),
+                        "--no-color",
+                    ]
+                )
+            self.assertEqual(code, 0)
+            self.assertIn("guides/agriculture.md", out.getvalue())
+
+    def test_library_guides_cli_refuses_symlinked_guides_directory(self):
+        import contextlib
+        import io
+        from offgrid.cli import main
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            outside = root / "outside"
+            outside.mkdir()
+            library_root = root / "offgrid-library"
+            library_root.mkdir()
+            (library_root / "guides").symlink_to(outside, target_is_directory=True)
+            out = io.StringIO()
+            err = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = main(
+                    [
+                        "library",
+                        "guides",
+                        "--install",
+                        "--workspace",
+                        str(root),
+                        "--no-color",
+                    ]
+                )
+            self.assertEqual(code, 2)
+            self.assertIn("symlink", (out.getvalue() + err.getvalue()).lower())
+            self.assertEqual(list(outside.iterdir()), [])
 
 if __name__ == "__main__":
     unittest.main()

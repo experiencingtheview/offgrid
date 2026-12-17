@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import getpass
 import json
+import math
 import os
 import socket
 import sys
@@ -18,6 +19,7 @@ from .agents import describe_roster
 from .config import CANDIDATE_ENDPOINTS, Config, load_config
 from .effort import resolve as resolve_effort
 from .hardware import probe, recommend
+from .homestead import PROFILE_KEYS
 from .scale import adjust as adjust_effort, capacity_for, describe as describe_capacity
 from .orchestrator import RunResult, Team
 from .providers import LocalProvider, ProviderError, discover, open_provider
@@ -31,25 +33,28 @@ OffGrid - a free, offline, multi-agent coding team on your own machine.
 
   offgrid run "add a /health endpoint to app.py"    one-shot team run
   offgrid chat                                      interactive session
+  offgrid voice [status|call|log]                   opt-in local wake-word voice call (simulated backend for tests/demos)
   offgrid demo                                      scripted demo, no model needed
   offgrid doctor                                    check the local model setup
   offgrid setup                                     guided first run: model, checks, shortcut
   offgrid models                                    list models on the server
   offgrid agents                                    show the team roster
-  offgrid memory [list|search|add|forget|review|reject|forgive|rejected] what it remembers
+  offgrid home [status|setup|welcome|menu|guide|pair|camera|record|incidents|pin|clear|unpin|clip|share|sharing|limits|prune|notices|survey|greenhouse]  home screen, guided tour, setup, pairing, camera motion, guides, notices and evidence ledger
+  offgrid memory [list|search|add|forget|review|quarantine|scan|research|reject|forgive|rejected] what it remembers
   offgrid library [list|search|verify|index]        offline reference library
   offgrid council [members|ping|ask]                 independent advisors
   offgrid hardware                                   what this machine can do
   offgrid fleet [list|add|remove|ping|scan|serve]    use your other devices' power
   offgrid sync [status|peers|serve|push|pull|run|schedule|export|import]  share accepted learning, reviewed locally
-  offgrid security [review|map|watch|history|plan|encrypt|decrypt]   reviews, changes, encryption
+  offgrid hub [status|serve|invite|join|peers|ping|discover|share|ask|inbox|show|answer|share-improve|review|channel|alert|drone|dm|flush]  secure mesh for friends and villages
+  offgrid security [review|map|watch|history|plan|encrypt|decrypt|rotate|status|lockdown|unlock|unblock]  reviews, encryption, key rotation and lockdown
   offgrid trust                                     what it promises and what it may do
   offgrid protect [--kit|--check|--restore PATH]    whose side it is on, and a household kit
   offgrid lexicon [--json] [--strict]               the merged meaning vocabulary
   offgrid distribute [--wizard|--build|--list|--to|--check-drive]  build, check or copy a portable app
   offgrid desktop [install|remove|path]              put a shortcut on the desktop
   offgrid improve [terminal|list|propose|show|approve|reject|restore|undo]  gated self-improvement
-  offgrid maintain [--once] [--interval SECONDS] [--improve]  self-debug and housekeeping loop
+  offgrid maintain [--once] [--interval SECONDS] [--improve] [--idle-only]  self-debug and housekeeping loop
 
 Offline by default. `--council` consults other models when this one is stuck;
 `--council-public` additionally allows keyless public ones, which sends your
@@ -61,6 +66,11 @@ localhost (llama.cpp, Ollama, LM Studio, vLLM).
 Add --speak to run or chat to hear the final response through a voice already
 installed on this machine. Linux needs espeak-ng (or espeak/festival); macOS and
 Windows use their built-in voices. This reads responses aloud; it does not listen.
+
+`offgrid voice call --enable-voice` opts into a local wake-word voice call. The
+simulated backend is deterministic and needs no microphone, so it runs in CI.
+Real microphone capture needs local audio hardware and speech-to-text and is not
+validated in this build.
 
 The self-improvement workflow is gated: `improve propose` runs the team in a
 copy and leaves a request for review. Nothing reaches the live files until
@@ -134,7 +144,7 @@ def add_common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--no-review",
         action="store_true",
-        help="do not ask about new lessons at the end; they stay pending",
+        help="do not ask about new lessons at the end; they stay pending or quarantined",
     )
     parser.add_argument(
         "--no-security-review",
@@ -181,6 +191,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="system voice for --speak (default: the OS voice)",
     )
     chat.add_argument(
+        "--no-companion",
+        action="store_true",
+        help="keep replies plain, without the warm, witty companion style",
+    )
+    chat.add_argument(
         "--improve-when-idle",
         action="store_true",
         help="after a quiet period, propose an improvement as a pending request (never apply it)",
@@ -193,6 +208,67 @@ def build_parser() -> argparse.ArgumentParser:
         help="quiet minutes before the idle self-improvement pass (default: 15)",
     )
     add_common(chat)
+
+    voice = subparsers.add_parser(
+        "voice", help="opt-in local wake-word voice call with a deterministic simulated backend"
+    )
+    voice.add_argument(
+        "action",
+        nargs="?",
+        default="status",
+        choices=["status", "call", "log"],
+        help="status (default), call, or log",
+    )
+    voice.add_argument(
+        "--enable-voice",
+        action="store_true",
+        help="explicit opt-in for voice mode (off by default)",
+    )
+    voice.add_argument(
+        "--wake-word",
+        default="",
+        metavar="PHRASE",
+        help="configurable wake phrase (default: config wake_word or 'hey offgrid')",
+    )
+    voice.add_argument(
+        "--backend",
+        choices=["local", "simulated"],
+        default="",
+        help=(
+            "audio backend: local microphone (needs hardware; not validated) or "
+            "simulated (deterministic scripted backend for tests and demos)"
+        ),
+    )
+    voice.add_argument(
+        "--script",
+        default="",
+        metavar="FILE",
+        help="simulated backend script: one utterance per line or a JSON list",
+    )
+    voice.add_argument(
+        "--utterance",
+        action="append",
+        default=[],
+        metavar="TEXT",
+        help="simulated backend utterance (repeatable)",
+    )
+    voice.add_argument(
+        "--call-turns",
+        type=int,
+        default=4,
+        help="max tasks or commands per voice call (default 4)",
+    )
+    voice.add_argument(
+        "--max-calls",
+        type=int,
+        default=3,
+        help="max calls per run before stopping (default 3)",
+    )
+    voice.add_argument(
+        "--limit", type=int, default=10, help="log: recent calls to show (default 10)"
+    )
+    voice.add_argument("--json", action="store_true", help="machine-readable output")
+    add_common(voice)
 
     demo = subparsers.add_parser(
         "demo", help="run a scripted end-to-end demo with no model or network"
@@ -241,6 +317,196 @@ def build_parser() -> argparse.ArgumentParser:
     agents = subparsers.add_parser("agents", help="show the team roster")
     add_common(agents)
 
+    home = subparsers.add_parser(
+        "home", help="simple home screen, menu and place setup for any size"
+    )
+    home.add_argument(
+        "action",
+        nargs="?",
+        default=None,
+        choices=[
+            "status",
+            "setup",
+            "welcome",
+            "menu",
+            "incidents",
+            "record",
+            "pin",
+            "clear",
+            "unpin",
+            "clip",
+            "share",
+            "sharing",
+            "limits",
+            "prune",
+            "notices",
+            "guide",
+            "survey",
+            "greenhouse",
+            "pair",
+            "camera",
+        ],
+        help=(
+            "status (default), setup, welcome (guided tour), menu, guide [--html], "
+            "pair [status|code|devices|revoke|dictation|serve], camera [check|watch], "
+            "incidents [ID], record SOURCE KIND [TEXT], pin ID, clear/unpin ID, clip ID PATH, "
+            "share ID DEST [--share-opt-in], sharing [on|off|status], limits, prune, "
+            "notices [all|ack ID|ack-all], survey READINGS.json [--save] | list, "
+            "greenhouse READINGS.json [--limits PATH]"
+        ),
+    )
+    home.add_argument(
+        "terms",
+        nargs="*",
+        help=(
+            "record: SOURCE KIND [TEXT]; incidents: [ID]; pin/clear: ID; "
+            "clip: ID PATH; share: ID DEST [--share-opt-in]; sharing: on|off|status; "
+            "notices: [all|ack ID|ack-all]; survey: READINGS.json | list; "
+            "greenhouse: READINGS.json; pair: [status|code NAME|devices|revoke ID|dictation [clear]|serve]; "
+            "camera: [check|watch]"
+        ),
+    )
+    home.add_argument("--profile", choices=list(PROFILE_KEYS), help="place type for setup")
+    home.add_argument("--name", default="", help="name for this place")
+    home.add_argument(
+        "--storage-gb", type=int, default=None, help="setup: plan footage cycle limit in GB"
+    )
+    home.add_argument(
+        "--keep-days", type=int, default=None, help="setup: plan days to keep saved event clips"
+    )
+    home.add_argument(
+        "--severity",
+        default="info",
+        help="record: severity label (default info, e.g. info, warning, emergency)",
+    )
+    home.add_argument(
+        "--clip",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="record: local clip/media file to copy into the ledger (repeatable)",
+    )
+    home.add_argument(
+        "--share-opt-in",
+        action="store_true",
+        help=(
+            "record: mark this incident okay to share; share: mark it okay to "
+            "share before exporting (system opt-in and an explicit share still apply)"
+        ),
+    )
+    home.add_argument(
+        "--meta",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="record: incident metadata key=value (repeatable)",
+    )
+    home.add_argument(
+        "--at",
+        type=float,
+        default=None,
+        metavar="SECONDS",
+        help="record: incident Unix timestamp (default now)",
+    )
+    home.add_argument(
+        "--max-mb",
+        type=float,
+        default=None,
+        metavar="MB",
+        help="limits: local clip storage cap in MB (prunes oldest first)",
+    )
+    home.add_argument(
+        "--max-age-days",
+        type=float,
+        default=None,
+        metavar="DAYS",
+        help="limits: maximum clip age in days (prunes oldest first)",
+    )
+    home.add_argument(
+        "--limit", type=int, default=20, help="incidents: how many recent incidents to list"
+    )
+    home.add_argument(
+        "--save",
+        action="store_true",
+        help="survey: save the report to the private local .offgrid/road_survey folder",
+    )
+    home.add_argument(
+        "--html",
+        action="store_true",
+        help="guide: print the printable HTML quickstart instead of plain text",
+    )
+    home.add_argument(
+        "--limits",
+        default="",
+        metavar="PATH",
+        help="greenhouse: local limits JSON file (defaults are conservative starting advice)",
+    )
+    home.add_argument(
+        "--ttl",
+        type=float,
+        default=None,
+        metavar="SECONDS",
+        help="pair code: how long the one-time code stays valid (default 300, max 3600)",
+    )
+    home.add_argument(
+        "--port",
+        type=int,
+        default=None,
+        metavar="N",
+        help="pair serve: local port (0 picks a free port; default 8780)",
+    )
+    home.add_argument(
+        "--share-footage",
+        action="store_true",
+        help=(
+            "pair serve: allow paired devices to download incidents that are marked "
+            "share-opt-in while system sharing is on (default off)"
+        ),
+    )
+    home.add_argument(
+        "--device",
+        default="",
+        metavar="DEVICE",
+        help="camera watch: local camera device (default depends on the OS, e.g. /dev/video0)",
+    )
+    home.add_argument("--width", type=int, default=640, help="camera watch: frame width (default 640)")
+    home.add_argument("--height", type=int, default=480, help="camera watch: frame height (default 480)")
+    home.add_argument(
+        "--interval", type=float, default=1.0, help="camera watch: seconds between frames (default 1.0)"
+    )
+    home.add_argument(
+        "--seconds",
+        type=float,
+        default=300.0,
+        help="camera watch: total watch time in seconds (default 300, max 86400)",
+    )
+    home.add_argument(
+        "--max-events",
+        type=int,
+        default=20,
+        help="camera watch: stop after this many motion incidents (default 20)",
+    )
+    home.add_argument(
+        "--threshold",
+        type=float,
+        default=0.02,
+        help="camera watch: fraction of changed pixels that counts as motion (default 0.02)",
+    )
+    home.add_argument(
+        "--cooldown",
+        type=float,
+        default=10.0,
+        help="camera watch: seconds to wait after a motion incident (default 10)",
+    )
+    home.add_argument(
+        "--record-seconds",
+        type=float,
+        default=5.0,
+        help="camera watch: clip length in seconds on motion (default 5; 0 records no clip)",
+    )
+    home.add_argument("--json", action="store_true", help="machine-readable output")
+    add_common(home)
+
     memory = subparsers.add_parser("memory", help="inspect or edit long-term memory")
     memory.add_argument(
         "action",
@@ -258,6 +524,9 @@ def build_parser() -> argparse.ArgumentParser:
             "forgive",
             "edit",
             "rejected",
+            "quarantine",
+            "scan",
+            "research",
         ],
     )
     memory.add_argument("terms", nargs="*")
@@ -265,6 +534,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--dry-run",
         action="store_true",
         help="forgive/forget: preview records without removing them",
+    )
+    memory.add_argument(
+        "--online",
+        action="store_true",
+        help="research: also query Wikipedia, Crossref and PubMed over HTTPS",
     )
     add_common(memory)
 
@@ -278,8 +552,15 @@ def build_parser() -> argparse.ArgumentParser:
     add_common(lexicon)
 
     library = subparsers.add_parser("library", help="inspect the offline document library")
-    library.add_argument("action", nargs="?", default="list", choices=["list", "search", "verify", "index"])
+    library.add_argument(
+        "action", nargs="?", default="list", choices=["list", "search", "verify", "index", "guides"]
+    )
     library.add_argument("terms", nargs="*")
+    library.add_argument(
+        "--install",
+        action="store_true",
+        help="guides: install the bundled OffGrid starter guides into the local library",
+    )
     add_common(library)
 
     council = subparsers.add_parser("council", help="inspect or query the council of advisors")
@@ -367,14 +648,132 @@ def build_parser() -> argparse.ArgumentParser:
     sync.add_argument("--json", action="store_true", help="machine-readable output")
     add_common(sync)
 
-    security = subparsers.add_parser("security", help="security reviews, connection map, encryption")
+    hub = subparsers.add_parser(
+        "hub",
+        help="secure mesh with friends and villages: learning, help, channels, alerts, drones",
+    )
+    hub.add_argument(
+        "action",
+        nargs="?",
+        default="status",
+        choices=[
+            "status",
+            "serve",
+            "invite",
+            "join",
+            "peers",
+            "ping",
+            "discover",
+            "share",
+            "ask",
+            "inbox",
+            "show",
+            "answer",
+            "share-improve",
+            "review",
+            "channel",
+            "alert",
+            "drone",
+            "dm",
+            "flush",
+        ],
+    )
+    hub.add_argument(
+        "terms",
+        nargs="*",
+        help=(
+            "invite: NAME; join: CODE; peers: remove NAME; ask: QUESTION; "
+            "answer: INBOX_ID TEXT; share-improve: REQUEST_ID; review: INBOX_ID approve|reject; "
+            "channel: list|create NAME|invite NAME|join CODE|leave NAME|send NAME TEXT|read NAME; "
+            "alert: list|send TEXT|ack ID; drone: list|report --drone ID ...; dm: NAME TEXT"
+        ),
+    )
+    hub.add_argument("--name", default="", help="node name friends see (default: hostname)")
+    hub.add_argument("--url", default="", help="URL friends use to reach this hub")
+    hub.add_argument("--port", type=int, default=0, help="serve port (default 8779)")
+    hub.add_argument("--host", default="0.0.0.0", help="serve bind address (default 0.0.0.0)")
+    hub.add_argument("--note", default="", help="review: note to send with your verdict")
+    hub.add_argument(
+        "--mesh",
+        action="store_true",
+        help="ping: send a mesh envelope instead of calling peers directly",
+    )
+    hub.add_argument(
+        "--all", action="store_true", help="inbox: show up to 500 items instead of 50"
+    )
+    hub.add_argument(
+        "--timeout",
+        type=float,
+        default=None,
+        metavar="SECONDS",
+        help="discover: seconds to wait (default 1.5)",
+    )
+    hub.add_argument(
+        "--allow-http",
+        action="store_true",
+        help="allow plain HTTP to non-loopback friends (trusted network only)",
+    )
+    hub.add_argument("--alert", action="store_true", help="channel create: make an alert channel with wardens")
+    hub.add_argument(
+        "--warden",
+        action="append",
+        default=[],
+        metavar="NODE_ID",
+        help="channel create/invite: extra warden node id for an alert channel",
+    )
+    hub.add_argument("--level", default="", help="alert send: info, warning or emergency (default warning)")
+    hub.add_argument("--channel", default="", help="alert/drone: channel name")
+    hub.add_argument(
+        "--minutes", type=int, default=0, help="alert send: lifetime in minutes (default by level)"
+    )
+    hub.add_argument("--drone", default="", help="drone report: drone id")
+    hub.add_argument(
+        "--status",
+        default="",
+        help="drone report: ok, patrol, low_battery, alert, lost_link, offline",
+    )
+    hub.add_argument("--battery", type=int, default=None, help="drone report: battery percent 0-100")
+    hub.add_argument("--lat", type=float, default=None, help="drone report: latitude -90..90")
+    hub.add_argument("--lon", type=float, default=None, help="drone report: longitude -180..180")
+    hub.add_argument("--alt", type=float, default=None, help="drone report: altitude in metres")
+    hub.add_argument("--limit", type=int, default=50, help="channel read: number of messages")
+    hub.add_argument("--json", action="store_true", help="machine-readable output")
+    add_common(hub)
+
+    security = subparsers.add_parser(
+        "security", help="security reviews, connection map, encryption, key rotation and lockdown"
+    )
     security.add_argument(
         "action",
         nargs="?",
         default="review",
-        choices=["review", "map", "watch", "history", "plan", "encrypt", "decrypt"],
+        choices=[
+            "review",
+            "map",
+            "watch",
+            "history",
+            "plan",
+            "encrypt",
+            "decrypt",
+            "rotate",
+            "status",
+            "lockdown",
+            "unlock",
+            "unblock",
+        ],
     )
-    security.add_argument("terms", nargs="*", help="path to encrypt or decrypt")
+    security.add_argument("terms", nargs="*", help="path to encrypt/decrypt, or IP/all for unblock")
+    security.add_argument(
+        "--reason",
+        default="",
+        help="rotate/lockdown: short local reason (do not put a secret here)",
+    )
+    security.add_argument(
+        "--backup-key",
+        default="",
+        metavar="PATH",
+        help="rotate: also replace this backup signing key with a new one",
+    )
     security.add_argument("--changed", action="store_true", help="review only changed files")
     security.add_argument("--save", action="store_true", help="with watch: accept the current view as the new baseline")
     security.add_argument(
@@ -596,6 +995,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="also prepare one pending self-improvement request; never apply it",
     )
     maintain.add_argument(
+        "--idle-only",
+        action="store_true",
+        help=(
+            "with --improve: prepare an improvement only when local user sessions are "
+            "quiet and CPU load is low; health checks and housekeeping still run"
+        ),
+    )
+    maintain.add_argument(
         "--retention-days",
         type=float,
         default=None,
@@ -681,6 +1088,12 @@ def overrides_from(args: argparse.Namespace) -> Dict[str, Any]:
         out["speak"] = True
     if getattr(args, "voice", ""):
         out["voice"] = args.voice
+    if getattr(args, "wake_word", ""):
+        out["wake_word"] = args.wake_word
+    if getattr(args, "enable_voice", False):
+        out["voice_call"] = True
+    if getattr(args, "no_companion", False):
+        out["companion"] = False
     if getattr(args, "council", False):
         out["council"] = True
     if getattr(args, "council_public", False):
@@ -724,6 +1137,7 @@ def prepare(args: argparse.Namespace) -> tuple:
     for warning in config.config_warnings:
         ui.startup_warn(warning)
     workspace = Workspace(workspace_path)
+    _cycle_existing_ledger(config, workspace)
     return config, ui, workspace
 
 
@@ -815,9 +1229,11 @@ def build_services(config: Config, workspace: Workspace) -> Dict[str, Any]:
 # commands
 # --------------------------------------------------------------------------
 def _print_lesson(item: Any) -> None:
-    """One pending lesson, with the verification evidence behind it if any."""
+    """One lesson, with scan flags, cited sources and verification evidence."""
     print("  " + item.line())
     for line in item.evidence_lines():
+        print(line)
+    for line in getattr(item, "scan_lines", lambda: [])():
         print(line)
 
 
@@ -851,20 +1267,24 @@ def review_new_lessons(config: Config, ui: UI, team: Team) -> None:
     if memory is None or not config.memory:
         return
     pending = memory.pending(limit=12)
-    if not pending:
-        return
-    ui.rule()
-    ui.info(f"{len(pending)} new lesson(s) from this run. None of it is used until you accept it.")
-    if not config.review_lessons or not sys.stdin.isatty():
-        for item in pending:
-            _print_lesson(item)
-        ui.info("review when you like: offgrid memory review")
-        return
-    accepted, edited, rejected = _review_pending(ui, memory, pending)
-    ui.ok(f"memory: {accepted} accepted, {edited} edited, {rejected} rejected")
-    remaining = len(memory.pending(limit=100))
-    if remaining:
-        ui.info(f"{remaining} still pending: offgrid memory review")
+    quarantined = memory.quarantined(limit=100)
+    if pending:
+        ui.rule()
+        ui.info(f"{len(pending)} new lesson(s) from this run. None of it is used until you accept it.")
+        if not config.review_lessons or not sys.stdin.isatty():
+            for item in pending:
+                _print_lesson(item)
+            ui.info("review when you like: offgrid memory review")
+        else:
+            accepted, edited, rejected = _review_pending(ui, memory, pending)
+            ui.ok(f"memory: {accepted} accepted, {edited} edited, {rejected} rejected")
+            remaining = len(memory.pending(limit=100))
+            if remaining:
+                ui.info(f"{remaining} still pending: offgrid memory review")
+    if quarantined:
+        ui.warn(
+            f"{len(quarantined)} lesson(s) are quarantined by the scan: offgrid memory quarantine"
+        )
 
 
 def cmd_run(args: argparse.Namespace) -> int:
@@ -1018,10 +1438,28 @@ def cmd_improve(args: argparse.Namespace) -> int:
 
         if action == "show":
             request = improver.get(request_id)
+            from .hub import peer_reviews, printable as hub_printable
+
+            reviews = peer_reviews(config, request.id)
             if as_json:
-                print(json.dumps(request.data, indent=2))
+                payload = dict(request.data)
+                if reviews:
+                    payload["hub_reviews"] = reviews
+                print(json.dumps(payload, indent=2))
             else:
                 print(SelfImprover.describe(request))
+                if reviews:
+                    print()
+                    print("  friend reviews (advisory; nothing was applied)")
+                    for review in reviews:
+                        note = hub_printable(review.get("note"), 300)
+                        line = (
+                            f"  {hub_printable(review.get('from'), 48)}: "
+                            f"{review.get('verdict')}"
+                        )
+                        if note:
+                            line += f" - {note}"
+                        print(line)
             return 0
 
         if action == "reject":
@@ -1134,6 +1572,7 @@ def cmd_maintain(args: argparse.Namespace) -> int:
         ui=ui,
         retention_days=retention,
         keep=keep,
+        idle_only=bool(getattr(args, "idle_only", False)),
     )
     loop = MaintenanceLoop(
         maintainer,
@@ -1163,6 +1602,7 @@ def cmd_chat(args: argparse.Namespace) -> int:
     session = SessionLog(workspace.root, config.session_dir)
     team = Team(provider, workspace, config, ui, **build_services(config, workspace))
     team.session_source = session.session_id
+    team.companion = bool(getattr(config, "companion", True))
     improver = SelfImprover(workspace, config, provider, ui)
     watcher = None
     if config.self_improve_idle:
@@ -1302,6 +1742,337 @@ def cmd_chat(args: argparse.Namespace) -> int:
         watcher.stop()
     ui.info(f"session log: {session.path}")
     return 0
+
+
+def cmd_voice(args: argparse.Namespace) -> int:
+    from .voice_call import (
+        DEFAULT_WAKE_WORD,
+        HARDWARE_NOTE,
+        SIMULATED_NOTE,
+        VOICE_CALL_NOTE,
+        LocalMicrophoneBackend,
+        SimulatedAudioBackend,
+        VoiceCallError,
+        VoiceCallLog,
+        VoiceCallSession,
+        VoiceOptInError,
+        load_simulated_script,
+        normalise_wake_word,
+        voice_call_status,
+    )
+
+    config, ui, workspace = prepare(args)
+    action = (getattr(args, "action", "status") or "status").lower()
+    as_json = bool(getattr(args, "json", False))
+
+    def clean(value: Any, limit: int = 240) -> str:
+        text = "".join(
+            ch if ord(ch) >= 32 and ord(ch) != 127 else " " for ch in str(value or "")
+        )
+        return " ".join(text.split())[:limit]
+
+    if action == "status":
+        status = voice_call_status(config)
+        if as_json:
+            print(
+                json.dumps(
+                    {"action": "voice", "subaction": "status", **status}, indent=2
+                )
+            )
+            return 0
+        state = "on (opted in)" if status["enabled"] else "off (opt-in)"
+        print("Local wake-word voice call:")
+        print(f"  voice mode: {state}")
+        print(f"  wake word:  \"{status['wake_word']}\"")
+        print(
+            "  simulated backend: ready for tests and demos (deterministic, no microphone)"
+        )
+        print("  real microphone:   not available in this build; needs microphone hardware,")
+        print("                     a local speech-to-text engine and validation on real hardware")
+        mic = status["backends"]["local_microphone"]
+        if mic.get("tools_found"):
+            print("  local tools found: " + ", ".join(mic["tools_found"]))
+        print(
+            f"  recorded calls: {status['recorded_calls']}  |  log: {status['log_path']}"
+        )
+        print(
+            "  turn voice on: offgrid voice call --enable-voice --backend simulated --script FILE"
+        )
+        print("  " + VOICE_CALL_NOTE)
+        return 0
+
+    if action == "log":
+        log = VoiceCallLog(config)
+        try:
+            limit = max(1, min(int(getattr(args, "limit", 10) or 10), 500))
+        except (TypeError, ValueError):
+            limit = 10
+        calls = log.read(limit=limit)
+        if as_json:
+            print(
+                json.dumps(
+                    {
+                        "action": "voice",
+                        "subaction": "log",
+                        "calls": calls,
+                        "count": len(calls),
+                        "log_path": str(log.path),
+                    },
+                    indent=2,
+                )
+            )
+            return 0
+        if not calls:
+            ui.info("no voice calls recorded yet")
+            return 0
+        print("Recent local voice calls (newest last; stored privately on this machine):")
+        for call in calls:
+            exchanges = call.get("exchanges") or []
+            print(
+                f"  {clean(call.get('id'), 80)}  {clean(call.get('started_iso'), 40)}  "
+                f"backend={clean(call.get('backend'), 40)}  "
+                f"wake=\"{clean(call.get('wake_word'), 60)}\"  "
+                f"exchanges={len(exchanges)}  end={clean(call.get('end_reason'), 40)}"
+            )
+            for exchange in exchanges:
+                print(
+                    f"    [{clean(exchange.get('kind'), 20)}] "
+                    f"task: {clean(exchange.get('task'), 240)}"
+                )
+                print(f"      reply: {clean(exchange.get('reply'), 400)}")
+                if exchange.get("error"):
+                    print(f"      error: {clean(exchange.get('error'), 240)}")
+        return 0
+
+    if action == "call":
+        if not config.voice_call:
+            message = (
+                "voice mode is off; enable it with --enable-voice, set voice_call: true "
+                "in config, or set OFFGRID_VOICE_CALL=1"
+            )
+            if as_json:
+                print(
+                    json.dumps(
+                        {
+                            "action": "voice",
+                            "subaction": "call",
+                            "enabled": False,
+                            "error": message,
+                        },
+                        indent=2,
+                    )
+                )
+            else:
+                ui.error(message)
+            return 2
+        try:
+            wake_word = normalise_wake_word(
+                getattr(config, "wake_word", "") or DEFAULT_WAKE_WORD
+            )
+        except VoiceCallError as exc:
+            if as_json:
+                print(
+                    json.dumps(
+                        {
+                            "action": "voice",
+                            "subaction": "call",
+                            "error": str(exc),
+                        },
+                        indent=2,
+                    )
+                )
+            else:
+                ui.error(f"voice: {exc}")
+            return 2
+        backend_name = str(getattr(args, "backend", "") or "").lower()
+        utterance_cli = [str(item) for item in (getattr(args, "utterance", []) or [])]
+        script_file = str(getattr(args, "script", "") or "").strip()
+        if not backend_name:
+            backend_name = "simulated" if (utterance_cli or script_file) else "local"
+        try:
+            if backend_name == "simulated":
+                script: List[Any] = []
+                if script_file:
+                    script.extend(load_simulated_script(script_file))
+                script.extend(utterance_cli)
+                if not script:
+                    raise VoiceCallError(
+                        "simulated backend needs --script FILE or at least one --utterance TEXT"
+                    )
+                backend = SimulatedAudioBackend(script)
+            else:
+                backend = LocalMicrophoneBackend()
+        except VoiceCallError as exc:
+            if as_json:
+                print(
+                    json.dumps(
+                        {
+                            "action": "voice",
+                            "subaction": "call",
+                            "error": str(exc),
+                        },
+                        indent=2,
+                    )
+                )
+            else:
+                ui.error(f"voice: {exc}")
+            return 2
+
+        state: Dict[str, Any] = {"team": None, "provider": None, "session": None}
+
+        def handle(task: str) -> Dict[str, Any]:
+            if state["team"] is None:
+                provider = connect(config, ui)
+                if provider is None:
+                    raise VoiceCallError(
+                        "no local model is available for that task; start your model "
+                        "server or run `offgrid doctor`"
+                    )
+                session = SessionLog(workspace.root, config.session_dir)
+                team = Team(
+                    provider,
+                    workspace,
+                    config,
+                    ui,
+                    **build_services(config, workspace),
+                )
+                team.session_source = session.session_id
+                team.companion = bool(getattr(config, "companion", True))
+                state.update(team=team, provider=provider, session=session)
+            try:
+                result = state["team"].run(task, verify_override=config.verify_command)
+            except ProviderError as exc:
+                raise VoiceCallError(str(exc)) from exc
+            state["session"].record_run(result)
+            reply = (result.summary or "").strip() or (
+                "The task finished, but there is no summary."
+            )
+            return {
+                "reply": reply,
+                "changed": list(result.changed or []),
+                "verify_ok": result.verify_ok,
+                "verify_command": getattr(result, "verify_command", "") or "",
+            }
+
+        try:
+            call_session = VoiceCallSession(
+                config,
+                workspace,
+                backend,
+                handle,
+                wake_word=wake_word,
+                max_turns=int(getattr(args, "call_turns", 4) or 4),
+                max_calls=int(getattr(args, "max_calls", 3) or 3),
+            )
+        except VoiceCallError as exc:
+            if as_json:
+                print(
+                    json.dumps(
+                        {
+                            "action": "voice",
+                            "subaction": "call",
+                            "error": str(exc),
+                        },
+                        indent=2,
+                    )
+                )
+            else:
+                ui.error(f"voice: {exc}")
+            return 2
+        if not as_json:
+            print(
+                f"voice call: backend={backend.name}  wake word=\"{call_session.wake_word}\""
+            )
+            print("  " + (SIMULATED_NOTE if backend.name == "simulated" else HARDWARE_NOTE))
+            ui.info("voice mode is local only; no cloud audio, account or telemetry")
+            ui.info("tasks follow the normal agent command policy; press Ctrl-C to stop")
+        try:
+            summary = call_session.run()
+        except VoiceOptInError as exc:
+            if as_json:
+                print(
+                    json.dumps(
+                        {
+                            "action": "voice",
+                            "subaction": "call",
+                            "enabled": False,
+                            "error": str(exc),
+                        },
+                        indent=2,
+                    )
+                )
+            else:
+                ui.error(str(exc))
+            return 2
+        except VoiceCallError as exc:
+            if as_json:
+                print(
+                    json.dumps(
+                        {
+                            "action": "voice",
+                            "subaction": "call",
+                            "error": str(exc),
+                        },
+                        indent=2,
+                    )
+                )
+            else:
+                ui.error(f"voice: {exc}")
+            return 1
+        except KeyboardInterrupt:
+            if not as_json:
+                print()
+                ui.info("voice call stopped")
+            return 130
+        if as_json:
+            print(
+                json.dumps(
+                    {"action": "voice", "subaction": "call", **summary}, indent=2
+                )
+            )
+        else:
+            if summary.get("backend_error"):
+                ui.error(summary["backend_error"])
+            print(
+                f"  heard {summary['utterances_heard']} utterance(s), ignored "
+                f"{summary['wake_ignored']} without the wake word"
+            )
+            print(
+                f"  {summary['call_count']} call(s), {summary['exchange_count']} "
+                f"exchange(s), {summary['error_count']} error(s); stop: {summary['stop_reason']}"
+            )
+            for call in summary.get("calls") or []:
+                print(
+                    f"  [{clean(call.get('id'), 80)}] wake: "
+                    f"\"{clean(call.get('wake_utterance'), 120)}\"  end: {clean(call.get('end_reason'), 40)}"
+                )
+                for exchange in call.get("exchanges") or []:
+                    print(f"    you:     {clean(exchange.get('task'), 240)}")
+                    print(f"    offgrid: {clean(exchange.get('reply'), 500)}")
+                    result = exchange.get("result") or {}
+                    if result.get("changed"):
+                        print(
+                            "    changed: "
+                            + ", ".join(
+                                clean(item, 120) for item in result["changed"][:8]
+                            )
+                        )
+                    if exchange.get("error"):
+                        print(f"    error:   {clean(exchange['error'], 240)}")
+            if summary.get("log_written"):
+                ui.ok(f"recorded: {summary['log_path']}")
+            elif summary.get("log_error"):
+                ui.error(f"could not record the call log: {summary['log_error']}")
+        if (
+            summary.get("backend_error")
+            or summary.get("log_error")
+            or summary.get("error_count")
+        ):
+            return 1
+        return 0
+
+    ui.error("usage: offgrid voice [status|call|log]")
+    return 2
 
 
 def _print_readiness(report: Any, ui: UI, heading: str = "") -> None:
@@ -1535,8 +2306,147 @@ def cmd_agents(args: argparse.Namespace) -> int:
 
 def cmd_config(args: argparse.Namespace) -> int:
     config, _ui, _workspace = prepare(args)
-    print(json.dumps(config.as_dict(), indent=2))
+    print(json.dumps(config.redacted_dict(), indent=2))
     return 0
+
+
+from .home_cli import (
+    _cycle_existing_ledger,
+    _evidence_defaults,
+    _home_dashboard_lines,
+    _home_evidence_command,
+    _home_incident_lines,
+    _home_menu,
+    _home_plan_path,
+    _home_setup_plan,
+    _home_snapshot,
+    _open_ledger,
+    cmd_home,
+)
+
+
+def _memory_scan_items(ui: UI, store: Any, items: list) -> tuple:
+    """Rescan selected pending or quarantined lessons against accepted memory."""
+    from .lesson_scan import MAX_PENDING, LessonScanner, VERDICT_CLEAN
+
+    scanner = LessonScanner(store)
+    pending_count = int(store.stats().get("pending", 0))
+    clean = flagged = 0
+    for item in items:
+        result = scanner.scan(
+            item.text,
+            kind=item.kind,
+            source=item.source,
+            confidence=item.confidence,
+            verify_command=item.verify_command,
+            verify_output=item.verify_output,
+            ignore_id=item.id,
+        )
+        flags = result.flag_dicts()
+        summary = result.summary
+        target = "pending" if result.verdict == VERDICT_CLEAN else "quarantined"
+        if target == "pending" and item.status == "quarantined":
+            if pending_count >= MAX_PENDING:
+                target = "quarantined"
+                flags.append(
+                    {
+                        "code": "queue_full",
+                        "severity": "warning",
+                        "message": "pending review queue is full; accept or reject older lessons first",
+                    }
+                )
+                summary = "quarantined: pending review queue is full"
+            else:
+                pending_count += 1
+        elif target == "quarantined" and item.status == "pending":
+            pending_count = max(0, pending_count - 1)
+        store.update_scan(
+            item.id,
+            status=target,
+            verdict=result.verdict,
+            scan_flags=flags,
+            scan_summary=summary,
+            scanned_at=time.time(),
+        )
+        if result.verdict == VERDICT_CLEAN:
+            clean += 1
+        else:
+            flagged += 1
+        print(f"  #{item.id}  {result.verdict}  {summary}")
+    return clean, flagged
+
+
+def _memory_research_items(
+    config: Config,
+    ui: UI,
+    workspace: Any,
+    store: Any,
+    items: list,
+    online: bool,
+) -> int:
+    """Attach verifiable-source citations to the selected lessons."""
+    from .lesson_research import LessonResearcher
+    from .library import Library
+    from .semantics import load_lexicon
+
+    lexicon = load_lexicon(Path(workspace.root) / config.lexicon_file)
+    library = Library(Path(workspace.root) / config.library_dir, lexicon=lexicon)
+    researcher = LessonResearcher(library=library, online=online)
+    added_total = 0
+    for item in items:
+        result = researcher.research(item.text, kind=item.kind)
+        print(f"  #{item.id}  {item.kind}: {str(item.text)[:200]}")
+        if result.queries:
+            print("    query: " + ", ".join(result.queries))
+        for line in result.lines():
+            print("    " + line)
+        merged = list(item.scan_sources)
+        seen = {
+            str(
+                citation.get("identifier")
+                or citation.get("url")
+                or citation.get("title")
+                or ""
+            ).lower()
+            for citation in merged
+            if isinstance(citation, dict)
+        }
+        added = 0
+        for citation in result.citations:
+            if len(merged) >= 12:
+                break
+            data = citation.as_dict()
+            key = str(
+                data.get("identifier") or data.get("url") or data.get("title") or ""
+            ).lower()
+            if key and key in seen:
+                continue
+            if key:
+                seen.add(key)
+            merged.append(data)
+            added += 1
+        added_total += added
+        scope = "online sources" if online else "offline library only"
+        if result.citations:
+            summary = (
+                f"researched ({scope}): {len(result.citations)} source(s) attached; "
+                "still needs human review"
+            )
+        else:
+            summary = f"researched ({scope}): no matching sources found"
+        store.update_scan(
+            item.id,
+            verdict=item.verdict or "questionable",
+            scan_sources=merged[:12],
+            scan_summary=summary,
+            scanned_at=time.time(),
+        )
+        print()
+    if added_total:
+        ui.info(
+            "sources matched key terms; matching is not proof. Check each source before accepting."
+        )
+    return added_total
 
 
 def cmd_memory(args: argparse.Namespace) -> int:
@@ -1560,6 +2470,10 @@ def cmd_memory(args: argparse.Namespace) -> int:
             "`offgrid memory forget`"
         )
         return 2
+    online = bool(getattr(args, "online", False))
+    if online and action != "research":
+        ui.error("--online is only valid with `offgrid memory research`")
+        return 2
 
     if action == "stats":
         print(json.dumps(store.stats(), indent=2))
@@ -1575,18 +2489,98 @@ def cmd_memory(args: argparse.Namespace) -> int:
             "these never enter prompts; the archivist is told not to propose them again"
         )
         return 0
+    if action == "quarantine":
+        items = store.quarantined(limit=100)
+        if not items:
+            ui.info("nothing is quarantined by the scan")
+            return 0
+        for item in items:
+            _print_lesson(item)
+            print()
+        ui.info(
+            "quarantined lessons stay out of prompts and normal review; inspect them, then:"
+        )
+        ui.info("  offgrid memory research ID [--online] | accept ID | reject ID")
+        return 0
     if action == "review":
         pending = store.pending(limit=40)
+        quarantined_count = len(store.quarantined(limit=100))
         if not pending:
-            ui.info("nothing pending; new lessons appear after a run")
+            if quarantined_count:
+                ui.info(
+                    f"nothing pending; {quarantined_count} lesson(s) are quarantined by the scan"
+                )
+                ui.info("inspect them with: offgrid memory quarantine")
+            else:
+                ui.info("nothing pending; new lessons appear after a run")
             return 0
         if not sys.stdin.isatty():
             for item in pending:
                 _print_lesson(item)
             ui.info("then: offgrid memory accept ID / reject ID / forgive ID|TEXT / edit ID TEXT")
+            if quarantined_count:
+                ui.info(f"{quarantined_count} quarantined lesson(s): offgrid memory quarantine")
             return 0
         accepted, edited, rejected = _review_pending(ui, store, pending)
         ui.ok(f"memory: {accepted} accepted, {edited} edited, {rejected} rejected")
+        if quarantined_count:
+            ui.info(f"{quarantined_count} quarantined lesson(s): offgrid memory quarantine")
+        return 0
+    if action == "scan":
+        raw_terms = terms.split()
+        if raw_terms and not all(term.isdigit() for term in raw_terms):
+            ui.error("usage: offgrid memory scan [ID ...]")
+            return 2
+        if raw_terms:
+            items = []
+            for term in raw_terms:
+                item = store.get(int(term))
+                if item is None:
+                    ui.error(f"no lesson with id {term}")
+                    return 1
+                if item.status not in ("pending", "quarantined"):
+                    ui.error(
+                        f"lesson #{term} is {item.status}; only pending or quarantined lessons are scanned"
+                    )
+                    return 1
+                items.append(item)
+        else:
+            items = store.pending(limit=1000) + store.quarantined(limit=1000)
+        if not items:
+            ui.info("nothing to scan")
+            return 0
+        clean, flagged = _memory_scan_items(ui, store, items)
+        ui.ok(f"scanned {len(items)} lesson(s): {clean} clean, {flagged} needing attention")
+        return 0
+    if action == "research":
+        raw_terms = terms.split()
+        if not raw_terms or not all(term.isdigit() for term in raw_terms):
+            ui.error("usage: offgrid memory research ID [ID...] [--online]")
+            return 2
+        if online:
+            from .sync import network_allowed
+
+            if not network_allowed(config):
+                ui.error(
+                    "online research needs networking; remove --offline or set network to allow"
+                )
+                return 1
+        items = []
+        for term in raw_terms:
+            item = store.get(int(term))
+            if item is None:
+                ui.error(f"no lesson with id {term}")
+                return 1
+            if item.status not in ("pending", "quarantined"):
+                ui.error(
+                    f"lesson #{term} is {item.status}; only pending or quarantined lessons are researched"
+                )
+                return 1
+            items.append(item)
+        added = _memory_research_items(config, ui, workspace, store, items, online)
+        ui.info(
+            f"attached {added} new citation(s)" if added else "no new citations attached"
+        )
         return 0
     if action in ("accept", "reject", "forgive"):
         if not terms:
@@ -1671,6 +2665,11 @@ def cmd_memory(args: argparse.Namespace) -> int:
         if not terms:
             ui.error("nothing to remember; say what to store")
             return 2
+        try:
+            terms.encode("utf-8")
+        except UnicodeEncodeError:
+            ui.error("that text contains invalid characters and was not saved")
+            return 2
         new_id = store.remember(terms, source="user", confidence=0.9)
         print(f"remembered as #{new_id}" if new_id else "already remembered")
         return 0
@@ -1718,6 +2717,9 @@ def cmd_memory(args: argparse.Namespace) -> int:
         print("  " + item.line())
     if pending:
         ui.info(f"{len(pending)} lesson(s) pending review: offgrid memory review")
+    quarantined = len(store.quarantined(limit=100))
+    if quarantined:
+        ui.info(f"{quarantined} lesson(s) quarantined by the scan: offgrid memory quarantine")
     stats = store.stats()
     if stats.get("rejected"):
         ui.info(
@@ -1768,7 +2770,7 @@ def cmd_lexicon(args: argparse.Namespace) -> int:
 
 def cmd_library(args: argparse.Namespace) -> int:
     config, ui, workspace = prepare(args)
-    from .library import COLLECTIONS, Library
+    from .library import COLLECTIONS, STARTER_GUIDES_NOTE, Library
     from .semantics import load_lexicon
 
     lexicon = load_lexicon(Path(workspace.root) / config.lexicon_file)
@@ -1793,6 +2795,31 @@ def cmd_library(args: argparse.Namespace) -> int:
             print(f"  {'ok  ' if ok else 'FAIL'} {entry.id:<14} {message}")
             failures += 0 if ok else 1
         return 0 if failures == 0 else 1
+    if action == "guides":
+        guides = library.starter_guides()
+        if getattr(args, "install", False):
+            try:
+                outcome = library.install_starter_guides()
+            except (ValueError, OSError) as exc:
+                ui.error(f"could not install starter guides: {exc}")
+                return 2
+            print(
+                f"starter guides offline: {len(outcome['installed'])} installed, "
+                f"{len(outcome['updated'])} updated, {len(outcome['unchanged'])} unchanged"
+            )
+            print(f"  folder: {outcome['directory']}")
+            print("  " + STARTER_GUIDES_NOTE)
+            return 0
+        print(f"  starter guides: {len(guides)} built-in (MIT, OffGrid project)")
+        print(f"  library: {library.root}")
+        for guide in guides:
+            mark = "*" if guide.get("installed") else " "
+            print(f" {mark} {guide['id']:<24} {guide['category']:<10} {guide['title']}")
+            print(f"   {'':<24} {guide['description']}")
+        print()
+        print("  install offline: offgrid library guides --install")
+        print("  " + STARTER_GUIDES_NOTE)
+        return 0
 
     stats = library.stats()
     have = {item.get("collection") for item in library.downloaded()}
@@ -1804,6 +2831,7 @@ def cmd_library(args: argparse.Namespace) -> int:
         print(f" {mark} {entry.id:<14} {entry.category:<10} ~{entry.approx_gb:>4.1f} GB  {entry.title}")
     print()
     print("  download: python3 scripts/fetch_library.py --get survival coding")
+    print("  built-in starter guides: offgrid library guides --install")
     return 0
 
 
@@ -2183,6 +3211,15 @@ def cmd_fleet(args: argparse.Namespace) -> int:
         return 0 if registered or known else 1
 
     if action == "serve":
+        from .keyrotation import SecurityGuard
+
+        guard = SecurityGuard(config)
+        if guard.locked_down():
+            ui.error(
+                "security lockdown is active; run `offgrid security status`, then "
+                "`offgrid security unlock` before serving"
+            )
+            return 1
         provider = connect(config, ui)
         if provider is None:
             return 2
@@ -2210,14 +3247,29 @@ def cmd_fleet(args: argparse.Namespace) -> int:
             )
         ui.info(f"  info:   http://{address}:{port}/fleet/info")
         ui.info(f"  add:    offgrid fleet add <name> http://{address}:{port} --token {token}")
+        ui.info("  keys:   a local rotation is applied automatically; peers must re-add this machine")
         ui.info("  ctrl-c to stop")
+        locked = False
+        shown_token = token
         try:
-            while True:
+            while not guard.locked_down():
+                if server.token != shown_token:
+                    shown_token = server.token
+                    ui.info(
+                        "keys rotated: the fleet server now uses the new token; "
+                        "peers must be re-added with it"
+                    )
                 time.sleep(1)
+            locked = guard.locked_down()
         except KeyboardInterrupt:
             ui.info("stopping")
         finally:
             server.stop()
+        if locked:
+            ui.warn(
+                "security lockdown stopped the fleet server; check `offgrid security status`, "
+                "then run `offgrid security unlock` before starting it again"
+            )
         return 0
 
     if as_json:
@@ -2422,6 +3474,51 @@ def _security_service_remove(ui: UI, workspace: Workspace, args: argparse.Namesp
     return 0
 
 
+def _security_status_lines(status: Dict[str, Any]) -> List[str]:
+    lines: List[str] = []
+    if not status.get("state_ok"):
+        lines.append(
+            "state error: "
+            + str(status.get("state_error") or "security state is unreadable; failing closed")
+        )
+    rotated = str(status.get("rotated_iso") or "never")
+    lines.append(
+        f"keys        generation {status.get('generation', 0)}  |  rotations "
+        f"{status.get('rotation_count', 0)}  |  last rotated {rotated}"
+    )
+    locked = bool(status.get("locked_down"))
+    reason = str(status.get("lockdown_reason") or "")
+    lines.append(
+        "lockdown    "
+        + ("ON" + (f" ({reason})" if reason else "") if locked else "off")
+    )
+    lines.append(f"blocked     {status.get('blocked_count', 0)} address(es)")
+    decoys = status.get("decoys")
+    if isinstance(decoys, dict):
+        lines.append(
+            f"decoys      {decoys.get('active', 0)} active, "
+            f"{decoys.get('retired', 0)} retired"
+        )
+    else:
+        lines.append(
+            f"decoys      {status.get('decoys_active', 0)} active, "
+            f"{status.get('decoys_retired', 0)} retired"
+        )
+    incidents = status.get("incidents") or []
+    lines.append(f"incidents   {status.get('incident_count', len(incidents))} recorded")
+    if status.get("restart_required"):
+        lines.append(
+            "keys reload  running hub, sync, fleet and pairing servers load current keys "
+            "automatically; restart only a server that was stopped"
+        )
+    for incident in list(reversed(incidents))[:5]:
+        lines.append(
+            f"  - {incident.get('t_iso') or '?'}  {incident.get('kind')}  "
+            f"from {incident.get('source') or '?'}  [{incident.get('action')}]"
+        )
+    return lines
+
+
 def cmd_security(args: argparse.Namespace) -> int:
     config, ui, workspace = prepare(args)
     from . import audit, netmap, vault
@@ -2429,6 +3526,107 @@ def cmd_security(args: argparse.Namespace) -> int:
     action = (args.action or "review").lower()
     if action == "plan":
         print(vault.plan())
+        return 0
+
+    if action in ("rotate", "status", "lockdown", "unlock", "unblock"):
+        from .keyrotation import KeyRotator, RotationError, SecurityGuard
+
+        guard = SecurityGuard(config)
+        terms = [str(term) for term in (getattr(args, "terms", []) or [])]
+        if action == "rotate":
+            backup_arg = str(getattr(args, "backup_key", "") or "").strip()
+            backup_path = Path(backup_arg).expanduser() if backup_arg else None
+            try:
+                report = KeyRotator(config).rotate(
+                    reason=str(getattr(args, "reason", "") or "button"),
+                    unlock=True,
+                    backup_key=backup_path,
+                )
+            except RotationError as exc:
+                ui.error(str(exc))
+                return 1
+            if args.json:
+                print(json.dumps(report, indent=2))
+                return 0
+            ui.ok(
+                f"keys rotated and local security reset (generation {report['generation']})"
+            )
+            ui.info(f"  new node id: {report['node_id']}")
+            ui.info(
+                "  cleared: "
+                f"{report['reset']['hub_peers_cleared']} peer link(s), "
+                f"{report['reset']['hub_invites_cleared']} invite(s), hub channels/queues; "
+                f"{report['reset']['fleet_peers_cleared']} fleet peer token(s); "
+                f"{report['reset'].get('pairing_devices_cleared', 0)} paired device(s)/code(s)"
+            )
+            ui.info(
+                "  rotated: hub identity keys, sync token, fleet token; "
+                f"{report['reset']['decoys_created']} decoy key file(s) refreshed"
+            )
+            if report["reset"].get("backup_key_rotated"):
+                ui.info("  rotated the supplied backup signing key")
+            if not report["reset"].get("hub_state_reset", True):
+                ui.warn("  hub state could not be fully cleared; stop servers and rotate again")
+            for warning in report.get("warnings") or []:
+                ui.warn("  " + str(warning))
+            ui.info("  friends must re-link with fresh invite codes; paired devices must pair again")
+            ui.info(
+                "  running hub, sync, fleet and pairing servers load the new keys automatically; "
+                "restart only a server that had stopped"
+            )
+            if report.get("lockdown"):
+                ui.warn("  lockdown is still active; run `offgrid security unlock` after checking")
+            return 0
+        if action == "status":
+            status = guard.status()
+            if args.json:
+                print(json.dumps(status, indent=2))
+                return 0
+            print()
+            for line in _security_status_lines(status):
+                print("  " + line)
+            print()
+            print("  " + str(status.get("note") or ""))
+            return 0
+        if action == "lockdown":
+            status = guard.lockdown(
+                reason=str(getattr(args, "reason", "") or "local operator")
+            )
+            if args.json:
+                print(json.dumps(status, indent=2))
+                return 0
+            ui.warn("security lockdown is active: inbound OffGrid services fail closed")
+            ui.info("  this stops service; it does not rotate keys. Use `offgrid security rotate` for new keys.")
+            return 0
+        if action == "unlock":
+            try:
+                status = guard.unlock()
+            except RotationError as exc:
+                ui.error(str(exc))
+                return 1
+            if args.json:
+                print(json.dumps(status, indent=2))
+                return 0
+            ui.ok("security lockdown cleared")
+            ui.info(
+                "  running services load the current keys automatically; start any service "
+                "that stopped during lockdown"
+            )
+            return 0
+        target = terms[0] if terms else ""
+        if not target:
+            ui.error("usage: offgrid security unblock IP|all")
+            return 2
+        try:
+            payload = guard.unblock(target)
+        except RotationError as exc:
+            ui.error(str(exc))
+            return 1
+        if args.json:
+            print(json.dumps(payload, indent=2))
+            return 0
+        ui.ok(f"removed {payload.get('unblocked', 0)} blocked address(es)")
+        ui.info(f"  {payload.get('blocked_count', 0)} active block(s) remain")
         return 0
 
     if action == "watch":
@@ -2617,6 +3815,33 @@ def cmd_protect(args: argparse.Namespace) -> int:
 
     sign_key_arg = getattr(args, "sign_key", "") or ""
     signing_key_path = Path(sign_key_arg).expanduser() if sign_key_arg else None
+
+    if (
+        signing_key_path is not None
+        and signing_key_path.is_file()
+        and not signing_key_path.is_symlink()
+    ):
+        try:
+            from .keyrotation import SecurityGuard
+
+            raw_key = signing_key_path.read_bytes()[:4096]
+            guard = SecurityGuard(config)
+            if guard.is_decoy_bytes(raw_key):
+                guard.tripwire(
+                    "decoy_backup_key",
+                    source="local",
+                    detail="decoy signing key supplied to protect",
+                )
+                ui.error(
+                    "that is a decoy signing key: lockdown is active and keys were rotated"
+                )
+                ui.info(
+                    "check `offgrid security status`; after checking the machine, use "
+                    "`offgrid security unlock` and re-sign backups with the real key"
+                )
+                return 1
+        except Exception:
+            pass
 
     if getattr(args, "check", False):
         max_age_days = getattr(args, "max_age_days", 30.0)
@@ -3457,6 +4682,15 @@ def cmd_sync(args: argparse.Namespace) -> int:
             if config.offline or config.network == "deny":
                 ui.error("sync serve needs networking; remove --offline or set network to allow")
                 return 1
+            from .keyrotation import SecurityGuard
+
+            guard = SecurityGuard(config)
+            if guard.locked_down():
+                ui.error(
+                    "security lockdown is active; run `offgrid security status`, then "
+                    "`offgrid security unlock` before serving"
+                )
+                return 1
             token = str(getattr(args, "token", "") or "") or load_or_create_token(config)
             requested_port = int(getattr(args, "port", 0) or 0)
             server = SyncServer(
@@ -3472,15 +4706,30 @@ def cmd_sync(args: argparse.Namespace) -> int:
             ui.info("incoming lessons are pending until you accept them with `offgrid memory review`")
             if args.host not in ("127.0.0.1", "localhost", "::1"):
                 ui.warn("HTTP is not encrypted; put this behind a TLS reverse proxy before internet use")
+            ui.info("keys: a local rotation is applied automatically; peers must use the new token")
             ui.info("press Ctrl-C to stop")
+            locked = False
+            shown_token = token
             try:
-                while True:
+                while not guard.locked_down():
+                    if server.token != shown_token:
+                        shown_token = server.token
+                        ui.info(
+                            "keys rotated: the sync server now uses the rotated token; "
+                            "update your peers"
+                        )
                     time.sleep(1)
+                locked = guard.locked_down()
             except KeyboardInterrupt:
                 print()
                 ui.info("sync server stopped")
             finally:
                 server.stop()
+            if locked:
+                ui.warn(
+                    "security lockdown stopped the sync server; check `offgrid security status`, "
+                    "then run `offgrid security unlock` before starting it again"
+                )
             return 0
 
         if action == "schedule":
@@ -3558,9 +4807,1083 @@ def cmd_sync(args: argparse.Namespace) -> int:
         store.close()
 
 
+def _hub_stamp(value: Any) -> str:
+    try:
+        return time.strftime("%Y-%m-%d %H:%M", time.localtime(float(value or 0)))
+    except (TypeError, ValueError, OSError):
+        return "?"
+
+
+def cmd_hub(args: argparse.Namespace) -> int:
+    config, ui, workspace = prepare(args)
+    from .hub import (
+        HubError,
+        HubNode,
+        HubServer,
+        discover_hubs,
+        fine_print,
+        printable,
+        public_peer,
+        recent_events,
+        validate_hub_url,
+    )
+    from .sync import network_allowed
+
+    action = (getattr(args, "action", "status") or "status").lower()
+    terms = [str(term) for term in (getattr(args, "terms", []) or [])]
+    as_json = bool(getattr(args, "json", False))
+    if getattr(args, "allow_http", False):
+        config.hub_allow_http = True
+    allow_http = bool(getattr(args, "allow_http", False) or config.hub_allow_http)
+
+    def network_ok() -> bool:
+        if not network_allowed(config):
+            ui.error("hub networking is off; remove --offline or set network to allow")
+            return False
+        return True
+
+    def print_send_peers(outcome: Dict[str, Any]) -> None:
+        for item in outcome.get("peers") or []:
+            name = printable(item.get("name"), 48)
+            if item.get("ok"):
+                print(f"  sent to {name}  {printable(item.get('url'), 200)}")
+            else:
+                ui.error(f"  {name}: {printable(item.get('error'), 200)}")
+
+    def drone_line(payload: Dict[str, Any]) -> str:
+        parts = [str(payload.get("status") or "ok")]
+        if payload.get("battery") is not None:
+            parts.append(f"battery {payload.get('battery')}%")
+        if payload.get("lat") is not None and payload.get("lon") is not None:
+            parts.append(f"at {payload.get('lat')},{payload.get('lon')}")
+        if payload.get("alt") is not None:
+            parts.append(f"alt {payload.get('alt')} m")
+        if payload.get("note"):
+            parts.append(str(payload.get("note")))
+        return "  ".join(parts)
+
+    def item_lines(item: Dict[str, Any], compact: bool = True) -> List[str]:
+        kind = item.get("kind", "?")
+        direction = item.get("direction", "")
+        payload = item.get("payload") or {}
+        label = item.get("peer_name") or ("mesh" if direction == "out" else "friend")
+        who = printable(label, 48)
+        where = f"from {who}" if direction == "in" else f"to {who}"
+        lines = [
+            f"#{item.get('seq')}  {kind}  {where}  [{item.get('status')}]  "
+            f"{_hub_stamp(item.get('created'))}"
+        ]
+        if kind == "help_request":
+            lines.append("    " + printable(payload.get("question"), 400 if compact else 4000))
+            if direction == "in" and item.get("status") != "answered":
+                lines.append(f"    answer: offgrid hub answer {item.get('seq')} \"...\"")
+        elif kind == "help_answer":
+            lines.append("    " + printable(payload.get("answer"), 400 if compact else 8000))
+        elif kind == "improve_share":
+            summary = printable(payload.get("summary"), 300 if compact else 4000) or "(no summary)"
+            lines.append("    request " + printable(payload.get("request_id"), 80) + ": " + summary)
+            files = payload.get("files") or []
+            if files:
+                names = ", ".join(printable(f.get("path"), 80) for f in files[:6])
+                more = f" (+{len(files) - 6} more)" if len(files) > 6 else ""
+                lines.append("    files: " + names + more)
+            if compact:
+                if direction == "in":
+                    lines.append(
+                        f"    read: offgrid hub show {item.get('seq')}   "
+                        f"review: offgrid hub review {item.get('seq')} approve|reject --note \"...\""
+                    )
+            else:
+                diff = printable(payload.get("diff"), 30000)
+                lines.append(diff if diff else "(no diff recorded)")
+                if payload.get("diff_trimmed"):
+                    lines.append("(the diff was trimmed when it was shared)")
+        elif kind == "improve_review":
+            note = printable(payload.get("note"), 300 if compact else 2000)
+            lines.append(
+                f"    request {printable(payload.get('request_id'), 80)}: {payload.get('verdict')}"
+                + (f" - {note}" if note else "")
+            )
+        elif kind == "lesson_batch":
+            counts = payload.get("counts") or {}
+            lines.append("    " + ", ".join(f"{key} {value}" for key, value in counts.items()))
+            if direction == "in" and counts.get("new"):
+                lines.append("    new lessons are pending; review with: offgrid memory review")
+            if direction == "in" and counts.get("quarantined"):
+                lines.append("    questionable lessons are quarantined; inspect with: offgrid memory quarantine")
+        elif kind == "pong":
+            lines.append("    mesh reply from " + printable(payload.get("node"), 48))
+        elif kind == "ping":
+            lines.append("    mesh ping sent; replies land here while `offgrid hub serve` is running")
+        elif kind == "direct_msg":
+            lines.append("    " + printable(payload.get("text"), 400 if compact else 8000))
+        elif kind == "channel_msg":
+            lines.append(
+                "    #" + printable(payload.get("channel"), 40) + ": "
+                + printable(payload.get("text"), 400 if compact else 4000)
+            )
+        elif kind == "alert":
+            level = printable(payload.get("level") or "warning", 16)
+            expires = payload.get("expires")
+            tail = f"  (ends {_hub_stamp(expires)})" if isinstance(expires, (int, float)) else ""
+            lines.append("    [" + level + "] " + printable(payload.get("text"), 500) + tail)
+            alert_id = str(payload.get("alert_id") or item.get("envelope_id") or "")
+            if alert_id and direction == "in" and item.get("status") != "acked":
+                lines.append(f"    acknowledge: offgrid hub alert ack {alert_id[:8]}")
+        elif kind == "alert_ack":
+            lines.append(
+                "    alert " + printable(payload.get("alert"), 16)[:8]
+                + " acknowledged by " + printable(payload.get("by"), 48)
+            )
+        elif kind == "drone_report":
+            lines.append(
+                "    drone " + printable(payload.get("drone"), 24) + ": " + printable(drone_line(payload), 500)
+                + "  (channel " + printable(payload.get("channel"), 40) + ")"
+            )
+        return lines
+
+    if action == "discover":
+        if not network_ok():
+            return 1
+        wait = getattr(args, "timeout", None)
+        discovery_base = int(getattr(args, "port", 0) or 0) or int(config.hub_port)
+        nodes = discover_hubs(
+            discovery_base + 1, timeout=float(wait if wait is not None else 1.5)
+        )
+        if as_json:
+            print(json.dumps({"action": "discover", "nodes": nodes}, indent=2))
+            return 0
+        if not nodes:
+            ui.info("no OffGrid hub answered on this LAN")
+            ui.info("friends elsewhere can still link directly with an invite code")
+            return 0
+        for found in nodes:
+            print(
+                f"  {printable(found.get('name'), 48)}  {printable(found.get('url'), 200)}  "
+                f"node {str(found.get('node_id'))[:8]}"
+            )
+        ui.info("discovery does not add or trust anyone; exchange invite codes to link hubs")
+        return 0
+
+    requested_port = int(getattr(args, "port", 0) or 0) or int(config.hub_port)
+    node = None
+    try:
+        node = HubNode(config, name=str(getattr(args, "name", "") or ""), port=requested_port)
+
+        if action == "status":
+            stats = node.memory.stats()
+            inbox_stats = node.store.stats()
+            peers = [public_peer(peer) for peer in node.peers.peers()]
+            security = node.security.summary()
+            payload = {
+                "action": "status",
+                "node": {
+                    "node_id": node.identity.node_id,
+                    "name": node.identity.name,
+                    "port": node.port,
+                    "url": node.url or node.advertised_url(),
+                    "hub_dir": str(node.directory),
+                },
+                "network": "allowed" if network_allowed(config) else "offline",
+                "security": security,
+                "peers": peers,
+                "invites": [invite["name"] for invite in node.peers.invites()],
+                "lessons": {
+                    "accepted": int(stats.get("total", 0)),
+                    "pending": int(stats.get("pending", 0)),
+                },
+                "inbox": inbox_stats,
+                "channels": node.channels(),
+                "alerts": {"active": len(node.alerts())},
+                "outbox": node.store.outbox_count(),
+                "crypto": fine_print(),
+                "events": recent_events(node.directory, limit=10),
+            }
+            if as_json:
+                print(json.dumps(payload, indent=2))
+                return 0
+            ui.info(f"node      {node.identity.name} ({node.identity.node_id})")
+            ui.info(f"hub dir   {node.directory}")
+            ui.info(
+                f"network   {payload['network']}; friends reach you at "
+                f"{printable(payload['node']['url'], 200)}"
+            )
+            if peers:
+                for peer in peers:
+                    state = "ok" if peer["last_seen"] else "not checked yet"
+                    if peer["last_error"]:
+                        state = "last error: " + printable(peer["last_error"], 80)
+                    print(
+                        f"  peer {printable(peer['name'], 24):<24} {printable(peer['url'], 200)}  "
+                        f"node {peer['node_id'][:8]}  {state}"
+                    )
+            else:
+                ui.info("peers     none yet; create an invite with `offgrid hub invite NAME`")
+            if payload["invites"]:
+                ui.info(
+                    "invites   waiting to be used: "
+                    + ", ".join(printable(name, 48) for name in payload["invites"])
+                )
+            ui.info(
+                f"lessons   {payload['lessons']['accepted']} accepted, "
+                f"{payload['lessons']['pending']} pending"
+            )
+            ui.info(
+                f"inbox     {inbox_stats['total']} item(s), {inbox_stats['open']} open request(s), "
+                f"{inbox_stats['new']} unread"
+            )
+            channel_names = ", ".join(printable(c["name"], 32) for c in payload["channels"])
+            ui.info(
+                f"channels  {len(payload['channels'])}"
+                + (f" ({channel_names})" if channel_names else "")
+                + f"; alerts active {payload['alerts']['active']}; outbox queued {payload['outbox']}"
+            )
+            ui.info(f"crypto    {fine_print()}")
+            ui.info(
+                "security  keys generation "
+                f"{security.get('generation', 0)}; lockdown "
+                + ("ON" if security.get("locked_down") else "off")
+                + f"; decoys {security.get('decoys_active', 0)} active; blocked "
+                f"{security.get('blocked_count', 0)}"
+            )
+            events = payload["events"]
+            if events:
+                print()
+                print(ui.paint("  recent hub events", "\033[1m"))
+                for event in reversed(events[-8:]):
+                    counts = event.get("counts") or {}
+                    detail = ", ".join(f"{key} {value}" for key, value in counts.items())
+                    error = (
+                        f" - {printable(event.get('error'), 120)}" if event.get("error") else ""
+                    )
+                    print(
+                        f"  {_hub_stamp(event.get('t'))}  {event.get('action', '?')}  "
+                        f"{printable(event.get('peer') or '-', 40)}  {detail}{error}"
+                    )
+            return 0
+
+        if action == "invite":
+            if not terms:
+                ui.error("usage: offgrid hub invite NAME [--url URL]")
+                return 2
+            payload = node.create_invite(terms[0], url=str(getattr(args, "url", "") or ""))
+            if as_json:
+                print(json.dumps({"action": "invite", **payload}, indent=2))
+                return 0
+            ui.ok(f"invite for {payload['friend']} created (single use)")
+            ui.info(f"it expires {_hub_stamp(payload['expires'])}")
+            print()
+            print(f"  {payload['invite']}")
+            print()
+            ui.info(f"this code points friends at: {printable(payload['url'], 200)}")
+            ui.info('the friend runs: offgrid hub join "<code above>"')
+            if payload["url"].startswith("http://"):
+                ui.info(
+                    "plain http:// links need --allow-http on both hubs (trusted LAN only)"
+                )
+            ui.warn("the code contains a one-time secret; send it privately, like a password")
+            ui.info("your hub must be running for them to join: offgrid hub serve")
+            return 0
+
+        if action == "join":
+            if not terms:
+                ui.error("usage: offgrid hub join CODE [--url URL]")
+                return 2
+            if not network_ok():
+                return 1
+            result = node.join(
+                terms[0],
+                advertise_url=str(getattr(args, "url", "") or ""),
+                allow_http=allow_http,
+            )
+            if as_json:
+                print(json.dumps({"action": "join", **result}, indent=2))
+                return 0
+            ui.ok(
+                f"joined the hub of {printable(result['peer']['name'], 48)} "
+                f"at {printable(result['peer']['url'], 200)}"
+            )
+            ui.info(f"they will reach you at {printable(result['advertised_url'], 200)}")
+            ui.info("both hubs must run `offgrid hub serve` to talk; check with `offgrid hub ping`")
+            return 0
+
+        if action == "peers":
+            sub = terms[0].lower() if terms else "list"
+            if sub == "list":
+                peers = [public_peer(peer) for peer in node.peers.peers()]
+                if as_json:
+                    print(
+                        json.dumps(
+                            {"action": "peers", "subaction": "list", "peers": peers}, indent=2
+                        )
+                    )
+                    return 0
+                if not peers:
+                    ui.info("no hub peers yet; create an invite with `offgrid hub invite NAME`")
+                    return 0
+                for peer in peers:
+                    state = "ok" if peer["last_seen"] else "not checked yet"
+                    if peer["last_error"]:
+                        state = "last error: " + printable(peer["last_error"], 80)
+                    print(
+                        f"  {printable(peer['name'], 24):<24} {printable(peer['url'], 200)}  "
+                        f"node {peer['node_id'][:8]}  {state}"
+                    )
+                return 0
+            if sub == "remove":
+                if len(terms) < 2:
+                    ui.error("usage: offgrid hub peers remove NAME [NAME ...]")
+                    return 2
+                removed: List[str] = []
+                missing: List[str] = []
+                for name in terms[1:]:
+                    (removed if node.remove_peer(name) else missing).append(name)
+                payload = {
+                    "action": "peers",
+                    "subaction": "remove",
+                    "removed": removed,
+                    "missing": missing,
+                    "peers": [public_peer(peer) for peer in node.peers.peers()],
+                }
+                if as_json:
+                    print(json.dumps(payload, indent=2))
+                else:
+                    for name in removed:
+                        ui.ok(
+                            f"removed hub peer {printable(name, 48)}; their token no longer works here"
+                        )
+                    for name in missing:
+                        ui.error(f"hub peer is not configured: {printable(name, 48)}")
+                return 0 if not missing else 1
+            ui.error("usage: offgrid hub peers list | remove NAME [NAME ...]")
+            return 2
+
+        if action == "ping":
+            if not network_ok():
+                return 1
+            if getattr(args, "mesh", False):
+                outcome = node.mesh_ping()
+                summary = {
+                    "action": "ping",
+                    "mesh": True,
+                    "envelope_id": outcome["envelope"]["id"],
+                    "inbox": outcome["inbox"],
+                    "peers": outcome["peers"],
+                    "sent": outcome["sent"],
+                    "failed": outcome["failed"],
+                }
+                if as_json:
+                    print(json.dumps(summary, indent=2))
+                else:
+                    print_send_peers(outcome)
+                    if outcome["sent"]:
+                        ui.ok(f"mesh ping sent to {outcome['sent']} peer(s)")
+                        ui.info("replies land in your inbox while `offgrid hub serve` is running")
+                    else:
+                        ui.error("the mesh ping reached no peer")
+                return 0 if outcome["sent"] else 1
+            results = node.ping(terms)
+            failed = sum(1 for item in results if not item["ok"])
+            if as_json:
+                print(
+                    json.dumps(
+                        {"action": "ping", "mesh": False, "peers": results, "failed": failed},
+                        indent=2,
+                    )
+                )
+            else:
+                for item in results:
+                    if item["ok"]:
+                        ui.ok(
+                            f"{printable(item['name'], 24):<24} "
+                            f"{printable(item['url'], 200)}  {item['latency_ms']} ms"
+                        )
+                    else:
+                        ui.error(
+                            f"{printable(item['name'], 24):<24} "
+                            f"{printable(item['url'], 200)}  {printable(item['error'], 160)}"
+                        )
+            return 1 if failed else 0
+
+        if action == "share":
+            if not network_ok():
+                return 1
+            outcome = node.share_lessons()
+            summary = {
+                "action": "share",
+                "envelope_id": outcome["envelope"]["id"],
+                "lessons": outcome["lessons"],
+                "total": outcome["total"],
+                "peers": outcome["peers"],
+                "sent": outcome["sent"],
+                "queued": outcome["queued"],
+                "failed": outcome["failed"],
+            }
+            if as_json:
+                print(json.dumps(summary, indent=2))
+            else:
+                print_send_peers(outcome)
+                if outcome["sent"] or outcome["queued"]:
+                    if outcome["sent"]:
+                        ui.ok(f"shared {outcome['lessons']} accepted lesson(s) with the mesh")
+                    else:
+                        ui.ok(
+                            f"queued {outcome['lessons']} accepted lesson(s) for "
+                            f"{outcome['queued']} offline peer(s)"
+                        )
+                    if outcome["queued"]:
+                        ui.info(
+                            f"queued for {outcome['queued']} offline peer(s); retried while `offgrid hub serve` is running"
+                        )
+                    if outcome["total"] > outcome["lessons"]:
+                        ui.warn(
+                            f"{outcome['total'] - outcome['lessons']} older lesson(s) did not fit "
+                            "in one envelope and were not sent"
+                        )
+                    if outcome["sent"]:
+                        ui.info(
+                            "friends relay it; every incoming lesson stays pending until that friend accepts it"
+                        )
+                else:
+                    ui.error("no peer accepted the lessons")
+            return 0 if (outcome["sent"] + outcome["queued"]) > 0 else 1
+
+        if action == "ask":
+            question = " ".join(terms).strip()
+            if not question:
+                ui.error('usage: offgrid hub ask "what do you need help with?"')
+                return 2
+            if not network_ok():
+                return 1
+            outcome = node.ask(question)
+            summary = {
+                "action": "ask",
+                "envelope_id": outcome["envelope"]["id"],
+                "inbox": outcome["inbox"],
+                "peers": outcome["peers"],
+                "sent": outcome["sent"],
+                "queued": outcome["queued"],
+                "failed": outcome["failed"],
+            }
+            if as_json:
+                print(json.dumps(summary, indent=2))
+            else:
+                print_send_peers(outcome)
+                if outcome["sent"] or outcome["queued"]:
+                    ui.ok(f"help request #{outcome['inbox']} sent to the mesh")
+                    if outcome["queued"]:
+                        ui.info(f"queued for {outcome['queued']} offline friend(s); it is delivered when they return")
+                    ui.info(
+                        "answers land in your inbox while `offgrid hub serve` is running: offgrid hub inbox"
+                    )
+                else:
+                    ui.error("the help request reached no peer")
+            return 0 if (outcome["sent"] + outcome["queued"]) > 0 else 1
+
+        if action == "inbox":
+            items = node.inbox(limit=500 if getattr(args, "all", False) else 50)
+            if as_json:
+                print(json.dumps({"action": "inbox", "items": items}, indent=2))
+                return 0
+            if not items:
+                ui.info("hub inbox is empty")
+                return 0
+            for item in items:
+                for line in item_lines(item, compact=True):
+                    for physical in line.splitlines() or [""]:
+                        print("  " + physical)
+            return 0
+
+        if action == "show":
+            if not terms or not terms[0].isdigit():
+                ui.error("usage: offgrid hub show INBOX_ID")
+                return 2
+            item = node.get_inbox(int(terms[0]))
+            if item is None:
+                ui.error(f"no hub inbox item #{terms[0]}")
+                return 1
+            if as_json:
+                print(json.dumps({"action": "show", "item": item}, indent=2))
+                return 0
+            for line in item_lines(item, compact=False):
+                for physical in line.splitlines() or [""]:
+                    print("  " + physical)
+            return 0
+
+        if action == "answer":
+            if len(terms) < 2 or not terms[0].isdigit():
+                ui.error('usage: offgrid hub answer INBOX_ID "your answer"')
+                return 2
+            if not network_ok():
+                return 1
+            outcome = node.answer(int(terms[0]), " ".join(terms[1:]).strip())
+            summary = {
+                "action": "answer",
+                "inbox": int(terms[0]),
+                "envelope_id": outcome["envelope"]["id"],
+                "peers": outcome["peers"],
+                "sent": outcome["sent"],
+                "queued": outcome["queued"],
+                "failed": outcome["failed"],
+            }
+            if as_json:
+                print(json.dumps(summary, indent=2))
+            else:
+                print_send_peers(outcome)
+                if outcome["sent"]:
+                    ui.ok(f"answer sent for help request #{terms[0]}")
+                elif outcome["queued"]:
+                    ui.ok(
+                        f"answer queued for help request #{terms[0]} ({outcome['queued']} offline friend(s))"
+                    )
+                if outcome["queued"] and outcome["sent"]:
+                    ui.info(f"also queued for {outcome['queued']} offline friend(s)")
+            return 0 if (outcome["sent"] + outcome["queued"]) > 0 else 1
+
+        if action == "share-improve":
+            if len(terms) != 1:
+                ui.error("usage: offgrid hub share-improve REQUEST_ID")
+                return 2
+            if not network_ok():
+                return 1
+            improver = SelfImprover(workspace, config, None, ui)
+            outcome = node.share_improvement(terms[0], improver)
+            summary = {
+                "action": "share-improve",
+                "request_id": outcome["request_id"],
+                "envelope_id": outcome["envelope"]["id"],
+                "inbox": outcome["inbox"],
+                "peers": outcome["peers"],
+                "sent": outcome["sent"],
+                "queued": outcome["queued"],
+                "failed": outcome["failed"],
+            }
+            if as_json:
+                print(json.dumps(summary, indent=2))
+            else:
+                print_send_peers(outcome)
+                if outcome["sent"] or outcome["queued"]:
+                    if outcome["sent"]:
+                        ui.ok(f"shared improvement {outcome['request_id']} with the mesh")
+                    else:
+                        ui.ok(
+                            f"queued improvement {outcome['request_id']} for {outcome['queued']} offline friend(s)"
+                        )
+                    ui.info(
+                        "the diff leaves this machine; friends' verdicts are advisory and never apply it"
+                    )
+                    ui.info(
+                        "their reviews arrive in your inbox and show in: offgrid improve show "
+                        + outcome["request_id"]
+                    )
+                else:
+                    ui.error("no peer accepted the improvement request")
+            return 0 if (outcome["sent"] + outcome["queued"]) > 0 else 1
+
+        if action == "review":
+            if (
+                len(terms) < 2
+                or not terms[0].isdigit()
+                or terms[1].lower() not in ("approve", "reject")
+            ):
+                ui.error("usage: offgrid hub review INBOX_ID approve|reject [--note TEXT]")
+                return 2
+            if not network_ok():
+                return 1
+            verdict = terms[1].lower()
+            outcome = node.review_improvement(
+                int(terms[0]), verdict, note=str(getattr(args, "note", "") or "")
+            )
+            summary = {
+                "action": "review",
+                "inbox": int(terms[0]),
+                "verdict": verdict,
+                "envelope_id": outcome["envelope"]["id"],
+                "peers": outcome["peers"],
+                "sent": outcome["sent"],
+                "queued": outcome["queued"],
+                "failed": outcome["failed"],
+            }
+            if as_json:
+                print(json.dumps(summary, indent=2))
+            else:
+                print_send_peers(outcome)
+                if outcome["sent"]:
+                    ui.ok(f"review sent for inbox item #{terms[0]}: {verdict}")
+                elif outcome["queued"]:
+                    ui.ok(f"review queued for inbox item #{terms[0]}: {verdict}")
+                ui.info("your verdict is advice; only the owner of that hub can apply the change")
+            return 0 if (outcome["sent"] + outcome["queued"]) > 0 else 1
+
+        if action == "channel":
+            sub = terms[0].lower() if terms else "list"
+            if sub == "list":
+                channels = node.channels()
+                if as_json:
+                    print(json.dumps({"action": "channel", "subaction": "list", "channels": channels}, indent=2))
+                    return 0
+                if not channels:
+                    ui.info("no channels yet; create one with `offgrid hub channel create NAME`")
+                    return 0
+                for channel in channels:
+                    extra = f"  wardens {len(channel['wardens'])}" if channel["kind"] == "alert" else ""
+                    print(
+                        f"  {printable(channel['name'], 24):<24} {channel['kind']:<6} "
+                        f"{channel['channel_id']}{extra}"
+                    )
+                return 0
+            if sub == "create":
+                if len(terms) < 2:
+                    ui.error("usage: offgrid hub channel create NAME [--alert] [--warden NODE_ID ...]")
+                    return 2
+                channel = node.create_channel(
+                    " ".join(terms[1:]),
+                    kind="alert" if getattr(args, "alert", False) else "chat",
+                    wardens=list(getattr(args, "warden", []) or []),
+                )
+                public = {key: value for key, value in channel.items() if key != "key"}
+                if as_json:
+                    print(json.dumps({"action": "channel", "subaction": "create", **public}, indent=2))
+                    return 0
+                ui.ok(f"channel {printable(channel['name'], 48)} created ({channel['kind']})")
+                if channel["kind"] == "alert":
+                    ui.info("you are a warden; only wardens can send alerts on this channel")
+                ui.info(f"make an invite code: offgrid hub channel invite {printable(channel['name'], 48)}")
+                return 0
+            if sub == "invite":
+                if len(terms) < 2:
+                    ui.error("usage: offgrid hub channel invite NAME [--warden NODE_ID ...]")
+                    return 2
+                payload = node.channel_invite(
+                    terms[1], extra_wardens=list(getattr(args, "warden", []) or [])
+                )
+                if as_json:
+                    print(json.dumps({"action": "channel", "subaction": "invite", **payload}, indent=2))
+                    return 0
+                ui.ok(f"channel invite for {printable(payload['name'], 48)} created ({payload['kind']})")
+                ui.info(f"it expires {_hub_stamp(payload['expires'])}")
+                print()
+                print(f"  {payload['invite']}")
+                print()
+                ui.info('the friend runs: offgrid hub channel join "<code above>"')
+                ui.warn("the code contains the channel key; send it privately, like a password")
+                return 0
+            if sub == "join":
+                if len(terms) < 2:
+                    ui.error("usage: offgrid hub channel join CODE")
+                    return 2
+                channel = node.join_channel(terms[1])
+                if as_json:
+                    print(json.dumps({"action": "channel", "subaction": "join", "channel": channel}, indent=2))
+                    return 0
+                ui.ok(f"joined channel {printable(channel['name'], 48)} ({channel['kind']})")
+                ui.info(
+                    f"read it with: offgrid hub channel read {printable(channel['name'], 48)}"
+                )
+                return 0
+            if sub == "leave":
+                if len(terms) < 2:
+                    ui.error("usage: offgrid hub channel leave NAME")
+                    return 2
+                removed = node.leave_channel(terms[1])
+                if as_json:
+                    print(json.dumps({"action": "channel", "subaction": "leave", "channel": terms[1], "removed": removed}, indent=2))
+                    return 0
+                if removed:
+                    ui.ok(f"left channel {printable(terms[1], 48)}")
+                    return 0
+                ui.error(f"no channel named {printable(terms[1], 48)}")
+                return 1
+            if sub == "send":
+                if len(terms) < 3:
+                    ui.error('usage: offgrid hub channel send NAME "message"')
+                    return 2
+                if not network_ok():
+                    return 1
+                outcome = node.channel_send(terms[1], " ".join(terms[2:]).strip())
+                summary = {
+                    "action": "channel",
+                    "subaction": "send",
+                    "channel": outcome["channel"],
+                    "envelope_id": outcome["envelope"]["id"],
+                    "peers": outcome["peers"],
+                    "sent": outcome["sent"],
+                    "queued": outcome["queued"],
+                    "failed": outcome["failed"],
+                }
+                if as_json:
+                    print(json.dumps(summary, indent=2))
+                else:
+                    print_send_peers(outcome)
+                    if outcome["sent"] or outcome["queued"]:
+                        ui.ok(f"message sent to channel {printable(outcome['channel'], 48)}")
+                        if outcome["queued"]:
+                            ui.info(f"queued for {outcome['queued']} offline friend(s); retried while serving")
+                    else:
+                        ui.error("no peer accepted the message")
+                return 0 if (outcome["sent"] + outcome["queued"]) > 0 else 1
+            if sub == "read":
+                if len(terms) < 2:
+                    ui.error("usage: offgrid hub channel read NAME [--limit N]")
+                    return 2
+                limit = int(getattr(args, "limit", 50) or 50)
+                messages = list(reversed(node.channel_read(terms[1], limit=limit)))
+                if as_json:
+                    print(json.dumps({"action": "channel", "subaction": "read", "channel": terms[1], "messages": messages}, indent=2))
+                    return 0
+                if not messages:
+                    ui.info("no messages in this channel yet")
+                    return 0
+                for message in messages:
+                    payload = message.get("payload") or {}
+                    who = printable(payload.get("node") or message.get("origin_name"), 64)
+                    if message.get("kind") == "drone":
+                        print(
+                            f"  {_hub_stamp(message.get('created'))}  [drone "
+                            f"{printable(payload.get('drone'), 24)}] {who}: {printable(drone_line(payload), 400)}"
+                        )
+                    else:
+                        print(
+                            f"  {_hub_stamp(message.get('created'))}  {who}: "
+                            f"{printable(payload.get('text'), 2000)}"
+                        )
+                return 0
+            ui.error(
+                "usage: offgrid hub channel list | create NAME | invite NAME | join CODE | "
+                "leave NAME | send NAME TEXT | read NAME"
+            )
+            return 2
+
+        if action == "alert":
+            sub = terms[0].lower() if terms else "list"
+            if sub == "list":
+                show_all = bool(getattr(args, "all", False))
+                alerts = node.alerts(include_expired=show_all, limit=500 if show_all else 100)
+                if as_json:
+                    print(json.dumps({"action": "alert", "subaction": "list", "alerts": alerts}, indent=2))
+                    return 0
+                if not alerts:
+                    ui.info("no active alerts" if not show_all else "no alerts recorded")
+                    return 0
+                for alert in alerts:
+                    acks = ", ".join(printable(a.get("name"), 56) for a in alert["acks"])
+                    direction = "sent" if alert["direction"] == "out" else "received"
+                    state = "expired" if alert["expired"] else "active"
+                    print(
+                        f"  {alert['alert_id'][:8]}  [{printable(alert['level'], 12)}]  "
+                        f"{printable(alert['origin_name'], 64)}  {_hub_stamp(alert['created'])}  "
+                        f"{direction}  {state}  ends {_hub_stamp(alert['expires'])}"
+                    )
+                    print("      " + printable(alert["text"], 500))
+                    if alert["acks"]:
+                        print("      acknowledged by: " + acks)
+                    elif alert["direction"] == "in" and not alert["expired"]:
+                        print(f"      acknowledge: offgrid hub alert ack {alert['alert_id'][:8]}")
+                return 0
+            if sub == "send":
+                text = " ".join(terms[1:]).strip()
+                if not text:
+                    ui.error('usage: offgrid hub alert send [--level warning|info|emergency] [--channel NAME] [--minutes N] "text"')
+                    return 2
+                if not network_ok():
+                    return 1
+                outcome = node.send_alert(
+                    text,
+                    level=str(getattr(args, "level", "") or "warning"),
+                    channel=str(getattr(args, "channel", "") or ""),
+                    minutes=int(getattr(args, "minutes", 0) or 0),
+                )
+                summary = {
+                    "action": "alert",
+                    "subaction": "send",
+                    "alert_id": outcome["alert_id"],
+                    "level": outcome["level"],
+                    "channel": outcome["channel"],
+                    "expires": outcome["expires"],
+                    "envelope_id": outcome["envelope"]["id"],
+                    "peers": outcome["peers"],
+                    "sent": outcome["sent"],
+                    "queued": outcome["queued"],
+                    "failed": outcome["failed"],
+                }
+                if as_json:
+                    print(json.dumps(summary, indent=2))
+                else:
+                    print_send_peers(outcome)
+                    if outcome["sent"] or outcome["queued"]:
+                        ui.ok(
+                            f"alert sent ({outcome['level']}) on channel "
+                            f"{printable(outcome['channel'], 48)}; id {outcome['alert_id'][:8]}"
+                        )
+                        if outcome["queued"]:
+                            ui.info(f"queued for {outcome['queued']} offline friend(s); retried while serving")
+                    else:
+                        ui.error("the alert reached no peer")
+                return 0 if (outcome["sent"] + outcome["queued"]) > 0 else 1
+            if sub == "ack":
+                if len(terms) < 2:
+                    ui.error("usage: offgrid hub alert ack ALERT_ID")
+                    return 2
+                if not network_ok():
+                    return 1
+                outcome = node.ack_alert(terms[1])
+                summary = {
+                    "action": "alert",
+                    "subaction": "ack",
+                    "alert": terms[1],
+                    "envelope_id": outcome["envelope"]["id"],
+                    "peers": outcome["peers"],
+                    "sent": outcome["sent"],
+                    "queued": outcome["queued"],
+                }
+                if as_json:
+                    print(json.dumps(summary, indent=2))
+                else:
+                    print_send_peers(outcome)
+                    ui.ok(f"acknowledged alert {printable(terms[1], 32)}")
+                return 0 if (outcome["sent"] + outcome["queued"]) > 0 else 1
+            ui.error("usage: offgrid hub alert list [--all] | send TEXT | ack ALERT_ID")
+            return 2
+
+        if action == "drone":
+            sub = terms[0].lower() if terms else "list"
+            if sub == "list":
+                reports = node.drone_reports(limit=100)
+                if as_json:
+                    print(json.dumps({"action": "drone", "subaction": "list", "drones": reports}, indent=2))
+                    return 0
+                if not reports:
+                    ui.info("no drone reports yet")
+                    return 0
+                for report in reports:
+                    print(
+                        f"  {printable(report.get('drone'), 24):<12} "
+                        f"{printable(report.get('status'), 16):<12} {_hub_stamp(report.get('created'))}  "
+                        f"{printable(drone_line(report), 400)}"
+                    )
+                    print(
+                        f"      from {printable(report.get('origin_name'), 32)}  "
+                        f"channel {printable(report.get('channel_name'), 32)}"
+                    )
+                return 0
+            if sub == "report":
+                if not str(getattr(args, "drone", "") or "").strip():
+                    ui.error(
+                        'usage: offgrid hub drone report --drone ID [--status STATUS] [--battery N] '
+                        '[--lat X --lon Y] [--note TEXT] [--channel NAME]'
+                    )
+                    return 2
+                if not network_ok():
+                    return 1
+                outcome = node.report_drone(
+                    str(getattr(args, "drone", "") or ""),
+                    status=str(getattr(args, "status", "") or "ok"),
+                    battery=getattr(args, "battery", None),
+                    lat=getattr(args, "lat", None),
+                    lon=getattr(args, "lon", None),
+                    alt=getattr(args, "alt", None),
+                    note=" ".join(terms[1:]).strip() if len(terms) > 1 else "",
+                    channel=str(getattr(args, "channel", "") or ""),
+                )
+                summary = {
+                    "action": "drone",
+                    "subaction": "report",
+                    "drone": outcome["report"]["drone"],
+                    "status": outcome["report"]["status"],
+                    "channel": outcome["channel"],
+                    "envelope_id": outcome["envelope"]["id"],
+                    "report": outcome["report"],
+                    "peers": outcome["peers"],
+                    "sent": outcome["sent"],
+                    "queued": outcome["queued"],
+                    "failed": outcome["failed"],
+                }
+                if as_json:
+                    print(json.dumps(summary, indent=2))
+                else:
+                    print_send_peers(outcome)
+                    if outcome["sent"] or outcome["queued"]:
+                        ui.ok(
+                            f"drone report for {printable(outcome['report']['drone'], 24)} "
+                            f"sent to {printable(outcome['channel'], 48)}"
+                        )
+                        if outcome["queued"]:
+                            ui.info(f"queued for {outcome['queued']} offline friend(s); retried while serving")
+                    else:
+                        ui.error("the drone report reached no peer")
+                return 0 if (outcome["sent"] + outcome["queued"]) > 0 else 1
+            ui.error("usage: offgrid hub drone list | report --drone ID [--status STATUS] ...")
+            return 2
+
+        if action == "dm":
+            if len(terms) < 2:
+                ui.error('usage: offgrid hub dm NAME "message"')
+                return 2
+            if not network_ok():
+                return 1
+            outcome = node.send_direct(terms[0], " ".join(terms[1:]).strip())
+            summary = {
+                "action": "dm",
+                "envelope_id": outcome["envelope"]["id"],
+                "inbox": outcome["inbox"],
+                "peers": outcome["peers"],
+                "sent": outcome["sent"],
+                "queued": outcome["queued"],
+                "failed": outcome["failed"],
+            }
+            if as_json:
+                print(json.dumps(summary, indent=2))
+            else:
+                print_send_peers(outcome)
+                if outcome["sent"] or outcome["queued"]:
+                    ui.ok(f"direct message sent to {printable(terms[0], 48)}")
+                    if outcome["queued"]:
+                        ui.info(
+                            f"queued for {outcome['queued']} offline friend(s); it is delivered when they return"
+                        )
+                else:
+                    ui.error("the message reached no peer")
+            return 0 if (outcome["sent"] + outcome["queued"]) > 0 else 1
+
+        if action == "flush":
+            if not network_ok():
+                return 1
+            summary = {"action": "flush", **node.flush_outbox()}
+            if as_json:
+                print(json.dumps(summary, indent=2))
+            else:
+                ui.info(
+                    f"outbox retry: tried {summary['tried']}, delivered {summary['delivered']}, "
+                    f"kept {summary['kept']}, dropped {summary['dropped']}"
+                )
+            return 0
+
+        if action == "serve":
+            if not network_ok():
+                return 1
+            if node.security.locked_down():
+                ui.error(
+                    "security lockdown is active; run `offgrid security status`, then "
+                    "`offgrid security unlock` before serving"
+                )
+                return 1
+            if getattr(args, "url", ""):
+                node.url = validate_hub_url(str(args.url).strip().rstrip("/"), allow_http=True)
+            host = str(getattr(args, "host", "0.0.0.0") or "0.0.0.0")
+            server = HubServer(node, host=host, port=requested_port)
+            try:
+                port = server.start(host=host)
+            except OSError as exc:
+                ui.error(f"could not listen for hub peers: {exc}")
+                return 1
+            node.port = port
+            if not node.url and host in ("127.0.0.1", "localhost", "::1"):
+                node.url = f"http://127.0.0.1:{port}"
+            ui.ok(f"hub server listening on {host}:{port}")
+            ui.info(f"node      {node.identity.name} ({node.identity.node_id})")
+            ui.info(f"reachable at {printable(node.advertised_url(), 200)}")
+            ui.info(
+                f"peers     {len(node.peers.peers())} linked; "
+                f"{len(node.peers.invites())} invite(s) waiting"
+            )
+            ui.info(
+                f"crypto    {fine_print()}; {len(node.channels())} channel(s)"
+            )
+            ui.info("invite a friend: offgrid hub invite NAME --url URL")
+            ui.info(
+                "incoming lessons are scanned and stay pending or quarantined; alerts, channel messages, direct messages and drone reports print here"
+            )
+            if host not in ("127.0.0.1", "localhost", "::1"):
+                ui.warn(
+                    "HTTP does not encrypt link tokens or public broadcasts; sealed payloads stay encrypted"
+                )
+                ui.info(
+                    f"use https (a reverse proxy) or a trusted LAN/VPN; allow TCP port {port} "
+                    f"and UDP port {port + 1} through the firewall"
+                )
+            ui.info("keys: a local rotation is applied automatically; friends must re-link")
+            ui.info("press Ctrl-C to stop")
+            locked = False
+            shown_node = node.identity.node_id
+            try:
+                while True:
+                    current = server.refresh()
+                    if current is None:
+                        time.sleep(1)
+                        continue
+                    if current.security.locked_down():
+                        locked = True
+                        break
+                    if current.identity.node_id != shown_node:
+                        shown_node = current.identity.node_id
+                        print()
+                        ui.info(
+                            "keys rotated: the hub now serves a new identity; "
+                            "friends must re-link with a fresh invite"
+                        )
+                    for notice in current.drain_notices():
+                        kind = notice.get("kind")
+                        if kind == "alert":
+                            alert_id = printable(notice.get("id"), 64)[:8]
+                            print()
+                            print(
+                                f"  !!! {printable(notice.get('level'), 12).upper()} ALERT from "
+                                f"{printable(notice.get('from'), 64)}: {printable(notice.get('text'), 500)}"
+                            )
+                            print(
+                                f"      id {alert_id}  channel {printable(notice.get('channel'), 40)}  "
+                                f"(acknowledge: offgrid hub alert ack {alert_id})"
+                            )
+                            sys.stdout.flush()
+                        elif kind == "channel_msg":
+                            print(
+                                f"  [{printable(notice.get('channel'), 32)}] "
+                                f"{printable(notice.get('from'), 64)}: {printable(notice.get('text'), 1000)}"
+                            )
+                        elif kind == "direct_msg":
+                            print(
+                                f"  [direct] {printable(notice.get('from'), 64)}: "
+                                f"{printable(notice.get('text'), 1000)}"
+                            )
+                        elif kind == "drone_report":
+                            print(
+                                f"  [drone {printable(notice.get('drone'), 24)}] "
+                                f"{printable(notice.get('status'), 24)} from "
+                                f"{printable(notice.get('from'), 64)}"
+                            )
+                    time.sleep(1)
+            except KeyboardInterrupt:
+                print()
+                ui.info("hub server stopped")
+            finally:
+                server.stop()
+            if locked:
+                ui.warn(
+                    "security lockdown stopped the hub server; inbound services fail closed"
+                )
+                ui.info(
+                    "inspect `offgrid security status`, then run `offgrid security unlock` "
+                    "and start `offgrid hub serve` again; rotated keys load automatically"
+                )
+            return 0
+
+        ui.error(f"unknown hub action: {action}")
+        return 2
+    except (HubError, ImproveError) as exc:
+        ui.error(str(exc))
+        return 1
+    except KeyboardInterrupt:
+        ui.warn("interrupted")
+        return 130
+    finally:
+        if node is not None:
+            node.close()
+
+
 COMMANDS = {
     "run": cmd_run,
     "chat": cmd_chat,
+    "voice": cmd_voice,
     "improve": cmd_improve,
     "maintain": cmd_maintain,
     "demo": cmd_demo,
@@ -3576,7 +5899,9 @@ COMMANDS = {
     "hardware": cmd_hardware,
     "fleet": cmd_fleet,
     "sync": cmd_sync,
+    "hub": cmd_hub,
     "security": cmd_security,
+    "home": cmd_home,
     "trust": cmd_trust,
     "protect": cmd_protect,
     "distribute": cmd_distribute,

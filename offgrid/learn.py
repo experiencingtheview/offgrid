@@ -14,12 +14,14 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence
 
 from .agents import get_agent
 from .config import Config
 from .council import looks_ignorant
+from .lesson_scan import LessonScanner, VERDICT_BLOCKED, VERDICT_CLEAN
 from .memory import MemoryStore, clip_evidence, make_key
 from .models import Message
 from .orchestrator import RunResult
@@ -199,29 +201,56 @@ class Retrospective:
         lessons.extend(self._reflective(result, source=source))
 
         saved: List[Lesson] = []
+        quarantined = 0
+        scanner = LessonScanner(self.memory)
         # A fixed key makes repo facts overwrite themselves instead of piling up.
         for lesson in lessons:
             text = _clean(lesson.text)
             if len(text) < 8:
                 continue
+            try:
+                text.encode("utf-8")
+            except UnicodeEncodeError:
+                self.ui.warn("skipped a lesson that contains invalid characters")
+                continue
             if self.memory.was_rejected(text):
                 self.ui.info(f"skipping a previously rejected lesson: {text[:80]}")
                 continue
             row_key = lesson.key or make_key(lesson.kind, text)
-            new_id = self.memory.remember(
+            lesson_source = lesson.source or source or "run"
+            scan = scanner.scan(
                 text,
                 kind=lesson.kind,
-                source=lesson.source or source or "run",
+                source=lesson_source,
                 confidence=lesson.confidence,
-                key=lesson.key,
-                status="pending",
                 verify_command=lesson.verify_command,
                 verify_output=lesson.verify_output,
             )
+            if scan.verdict == VERDICT_BLOCKED:
+                self.ui.warn("skipped a new lesson that looks like secret material")
+                continue
+            status = "pending" if scan.verdict == VERDICT_CLEAN else "quarantined"
+            new_id = self.memory.remember(
+                text,
+                kind=lesson.kind,
+                source=lesson_source,
+                confidence=lesson.confidence,
+                key=lesson.key,
+                status=status,
+                verify_command=lesson.verify_command,
+                verify_output=lesson.verify_output,
+                verdict=scan.verdict,
+                scan_flags=scan.flag_dicts(),
+                scan_summary=scan.summary,
+                scanned_at=time.time(),
+            )
             if new_id is not None:
-                lesson.id = new_id
-                lesson.text = text
-                saved.append(lesson)
+                if status == "pending":
+                    lesson.id = new_id
+                    lesson.text = text
+                    saved.append(lesson)
+                else:
+                    quarantined += 1
                 continue
             # A duplicate is only worth showing again if it is still unreviewed.
             existing = self.memory.get_by_key(row_key)
@@ -229,6 +258,10 @@ class Retrospective:
                 lesson.id = existing.id
                 lesson.text = existing.text
                 saved.append(lesson)
+        if quarantined:
+            self.ui.warn(
+                f"{quarantined} lesson(s) quarantined by the scan: offgrid memory quarantine"
+            )
         return saved
 
     def _reflective(self, result: RunResult, source: str = "") -> List[Lesson]:

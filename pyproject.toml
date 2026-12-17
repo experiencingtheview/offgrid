@@ -45,6 +45,9 @@ Issues = "https://github.com/experiencingtheview/offgrid/issues"
 [tool.setuptools]
 packages = ["offgrid"]
 
+[tool.setuptools.package-data]
+offgrid = ["starter_guides/*.md"]
+
 [tool.setuptools.dynamic]
 version = { attr = "offgrid.__version__" }
 

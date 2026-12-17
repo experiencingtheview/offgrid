@@ -957,7 +957,7 @@ def protection(config: Any, workspace: Path) -> List[str]:
         ),
         "devices          each install is independent; sync is explicit, accepted-only and leaves incoming lessons pending",
         "surveillance     cannot detect warrants or off-device taps; `security watch` shows local changes",
-        f"memory           {workspace / config.memory_dir} (pending lessons are never used before review)",
+        f"memory           {workspace / config.memory_dir} (pending and quarantined lessons are never used before review)",
         f"security         reviews {'on' if config.security_review else 'off'}, history in {config.security_history}",
         f"encryption       {'openssl available' if vault_available() else 'openssl missing'}; full-disk is an OS operation",
     ]

@@ -22,7 +22,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from offgrid.library import COLLECTIONS, Library
+from offgrid.library import COLLECTIONS, STARTER_GUIDES, STARTER_GUIDES_NOTE, Library
 
 
 def human(size: float) -> str:
@@ -43,11 +43,18 @@ def main(argv=None) -> int:
     parser.add_argument("--category", default="", help="download one category")
     parser.add_argument("--search", default="", help="search what is already downloaded")
     parser.add_argument("--index", action="store_true", help="rebuild index.json")
+    parser.add_argument(
+        "--guides",
+        action="store_true",
+        help="install the bundled OffGrid starter guides into the library (offline)",
+    )
     args = parser.parse_args(argv)
 
     library = Library(root=Path(args.target).expanduser())
 
-    if args.list or not any([args.verify, args.get, args.all, args.category, args.search, args.index]):
+    if args.list or not any(
+        [args.verify, args.get, args.all, args.category, args.search, args.index, args.guides]
+    ):
         print()
         print("  OffGrid offline library")
         print(f"  target: {library.root}")
@@ -61,8 +68,26 @@ def main(argv=None) -> int:
             print(f"   {'':<14} {entry.description}")
             print(f"   {'':<14} licence: {entry.license}")
         print()
-        print("  usage: --verify | --get <id...> | --get survival | --all | --search \"query\"")
+        print("  starter guides (project-authored, MIT):")
+        print(f"   {STARTER_GUIDES_NOTE}")
+        for guide in STARTER_GUIDES:
+            print(f"     {guide.id:<26} {guide.category:<9} {guide.title}")
+        print("   install offline into the library: --guides")
         print()
+        print(
+            "  usage: --verify | --get <id...> | --get survival | --all | --guides "
+            "| --search \"query\""
+        )
+        print()
+        return 0
+
+    if args.guides:
+        outcome = library.install_starter_guides()
+        print(f"  starter guides in {outcome['directory']} ({outcome['guides']} guide(s))")
+        for label in ("installed", "updated", "unchanged"):
+            if outcome[label]:
+                print(f"  {label}: {len(outcome[label])}")
+        print("  indexed for offline search")
         return 0
 
     if args.index:

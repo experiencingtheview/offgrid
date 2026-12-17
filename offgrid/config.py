@@ -21,6 +21,9 @@ CANDIDATE_ENDPOINTS: Tuple[str, ...] = (
 
 CONFIG_FILENAMES = (".offgrid.json", "offgrid.json", "config.json")
 
+# Values that must never be printed or written to a public report.
+SECRET_FIELDS = ("api_key", "fleet_token")
+
 
 @dataclass
 class Config:
@@ -65,6 +68,11 @@ class Config:
     sync_allow_http: bool = False  # HTTPS is required for public peers
     sync_token_file: str = ".offgrid/sync-token"
     sync_log: str = ".offgrid/sync.jsonl"
+    # -- friend mesh hub ---------------------------------------------------
+    hub_port: int = 8779
+    hub_timeout: int = 10
+    hub_allow_http: bool = False  # HTTPS is required for non-loopback friends
+    hub_dir: str = ".offgrid/hub"
     command_policy: str = "ask"  # ask | auto | deny
     network: str = "allow"  # allow | deny
     offline: bool = False  # hard offline: no remote hosts, no network tools
@@ -75,6 +83,16 @@ class Config:
     color: bool = True
     speak: bool = False  # read each final response aloud through an OS voice
     voice: str = ""  # system voice name; empty uses the OS default
+    voice_call: bool = False  # opt-in local wake-word voice call (off by default)
+    wake_word: str = "hey offgrid"  # configurable local wake phrase
+    voice_call_dir: str = ".offgrid/voice"  # private local voice call transcript log
+    companion: bool = True  # warm, honest style in chat; --no-companion turns it off
+    home_file: str = ".offgrid/home.json"  # local place plan for `offgrid home`
+    # -- local evidence ledger --------------------------------------------
+    evidence_dir: str = ".offgrid/evidence"  # SQLite incidents and local clips
+    evidence_max_mb: float = 128.0  # initial clip storage cap for a new ledger
+    evidence_max_age_days: float = 14.0  # initial clip age cap for a new ledger
+    evidence_sharing: bool = False  # explicit opt-in; sharing is refused while off
     session_dir: str = ".offgrid"
     max_output: int = 6000
     max_agent_history: int = 24
@@ -105,6 +123,7 @@ class Config:
     # -- security and trust -----------------------------------------------
     security_review: bool = True  # review the changed files at the end of every run
     security_history: str = ".offgrid/security.jsonl"  # append-only review log
+    security_dir: str = ".offgrid/security"  # key state, decoy keys and lockdown
     watch_file: str = ".offgrid/watch.json"  # private connection baseline
 
     # -- gated self-improvement -------------------------------------------
@@ -142,6 +161,14 @@ class Config:
     def as_dict(self) -> Dict[str, Any]:
         return {f.name: getattr(self, f.name) for f in fields(self)}
 
+    def redacted_dict(self) -> Dict[str, Any]:
+        """Config safe to print: secret values are replaced, never shown."""
+        data = self.as_dict()
+        for name in SECRET_FIELDS:
+            if data.get(name):
+                data[name] = "***set***"
+        return data
+
     def describe(self) -> str:
         return (
             f"endpoint={self.resolved_endpoint()} model={self.model or '(auto)'} "
@@ -152,6 +179,7 @@ class Config:
             f"fleet-exec={'on' if self.fleet_exec else 'off'} "
             f"sync={'on' if self.sync_peers else 'off'} "
             f"speech={'on' if self.speak else 'off'} "
+            f"voice-call={'on' if self.voice_call else 'off'} "
             f"council={'on' if self.council else 'off'} "
             f"self-improve={'idle' if self.self_improve_idle else 'manual'} "
             f"maintenance={self.maintenance_interval:g}s"
@@ -201,13 +229,21 @@ def _from_env() -> Dict[str, Any]:
         "OFFGRID_VERIFY": ("verify_command", str),
         "OFFGRID_TIMEOUT": ("request_timeout", int),
         "OFFGRID_VOICE": ("voice", str),
+        "OFFGRID_WAKE_WORD": ("wake_word", str),
+        "OFFGRID_VOICE_CALL_DIR": ("voice_call_dir", str),
         "OFFGRID_CARETAKER": ("caretaker", str),
         "OFFGRID_SYNC_PORT": ("sync_port", int),
         "OFFGRID_SYNC_INTERVAL": ("sync_interval", int),
+        "OFFGRID_HUB_PORT": ("hub_port", int),
+        "OFFGRID_HUB_TIMEOUT": ("hub_timeout", int),
         "OFFGRID_IMPROVE_IDLE_MINUTES": ("self_improve_idle_minutes", float),
         "OFFGRID_IMPROVE_RETENTION_DAYS": ("self_improve_retention_days", float),
         "OFFGRID_IMPROVE_KEEP": ("self_improve_keep", int),
         "OFFGRID_MAINTENANCE_INTERVAL": ("maintenance_interval", float),
+        "OFFGRID_EVIDENCE_DIR": ("evidence_dir", str),
+        "OFFGRID_EVIDENCE_MAX_MB": ("evidence_max_mb", float),
+        "OFFGRID_EVIDENCE_MAX_AGE_DAYS": ("evidence_max_age_days", float),
+        "OFFGRID_SECURITY_DIR": ("security_dir", str),
     }
     for var, (key, caster) in mapping.items():
         raw = env.get(var)
@@ -224,6 +260,10 @@ def _from_env() -> Dict[str, Any]:
         out["memory"] = False
     if env.get("OFFGRID_SPEAK", "").lower() in ("1", "true", "yes"):
         out["speak"] = True
+    if env.get("OFFGRID_COMPANION", "").lower() in ("0", "false", "no"):
+        out["companion"] = False
+    if env.get("OFFGRID_EVIDENCE_SHARING", "").lower() in ("1", "true", "yes"):
+        out["evidence_sharing"] = True
     if env.get("OFFGRID_IMPROVE_WHEN_IDLE", "").lower() in ("1", "true", "yes"):
         out["self_improve_idle"] = True
     if env.get("OFFGRID_MAINTENANCE_IMPROVE", "").lower() in ("1", "true", "yes"):
@@ -234,6 +274,8 @@ def _from_env() -> Dict[str, Any]:
         out["allow_public_council"] = True
     if env.get("OFFGRID_COUNCIL_AUTO", "").lower() in ("0", "false", "no"):
         out["council_auto"] = False
+    if env.get("OFFGRID_VOICE_CALL", "").lower() in ("1", "true", "yes"):
+        out["voice_call"] = True
     if env.get("OFFGRID_FLEET", "").lower() in ("1", "true", "yes"):
         out["fleet"] = True
     if env.get("OFFGRID_FLEET_EXEC", "").lower() in ("1", "true", "yes"):
@@ -264,6 +306,8 @@ def _from_env() -> Dict[str, Any]:
         )
     if env.get("OFFGRID_SYNC_ALLOW_HTTP", "").lower() in ("1", "true", "yes"):
         out["sync_allow_http"] = True
+    if env.get("OFFGRID_HUB_ALLOW_HTTP", "").lower() in ("1", "true", "yes"):
+        out["hub_allow_http"] = True
     if env.get("OFFGRID_CONTEXT"):
         try:
             out["context_chars"] = int(env["OFFGRID_CONTEXT"])

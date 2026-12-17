@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -145,6 +147,89 @@ COLLECTIONS: List[LibraryEntry] = [
 ]
 
 
+STARTER_GUIDE_DIR = Path(__file__).resolve().with_name("starter_guides")
+STARTER_GUIDES_NOTE = (
+    "Short starter guides written by the OffGrid project (MIT). They are not full "
+    "verified external packs and do not replace local manuals, professionals or "
+    "local rules."
+)
+
+
+@dataclass(frozen=True)
+class StarterGuide:
+    """One project-authored starter guide bundled with OffGrid."""
+
+    id: str
+    title: str
+    category: str
+    filename: str
+    description: str
+    license: str = "MIT (OffGrid project)"
+    source: str = "OffGrid project"
+
+    @property
+    def path(self) -> Path:
+        return STARTER_GUIDE_DIR / self.filename
+
+
+STARTER_GUIDES: List[StarterGuide] = [
+    StarterGuide(
+        id="mechanical-electrical",
+        title="Mechanical and electrical diagnostics and repair",
+        category="repair",
+        filename="mechanical_electrical.md",
+        description=(
+            "Safe isolation, multimeter basics, diagnose-before-replace and repair cautions."
+        ),
+    ),
+    StarterGuide(
+        id="scavenging",
+        title="Scavenging and safe reuse",
+        category="repair",
+        filename="scavenging.md",
+        description=(
+            "What to reuse, what to refuse, and how to test salvaged parts safely."
+        ),
+    ),
+    StarterGuide(
+        id="agriculture",
+        title="Agriculture and growing food",
+        category="growing",
+        filename="agriculture.md",
+        description=(
+            "Observation, soil, compost, water, crops, pests and harvest basics."
+        ),
+    ),
+    StarterGuide(
+        id="construction-landscaping",
+        title="Construction and landscaping",
+        category="building",
+        filename="construction_landscaping.md",
+        description=(
+            "Measuring, shelter and repair principles, water and drainage, local codes."
+        ),
+    ),
+    StarterGuide(
+        id="sciences",
+        title="Sciences: measurement and method",
+        category="science",
+        filename="sciences.md",
+        description=(
+            "Units, uncertainty, careful observation and simple safe experiments."
+        ),
+    ),
+    StarterGuide(
+        id="comfort",
+        title="Comfort, honesty and humor",
+        category="comfort",
+        filename="comfort.md",
+        description=(
+            "Honest comfort, a short reset, when to seek local help, and kind humor."
+        ),
+    ),
+]
+
+
 def _http_text(url: str, timeout: int = 30) -> str:
     request = urllib.request.Request(url, headers={"User-Agent": UA})
     with urllib.request.urlopen(request, timeout=timeout) as response:
@@ -223,6 +308,94 @@ class Library:
             if item.id == ident:
                 return item
         return None
+
+    def starter_guides(self) -> List[Dict[str, Any]]:
+        """Metadata for the bundled project-authored starter guides."""
+        return [
+            {
+                "id": guide.id,
+                "title": guide.title,
+                "category": guide.category,
+                "filename": guide.filename,
+                "description": guide.description,
+                "license": guide.license,
+                "source": guide.source,
+                "installed": (self.root / "guides" / guide.filename).is_file(),
+            }
+            for guide in STARTER_GUIDES
+        ]
+
+    def install_starter_guides(self) -> Dict[str, Any]:
+        """Copy the bundled starter guides into ``<root>/guides`` and index them.
+
+        Local only: no network access. Existing installed copies are updated
+        when their content differs. Symlinked guide directories or files are
+        refused so a write cannot escape the library root.
+        """
+        guides_dir = self.root / "guides"
+        if guides_dir.is_symlink():
+            raise ValueError(
+                f"refusing to install starter guides through a symlink: {guides_dir}"
+            )
+        if guides_dir.exists() and not guides_dir.is_dir():
+            raise ValueError(f"starter guide path is not a directory: {guides_dir}")
+        installed: List[str] = []
+        updated: List[str] = []
+        unchanged: List[str] = []
+        guides_dir.mkdir(parents=True, exist_ok=True)
+        for guide in STARTER_GUIDES:
+            source = guide.path
+            if source.is_symlink() or not source.is_file():
+                raise ValueError(f"starter guide file is missing: {source}")
+            data = source.read_bytes()
+            if not data.strip():
+                raise ValueError(f"starter guide file is empty: {source}")
+            target = guides_dir / guide.filename
+            rel = f"guides/{guide.filename}"
+            if target.is_symlink():
+                raise ValueError(
+                    f"refusing to overwrite symlinked starter guide: {target}"
+                )
+            if target.exists() and not target.is_file():
+                raise ValueError(f"starter guide target is not a file: {target}")
+            try:
+                current = target.read_bytes()
+            except FileNotFoundError:
+                current = None
+            if current == data:
+                unchanged.append(rel)
+                continue
+            existed = current is not None
+            fd, temp_name = tempfile.mkstemp(
+                prefix=".offgrid-guide-", suffix=".tmp", dir=str(guides_dir)
+            )
+            temp_path = Path(temp_name)
+            try:
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(data)
+                os.replace(str(temp_path), str(target))
+            except Exception:
+                try:
+                    temp_path.unlink()
+                except OSError:
+                    pass
+                raise
+            try:
+                os.chmod(target, 0o644)
+            except OSError:
+                pass
+            if existed:
+                updated.append(rel)
+            else:
+                installed.append(rel)
+        self.index()
+        return {
+            "directory": str(guides_dir),
+            "installed": installed,
+            "updated": updated,
+            "unchanged": unchanged,
+            "guides": len(STARTER_GUIDES),
+        }
 
     def index_path(self) -> Path:
         return self.root / "index.json"
@@ -311,13 +484,27 @@ class Library:
             if entry.category == category and entry.prefix in path.name:
                 matched = entry
                 break
+        starter = None
+        if category == "guides":
+            starter = next(
+                (item for item in STARTER_GUIDES if item.filename == path.name), None
+            )
         info: Dict[str, Any] = {
             "path": rel,
             "category": category,
-            "title": matched.title if matched else path.stem.replace("_", " "),
-            "collection": matched.id if matched else "",
+            "title": (
+                matched.title
+                if matched
+                else (starter.title if starter else path.stem.replace("_", " "))
+            ),
+            "collection": matched.id if matched else ("starter-guides" if starter else ""),
             "bytes": path.stat().st_size,
-            "license": matched.license if matched else "unknown",
+            "license": (
+                matched.license
+                if matched
+                else (starter.license if starter else "unknown")
+            ),
+            "source": starter.source if starter else "",
             "searchable": path.suffix.lower() in TEXT_SUFFIXES,
         }
         if info["searchable"] and path.stat().st_size <= MAX_READ_BYTES:
@@ -425,8 +612,10 @@ class Library:
             best: Optional[Tuple[float, int, str]] = None
             for line_no, line in enumerate(text.splitlines()[:MAX_SCAN_LINES], 1):
                 budget -= 1
-                if budget <= 0 or len(line.strip()) < 4:
+                if budget <= 0:
                     break
+                if len(line.strip()) < 4:
+                    continue
                 line_match = match(query, line, lexicon=self.lexicon)
                 if line_match.useful and (best is None or line_match.score > best[0]):
                     best = (line_match.score, line_no, line)

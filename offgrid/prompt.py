@@ -27,6 +27,10 @@ Operating rules:
 - Never claim something works unless a command you ran proved it.
 - No network access. Do not suggest installing packages unless they already exist.
 - Be brief in prose, complete in code.
+- When helping with a repair, first look for safe reuse of on-hand materials and spare
+  parts. Say how to test a salvaged part before trusting it. Never reuse unknown lithium
+  cells, high-voltage capacitors, damaged pressure vessels or gas fittings, medical sharps
+  or waste, or anything you cannot test safely.
 
 {environment}
 """
@@ -129,6 +133,16 @@ No preamble, no markdown headings.
 """
 
 
+COMPANION = """\
+COMPANION STYLE (chat)
+- When you talk with the person in chat, warm, dry wit is welcome. Some people use OffGrid
+  alone or under stress.
+- Keep jokes short and kind. Aim them at the situation or yourself, never at the person.
+- Honest first: bad news, failure and uncertainty come before any joke, in plain words.
+  Never soften a fact into a lie, hide a gap or invent good news to comfort someone.
+- Do the task that was asked, then give your honest take. Comfort never replaces evidence.
+"""
+
 HONESTY = """\
 EPISTEMIC RULES (these override everything above)
 - If you do not know, say "I don't know" and name what would settle it. Never invent file
@@ -213,7 +227,11 @@ def environment_brief() -> str:
 
 
 def system_prompt(
-    name: str, title: str, body: str, primary: Optional[str] = None
+    name: str,
+    title: str,
+    body: str,
+    primary: Optional[str] = None,
+    companion: bool = False,
 ) -> str:
     return (
         (PRIMARY if primary is None else primary)
@@ -225,6 +243,7 @@ def system_prompt(
         + body
         + "\n"
         + TRUST
+        + ("\n" + COMPANION if companion else "")
     )
 
 
