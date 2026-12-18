@@ -3098,8 +3098,8 @@ class TrainingSuite:
         )
         spec = get_agent("archivist")
         primary = primary_block(
-            getattr(self.config, "principal", "the local user"),
-            getattr(self.config, "household", ("the household",)),
+            getattr(self.config, "principal", ""),
+            getattr(self.config, "household", ()),
             getattr(self.config, "caretaker", ""),
             getattr(self.config, "caretaker_household", ()),
         )

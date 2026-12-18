@@ -231,8 +231,8 @@ class Team:
         self.history: List[Tuple[str, str]] = []  # (task, summary) across REPL turns
         self.session_source = "session"
         self.primary = primary_block(
-            getattr(config, "principal", "the local user"),
-            getattr(config, "household", ("the household",)),
+            getattr(config, "principal", ""),
+            getattr(config, "household", ()),
             getattr(config, "caretaker", ""),
             getattr(config, "caretaker_household", ()),
         )

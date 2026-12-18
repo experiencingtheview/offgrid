@@ -188,8 +188,8 @@ class Retrospective:
         self.config = config
         self.ui = ui
         self.primary = primary_block(
-            getattr(config, "principal", "the local user"),
-            getattr(config, "household", ("the household",)),
+            getattr(config, "principal", ""),
+            getattr(config, "household", ()),
             getattr(config, "caretaker", ""),
             getattr(config, "caretaker_household", ()),
         )
