@@ -414,6 +414,9 @@ All notable changes to OffGrid are recorded here.
 
 ### Fixed
 
+- The Studio recall and guides browser tests wait for the deferred Studio
+  script to finish loading before they click a panel button, so a fast page
+  parse cannot race the click handler.
 - The release workflow repackages the reproducible stored portable ZIP with
   deflate before signing, so the published asset and the site bundle are the
   same file and fit the 10 MiB site upload limit.

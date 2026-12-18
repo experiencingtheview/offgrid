@@ -579,12 +579,14 @@ test(
         );
 
       await cdp.send("Page.navigate", { url: studio.url });
+      // offgrid.min.js is deferred, so the toggle exists before its click
+      // handler is attached.  Wait for load before clicking it.
       await waitFor(
         "the Studio page",
         () =>
           evaluate(
             cdp,
-            `Boolean(document.querySelector("#offgrid-mechanic-toggle"))`,
+            `document.readyState === "complete" && Boolean(document.querySelector("#offgrid-mechanic-toggle"))`,
           ),
         45000,
       );

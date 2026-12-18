@@ -573,8 +573,12 @@ test(
         `,
       });
       await cdp.send("Page.navigate", { url: studio.url });
+      // offgrid.min.js is deferred, so wait for its click handlers first.
       await waitFor("the Studio page", () =>
-        evaluate(cdp, 'Boolean(document.querySelector("#offgrid-guides-toggle"))'),
+        evaluate(
+          cdp,
+          'document.readyState === "complete" && Boolean(document.querySelector("#offgrid-guides-toggle"))',
+        ),
       );
       await click("#offgrid-guides-toggle");
       await waitFor("the Guides form", () => isVisible("#offgrid-guides-form"));
@@ -641,8 +645,12 @@ test(
       const { click, isVisible, setInput } = browserActions(cdp);
 
       await cdp.send("Page.navigate", { url: studio.url });
+      // offgrid.min.js is deferred, so wait for its click handlers first.
       await waitFor("the Studio page", () =>
-        evaluate(cdp, 'Boolean(document.querySelector("#offgrid-guides-toggle"))'),
+        evaluate(
+          cdp,
+          'document.readyState === "complete" && Boolean(document.querySelector("#offgrid-guides-toggle"))',
+        ),
       );
       await click("#offgrid-guides-toggle");
       await waitFor("the Guides form", () => isVisible("#offgrid-guides-form"));
@@ -705,8 +713,12 @@ test(
       const { click, isVisible, setInput } = browserActions(cdp);
 
       await cdp.send("Page.navigate", { url: studio.url });
+      // offgrid.min.js is deferred, so wait for its click handlers first.
       await waitFor("the Studio page", () =>
-        evaluate(cdp, 'Boolean(document.querySelector("#offgrid-guides-toggle"))'),
+        evaluate(
+          cdp,
+          'document.readyState === "complete" && Boolean(document.querySelector("#offgrid-guides-toggle"))',
+        ),
       );
       await click("#offgrid-guides-toggle");
       await waitFor("the Guides form", () => isVisible("#offgrid-guides-form"));
@@ -848,8 +860,12 @@ test(
       const { click, isVisible, setInput } = browserActions(cdp);
 
       await cdp.send("Page.navigate", { url: studio.url });
+      // offgrid.min.js is deferred, so wait for its click handlers first.
       await waitFor("the Studio page", () =>
-        evaluate(cdp, 'Boolean(document.querySelector("#offgrid-guides-toggle"))'),
+        evaluate(
+          cdp,
+          'document.readyState === "complete" && Boolean(document.querySelector("#offgrid-guides-toggle"))',
+        ),
       );
       await click("#offgrid-guides-toggle");
       await waitFor("the Guides form", () => isVisible("#offgrid-guides-form"));
@@ -925,8 +941,12 @@ test(
       const { click, isVisible, setInput } = browserActions(cdp);
 
       await cdp.send("Page.navigate", { url: studio.url });
+      // offgrid.min.js is deferred, so wait for its click handlers first.
       await waitFor("the Studio page", () =>
-        evaluate(cdp, 'Boolean(document.querySelector("#offgrid-guides-toggle"))'),
+        evaluate(
+          cdp,
+          'document.readyState === "complete" && Boolean(document.querySelector("#offgrid-guides-toggle"))',
+        ),
       );
       await click("#offgrid-guides-toggle");
       await waitFor("the Guides form", () => isVisible("#offgrid-guides-form"));
@@ -1054,8 +1074,12 @@ test(
       const { click, isVisible, setInput } = browserActions(cdp);
 
       await cdp.send("Page.navigate", { url: studio.url });
+      // offgrid.min.js is deferred, so wait for its click handlers first.
       await waitFor("the Studio page", () =>
-        evaluate(cdp, 'Boolean(document.querySelector("#offgrid-guides-toggle"))'),
+        evaluate(
+          cdp,
+          'document.readyState === "complete" && Boolean(document.querySelector("#offgrid-guides-toggle"))',
+        ),
       );
       await click("#offgrid-guides-toggle");
       await waitFor("the Guides form", () => isVisible("#offgrid-guides-form"));
@@ -1165,8 +1189,12 @@ test(
       const { click, isVisible, setInput } = browserActions(cdp);
 
       await cdp.send("Page.navigate", { url: studio.url });
+      // offgrid.min.js is deferred, so wait for its click handlers first.
       await waitFor("the Studio page", () =>
-        evaluate(cdp, 'Boolean(document.querySelector("#offgrid-guides-toggle"))'),
+        evaluate(
+          cdp,
+          'document.readyState === "complete" && Boolean(document.querySelector("#offgrid-guides-toggle"))',
+        ),
       );
       await click("#offgrid-guides-toggle");
       await waitFor("the Guides form", () => isVisible("#offgrid-guides-form"));
@@ -1266,8 +1294,12 @@ test(
       const { click, isVisible, text, setInput } = browserActions(cdp);
 
       await cdp.send("Page.navigate", { url: studio.url });
+      // offgrid.min.js is deferred, so wait for its click handlers first.
       await waitFor("the Studio page", () =>
-        evaluate(cdp, 'Boolean(document.querySelector("#offgrid-guides-toggle"))'),
+        evaluate(
+          cdp,
+          'document.readyState === "complete" && Boolean(document.querySelector("#offgrid-guides-toggle"))',
+        ),
       );
       await click("#offgrid-guides-toggle");
       await waitFor("the Guides form", () => isVisible("#offgrid-guides-form"));
@@ -1359,8 +1391,12 @@ test(
         mobile: true,
       });
       await cdp.send("Page.navigate", { url: studio.url });
+      // offgrid.min.js is deferred, so wait for its click handlers first.
       await waitFor("the Studio page", () =>
-        evaluate(cdp, 'Boolean(document.querySelector("#offgrid-guides-toggle"))'),
+        evaluate(
+          cdp,
+          'document.readyState === "complete" && Boolean(document.querySelector("#offgrid-guides-toggle"))',
+        ),
       );
       await click("#offgrid-guides-toggle");
       await waitFor("the Guides form", () => isVisible("#offgrid-guides-form"));
