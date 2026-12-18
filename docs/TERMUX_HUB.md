@@ -394,6 +394,30 @@ temperature sensor at all, the low-battery guard still works; a temperature
 that is present but empty, null or unreadable is treated as unsafe. `--status` shows the battery and
 whether the hub would pause. It also reports a pause already in progress.
 
+To check the real phone before you rely on the guard, run the read-only probe:
+
+```console
+python3 scripts/termux_battery.py probe
+```
+
+It does not start the hub, write files, send notifications, or change charging.
+It prints the selected source and raw value, percentage, temperature, charging
+state, active policy, and guard decision (`ALLOW`, `WOULD PAUSE`, or
+`UNAVAILABLE`). If the hub has a pause marker, the probe reads it and applies
+the resume thresholds. Add `--paused` to test the resume thresholds by hand.
+If Termux:API is missing, fails or returns an unusable reading, the probe
+prints a note and names the `power_supply` source it used instead. The probe
+reads the same `OFFGRID_HUB_*` variables and `OFFGRID_POWER_SUPPLY_PATH` as the
+hub, so you can compare a threshold change before you start the hub:
+
+```console
+OFFGRID_HUB_BATTERY_MIN=15 python3 scripts/termux_battery.py probe
+```
+
+Its exit status is 0 when the guard allows or is disabled, 10 when it would
+pause, and 12 when the policy is invalid or an enabled guard has no battery
+reading.
+
 ### Charge limit with a switched socket or relay
 
 No unrooted app can stop this phone's own charging at a chosen level. This
@@ -677,10 +701,13 @@ These are device checks, not things the desktop test suite can prove:
 - [ ] Confirm a remote device without the key cannot read Studio, and that the
   key does not appear in URLs, `~/offgrid-0.1.0/logs/boot.log` or
   `$HOME/.offgrid/termux-hub/studio-hub.log`.
-- [ ] Check `--status` reports battery percentage, charging state and
-  temperature; run on battery below the resume threshold and confirm the hub
-  pauses Studio, then charge above the resume threshold and confirm it starts
-  again, or start it manually if Android suspended Termux during the pause.
+- [ ] Run `python3 scripts/termux_battery.py probe` and confirm the source, raw
+  value, percentage, temperature, charging state and guard decision match the
+  phone's battery screen; repeat with a changed threshold. Then check
+  `--status` reports battery percentage, charging state and temperature; run on
+  battery below the resume threshold and confirm the hub pauses Studio, then
+  charge above the resume threshold and confirm it starts again, or start it
+  manually if Android suspended Termux during the pause.
 - [ ] Check the 80% charging notification and the thermal pause with the real
   phone; battery temperature sensors are device-specific.
 - [ ] Check battery drain, phone temperature, and whether the vendor battery

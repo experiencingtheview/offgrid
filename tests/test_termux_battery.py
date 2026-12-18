@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -34,6 +36,22 @@ def reading(
         health=health,
         temperature_invalid=temperature_invalid,
     )
+
+
+def sample(
+    *,
+    raw='{"percentage": 50}',
+    source="termux-battery-status",
+    **kwargs,
+):
+    return termux_battery.BatterySample(
+        source=source,
+        raw=raw,
+        reading=reading(**kwargs),
+    )
+
+
+_DEFAULT_SAMPLE = object()
 
 
 class PolicyTests(unittest.TestCase):
@@ -205,21 +223,38 @@ class TermuxCommandTests(unittest.TestCase):
         )
         self.assertEqual(run.call_args.kwargs["timeout"], 5)
 
-    def test_sysfs_is_only_used_when_termux_api_is_unavailable(self):
-        preferred = reading(percentage=42)
+    def test_sample_keeps_the_raw_termux_api_json(self):
+        payload = '{"percentage": 42, "status": "DISCHARGING"}'
         with patch.object(
-            termux_battery, "from_termux", return_value=preferred
-        ), patch.object(termux_battery, "from_sysfs") as sysfs:
-            self.assertIs(termux_battery.read_battery(), preferred)
+            termux_battery.shutil,
+            "which",
+            return_value="/fake/termux-battery-status",
+        ), patch.object(termux_battery.subprocess, "run") as run:
+            run.return_value = subprocess.CompletedProcess(
+                ["termux-battery-status"], 0, payload + "\n", ""
+            )
+            sample = termux_battery.sample_termux()
+        self.assertIsNotNone(sample)
+        assert sample is not None
+        self.assertEqual(sample.source, "termux-battery-status")
+        self.assertEqual(sample.raw, payload)
+        self.assertEqual(sample.reading.percentage, 42)
+
+    def test_sysfs_is_only_used_when_termux_api_is_unavailable(self):
+        preferred = sample(percentage=42)
+        with patch.object(
+            termux_battery, "sample_termux", return_value=preferred
+        ), patch.object(termux_battery, "sample_sysfs") as sysfs:
+            self.assertIs(termux_battery.read_battery(), preferred.reading)
         sysfs.assert_not_called()
 
-        fallback = reading(percentage=55)
+        fallback = sample(percentage=55)
         with patch.object(
-            termux_battery, "from_termux", return_value=None
+            termux_battery, "sample_termux", return_value=None
         ), patch.object(
-            termux_battery, "from_sysfs", return_value=fallback
+            termux_battery, "sample_sysfs", return_value=fallback
         ):
-            self.assertIs(termux_battery.read_battery(), fallback)
+            self.assertIs(termux_battery.read_battery(), fallback.reading)
 
     def test_missing_or_failing_termux_command_falls_back(self):
         with patch.object(termux_battery.shutil, "which", return_value=None):
@@ -274,6 +309,43 @@ class SysfsBatteryTests(unittest.TestCase):
                 self.assertEqual(parsed.plugged, "PLUGGED")
                 self.assertEqual(parsed.temperature, expected)
                 self.assertEqual(parsed.health, "GOOD")
+
+    def test_sample_reports_source_and_raw_sysfs_fields(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            battery = root / "battery"
+            battery.mkdir()
+            (battery / "type").write_text("Battery\n", encoding="utf-8")
+            (battery / "present").write_text("1\n", encoding="utf-8")
+            (battery / "capacity").write_text("15\n", encoding="utf-8")
+            (battery / "status").write_text("Discharging\n", encoding="utf-8")
+            (battery / "health").write_text("Good\n", encoding="utf-8")
+            (battery / "temp").write_text("320\n", encoding="utf-8")
+            got = termux_battery.sample_sysfs(root)
+        self.assertIsNotNone(got)
+        assert got is not None
+        self.assertEqual(got.source, str(battery))
+        self.assertEqual(
+            got.raw,
+            "capacity=15 status=Discharging temp=320 health=Good",
+        )
+        self.assertEqual(got.reading.percentage, 15)
+        self.assertEqual(got.reading.temperature, 32.0)
+
+    def test_sample_marks_a_missing_temperature_file_in_raw_fields(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            battery = root / "battery"
+            battery.mkdir()
+            (battery / "type").write_text("Battery\n", encoding="utf-8")
+            (battery / "capacity").write_text("55\n", encoding="utf-8")
+            got = termux_battery.sample_sysfs(root)
+        self.assertIsNotNone(got)
+        assert got is not None
+        self.assertEqual(got.source, str(battery))
+        self.assertIn("temp=<missing>", got.raw)
+        self.assertIsNone(got.reading.temperature)
+        self.assertFalse(got.reading.temperature_invalid)
 
     def test_ambiguous_overheat_temperature_is_invalid(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -514,6 +586,315 @@ class GuardDecisionTests(unittest.TestCase):
         )
         self.assertTrue(decision.safe)
         self.assertEqual(decision.notice, "")
+
+
+class ProbeTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_home = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_home.cleanup)
+        self.home = Path(self.temp_home.name)
+
+    def run_probe(
+        self,
+        arguments=(),
+        *,
+        sample=_DEFAULT_SAMPLE,
+        env=None,
+        real=False,
+    ):
+        environment = {"HOME": str(self.home)}
+        if env:
+            environment.update(env)
+        out = StringIO()
+        err = StringIO()
+        with patch.dict(os.environ, environment, clear=True):
+            with redirect_stdout(out), redirect_stderr(err):
+                if real:
+                    code = termux_battery.main(["probe", *arguments])
+                else:
+                    with patch.object(
+                        termux_battery, "sample_battery", return_value=sample
+                    ):
+                        code = termux_battery.main(["probe", *arguments])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_probe_prints_the_raw_source_and_pause_decision(self):
+        raw = (
+            '{"percentage": 15, "status": "DISCHARGING", '
+            '"plugged": "UNPLUGGED", "temperature": 32.0, "health": "GOOD"}'
+        )
+        code, out, err = self.run_probe(sample=sample(raw=raw, percentage=15))
+        self.assertEqual(code, 10)
+        self.assertEqual(err, "")
+        self.assertIn("source: termux-battery-status", out)
+        self.assertIn("raw: " + raw, out)
+        self.assertIn("percentage: 15%", out)
+        self.assertIn("temperature: 32.0 C", out)
+        self.assertIn("charging state: DISCHARGING, plugged UNPLUGGED", out)
+        self.assertIn("health: GOOD", out)
+        self.assertIn("guard decision: WOULD PAUSE", out)
+        self.assertIn(
+            "reason: battery 15% is at or below 20%; waiting for 30%", out
+        )
+
+    def test_probe_allows_a_safe_reading_and_shows_the_policy(self):
+        code, out, err = self.run_probe(sample=sample(percentage=50))
+        self.assertEqual(code, 0)
+        self.assertEqual(err, "")
+        self.assertIn("guard decision: ALLOW", out)
+        self.assertIn("paused: no", out)
+        self.assertIn(
+            "policy: pause at <= 20%; resume at >= 30%; "
+            "temperature pause >= 45 C; temperature resume <= 40 C; "
+            "unplug notice >= 80% while charging",
+            out,
+        )
+
+    def test_probe_keeps_battery_data_when_temperature_is_invalid(self):
+        code, out, _ = self.run_probe(
+            sample=sample(
+                percentage=85,
+                temperature=None,
+                temperature_invalid=True,
+                status="CHARGING",
+                plugged="PLUGGED_AC",
+            )
+        )
+        self.assertEqual(code, 10)
+        self.assertIn("percentage: 85%", out)
+        self.assertIn("temperature: invalid", out)
+        self.assertIn("charging state: CHARGING, plugged PLUGGED_AC", out)
+        self.assertIn("guard decision: WOULD PAUSE", out)
+        self.assertIn("reason: battery temperature reading is invalid", out)
+        self.assertIn("unplug near 80%", out)
+
+    def test_probe_reports_absent_temperature_as_not_exposed(self):
+        code, out, _ = self.run_probe(
+            sample=sample(percentage=50, temperature=None)
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("temperature: not exposed", out)
+        self.assertIn("guard decision: ALLOW", out)
+
+    def test_probe_reports_unreadable_battery_without_pretending_it_is_safe(
+        self,
+    ):
+        code, out, err = self.run_probe(sample=None)
+        self.assertEqual(code, 12)
+        self.assertEqual(err, "")
+        self.assertIn("source: unavailable", out)
+        self.assertIn("raw: none", out)
+        self.assertIn("percentage: unavailable", out)
+        self.assertIn("temperature: unavailable", out)
+        self.assertIn("charging state: unavailable", out)
+        self.assertIn("guard decision: UNAVAILABLE", out)
+        self.assertIn(termux_battery.NO_BATTERY_REASON, out)
+
+    def test_probe_keeps_raw_fields_when_the_policy_is_bad(self):
+        code, out, _ = self.run_probe(
+            sample=sample(percentage=50),
+            env={"OFFGRID_HUB_MAX_TEMP_C": "45C"},
+        )
+        self.assertEqual(code, 12)
+        self.assertIn("percentage: 50%", out)
+        self.assertIn("source: termux-battery-status", out)
+        self.assertIn(
+            "policy: invalid (OFFGRID_HUB_MAX_TEMP_C must be a number.)", out
+        )
+        self.assertIn("guard decision: UNAVAILABLE (bad battery policy)", out)
+
+    def test_probe_reports_a_disabled_guard_without_a_pause(self):
+        code, out, _ = self.run_probe(
+            sample=sample(percentage=15),
+            env={"OFFGRID_HUB_BATTERY_GUARD": "0"},
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("policy: disabled (OFFGRID_HUB_BATTERY_GUARD=0)", out)
+        self.assertIn("guard decision: ALLOW (guard disabled)", out)
+        self.assertNotIn("WOULD PAUSE", out)
+
+    def test_probe_uses_the_same_environment_thresholds_as_the_hub(self):
+        code, out, _ = self.run_probe(
+            sample=sample(percentage=15),
+            env={"OFFGRID_HUB_BATTERY_MIN": "10"},
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("pause at <= 10%", out)
+        self.assertIn("guard decision: ALLOW", out)
+
+    def test_probe_paused_flag_shows_resume_hysteresis(self):
+        code, out, _ = self.run_probe(
+            arguments=["--paused"], sample=sample(percentage=25)
+        )
+        self.assertEqual(code, 10)
+        self.assertIn("paused: yes (--paused)", out)
+        self.assertIn("guard decision: WOULD PAUSE", out)
+        self.assertIn("reason: waiting for battery to reach 30% (now 25%)", out)
+
+    def test_probe_reads_the_pause_marker_without_changing_it(self):
+        state = self.home / ".offgrid" / "termux-hub"
+        state.mkdir(parents=True)
+        marker = state / "battery-pause"
+        original = "battery 15% is at or below 20%; waiting for 30%\n"
+        marker.write_text(original, encoding="utf-8")
+        before = sorted(path.name for path in state.iterdir())
+        code, out, _ = self.run_probe(sample=sample(percentage=25))
+        self.assertEqual(code, 10)
+        self.assertIn(
+            "paused: yes (hub pause marker: "
+            "battery 15% is at or below 20%; waiting for 30%)",
+            out,
+        )
+        self.assertIn("guard decision: WOULD PAUSE", out)
+        self.assertIn("reason: waiting for battery to reach 30% (now 25%)", out)
+        self.assertEqual(marker.read_text(encoding="utf-8"), original)
+        self.assertEqual(sorted(path.name for path in state.iterdir()), before)
+
+    def test_probe_reads_sysfs_and_creates_no_state(self):
+        supply = self.home / "power_supply"
+        battery = supply / "battery"
+        battery.mkdir(parents=True)
+        (battery / "type").write_text("Battery\n", encoding="utf-8")
+        (battery / "capacity").write_text("15\n", encoding="utf-8")
+        (battery / "status").write_text("Discharging\n", encoding="utf-8")
+        (battery / "health").write_text("Good\n", encoding="utf-8")
+        (battery / "temp").write_text("320\n", encoding="utf-8")
+        code, out, err = self.run_probe(
+            env={
+                "PATH": "",
+                "OFFGRID_POWER_SUPPLY_PATH": str(supply),
+            },
+            real=True,
+        )
+        self.assertEqual(code, 10)
+        self.assertEqual(err, "")
+        self.assertIn("source: " + str(battery), out)
+        self.assertIn(
+            "raw: capacity=15 status=Discharging temp=320 health=Good", out
+        )
+        self.assertIn("note: termux-battery-status was not used", out)
+        self.assertIn("percentage: 15%", out)
+        self.assertIn("temperature: 32.0 C", out)
+        self.assertIn("charging state: DISCHARGING, plugged UNPLUGGED", out)
+        self.assertIn("guard decision: WOULD PAUSE", out)
+        self.assertFalse((self.home / ".offgrid").exists())
+
+    def test_probe_defaults_match_the_hub_shell_defaults(self):
+        hub = (
+            Path(__file__).resolve().parents[1]
+            / "scripts"
+            / "termux_hub.sh"
+        ).read_text(encoding="utf-8")
+        pairs = (
+            ("BATTERY_GUARD", "OFFGRID_HUB_BATTERY_GUARD"),
+            ("BATTERY_MIN", "OFFGRID_HUB_BATTERY_MIN"),
+            ("BATTERY_RESUME", "OFFGRID_HUB_BATTERY_RESUME"),
+            ("BATTERY_MAX", "OFFGRID_HUB_BATTERY_MAX"),
+            ("BATTERY_MAX_TEMP", "OFFGRID_HUB_MAX_TEMP_C"),
+            ("BATTERY_RESUME_TEMP", "OFFGRID_HUB_RESUME_TEMP_C"),
+            ("BATTERY_INTERVAL", "OFFGRID_HUB_BATTERY_INTERVAL"),
+        )
+        shell_defaults = {}
+        for shell_name, env_name in pairs:
+            pattern = (
+                r'^'
+                + re.escape(shell_name)
+                + r'="\$\{'
+                + re.escape(env_name)
+                + r':-([^}]*)\}"$'
+            )
+            match = re.search(pattern, hub, re.MULTILINE)
+            self.assertIsNotNone(match, shell_name)
+            assert match is not None
+            shell_defaults[env_name] = match.group(1)
+        self.assertEqual(dict(termux_battery.POLICY_ENV_DEFAULTS), shell_defaults)
+        policy = termux_battery.policy_from_env({})
+        self.assertEqual(
+            (
+                policy.guard,
+                policy.minimum,
+                policy.resume,
+                policy.maximum,
+                policy.max_temp,
+                policy.resume_temp,
+                policy.interval,
+            ),
+            (1, 20, 30, 80, 45.0, 40.0, 60),
+        )
+
+    def test_probe_finds_a_relative_hub_state_dir(self):
+        repo = self.home / "repo"
+        (repo / "scripts").mkdir(parents=True)
+        state = repo / "state"
+        state.mkdir()
+        (state / "battery-pause").write_text(
+            "paused relative\n", encoding="utf-8"
+        )
+        with patch.dict(
+            os.environ, {"OFFGRID_HUB_STATE_DIR": "state"}, clear=True
+        ), patch.object(
+            termux_battery,
+            "__file__",
+            str(repo / "scripts" / "termux_battery.py"),
+        ):
+            self.assertEqual(termux_battery.pause_marker(), "paused relative")
+
+    @unittest.skipUnless(
+        os.name == "posix", "fake Termux:API helper uses a shell script"
+    )
+    def test_probe_runs_a_real_termux_api_helper_and_falls_back_on_failure(
+        self,
+    ):
+        bin_dir = self.home / "bin"
+        bin_dir.mkdir()
+        helper = bin_dir / "termux-battery-status"
+        helper.write_text(
+            "#!/bin/sh\n"
+            "printf '%s\\n' '{\"percentage\": 85, \"status\": \"CHARGING\", "
+            "\"plugged\": \"PLUGGED_AC\", \"temperature\": 32.0, "
+            "\"health\": \"GOOD\"}'\n",
+            encoding="utf-8",
+        )
+        helper.chmod(0o755)
+        code, out, err = self.run_probe(
+            env={
+                "PATH": str(bin_dir),
+                "OFFGRID_POWER_SUPPLY_PATH": str(self.home / "missing"),
+            },
+            real=True,
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(err, "")
+        self.assertIn("source: termux-battery-status", out)
+        self.assertIn('raw: {"percentage": 85,', out)
+        self.assertIn("percentage: 85%", out)
+        self.assertIn("charging state: CHARGING, plugged PLUGGED_AC", out)
+        self.assertIn(
+            "notice: battery is 85% while charging; unplug near 80%", out
+        )
+        self.assertIn("guard decision: ALLOW", out)
+
+        helper.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        supply = self.home / "power_supply"
+        battery = supply / "battery"
+        battery.mkdir(parents=True)
+        (battery / "type").write_text("Battery\n", encoding="utf-8")
+        (battery / "capacity").write_text("15\n", encoding="utf-8")
+        (battery / "status").write_text("Discharging\n", encoding="utf-8")
+        (battery / "health").write_text("Good\n", encoding="utf-8")
+        (battery / "temp").write_text("320\n", encoding="utf-8")
+        code, out, err = self.run_probe(
+            env={
+                "PATH": str(bin_dir),
+                "OFFGRID_POWER_SUPPLY_PATH": str(supply),
+            },
+            real=True,
+        )
+        self.assertEqual(code, 10)
+        self.assertEqual(err, "")
+        self.assertIn("source: " + str(battery), out)
+        self.assertIn("note: termux-battery-status was not used", out)
+        self.assertIn("guard decision: WOULD PAUSE", out)
 
 
 class CommandTests(unittest.TestCase):

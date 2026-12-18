@@ -10,6 +10,9 @@ All notable changes to OffGrid are recorded here.
   local account paths and an optional private deny-list supplied through the
   `OFFGRID_PRIVATE_TERMS` secret. It never prints a matched value. The Tests
   workflow runs it as a required check.
+- `scripts/termux_battery.py probe` is a read-only Termux battery check. It
+  prints the chosen source and raw value, percentage, temperature, charging
+  state, active guard policy, and guard decision without changing hub state.
 
 ### Changed
 

@@ -9,12 +9,20 @@ run.  It prints a pipe-separated snapshot consumed by ``termux_hub.sh``.
 Commands:
     termux_battery.py validate GUARD MIN RESUME MAX MAX_TEMP RESUME_TEMP INTERVAL
     termux_battery.py check PAUSED GUARD MIN RESUME MAX MAX_TEMP RESUME_TEMP INTERVAL
+    termux_battery.py probe [--paused]
 
 ``validate`` exits 2 and prints one diagnostic for an invalid policy.  ``check``
 exits 0 when the hub may run, 10 when it must pause, and 12 when no policy or
 reading is available; its stdout always has this shape:
 
     percentage|status|plugged|temperature|health|reason|notice
+
+``probe`` is a read-only diagnostic for a real phone.  It prints the selected
+source and raw value, percentage, temperature, charging state, active policy,
+and guard decision.  It reads the same environment variables as the hub and
+never writes state, sends notifications, or changes charging.  It exits 0 when
+the guard allows or is disabled, 10 when it would pause, and 12 when the policy
+is invalid or an enabled guard has no battery reading.
 """
 
 from __future__ import annotations
@@ -28,7 +36,7 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional, Sequence
+from typing import List, Mapping, Optional, Sequence, Tuple
 
 EXIT_OK = 0
 EXIT_PAUSE = 10
@@ -47,6 +55,18 @@ NO_BATTERY_REASON = (
 # vendor scale would put the same raw value in this range, the encoding is
 # ambiguous and must not be reported as a comfortable temperature.
 MAX_PLAUSIBLE_TEMPERATURE = 110.0
+
+# Probe defaults mirror the environment defaults in scripts/termux_hub.sh.
+# The probe reads the same names so it shows the policy the hub would use.
+POLICY_ENV_DEFAULTS: Tuple[Tuple[str, str], ...] = (
+    ("OFFGRID_HUB_BATTERY_GUARD", "1"),
+    ("OFFGRID_HUB_BATTERY_MIN", "20"),
+    ("OFFGRID_HUB_BATTERY_RESUME", "30"),
+    ("OFFGRID_HUB_BATTERY_MAX", "80"),
+    ("OFFGRID_HUB_MAX_TEMP_C", "45"),
+    ("OFFGRID_HUB_RESUME_TEMP_C", "40"),
+    ("OFFGRID_HUB_BATTERY_INTERVAL", "60"),
+)
 
 
 class PolicyError(ValueError):
@@ -170,6 +190,15 @@ class BatteryReading:
 
 
 @dataclass(frozen=True)
+class BatterySample:
+    """One raw battery reading and the source it came from."""
+
+    source: str
+    raw: str
+    reading: BatteryReading
+
+
+@dataclass(frozen=True)
 class GuardDecision:
     safe: bool
     reason: str = ""
@@ -218,7 +247,8 @@ def parse_termux_status(output: str) -> Optional[BatteryReading]:
     )
 
 
-def from_termux() -> Optional[BatteryReading]:
+def sample_termux() -> Optional[BatterySample]:
+    """Read ``termux-battery-status`` and keep its raw JSON for the probe."""
     executable = shutil.which("termux-battery-status")
     if not executable:
         return None
@@ -234,9 +264,22 @@ def from_termux() -> Optional[BatteryReading]:
         )
     except (OSError, subprocess.SubprocessError, UnicodeError):
         return None
-    if result.returncode != 0 or not result.stdout.strip():
+    raw = result.stdout.strip()
+    if result.returncode != 0 or not raw:
         return None
-    return parse_termux_status(result.stdout)
+    reading = parse_termux_status(raw)
+    if reading is None:
+        return None
+    return BatterySample(
+        source="termux-battery-status",
+        raw=" ".join(raw.splitlines()),
+        reading=reading,
+    )
+
+
+def from_termux() -> Optional[BatteryReading]:
+    sample = sample_termux()
+    return sample.reading if sample is not None else None
 
 
 def _read_text(path: Path) -> str:
@@ -268,51 +311,96 @@ def _norm_temperature(raw: object) -> Optional[float]:
     return None
 
 
-def from_sysfs(root: Optional[Path] = None) -> Optional[BatteryReading]:
-    """Read the first present Android battery under ``power_supply``."""
+def _raw_field(path: Path) -> str:
+    """Show a raw sysfs field without hiding missing or empty files."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return "<unreadable>" if path.exists() else "<missing>"
+    return text if text else "<empty>"
+
+
+def _sysfs_bases(root: Optional[Path]) -> List[Path]:
     if root is None:
         root = Path(
             os.environ.get("OFFGRID_POWER_SUPPLY_PATH", DEFAULT_POWER_SUPPLY_PATH)
         )
     try:
         if not root.is_dir():
-            return None
+            return []
         entries = sorted(root.iterdir())
     except OSError:
-        return None
+        return []
+    bases = []
     for base in entries:
         if _read_text(base / "type").lower() != "battery":
             continue
         if _read_text(base / "present") == "0":
             continue
-        percentage = _number(_read_text(base / "capacity"))
-        if percentage is None or not 0 <= percentage <= 100:
-            continue
-        status = _read_text(base / "status") or "UNKNOWN"
-        plugged = (
-            "PLUGGED"
-            if status.lower() in ("charging", "full")
-            else "UNPLUGGED"
-        )
-        temp_path = base / "temp"
-        raw_temperature = _read_text(temp_path)
-        temperature = _norm_temperature(raw_temperature)
-        return BatteryReading(
-            percentage=int(round(percentage)),
-            status=status.upper(),
-            plugged=plugged,
-            temperature=temperature,
-            health=(_read_text(base / "health") or "UNKNOWN").upper(),
-            # A missing temp file is a sensor that this phone does not expose;
-            # an existing but empty/unreadable one is an unusable sensor.  Keep
-            # the percentage and health either way so a low battery is visible.
-            temperature_invalid=temp_path.exists() and temperature is None,
-        )
+        bases.append(base)
+    return bases
+
+
+def _sysfs_sample(base: Path) -> Optional[BatterySample]:
+    percentage = _number(_read_text(base / "capacity"))
+    if percentage is None or not 0 <= percentage <= 100:
+        return None
+    status = _read_text(base / "status") or "UNKNOWN"
+    plugged = (
+        "PLUGGED"
+        if status.lower() in ("charging", "full")
+        else "UNPLUGGED"
+    )
+    temp_path = base / "temp"
+    raw_temperature = _read_text(temp_path)
+    temperature = _norm_temperature(raw_temperature)
+    reading = BatteryReading(
+        percentage=int(round(percentage)),
+        status=status.upper(),
+        plugged=plugged,
+        temperature=temperature,
+        health=(_read_text(base / "health") or "UNKNOWN").upper(),
+        # A missing temp file is a sensor that this phone does not expose;
+        # an existing but empty/unreadable one is an unusable sensor.  Keep
+        # the percentage and health either way so a low battery is visible.
+        temperature_invalid=temp_path.exists() and temperature is None,
+    )
+    raw = " ".join(
+        [
+            "capacity=" + _raw_field(base / "capacity"),
+            "status=" + _raw_field(base / "status"),
+            "temp=" + _raw_field(temp_path),
+            "health=" + _raw_field(base / "health"),
+        ]
+    )
+    return BatterySample(source=str(base), raw=raw, reading=reading)
+
+
+def sample_sysfs(root: Optional[Path] = None) -> Optional[BatterySample]:
+    """Read the first present Android battery and keep its raw fields."""
+    for base in _sysfs_bases(root):
+        sample = _sysfs_sample(base)
+        if sample is not None:
+            return sample
     return None
 
 
+def from_sysfs(root: Optional[Path] = None) -> Optional[BatteryReading]:
+    sample = sample_sysfs(root)
+    return sample.reading if sample is not None else None
+
+
 def read_battery() -> Optional[BatteryReading]:
-    return from_termux() or from_sysfs()
+    sample = sample_battery()
+    return sample.reading if sample is not None else None
+
+
+def sample_battery(root: Optional[Path] = None) -> Optional[BatterySample]:
+    """Return the raw sample from the same source order as the guard."""
+    sample = sample_termux()
+    if sample is not None:
+        return sample
+    return sample_sysfs(root)
 
 
 def evaluate(
@@ -405,6 +493,122 @@ def evaluate(
     return GuardDecision(True, notice=notice)
 
 
+def policy_from_env(
+    environ: Optional[Mapping[str, str]] = None,
+) -> BatteryPolicy:
+    """Build the guard policy from the same variables as termux_hub.sh."""
+    values = os.environ if environ is None else environ
+    return BatteryPolicy.parse(
+        *(values.get(name, default) for name, default in POLICY_ENV_DEFAULTS)
+    )
+
+
+def _format_threshold(value: Optional[float]) -> str:
+    return "not set" if value is None else "%g" % value
+
+
+def policy_summary(policy: BatteryPolicy) -> str:
+    if not policy.enabled:
+        return "disabled (OFFGRID_HUB_BATTERY_GUARD=0)"
+    parts = [
+        "pause at <= %d%%" % policy.minimum,
+        "resume at >= %d%%" % policy.resume,
+        "temperature pause >= %s C" % _format_threshold(policy.max_temp),
+        "temperature resume <= %s C" % _format_threshold(policy.resume_temp),
+    ]
+    if policy.maximum:
+        parts.append("unplug notice >= %d%% while charging" % policy.maximum)
+    else:
+        parts.append("unplug notice off")
+    return "; ".join(parts)
+
+
+def pause_marker() -> str:
+    """Read the hub's pause marker, if any, without creating anything."""
+    configured = os.environ.get("OFFGRID_HUB_STATE_DIR", "").strip()
+    if configured:
+        state_dir = Path(configured)
+        if not state_dir.is_absolute():
+            state_dir = Path(__file__).resolve().parents[1] / state_dir
+    else:
+        home = os.environ.get("HOME", "").strip() or str(Path.home())
+        state_dir = Path(home) / ".offgrid" / "termux-hub"
+    marker = state_dir / "battery-pause"
+    try:
+        if marker.is_symlink():
+            return ""
+        text = marker.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return ""
+    return text[:500]
+
+
+def _probe(args: argparse.Namespace) -> int:
+    try:
+        policy: Optional[BatteryPolicy] = policy_from_env()
+        policy_error = ""
+    except PolicyError as exc:
+        policy = None
+        policy_error = str(exc)
+    sample = sample_battery()
+    marker = pause_marker()
+    paused = bool(args.paused or marker)
+
+    if sample is None:
+        print("source: unavailable")
+        print("raw: none")
+        print("percentage: unavailable")
+        print("temperature: unavailable")
+        print("charging state: unavailable")
+        print("health: unavailable")
+    else:
+        reading = sample.reading
+        print("source: " + sample.source)
+        print("raw: " + (sample.raw or "<empty>"))
+        if sample.source != "termux-battery-status":
+            print(
+                "note: termux-battery-status was not used "
+                "(missing, failed, or invalid); reading power_supply files"
+            )
+        print("percentage: %d%%" % reading.percentage)
+        if reading.temperature_invalid:
+            print("temperature: invalid (sensor value is unusable)")
+        elif reading.temperature is None:
+            print("temperature: not exposed")
+        else:
+            print("temperature: %.1f C" % reading.temperature)
+        print(
+            "charging state: %s, plugged %s"
+            % (reading.status or "UNKNOWN", reading.plugged or "UNKNOWN")
+        )
+        print("health: " + (reading.health or "UNKNOWN"))
+
+    if policy is None:
+        print("policy: invalid (%s)" % policy_error)
+        print("guard decision: UNAVAILABLE (bad battery policy)")
+        return EXIT_UNAVAILABLE
+    print("policy: " + policy_summary(policy))
+    if not policy.enabled:
+        print("guard decision: ALLOW (guard disabled)")
+        return EXIT_OK
+    if marker:
+        print("paused: yes (hub pause marker: %s)" % marker)
+    elif args.paused:
+        print("paused: yes (--paused)")
+    else:
+        print("paused: no")
+    if sample is None:
+        print("guard decision: UNAVAILABLE (%s)" % NO_BATTERY_REASON)
+        return EXIT_UNAVAILABLE
+    decision = evaluate(sample.reading, policy, paused)
+    print("guard decision: " + ("ALLOW" if decision.safe else "WOULD PAUSE"))
+    if decision.reason:
+        print("reason: " + decision.reason)
+    if decision.notice:
+        print("notice: " + decision.notice)
+    return EXIT_OK if decision.safe else EXIT_PAUSE
+
+
 def unavailable_snapshot(reason: str) -> str:
     return "|".join(["", "unavailable", "", "", "", reason, ""])
 
@@ -478,6 +682,14 @@ def _parser() -> argparse.ArgumentParser:
         command.add_argument("max_temp")
         command.add_argument("resume_temp")
         command.add_argument("interval")
+    probe = commands.add_parser(
+        "probe", help="print raw battery data and the guard decision"
+    )
+    probe.add_argument(
+        "--paused",
+        action="store_true",
+        help="use the resume thresholds as if the hub is paused",
+    )
     return parser
 
 
@@ -485,6 +697,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = _parser().parse_args(list(argv) if argv is not None else None)
     if args.command == "validate":
         return _validate(args)
+    if args.command == "probe":
+        return _probe(args)
     return _check(args)
 
 
