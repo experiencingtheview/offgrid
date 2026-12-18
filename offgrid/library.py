@@ -339,7 +339,7 @@ class Library:
             for path in sorted(self.root.rglob("*")):
                 if not path.is_file() or path.name.endswith(".part") or path == self.index_path():
                     continue
-                rel = str(path.relative_to(self.root))
+                rel = path.relative_to(self.root).as_posix()
                 meta = self._describe(path, rel)
                 entries.append(meta)
         payload = {"version": 1, "updated": time.time(), "entries": entries}
@@ -424,7 +424,7 @@ class Library:
                 continue
             try:
                 stat = path.stat()
-                rel = str(path.relative_to(self.root))
+                rel = path.relative_to(self.root).as_posix()
             except (OSError, ValueError):
                 continue
             digest.update(f"{rel}\0{stat.st_size}\0{stat.st_mtime_ns}\n".encode("utf-8"))
@@ -523,7 +523,7 @@ class Library:
                 if line_match.useful and (best is None or line_match.score > best[0]):
                     best = (line_match.score, line_no, line)
             if best:
-                rel = path.relative_to(self.root)
+                rel = path.relative_to(self.root).as_posix()
                 found.append((best[0] + 0.15, f"{rel}:{best[1]}: {best[2].strip()[:180]}"))
         return found
 

@@ -72,13 +72,16 @@ def tree_snapshot(root: Path):
 
 def rewrite_sums(root: Path) -> None:
     lines = []
-    for path in sorted(root.rglob("*")):
+    paths = sorted(
+        root.rglob("*"), key=lambda path: path.relative_to(root).as_posix()
+    )
+    for path in paths:
         if path.is_file() and path.name != recovery.SUMS_NAME:
             lines.append(
                 f"{install_manifest.sha256_file(path)}  "
                 f"{path.relative_to(root).as_posix()}\n"
             )
-    (root / recovery.SUMS_NAME).write_text("".join(lines), encoding="ascii")
+    (root / recovery.SUMS_NAME).write_bytes("".join(lines).encode("ascii"))
 
 
 class RecoveryArchiveTests(unittest.TestCase):
@@ -308,7 +311,7 @@ class RecoveryArchiveTests(unittest.TestCase):
         sums = destination / recovery.SUMS_NAME
         lines = sums.read_text(encoding="ascii").splitlines()
         lines[0] = lines[0].split("  ", 1)[0] + "  ../escape"
-        sums.write_text("\n".join(lines) + "\n", encoding="ascii")
+        sums.write_bytes(("\n".join(lines) + "\n").encode("ascii"))
         with self.assertRaisesRegex(recovery.RecoveryError, "unsafe|relative"):
             recovery.verify_recovery_archive(destination)
 

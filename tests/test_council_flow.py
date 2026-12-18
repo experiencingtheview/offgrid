@@ -63,12 +63,12 @@ class CouncilFlowTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
+        self.addCleanup(self.tmp.cleanup)
         self.model = None
 
     def tearDown(self):
         if self.model:
             self.model.stop()
-        self.tmp.cleanup()
 
     def team(self, rules, council, memory=None, **overrides):
         self.model = serve(rules)

@@ -19,6 +19,11 @@ from offgrid import (
 )
 
 
+def _write_lf(path: Path, text: str) -> None:
+    """Write fixture text without Windows newline translation."""
+    path.write_bytes(text.encode("utf-8"))
+
+
 def make_bundle(
     root,
     *,
@@ -29,22 +34,14 @@ def make_bundle(
 ):
     bundle = root / name
     (bundle / "offgrid").mkdir(parents=True)
-    (bundle / "offgrid" / "__init__.py").write_text(
-        '__version__ = "0.1.0"\n', encoding="utf-8"
-    )
-    (bundle / "offgrid" / "cli.py").write_text(
-        f"# source {marker}\n", encoding="utf-8"
-    )
-    (bundle / "offgrid" / "__main__.py").write_text(
-        "print('offgrid 0.1.0')\n", encoding="utf-8"
-    )
+    _write_lf(bundle / "offgrid" / "__init__.py", '__version__ = "0.1.0"\n')
+    _write_lf(bundle / "offgrid" / "cli.py", f"# source {marker}\n")
+    _write_lf(bundle / "offgrid" / "__main__.py", "print('offgrid 0.1.0')\n")
     (bundle / "launch").mkdir()
-    (bundle / "launch" / "offgrid.sh").write_text(
-        "#!/bin/sh\n", encoding="utf-8"
-    )
+    _write_lf(bundle / "launch" / "offgrid.sh", "#!/bin/sh\n")
     for launcher in ("OffGrid.sh", "OffGrid.command", "OffGrid.bat"):
-        (bundle / launcher).write_text("#!/bin/sh\n", encoding="utf-8")
-    (bundle / "config.json").write_text('{"offline": true}\n', encoding="utf-8")
+        _write_lf(bundle / launcher, "#!/bin/sh\n")
+    _write_lf(bundle / "config.json", '{"offline": true}\n')
     if model:
         models = bundle / "models"
         models.mkdir()

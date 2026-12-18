@@ -199,7 +199,7 @@ class IndexSearchTests(unittest.TestCase):
         self.assertIn("no file starting with", message)
 
     def test_index_ignores_partial_downloads(self):
-        self.write("coding/x.md#part?", "x")
+        self.write("coding/x.md.keep", "x")
         (self.root / "coding").mkdir(parents=True, exist_ok=True)
         (self.root / "coding" / "half.zim.part").write_text("partial")
         data = self.library.index()

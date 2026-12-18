@@ -82,7 +82,10 @@ class ModelRegistryTests(unittest.TestCase):
         destination.parent.mkdir(parents=True, exist_ok=True)
         victim = self.root / "victim.txt"
         victim.write_text("keep this", encoding="utf-8")
-        (destination.parent / "models.json.tmp").symlink_to(victim)
+        try:
+            (destination.parent / "models.json.tmp").symlink_to(victim)
+        except OSError as exc:
+            self.skipTest(f"symbolic links are unavailable: {exc}")
         self.registry.add("Ada", "http://127.0.0.1:8080/v1", "m")
         self.assertEqual(victim.read_text(encoding="utf-8"), "keep this")
         self.assertTrue(destination.is_file())
