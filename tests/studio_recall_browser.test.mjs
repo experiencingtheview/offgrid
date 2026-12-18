@@ -908,7 +908,7 @@ test(
         () =>
           evaluate(
             cdp,
-            `Boolean(document.querySelector("#offgrid-mechanic-toggle"))`,
+            `document.readyState === "complete" && Boolean(document.querySelector("#offgrid-mechanic-toggle"))`,
           ),
         45000,
       );

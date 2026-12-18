@@ -1601,7 +1601,10 @@ test(
 
       await cdp.send("Page.navigate", { url: studio.url });
       await waitFor("the reloaded Studio page", () =>
-        evaluate(cdp, 'Boolean(document.querySelector("#offgrid-guides-toggle"))'),
+        evaluate(
+          cdp,
+          'document.readyState === "complete" && Boolean(document.querySelector("#offgrid-guides-toggle"))',
+        ),
       );
       await click("#offgrid-guides-toggle");
       await waitFor("the reloaded saved draft", () =>
@@ -1742,7 +1745,10 @@ test(
 
       await cdp.send("Page.navigate", { url: studio.url });
       await waitFor("the real Studio page", () =>
-        evaluate(cdp, 'Boolean(document.querySelector("#offgrid-guides-toggle"))'),
+        evaluate(
+          cdp,
+          'document.readyState === "complete" && Boolean(document.querySelector("#offgrid-guides-toggle"))',
+        ),
       );
       await click("#offgrid-guides-toggle");
       await waitFor("the real Guides form", () =>
@@ -1848,6 +1854,7 @@ test(
         evaluate(
           cdp,
           `location.search === "?after-storage-clear=1" &&
+            document.readyState === "complete" &&
             Boolean(document.querySelector("#offgrid-guides-toggle"))`,
         ),
       );
