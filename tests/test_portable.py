@@ -345,8 +345,13 @@ class PortableInstallTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             bundle, _ = portable.build_distribution(root / "offgrid.zip")
+            if os.name == "nt":
+                drive = (os.environ.get("SystemDrive") or "C:").rstrip("\\/")
+                system_root = Path(drive + "/")
+            else:
+                system_root = Path("/")
             with self.assertRaises(portable.PortableError):
-                portable.install_bundle(bundle, Path("/"))
+                portable.install_bundle(bundle, system_root)
 
             malicious = root / "malicious.zip"
             with zipfile.ZipFile(malicious, "w") as archive:

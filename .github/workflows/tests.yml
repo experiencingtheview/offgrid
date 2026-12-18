@@ -79,6 +79,12 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Run all tests in parallel shards
+        env:
+          # GitHub's default Windows TEMP is an 8.3 alias (RUNNER~1). Tests
+          # compare canonical paths returned by resolve(), so use the
+          # runner's long temp directory instead.
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         run: python scripts/run_tests_parallel.py --jobs 4
 
   rv-hub:

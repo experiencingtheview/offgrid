@@ -726,6 +726,10 @@ def _validate_target(target: Path) -> Path:
     text = str(resolved).replace("\\", "/").lower().rstrip("/")
     if resolved == Path("/") or text in SYSTEM_TARGETS or text in WINDOWS_SYSTEM_TARGETS:
         raise PortableError(f"refusing a system location: {resolved}")
+    if os.name == "nt":
+        system_drive = (os.environ.get("SystemDrive") or "C:").rstrip("\\/").lower()
+        if text == system_drive:
+            raise PortableError(f"refusing a system location: {resolved}")
     if resolved == Path.home().resolve():
         raise PortableError("refusing to install into your home directory; choose the device root")
     return resolved
