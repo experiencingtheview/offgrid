@@ -160,11 +160,29 @@ test("a history save failure makes close fail", async () => {
   await mkdir(join(dir, "history.json"));
   const hub = await createHub({ dataDir: dir, tickMs: 0 });
   try {
+    const [first, second] = await Promise.all([hub.close(), hub.close()]);
+    assert.equal(first, false, "a failed history flush is not a clean shutdown");
+    assert.equal(
+      second,
+      false,
+      "a concurrent close keeps the failed history flush result",
+    );
     assert.equal(
       await hub.close(),
       false,
-      "a failed history flush is not a clean shutdown",
+      "a repeated close keeps the failed history flush result",
     );
+  } finally {
+    await remove(dir);
+  }
+});
+
+test("a successful close returns true when repeated", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "rv-hub-history-"));
+  const hub = await createHub({ dataDir: dir, tickMs: 0 });
+  try {
+    assert.equal(await hub.close(), true);
+    assert.equal(await hub.close(), true);
   } finally {
     await remove(dir);
   }

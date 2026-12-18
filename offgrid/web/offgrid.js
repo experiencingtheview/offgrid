@@ -2350,6 +2350,8 @@
   const guideSaveLatest = new Map();
   const guideSaveRevision = new Map();
   const guideProgressBase = new Map();
+  const guideLocalChanges = new Map();
+  const guideInFlight = new Map();
   const guideSaveSession =
     "page-" +
     Date.now().toString(36) +
@@ -2415,22 +2417,6 @@
       ).join("") + "</ul>";
   };
 
-  const collectGuideMarks = () => {
-    const marks = {};
-    if (!guidesResult || typeof guidesResult.querySelectorAll !== "function") {
-      return marks;
-    }
-    for (const box of guidesResult.querySelectorAll("input[data-guide-group]")) {
-      if (!box.checked) continue;
-      const group = box.getAttribute("data-guide-group") || "";
-      const index = Number(box.getAttribute("data-guide-index"));
-      if (!group || !Number.isFinite(index)) continue;
-      if (!Array.isArray(marks[group])) marks[group] = [];
-      marks[group].push(index);
-    }
-    return marks;
-  };
-
   const setGuideProgressNote = (message, isError) => {
     if (!guidesResult || typeof guidesResult.querySelector !== "function") return;
     const note = guidesResult.querySelector(".offgrid-guides-storage-note");
@@ -2485,9 +2471,132 @@
       marks: copyGuideMarks(marks),
       revision: Number.isFinite(revision) && revision > 0 ? revision : 0,
     });
+    guideLocalChanges.delete(guide.relative_path);
   };
 
-  const saveGuideMarks = () => {
+  const guideMarkKey = (group, index) => group + ":" + index;
+  const guideMarkParts = (key) => {
+    const at = key.indexOf(":");
+    return [key.slice(0, at), Number(key.slice(at + 1))];
+  };
+  const applyGuideChange = (marks, group, index, checked) => {
+    if (!Array.isArray(marks[group])) marks[group] = [];
+    const values = marks[group];
+    const at = values.indexOf(index);
+    if (checked && at < 0) values.push(index);
+    if (!checked && at >= 0) values.splice(at, 1);
+    values.sort((left, right) => left - right);
+  };
+  const guideMarksFor = (path, baseMarks) => {
+    const marks = copyGuideMarks(baseMarks);
+    const changes = guideLocalChanges.get(path);
+    if (changes) {
+      for (const [key, checked] of changes) {
+        const [group, index] = guideMarkParts(key);
+        applyGuideChange(marks, group, index, checked);
+      }
+    }
+    return marks;
+  };
+
+  const drainGuideSaves = async (path) => {
+    try {
+      while (true) {
+        const pending = guideSaveLatest.get(path);
+        if (!pending) break;
+        guideSaveLatest.delete(path);
+        const base = guideProgressBase.get(path) || { marks: {}, revision: 0 };
+        const marks = guideMarksFor(path, base.marks);
+        const sentChanges = new Map(guideLocalChanges.get(path) || []);
+        const flight = {
+          marks: copyGuideMarks(marks),
+          baseRevision: base.revision || 0,
+          revision: pending.revision,
+        };
+        guideInFlight.set(path, flight);
+        try {
+          const saved = await postJson(
+            "/v1/offgrid/guides/progress",
+            {
+              path: pending.guide.relative_path,
+              sha256: pending.guide.sha256,
+              generation: pending.guide.generation,
+              session: pending.session,
+              revision: pending.revision,
+              base_marks: copyGuideMarks(base.marks),
+              base_revision: base.revision || 0,
+              marks: marks,
+            },
+            { keepalive: true },
+          );
+          const savedMarks =
+            saved && saved.marks && typeof saved.marks === "object"
+              ? saved.marks
+              : marks;
+          const savedRevision = Number(saved && saved.revision);
+          const wasMerged = Boolean(saved && saved.merged);
+          // The confirmed marks are the new starting point for every later
+          // save, including a save that was queued while this one was in
+          // flight.  Do not wait for the newest local revision to use them.
+          guideProgressBase.set(path, {
+            marks: copyGuideMarks(savedMarks),
+            revision:
+              Number.isFinite(savedRevision) && savedRevision > 0
+                ? savedRevision
+                : 0,
+          });
+          const changes = guideLocalChanges.get(path);
+          if (changes) {
+            for (const [key, checked] of sentChanges) {
+              if (changes.get(key) !== checked) continue;
+              const [group, index] = guideMarkParts(key);
+              const savedChecked =
+                Array.isArray(savedMarks[group]) &&
+                savedMarks[group].includes(index);
+              if (savedChecked === checked) changes.delete(key);
+            }
+            if (!changes.size) guideLocalChanges.delete(path);
+          }
+          if (
+            guideSaveRevision.get(path) === pending.revision &&
+            activeGuide &&
+            activeGuide.relative_path === pending.guide.relative_path
+          ) {
+            applyGuideMarks(savedMarks);
+            setGuideProgressNote(
+              wasMerged || !guideMarksEqual(savedMarks, marks)
+                ? "Marks saved. Marks from another tab were merged."
+                : guideProgressNote(),
+              false
+            );
+          }
+        } catch (error) {
+          if (
+            activeGuide &&
+            activeGuide.relative_path === pending.guide.relative_path
+          ) {
+            setGuideProgressNote(
+              "Marks are not saved: " +
+                (error.message || "the progress file could not be written."),
+              true
+            );
+          }
+          // A newer local change was queued while this request was in
+          // flight.  It contains the full latest local state, so send it
+          // instead of stranding it behind the failed request.
+          if (!guideSaveLatest.has(path)) break;
+        } finally {
+          if (guideInFlight.get(path) === flight) {
+            guideInFlight.delete(path);
+          }
+        }
+      }
+    } finally {
+      guideSaveQueued.delete(path);
+    }
+  };
+
+  const saveGuideMarks = (event) => {
     const guide = activeGuide;
     if (
       !guide ||
@@ -2497,87 +2606,50 @@
     ) {
       return;
     }
+    const target = event && event.target;
+    if (target && typeof target.getAttribute === "function") {
+      const group = target.getAttribute("data-guide-group") || "";
+      const index = Number(target.getAttribute("data-guide-index"));
+      if (group && Number.isFinite(index)) {
+        let changes = guideLocalChanges.get(guide.relative_path);
+        if (!changes) {
+          changes = new Map();
+          guideLocalChanges.set(guide.relative_path, changes);
+        }
+        changes.set(guideMarkKey(group, index), Boolean(target.checked));
+      }
+    }
     const path = guide.relative_path;
-    const base = guideProgressBase.get(path) || { marks: {}, revision: 0 };
     const revision = (guideSaveRevision.get(path) || 0) + 1;
     guideSaveRevision.set(path, revision);
     guideSaveLatest.set(path, {
       guide: guide,
-      marks: collectGuideMarks(),
-      baseMarks: copyGuideMarks(base.marks),
-      baseRevision: base.revision || 0,
       session: guideSaveSession,
       revision: revision,
     });
     if (guideSaveQueued.get(path)) return;
     guideSaveQueued.set(path, true);
-    guideSaveQueue = guideSaveQueue.then(async () => {
-      const pending = guideSaveLatest.get(path);
-      guideSaveLatest.delete(path);
-      guideSaveQueued.set(path, false);
-      if (!pending) return;
-      try {
-        const saved = await postJson(
-          "/v1/offgrid/guides/progress",
-          {
-            path: pending.guide.relative_path,
-            sha256: pending.guide.sha256,
-            generation: pending.guide.generation,
-            session: pending.session,
-            revision: pending.revision,
-            base_marks: pending.baseMarks,
-            base_revision: pending.baseRevision,
-            marks: pending.marks,
-          },
-          { keepalive: true },
-        );
-        if (guideSaveRevision.get(path) === pending.revision) {
-          const savedMarks =
-            saved && saved.marks && typeof saved.marks === "object"
-              ? saved.marks
-              : pending.marks;
-          const savedRevision = Number(saved && saved.revision);
-          const wasMerged = Boolean(saved && saved.merged);
-          guideProgressBase.set(path, {
-            marks: copyGuideMarks(savedMarks),
-            revision:
-              Number.isFinite(savedRevision) && savedRevision > 0
-                ? savedRevision
-                : 0,
-          });
-          if (
-            activeGuide &&
-            activeGuide.relative_path === pending.guide.relative_path
-          ) {
-            applyGuideMarks(savedMarks);
-            setGuideProgressNote(
-              wasMerged || !guideMarksEqual(savedMarks, pending.marks)
-                ? "Marks saved. Marks from another tab were merged."
-                : guideProgressNote(),
-              false
-            );
-          }
-        }
-      } catch (error) {
-        if (
-          activeGuide &&
-          activeGuide.relative_path === pending.guide.relative_path
-        ) {
-          setGuideProgressNote(
-            "Marks are not saved: " +
-              (error.message || "the progress file could not be written."),
-            true
-          );
-        }
-      }
-    }).catch(() => {});
+    guideSaveQueue = guideSaveQueue
+      .then(() => drainGuideSaves(path))
+      .catch(() => {});
   };
 
   const flushGuideMarks = () => {
     if (!guideSaveLatest.size) return;
-    const pending = Array.from(guideSaveLatest.values());
+    const pending = Array.from(guideSaveLatest.entries());
     guideSaveLatest.clear();
-    for (const item of pending) {
+    for (const [path, item] of pending) {
+      const base = guideProgressBase.get(path) || {
+        marks: {},
+        revision: 0,
+      };
+      const flight = guideInFlight.get(path);
+      // If a save is already in flight, its target is the latest state the
+      // server can have for this page.  Use that target as the flush base so
+      // the flush removes marks that the in-flight save may have added.  Keep
+      // the old base revision so the server still merges remote marks.
+      const baseMarks = flight ? flight.marks : base.marks;
+      const baseRevision = flight ? flight.baseRevision : base.revision || 0;
       postJson(
         "/v1/offgrid/guides/progress",
         {
@@ -2586,9 +2658,9 @@
           generation: item.guide.generation,
           session: item.session,
           revision: item.revision,
-          base_marks: item.baseMarks,
-          base_revision: item.baseRevision,
-          marks: item.marks,
+          base_marks: copyGuideMarks(baseMarks),
+          base_revision: baseRevision,
+          marks: guideMarksFor(path, base.marks),
         },
         { keepalive: true },
       ).catch(() => {});
