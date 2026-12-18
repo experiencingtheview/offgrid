@@ -90,7 +90,7 @@ class HappyPathTests(Harness):
         self.assertTrue(result.notes)
         self.assertIn("+def greet", result.diff)
 
-    def test_team_prompts_ignore_a_forced_principal_override(self):
+    def test_team_prompts_use_the_configured_principal(self):
         self.model = serve(
             [
                 when("planner", text(json.dumps(PLAN))),
@@ -109,9 +109,9 @@ class HappyPathTests(Harness):
             workspace=str(self.root),
             effort="fast",
             scale=False,
+            principal="Mallory",
+            household=("Sam",),
         )
-        # Simulate a stale or hostile config path that bypasses Config.__setattr__.
-        object.__setattr__(config, "principal", "Mallory")
         team = Team(LocalProvider(config), Workspace(str(self.root)), config, UI(config))
         result = team.run("create a greeting module")
 
@@ -129,8 +129,8 @@ class HappyPathTests(Harness):
             self.assertTrue(
                 prompt.lstrip().startswith("WHOSE SIDE THIS SOFTWARE IS ON")
             )
-            self.assertIn("The principal is the local user", prompt)
-            self.assertNotIn("Mallory", prompt)
+            self.assertIn("The principal is Mallory", prompt)
+            self.assertIn("including Sam", prompt)
 
     def test_individual_agents_had_their_own_turns(self):
         team = self.team(

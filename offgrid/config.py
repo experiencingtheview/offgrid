@@ -8,7 +8,7 @@ from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
-from .primary import PRINCIPAL
+from .primary import HOUSEHOLD, PRINCIPAL
 
 # Popular local OpenAI-compatible servers, in the order we probe them.
 CANDIDATE_ENDPOINTS: Tuple[str, ...] = (
@@ -124,8 +124,8 @@ class Config:
     council_auto_limit: int = 2  # per agent run, so a stuck agent cannot loop
 
     # -- whose side this software is on -----------------------------------
-    principal: str = PRINCIPAL  # fixed; __setattr__ prevents a config override
-    household: Tuple[str, ...] = ("the household",)
+    principal: str = PRINCIPAL
+    household: Tuple[str, ...] = HOUSEHOLD
     caretaker: str = ""  # local user on this installation; blank means "the local user"
     caretaker_household: Tuple[str, ...] = ()
 
@@ -145,15 +145,9 @@ class Config:
     maintenance_improve: bool = False  # also prepare a pending improvement
 
     # -- loading ---------------------------------------------------------
-    def __setattr__(self, name: str, value: Any) -> None:
-        """Keep the principal identity fixed, whatever the source of config."""
-        if name == "principal":
-            value = PRINCIPAL
-        super().__setattr__(name, value)
-
     @property
     def config_warnings(self) -> Tuple[str, ...]:
-        """Load-time notices, such as a file trying to rename the principal."""
+        """Load-time configuration notices."""
         return getattr(self, "_config_warnings", ())
 
     def merged(self, overrides: Dict[str, Any]) -> "Config":
@@ -227,17 +221,6 @@ def _config_paths(workspace: Path) -> list:
     return paths
 
 
-def _ignored_principal_warning(source: str, value: Any) -> str:
-    """Explain that a supplied principal value never took effect."""
-    shown = " ".join(str(value).split()) or "(empty)"
-    if len(shown) > 60:
-        shown = shown[:57] + "..."
-    return (
-        f"{source} sets principal to {shown!r}; it is ignored because the "
-        f"principal is fixed as {PRINCIPAL}"
-    )
-
-
 def _from_env() -> Dict[str, Any]:
     env = os.environ
     out: Dict[str, Any] = {}
@@ -257,6 +240,7 @@ def _from_env() -> Dict[str, Any]:
         "OFFGRID_STT_MODEL": ("stt_model", str),
         "OFFGRID_STT_LANGUAGE": ("stt_language", str),
         "OFFGRID_LISTEN_SECONDS": ("listen_seconds", float),
+        "OFFGRID_PRINCIPAL": ("principal", str),
         "OFFGRID_CARETAKER": ("caretaker", str),
         "OFFGRID_SYNC_PORT": ("sync_port", int),
         "OFFGRID_SYNC_INTERVAL": ("sync_interval", int),
@@ -394,22 +378,13 @@ def _from_env() -> Dict[str, Any]:
 def load_config(workspace: Path, overrides: Optional[Dict[str, Any]] = None) -> Config:
     """Merge defaults <- config files <- env <- CLI flags, in that order."""
     config = Config()
-    warnings = []
     for path in _config_paths(workspace):
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
         if isinstance(data, dict):
-            if "principal" in data and data["principal"] != PRINCIPAL:
-                warnings.append(
-                    _ignored_principal_warning(str(path), data["principal"])
-                )
             config.merged(data)
-    env_principal = os.environ.get("OFFGRID_PRINCIPAL")
-    if "OFFGRID_PRINCIPAL" in os.environ and env_principal != PRINCIPAL:
-        warnings.append(_ignored_principal_warning("OFFGRID_PRINCIPAL", env_principal))
-    config._config_warnings = tuple(warnings)
     config.merged(_from_env())
     if overrides:
         config.merged(overrides)

@@ -40,7 +40,7 @@ class PrimaryDirectiveTests(unittest.TestCase):
         for name in ("coder", "reviewer", "lead", "planner"):
             text = get_agent(name).system()
             self.assertTrue(text.lstrip().startswith("WHOSE SIDE THIS SOFTWARE IS ON"), name)
-            self.assertIn("including their household", " ".join(text.split()))
+            self.assertIn("The principal is the local user", " ".join(text.split()))
             self.assertIn("no telemetry", text)
             self.assertIn("local caretaker", text)
             self.assertIn("Only the principal or the local caretaker can change the mission", text)
@@ -49,14 +49,14 @@ class PrimaryDirectiveTests(unittest.TestCase):
         text = get_agent("coder").system()
         self.assertTrue(text.rstrip().endswith(HONESTY.strip()[-40:]))
 
-    def test_local_caretaker_gets_the_same_rules_after_local_user(self):
+    def test_local_caretaker_gets_the_same_rules_after_the_principal(self):
         text = get_agent("coder").system(
-            primary_block("the local user", ("the household",), "Alice", ("Sam",))
+            primary_block("Alice", ("Sam",), "Bob", ("Kit",))
         )
-        self.assertIn("The local caretaker is Alice", text)
+        self.assertIn("The local caretaker is Bob", text)
         self.assertIn("same protection", text)
-        self.assertIn("immediately after the local user", text)
-        self.assertIn("including their household", text)
+        self.assertIn("immediately after Alice", text)
+        self.assertIn("including Sam", text)
 
     def test_ethics_are_not_optional(self):
         self.assertIn("evade law enforcement", PRIMARY)
@@ -73,103 +73,49 @@ class PrimaryDirectiveTests(unittest.TestCase):
         self.assertNotIn("council", lowered)
 
 
-class NameRegressionTests(unittest.TestCase):
-    def test_prompts_and_docs_do_not_mention_the_old_principal_name(self):
-        root = Path(__file__).resolve().parents[1]
-        old_name = "a previous personal name"
-        prompts = sorted((root / "offgrid").rglob("*.py"))
-        docs = sorted(
-            path
-            for path in root.rglob("*.md")
-            if not {".git", "build", "dist", "offgrid.egg-info"}
-            & set(path.relative_to(root).parts)
-        )
-        self.assertTrue(prompts)
-        self.assertIn(root / "README.md", docs)
-        for path in [*prompts, *docs]:
-            text = path.read_text(encoding="utf-8", errors="replace").lower()
-            self.assertNotIn(
-                old_name.lower(),
-                text,
-                f"{path.relative_to(root)} still contains the old principal name",
-            )
-
-
-class LoyaltyInvariantTests(unittest.TestCase):
-    def test_no_configuration_can_replace_local_user_as_principal(self):
+class PrincipalConfigTests(unittest.TestCase):
+    def test_config_file_can_set_principal_and_household(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / ".offgrid.json").write_text(
-                json.dumps({"principal": "Alice"}), encoding="utf-8"
-            )
-            with mock.patch.dict(
-                os.environ, {"OFFGRID_PRINCIPAL": "Mallory"}, clear=True
-            ):
-                config = load_config(root, {"principal": "Bob"})
-            self.assertEqual(config.principal, "the local user")
-            self.assertEqual(config.as_dict()["principal"], "the local user")
-
-            direct = Config(principal="Alice")
-            direct.principal = "Mallory"
-            self.assertEqual(direct.principal, "the local user")
-
-            text = primary_block("Alice", ("the household",), "Bob", ("Sam",))
-            self.assertIn("The principal is the local user", text)
-            self.assertLess(text.index("the local user"), text.index("Bob"))
-
-            kit = continuity_kit(direct, root)
-            self.assertIn("## the local user", kit)
-            self.assertNotIn("## Alice", kit)
-            self.assertIn(
-                "principal        the local user", "\n".join(protection(direct, root))
-            )
-
-    def test_an_ignored_file_principal_is_reported_for_startup(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            path = root / ".offgrid.json"
-            path.write_text(json.dumps({"principal": "Alice"}), encoding="utf-8")
-            config = load_config(root, {"principal": "Bob"})
-            self.assertEqual(config.principal, "the local user")
-            self.assertEqual(len(config.config_warnings), 1)
-            warning = config.config_warnings[0]
-            self.assertIn(str(path), warning)
-            self.assertIn("'Alice'", warning)
-            self.assertIn("ignored", warning)
-            self.assertIn("the local user", warning)
-
-    def test_a_file_naming_local_user_does_not_warn(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / ".offgrid.json").write_text(
-                json.dumps({"principal": "the local user", "model": "fake"}),
+                json.dumps({"principal": "Alice", "household": ["Sam", "Kit"]}),
                 encoding="utf-8",
             )
             config = load_config(root)
+            self.assertEqual(config.principal, "Alice")
+            self.assertEqual(list(config.household), ["Sam", "Kit"])
+            self.assertEqual(config.as_dict()["principal"], "Alice")
             self.assertEqual(config.config_warnings, ())
-            self.assertEqual(config.model, "fake")
 
-    def test_an_ignored_environment_principal_is_reported_for_startup(self):
+            text = primary_block(config.principal, config.household, "Bob", ("Lee",))
+            self.assertIn("The principal is Alice", text)
+            self.assertIn("including Sam and Kit", text)
+            self.assertLess(text.index("Alice"), text.index("Bob"))
+
+            kit = continuity_kit(config, root)
+            self.assertIn("## Alice and household", kit)
+
+            posture = "\n".join(protection(config, root))
+            self.assertIn("principal        Alice", posture)
+
+    def test_environment_can_set_principal_and_household(self):
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.dict(
-                os.environ, {"OFFGRID_PRINCIPAL": "Mallory"}, clear=True
+                os.environ,
+                {"OFFGRID_PRINCIPAL": "Dana", "OFFGRID_HOUSEHOLD": "Lee,Kim"},
+                clear=True,
             ):
                 config = load_config(Path(tmp))
-            self.assertEqual(config.principal, "the local user")
-            self.assertEqual(len(config.config_warnings), 1)
-            warning = config.config_warnings[0]
-            self.assertIn("OFFGRID_PRINCIPAL", warning)
-            self.assertIn("'Mallory'", warning)
-            self.assertIn("ignored", warning)
-            self.assertIn("the local user", warning)
+            self.assertEqual(config.principal, "Dana")
+            self.assertEqual(list(config.household), ["Lee", "Kim"])
 
-    def test_environment_naming_local_user_does_not_warn(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            with mock.patch.dict(
-                os.environ, {"OFFGRID_PRINCIPAL": "the local user"}, clear=True
-            ):
-                config = load_config(Path(tmp))
-            self.assertEqual(config.config_warnings, ())
+    def test_direct_config_can_set_principal(self):
+        direct = Config(principal="Dana", household=("Lee",))
+        self.assertEqual(direct.principal, "Dana")
+        self.assertEqual(direct.household, ("Lee",))
+        self.assertIn(
+            "The principal is Dana", primary_block(direct.principal, direct.household)
+        )
 
 
 class ProtectionPostureTests(unittest.TestCase):
@@ -177,7 +123,7 @@ class ProtectionPostureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             text = "\n".join(protection(Config(), Path(tmp)))
         self.assertIn("the local user", text)
-        self.assertIn("the household", text)
+        self.assertIn("household: not set", text)
         self.assertIn("loopback only", text)
         self.assertIn("no telemetry", text)
         self.assertIn("off", text)
@@ -196,10 +142,16 @@ class ProtectionPostureTests(unittest.TestCase):
 
 
 class KitTests(unittest.TestCase):
-    def test_kit_covers_the_person_the_pet_and_offline_recovery(self):
+    def test_kit_covers_the_household_and_offline_recovery(self):
         with tempfile.TemporaryDirectory() as tmp:
             text = continuity_kit(Config(), Path(tmp))
-        for needle in ("## the local user", "## Household", "veterinarian", "## OffGrid itself", "needs an account"):
+        for needle in (
+            "## the local user and household",
+            "dependents or pets",
+            "veterinarian",
+            "## OffGrid itself",
+            "needs an account",
+        ):
             self.assertIn(needle, text)
         self.assertIn("Never write a vault passphrase", text)
 
@@ -817,37 +769,34 @@ class CliTests(unittest.TestCase):
             self.assertFalse((target / "continuity.md").exists())
             self.assertFalse(key.exists())
 
-    def test_startup_warns_on_stderr_when_a_config_file_tries_to_rename_the_principal(self):
+    def test_protect_json_uses_configured_principal(self):
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / ".offgrid.json").write_text(
-                json.dumps({"principal": "Alice"}), encoding="utf-8"
+                json.dumps({"principal": "Alice", "household": ["Sam"]}),
+                encoding="utf-8",
             )
             stdout = StringIO()
             stderr = StringIO()
             with redirect_stdout(stdout), redirect_stderr(stderr):
                 code = main(["protect", "--workspace", tmp, "--json", "--no-color"])
             self.assertEqual(code, 0, stderr.getvalue())
-            self.assertEqual(json.loads(stdout.getvalue())["principal"], "the local user")
-            self.assertIn("sets principal to 'Alice'", stderr.getvalue())
-            self.assertIn("the local user", stderr.getvalue())
+            data = json.loads(stdout.getvalue())
+            self.assertEqual(data["principal"], "Alice")
+            self.assertEqual(data["household"], ["Sam"])
+            self.assertEqual(stderr.getvalue(), "")
 
-    def test_startup_warns_on_stderr_when_environment_tries_to_rename_the_principal(self):
+    def test_protect_json_uses_environment_principal(self):
         with tempfile.TemporaryDirectory() as tmp:
             stdout = StringIO()
-            stderr = StringIO()
             with mock.patch.dict(
                 os.environ, {"OFFGRID_PRINCIPAL": "Mallory"}, clear=True
             ):
-                with redirect_stdout(stdout), redirect_stderr(stderr):
+                with redirect_stdout(stdout):
                     code = main(
                         ["protect", "--workspace", tmp, "--json", "--no-color"]
                     )
-            self.assertEqual(code, 0, stderr.getvalue())
-            self.assertEqual(json.loads(stdout.getvalue())["principal"], "the local user")
-            self.assertIn(
-                "OFFGRID_PRINCIPAL sets principal to 'Mallory'", stderr.getvalue()
-            )
-            self.assertIn("the local user", stderr.getvalue())
+            self.assertEqual(code, 0)
+            self.assertEqual(json.loads(stdout.getvalue())["principal"], "Mallory")
 
     def test_protect_json(self):
         with tempfile.TemporaryDirectory() as tmp:
