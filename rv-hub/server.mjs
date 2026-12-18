@@ -829,39 +829,46 @@ export async function createHub({
     : null;
   timer?.unref?.();
 
-  const close = async () => {
-    if (closed) return true;
+  // Cache the whole shutdown promise, not just the closed flag.  Repeat
+  // callers then see the same success or failure result, and a failed flush
+  // is not restarted by the next call.
+  let closePromise = null;
+  const close = () => {
+    if (closePromise) return closePromise;
     closed = true;
-    let closeSucceeded = true;
-    if (timer) clearInterval(timer);
-    await mutationQueue.catch(() => {});
-    try {
-      await persist();
-    } catch (error) {
-      closeSucceeded = false;
-      console.error("rv-hub state save failed on close:", error);
-    }
-    if (!(await persistHistory())) closeSucceeded = false;
-    await new Promise((resolveClose) => {
-      if (!server.listening) return resolveClose();
-      server.close(() => resolveClose());
-    });
-    if (typeof adapter.close === "function") {
+    closePromise = (async () => {
+      let closeSucceeded = true;
+      if (timer) clearInterval(timer);
+      await mutationQueue.catch(() => {});
       try {
-        await withAdapterTimeout(
-          () => adapter.close(),
-          adapterTimeoutMs,
-          "adapter close",
-        );
+        await persist();
       } catch (error) {
         closeSucceeded = false;
-        console.error(
-          `rv-hub adapter close failed (${adapter.name}):`,
-          error instanceof Error ? error.message : error,
-        );
+        console.error("rv-hub state save failed on close:", error);
       }
-    }
-    return closeSucceeded;
+      if (!(await persistHistory())) closeSucceeded = false;
+      await new Promise((resolveClose) => {
+        if (!server.listening) return resolveClose();
+        server.close(() => resolveClose());
+      });
+      if (typeof adapter.close === "function") {
+        try {
+          await withAdapterTimeout(
+            () => adapter.close(),
+            adapterTimeoutMs,
+            "adapter close",
+          );
+        } catch (error) {
+          closeSucceeded = false;
+          console.error(
+            `rv-hub adapter close failed (${adapter.name}):`,
+            error instanceof Error ? error.message : error,
+          );
+        }
+      }
+      return closeSucceeded;
+    })();
+    return closePromise;
   };
 
   return {

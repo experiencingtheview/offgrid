@@ -7,6 +7,7 @@ import tempfile
 import threading
 import types
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 import urllib.error
 import urllib.parse
@@ -1130,6 +1131,27 @@ class StudioGuideTests(unittest.TestCase):
         )
         return path
 
+    def _save_guide_progress(
+        self, guide, session, revision, marks, base_marks, base_revision
+    ):
+        status, _, body = request(
+            self.port,
+            "/v1/offgrid/guides/progress",
+            "POST",
+            {
+                "path": guide["relative_path"],
+                "sha256": guide["sha256"],
+                "generation": guide["generation"],
+                "session": session,
+                "revision": revision,
+                "base_revision": base_revision,
+                "base_marks": base_marks,
+                "marks": marks,
+            },
+        )
+        self.assertEqual(status, 200, body)
+        return json.loads(body)
+
     def test_builds_a_guide_from_a_saved_transcript_and_lists_it(self):
         self._transcript()
         status, _, body = request(self.port, "/v1/offgrid/guides")
@@ -1375,30 +1397,11 @@ class StudioGuideTests(unittest.TestCase):
             )[2]
         )
 
-        def save(session, revision, marks, base_marks, base_revision):
-            status, _, body = request(
-                self.port,
-                "/v1/offgrid/guides/progress",
-                "POST",
-                {
-                    "path": guide["relative_path"],
-                    "sha256": guide["sha256"],
-                    "generation": guide["generation"],
-                    "session": session,
-                    "revision": revision,
-                    "base_revision": base_revision,
-                    "base_marks": base_marks,
-                    "marks": marks,
-                },
-            )
-            self.assertEqual(status, 200, body)
-            return json.loads(body)
-
-        first = save("tab-a", 1, {"steps": [0]}, {}, 0)
+        first = self._save_guide_progress(guide, "tab-a", 1, {"steps": [0]}, {}, 0)
         self.assertEqual(first["marks"]["steps"], [0])
         self.assertFalse(first["merged"])
 
-        second = save("tab-b", 1, {"steps": [1]}, {}, 0)
+        second = self._save_guide_progress(guide, "tab-b", 1, {"steps": [1]}, {}, 0)
         self.assertEqual(
             second["marks"]["steps"],
             [0, 1],
@@ -1406,8 +1409,8 @@ class StudioGuideTests(unittest.TestCase):
         )
         self.assertTrue(second["merged"])
 
-        third = save(
-            "tab-a", 2, {}, first["marks"], first["revision"]
+        third = self._save_guide_progress(
+            guide, "tab-a", 2, {}, first["marks"], first["revision"]
         )
         self.assertEqual(
             third["marks"]["steps"],
@@ -1424,6 +1427,60 @@ class StudioGuideTests(unittest.TestCase):
         )
         self.assertEqual(opened["progress"]["marks"]["steps"], [1])
         self.assertEqual(opened["progress"]["revision"], third["revision"])
+
+    def test_guide_tabs_saving_together_keep_both_marks(self):
+        self._transcript()
+        guide = json.loads(
+            request(
+                self.port,
+                "/v1/offgrid/guides",
+                "POST",
+                {"file": "roof-vent-tutorial.txt"},
+            )[2]
+        )
+        barrier = threading.Barrier(2)
+
+        def save_together(session, marks):
+            barrier.wait(timeout=10)
+            return self._save_guide_progress(guide, session, 1, marks, {}, 0)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            saved = [
+                future.result(timeout=30)
+                for future in (
+                    pool.submit(save_together, "tab-a", {"steps": [0]}),
+                    pool.submit(save_together, "tab-b", {"steps": [1]}),
+                )
+            ]
+
+        by_revision = {item["revision"]: item for item in saved}
+        self.assertEqual(
+            set(by_revision),
+            {1, 2},
+            "the two saves must be serialized",
+        )
+        first, second = by_revision[1], by_revision[2]
+        self.assertEqual(len(first["marks"]["steps"]), 1)
+        self.assertIn(first["marks"]["steps"][0], (0, 1))
+        self.assertEqual(
+            second["marks"]["steps"],
+            [0, 1],
+            "the second save must merge the first tab's mark",
+        )
+        self.assertTrue(second["merged"])
+
+        opened = json.loads(
+            request(
+                self.port,
+                "/v1/offgrid/guides/content?path=" + guide["relative_path"],
+            )[2]
+        )
+        self.assertEqual(
+            opened["progress"]["marks"]["steps"],
+            [0, 1],
+            "neither tab's new mark is lost",
+        )
+        self.assertEqual(opened["progress"]["revision"], 2)
 
     def test_guide_marks_travel_to_a_fresh_workspace(self):
         self._transcript()

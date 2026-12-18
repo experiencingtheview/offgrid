@@ -162,7 +162,10 @@ async function startStudioServer() {
   const progress = new Map();
   const progressUpdated = new Map();
   const progressRevision = new Map();
+  const progressSession = new Map();
+  const progressPageRevision = new Map();
   let progressDelayMs = 0;
+  let progressFailures = 0;
   let guideGeneration = "gen-main";
   const marksFor = (path) => progress.get(path) || emptyMarks();
   const revisionFor = (path) => progressRevision.get(path) || 0;
@@ -227,6 +230,8 @@ async function startStudioServer() {
         progress.delete(GUIDE.relative_path);
         progressUpdated.delete(GUIDE.relative_path);
         progressRevision.delete(GUIDE.relative_path);
+        progressSession.delete(GUIDE.relative_path);
+        progressPageRevision.delete(GUIDE.relative_path);
         sendJson(response, { ...GUIDE, generation: guideGeneration });
         return;
       }
@@ -241,6 +246,16 @@ async function startStudioServer() {
           await new Promise((resolve) => setTimeout(resolve, progressDelayMs));
         }
         record.completedAt = Date.now();
+        if (progressFailures > 0) {
+          progressFailures -= 1;
+          record.status = 500;
+          sendJson(
+            response,
+            { error: { message: "progress save failed" } },
+            500,
+          );
+          return;
+        }
         const expected =
           body.path === GUIDE.relative_path
             ? GUIDE.sha256
@@ -265,6 +280,23 @@ async function startStudioServer() {
           );
           return;
         }
+        const pageSession = progressSession.get(body.path) || "";
+        const pageRevision = progressPageRevision.get(body.path) || 0;
+        if (
+          body.session &&
+          body.session === pageSession &&
+          Number(body.revision) <= pageRevision
+        ) {
+          record.status = 200;
+          sendJson(response, {
+            relative_path: body.path,
+            marks: marksFor(body.path),
+            revision: revisionFor(body.path),
+            merged: false,
+            updated_at: progressUpdated.get(body.path) || "",
+          });
+          return;
+        }
         const currentRevision = revisionFor(body.path);
         const baseRevision = Number(body.base_revision) || 0;
         const baseMarks =
@@ -276,6 +308,9 @@ async function startStudioServer() {
             ? mergeMarks(marksFor(body.path), baseMarks, body.marks)
             : body.marks;
         const marks = saveMarks(body.path, nextMarks, currentRevision + 1);
+        progressSession.set(body.path, body.session || "");
+        progressPageRevision.set(body.path, Number(body.revision) || 0);
+        record.status = 200;
         sendJson(response, {
           relative_path: body.path,
           marks,
@@ -385,6 +420,9 @@ async function startStudioServer() {
     },
     setProgressDelay(value) {
       progressDelayMs = value;
+    },
+    failNextProgress() {
+      progressFailures += 1;
     },
     close() {
       return new Promise((resolve) => server.close(resolve));
@@ -656,6 +694,149 @@ test(
 );
 
 test(
+  "Studio Guides keeps a fast uncheck after a delayed save",
+  { skip, timeout: BROWSER_TEST_TIMEOUT_MS },
+  async () => {
+    const studio = await startStudioServer();
+    let browser = null;
+    try {
+      browser = await startBrowser(browserPath);
+      const { cdp } = browser;
+      const { click, isVisible, setInput } = browserActions(cdp);
+
+      await cdp.send("Page.navigate", { url: studio.url });
+      await waitFor("the Studio page", () =>
+        evaluate(cdp, 'Boolean(document.querySelector("#offgrid-guides-toggle"))'),
+      );
+      await click("#offgrid-guides-toggle");
+      await waitFor("the Guides form", () => isVisible("#offgrid-guides-form"));
+      await setInput("#offgrid-guides-file", "roof-vent-tutorial.txt");
+      await click("#offgrid-guides-build");
+      await waitFor("the built checklist", () => isVisible("#offgrid-guides-result"));
+      await waitFor("the build button to become ready", () =>
+        evaluate(cdp, '!document.querySelector("#offgrid-guides-build").disabled'),
+      );
+
+      studio.seedProgress(GUIDE.relative_path, { steps: [1] });
+      studio.setProgressDelay(2000);
+      assert.equal(
+        await evaluate(
+          cdp,
+          `(() => {
+            const box = document.querySelector(
+              '#offgrid-guides-result input[data-guide-group="steps"][data-guide-index="0"]'
+            );
+            box.click();
+            return box.checked;
+          })()`,
+        ),
+        true,
+      );
+      await waitFor("the first delayed progress request", () =>
+        studio.requests.some(
+          (item) =>
+            item.path === "/v1/offgrid/guides/progress" &&
+            item.body &&
+            Array.isArray(item.body.marks.steps) &&
+            item.body.marks.steps.includes(0),
+        ),
+      );
+      const firstProgress = studio.requests.find(
+        (item) =>
+          item.path === "/v1/offgrid/guides/progress" &&
+          item.body &&
+          Array.isArray(item.body.marks.steps) &&
+          item.body.marks.steps.includes(0),
+      );
+      assert.equal(
+        firstProgress.completedAt,
+        undefined,
+        "the first save is still in flight",
+      );
+
+      assert.equal(
+        await evaluate(
+          cdp,
+          `(() => {
+            const box = document.querySelector(
+              '#offgrid-guides-result input[data-guide-group="steps"][data-guide-index="0"]'
+            );
+            box.click();
+            return box.checked;
+          })()`,
+        ),
+        false,
+      );
+
+      await waitFor("the uncheck save after the first response", () =>
+        studio.requests.some(
+          (item) =>
+            item.path === "/v1/offgrid/guides/progress" &&
+            item.body &&
+            Number(item.body.base_revision) >= 1 &&
+            Array.isArray(item.body.base_marks.steps) &&
+            item.body.base_marks.steps.includes(0) &&
+            item.body.base_marks.steps.includes(1) &&
+            Array.isArray(item.body.marks.steps) &&
+            item.body.marks.steps.length === 1 &&
+            item.body.marks.steps[0] === 1,
+        ),
+      );
+      await waitFor("the final unchecked local mark", () => {
+        const saved = studio.progress.get(GUIDE.relative_path);
+        return Boolean(
+          saved &&
+            Array.isArray(saved.steps) &&
+            saved.steps.length === 1 &&
+            saved.steps[0] === 1
+        );
+      });
+      await waitFor("the merged remote mark in the browser", () =>
+        evaluate(
+          cdp,
+          `document.querySelector(
+            '#offgrid-guides-result input[data-guide-group="steps"][data-guide-index="1"]'
+          ).checked`,
+        ),
+      );
+      const finalBoxes = await evaluate(
+        cdp,
+        `(() => ({
+          local: document.querySelector(
+            '#offgrid-guides-result input[data-guide-group="steps"][data-guide-index="0"]'
+          ).checked,
+          remote: document.querySelector(
+            '#offgrid-guides-result input[data-guide-group="steps"][data-guide-index="1"]'
+          ).checked,
+        }))()`,
+      );
+      assert.equal(finalBoxes.local, false, "the quick uncheck stays unchecked");
+      assert.equal(finalBoxes.remote, true, "the other tab's mark stays checked");
+      const progressRequests = studio.requests.filter(
+        (item) =>
+          item.path === "/v1/offgrid/guides/progress" && item.body,
+      );
+      const secondProgress = progressRequests.find(
+        (item) => Number(item.body.base_revision) >= 1,
+      );
+      assert.ok(secondProgress, "the second save uses the updated baseline");
+      assert.ok(
+        secondProgress.startedAt >= firstProgress.completedAt,
+        "the second save starts after the first response",
+      );
+      assert.deepEqual(secondProgress.body.base_marks.steps, [0, 1]);
+      assert.deepEqual(secondProgress.body.marks.steps, [1]);
+    } finally {
+      try {
+        if (browser) await browser.close();
+      } finally {
+        await studio.close();
+      }
+    }
+  },
+);
+
+test(
   "Studio Guides flushes the latest marks on page hide",
   { skip, timeout: BROWSER_TEST_TIMEOUT_MS },
   async () => {
@@ -722,6 +903,246 @@ test(
             saved.steps.includes(1)
         );
       });
+    } finally {
+      try {
+        if (browser) await browser.close();
+      } finally {
+        await studio.close();
+      }
+    }
+  },
+);
+
+test(
+  "Studio Guides keeps a fast uncheck when the page hides",
+  { skip, timeout: BROWSER_TEST_TIMEOUT_MS },
+  async () => {
+    const studio = await startStudioServer();
+    let browser = null;
+    try {
+      browser = await startBrowser(browserPath);
+      const { cdp } = browser;
+      const { click, isVisible, setInput } = browserActions(cdp);
+
+      await cdp.send("Page.navigate", { url: studio.url });
+      await waitFor("the Studio page", () =>
+        evaluate(cdp, 'Boolean(document.querySelector("#offgrid-guides-toggle"))'),
+      );
+      await click("#offgrid-guides-toggle");
+      await waitFor("the Guides form", () => isVisible("#offgrid-guides-form"));
+      await setInput("#offgrid-guides-file", "roof-vent-tutorial.txt");
+      await click("#offgrid-guides-build");
+      await waitFor("the built checklist", () => isVisible("#offgrid-guides-result"));
+      await waitFor("the build button to become ready", () =>
+        evaluate(cdp, '!document.querySelector("#offgrid-guides-build").disabled'),
+      );
+
+      studio.setProgressDelay(2000);
+      assert.equal(
+        await evaluate(
+          cdp,
+          `(() => {
+            const box = document.querySelector(
+              '#offgrid-guides-result input[data-guide-group="steps"][data-guide-index="0"]'
+            );
+            box.click();
+            return box.checked;
+          })()`,
+        ),
+        true,
+      );
+      await waitFor("the first delayed progress request", () =>
+        studio.requests.some(
+          (item) =>
+            item.path === "/v1/offgrid/guides/progress" &&
+            item.body &&
+            Array.isArray(item.body.marks.steps) &&
+            item.body.marks.steps.includes(0),
+        ),
+      );
+      const firstProgress = studio.requests.find(
+        (item) =>
+          item.path === "/v1/offgrid/guides/progress" &&
+          item.body &&
+          Array.isArray(item.body.marks.steps) &&
+          item.body.marks.steps.includes(0),
+      );
+      assert.equal(
+        firstProgress.completedAt,
+        undefined,
+        "the first save is still in flight",
+      );
+      assert.equal(
+        await evaluate(
+          cdp,
+          `(() => {
+            const box = document.querySelector(
+              '#offgrid-guides-result input[data-guide-group="steps"][data-guide-index="0"]'
+            );
+            box.click();
+            return box.checked;
+          })()`,
+        ),
+        false,
+      );
+      await evaluate(cdp, 'window.dispatchEvent(new Event("pagehide")); true');
+      await waitFor("the quick-uncheck flush", () =>
+        studio.requests.some(
+          (item) =>
+            item.path === "/v1/offgrid/guides/progress" &&
+            item.body &&
+            Number(item.body.revision) >= 2 &&
+            Array.isArray(item.body.base_marks.steps) &&
+            item.body.base_marks.steps.includes(0) &&
+            Array.isArray(item.body.marks.steps) &&
+            item.body.marks.steps.length === 0,
+        ),
+      );
+      const flushProgress = studio.requests.find(
+        (item) =>
+          item.path === "/v1/offgrid/guides/progress" &&
+          item.body &&
+          Number(item.body.revision) >= 2 &&
+          Array.isArray(item.body.base_marks.steps) &&
+          item.body.base_marks.steps.includes(0) &&
+          Array.isArray(item.body.marks.steps) &&
+          item.body.marks.steps.length === 0,
+      );
+      await waitFor("the first save response", () =>
+        Boolean(firstProgress.completedAt),
+      );
+      assert.ok(
+        flushProgress.startedAt < firstProgress.completedAt,
+        "the flush starts while the first save is in flight",
+      );
+      await waitFor("the final unchecked marks after page hide", () => {
+        const saved = studio.progress.get(GUIDE.relative_path);
+        return Boolean(
+          saved &&
+            Array.isArray(saved.steps) &&
+            saved.steps.length === 0
+        );
+      });
+      assert.equal(
+        await evaluate(
+          cdp,
+          `document.querySelector(
+            '#offgrid-guides-result input[data-guide-group="steps"][data-guide-index="0"]'
+          ).checked`,
+        ),
+        false,
+      );
+    } finally {
+      try {
+        if (browser) await browser.close();
+      } finally {
+        await studio.close();
+      }
+    }
+  },
+);
+
+test(
+  "Studio Guides sends a newer save after a failed save",
+  { skip, timeout: BROWSER_TEST_TIMEOUT_MS },
+  async () => {
+    const studio = await startStudioServer();
+    let browser = null;
+    try {
+      browser = await startBrowser(browserPath);
+      const { cdp } = browser;
+      const { click, isVisible, setInput } = browserActions(cdp);
+
+      await cdp.send("Page.navigate", { url: studio.url });
+      await waitFor("the Studio page", () =>
+        evaluate(cdp, 'Boolean(document.querySelector("#offgrid-guides-toggle"))'),
+      );
+      await click("#offgrid-guides-toggle");
+      await waitFor("the Guides form", () => isVisible("#offgrid-guides-form"));
+      await setInput("#offgrid-guides-file", "roof-vent-tutorial.txt");
+      await click("#offgrid-guides-build");
+      await waitFor("the built checklist", () => isVisible("#offgrid-guides-result"));
+      await waitFor("the build button to become ready", () =>
+        evaluate(cdp, '!document.querySelector("#offgrid-guides-build").disabled'),
+      );
+
+      studio.setProgressDelay(1500);
+      studio.failNextProgress();
+      assert.equal(
+        await evaluate(
+          cdp,
+          `(() => {
+            const box = document.querySelector(
+              '#offgrid-guides-result input[data-guide-group="steps"][data-guide-index="0"]'
+            );
+            box.click();
+            return box.checked;
+          })()`,
+        ),
+        true,
+      );
+      await waitFor("the first delayed progress request", () =>
+        studio.requests.some(
+          (item) =>
+            item.path === "/v1/offgrid/guides/progress" &&
+            item.body &&
+            Array.isArray(item.body.marks.steps) &&
+            item.body.marks.steps.includes(0),
+        ),
+      );
+      const firstProgress = studio.requests.find(
+        (item) =>
+          item.path === "/v1/offgrid/guides/progress" &&
+          item.body &&
+          Array.isArray(item.body.marks.steps) &&
+          item.body.marks.steps.includes(0),
+      );
+      assert.equal(
+        firstProgress.completedAt,
+        undefined,
+        "the first save is still in flight",
+      );
+      assert.equal(
+        await evaluate(
+          cdp,
+          `(() => {
+            const box = document.querySelector(
+              '#offgrid-guides-result input[data-guide-group="steps"][data-guide-index="1"]'
+            );
+            box.click();
+            return box.checked;
+          })()`,
+        ),
+        true,
+      );
+      await waitFor("the newer save after the failure", () =>
+        studio.requests.some(
+          (item) =>
+            item.path === "/v1/offgrid/guides/progress" &&
+            item.body &&
+            Number(item.body.revision) === 2 &&
+            Array.isArray(item.body.marks.steps) &&
+            item.body.marks.steps.includes(1),
+        ),
+      );
+      await waitFor("the newer marks to save", () => {
+        const saved = studio.progress.get(GUIDE.relative_path);
+        return Boolean(
+          saved &&
+            Array.isArray(saved.steps) &&
+            saved.steps.includes(0) &&
+            saved.steps.includes(1)
+        );
+      });
+      assert.equal(firstProgress.status, 500);
+      await waitFor("the newer marks in the browser", () =>
+        evaluate(
+          cdp,
+          `document.querySelector(
+            '#offgrid-guides-result input[data-guide-group="steps"][data-guide-index="1"]'
+          ).checked`,
+        ),
+      );
     } finally {
       try {
         if (browser) await browser.close();
