@@ -163,7 +163,13 @@ def collect() -> Tuple[List[Connection], str]:
     if shutil.which("ss"):
         try:
             completed = subprocess.run(
-                ["ss", "-tunap"], capture_output=True, text=True, timeout=8, check=False
+                ["ss", "-tunap"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=8,
+                check=False,
             )
             if completed.returncode == 0:
                 return parse_ss(completed.stdout), "ss"
@@ -172,7 +178,13 @@ def collect() -> Tuple[List[Connection], str]:
     if shutil.which("netstat"):
         try:
             completed = subprocess.run(
-                ["netstat", "-an"], capture_output=True, text=True, timeout=8, check=False
+                ["netstat", "-an"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=8,
+                check=False,
             )
             if completed.returncode == 0:
                 return parse_netstat(completed.stdout), "netstat"

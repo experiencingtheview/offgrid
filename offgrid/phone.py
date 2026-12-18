@@ -520,6 +520,8 @@ def ensure_phone_certificate(root: Path, address: str) -> Tuple[Path, Path]:
             ],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=30,
             check=False,
         )

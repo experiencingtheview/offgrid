@@ -390,6 +390,8 @@ def _git_head(repo: Path) -> str:
         ["git", "-C", str(repo), "rev-parse", "HEAD"],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
     )
     return completed.stdout.strip() if completed.returncode == 0 else ""
 

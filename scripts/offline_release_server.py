@@ -55,6 +55,8 @@ def _announce(notification: Notification, command: str = "", *, quiet: bool = Fa
             shlex.split(command),
             input=json.dumps(notification.as_dict(), ensure_ascii=True),
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=30,
             check=False,
             stdout=sys.stderr if quiet else None,

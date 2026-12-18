@@ -344,6 +344,8 @@ def wifi_address():
         output = subprocess.check_output(
             ["termux-wifi-connectioninfo"],
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=5,
             stderr=subprocess.DEVNULL,
         )
@@ -364,6 +366,8 @@ def interface_address():
         output = subprocess.check_output(
             ["ip", "-4", "addr", "show", "wlan0"],
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=5,
             stderr=subprocess.DEVNULL,
         )

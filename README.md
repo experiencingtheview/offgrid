@@ -1602,6 +1602,7 @@ Every stage is tolerant: a planner that returns prose, a reviewer that returns g
 
 ```console
 python3 -m unittest discover -s tests -t .   # full suite, no network, no model
+python3 scripts/run_tests_parallel.py --jobs 4  # same suite in balanced shards
 node --test ci-badge/worker.test.js          # badge worker freshness and publish tests
 python3 scripts/demo.py                      # full team run against a scripted model
 ```
@@ -1627,7 +1628,9 @@ The [Tests workflow](https://github.com/experiencingtheview/offgrid/actions/work
 runs on every push, pull request, manual dispatch, and once a week on a
 schedule. It checks:
 
-- the full suite on Python 3.9 (Ubuntu 22.04) and Python 3.12;
+- the full suite on Python 3.9, 3.10 and 3.12 (Ubuntu 22.04 and Windows) in
+  balanced parallel shards;
+- the private-data guard over tracked files and public ZIP archives;
 - the badge worker's tests — the staleness rule and the status publish endpoint — run on Node 24 with `node --test ci-badge/worker.test.js`;
 - a clean wheel install and the portable bundle it builds and runs;
 - installed-wheel smoke tests on Windows and macOS.
@@ -1635,7 +1638,7 @@ schedule. It checks:
 Run the same suite locally with:
 
 ```console
-python3 -m unittest discover -s tests -t .
+python3 scripts/run_tests_parallel.py --jobs 4
 ```
 
 It needs no network, model server, API key or GPU. The badge is served by a

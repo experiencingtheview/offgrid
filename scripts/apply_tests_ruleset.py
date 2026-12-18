@@ -44,6 +44,9 @@ REQUIRED_CHECKS = (
     "Full test suite (Python 3.9)",
     "Full test suite (Python 3.10)",
     "Full test suite (Python 3.12)",
+    "Full test suite on Windows (Python 3.9)",
+    "Full test suite on Windows (Python 3.10)",
+    "Full test suite on Windows (Python 3.12)",
     "RV hub tests, browser auth and nginx TLS proxy",
     "Installed wheel and portable bundle",
     "Portable release setup on ubuntu-latest",
@@ -63,6 +66,7 @@ REQUIRED_CHECKS = (
     "Pinned Windows runtime archive",
     "Portable download CPU benchmark",
     "Secret scanning",
+    "Private data guard",
 )
 REPOSITORY_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 GITHUB_HOSTS = {"github.com", "ssh.github.com"}
@@ -129,6 +133,8 @@ def repository_from_origin() -> str:
             ["git", "remote", "get-url", "origin"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=10,
         )
     except (OSError, subprocess.SubprocessError) as exc:

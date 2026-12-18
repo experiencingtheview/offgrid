@@ -84,6 +84,8 @@ def _openssl(data: bytes, passphrase: str, decrypt: bool) -> bytes:
             command,
             input=passphrase + "\n",
             text=True,
+            encoding="utf-8",
+            errors="replace",
             capture_output=True,
             timeout=300,
             check=False,

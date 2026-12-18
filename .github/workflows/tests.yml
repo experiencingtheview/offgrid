@@ -39,8 +39,8 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Run all tests
-        run: python3 -m unittest discover -s tests -t .
+      - name: Run all tests in parallel shards
+        run: python3 scripts/run_tests_parallel.py --jobs 4
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
@@ -56,6 +56,30 @@ jobs:
         run: node tests/offgrid_peers_panel.mjs
       - name: Run the badge worker tests
         run: node --test ci-badge/worker.test.js
+
+  windows_test:
+    name: Full test suite on Windows (Python ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - python-version: "3.9"
+            os: windows-2022
+          - python-version: "3.10"
+            os: windows-latest
+          - python-version: "3.12"
+            os: windows-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Run all tests in parallel shards
+        run: python scripts/run_tests_parallel.py --jobs 4
 
   rv-hub:
     name: RV hub tests, browser auth and nginx TLS proxy
@@ -917,10 +941,26 @@ jobs:
       - name: Scan the full history for secrets
         run: gitleaks git . --config .gitleaks.toml --redact --no-banner --exit-code 1
 
+  private-data-guard:
+    name: Private data guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Scan tracked files and public archives for private data
+        env:
+          OFFGRID_PRIVATE_TERMS: ${{ secrets.OFFGRID_PRIVATE_TERMS }}
+        run: python3 scripts/private_data_guard.py
+
   badge:
     name: Publish public CI status
     if: always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-    needs: [test, rv-hub, package, windows_runtime_archive, portable_easy_bootstrap, platform-smoke, macos_tree_digest, windows_tree_digest, windows_process_times, windows_desktop, macos_desktop, linux_desktop, windows_launcher, windows_launcher_no_python, windows_easy_bootstrap, portable_download_benchmark, secret-scan]
+    needs: [test, windows_test, rv-hub, package, windows_runtime_archive, portable_easy_bootstrap, platform-smoke, macos_tree_digest, windows_tree_digest, windows_process_times, windows_desktop, macos_desktop, linux_desktop, windows_launcher, windows_launcher_no_python, windows_easy_bootstrap, portable_download_benchmark, secret-scan, private-data-guard]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -945,9 +985,11 @@ jobs:
           WINDOWS_RUNTIME_ARCHIVE_RESULT: ${{ needs.windows_runtime_archive.result }}
           WINDOWS_EASY_RESULT: ${{ needs.windows_easy_bootstrap.result }}
           PORTABLE_DOWNLOAD_BENCHMARK_RESULT: ${{ needs.portable_download_benchmark.result }}
+          WINDOWS_TEST_RESULT: ${{ needs.windows_test.result }}
           SECRET_SCAN_RESULT: ${{ needs.secret-scan.result }}
+          PRIVATE_DATA_GUARD_RESULT: ${{ needs.private-data-guard.result }}
         run: |
-          if [ "$TEST_RESULT" = "success" ] && [ "$RV_HUB_RESULT" = "success" ] && [ "$PACKAGE_RESULT" = "success" ] && [ "$PORTABLE_EASY_RESULT" = "success" ] && [ "$PLATFORM_RESULT" = "success" ] && [ "$MACOS_TREE_DIGEST_RESULT" = "success" ] && [ "$WINDOWS_TREE_DIGEST_RESULT" = "success" ] && [ "$WINDOWS_PROCESS_TIMES_RESULT" = "success" ] && [ "$WINDOWS_DESKTOP_RESULT" = "success" ] && [ "$MACOS_DESKTOP_RESULT" = "success" ] && [ "$LINUX_DESKTOP_RESULT" = "success" ] && [ "$WINDOWS_LAUNCHER_RESULT" = "success" ] && [ "$WINDOWS_NO_PYTHON_RESULT" = "success" ] && [ "$WINDOWS_RUNTIME_ARCHIVE_RESULT" = "success" ] && [ "$WINDOWS_EASY_RESULT" = "success" ] && [ "$PORTABLE_DOWNLOAD_BENCHMARK_RESULT" = "success" ] && [ "$SECRET_SCAN_RESULT" = "success" ]; then
+          if [ "$TEST_RESULT" = "success" ] && [ "$WINDOWS_TEST_RESULT" = "success" ] && [ "$RV_HUB_RESULT" = "success" ] && [ "$PACKAGE_RESULT" = "success" ] && [ "$PORTABLE_EASY_RESULT" = "success" ] && [ "$PLATFORM_RESULT" = "success" ] && [ "$MACOS_TREE_DIGEST_RESULT" = "success" ] && [ "$WINDOWS_TREE_DIGEST_RESULT" = "success" ] && [ "$WINDOWS_PROCESS_TIMES_RESULT" = "success" ] && [ "$WINDOWS_DESKTOP_RESULT" = "success" ] && [ "$MACOS_DESKTOP_RESULT" = "success" ] && [ "$LINUX_DESKTOP_RESULT" = "success" ] && [ "$WINDOWS_LAUNCHER_RESULT" = "success" ] && [ "$WINDOWS_NO_PYTHON_RESULT" = "success" ] && [ "$WINDOWS_RUNTIME_ARCHIVE_RESULT" = "success" ] && [ "$WINDOWS_EASY_RESULT" = "success" ] && [ "$PORTABLE_DOWNLOAD_BENCHMARK_RESULT" = "success" ] && [ "$SECRET_SCAN_RESULT" = "success" ] && [ "$PRIVATE_DATA_GUARD_RESULT" = "success" ]; then
             result=passing
           else
             result=failing

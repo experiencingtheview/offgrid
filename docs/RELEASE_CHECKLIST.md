@@ -80,6 +80,8 @@ and result; do not mark a model tested because its dry-run planned correctly.
 - [ ] Fleet `serve` prints the cleartext-HTTP warning.
 - [ ] A wheel install built bundle is tested; no missing data files.
 - [ ] No secrets in the diff or artifacts. Check `git diff` and the built zip.
+- [ ] `python3 scripts/private_data_guard.py` is clean, with
+  `OFFGRID_PRIVATE_TERMS` set from the private deny-list when available.
 
 ## Required Tests checks and branch protection
 
@@ -113,6 +115,9 @@ The required contexts are:
 - `Full test suite (Python 3.9)`
 - `Full test suite (Python 3.10)`
 - `Full test suite (Python 3.12)`
+- `Full test suite on Windows (Python 3.9)`
+- `Full test suite on Windows (Python 3.10)`
+- `Full test suite on Windows (Python 3.12)`
 - `RV hub tests, browser auth and nginx TLS proxy`
 - `Installed wheel and portable bundle`
 - `Portable release setup on ubuntu-latest`
@@ -132,6 +137,7 @@ The required contexts are:
 - `Pinned Windows runtime archive`
 - `Portable download CPU benchmark`
 - `Secret scanning`
+- `Private data guard`
 
 `Publish public CI status` is deliberately excluded: it is skipped on pull
 requests, so it cannot report a useful pull-request result. The ruleset also

@@ -2595,6 +2595,8 @@ def _process_start(pid: int) -> Optional[str]:
                 ["ps", "-o", "lstart=", "-p", str(pid)],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=2,
                 check=False,
             )
@@ -3660,6 +3662,8 @@ def _run_health_command(command: list, root: Path) -> None:
             env=environment,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=HEALTH_TIMEOUT,
             check=False,
         )

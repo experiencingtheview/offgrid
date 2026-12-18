@@ -10,6 +10,7 @@ and the change is discussed first.
 git clone https://github.com/experiencingtheview/offgrid.git
 cd offgrid
 python3 -m unittest discover -s tests -t .
+python3 scripts/run_tests_parallel.py --jobs 4
 python3 scripts/demo.py
 ```
 
@@ -18,7 +19,8 @@ tests use a scripted OpenAI-compatible server on localhost.
 
 ## What to check before opening a pull request
 
-- `python3 -m unittest discover -s tests -t .` passes on Python 3.9, 3.10 and
+- `python3 -m unittest discover -s tests -t .` and
+  `python3 scripts/run_tests_parallel.py --jobs 4` pass on Python 3.9, 3.10 and
   3.12 (CI covers all three).
 - New behavior has a focused test. Security and permission changes need a test
   that would fail without the fix.

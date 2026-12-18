@@ -123,6 +123,7 @@ OffGrid is designed around these boundaries:
 
 ```console
 python3 -m unittest discover -s tests -t .
+python3 scripts/private_data_guard.py
 python3 -m offgrid demo --no-color
 python3 -m offgrid security review
 ```

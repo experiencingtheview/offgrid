@@ -9,7 +9,22 @@ Run the Python suite from the repository root:
 
 ```console
 python3 -m unittest discover -s tests -t .
+python3 scripts/run_tests_parallel.py --jobs 4   # balanced parallel shards
 ```
+
+The parallel runner uses the same unittest loader with no extra dependency and
+stops with a non-zero status when any shard fails. CI runs it on Python 3.9,
+3.10 and 3.12 on Ubuntu and Windows.
+
+Check private data before a push:
+
+```console
+python3 scripts/private_data_guard.py
+```
+
+The guard scans tracked text files and public ZIP archives for local account
+paths. Set `OFFGRID_PRIVATE_TERMS` (or `OFFGRID_PRIVATE_TERMS_FILE`) to add a
+private deny-list; matched values are never printed.
 
 Run the badge worker tests with Node 24:
 

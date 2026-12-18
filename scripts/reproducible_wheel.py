@@ -109,6 +109,8 @@ def commit_epoch(repo: Path, revision: str = "HEAD") -> int:
             command,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             stdin=subprocess.DEVNULL,
         )
     except OSError as exc:
@@ -216,6 +218,8 @@ def _run(command: Sequence[str], *, cwd: Path, env: Dict[str, str], label: str) 
             env=env,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             stdin=subprocess.DEVNULL,
         )
     except OSError as exc:

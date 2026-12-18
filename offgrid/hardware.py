@@ -38,6 +38,8 @@ def _run(argv: List[str], timeout: int = 3) -> str:
             argv,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout,
             check=False,
         )

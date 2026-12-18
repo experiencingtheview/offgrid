@@ -106,6 +106,8 @@ def commit_epoch(repo: Path, revision: str = "HEAD") -> int:
             command,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             stdin=subprocess.DEVNULL,
         )
     except OSError as exc:
@@ -181,6 +183,8 @@ def build_once(
         env=_build_environment(repo, epoch, isolated_tmp),
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         stdin=subprocess.DEVNULL,
     )
     if completed.returncode != 0:

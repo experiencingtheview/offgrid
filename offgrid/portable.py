@@ -742,7 +742,12 @@ def is_mount_point(path: Path) -> bool:
 def _run_filesystem_command(args: Sequence[str]) -> str:
     try:
         proc = subprocess.run(
-            list(args), capture_output=True, text=True, timeout=10
+            list(args),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
         )
     except (OSError, subprocess.SubprocessError):
         return ""

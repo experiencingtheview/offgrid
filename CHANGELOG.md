@@ -6,6 +6,18 @@ All notable changes to OffGrid are recorded here.
 
 ### Added
 
+- The private-data guard scans tracked files and public ZIP archives for
+  local account paths and an optional private deny-list supplied through the
+  `OFFGRID_PRIVATE_TERMS` secret. It never prints a matched value. The Tests
+  workflow runs it as a required check.
+
+### Changed
+
+- The full test suite runs in balanced parallel shards on Ubuntu and Windows,
+  and Windows CI now runs Python 3.9, 3.10 and 3.12.
+- Subprocess output in the shipped code and scripts is decoded as UTF-8 with
+  replacement instead of the Windows system code page.
+
 - Guide check marks now save in a small `<guide>.progress.json` file beside
   the Markdown. They survive a browser reset and move with the guide to another
   device. A saved Markdown guide opens as an interactive checklist without a
