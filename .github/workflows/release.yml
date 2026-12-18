@@ -105,6 +105,13 @@ jobs:
             --repo . \
             --expected-zip dist/offgrid-portable.zip
 
+      - name: Repackage the portable ZIP with deflate for the site limit
+        run: |
+          python3 scripts/repackage_portable.py \
+            dist/offgrid-portable.zip \
+            dist/offgrid-portable-deflated.zip
+          mv dist/offgrid-portable-deflated.zip dist/offgrid-portable.zip
+
       - name: Sign the release manifest
         env:
           OFFGRID_RELEASE_KEY: ${{ secrets.OFFGRID_RELEASE_KEY }}

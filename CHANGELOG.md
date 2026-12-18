@@ -414,6 +414,9 @@ All notable changes to OffGrid are recorded here.
 
 ### Fixed
 
+- The release workflow repackages the reproducible stored portable ZIP with
+  deflate before signing, so the published asset and the site bundle are the
+  same file and fit the 10 MiB site upload limit.
 - The Termux watchpet script again uses its documented
   `scripts/termux_watchpet.sh` path, so the launcher tests and docs match.
 - Secret-scan allowlists now name the rewritten commits that contain only the

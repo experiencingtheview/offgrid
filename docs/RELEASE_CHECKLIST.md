@@ -299,7 +299,7 @@ not deploy the site; that remains a separate review decision.
    `/offgrid-portable-<sha256>.zip`, and checks that the file's cache is
    bounded. It requires the stable and artifact HEAD responses to succeed.
    HEAD is an availability check: the checker then always downloads and hashes
-   the 5.1 MB ZIP against the signed digest and size. A size mismatch fails. A
+   the 5.3 MiB ZIP against the signed digest and size. A size mismatch fails. A
    staged bundle missing `artifact_size` is rejected before production is
    contacted. It exits non-zero on the first mismatch.
 

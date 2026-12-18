@@ -435,6 +435,107 @@ def _write_bundle_zip(
             )
 
 
+def repackage_bundle(
+    source: Path,
+    destination: Path,
+    force: bool = False,
+) -> Path:
+    """Rewrite a portable ZIP with deflate while preserving its entries.
+
+    The portable builder stores members uncompressed so its output is byte
+    identical across Python and zlib versions.  The site uploader limits a
+    bundle to 10 MiB, so the release copies the same entries here with deflate
+    before signing.  Names, order, modes, timestamps and the install manifest
+    stay unchanged; only the compression method changes.
+    """
+    source = Path(source).expanduser()
+    destination = Path(destination).expanduser()
+    if not source.is_file():
+        raise PortableError(f"portable ZIP does not exist: {source}")
+    if destination.exists() and not force:
+        raise PortableError(f"{destination} already exists; pass --force to replace it")
+    if destination.resolve() == source.resolve() and not force:
+        raise PortableError("destination must differ from the source without --force")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    source_report = install_manifest.verify_zip(source)
+    if not source_report.ok:
+        raise PortableError(
+            "source portable ZIP did not verify: "
+            + "; ".join(source_report.errors)
+        )
+    fd, temporary_name = tempfile.mkstemp(
+        prefix="offgrid-deflate-", suffix=".zip", dir=str(destination.parent)
+    )
+    os.close(fd)
+    temporary = Path(temporary_name)
+    try:
+        with zipfile.ZipFile(source) as archive:
+            with zipfile.ZipFile(
+                temporary,
+                "w",
+                compression=zipfile.ZIP_DEFLATED,
+                compresslevel=9,
+            ) as output:
+                output.comment = archive.comment
+                for member in archive.infolist():
+                    info = zipfile.ZipInfo(
+                        member.filename, date_time=member.date_time
+                    )
+                    info.compress_type = zipfile.ZIP_DEFLATED
+                    info.create_system = member.create_system
+                    info.create_version = member.create_version
+                    info.extract_version = member.extract_version
+                    info.external_attr = member.external_attr
+                    info.internal_attr = member.internal_attr
+                    info.extra = member.extra
+                    info.comment = member.comment
+                    data = b"" if member.is_dir() else archive.read(member)
+                    output.writestr(
+                        info,
+                        data,
+                        compress_type=zipfile.ZIP_DEFLATED,
+                        compresslevel=9,
+                    )
+        with zipfile.ZipFile(source) as original, zipfile.ZipFile(
+            temporary
+        ) as repacked:
+            before = original.infolist()
+            after = repacked.infolist()
+            if [info.filename for info in before] != [
+                info.filename for info in after
+            ]:
+                raise PortableError("repackaging changed the ZIP member list")
+            for old, new in zip(before, after):
+                if (
+                    old.date_time != new.date_time
+                    or old.external_attr != new.external_attr
+                    or old.create_system != new.create_system
+                ):
+                    raise PortableError(
+                        f"repackaging changed metadata for {old.filename}"
+                    )
+                if old.is_dir() != new.is_dir():
+                    raise PortableError(
+                        f"repackaging changed entry type for {old.filename}"
+                    )
+        report = install_manifest.verify_zip(temporary)
+        if not report.ok:
+            raise PortableError(
+                "repackaged portable ZIP did not verify: "
+                + "; ".join(report.errors)
+            )
+        if destination.exists():
+            destination.unlink()
+        os.replace(temporary, destination)
+    except (OSError, zipfile.BadZipFile) as exc:
+        temporary.unlink(missing_ok=True)
+        raise PortableError(f"could not repackage {source}: {exc}") from exc
+    except Exception:
+        temporary.unlink(missing_ok=True)
+        raise
+    return destination
+
+
 def build_bundle(
     destination: Path,
     source: Optional[Path] = None,

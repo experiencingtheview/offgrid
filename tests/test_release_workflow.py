@@ -61,6 +61,22 @@ class ReleaseWorkflowTests(unittest.TestCase):
             self.workflow.index("offgrid.cli distribute"),
         )
         self.assertLess(
+            self.workflow.index("scripts/reproducible_portable.py"),
+            self.workflow.index("scripts/repackage_portable.py"),
+        )
+        self.assertLess(
+            self.workflow.index("scripts/repackage_portable.py"),
+            self.workflow.index("scripts/sign_release.py"),
+        )
+
+    def test_the_signed_asset_is_deflated_before_signing(self):
+        self.assertIn("scripts/repackage_portable.py", self.workflow)
+        self.assertIn("dist/offgrid-portable-deflated.zip", self.workflow)
+        self.assertIn(
+            "mv dist/offgrid-portable-deflated.zip dist/offgrid-portable.zip",
+            self.workflow,
+        )
+        self.assertLess(
             self.workflow.index("--expected-zip dist/offgrid-portable.zip"),
             self.workflow.index("scripts/sign_release.py"),
         )

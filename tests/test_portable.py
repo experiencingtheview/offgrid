@@ -246,6 +246,42 @@ class PortableReproducibilityTests(unittest.TestCase):
                         info.filename,
                     )
 
+    def test_repackage_deflates_members_without_changing_manifest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            original, _ = portable.build_distribution(root / "stored.zip")
+            repacked = portable.repackage_bundle(
+                original, root / "deflated.zip"
+            )
+            self.assertLessEqual(
+                repacked.stat().st_size, original.stat().st_size
+            )
+            self.assertTrue(install_manifest.verify_zip(repacked).ok)
+            with zipfile.ZipFile(original) as before, zipfile.ZipFile(
+                repacked
+            ) as after:
+                self.assertEqual(
+                    before.namelist(), after.namelist()
+                )
+                manifest_name = (
+                    f"{portable.BUNDLE_PREFIX}/"
+                    f"{install_manifest.MANIFEST_NAME}"
+                )
+                self.assertEqual(
+                    before.read(manifest_name), after.read(manifest_name)
+                )
+                for old, new in zip(
+                    before.infolist(), after.infolist()
+                ):
+                    self.assertEqual(old.date_time, new.date_time)
+                    self.assertEqual(
+                        old.external_attr, new.external_attr
+                    )
+                    self.assertEqual(old.create_system, new.create_system)
+                    self.assertEqual(
+                        new.compress_type, zipfile.ZIP_DEFLATED
+                    )
+
     def test_invalid_source_date_epoch_fails_before_building(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
