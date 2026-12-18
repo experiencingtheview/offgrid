@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import json
 import os
-import pty
 import select
 import tempfile
 import threading
 import unittest
 from pathlib import Path
+
+try:
+    import pty
+except ImportError:  # pragma: no cover - Windows has no POSIX pty module
+    pty = None
 
 from offgrid.agents import ALL_TOOLS, READ_TOOLS
 from offgrid.config import Config

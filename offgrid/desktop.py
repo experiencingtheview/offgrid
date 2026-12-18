@@ -247,6 +247,7 @@ def _powershell() -> str:
 
 POWERSHELL_SCRIPT = """\
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()
 $shell = New-Object -ComObject WScript.Shell
 $shortcut = $shell.CreateShortcut($env:OFFGRID_SHORTCUT_PATH)
 $shortcut.TargetPath = $env:OFFGRID_SHORTCUT_TARGET
@@ -277,6 +278,8 @@ def _write_windows(path: Path, launch: _Launch) -> None:
             env=environment,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=60,
         )
     except (OSError, subprocess.SubprocessError) as exc:

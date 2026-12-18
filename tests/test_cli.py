@@ -52,12 +52,11 @@ class CliTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
-
-    def tearDown(self):
-        self.tmp.cleanup()
+        self.addCleanup(self.tmp.cleanup)
 
     def run_cli(self, *args, timeout=90, input_text=None, env_extra=None):
         env = dict(os.environ)
+        env.pop("PYTHONIOENCODING", None)
         env["PYTHONPATH"] = str(REPO_ROOT)
         env["NO_COLOR"] = "1"
         if env_extra:
@@ -67,6 +66,7 @@ class CliTests(unittest.TestCase):
             "env": env,
             "capture_output": True,
             "text": True,
+            "errors": "replace",
             "timeout": timeout,
         }
         if input_text is None:
@@ -266,8 +266,9 @@ class CliTests(unittest.TestCase):
         self.assertEqual(len(list(runs.glob("*.json"))), 1)
 
     def test_training_diagnose_test_timeout_override_stops_slow_command(self):
-        command = shlex.join(
-            [sys.executable, "-c", "import time; time.sleep(5)"]
+        parts = [sys.executable, "-c", "import time; time.sleep(5)"]
+        command = (
+            subprocess.list2cmdline(parts) if os.name == "nt" else shlex.join(parts)
         )
         proc = self.run_cli(
             "training",
@@ -665,6 +666,7 @@ class CliTests(unittest.TestCase):
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
         env = dict(os.environ)
+        env.pop("PYTHONIOENCODING", None)
         env["PYTHONPATH"] = str(REPO_ROOT)
         env["NO_COLOR"] = "1"
         env["PYTHONUNBUFFERED"] = "1"
@@ -688,6 +690,7 @@ class CliTests(unittest.TestCase):
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            errors="replace",
         )
         try:
             deadline = time.time() + 20

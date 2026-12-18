@@ -200,6 +200,8 @@ def guard(path: Path, workspace: Optional[Path] = None) -> Path:
         raise VaultError(f"no such file or directory: {path}") from None
     if path.is_symlink():
         raise VaultError("refusing a symlink; encrypt the real file instead")
+    if resolved.parent == resolved:
+        raise VaultError(f"refusing to encrypt a system location: {resolved}")
     text = str(resolved).lower().rstrip("\\/") or "/"
     if str(resolved) in PROTECTED_PATHS or text in PROTECTED_PATHS or text in PROTECTED_WINDOWS:
         raise VaultError(f"refusing to encrypt a system location: {resolved}")

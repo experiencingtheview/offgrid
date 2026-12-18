@@ -1089,6 +1089,20 @@ def _stop_test_process(proc: subprocess.Popen) -> None:
             return
         except OSError:
             pass
+    if os.name == "nt":
+        # shell=True makes proc the command shell, not the test process.
+        # Kill the whole tree so a timed-out test does not keep running and
+        # holding its output pipe open.
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
     try:
         proc.kill()
     except OSError:

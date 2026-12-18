@@ -105,7 +105,8 @@ class ManifestBuildTests(unittest.TestCase):
             self.assertFalse(
                 any(path.startswith(("runtime/", ".offgrid-install/")) for path in files)
             )
-            self.assertTrue(files["OffGrid.sh"]["executable"])
+            executable = "OffGrid.bat" if os.name == "nt" else "OffGrid.sh"
+            self.assertTrue(files[executable]["executable"])
 
             state = {entry["path"]: entry for entry in manifest["user_state"]}
             self.assertEqual(state["config.json"]["kind"], "config")

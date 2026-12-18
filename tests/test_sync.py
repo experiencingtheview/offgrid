@@ -117,9 +117,11 @@ class CliTests(unittest.TestCase):
                 )
             self.assertEqual(code, 0)
             imported = MemoryStore(Path(other) / ".offgrid" / "memory.db")
-            self.addCleanup(imported.close)
-            self.assertEqual(imported.all(), [])
-            self.assertEqual(len(imported.pending()), 1)
+            try:
+                self.assertEqual(imported.all(), [])
+                self.assertEqual(len(imported.pending()), 1)
+            finally:
+                imported.close()
 
     def test_status_reports_managed_peer_file_and_validation(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -516,11 +518,11 @@ class ImportTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
+        self.addCleanup(self.tmp.cleanup)
         self.store = MemoryStore(self.root / ".offgrid" / "memory.db")
 
     def tearDown(self):
         self.store.close()
-        self.tmp.cleanup()
 
     def test_remote_lessons_are_pending_not_used(self):
         counts = self.store.import_sync(
@@ -620,6 +622,7 @@ class ServerTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
+        self.addCleanup(self.tmp.cleanup)
         self.server_store = MemoryStore(self.root / "server" / "memory.db")
         self.server_store.remember(
             "The verified build command is make test.", kind="repo", confidence=0.9
@@ -640,7 +643,6 @@ class ServerTests(unittest.TestCase):
     def tearDown(self):
         self.server.stop()
         self.server_store.close()
-        self.tmp.cleanup()
 
     def test_info_is_public_but_does_not_leak_the_token(self):
         status, info = get_json(self.base + INFO_PATH)

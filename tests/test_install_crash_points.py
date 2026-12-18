@@ -21,25 +21,22 @@ from unittest.mock import patch
 from offgrid import install_manifest, install_transaction
 
 
+def _write_lf(path: Path, text: str) -> None:
+    """Write fixture text without Windows newline translation."""
+    path.write_bytes(text.encode("utf-8"))
+
+
 def make_bundle(root, *, marker):
     bundle = root / "offgrid"
     (bundle / "offgrid").mkdir(parents=True)
-    (bundle / "offgrid" / "__init__.py").write_text(
-        '__version__ = "0.1.0"\n', encoding="utf-8"
-    )
-    (bundle / "offgrid" / "cli.py").write_text(
-        f"# source {marker}\n", encoding="utf-8"
-    )
-    (bundle / "offgrid" / "__main__.py").write_text(
-        "print('offgrid 0.1.0')\n", encoding="utf-8"
-    )
+    _write_lf(bundle / "offgrid" / "__init__.py", '__version__ = "0.1.0"\n')
+    _write_lf(bundle / "offgrid" / "cli.py", f"# source {marker}\n")
+    _write_lf(bundle / "offgrid" / "__main__.py", "print('offgrid 0.1.0')\n")
     (bundle / "launch").mkdir()
-    (bundle / "launch" / "offgrid.sh").write_text(
-        "#!/bin/sh\n", encoding="utf-8"
-    )
+    _write_lf(bundle / "launch" / "offgrid.sh", "#!/bin/sh\n")
     for launcher in ("OffGrid.sh", "OffGrid.command", "OffGrid.bat"):
-        (bundle / launcher).write_text("#!/bin/sh\n", encoding="utf-8")
-    (bundle / "config.json").write_text('{"offline": true}\n', encoding="utf-8")
+        _write_lf(bundle / launcher, "#!/bin/sh\n")
+    _write_lf(bundle / "config.json", '{"offline": true}\n')
     manifest = install_manifest.build_manifest(
         bundle, artifact_kind="full", platform="any"
     )
@@ -51,16 +48,10 @@ def make_pyz(root, *, marker):
     source = root / "pyz-source"
     package = source / "offgrid"
     package.mkdir(parents=True)
-    (package / "__init__.py").write_text(
-        '__version__ = "0.1.0"\n', encoding="utf-8"
-    )
-    (package / "cli.py").write_text(f"# source {marker}\n", encoding="utf-8")
-    (package / "__main__.py").write_text(
-        "print('offgrid 0.1.0')\n", encoding="utf-8"
-    )
-    (source / "__main__.py").write_text(
-        "print('offgrid 0.1.0')\n", encoding="utf-8"
-    )
+    _write_lf(package / "__init__.py", '__version__ = "0.1.0"\n')
+    _write_lf(package / "cli.py", f"# source {marker}\n")
+    _write_lf(package / "__main__.py", "print('offgrid 0.1.0')\n")
+    _write_lf(source / "__main__.py", "print('offgrid 0.1.0')\n")
     pyz = root / f"{marker}.pyz"
     zipapp.create_archive(source, target=pyz)
     return pyz
@@ -148,7 +139,7 @@ class InstallCrashPointTests(unittest.TestCase):
                 raise KeyboardInterrupt("simulated crash after retention pass")
             return result
 
-        real_replace = os.replace
+        real_replace = install_transaction._replace_path
         replace_triggered = False
 
         def replace_writer(source, target, *args, **kwargs):
@@ -190,7 +181,7 @@ class InstallCrashPointTests(unittest.TestCase):
             if replace is not None:
                 stack.enter_context(
                     patch.object(
-                        install_transaction.os, "replace", new=replace_writer
+                        install_transaction, "_replace_path", new=replace_writer
                     )
                 )
             with self.assertRaises(install_transaction.InstallError):
@@ -495,15 +486,15 @@ class InstallCrashPointTests(unittest.TestCase):
 
     def test_recovery_restart_after_replace_crash(self):
         paths, destination = self._prepare_swap_recovery("recovery-replace")
-        real_replace = install_transaction.os.replace
+        real_replace = install_transaction._replace_path
 
         def crash_after_replace(source, target):
             real_replace(source, target)
             raise KeyboardInterrupt("simulated death during recovery")
 
         with patch.object(
-            install_transaction.os,
-            "replace",
+            install_transaction,
+            "_replace_path",
             side_effect=crash_after_replace,
         ):
             with self.assertRaises(KeyboardInterrupt):
@@ -754,7 +745,7 @@ class InstallCrashPointTests(unittest.TestCase):
         paths, destination = self._prepare_file_swap_recovery(
             "pyz-recovery-replace"
         )
-        real_replace = install_transaction.os.replace
+        real_replace = install_transaction._replace_path
 
         def crash_after_replace(source, target, *args, **kwargs):
             result = real_replace(source, target, *args, **kwargs)
@@ -763,8 +754,8 @@ class InstallCrashPointTests(unittest.TestCase):
             return result
 
         with patch.object(
-            install_transaction.os,
-            "replace",
+            install_transaction,
+            "_replace_path",
             side_effect=crash_after_replace,
         ):
             with self.assertRaises(KeyboardInterrupt):

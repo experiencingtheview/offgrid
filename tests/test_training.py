@@ -582,10 +582,13 @@ class TrainingSuiteTests(unittest.TestCase):
         memory = self.root / ".offgrid" / "memory.db"
         import sqlite3
 
-        with sqlite3.connect(str(memory)) as db:
+        db = sqlite3.connect(str(memory))
+        try:
             rows = db.execute(
                 "SELECT status, text FROM memories WHERE text LIKE '%syntax%'"
             ).fetchall()
+        finally:
+            db.close()
         self.assertTrue(rows)
         self.assertTrue(all(row[0] == "pending" for row in rows))
 
@@ -866,6 +869,7 @@ class TrainingSuiteTests(unittest.TestCase):
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
                 text=True,
+                errors="replace",
             )
             process.wait(timeout=10)
             output = result.read_text(encoding="utf-8") if result.is_file() else ""

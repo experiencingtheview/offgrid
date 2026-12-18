@@ -98,7 +98,7 @@ class Workspace:
 
     def rel(self, path: Path) -> str:
         try:
-            return str(path.resolve().relative_to(self.root))
+            return path.resolve().relative_to(self.root).as_posix()
         except ValueError:
             return str(path)
 
@@ -125,10 +125,8 @@ class Workspace:
         data = resolved.read_bytes()
         if b"\x00" in data[:4096]:
             raise WorkspaceError(f"binary file, refusing to read as text: {path}")
-        try:
-            return data.decode("utf-8")
-        except UnicodeDecodeError:
-            return data.decode("utf-8", errors="replace")
+        text = data.decode("utf-8", errors="replace")
+        return text.replace("\r\n", "\n").replace("\r", "\n")
 
     def read_lines(self, path: str, offset: int = 1, limit: int = 400) -> Tuple[str, int]:
         """Return (windowed numbered text, total line count)."""
@@ -160,7 +158,7 @@ class Workspace:
         self.record(rel_path)
         existed = resolved.is_file()
         resolved.parent.mkdir(parents=True, exist_ok=True)
-        resolved.write_text(content, encoding="utf-8")
+        resolved.write_bytes(content.encode("utf-8"))
         if rel_path in self.deleted:
             self.deleted.remove(rel_path)
         lines = content.count("\n") + (1 if content else 0)

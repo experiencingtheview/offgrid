@@ -619,6 +619,7 @@ class ToolBox:
                 env=env,
                 capture_output=True,
                 text=True,
+                errors="replace",
                 timeout=seconds,
                 stdin=subprocess.DEVNULL,
             )
@@ -758,6 +759,7 @@ class ToolBox:
                 cwd=str(self.ws.root),
                 capture_output=True,
                 text=True,
+                errors="replace",
                 timeout=60,
                 stdin=subprocess.DEVNULL,
             )

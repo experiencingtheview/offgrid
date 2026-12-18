@@ -16,7 +16,10 @@ from offgrid.cli import main
 
 def set_age(path: Path, days: float, now: float) -> None:
     stamp = now - days * 86400.0
-    os.utime(path, (stamp, stamp), follow_symlinks=False)
+    try:
+        os.utime(path, (stamp, stamp), follow_symlinks=False)
+    except NotImplementedError:
+        os.utime(path, (stamp, stamp))
 
 
 def snapshot(root: Path):

@@ -391,6 +391,7 @@ class TermuxEngineTests(unittest.TestCase):
                 lock.path, root / "home" / ".offgrid" / ".offgrid-install.lock"
             )
 
+    @unittest.skipIf(os.name == "nt", "flock fallback is POSIX-only")
     def test_install_lock_falls_back_to_lockf_without_flock(self):
         with tempfile.TemporaryDirectory() as tmp:
             lock = InstallLock(Path(tmp) / "install.lock")

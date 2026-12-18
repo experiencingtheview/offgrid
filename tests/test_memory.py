@@ -16,12 +16,12 @@ from offgrid.memory import MemoryStore, make_key, normalize, tokens
 class MemoryTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
         self.path = Path(self.tmp.name) / "memory.db"
         self.memory = MemoryStore(self.path)
 
     def tearDown(self):
         self.memory.close()
-        self.tmp.cleanup()
 
     def test_remember_and_recall(self):
         new_id = self.memory.remember("The verify command for this project is pytest", kind="repo")

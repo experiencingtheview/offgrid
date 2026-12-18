@@ -2,7 +2,7 @@ import json
 import os
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import ExitStack, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
@@ -25,6 +25,7 @@ class DesktopShortcutTests(unittest.TestCase):
         (root / launcher).write_text("#!/bin/sh\n", encoding="utf-8")
         return root
 
+    @unittest.skipIf(os.name == "nt", "Linux paths use POSIX separators")
     def test_linux_writes_an_executable_desktop_entry(self):
         root = self.make_root("OffGrid.sh")
         desktop_dir = self.root / "Desktop"
@@ -59,6 +60,7 @@ class DesktopShortcutTests(unittest.TestCase):
         )
         self.assertIn("X-OffGrid-Shortcut=true", shortcut.read_text(encoding="utf-8"))
 
+    @unittest.skipIf(os.name == "nt", "macOS paths use POSIX separators")
     def test_macos_writes_a_double_clickable_command(self):
         root = self.make_root("OffGrid.command")
         desktop_dir = self.root / "Desktop"
@@ -142,25 +144,42 @@ class DesktopShortcutTests(unittest.TestCase):
         )
 
     def test_cli_installs_and_reports_json(self):
-        root = self.make_root("OffGrid.sh")
+        windows = os.name == "nt"
+        launcher = "OffGrid.bat" if windows else "OffGrid.sh"
+        shortcut_name = "OffGrid.lnk" if windows else "OffGrid.desktop"
+        root = self.make_root(launcher)
         desktop_dir = self.root / "Desktop"
         output = StringIO()
-        with redirect_stdout(output):
-            code = main(
-                [
-                    "desktop",
-                    "install",
-                    "--desktop",
-                    str(desktop_dir),
-                    "--root",
-                    str(root),
-                    "--json",
-                ]
-            )
+        completed = desktop.subprocess.CompletedProcess([], 0, "", "")
+
+        def fake_run(*args, **kwargs):
+            Path(kwargs["env"]["OFFGRID_SHORTCUT_PATH"]).write_bytes(b"lnk")
+            return completed
+
+        with ExitStack() as stack:
+            if windows:
+                stack.enter_context(
+                    patch.object(desktop, "_powershell", return_value="powershell")
+                )
+                stack.enter_context(
+                    patch.object(desktop.subprocess, "run", side_effect=fake_run)
+                )
+            with redirect_stdout(output):
+                code = main(
+                    [
+                        "desktop",
+                        "install",
+                        "--desktop",
+                        str(desktop_dir),
+                        "--root",
+                        str(root),
+                        "--json",
+                    ]
+                )
         self.assertEqual(code, 0, output.getvalue())
         payload = json.loads(output.getvalue())
         self.assertTrue(payload["ok"])
-        self.assertEqual(payload["path"], str(desktop_dir / "OffGrid.desktop"))
+        self.assertEqual(payload["path"], str(desktop_dir / shortcut_name))
         self.assertTrue(Path(payload["path"]).is_file())
 
 
