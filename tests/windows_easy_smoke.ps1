@@ -159,3 +159,4 @@ try {
 } finally {
     Stop-OffGridProcess -Process $Process
 }
+exit 0
