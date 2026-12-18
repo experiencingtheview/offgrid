@@ -78,6 +78,10 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
       - name: Run all tests in parallel shards
         env:
           # GitHub's default Windows TEMP is an 8.3 alias (RUNNER~1). Tests

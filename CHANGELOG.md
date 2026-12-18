@@ -17,6 +17,10 @@ All notable changes to OffGrid are recorded here.
   and Windows CI now runs Python 3.9, 3.10 and 3.12.
 - Subprocess output in the shipped code and scripts is decoded as UTF-8 with
   replacement instead of the Windows system code page.
+- Training scan-cache directory fingerprints include entry names and kinds,
+  so files added in the same Windows timestamp are still detected. Shared
+  immune block writes advance the state mtime strictly forward so another
+  process sees fast block and unblock changes.
 
 - Guide check marks now save in a small `<guide>.progress.json` file beside
   the Markdown. They survive a browser reset and move with the guide to another

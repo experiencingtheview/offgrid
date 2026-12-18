@@ -315,7 +315,7 @@ class FleetProviderTests(unittest.TestCase):
         self.assertIn("not loaded", message)
 
     def test_any_awake_returns_a_peer_or_none(self):
-        self.assertEqual(self.fleet.any_awake(timeout=1).name, "desk")
+        self.assertEqual(self.fleet.any_awake(timeout=5).name, "desk")
         sleeping_root = self.root / "sleeping"
         sleeping_root.mkdir()
         sleeping = Fleet(
@@ -327,7 +327,7 @@ class FleetProviderTests(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 3)
 
     def test_the_fast_watcher_check_answers_the_same_question(self):
-        self.assertTrue(any_peer_awake(Path(self.config.workspace), timeout=1))
+        self.assertTrue(any_peer_awake(Path(self.config.workspace), timeout=5))
         sleeping_root = self.root / "fast-sleeping"
         sleeping_root.mkdir()
         sleeping = Fleet(

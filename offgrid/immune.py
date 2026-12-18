@@ -346,6 +346,7 @@ class Sentinel:
         self._alerts: Deque[Dict[str, Any]] = deque(maxlen=MAX_ALERT_MEMORY)
         self._offenders: Dict[str, Dict[str, Any]] = {}
         self._offenders_mtime = 0
+        self._offenders_size = 0
         self._offenders_generation = 0
         self._event_count = 0
         self._alert_count = 0
@@ -402,7 +403,9 @@ class Sentinel:
                 self._offenders_generation = (
                     _as_int(raw.get("generation")) if isinstance(raw, dict) else 0
                 )
-                self._offenders_mtime = offender_path.stat().st_mtime_ns
+                stat = offender_path.stat()
+                self._offenders_mtime = stat.st_mtime_ns
+                self._offenders_size = stat.st_size
                 private.harden_file(offender_path)
         except (OSError, ValueError):
             self._offenders = {}
@@ -457,23 +460,28 @@ class Sentinel:
         if path is None:
             return
         try:
-            mtime = path.stat().st_mtime_ns
+            stat = path.stat()
+            mtime = stat.st_mtime_ns
+            size = stat.st_size
         except OSError:
             return
-        if mtime <= self._offenders_mtime:
+        if mtime <= self._offenders_mtime and size == self._offenders_size:
             return
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
             items = raw.get("offenders") if isinstance(raw, dict) else None
         except (OSError, ValueError):
             self._offenders_mtime = mtime
+            self._offenders_size = size
             return
         if not isinstance(items, dict):
             self._offenders_mtime = mtime
+            self._offenders_size = size
             return
         generation = _as_int(raw.get("generation")) if isinstance(raw, dict) else 0
         if generation and generation < self._offenders_generation:
             self._offenders_mtime = mtime
+            self._offenders_size = size
             return
         for source, remote in items.items():
             if not isinstance(remote, dict):
@@ -518,6 +526,7 @@ class Sentinel:
             ):
                 local["severity"] = remote.get("severity")
         self._offenders_mtime = mtime
+        self._offenders_size = size
         self._offenders_generation = max(self._offenders_generation, generation)
 
     def _flush_offenders_locked(self) -> None:
@@ -536,11 +545,17 @@ class Sentinel:
                 path, json.dumps(payload, ensure_ascii=False, sort_keys=True) + "\n"
             )
             try:
-                stamp = time.time_ns()
+                # Windows file timestamps come from a coarse system clock, so
+                # two fast writes can share an mtime.  Keep the shared file's
+                # mtime strictly forward so other processes see the change.
+                current = max(self._offenders_mtime, path.stat().st_mtime_ns)
+                stamp = max(time.time_ns(), current + 1_000_000)
                 os.utime(path, ns=(stamp, stamp))
             except OSError:
                 pass
-            self._offenders_mtime = path.stat().st_mtime_ns
+            stat = path.stat()
+            self._offenders_mtime = stat.st_mtime_ns
+            self._offenders_size = stat.st_size
         except OSError as exc:
             print(f"[OffGrid immune] could not write offenders: {exc}", file=sys.stderr)
 

@@ -453,7 +453,7 @@ class TrainingSuiteTests(unittest.TestCase):
         cache_path = suite.paths.state / SCAN_CACHE_FILE
         self.assertTrue(cache_path.is_file())
         cache = json.loads(cache_path.read_text(encoding="utf-8"))
-        self.assertEqual(cache["version"], 1)
+        self.assertEqual(cache["version"], 2)
         self.assertLessEqual(len(cache["syntax"]), suite.training.max_files)
 
         with mock.patch(
@@ -484,6 +484,19 @@ class TrainingSuiteTests(unittest.TestCase):
         suite = self.suite()
         suite.run_once(learn=False)
         (self.root / "new_module.py").write_text("value = 1\n", encoding="utf-8")
+        with mock.patch(
+            "offgrid.training.os.walk", wraps=os.walk
+        ) as walker:
+            report = suite.run_once(learn=False)
+        self.assertGreaterEqual(walker.call_count, 1)
+        self.assertEqual(report.software.files, 4)
+
+    def test_scan_cache_rewalks_when_a_file_is_added_in_the_same_timestamp(self):
+        suite = self.suite()
+        suite.run_once(learn=False)
+        before = self.root.stat()
+        (self.root / "new_module.py").write_text("value = 1\n", encoding="utf-8")
+        os.utime(self.root, ns=(before.st_atime_ns, before.st_mtime_ns))
         with mock.patch(
             "offgrid.training.os.walk", wraps=os.walk
         ) as walker:
@@ -568,7 +581,7 @@ class TrainingSuiteTests(unittest.TestCase):
         report = suite.run_once(learn=False)
         self.assertTrue(report.healthy, report.as_dict())
         cache = json.loads(cache_path.read_text(encoding="utf-8"))
-        self.assertEqual(cache["version"], 1)
+        self.assertEqual(cache["version"], 2)
         self.assertTrue(cache["targets"])
 
     def test_syntax_error_is_a_required_diagnostic_and_lesson(self):

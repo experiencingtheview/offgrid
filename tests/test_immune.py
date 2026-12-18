@@ -10,6 +10,7 @@ import urllib.request
 from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 from offgrid import immune
 from offgrid.studio import StudioServer
@@ -111,6 +112,17 @@ class SentinelTests(unittest.TestCase):
         self.assertTrue(first.blocked("203.0.113.77"))
         second.unblock("203.0.113.77")
         self.assertFalse(first.blocked("203.0.113.77"))
+
+    def test_shared_block_changes_are_visible_on_the_same_clock_tick(self) -> None:
+        first = immune.Sentinel(self.state)
+        second = immune.Sentinel(self.state)
+        with mock.patch(
+            "offgrid.immune.time.time_ns", return_value=1_700_000_000_000_000_000
+        ):
+            second.block("203.0.113.78", seconds=600)
+            self.assertTrue(first.blocked("203.0.113.78"))
+            second.unblock("203.0.113.78")
+            self.assertFalse(first.blocked("203.0.113.78"))
 
     def test_credentials_and_query_values_are_redacted(self) -> None:
         referer_secret = "top" + "secret"

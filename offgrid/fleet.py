@@ -598,7 +598,9 @@ class FleetProvider:
             payload["tool_choice"] = "auto"
 
         self.last_peer_failure = ""
-        candidates = self.fleet.available(limit=2, cooldown=True)
+        candidates = self.fleet.available(
+            limit=2, timeout=self.config.fleet_timeout, cooldown=True
+        )
         if not candidates and self.fleet.peers:
             # Every peer is asleep or cooling down. Name one, so the reply can
             # say why the phone answered.

@@ -55,7 +55,7 @@ RUNS_DIR = "runs"
 HISTORY_FILE = "history.json"
 RUN_LOCK_FILE = "run.lock"
 SCAN_CACHE_FILE = "scan-cache.json"
-SCAN_CACHE_VERSION = 1
+SCAN_CACHE_VERSION = 2
 SCAN_CACHE_MAX_BYTES = 8 * 1024 * 1024
 CONFIG_MAX_BYTES = 256 * 1024
 HISTORY_MAX_BYTES = 8 * 1024 * 1024
@@ -1967,9 +1967,13 @@ class TrainingSuite:
                     break
                 if not isinstance(item, (list, tuple)) or len(item) != 2:
                     continue
-                if not isinstance(item[0], str) or not isinstance(item[1], int):
+                if (
+                    not isinstance(item[0], str)
+                    or not isinstance(item[1], str)
+                    or not item[1]
+                ):
                     continue
-                directories.append([item[0], int(item[1])])
+                directories.append([item[0], item[1]])
             if too_many_directories:
                 # A partial directory fingerprint would miss later changes.
                 continue
@@ -2047,10 +2051,11 @@ class TrainingSuite:
         for item in raw_dirs:
             if not isinstance(item, (list, tuple)) or len(item) != 2:
                 return None
-            rel, mtime = item
+            rel, fingerprint = item
             if (
                 not isinstance(rel, str)
-                or not isinstance(mtime, int)
+                or not isinstance(fingerprint, str)
+                or not fingerprint
                 or "\x00" in rel
                 or Path(rel).is_absolute()
             ):
@@ -2066,14 +2071,8 @@ class TrainingSuite:
                 return None
             if candidate.is_symlink() or not resolved_candidate.is_dir():
                 return None
-            try:
-                stat = resolved_candidate.stat()
-            except OSError:
-                return None
-            actual = int(
-                getattr(stat, "st_mtime_ns", int(stat.st_mtime * 1000000000))
-            )
-            if actual != int(mtime):
+            actual = self._directory_fingerprint(resolved_candidate)
+            if actual is None or actual != fingerprint:
                 return None
         if self._cache_relative(target) not in checked_dirs:
             return None
@@ -2105,14 +2104,43 @@ class TrainingSuite:
             files.append(resolved)
         return files
 
+    @staticmethod
+    def _directory_fingerprint(path: Path) -> Optional[str]:
+        """Fingerprint a directory by mtime and entry names.
+
+        Windows directory mtimes have coarse resolution, so a new file added
+        in the same clock tick can leave the mtime unchanged.  Entry names and
+        kinds catch that without trusting the timestamp alone.
+        """
+        try:
+            stat = path.stat()
+            mtime = int(
+                getattr(stat, "st_mtime_ns", int(stat.st_mtime * 1000000000))
+            )
+            names: List[str] = []
+            with os.scandir(path) as entries:
+                for entry in entries:
+                    try:
+                        is_dir = entry.is_dir(follow_symlinks=False)
+                    except OSError:
+                        return None
+                    names.append(entry.name + ("/" if is_dir else ""))
+        except OSError:
+            return None
+        encoded = "\x00".join(sorted(names)).encode(
+            "utf-8", errors="surrogatepass"
+        )
+        digest = hashlib.sha256(encoded).hexdigest()
+        return f"{mtime}:{digest}"
+
     def _walk_scan_target(
         self,
         target: Path,
         kind: str,
         limit: int,
         seen: Optional[set] = None,
-    ) -> Tuple[List[Path], List[Tuple[str, int]], bool, bool]:
-        """Walk one target and record directory mtimes for cache validation.
+    ) -> Tuple[List[Path], List[Tuple[str, str]], bool, bool]:
+        """Walk one target and record directory fingerprints for cache validation.
 
         ``seen`` contains files selected by earlier targets.  Skipping those
         before applying the remaining limit preserves the global cap when
@@ -2127,7 +2155,7 @@ class TrainingSuite:
                 return [], [], True, True
             return [target], [], False, True
         files: List[Path] = []
-        directories: List[Tuple[str, int]] = []
+        directories: List[Tuple[str, str]] = []
         truncated = False
         cacheable = True
         walk_errors: List[OSError] = []
@@ -2144,16 +2172,14 @@ class TrainingSuite:
             else:
                 try:
                     rel_dir = directory.relative_to(root).as_posix()
-                    stat = directory.stat()
-                    mtime = int(
-                        getattr(
-                            stat, "st_mtime_ns", int(stat.st_mtime * 1000000000)
-                        )
-                    )
-                except (OSError, ValueError):
+                except ValueError:
                     cacheable = False
                 else:
-                    directories.append((rel_dir, mtime))
+                    fingerprint = self._directory_fingerprint(directory)
+                    if fingerprint is None:
+                        cacheable = False
+                    else:
+                        directories.append((rel_dir, fingerprint))
             dirnames[:] = sorted(
                 name
                 for name in dirnames
@@ -2350,19 +2376,19 @@ class TrainingSuite:
             files: List[Path]
             truncated = False
             entry: Optional[Dict[str, Any]] = None
-            directories: List[Tuple[str, int]] = []
+            directories: List[Tuple[str, str]] = []
             if cache_hit:
                 entry, files = cached_targets[rel]
                 truncated = bool(entry.get("truncated"))
                 raw_dirs = entry.get("directories")
                 if isinstance(raw_dirs, list):
                     directories = [
-                        (str(item[0]), int(item[1]))
+                        (str(item[0]), str(item[1]))
                         for item in raw_dirs
                         if isinstance(item, (list, tuple))
                         and len(item) == 2
                         and isinstance(item[0], str)
-                        and isinstance(item[1], int)
+                        and isinstance(item[1], str)
                     ]
             else:
                 remaining = max(0, max_files - len(seen))
@@ -2375,8 +2401,8 @@ class TrainingSuite:
                         "kind": kind,
                         "files": [],
                         "directories": [
-                            [directory, mtime]
-                            for directory, mtime in directories
+                            [directory, fingerprint]
+                            for directory, fingerprint in directories
                         ],
                         "truncated": truncated,
                     }
@@ -2403,7 +2429,8 @@ class TrainingSuite:
                         if cache_rel
                     ],
                     "directories": [
-                        [directory, mtime] for directory, mtime in directories
+                        [directory, fingerprint]
+                        for directory, fingerprint in directories
                     ],
                     "truncated": truncated,
                 }
