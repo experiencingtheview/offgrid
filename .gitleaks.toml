@@ -14,4 +14,8 @@ regexes = ['''^abcdefghijklmnop$''', '''^qrstuvwxyz123456$''']
 
 [[allowlists]]
 description = "Fake RV hub token in the security-check test fixture"
-commits = ["73ec3ff81bebb1bffb6f0a7c1b1d8b8e5ea24c88"]
+commits = ["8d4f98941ef0c60bee50343b5f27c06ddccae26e"]
+
+[[allowlists]]
+description = "Fake test keys in the unmerged local-first feature branch"
+commits = ["369c952266e5846851e907a884fc00709e42def4"]

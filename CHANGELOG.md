@@ -414,6 +414,12 @@ All notable changes to OffGrid are recorded here.
 
 ### Fixed
 
+- The Termux watchpet script again uses its documented
+  `scripts/termux_watchpet.sh` path, so the launcher tests and docs match.
+- Secret-scan allowlists now name the rewritten commits that contain only the
+  fake test credentials.
+- The public portable download and site bundle are rebuilt from the current
+  tree with the generic principal, not an older pre-cleanup archive.
 - In fleet mode, a peer that fails a chat is skipped for 30 seconds, not only
   one that fails its status check. The phone reply now names the peer that did
   not answer, the hub page says when no peer is registered, and `--status`
