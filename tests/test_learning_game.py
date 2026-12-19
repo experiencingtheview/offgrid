@@ -957,6 +957,284 @@ class LearningGameTests(unittest.TestCase):
         self.assertNotIn(weak_prompt, topics[primary]["weak_points"])
         self.assertEqual(self.game.next_game()["topic_id"], secondary)
 
+    def test_practice_session_filters_topic_and_game_type(self):
+        self.game.save_profile({"goals": ["coding"], "style": "mixed", "experience": "some"})
+        custom = self.game.add_custom_topic("Morse code practice", "Learn letters and send a short call sign")
+        other = self.game.add_custom_topic("Solar oven cooking", "Build and use a safe solar oven")
+        stored = self.game.store.load()
+        stored["progress"]["topics"].update(
+            {
+                custom["id"]: {"mastery": 0.1, "weak_points": ["send letters slowly"]},
+                other["id"]: {"mastery": 0.2, "weak_points": ["check oven heat"]},
+                "coding-first-steps": {"mastery": 0.2, "weak_points": ["check the input"]},
+            }
+        )
+        self.game.store.save(stored)
+
+        session = self.game.start_practice_session(4, topic_id=custom["id"], game_type="field-mission")
+        self.assertEqual(session["target_topics"], [custom["id"]])
+        self.assertEqual(set(session["step_topics"]), {custom["id"]})
+        self.assertEqual(len(session["steps"]), 4)
+        self.assertTrue(set(step["type"] for step in session["steps"]) <= {"sort", "build"})
+        self.assertEqual(session["game_title"], "Field mission")
+        self.assertEqual(session["focus"]["topic_id"], custom["id"])
+        self.assertEqual(session["focus"]["game_type"], "field-mission")
+        self.assertIn("Morse code practice", session["focus"]["label"])
+        self.assertIn("Field mission", session["focus"]["label"])
+        self.assertEqual(self.game.active_lesson()["lesson"]["focus"]["game_type"], "field-mission")
+        prompts = " ".join(step["prompt"].lower() for step in session["steps"])
+        self.assertIn("morse code practice", prompts)
+
+        by_topic = self.game.start_practice_session(2, topic_id=other["id"])
+        self.assertEqual(by_topic["target_topics"], [other["id"]])
+        self.assertEqual(by_topic["focus"]["game_type"], "mixed")
+        self.assertEqual(len(by_topic["steps"]), 2)
+
+        by_game = self.game.start_practice_session(2, game_type="code-lab")
+        self.assertEqual(by_game["focus"]["topic_id"], "")
+        self.assertEqual(by_game["focus"]["game_type"], "code-lab")
+        self.assertTrue(set(step["type"] for step in by_game["steps"]) <= {"build", "match"})
+
+        mixed = self.game.start_practice_session(2, game_type="mixed", topic_id="")
+        self.assertEqual(mixed["focus"]["game_type"], "mixed")
+        self.assertEqual(mixed["focus"]["label"], "Mixed practice")
+
+        with self.assertRaises(LearningError):
+            self.game.start_practice_session(2, game_type="not-a-template")
+        with self.assertRaises(LearningError):
+            self.game.start_practice_session(2, game_type="match")
+        with self.assertRaises(LearningError):
+            self.game.start_practice_session(2, topic_id="not-a-topic")
+        with self.assertRaises(LearningError):
+            self.game.start_practice_session(2, topic_id=123)
+        with self.assertRaises(LearningError):
+            self.game.start_practice_session(2, game_type=123)
+
+    def test_custom_topic_update_archive_restore_delete(self):
+        self.game.save_profile({"goals": ["other"], "topics": []})
+        custom = self.game.add_custom_topic("Morse code practice", "Learn letters and send a short call sign")
+        other = self.game.add_custom_topic("Solar oven cooking", "Build and use a safe solar oven")
+        stored = self.game.store.load()
+        past = datetime.fromtimestamp(self.clock.now - 3600, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        stored["progress"]["topics"].update(
+            {
+                custom["id"]: {"mastery": 0.2, "weak_points": ["check timing"], "next_review": past},
+                other["id"]: {"mastery": 0.3, "weak_points": ["check heat"]},
+            }
+        )
+        self.game.store.save(stored)
+
+        updated = self.game.update_custom_topic(
+            custom["id"],
+            title="Morse code drills",
+            description="Practice short call signs safely",
+            domain="security",
+        )
+        self.assertEqual(updated["id"], custom["id"])
+        self.assertEqual(updated["title"], "Morse code drills")
+        self.assertEqual(updated["domain"], "security")
+        self.assertFalse(updated["archived"])
+        reloaded = self.game.profile()["custom_topics"]
+        self.assertEqual(next(item for item in reloaded if item["id"] == custom["id"])["title"], "Morse code drills")
+        with self.assertRaises(LearningError):
+            self.game.update_custom_topic(custom["id"])
+        with self.assertRaises(LearningError):
+            self.game.update_custom_topic("coding-first-steps", title="Nope")
+        with self.assertRaises(LearningError):
+            self.game.update_custom_topic("custom-missing", title="Nope")
+        with self.assertRaises(LearningError):
+            self.game.update_custom_topic(custom["id"], title=123)
+        with self.assertRaises(LearningError):
+            self.game.update_custom_topic(custom["id"], title="   ")
+
+        archived = self.game.archive_custom_topic(custom["id"], True)
+        self.assertTrue(archived["archived"])
+        plan_ids = [row["topic_id"] for row in self.game.plan(limit=200)]
+        self.assertNotIn(custom["id"], plan_ids)
+        self.assertIn(other["id"], plan_ids)
+        self.assertNotEqual(self.game.next_game().get("topic_id"), custom["id"])
+        planner = self.game.review_planner(days=14)
+        self.assertNotIn(custom["id"], [row["topic_id"] for row in planner["due"] + planner["upcoming"]])
+        with self.assertRaises(LearningError):
+            self.game.start_session(topic_id=custom["id"])
+        with self.assertRaises(LearningError):
+            self.game.start_practice_session(2, topic_id=custom["id"])
+        with self.assertRaises(LearningError):
+            self.game.archive_custom_topic("coding-first-steps", True)
+        with self.assertRaises(LearningError):
+            self.game.archive_custom_topic(custom["id"], "yes")
+
+        restored = self.game.archive_custom_topic(custom["id"], False)
+        self.assertFalse(restored["archived"])
+        plan_ids = [row["topic_id"] for row in self.game.plan(limit=200)]
+        self.assertIn(custom["id"], plan_ids)
+        self.assertIsInstance(self.game.start_session(topic_id=custom["id"]), dict)
+
+        deleted = self.game.delete_custom_topic(custom["id"])
+        self.assertTrue(deleted["deleted"])
+        self.assertEqual(deleted["id"], custom["id"])
+        profile = self.game.profile()
+        self.assertEqual([item["id"] for item in profile["custom_topics"]], [other["id"]])
+        self.assertNotIn(custom["id"], profile["topics"])
+        self.assertNotIn(custom["id"], profile["ordered_topic_ids"])
+        progress = self.game.progress()
+        self.assertNotIn(custom["id"], progress["topics"])
+        self.assertIn(other["id"], progress["topics"])
+        with self.assertRaises(LearningError):
+            self.game.delete_custom_topic("coding-first-steps")
+        with self.assertRaises(LearningError):
+            self.game.delete_custom_topic(custom["id"])
+
+    def test_topic_progress_report_and_weak_spot_clear(self):
+        self.game.save_profile({"goals": ["coding"]})
+        custom = self.game.add_custom_topic("Knot tying", "Practice safe basic knots")
+        stored = self.game.store.load()
+        past = datetime.fromtimestamp(self.clock.now - 3600, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        future = datetime.fromtimestamp(self.clock.now + 2 * 86400, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        stored["progress"]["topics"].update(
+            {
+                custom["id"]: {
+                    "mastery": 0.42,
+                    "attempts": 3,
+                    "completed": 2,
+                    "wrong": 1,
+                    "weak_points": ["check knot tail", "keep rope clean"],
+                    "next_review": future,
+                    "last_completed": past,
+                },
+                "coding-first-steps": {
+                    "mastery": 0.8,
+                    "attempts": 2,
+                    "completed": 2,
+                    "next_review": past,
+                },
+            }
+        )
+        stored["history"] = [
+            {"topic_id": custom["id"], "xp": 40},
+            {"topic_id": custom["id"], "xp": 15},
+            {"topic_id": "other-topic", "xp": 100},
+        ]
+        self.game.store.save(stored)
+
+        rows = self.game.topic_progress_report()
+        self.assertEqual({row["topic_id"] for row in rows}, {custom["id"], "coding-first-steps"})
+        row = next(item for item in rows if item["topic_id"] == custom["id"])
+        self.assertEqual(row["title"], "Knot tying")
+        self.assertEqual(row["domain"], "custom")
+        self.assertEqual(row["mastery"], 42.0)
+        self.assertEqual(row["xp"], 55)
+        self.assertEqual(row["attempts"], 3)
+        self.assertEqual(row["completed"], 2)
+        self.assertEqual(row["wrong"], 1)
+        self.assertEqual(row["weak_points"], ["check knot tail", "keep rope clean"])
+        self.assertEqual(row["weak_count"], 2)
+        self.assertEqual(row["next_review"], future)
+        self.assertEqual(row["last_seen"], past)
+        self.assertFalse(row["archived"])
+        self.assertEqual(rows[0]["mastery"], 42.0)
+
+        result = self.game.clear_weak_spot(custom["id"], "check knot tail")
+        self.assertTrue(result["cleared"])
+        self.assertEqual(result["removed"], "check knot tail")
+        self.assertEqual(result["weak_points"], ["keep rope clean"])
+        self.assertIn("fixed_weak_spots", result["record"])
+        self.assertEqual(result["record"]["fixed_weak_spots"], ["check knot tail"])
+        self.assertIn("remaining", result["record"]["review_reason"].lower())
+        self.assertEqual(result["progress"]["topics"][custom["id"]]["weak_points"], ["keep rope clean"])
+        report_row = next(item for item in result["topic_progress"] if item["topic_id"] == custom["id"])
+        self.assertEqual(report_row["fixed_weak_spots"], ["check knot tail"])
+
+        reloaded = self.game.store.load()["progress"]["topics"][custom["id"]]
+        self.assertEqual(reloaded["fixed_weak_spots"], ["check knot tail"])
+        missing = self.game.clear_weak_spot(custom["id"], "not a saved weak point")
+        self.assertFalse(missing["cleared"])
+        self.assertEqual(missing["weak_points"], ["keep rope clean"])
+        empty = self.game.clear_weak_spot(custom["id"], None)
+        self.assertFalse(empty["cleared"])
+        removed_last = self.game.clear_weak_spot(custom["id"], 0)
+        self.assertTrue(removed_last["cleared"])
+        self.assertEqual(removed_last["weak_points"], [])
+        with self.assertRaises(LearningError):
+            self.game.clear_weak_spot("no-such-topic", "key")
+        with self.assertRaises(LearningError):
+            self.game.clear_weak_spot(custom["id"], True)
+
+    def test_review_planner_and_postpone_review(self):
+        self.game.save_profile({"goals": ["coding"], "topics": []})
+        custom = self.game.add_custom_topic("Morse code practice", "Learn letters and send a short call sign")
+        future = content.STARTER_TOPICS[1]["id"]
+        far = content.STARTER_TOPICS[2]["id"]
+        due = "coding-first-steps"
+        stored = self.game.store.load()
+
+        def stamp(offset):
+            return datetime.fromtimestamp(self.clock.now + offset, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        stored["progress"]["topics"].update(
+            {
+                due: {
+                    "mastery": 0.4,
+                    "weak_points": ["check input", "test one change"],
+                    "next_review": stamp(-3600),
+                    "review_reason": "Missed a step",
+                },
+                future: {"mastery": 0.8, "weak_points": ["check water"], "next_review": stamp(2 * 86400)},
+                far: {"mastery": 0.9, "next_review": stamp(30 * 86400)},
+                custom["id"]: {"mastery": 0.2, "next_review": stamp(-7200)},
+            }
+        )
+        stored["profile"]["custom_topics"][0]["archived"] = True
+        self.game.store.save(stored)
+
+        planner = self.game.review_planner(days=14, limit=50)
+        self.assertEqual(planner["days"], 14)
+        due_ids = [row["topic_id"] for row in planner["due"]]
+        upcoming_ids = [row["topic_id"] for row in planner["upcoming"]]
+        self.assertIn(due, due_ids)
+        self.assertNotIn(custom["id"], due_ids)
+        self.assertIn(future, upcoming_ids)
+        self.assertNotIn(far, upcoming_ids)
+        self.assertNotIn(custom["id"], upcoming_ids)
+        row = next(item for item in planner["due"] if item["topic_id"] == due)
+        self.assertEqual(row["weak_points"], ["check input", "test one change"])
+        self.assertEqual(row["reason"], "Missed a step")
+        self.assertTrue(row["next_review"])
+        self.assertIn("due_at", row)
+        up = next(item for item in planner["upcoming"] if item["topic_id"] == future)
+        self.assertEqual(up["days_until"], 2)
+        self.assertEqual(up["weak_points"], ["check water"])
+        self.assertEqual(up["reason"], "Review weak points")
+        self.assertEqual(len(self.game.review_planner(days=1, limit=1)["due"]), 1)
+        self.assertEqual(self.game.review_planner(days=0)["days"], 1)
+        with self.assertRaises(LearningError):
+            self.game.review_planner(days="soon")
+        with self.assertRaises(LearningError):
+            self.game.review_planner(days=True)
+
+        old_future = self.game.store.load()["progress"]["topics"][future]["next_review"]
+        postponed = self.game.postpone_review(due, 3)
+        self.assertEqual(postponed["topic_id"], due)
+        self.assertEqual(postponed["days"], 3)
+        self.assertIn("Postponed by you for 3 day(s).", postponed["progress"]["topics"][due]["review_reason"])
+        expected = datetime.fromtimestamp(self.clock.now + 3 * 86400, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.assertEqual(postponed["next_review"], expected)
+        after = self.game.review_planner(days=14)
+        self.assertNotIn(due, [item["topic_id"] for item in after["due"]])
+        self.assertIn(due, [item["topic_id"] for item in after["upcoming"]])
+        extended = self.game.postpone_review(future, 2)
+        self.assertGreater(extended["next_review"], old_future)
+        with self.assertRaises(LearningError):
+            self.game.postpone_review(due, 0)
+        with self.assertRaises(LearningError):
+            self.game.postpone_review(due, 31)
+        with self.assertRaises(LearningError):
+            self.game.postpone_review(due, "2")
+        with self.assertRaises(LearningError):
+            self.game.postpone_review(due, True)
+        with self.assertRaises(LearningError):
+            self.game.postpone_review("no-such-topic", 1)
+
 
 if __name__ == "__main__":
     unittest.main()

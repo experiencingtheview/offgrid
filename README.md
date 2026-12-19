@@ -154,17 +154,34 @@ state paths, safety limits, and troubleshooting.
 
 Recent follow-up tools make the Command Center useful in the field. You can
 run a real **model proof** that saves a fit card and watch a **live resource
-guard** while the model runs. **Learn** supports projects, practical field
-tasks, teach-back, spaced review, and source citations. **Library** can import
-your own manuals (text, Markdown, HTML, EPUB, and PDF with a local
-`pdftotext` extractor) and cite file and page or line. **Coding** has a
-workbench that shows a before/after change, applies or rejects it with your
-confirmation, runs safe tests, and keeps undo points, plus a hint-only mode.
-**Security** offers previewed, reversible actions and a fixed safety
-evaluation suite. Drones can read a read-only telemetry snapshot from a
-private-LAN bridge and never send flight commands. A **Field mode** view has
-emergency cards, local speech, voice commands, and a low-power pause for heavy
-work. **System & Model** adds encrypted backup and restore, USB field packs, and an optional trusted private-LAN peer that is off by default. Automated tests use fakes for these features; run `offgrid model-proof` on each real computer and use the phone proof checklist on a real phone.
+guard** while the model runs. **Chat** keeps local saved chat threads with
+rename, delete, Markdown export, and a resume card for the active lesson.
+A global local search finds topics, lessons, manuals, notes, and field cards.
+**Learn** supports projects, practical field tasks, teach-back, spaced review,
+and source citations, plus topic progress, weak-spot clearing, a review
+planner, practice drill filters, cancelable AI requests with offline fallback,
+and custom topic edit, archive, and delete. **Library** can import your own
+manuals (text, Markdown, HTML, EPUB, and PDF with a local `pdftotext`
+extractor) and cite file and page or line; it also has a notes manager with
+tags and related items plus batch manual import. **Coding** has a workbench
+that shows a before/after diff, applies or rejects it with your confirmation,
+runs safe tests, and keeps undo points, plus a hint-only mode and confirmed
+file tree open, create, rename, and delete actions. **Security** offers
+previewed, reversible actions, a fixed safety evaluation suite, and dated
+report export. Drones can read a read-only telemetry snapshot from a
+private-LAN bridge, show its freshness, export a mission report, and never
+send flight commands. A **Field mode** view has emergency cards, local speech,
+voice commands, printable cards, audio speed, a read-only local voice label,
+large text, and a low-power pause for heavy work. **Hub** shows paired-device activity
+and filters guard events. **System & Model** adds encrypted backup and restore,
+model disk use and removal, a last-backup reminder, USB field packs, and an
+optional trusted private-LAN peer that is off by default. Shareable view links
+and keyboard, screen-reader, and mobile improvements cover the whole page.
+All of this stays local; coding changes, restores, actions, and removals still
+need explicit confirmation. Automated tests use fakes for these features; run
+`python3 scripts/control_followups_smoke.py` for an offline API smoke check,
+run `offgrid model-proof` on each real computer, and use the phone proof
+checklist on a real phone.
 
 ```console
 offgrid model-proof [--model KEY] [--allow-download]

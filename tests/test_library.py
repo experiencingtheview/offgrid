@@ -168,6 +168,20 @@ class IndexSearchTests(unittest.TestCase):
         self.assertIn("2| second", text)
         self.assertNotIn("first", text)
 
+    def test_index_exposes_note_tags_from_frontmatter(self):
+        self.library.save_text(
+            "notes/tagged.md",
+            '---\ntitle: Tagged Note\ntags: ["field", "water"]\n---\n\nBody\n',
+        )
+        tagged = [
+            entry
+            for entry in self.library.downloaded()
+            if entry["path"] == "notes/tagged.md"
+        ]
+        self.assertEqual(len(tagged), 1)
+        self.assertEqual(tagged[0]["title"], "Tagged Note")
+        self.assertEqual(tagged[0]["tags"], ["field", "water"])
+
     def test_save_text_confines_paths_and_does_not_overwrite(self):
         with self.assertRaises(ValueError):
             self.library.save_text("../outside.txt", "no")

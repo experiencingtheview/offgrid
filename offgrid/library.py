@@ -458,6 +458,15 @@ class Library:
                 pass
         if meta.get("title"):
             info["title"] = str(meta["title"])
+        raw_tags = meta.get("tags")
+        if isinstance(raw_tags, list):
+            tags = [
+                str(tag).strip()[:32]
+                for tag in raw_tags
+                if isinstance(tag, str) and str(tag).strip()
+            ]
+            if tags:
+                info["tags"] = tags
         if meta.get("license"):
             info["license"] = str(meta["license"])
         if meta.get("source_url") or meta.get("source"):

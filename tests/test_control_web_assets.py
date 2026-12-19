@@ -172,6 +172,23 @@ class ControlWebAssetTests(unittest.TestCase):
             "/api/field-mode",
             "/api/field-mode/speech",
             "/api/field-mode/voice",
+            "/api/chat/threads",
+            "/api/chat/threads/new",
+            "/api/chat/threads/select",
+            "/api/chat/threads/rename",
+            "/api/chat/threads/delete",
+            "/api/search",
+            "/api/learning/weak-spot/clear",
+            "/api/learning/review/postpone",
+            "/api/learning/topic/update",
+            "/api/learning/topic/archive",
+            "/api/learning/topic/delete",
+            "/api/library/notes/update",
+            "/api/library/notes/delete",
+            "/api/library/manuals/import-batch",
+            "/api/coding/rename",
+            "/api/coding/delete",
+            "/api/model/remove",
         )
         for endpoint in endpoints:
             with self.subTest(endpoint=endpoint):
@@ -519,6 +536,74 @@ class ChatHomeAndGameAssetTests(unittest.TestCase):
             self.assertIn(text, self.script)
         for selector in (".next-game-box", ".next-game-meta", ".game-progress"):
             self.assertIn(selector, self.css)
+
+    def test_followup_tools_are_wired_for_chat_learn_library_and_system(self) -> None:
+        for marker in (
+            'id="global-search-form"',
+            'id="global-search-results"',
+            'id="chat-thread-list"',
+            'id="chat-thread-export"',
+            'id="home-resume-card"',
+            'id="learn-progress-list"',
+            'id="learn-custom-topics"',
+            'id="learn-practice-panel"',
+            'id="learn-cancel-start"',
+            'id="learn-offline-start"',
+            'id="library-notes"',
+            'id="library-note-filter"',
+            'id="library-manual-batch-form"',
+            'id="model-housekeeping"',
+            'id="backup-reminder"',
+        ):
+            self.assertIn(marker, self.index)
+        for endpoint in (
+            "/api/chat/threads",
+            "/api/chat/threads/rename",
+            "/api/search",
+            "/api/learning/weak-spot/clear",
+            "/api/learning/review/postpone",
+            "/api/learning/topic/update",
+            "/api/library/notes/read",
+            "/api/library/notes/update",
+            "/api/library/manuals/import-batch",
+            "/api/model/remove",
+        ):
+            self.assertIn(endpoint, self.script)
+        for function_name in (
+            "syncHash",
+            "resumeActiveLesson",
+            "renderTopicProgress",
+            "renderCustomTopics",
+            "renderModelHousekeeping",
+            "renderBackupReminder",
+            "renderProposalDiff",
+        ):
+            self.assertIn(f"const {function_name}", self.script)
+        self.assertIn("masteryInPercent", self.script)
+
+    def test_followup_print_and_mobile_styles_exist(self) -> None:
+        for marker in (
+            "@media print",
+            "#field-print-area",
+            ".print-item",
+            ".diff-line",
+            ".global-search",
+            ".file-list",
+            "min-height: 44px",
+        ):
+            self.assertIn(marker, self.css)
+        for marker in (
+            'id="field-print-area"',
+            'id="field-audio-rate"',
+            'id="field-voice-status"',
+            'id="field-large-text"',
+            'id="coding-file-list"',
+            'id="coding-workbench-export"',
+            'id="security-export-report"',
+            'id="drones-export-report"',
+            'id="hub-guard-filter"',
+        ):
+            self.assertIn(marker, self.index)
 
 
 if __name__ == "__main__":

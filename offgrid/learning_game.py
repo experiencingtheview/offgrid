@@ -943,6 +943,7 @@ class LearningStore:
                         except (TypeError, ValueError, OverflowError):
                             number = default
                         topic[field] = max(minimum, min(maximum, number))
+                    topic["archived"] = bool(topic.get("archived"))
                     clean_custom_topics.append(topic)
             loaded_profile["custom_topics"] = clean_custom_topics[:MAX_PROFILE_ITEMS]
             loaded_profile["order_mode"] = (
@@ -1024,6 +1025,16 @@ class LearningStore:
                                 if isinstance(item, str) and item.strip()
                             ][:MAX_WEAK_POINTS]
                             if isinstance(raw_weak, list)
+                            else []
+                        )
+                        raw_fixed = record.get("fixed_weak_spots")
+                        cleaned["fixed_weak_spots"] = (
+                            [
+                                item[:140]
+                                for item in raw_fixed
+                                if isinstance(item, str) and item.strip()
+                            ][:20]
+                            if isinstance(raw_fixed, list)
                             else []
                         )
                         clean_topics[ident[:80]] = cleaned
@@ -2451,18 +2462,129 @@ class LearningGame:
             "next_topic": copy.deepcopy(next_topic) if next_topic else None,
         }
 
+    @staticmethod
+    def _require_topic_id(topic_id: Any) -> str:
+        if not isinstance(topic_id, str):
+            raise LearningError("topic_id must be text")
+        return _clean_text(topic_id, 80, "topic_id", required=True)
+
+    @staticmethod
+    def _topic_id_is_builtin(ident: str) -> bool:
+        return content.topic_by_id(ident, []) is not None
+
     def add_custom_topic(self, title: Any, description: Any = "", domain: Any = "custom") -> Dict[str, Any]:
         state = self.store.load()
         try:
             topic = content.make_custom_topic(title, description, domain)
         except content.LearningContentError as exc:
             raise LearningError(str(exc)) from None
+        topic["archived"] = False
         custom = [item for item in state["profile"].get("custom_topics") or [] if item.get("id") != topic["id"]]
         custom.append(topic)
         state["profile"]["custom_topics"] = custom
         state["profile"]["updated_at"] = _now_iso(self.clock)
         self.store.save(state)
         return copy.deepcopy(topic)
+
+    def update_custom_topic(
+        self,
+        topic_id: Any,
+        title: Any = None,
+        description: Any = None,
+        domain: Any = None,
+    ) -> Dict[str, Any]:
+        """Edit a custom topic without changing its id, progress or archive state."""
+        ident = self._require_topic_id(topic_id)
+        if title is None and description is None and domain is None:
+            raise LearningError("title, description or domain is required")
+        for field, value in (
+            ("title", title),
+            ("description", description),
+            ("domain", domain),
+        ):
+            if value is not None and not isinstance(value, str):
+                raise LearningError(f"{field} must be text")
+        state = self.store.load()
+        custom = [dict(item) for item in (state["profile"].get("custom_topics") or []) if isinstance(item, dict)]
+        index = next((i for i, item in enumerate(custom) if str(item.get("id") or "") == ident), None)
+        if index is None:
+            if self._topic_id_is_builtin(ident):
+                raise LearningError("built-in topics cannot be edited")
+            raise LearningError(f"custom topic not found: {ident}")
+        current = custom[index]
+        new_title = current.get("title") if title is None else title
+        new_description = current.get("summary") if description is None else description
+        new_domain = current.get("domain") if domain is None else domain
+        try:
+            candidate = content.make_custom_topic(new_title, new_description, new_domain)
+        except content.LearningContentError as exc:
+            raise LearningError(str(exc)) from None
+        updated = dict(current)
+        for key in (
+            "title",
+            "summary",
+            "domain",
+            "risk",
+            "essential",
+            "keywords",
+            "safety",
+        ):
+            updated[key] = copy.deepcopy(candidate.get(key))
+        updated["id"] = ident
+        updated["custom"] = True
+        updated["archived"] = bool(current.get("archived"))
+        custom[index] = updated
+        state["profile"]["custom_topics"] = custom
+        state["profile"]["updated_at"] = _now_iso(self.clock)
+        self.store.save(state)
+        return copy.deepcopy(updated)
+
+    def archive_custom_topic(self, topic_id: Any, archived: bool = True) -> Dict[str, Any]:
+        """Hide or restore a custom topic while keeping its stored record."""
+        if not isinstance(archived, bool):
+            raise LearningError("archived must be true or false")
+        ident = self._require_topic_id(topic_id)
+        state = self.store.load()
+        custom = [dict(item) for item in (state["profile"].get("custom_topics") or []) if isinstance(item, dict)]
+        index = next((i for i, item in enumerate(custom) if str(item.get("id") or "") == ident), None)
+        if index is None:
+            if self._topic_id_is_builtin(ident):
+                raise LearningError("built-in topics cannot be archived")
+            raise LearningError(f"custom topic not found: {ident}")
+        custom[index]["archived"] = archived
+        state["profile"]["custom_topics"] = custom
+        state["profile"]["updated_at"] = _now_iso(self.clock)
+        self.store.save(state)
+        return copy.deepcopy(custom[index])
+
+    def delete_custom_topic(self, topic_id: Any) -> Dict[str, Any]:
+        """Remove a custom topic and its topic progress record safely."""
+        ident = self._require_topic_id(topic_id)
+        state = self.store.load()
+        profile = state["profile"]
+        custom = [dict(item) for item in (profile.get("custom_topics") or []) if isinstance(item, dict)]
+        index = next((i for i, item in enumerate(custom) if str(item.get("id") or "") == ident), None)
+        if index is None:
+            if self._topic_id_is_builtin(ident):
+                raise LearningError("built-in topics cannot be deleted")
+            raise LearningError(f"custom topic not found: {ident}")
+        removed = custom.pop(index)
+        profile["custom_topics"] = custom
+        profile["topics"] = [item for item in (profile.get("topics") or []) if str(item) != ident]
+        profile["ordered_topic_ids"] = [
+            item for item in (profile.get("ordered_topic_ids") or []) if str(item) != ident
+        ]
+        progress_topics = (state.get("progress") or {}).get("topics")
+        if isinstance(progress_topics, dict):
+            progress_topics.pop(ident, None)
+        profile["updated_at"] = _now_iso(self.clock)
+        self.store.save(state)
+        return {
+            "id": ident,
+            "title": str(removed.get("title") or ident),
+            "deleted": True,
+            "topic": copy.deepcopy(removed),
+        }
 
     def reorder_plan(self, order_ids: Sequence[Any]) -> Dict[str, Any]:
         if isinstance(order_ids, (str, bytes)) or not isinstance(order_ids, Sequence):
@@ -2517,7 +2639,11 @@ class LearningGame:
     def _candidate_plan(self, state: Dict[str, Any], limit: Optional[int] = None) -> List[Dict[str, Any]]:
         profile = state["profile"]
         progress = state["progress"]
-        topics = content.all_topics(profile.get("custom_topics") or [])
+        topics = [
+            topic
+            for topic in content.all_topics(profile.get("custom_topics") or [])
+            if not topic.get("archived")
+        ]
         goal_domains = self._goal_domains(profile)
         context_words = self._context_words(profile)
         selected = set(profile.get("topics") or [])
@@ -2766,9 +2892,16 @@ class LearningGame:
         now = float(self.clock())
         progress = state.get("progress") or {}
         records = progress.get("topics") if isinstance(progress.get("topics"), dict) else {}
+        archived_ids = {
+            str(item.get("id"))
+            for item in custom
+            if isinstance(item, dict) and item.get("archived")
+        }
         rows: List[Tuple[int, float, str, Dict[str, Any]]] = []
         for ident, record in records.items():
             if not isinstance(record, dict):
+                continue
+            if str(ident) in archived_ids:
                 continue
             weak_points = self._weak_points_for_record(record)
             if not weak_points:
@@ -2804,9 +2937,16 @@ class LearningGame:
         now = float(self.clock())
         progress = state.get("progress") or {}
         records = progress.get("topics") if isinstance(progress.get("topics"), dict) else {}
+        archived_ids = {
+            str(item.get("id"))
+            for item in custom
+            if isinstance(item, dict) and item.get("archived")
+        }
         rows: List[Tuple[float, str, Dict[str, Any]]] = []
         for ident, record in records.items():
             if not isinstance(record, dict):
+                continue
+            if str(ident) in archived_ids:
                 continue
             due_at = _parse_review_time(record.get("next_review"))
             if due_at is None or due_at > now:
@@ -2880,7 +3020,9 @@ class LearningGame:
         state = self.store.load()
         profile = state.get("profile") or {}
         custom = profile.get("custom_topics") or []
-        all_topics = content.all_topics(custom)
+        all_topics = [
+            topic for topic in content.all_topics(custom) if not topic.get("archived")
+        ]
         if not all_topics:
             return {}
         chosen: Optional[Dict[str, Any]] = None
@@ -2965,7 +3107,7 @@ class LearningGame:
         seen = set()
 
         def add(topic: Any) -> None:
-            if not isinstance(topic, dict):
+            if not isinstance(topic, dict) or topic.get("archived"):
                 return
             ident = str(topic.get("id") or "").strip()
             if not ident or ident in seen:
@@ -2985,7 +3127,12 @@ class LearningGame:
             add(topic)
         return targets
 
-    def start_practice_session(self, limit: int = 4) -> Dict[str, Any]:
+    def start_practice_session(
+        self,
+        limit: int = 4,
+        topic_id: Optional[str] = None,
+        game_type: Optional[str] = None,
+    ) -> Dict[str, Any]:
         """Start a short saved drill of mixed interactive games for weak spots."""
         if isinstance(limit, bool) or not isinstance(limit, int):
             raise LearningError("limit must be a whole number")
@@ -2995,7 +3142,62 @@ class LearningGame:
         profile = state["profile"]
         progress = state["progress"]
         custom = profile.get("custom_topics") or []
-        targets = self._practice_targets(state, custom)
+        archived_ids = {
+            str(item.get("id"))
+            for item in custom
+            if isinstance(item, dict) and item.get("archived")
+        }
+        focus_topic: Optional[Dict[str, Any]] = None
+        filter_topic_id = ""
+        if topic_id is not None and topic_id != "":
+            if not isinstance(topic_id, str):
+                raise LearningError("topic_id must be text or null")
+            wanted_topic = _clean_text(topic_id, 80, "topic_id", required=True)
+            available_topics = content.all_topics(custom)
+            focus_topic = next(
+                (item for item in available_topics if str(item.get("id")) == wanted_topic),
+                None,
+            )
+            if focus_topic is None:
+                low = _norm(wanted_topic)
+                focus_topic = next(
+                    (
+                        item
+                        for item in available_topics
+                        if _norm(item.get("title")) == low
+                    ),
+                    None,
+                )
+            if focus_topic is None:
+                raise LearningError(f"unknown topic: {topic_id}")
+            filter_topic_id = str(focus_topic.get("id") or "")
+            if filter_topic_id in archived_ids:
+                raise LearningError("topic is archived; restore it before practice")
+        focus_template: Optional[Dict[str, Any]] = None
+        filter_game_type = ""
+        if game_type is not None:
+            if not isinstance(game_type, str):
+                raise LearningError("game_type must be text or null")
+            wanted_game = game_type.strip().lower()
+            if wanted_game and wanted_game != "mixed":
+                focus_template = next(
+                    (
+                        item
+                        for item in content.GAME_TEMPLATES
+                        if str(item.get("id")) == wanted_game
+                    ),
+                    None,
+                )
+                if focus_template is None:
+                    known = ", ".join(str(item.get("id")) for item in content.GAME_TEMPLATES)
+                    raise LearningError(
+                        "unknown game_type; choose mixed or one of: " + known
+                    )
+                filter_game_type = str(focus_template.get("id") or "")
+        if focus_topic is not None:
+            targets = [focus_topic]
+        else:
+            targets = self._practice_targets(state, custom)
         if not targets:
             raise LearningError("no topics are available; add a custom topic first")
         primary_topic = targets[0]
@@ -3013,7 +3215,16 @@ class LearningGame:
             return 0.0
 
         stats = progress.get("game_stats") if isinstance(progress.get("game_stats"), dict) else {}
-        base_games = ["match", "sort", "build"]
+        default_games = ["match", "sort", "build"]
+        if focus_template is not None:
+            template_games = [
+                str(game)
+                for game in (focus_template.get("games") or [])
+                if str(game) in content.INTERACTIVE_GAME_TYPES
+            ]
+            base_games = template_games or list(default_games)
+        else:
+            base_games = list(default_games)
 
         def played_count(game: str) -> int:
             row = stats.get(game) if isinstance(stats, dict) else None
@@ -3026,7 +3237,7 @@ class LearningGame:
                 return max(0, int(row))
             return 0
 
-        # Cycle the least-played game types first, then match, sort, build.
+        # Cycle the least-played game types first, then the default order.
         game_cycle = sorted(base_games, key=lambda game: (played_count(game), base_games.index(game)))
         selected_topics: List[str] = []
         step_topics: List[str] = []
@@ -3099,11 +3310,30 @@ class LearningGame:
         # A drill mixes several game types, so it uses its own truthful label.
         lesson["template"] = PRACTICE_GAME_TEMPLATE
         lesson["game_template"] = PRACTICE_GAME_TEMPLATE
-        lesson["game_title"] = PRACTICE_GAME_TITLE
+        lesson["game_title"] = (
+            str(focus_template.get("title") or PRACTICE_GAME_TITLE)
+            if focus_template is not None
+            else PRACTICE_GAME_TITLE
+        )
         lesson["game_types"] = list(dict.fromkeys(str(step.get("type")) for step in lesson["steps"]))
         lesson["practice"] = True
         lesson["target_topics"] = list(selected_topics)
         lesson["step_topics"] = list(step_topics)
+        focus_parts = [
+            str(primary_topic.get("title") or primary_id) if filter_topic_id else "",
+            str(focus_template.get("title") or filter_game_type)
+            if focus_template is not None
+            else "",
+        ]
+        focus = {
+            "topic_id": filter_topic_id,
+            "topic_title": str(primary_topic.get("title") or "") if filter_topic_id else "",
+            "game_type": filter_game_type or "mixed",
+            "game_title": str(focus_template.get("title") or "") if focus_template is not None else "",
+            "label": " · ".join(part for part in focus_parts if part) or "Mixed practice",
+            "limit": limit,
+        }
+        lesson["focus"] = copy.deepcopy(focus)
         lesson_id = "practice-" + uuid.uuid4().hex[:12]
         lesson["lesson_id"] = lesson_id
         lesson["topic_id"] = primary_id
@@ -3126,6 +3356,7 @@ class LearningGame:
         out["lesson_id"] = lesson_id
         out["progress"] = self._progress_snapshot(state)
         out["personality"] = self.personality()
+        out["focus"] = copy.deepcopy(focus)
         out["topic"] = {
             "id": primary_id,
             "title": primary_topic.get("title"),
@@ -3164,6 +3395,8 @@ class LearningGame:
             chosen = content.topic_by_id(plan[0]["topic_id"], custom)
         if chosen is None:
             raise LearningError("no topic was found for this lesson")
+        if chosen.get("archived"):
+            raise LearningError("topic is archived; restore it before starting a lesson")
         record = (state["progress"].get("topics") or {}).get(chosen["id"]) or {}
         mastery = float(record.get("mastery") or 0.0)
         chosen_style = str(style or profile.get("style") or "mixed").lower()
@@ -3768,8 +4001,15 @@ class LearningGame:
         topics = state["progress"].get("topics") or {}
         rows: List[Dict[str, Any]] = []
         custom = state["profile"].get("custom_topics") or []
+        archived_ids = {
+            str(item.get("id"))
+            for item in custom
+            if isinstance(item, dict) and item.get("archived")
+        }
         for ident, record in topics.items():
             if not isinstance(record, dict):
+                continue
+            if str(ident) in archived_ids:
                 continue
             next_review = record.get("next_review")
             due_at = _parse_review_time(next_review)
@@ -3814,6 +4054,203 @@ class LearningGame:
             for row in self.review_schedule(now=now, limit=MAX_PLAN_LIMIT)
             if row.get("due")
         ]
+
+    def review_planner(self, days: Any = 14, limit: Any = 50) -> Dict[str, Any]:
+        """Return due reviews and upcoming reviews in a bounded window."""
+        window = _int_bound(days, 14, 1, 90, "days")
+        count = _int_bound(limit, 50, 1, 100, "limit")
+        rows = self.review_schedule(limit=MAX_PLAN_LIMIT)
+        due = [row for row in rows if row.get("due")]
+        upcoming = [
+            row
+            for row in rows
+            if not row.get("due") and int(row.get("days_until") or 0) <= window
+        ]
+        return {
+            "ok": True,
+            "days": window,
+            "due": copy.deepcopy(due[:count]),
+            "upcoming": copy.deepcopy(upcoming[:count]),
+        }
+
+    def topic_progress_report(self) -> List[Dict[str, Any]]:
+        """Return one readable progress row per topic that has a record."""
+        state = self.store.load()
+        profile = state.get("profile") or {}
+        progress = state.get("progress") or {}
+        records = progress.get("topics") if isinstance(progress.get("topics"), dict) else {}
+        custom = profile.get("custom_topics") or []
+        history = state.get("history") if isinstance(state.get("history"), list) else []
+        xp_by_topic: Dict[str, int] = {}
+        for item in history:
+            if not isinstance(item, dict):
+                continue
+            tid = str(item.get("topic_id") or "").strip()
+            if not tid:
+                continue
+            try:
+                earned = int(item.get("xp") or 0)
+            except (TypeError, ValueError, OverflowError):
+                earned = 0
+            xp_by_topic[tid] = xp_by_topic.get(tid, 0) + max(0, earned)
+
+        def safe_int(value: Any) -> int:
+            try:
+                return max(0, int(value or 0)) if not isinstance(value, bool) else 0
+            except (TypeError, ValueError, OverflowError):
+                return 0
+
+        rows: List[Dict[str, Any]] = []
+        for ident, record in records.items():
+            if not isinstance(ident, str) or not ident.strip() or not isinstance(record, dict):
+                continue
+            topic = self._topic_for_record(ident, record, custom)
+            try:
+                mastery = max(0.0, min(1.0, float(record.get("mastery") or 0.0)))
+            except (TypeError, ValueError, OverflowError):
+                mastery = 0.0
+            weak_points = self._weak_points_for_record(record)
+            raw_fixed = record.get("fixed_weak_spots")
+            fixed_points = (
+                [
+                    item[:140]
+                    for item in raw_fixed
+                    if isinstance(item, str) and item.strip()
+                ][:20]
+                if isinstance(raw_fixed, list)
+                else []
+            )
+            next_review = record.get("next_review")
+            if not isinstance(next_review, str) or not next_review.strip():
+                next_review = None
+            last_seen = record.get("last_completed")
+            if not isinstance(last_seen, str) or not last_seen.strip():
+                last_seen = None
+            rows.append(
+                {
+                    "topic_id": ident,
+                    "title": str(topic.get("title") or record.get("title") or ident),
+                    "domain": str(topic.get("domain") or record.get("domain") or "custom"),
+                    "mastery": round(mastery * 100.0, 1),
+                    "xp": int(xp_by_topic.get(ident, 0)),
+                    "attempts": safe_int(record.get("attempts")),
+                    "completed": safe_int(record.get("completed")),
+                    "wrong": safe_int(record.get("wrong")),
+                    "weak_points": weak_points,
+                    "weak_count": len(weak_points),
+                    "fixed_weak_spots": fixed_points,
+                    "next_review": next_review,
+                    "last_seen": last_seen,
+                    "archived": bool(topic.get("archived")),
+                }
+            )
+        rows.sort(
+            key=lambda row: (
+                float(row.get("mastery") or 0.0),
+                str(row.get("title") or "").casefold(),
+                str(row.get("topic_id") or ""),
+            )
+        )
+        return rows
+
+    def clear_weak_spot(self, topic_id: Any, weak_key: Any) -> Dict[str, Any]:
+        """Mark one weak spot fixed by removing it from the topic record."""
+        ident = self._require_topic_id(topic_id)
+        state = self.store.load()
+        records = (state.get("progress") or {}).get("topics")
+        record = records.get(ident) if isinstance(records, dict) else None
+        if not isinstance(record, dict):
+            raise LearningError(f"no progress record for topic: {ident}")
+        weak_points = self._weak_points_for_record(record)
+        index: Optional[int] = None
+        if weak_key is None or weak_key == "":
+            index = None
+        elif isinstance(weak_key, bool):
+            raise LearningError("weak_key must be text or an index")
+        elif isinstance(weak_key, int):
+            if 0 <= weak_key < len(weak_points):
+                index = weak_key
+        elif isinstance(weak_key, str):
+            key = re.sub(r"\s+", " ", weak_key).strip()[:140]
+            if key:
+                index = next(
+                    (
+                        i
+                        for i, item in enumerate(weak_points)
+                        if item == key or item.casefold() == key.casefold()
+                    ),
+                    None,
+                )
+                if index is None and key.isdigit():
+                    number = int(key)
+                    if 0 <= number < len(weak_points):
+                        index = number
+        else:
+            raise LearningError("weak_key must be text or an index")
+        cleared = False
+        removed = ""
+        if index is not None:
+            removed = weak_points.pop(index)
+            record["weak_points"] = list(weak_points)
+            raw_fixed = record.get("fixed_weak_spots")
+            fixed_points = (
+                [
+                    item[:140]
+                    for item in raw_fixed
+                    if isinstance(item, str) and item.strip()
+                ]
+                if isinstance(raw_fixed, list)
+                else []
+            )
+            if removed[:140] not in fixed_points:
+                fixed_points.append(removed[:140])
+            record["fixed_weak_spots"] = fixed_points[-20:]
+            record["review_reason"] = (
+                "Review remaining weak points"
+                if weak_points
+                else "Weak spot marked fixed; review later."
+            )
+            state["profile"]["updated_at"] = _now_iso(self.clock)
+            self.store.save(state)
+            cleared = True
+        return {
+            "ok": True,
+            "topic_id": ident,
+            "cleared": cleared,
+            "removed": removed,
+            "weak_points": list(self._weak_points_for_record(record)),
+            "record": copy.deepcopy(record),
+            "progress": self._progress_snapshot(state),
+            "topic_progress": self.topic_progress_report(),
+        }
+
+    def postpone_review(self, topic_id: Any, days: Any = 1) -> Dict[str, Any]:
+        """Move one topic review forward by 1 to 30 days."""
+        ident = self._require_topic_id(topic_id)
+        if isinstance(days, bool) or not isinstance(days, int) or days < 1 or days > 30:
+            raise LearningError("days must be a whole number from 1 to 30")
+        state = self.store.load()
+        records = (state.get("progress") or {}).get("topics")
+        record = records.get(ident) if isinstance(records, dict) else None
+        if not isinstance(record, dict):
+            raise LearningError(f"no review is scheduled for topic: {ident}")
+        now = float(self.clock())
+        due_at = _parse_review_time(record.get("next_review"))
+        base = max(now, due_at if due_at is not None else now)
+        new_due = base + days * 86400.0
+        when = datetime.fromtimestamp(new_due, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        record["next_review"] = when
+        record["review_reason"] = f"Postponed by you for {days} day(s)."
+        state["profile"]["updated_at"] = _now_iso(self.clock)
+        self.store.save(state)
+        return {
+            "ok": True,
+            "progress": self._progress_snapshot(state),
+            "topic_id": ident,
+            "next_review": when,
+            "days": days,
+            "review_planner": self.review_planner(),
+        }
 
     def reset_progress(self) -> Dict[str, Any]:
         state = self.store.load()

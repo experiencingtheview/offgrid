@@ -91,7 +91,26 @@
     fieldAudioUrl: "",
     workbenchProposal: null,
     droneTelemetry: null,
-    fieldPack: null
+    fieldPack: null,
+    chatThreads: [],
+    activeThreadId: "",
+    chatThreadFilter: "",
+    fieldPrintSelection: {},
+    fieldAudioRate: 1,
+    fieldLargeText: false,
+    libraryNoteFilter: "",
+    libraryEditingPath: "",
+    libraryManualQuery: "",
+    libraryQuery: "",
+    hubGuardFilter: "",
+    hubGuardEvents: [],
+    securityData: null,
+    systemHousekeeping: {},
+    lessonStartController: null,
+    lessonCancelRequested: false,
+    lastLessonRequest: null,
+    searchTimer: 0,
+    searchQuery: ""
   };
 
   const byId = (id) => document.getElementById(id);
@@ -228,6 +247,21 @@
     const controller = new AbortController();
     const timeoutMs = Number(settings.timeout || 30000);
     const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+    const externalSignal = settings.signal;
+    let externalAbort = null;
+    if (externalSignal) {
+      if (externalSignal.aborted) controller.abort();
+      else if (typeof externalSignal.addEventListener === "function") {
+        externalAbort = () => controller.abort();
+        externalSignal.addEventListener("abort", externalAbort, { once: true });
+      }
+    }
+    const cleanup = () => {
+      window.clearTimeout(timer);
+      if (externalAbort && externalSignal && typeof externalSignal.removeEventListener === "function") {
+        externalSignal.removeEventListener("abort", externalAbort);
+      }
+    };
     let response;
     try {
       response = await fetch(path, {
@@ -239,7 +273,7 @@
         signal: controller.signal
       });
     } catch (error) {
-      window.clearTimeout(timer);
+      cleanup();
       if (error && error.name === "AbortError") throw error;
       throw new ApiError("The local Command Center service did not answer. Is it still running?", 0, null, 0);
     }
@@ -259,7 +293,7 @@
     } catch (ignored) {
       data = null;
     } finally {
-      window.clearTimeout(timer);
+      cleanup();
     }
     if (!response.ok) {
       const retryHeader = response.headers.get("Retry-After");
@@ -295,6 +329,13 @@
     return formatNumber(number, 1) + " GB";
   };
 
+  const masteryInPercent = (value) => {
+    const number = Number(value);
+    if (!Number.isFinite(number)) return 0;
+    const scaled = number >= 0 && number <= 1 ? number * 100 : number;
+    return Math.max(0, Math.min(100, Math.round(scaled)));
+  };
+
   const formatTime = (value) => {
     if (!value) return "";
     try {
@@ -304,6 +345,80 @@
     } catch (ignored) {
       return String(value);
     }
+  };
+
+  const dateStamp = () => {
+    try {
+      const now = new Date();
+      const month = String(now.getMonth() + 1).padStart(2, "0");
+      const day = String(now.getDate()).padStart(2, "0");
+      return now.getFullYear() + "-" + month + "-" + day;
+    } catch (ignored) {
+      return "local";
+    }
+  };
+
+  const downloadTextFile = (filename, text, mime) => {
+    try {
+      const blob = new Blob([String(text || "")], { type: String(mime || "text/plain;charset=utf-8") });
+      const url = URL.createObjectURL(blob);
+      const link = make("a", { href: url, download: String(filename || "offgrid-export.txt") });
+      document.body.appendChild(link);
+      if (typeof link.click === "function") link.click();
+      if (typeof link.remove === "function") link.remove();
+      else if (link.parentNode && typeof link.parentNode.removeChild === "function") link.parentNode.removeChild(link);
+      window.setTimeout(() => {
+        try { URL.revokeObjectURL(url); } catch (ignored) { /* ignore */ }
+      }, 1000);
+      return true;
+    } catch (error) {
+      toast("The download could not start in this browser.", true);
+      return false;
+    }
+  };
+
+  const shortText = (value, limit) => {
+    const text = String(value === null || value === undefined ? "" : value).trim();
+    const max = limit || 120;
+    return text.length > max ? text.slice(0, Math.max(0, max - 1)).trimEnd() + "…" : text;
+  };
+
+  const splitTags = (value) => {
+    const seen = new Set();
+    const tags = [];
+    String(value || "").split(/[,\n]/).forEach((part) => {
+      const tag = part.trim().toLowerCase().slice(0, 32);
+      if (tag && !seen.has(tag)) {
+        seen.add(tag);
+        tags.push(tag);
+      }
+    });
+    return tags.slice(0, 12);
+  };
+
+  const keywordSet = (value) => {
+    const stop = new Set(["the", "and", "for", "with", "from", "this", "that", "your", "you", "how", "what", "into", "are", "was", "not", "but", "all", "can", "use", "guide"]);
+    const words = new Set();
+    String(value || "").toLowerCase().split(/[^a-z0-9]+/).forEach((word) => {
+      if (word.length >= 3 && !stop.has(word)) words.add(word);
+    });
+    return words;
+  };
+
+  const closestDetails = (node) => {
+    let current = node;
+    while (current) {
+      if (current.tagName === "DETAILS") return current;
+      current = current.parentNode;
+    }
+    return null;
+  };
+
+  const askPrompt = (message, fallback) => {
+    if (typeof window.prompt !== "function") return null;
+    const answer = window.prompt(message, fallback === undefined ? "" : String(fallback));
+    if (answer === null || answer === undefined) return null;
+    return String(answer);
   };
 
   const showBanner = (message, isError) => {
@@ -413,6 +528,41 @@
   /* Navigation and initial load                                     */
   /* ---------------------------------------------------------------- */
 
+  const viewFromHash = () => {
+    try {
+      const raw = window.location && typeof window.location.hash === "string" ? window.location.hash : "";
+      const name = decodeURIComponent(raw.replace(/^#/, "").split("/")[0] || "").trim().toLowerCase();
+      return VIEW_META[name] ? name : "";
+    } catch (ignored) {
+      return "";
+    }
+  };
+
+  const syncHash = (view, push) => {
+    try {
+      if (!window.location || !window.history) return;
+      const target = "#" + encodeURIComponent(view);
+      if (window.location.hash === target) return;
+      if (push && typeof window.history.pushState === "function") {
+        window.history.pushState({ view }, "", target);
+      } else if (typeof window.history.replaceState === "function") {
+        window.history.replaceState({ view }, "", target);
+      }
+    } catch (ignored) {
+      /* Hash links are optional when the page runs outside a normal browser. */
+    }
+  };
+
+  const focusViewTitle = () => {
+    const title = byId("view-title");
+    if (!title || typeof title.focus !== "function") return;
+    try {
+      title.focus({ preventScroll: true });
+    } catch (ignored) {
+      try { title.focus(); } catch (ignoredAgain) { /* ignore */ }
+    }
+  };
+
   const setActiveView = (view) => {
     const selected = VIEW_META[view] ? view : "home";
     state.activeView = selected;
@@ -460,9 +610,14 @@
     }
   };
 
-  const showView = (view) => {
-    setActiveView(view);
-    loadView(view);
+  const showView = (view, options) => {
+    const selected = VIEW_META[view] ? view : "home";
+    const opts = options && typeof options === "object" ? options : {};
+    closeSearchResults();
+    setActiveView(selected);
+    if (!opts.fromHistory) syncHash(selected, true);
+    loadView(selected);
+    if (!opts.silentFocus) focusViewTitle();
   };
 
   const loadInitial = async () => {
@@ -589,6 +744,7 @@
       );
     }
 
+    if (learning.active_lesson !== undefined) renderResumeCard(learning.active_lesson);
     const plan = learning.plan || overview.plan || overview.next_topics || [];
     setText("overview-plan-count", plan.length ? plan.length + " topics ready" : "");
     renderMiniList(
@@ -630,6 +786,14 @@
     renderOverview(data);
     if (!state.firstRun && !state.learning && data.learning) {
       state.learning = data.learning;
+    }
+    if (!state.firstRun && data.learning && data.learning.active_lesson === undefined) {
+      try {
+        const learning = await request("/api/learning");
+        renderResumeCard(learning && learning.active_lesson);
+      } catch (ignored) {
+        /* Resume card stays hidden when learning data is unavailable. */
+      }
     }
   };
 
@@ -1226,13 +1390,138 @@
     setText("model-guard-line", guardText(guard));
     setText("model-guard-detail", guardDetail(guard));
     renderModelCatalog(runtime);
+    renderModelHousekeeping(state.systemHousekeeping || {}, runtime);
     updateModelPill(runtime);
     updateChips(state.measured, runtime, state.profile);
+  };
+
+  const formatBytes = (value) => {
+    const bytes = Number(value);
+    if (!Number.isFinite(bytes) || bytes < 0) return "";
+    if (bytes >= 1073741824) return formatNumber(bytes / 1073741824, 2) + " GB";
+    if (bytes >= 1048576) return formatNumber(bytes / 1048576, 1) + " MB";
+    if (bytes >= 1024) return formatNumber(bytes / 1024, 0) + " KB";
+    return formatNumber(bytes, 0) + " B";
+  };
+
+  const modelKeyOf = (item) => String((item && (item.key || item.model_key || item.id || item.name)) || "");
+
+  const renderModelHousekeeping = (housekeeping, runtime) => {
+    const box = byId("model-housekeeping");
+    if (!box) return;
+    clearNode(box);
+    const hk = housekeeping && typeof housekeeping === "object" ? housekeeping : {};
+    const hkModels = Array.isArray(hk.models) ? hk.models : [];
+    const catalog = runtime ? (Array.isArray(runtime.catalog) ? runtime.catalog : Array.isArray(runtime.models) ? runtime.models : []) : [];
+    const order = [];
+    const map = new Map();
+    const merge = (item) => {
+      if (!item || typeof item !== "object") return;
+      const key = modelKeyOf(item);
+      if (!key) return;
+      if (!map.has(key)) {
+        order.push(key);
+        map.set(key, {});
+      }
+      const current = map.get(key);
+      const hasInstallFlag = item.provisioned !== undefined || item.installed !== undefined || item.downloaded !== undefined || item.on_disk !== undefined;
+      const installed = Boolean(item.provisioned || item.installed || item.downloaded || item.on_disk);
+      const sizeBytes = Number(item.size_bytes !== undefined ? item.size_bytes : item.bytes);
+      const sizeGb = Number(item.size_gb !== undefined ? item.size_gb : item.gb);
+      const label = String(item.label || item.title || item.file || current.label || key);
+      const next = { ...current };
+      next.key = key;
+      next.label = label || key;
+      if (Number.isFinite(sizeBytes) && sizeBytes >= 0) next.sizeBytes = sizeBytes;
+      if (Number.isFinite(sizeGb) && sizeGb >= 0) next.sizeGb = sizeGb;
+      if (hasInstallFlag) next.installed = installed;
+      if (item.note || item.description) next.note = String(item.note || item.description);
+      map.set(key, next);
+    };
+    hkModels.forEach(merge);
+    catalog.forEach(merge);
+    const installedKeys = order.filter((key) => Boolean(map.get(key) && map.get(key).installed));
+    if (!installedKeys.length) {
+      box.appendChild(make("p", { className: "empty-note", text: "No local models are on disk." }));
+      return;
+    }
+    const runtimeInfo = runtime || state.model || {};
+    const running = Boolean(runtimeInfo.running || runtimeInfo.state === "running");
+    const activeKey = modelKeyOf(runtimeInfo.current || runtimeInfo.active || {}) || String(runtimeInfo.model_key || "");
+    installedKeys.forEach((key) => {
+      const item = map.get(key) || { key, label: key };
+      const size = item.sizeBytes !== undefined ? formatBytes(item.sizeBytes) : item.sizeGb !== undefined ? formatGb(item.sizeGb) : "size unknown";
+      const isActive = running && (!activeKey || activeKey === key);
+      const actions = [make("button", {
+        type: "button",
+        className: "button small danger",
+        text: "Remove",
+        disabled: isActive,
+        title: isActive ? "Stop the model before removing it" : "Remove local model files",
+        on: { click: (event) => { if (event && event.preventDefault) event.preventDefault(); removeModel(key, item.label, event && event.target ? event.target : null); } }
+      })];
+      box.appendChild(make("div", { className: "list-item" }, [
+        make("div", { className: "item-main" }, [
+          make("strong", { text: String(item.label || key) }),
+          make("span", { className: "item-detail", text: [key, size, "on disk", item.note || ""].filter(Boolean).join(" · ") })
+        ]),
+        make("div", { className: "item-actions" }, actions)
+      ]));
+    });
+  };
+
+  const removeModel = async (key, label, button) => {
+    if (!key) return;
+    if (!window.confirm("Remove the local model files for “" + String(label || key) + "”? You can provision it again later.")) return;
+    setError("model-error", "");
+    setText("model-download-note", "Removing local model files…");
+    setBusy(button, true, "Removing…", "Remove");
+    try {
+      const data = await request("/api/model/remove", {
+        method: "POST",
+        body: { model_key: key, confirm: true },
+        timeout: 60000
+      });
+      const hk = state.systemHousekeeping && typeof state.systemHousekeeping === "object" ? state.systemHousekeeping : {};
+      if (Array.isArray(hk.models)) {
+        state.systemHousekeeping = { ...hk, models: hk.models.filter((item) => modelKeyOf(item) !== key) };
+      }
+      renderModel(data && data.runtime ? data.runtime : state.model || {});
+      toast("Model files removed.");
+      await loadSystem();
+    } catch (error) {
+      setError("model-error", friendlyApiError(error, "That model could not be removed."));
+    } finally {
+      setText("model-download-note", "");
+      setBusy(button, false, "Removing…", "Remove");
+    }
+  };
+
+  const renderBackupReminder = (housekeeping) => {
+    const hk = housekeeping && typeof housekeeping === "object" ? housekeeping : {};
+    const stamp = hk.last_backup_at || "";
+    const name = String(hk.last_backup_name || "");
+    if (!stamp) {
+      setText("backup-reminder", "No local backup recorded yet. Create one under Backup and move.");
+      return;
+    }
+    const date = new Date(typeof stamp === "number" ? stamp * 1000 : stamp);
+    if (Number.isNaN(date.getTime())) {
+      setText("backup-reminder", "Last backup: " + formatTime(stamp) + (name ? " · " + name : ""));
+      return;
+    }
+    const days = Math.floor((Date.now() - date.getTime()) / 86400000);
+    let note = "Last backup: " + formatTime(stamp) + (name ? " · " + name : "");
+    if (days > 7) note += " · older than 7 days. Make a new backup.";
+    else note += " · recent.";
+    setText("backup-reminder", note);
   };
 
   const loadSystem = async () => {
     setError("system-error", "");
     const data = await request("/api/system");
+    state.systemHousekeeping = data.housekeeping && typeof data.housekeeping === "object" ? data.housekeeping : {};
+    renderBackupReminder(state.systemHousekeeping);
     const profile = data.profile || state.profile || {};
     const measured = data.measured || (profile && profile.measured) || state.measured || {};
     const limits = data.limits || profile.limits || defaultLimits(measured, [], profile);
@@ -1272,19 +1561,25 @@
     );
     if (!ok) return;
     setError("model-error", "");
-    setBusy(button, true, "Downloading…", "Provision model");
+    setText("model-download-note", "Downloading or checking model files. Keep this page open…");
+    const progress = byId("model-download-progress");
+    if (progress) progress.hidden = false;
+    setBusy(button, true, "Downloading or checking files…", "Provision model");
     try {
       const data = await request("/api/model/provision", {
         method: "POST",
         body: { model_key: key, allow_download: true },
         timeout: 900000
       });
+      setText("model-download-note", "");
       renderModel(data);
       toast("Model provisioned and verified.");
     } catch (error) {
       setError("model-error", friendlyApiError(error, "The model could not be provisioned."));
     } finally {
-      setBusy(button, false, "Downloading…", "Provision model");
+      setText("model-download-note", "");
+      if (progress) progress.hidden = true;
+      setBusy(button, false, "Downloading or checking files…", "Provision model");
     }
   };
 
@@ -1590,6 +1885,9 @@
       showBackupText(["Backup created", "Path: " + String(data.path || fields.path), "Size: " + String(data.bytes !== undefined ? data.bytes : "?") + " bytes"]);
       setText("backup-note", "Encrypted backup saved. Keep the password safe; it is not stored by the page.");
       clearBackupPassphrase();
+      const backupName = String(data.path || fields.path || "").split(/[\\/]/).filter(Boolean).pop() || "backup";
+      state.systemHousekeeping = { ...(state.systemHousekeeping || {}), last_backup_at: new Date().toISOString(), last_backup_name: backupName };
+      renderBackupReminder(state.systemHousekeeping);
       toast("Backup created.");
     } catch (error) {
       setError("backup-error", friendlyApiError(error, "The backup could not be created."));
@@ -1863,6 +2161,244 @@
     card.hidden = false;
   };
 
+  const activeLessonSummary = (active) => {
+    if (!active || typeof active !== "object") return null;
+    if (active.completed === true) return null;
+    const lesson = active.lesson && typeof active.lesson === "object" ? active.lesson : active;
+    const title = String(active.title || lesson.title || active.topic_title || active.topic_id || "Lesson in progress");
+    const steps = Array.isArray(lesson.steps) ? lesson.steps.length : 0;
+    const total = Number(active.total_steps || lesson.total_steps || (steps ? steps + (lesson.final_challenge ? 1 : 0) : 0));
+    const answers = active.answers && typeof active.answers === "object" ? active.answers : {};
+    let done = Number(active.step_index !== undefined ? active.step_index : active.current_step !== undefined ? active.current_step : 0);
+    if (!Number.isFinite(done) || done < 0) done = 0;
+    if (!active.step_index && !active.current_step && Object.keys(answers).length) {
+      let next = 0;
+      const max = total || Object.keys(answers).length + 1;
+      while (next < max && answers[String(next)] && answers[String(next)].correct) next += 1;
+      done = next;
+    }
+    const shownStep = Math.min(done + 1, total || done + 1);
+    const detail = [
+      String(active.domain || lesson.domain || "").replace(/_/g, " "),
+      total ? "Next checkpoint " + shownStep + " of " + total : "Lesson in progress"
+    ].filter(Boolean).join(" · ");
+    return { title, detail, lessonId: String(active.lesson_id || lesson.lesson_id || "") };
+  };
+
+  const renderResumeCard = (active) => {
+    const card = byId("home-resume-card");
+    if (!card) return;
+    const summary = activeLessonSummary(active);
+    if (!summary) {
+      card.hidden = true;
+      return;
+    }
+    setText("home-resume-title", summary.title);
+    setText("home-resume-detail", summary.detail);
+    card.hidden = false;
+  };
+
+  const resumeActiveLesson = async () => {
+    setError("lesson-error", "");
+    setActiveView("learn");
+    syncHash("learn", true);
+    focusViewTitle();
+    try {
+      await loadLearning();
+    } catch (error) {
+      setError("lesson-error", friendlyApiError(error, "Learning data could not load."));
+      return;
+    }
+    if (!state.lesson) {
+      toast("No lesson is in progress. Pick a topic in Learn.", false);
+      return;
+    }
+    const card = document.querySelector(".lesson-card");
+    if (card && typeof card.scrollIntoView === "function") {
+      try { card.scrollIntoView({ behavior: "smooth", block: "start" }); } catch (ignored) { /* ignore */ }
+    }
+  };
+
+  const chatThreadList = () => (Array.isArray(state.chatThreads) ? state.chatThreads : []);
+
+  const applyChatThreads = (data) => {
+    if (!data || typeof data !== "object") return;
+    if (Array.isArray(data.threads)) state.chatThreads = data.threads.slice();
+    if (typeof data.active_id === "string" && data.active_id) state.activeThreadId = data.active_id;
+    if (typeof data.thread_id === "string" && data.thread_id) state.activeThreadId = data.thread_id;
+    renderChatThreads();
+  };
+
+  const renderChatThreads = () => {
+    const box = byId("chat-thread-list");
+    const threads = chatThreadList();
+    const filter = String(state.chatThreadFilter || "").trim().toLowerCase();
+    const shown = filter
+      ? threads.filter((thread) => [thread.title || "", thread.preview || ""].join(" ").toLowerCase().includes(filter))
+      : threads;
+    setText("chat-thread-count", threads.length ? "(" + threads.length + ")" : "");
+    if (!box) return;
+    clearNode(box);
+    if (!threads.length) {
+      box.appendChild(make("p", { className: "empty-note", text: "No saved chats yet. Start a new chat to keep separate conversations." }));
+      return;
+    }
+    if (!shown.length) {
+      box.appendChild(make("p", { className: "empty-note", text: "No saved chats match that filter." }));
+      return;
+    }
+    shown.forEach((thread) => {
+      const id = String(thread.id || "");
+      if (!id) return;
+      const active = id === String(state.activeThreadId || "");
+      const title = String(thread.title || "Untitled chat");
+      const detail = [
+        Number(thread.message_count || 0) + " message" + (Number(thread.message_count || 0) === 1 ? "" : "s"),
+        thread.updated_at ? formatTime(thread.updated_at) : ""
+      ].filter(Boolean).join(" · ");
+      box.appendChild(
+        make("button", {
+          type: "button",
+          className: "chat-thread-button" + (active ? " active" : ""),
+          "aria-current": active ? "true" : "false",
+          dataset: { threadId: id },
+          on: { click: () => selectChatThread(id) }
+        }, [
+          make("strong", { text: title }),
+          make("span", { className: "item-detail", text: detail })
+        ])
+      );
+    });
+  };
+
+  const refreshChatThreads = async () => {
+    try {
+      const data = await request("/api/chat/threads");
+      if (data && Array.isArray(data.threads)) {
+        state.chatThreads = data.threads.slice();
+        if (data.active_id) state.activeThreadId = String(data.active_id);
+        renderChatThreads();
+      }
+    } catch (ignored) {
+      /* Thread list is optional when only one chat exists. */
+    }
+  };
+
+  const selectChatThread = async (id) => {
+    if (!id || state.chatBusy) {
+      if (state.chatBusy) setError("home-chat-error", "Wait for the current reply, then switch chats.");
+      return;
+    }
+    setError("home-chat-error", "");
+    setText("home-chat-note", "");
+    try {
+      const data = await request("/api/chat/threads/select", { method: "POST", body: { id }, timeout: 30000 });
+      applyChatThreads(data);
+      let messages = data && Array.isArray(data.messages) ? data.messages : null;
+      if (messages === null) {
+        const history = await request("/api/chat/history");
+        applyChatThreads(history);
+        messages = history && Array.isArray(history.messages) ? history.messages : [];
+      }
+      state.chatMessages = chatMessagesFrom(messages);
+      renderHomeChat();
+      renderChatThreads();
+    } catch (error) {
+      setError("home-chat-error", friendlyApiError(error, "That chat could not be opened."));
+    }
+  };
+
+  const newChatThread = async () => {
+    if (state.chatBusy) {
+      setError("home-chat-error", "Wait for the current reply, then start a new chat.");
+      return;
+    }
+    setError("home-chat-error", "");
+    setText("home-chat-note", "");
+    try {
+      const data = await request("/api/chat/threads/new", { method: "POST", body: {}, timeout: 30000 });
+      state.chatMessages = [];
+      applyChatThreads(data);
+      renderHomeChat();
+      renderChatThreads();
+      setText("home-chat-note", "New chat started.");
+      const input = byId("home-chat-input");
+      if (input && typeof input.focus === "function") input.focus();
+    } catch (error) {
+      setError("home-chat-error", friendlyApiError(error, "A new chat could not be started."));
+    }
+  };
+
+  const renameChatThread = async () => {
+    const id = String(state.activeThreadId || "");
+    if (!id) {
+      setError("home-chat-error", "Open a saved chat before renaming it.");
+      return;
+    }
+    const current = chatThreadList().find((thread) => String(thread.id) === id);
+    const title = askPrompt("Rename this chat", current && current.title ? current.title : "");
+    if (title === null) return;
+    const clean = title.trim().slice(0, 80);
+    if (!clean) {
+      setError("home-chat-error", "Enter a chat title first.");
+      return;
+    }
+    setError("home-chat-error", "");
+    try {
+      const data = await request("/api/chat/threads/rename", { method: "POST", body: { id, title: clean }, timeout: 30000 });
+      applyChatThreads(data);
+      setText("home-chat-note", "Chat renamed.");
+    } catch (error) {
+      setError("home-chat-error", friendlyApiError(error, "The chat could not be renamed."));
+    }
+  };
+
+  const deleteChatThread = async () => {
+    const id = String(state.activeThreadId || "");
+    if (!id) return;
+    if (state.chatBusy) {
+      setError("home-chat-error", "Wait for the current reply, then delete a chat.");
+      return;
+    }
+    const active = chatThreadList().find((thread) => String(thread.id) === id);
+    if (!window.confirm("Delete saved chat “" + String((active && active.title) || "this chat") + "”? This cannot be undone.")) return;
+    setError("home-chat-error", "");
+    try {
+      const data = await request("/api/chat/threads/delete", { method: "POST", body: { id }, timeout: 30000 });
+      applyChatThreads(data);
+      let messages = data && Array.isArray(data.messages) ? data.messages : null;
+      if (messages === null) {
+        const history = await request("/api/chat/history");
+        applyChatThreads(history);
+        messages = history && Array.isArray(history.messages) ? history.messages : [];
+      }
+      state.chatMessages = chatMessagesFrom(messages);
+      renderHomeChat();
+      renderChatThreads();
+      setText("home-chat-note", "Chat deleted.");
+    } catch (error) {
+      setError("home-chat-error", friendlyApiError(error, "The chat could not be deleted."));
+    }
+  };
+
+  const exportChatMarkdown = () => {
+    if (!state.chatMessages.length) {
+      setError("home-chat-error", "There are no messages to export yet.");
+      return;
+    }
+    const active = chatThreadList().find((thread) => String(thread.id) === String(state.activeThreadId || ""));
+    const lines = ["# " + String((active && active.title) || "OffGrid chat"), "", "Saved locally: " + formatTime(new Date()), ""];
+    state.chatMessages.forEach((entry) => {
+      lines.push("## " + (entry.role === "user" ? "You" : "OffGrid Guide"), "");
+      lines.push(String(entry.content || ""), "");
+      if (entry.meta) lines.push("_" + String(entry.meta) + "_", "");
+    });
+    if (downloadTextFile("offgrid-chat-" + dateStamp() + ".md", lines.join("\n"), "text/markdown")) {
+      setText("home-chat-note", "Chat exported as Markdown.");
+      setError("home-chat-error", "");
+    }
+  };
+
   const renderHomeChat = () => {
     const box = byId("chat-messages");
     if (!box) return;
@@ -1917,6 +2453,7 @@
       setError("home-chat-error", "");
       setText("home-chat-note", source ? "Reply from " + source + "." : "Reply from the local model.");
       renderHomeChat();
+      await refreshChatThreads();
     } catch (error) {
       setText("home-chat-note", "");
       setError("home-chat-error", friendlyApiError(error, "The local model could not answer. Check System & Model."));
@@ -1929,40 +2466,55 @@
 
   const clearSavedChat = async () => {
     if (state.chatBusy) {
-      setError("home-chat-error", "Wait for the current reply, then start a new chat.");
+      setError("home-chat-error", "Wait for the current reply, then clear the chat.");
       return;
     }
+    if (!window.confirm("Clear all messages in the active chat? This cannot be undone.")) return;
     state.chatMessages = [];
     setError("home-chat-error", "");
     setText("home-chat-note", "");
     renderHomeChat();
     try {
-      await request("/api/chat/clear", { method: "POST", body: {}, timeout: 30000 });
+      const data = await request("/api/chat/clear", { method: "POST", body: {}, timeout: 30000 });
+      const activeId = String(state.activeThreadId || "");
+      if (activeId) {
+        state.chatThreads = chatThreadList().map((thread) => String(thread.id) === activeId ? { ...thread, message_count: 0, preview: "" } : thread);
+      }
+      if (data && Array.isArray(data.threads)) applyChatThreads(data);
+      renderChatThreads();
     } catch (error) {
       setText("home-chat-note", "Chat cleared here, but saved history could not be cleared.");
     }
   };
 
+  const chatMessagesFrom = (raw) => (Array.isArray(raw) ? raw : [])
+    .filter((entry) => entry && (entry.role === "user" || entry.role === "assistant") && String(entry.content || "").trim())
+    .slice(-20)
+    .map((entry) => ({
+      role: entry.role,
+      content: String(entry.content),
+      meta: entry.at ? formatTime(entry.at) : ""
+    }));
+
   const loadChatHistory = async () => {
-    if (!state.chatMessages.length && !state.chatBusy) {
-      try {
-        const data = await request("/api/chat/history");
-        const raw = data && Array.isArray(data.messages) ? data.messages : [];
-        const saved = raw
-          .filter((entry) => entry && (entry.role === "user" || entry.role === "assistant") && String(entry.content || "").trim())
-          .slice(-20)
-          .map((entry) => ({
-            role: entry.role,
-            content: String(entry.content),
-            meta: entry.at ? formatTime(entry.at) : ""
-          }));
+    try {
+      const data = await request("/api/chat/history");
+      if (data && typeof data === "object") {
+        if (Array.isArray(data.threads)) state.chatThreads = data.threads.slice();
+        if (data.active_id) state.activeThreadId = String(data.active_id);
+        if (data.thread_id && !state.activeThreadId) state.activeThreadId = String(data.thread_id);
+        const saved = chatMessagesFrom(data.messages);
         if (saved.length && !state.chatMessages.length && !state.chatBusy) {
           state.chatMessages = saved;
         }
-      } catch (ignored) {
-        /* The chat still works when saved history is not available. */
       }
+      if (!Array.isArray(state.chatThreads) || !state.chatThreads.length) {
+        await refreshChatThreads();
+      }
+    } catch (ignored) {
+      /* The chat still works when saved history is not available. */
     }
+    renderChatThreads();
     renderHomeChat();
   };
 
@@ -1979,6 +2531,7 @@
     setBusy(startButton, true, "Starting…", "Start game lesson");
     try {
       setActiveView("learn");
+      syncHash("learn", true);
       const templateSelect = byId("learn-game-template");
       if (templateSelect && rec.template_id) {
         const options = Array.from(templateSelect.options || []);
@@ -1999,29 +2552,38 @@
     }
   };
 
+  const applyPracticeSession = (data) => {
+    const session = extractSession(data);
+    if (!session) throw new Error("The practice drill returned no lesson.");
+    setActiveView("learn");
+    syncHash("learn", true);
+    state.lesson = session.lesson;
+    state.stepIndex = 0;
+    state.advanceReady = null;
+    state.lessonComplete = false;
+    state.lastAnswer = null;
+    if (session.progress) updateLearnStats(progressFrom(session.progress));
+    const focusText = practiceFocusText(data, session);
+    setText("learn-practice-note", focusText);
+    renderLesson();
+    const card = document.querySelector(".lesson-card");
+    if (card && card.scrollIntoView) card.scrollIntoView({ behavior: "smooth", block: "start" });
+    loadLearning().catch(() => {});
+    return { session, focusText };
+  };
+
   const practiceWeakGames = async () => {
     if (state.practiceBusy) return;
     state.practiceBusy = true;
     setError("lesson-error", "");
+    setText("learn-practice-note", "");
     const homeButton = byId("home-practice-weak");
     const learnButton = byId("learn-practice-weak");
     setBusy(homeButton, true, "Building drill…", "Practice weak spots");
     setBusy(learnButton, true, "Building drill…", "Practice weak games");
     try {
       const data = await request("/api/learning/practice", { method: "POST", body: {}, timeout: 300000 });
-      const session = extractSession(data);
-      if (!session) throw new Error("The practice drill returned no lesson.");
-      setActiveView("learn");
-      state.lesson = session.lesson;
-      state.stepIndex = 0;
-      state.advanceReady = null;
-      state.lessonComplete = false;
-      state.lastAnswer = null;
-      if (session.progress) updateLearnStats(progressFrom(session.progress));
-      renderLesson();
-      const card = document.querySelector(".lesson-card");
-      if (card && card.scrollIntoView) card.scrollIntoView({ behavior: "smooth", block: "start" });
-      loadLearning().catch(() => {});
+      applyPracticeSession(data);
     } catch (error) {
       const message = friendlyApiError(error, "The practice drill could not start.");
       setError("lesson-error", message);
@@ -2031,6 +2593,34 @@
       state.practiceBusy = false;
       setBusy(homeButton, false, "Building drill…", "Practice weak spots");
       setBusy(learnButton, false, "Building drill…", "Practice weak games");
+    }
+  };
+
+  const startPracticeDrill = async () => {
+    if (state.practiceBusy) return;
+    state.practiceBusy = true;
+    setError("lesson-error", "");
+    const button = byId("learn-practice-start");
+    setBusy(button, true, "Building practice…", "Start practice");
+    setText("learn-practice-note", "Building a practice drill…");
+    try {
+      const length = Number(byId("learn-practice-length") ? byId("learn-practice-length").value : 4);
+      const limit = [2, 4, 6].includes(length) ? length : 4;
+      const topicId = byId("learn-practice-topic") ? String(byId("learn-practice-topic").value || "") : "";
+      const gameType = byId("learn-practice-game") ? String(byId("learn-practice-game").value || "") : "";
+      const body = { limit };
+      if (topicId) body.topic_id = topicId;
+      if (gameType) body.game_type = gameType;
+      const data = await request("/api/learning/practice", { method: "POST", body, timeout: 300000 });
+      applyPracticeSession(data);
+    } catch (error) {
+      const message = friendlyApiError(error, "The practice drill could not start.");
+      setText("learn-practice-note", "");
+      setError("lesson-error", message);
+      toast(message, true);
+    } finally {
+      state.practiceBusy = false;
+      setBusy(button, false, "Building practice…", "Start practice");
     }
   };
 
@@ -2044,9 +2634,11 @@
       if (learning && learning.personality) renderHomePersonality(learning.personality);
       recommendation = learning && learning.recommendation ? learning.recommendation : null;
       renderHomeRecommendation(recommendation);
+      renderResumeCard(learning && learning.active_lesson);
       renderHomeSuggestions(learning && learning.plan ? learning.plan : [], recommendation);
     } catch (ignored) {
       renderHomeRecommendation(null);
+      renderResumeCard(null);
       renderHomeSuggestions([]);
     }
     await loadChatHistory();
@@ -2060,6 +2652,11 @@
   };
 
   const bindHome = () => {
+    const threadFilter = byId("chat-thread-filter");
+    if (threadFilter) threadFilter.addEventListener("input", () => {
+      state.chatThreadFilter = String(threadFilter.value || "");
+      renderChatThreads();
+    });
     const form = byId("home-chat-form");
     if (form) form.addEventListener("submit", sendHomeChat);
     const clear = byId("home-chat-clear");
@@ -2075,11 +2672,23 @@
       showView("learn");
       const select = byId("learn-game-template");
       if (select) {
-        const holder = select.closest ? select.closest("details") : null;
+        const holder = select.closest ? select.closest("details") : closestDetails(select);
         if (holder) holder.open = true;
         if (select.focus) select.focus();
       }
     });
+    const resumeBtn = byId("home-resume-btn");
+    if (resumeBtn) resumeBtn.addEventListener("click", () => {
+      resumeActiveLesson().catch((error) => setError("lesson-error", friendlyApiError(error, "The lesson could not resume.")));
+    });
+    const threadNew = byId("chat-thread-new");
+    if (threadNew) threadNew.addEventListener("click", newChatThread);
+    const threadRename = byId("chat-thread-rename");
+    if (threadRename) threadRename.addEventListener("click", renameChatThread);
+    const threadDelete = byId("chat-thread-delete");
+    if (threadDelete) threadDelete.addEventListener("click", deleteChatThread);
+    const threadExport = byId("chat-thread-export");
+    if (threadExport) threadExport.addEventListener("click", exportChatMarkdown);
   };
 
   /* ---------------------------------------------------------------- */
@@ -2129,7 +2738,7 @@
       return;
     }
     plan.forEach((item, index) => {
-      const mastery = Math.max(0, Math.min(1, Number(item.mastery) || 0));
+      const mastery = Math.max(0, Math.min(100, masteryInPercent(item.mastery))) / 100;
       const reasons = Array.isArray(item.reasons) ? item.reasons : [];
       const itemNode = make("article", { className: "plan-item", dataset: { topicId: String(item.topic_id || "") } });
       itemNode.appendChild(
@@ -2257,33 +2866,293 @@
     const reviewBox = byId("learn-review-list");
     if (reviewBox) {
       clearNode(reviewBox);
-      const schedule = Array.isArray(info && info.review_schedule) ? info.review_schedule : [];
+      const planner = info && info.review_planner && typeof info.review_planner === "object" ? info.review_planner : null;
+      let schedule = [];
+      if (planner) {
+        const due = Array.isArray(planner.due) ? planner.due.map((row) => ({ ...(row || {}), due: true })) : [];
+        const upcoming = Array.isArray(planner.upcoming) ? planner.upcoming : [];
+        schedule = due.concat(upcoming);
+      } else if (Array.isArray(info && info.review_schedule)) {
+        schedule = info.review_schedule;
+      }
       if (!schedule.length) {
         reviewBox.appendChild(make("p", { className: "empty-note", text: "No reviews scheduled yet. Finish a mission to start the review queue." }));
       }
-      schedule.slice(0, 5).forEach((row) => {
-        const weak = Array.isArray(row.weak_points) && row.weak_points.length ? " · weak: " + row.weak_points.slice(0, 2).join(", ") : "";
+      schedule.slice(0, 8).forEach((row) => {
+        const weak = Array.isArray(row.weak_points) && row.weak_points.length ? " · weak: " + row.weak_points.slice(0, 2).map((item) => String(item && item.label ? item.label : item)).join(", ") : "";
         let when = "";
         if (row.due) when = row.days_overdue ? "overdue " + Number(row.days_overdue) + " day(s)" : "due now";
         else if (row.days_until !== undefined) when = "in " + Number(row.days_until) + " day(s)";
+        else if (row.next_review || row.due_at) when = "next " + formatTime(row.next_review || row.due_at);
+        const topicId = String(row.topic_id || row.id || "");
         reviewBox.appendChild(
           make("div", { className: "list-item" }, [
             make("div", { className: "item-main" }, [
-              make("strong", { text: String(row.title || row.topic_id || "Review") }),
-              make("span", { className: "item-detail", text: [when, row.reason || "", weak].filter(Boolean).join(" · ") })
+              make("strong", { text: String(row.title || row.topic_title || row.topic_id || "Review") }),
+              make("span", { className: "item-detail", text: [when, row.reason || "", weak].filter(Boolean).join(" · ") || (row.due ? "due now" : "upcoming") })
             ]),
             make("div", { className: "item-actions" }, [
               make("button", {
                 type: "button",
+                className: "button small primary",
+                text: "Start review",
+                disabled: !topicId,
+                on: { click: () => startLesson(topicId) }
+              }),
+              topicId ? make("button", {
+                type: "button",
                 className: "button small secondary",
-                text: "Review",
-                on: { click: () => startLesson(row.topic_id) }
-              })
+                text: "Postpone",
+                on: { click: () => postponeReview(topicId) }
+              }) : null
             ])
           ])
         );
       });
     }
+  };
+
+  const renderTopicProgress = (info) => {
+    const box = byId("learn-progress-list");
+    if (!box) return;
+    clearNode(box);
+    const data = info || {};
+    let rows = Array.isArray(data.topic_progress) ? data.topic_progress.slice() : [];
+    if (!rows.length && data.progress && data.progress.topics && typeof data.progress.topics === "object") {
+      rows = Object.entries(data.progress.topics).map(([topicId, record]) => ({
+        ...(record && typeof record === "object" ? record : {}),
+        topic_id: topicId
+      }));
+    }
+    const known = [];
+    (Array.isArray(data.topics) ? data.topics : []).forEach((item) => known.push(item));
+    (Array.isArray(data.plan) ? data.plan : []).forEach((item) => known.push(item));
+    const titleFor = (row) => {
+      if (row.title || row.topic_title) return String(row.title || row.topic_title);
+      const found = known.find((item) => String(item.topic_id || item.id || "") === String(row.topic_id || ""));
+      return found ? String(found.title || found.topic_id || "Topic") : String(row.topic_id || "Topic").replace(/[-_]+/g, " ");
+    };
+    if (!rows.length) {
+      box.appendChild(make("p", { className: "empty-note", text: "Finish a lesson to see topic progress and weak spots here." }));
+      return;
+    }
+    rows.slice(0, 20).forEach((row) => {
+      const topicId = String(row.topic_id || row.id || "");
+      const masteryPercent = masteryInPercent(row.mastery);
+      const mastery = masteryPercent / 100;
+      const weakRaw = row.weak_points || row.weak_spots || [];
+      const weakItems = Array.isArray(weakRaw) ? weakRaw.map((item) => {
+        if (item && typeof item === "object") {
+          const key = String(item.key || item.id || item.label || "");
+          return { key: key || String(item.label || ""), label: String(item.label || item.title || key) };
+        }
+        const key = String(item || "");
+        return { key, label: key.replace(/_/g, " ") };
+      }).filter((item) => item.key) : [];
+      const next = row.next_review || row.due_at || row.next_review_at || "";
+      const attempts = row.attempts !== undefined ? row.attempts : row.games_played !== undefined ? row.games_played : row.sessions;
+      const detail = [
+        "mastery " + masteryPercent + "%",
+        row.xp !== undefined ? Number(row.xp) + " XP" : "",
+        attempts !== undefined ? Number(attempts) + " attempt" + (Number(attempts) === 1 ? "" : "s") : "",
+        next ? "next review " + formatTime(next) : ""
+      ].filter(Boolean).join(" · ");
+      const item = make("div", { className: "list-item progress-item" }, [
+        make("div", { className: "item-main" }, [
+          make("strong", { text: titleFor(row) }),
+          make("span", { className: "item-detail", text: detail }),
+          make("div", { className: "mastery-track", "aria-hidden": "true" }, [
+            make("div", { className: "mastery-fill", style: "width: " + masteryPercent + "%" })
+          ])
+        ])
+      ]);
+      if (weakItems.length) {
+        const weakRow = make("div", { className: "weak-row" });
+        weakItems.slice(0, 4).forEach((weak) => {
+          weakRow.appendChild(make("span", { className: "weak-chip" }, [
+            make("span", { text: weak.label }),
+            make("button", {
+              type: "button",
+              className: "button small secondary",
+              text: "Mark fixed",
+              "aria-label": "Mark weak spot fixed: " + weak.label,
+              on: { click: () => clearWeakSpot(topicId, weak.key) }
+            })
+          ]));
+        });
+        item.appendChild(weakRow);
+      }
+      box.appendChild(item);
+    });
+  };
+
+  const clearWeakSpot = async (topicId, weakKey) => {
+    if (!topicId || !weakKey) return;
+    setError("lesson-error", "");
+    try {
+      await request("/api/learning/weak-spot/clear", {
+        method: "POST",
+        body: { topic_id: topicId, weak_key: weakKey },
+        timeout: 30000
+      });
+      toast("Weak spot marked fixed.");
+      await loadLearning();
+    } catch (error) {
+      setError("lesson-error", friendlyApiError(error, "That weak spot could not be updated."));
+    }
+  };
+
+  const postponeReview = async (topicId) => {
+    if (!topicId) return;
+    setError("lesson-error", "");
+    try {
+      await request("/api/learning/review/postpone", {
+        method: "POST",
+        body: { topic_id: topicId, days: 1 },
+        timeout: 30000
+      });
+      toast("Review postponed by one day.");
+      await loadLearning();
+    } catch (error) {
+      setError("lesson-error", friendlyApiError(error, "That review could not be postponed."));
+    }
+  };
+
+  const renderCustomTopics = (info) => {
+    const box = byId("learn-custom-topics");
+    if (!box) return;
+    clearNode(box);
+    const data = info || {};
+    const profile = data.profile || {};
+    const prefs = profile.preferences || profile;
+    let custom = Array.isArray(profile.custom_topics) ? profile.custom_topics.slice() : [];
+    if (!custom.length && Array.isArray(prefs.custom_topics)) custom = prefs.custom_topics.slice();
+    custom = custom.map((item) => typeof item === "object" && item ? item : { title: String(item || "") }).filter((item) => item.title || item.id || item.topic_id);
+    if (!custom.length) {
+      box.appendChild(make("p", { className: "empty-note", text: "No custom topics yet. Add one in “Add any topic” above." }));
+      return;
+    }
+    custom.forEach((topic) => {
+      const id = String(topic.id || topic.topic_id || "");
+      const title = String(topic.title || id || "Custom topic");
+      const archived = Boolean(topic.archived);
+      box.appendChild(
+        make("div", { className: "list-item", dataset: { topicId: id } }, [
+          make("div", { className: "item-main" }, [
+            make("strong", { text: title + (archived ? " · Archived" : "") }),
+            make("span", { className: "item-detail", text: [topic.domain || "", topic.description || topic.summary || ""].filter(Boolean).join(" · ") })
+          ]),
+          make("div", { className: "item-actions" }, [
+            make("button", { type: "button", className: "button small secondary", text: "Edit", disabled: !id, on: { click: () => editCustomTopic(topic) } }),
+            make("button", { type: "button", className: "button small secondary", text: archived ? "Restore" : "Archive", disabled: !id, on: { click: () => toggleCustomTopic(topic) } }),
+            make("button", { type: "button", className: "button small danger", text: "Delete", disabled: !id, on: { click: () => deleteCustomTopic(topic) } })
+          ])
+        ])
+      );
+    });
+  };
+
+  const editCustomTopic = async (topic) => {
+    const id = String((topic && (topic.id || topic.topic_id)) || "");
+    if (!id) return;
+    const title = askPrompt("Topic title", String(topic.title || ""));
+    if (title === null) return;
+    const cleanTitle = title.trim().slice(0, 100);
+    if (!cleanTitle) {
+      setError("lesson-error", "Enter a topic title first.");
+      return;
+    }
+    const description = askPrompt("Topic description (optional)", String(topic.description || topic.summary || ""));
+    const body = { topic_id: id, title: cleanTitle };
+    if (description !== null) body.description = description.trim().slice(0, 1000);
+    if (topic.domain) body.domain = String(topic.domain);
+    setError("lesson-error", "");
+    try {
+      await request("/api/learning/topic/update", { method: "POST", body, timeout: 30000 });
+      toast("Custom topic updated.");
+      await loadLearning();
+    } catch (error) {
+      setError("lesson-error", friendlyApiError(error, "That custom topic could not be updated."));
+    }
+  };
+
+  const toggleCustomTopic = async (topic) => {
+    const id = String((topic && (topic.id || topic.topic_id)) || "");
+    if (!id) return;
+    const archived = !Boolean(topic.archived);
+    setError("lesson-error", "");
+    try {
+      await request("/api/learning/topic/archive", {
+        method: "POST",
+        body: { topic_id: id, archived },
+        timeout: 30000
+      });
+      toast(archived ? "Custom topic archived." : "Custom topic restored.");
+      await loadLearning();
+    } catch (error) {
+      setError("lesson-error", friendlyApiError(error, "That custom topic could not be changed."));
+    }
+  };
+
+  const deleteCustomTopic = async (topic) => {
+    const id = String((topic && (topic.id || topic.topic_id)) || "");
+    if (!id) return;
+    if (!window.confirm("Delete custom topic “" + String(topic.title || id) + "”? Its saved progress will also be removed.")) return;
+    setError("lesson-error", "");
+    try {
+      await request("/api/learning/topic/delete", { method: "POST", body: { topic_id: id }, timeout: 30000 });
+      toast("Custom topic deleted.");
+      await loadLearning();
+    } catch (error) {
+      setError("lesson-error", friendlyApiError(error, "That custom topic could not be deleted."));
+    }
+  };
+
+  const populatePracticeControls = (info) => {
+    const topicSelect = byId("learn-practice-topic");
+    if (topicSelect) {
+      const current = String(topicSelect.value || "");
+      clearNode(topicSelect);
+      topicSelect.appendChild(make("option", { value: "", text: "Weak spots from all topics" }));
+      const rows = Array.isArray(info && info.topics) && info.topics.length ? info.topics : (Array.isArray(info && info.plan) ? info.plan : []);
+      const seen = new Set();
+      rows.forEach((row) => {
+        const id = String((row && (row.topic_id || row.id)) || "");
+        if (!id || seen.has(id) || row.archived) return;
+        seen.add(id);
+        topicSelect.appendChild(make("option", { value: id, text: String(row.title || row.topic_title || id) }));
+      });
+      if (current && seen.has(current)) topicSelect.value = current;
+    }
+    const gameSelect = byId("learn-practice-game");
+    if (gameSelect) {
+      const current = String(gameSelect.value || "");
+      clearNode(gameSelect);
+      gameSelect.appendChild(make("option", { value: "", text: "Mixed games" }));
+      const templates = Array.isArray(info && info.game_templates) ? info.game_templates : [];
+      const seen = new Set();
+      templates.forEach((tpl) => {
+        const id = String((tpl && (tpl.id || tpl.template_id)) || "");
+        if (!id || seen.has(id)) return;
+        seen.add(id);
+        gameSelect.appendChild(make("option", { value: id, text: String(tpl.title || id) }));
+      });
+      if (current && seen.has(current)) gameSelect.value = current;
+    }
+  };
+
+  const practiceFocusText = (data, session) => {
+    const raw = data && (data.focus_label || data.focus || data.practice_focus) || (session && session.lesson && (session.lesson.focus_label || session.lesson.practice_focus));
+    if (!raw) return "";
+    if (typeof raw === "string") return "Focus: " + raw;
+    if (typeof raw === "object") {
+      const parts = [];
+      if (raw.topic_title || raw.title || raw.topic_id) parts.push(String(raw.topic_title || raw.title || raw.topic_id));
+      if (raw.game_type || raw.game || raw.template_title) parts.push(String(raw.template_title || raw.game_type || raw.game));
+      if (raw.label) parts.unshift(String(raw.label));
+      if (parts.length) return "Focus: " + parts.join(" · ");
+    }
+    return "";
   };
 
   const renderLearning = (data) => {
@@ -2333,6 +3202,10 @@
       if (currentTemplate && templates.some((tpl) => String(tpl.id) === currentTemplate)) templateSelect.value = currentTemplate;
     }
     renderProjectBlock(info);
+    renderTopicProgress(info);
+    populatePracticeControls(info);
+    renderCustomTopics(info);
+    renderResumeCard(info.active_lesson);
     const plan = info.plan || [];
     renderPlan(plan);
     setText("overview-plan-count", plan.length ? plan.length + " topics ready" : "");
@@ -2374,6 +3247,15 @@
       aiNote.textContent = modelReady
         ? "Embedded model ready: AI lessons start it only when you press Start."
         : "No embedded model yet: offline lessons still work. Provision one in System & Model.";
+      const startStatus = byId("learn-start-status");
+      const useAiBox = byId("learn-use-ai");
+      if (startStatus && !state.lessonStartController) {
+        if (useAiBox && useAiBox.checked && !modelReady) {
+          startStatus.textContent = "Embedded model is not ready, so the offline lesson bank will be used.";
+        } else if (!useAiBox || !useAiBox.checked) {
+          startStatus.textContent = "";
+        }
+      }
     }
   };
 
@@ -2411,9 +3293,23 @@
   const startLesson = async (topicId, options) => {
     setError("lesson-error", "");
     const opts = options && typeof options === "object" ? options : {};
-    const useAi = Boolean(byId("learn-use-ai") && byId("learn-use-ai").checked);
+    const offline = opts.offline === true || opts.forceOffline === true;
+    const useAi = !offline && Boolean(byId("learn-use-ai") && byId("learn-use-ai").checked);
+    state.lastLessonRequest = { topicId: topicId || null, gameTemplate: opts.gameTemplate || "" };
     const buttons = document.querySelectorAll("#learn-plan-list button");
     buttons.forEach((button) => { button.disabled = true; });
+    const status = byId("learn-start-status");
+    const cancelBtn = byId("learn-cancel-start");
+    const offlineBtn = byId("learn-offline-start");
+    if (status) status.textContent = useAi ? "Contacting embedded model for a richer lesson…" : "Building lesson from the offline bank…";
+    if (cancelBtn) {
+      cancelBtn.hidden = false;
+      cancelBtn.disabled = false;
+    }
+    if (offlineBtn) offlineBtn.hidden = true;
+    const controller = new AbortController();
+    state.lessonStartController = controller;
+    state.lessonCancelRequested = false;
     try {
       const styleSelect = byId("learn-style");
       const templateSelect = byId("learn-game-template");
@@ -2424,7 +3320,8 @@
       const data = await request("/api/learning/start", {
         method: "POST",
         body: startBody,
-        timeout: 300000
+        timeout: 300000,
+        signal: controller.signal
       });
       const session = extractSession(data);
       if (!session) throw new Error("The learning service returned no lesson.");
@@ -2434,15 +3331,30 @@
       state.lessonComplete = false;
       state.lastAnswer = null;
       if (session.progress) updateLearnStats(progressFrom(session.progress));
+      if (status) status.textContent = "Lesson ready.";
       renderLesson();
       const card = document.querySelector(".lesson-card");
       if (card && card.scrollIntoView) card.scrollIntoView({ behavior: "smooth", block: "start" });
     } catch (error) {
-      const message = friendlyApiError(error, "The lesson could not start.");
-      setError("lesson-error", message);
-      showLessonEmpty();
-      toast(message, true);
+      if (error && error.name === "AbortError" && state.lessonCancelRequested) {
+        if (status) status.textContent = "";
+        setError("lesson-error", "Lesson start cancelled. You can try the offline lesson instead.");
+        if (offlineBtn) offlineBtn.hidden = false;
+      } else {
+        const message = friendlyApiError(error, "The lesson could not start.");
+        if (status) status.textContent = "";
+        setError("lesson-error", message);
+        showLessonEmpty();
+        toast(message, true);
+        if (offlineBtn && useAi) offlineBtn.hidden = false;
+      }
     } finally {
+      if (state.lessonStartController === controller) state.lessonStartController = null;
+      if (cancelBtn) {
+        cancelBtn.hidden = true;
+        cancelBtn.disabled = false;
+      }
+      state.lessonCancelRequested = false;
       buttons.forEach((button) => { button.disabled = false; });
     }
   };
@@ -3210,6 +4122,22 @@
     });
     const practiceBtn = byId("learn-practice-weak");
     if (practiceBtn) practiceBtn.addEventListener("click", practiceWeakGames);
+    const practiceStart = byId("learn-practice-start");
+    if (practiceStart) practiceStart.addEventListener("click", startPracticeDrill);
+    const cancelStart = byId("learn-cancel-start");
+    if (cancelStart) cancelStart.addEventListener("click", () => {
+      if (!state.lessonStartController) return;
+      state.lessonCancelRequested = true;
+      cancelStart.disabled = true;
+      setText("learn-start-status", "Cancelling lesson start…");
+      try { state.lessonStartController.abort(); } catch (ignored) { /* ignore */ }
+    });
+    const offlineStart = byId("learn-offline-start");
+    if (offlineStart) offlineStart.addEventListener("click", () => {
+      const last = state.lastLessonRequest;
+      if (!last) return;
+      startLesson(last.topicId, { gameTemplate: last.gameTemplate, forceOffline: true });
+    });
     const refresh = byId("learn-refresh");
     if (refresh) refresh.addEventListener("click", () => loadLearning().catch((error) => toast(friendlyApiError(error, "Learning data could not load."), true)));
     const exportBtn = byId("learn-export");
@@ -3221,9 +4149,16 @@
     const useAi = byId("learn-use-ai");
     if (useAi) useAi.addEventListener("change", () => {
       const note = byId("learn-ai-note");
-      if (!note) return;
-      if (useAi.checked) note.textContent = "AI lessons ask the local model for a richer mission. The embedded model loads only when you press Start.";
-      else note.textContent = "Offline lesson bank only. No model will load.";
+      const status = byId("learn-start-status");
+      const modelReady = Boolean(state.model && state.model.model_found && state.model.runtime_found);
+      if (note) {
+        if (useAi.checked) note.textContent = "AI lessons ask the local model for a richer mission. The embedded model loads only when you press Start.";
+        else note.textContent = "Offline lesson bank only. No model will load.";
+      }
+      if (status) {
+        if (useAi.checked && !modelReady) status.textContent = "Embedded model is not ready, so the offline lesson bank will be used.";
+        else if (!useAi.checked) status.textContent = "";
+      }
     });
   };
 
@@ -3261,6 +4196,7 @@
     const url = URL.createObjectURL(blob);
     state.fieldAudioUrl = url;
     const audio = new Audio(url);
+    audio.playbackRate = Number(state.fieldAudioRate) || 1;
     state.fieldAudio = audio;
     const cleanup = () => {
       if (state.fieldAudio === audio) state.fieldAudio = null;
@@ -3312,6 +4248,7 @@
       const url = URL.createObjectURL(blob);
       state.fieldAudioUrl = url;
       const audio = new Audio(url);
+      audio.playbackRate = Number(state.fieldAudioRate) || 1;
       state.fieldAudio = audio;
       let finished = false;
       const cleanup = () => {
@@ -3364,11 +4301,15 @@
     const target = String(link.target || "");
     if (section === "learn") {
       setActiveView("learn");
+      syncHash("learn", true);
+      focusViewTitle();
       Promise.resolve(loadLearning()).catch(() => {}).then(() => {
         if (target) startLesson(target);
       });
     } else if (section === "library") {
       setActiveView("library");
+      syncHash("library", true);
+      focusViewTitle();
       loadView("library").catch(() => {});
     } else {
       toast("Saved guide: " + (String(link.label || "Guide")) + (target ? " · " + target : ""), false);
@@ -3546,6 +4487,111 @@
     setText("field-card-text", kind === "checklist" ? fieldChecklistText(item) : fieldCardText(item));
   };
 
+  const fieldPrintKey = (kind, id) => String(kind || "item") + ":" + String(id || "");
+
+  const fieldPrintEntries = (info) => {
+    const cards = Array.isArray(info && info.cards) ? info.cards : [];
+    const checklists = Array.isArray(info && info.checklists) ? info.checklists : [];
+    const entries = [];
+    cards.forEach((card) => {
+      const id = String(card.id || "");
+      if (id) entries.push({ kind: "card", id, title: String(card.title || id), text: fieldCardText(card) });
+    });
+    checklists.forEach((item) => {
+      const id = String(item.id || "");
+      if (id) entries.push({ kind: "checklist", id, title: String(item.title || id), text: fieldChecklistText(item) });
+    });
+    return entries;
+  };
+
+  const renderFieldPrintOptions = (info) => {
+    const box = byId("field-print-options");
+    if (!box) return;
+    clearNode(box);
+    const entries = fieldPrintEntries(info);
+    if (!entries.length) {
+      box.appendChild(make("p", { className: "empty-note", text: "No field cards or checklists to print." }));
+      return;
+    }
+    const updatePrintNote = () => {
+      const count = entries.filter((entry) => state.fieldPrintSelection[fieldPrintKey(entry.kind, entry.id)] !== false).length;
+      setText("field-print-note", count + " of " + entries.length + " items selected for printing.");
+    };
+    entries.forEach((entry) => {
+      const key = fieldPrintKey(entry.kind, entry.id);
+      const checked = state.fieldPrintSelection[key] !== false;
+      const boxInput = make("input", {
+        type: "checkbox",
+        checked,
+        dataset: { printKey: key },
+        on: {
+          change: (event) => {
+            const target = event && event.target ? event.target : boxInput;
+            state.fieldPrintSelection[key] = Boolean(target.checked);
+            renderFieldPrintArea();
+            updatePrintNote();
+          }
+        }
+      });
+      box.appendChild(make("label", { className: "check-line" }, [
+        boxInput,
+        make("span", { text: (entry.kind === "card" ? "Card: " : "Checklist: ") + entry.title })
+      ]));
+    });
+    updatePrintNote();
+  };
+
+  const renderFieldPrintArea = () => {
+    const area = byId("field-print-area");
+    if (!area) return false;
+    clearNode(area);
+    const info = state.fieldMode || {};
+    const entries = fieldPrintEntries(info);
+    const chosen = entries.filter((entry) => state.fieldPrintSelection[fieldPrintKey(entry.kind, entry.id)] !== false);
+    if (!chosen.length) return false;
+    chosen.forEach((entry) => {
+      area.appendChild(make("article", { className: "print-item" }, [
+        make("h2", { text: entry.title }),
+        make("pre", { text: entry.text })
+      ]));
+    });
+    const disclaimer = String(info.disclaimer || "Offline field guidance only. Call local emergency services first when needed.");
+    area.appendChild(make("p", { className: "print-note", text: disclaimer + " Local offline copy. Voice commands and speech need no cloud account." }));
+    return true;
+  };
+
+  const printSelectedField = () => {
+    if (!renderFieldPrintArea()) {
+      setText("field-print-note", "Choose at least one card or checklist to print.");
+      return;
+    }
+    if (typeof window.print === "function") {
+      try {
+        window.print();
+        return;
+      } catch (ignored) { /* fall through */ }
+    }
+    setText("field-print-note", "The print dialog is not available in this browser. The selected text is ready in the print area.");
+  };
+
+  const setFieldVoiceStatus = (speech) => {
+    const voice = byId("field-voice-status");
+    if (!voice) return;
+    voice.textContent = speech && typeof speech === "object" && speech.available ? "Local engine default" : "Not available";
+  };
+
+  const applyFieldAudioSettings = () => {
+    const view = byId("view-field");
+    if (view && view.classList) view.classList.toggle("field-large-text", Boolean(state.fieldLargeText));
+    const rate = byId("field-audio-rate");
+    if (rate) rate.value = String(Number(state.fieldAudioRate) || 1);
+    const large = byId("field-large-text");
+    if (large) large.checked = Boolean(state.fieldLargeText);
+    const info = state.fieldMode || {};
+    const speech = info.speech && typeof info.speech === "object" ? info.speech : {};
+    setFieldVoiceStatus(speech);
+  };
+
   const renderFieldSelection = () => {
     const info = state.fieldMode || {};
     const cards = Array.isArray(info.cards) ? info.cards : [];
@@ -3577,10 +4623,12 @@
     const speech = info.speech && typeof info.speech === "object" ? info.speech : {};
     setText(
       "field-speech-status",
-      speech.available
+      (speech.available
         ? "Local speech is ready" + (speech.backend ? " (" + String(speech.backend) + ")" : "") + ". No cloud voice is used."
-        : "Local speech is not configured. Text still works; no cloud voice is used."
+        : "Local speech is not configured. Text still works; no cloud voice is used.") +
+        " Voice commands are typed; no microphone or cloud voice is used."
     );
+    applyFieldAudioSettings();
     const banner = byId("field-power-banner");
     const power = info.power && typeof info.power === "object" ? info.power : {};
     if (banner) {
@@ -3621,12 +4669,19 @@
     renderFieldChecklists(info);
     renderFieldSelection();
     syncFieldSelectionControls();
+    renderFieldPrintOptions(info);
+    renderFieldPrintArea();
   };
 
   const loadFieldMode = async () => {
     setError("field-error", "");
-    const data = await request("/api/field-mode", { timeout: 30000 });
-    renderFieldMode(data);
+    try {
+      const data = await request("/api/field-mode", { timeout: 30000 });
+      renderFieldMode(data);
+    } catch (error) {
+      setFieldVoiceStatus(null);
+      throw error;
+    }
   };
 
   const requestFieldSpeech = async (payload, autoPlay) => {
@@ -3801,6 +4856,25 @@
       fieldStopAudio();
       setText("field-speech-note", "Audio stopped.");
     });
+    const rate = byId("field-audio-rate");
+    if (rate) rate.addEventListener("change", () => {
+      const value = Number(rate.value);
+      state.fieldAudioRate = Number.isFinite(value) && value > 0 ? value : 1;
+      if (state.fieldAudio) {
+        try { state.fieldAudio.playbackRate = state.fieldAudioRate; } catch (ignored) { /* ignore */ }
+      }
+      setText("field-speech-note", "Read-aloud speed set to " + formatNumber(state.fieldAudioRate, 1) + "×.");
+    });
+    const large = byId("field-large-text");
+    if (large) large.addEventListener("change", () => {
+      state.fieldLargeText = Boolean(large.checked);
+      applyFieldAudioSettings();
+      setText("field-speech-note", state.fieldLargeText ? "Large text is on." : "Large text is off.");
+    });
+    const printTop = byId("field-print");
+    if (printTop) printTop.addEventListener("click", printSelectedField);
+    const printBtn = byId("field-print-btn");
+    if (printBtn) printBtn.addEventListener("click", printSelectedField);
   };
 
   /* ---------------------------------------------------------------- */
@@ -3809,6 +4883,43 @@
 
   const renderListEmpty = (container, message) => {
     container.appendChild(make("p", { className: "empty-note", text: message }));
+  };
+
+  const hubGuardEventLabel = (event) => {
+    if (typeof event === "string") return event;
+    const value = event && typeof event === "object" ? event : {};
+    return [value.kind || "event", value.reason || value.detail || "", value.at || value.time ? formatTime(value.at || value.time) : ""].filter(Boolean).join(" · ");
+  };
+
+  const hubDeviceActivity = (device) => {
+    const stamp = device && (device.last_seen_at || device.last_active_at || device.seen_at || device.last_seen);
+    if (!stamp) return "no activity recorded";
+    const date = new Date(typeof stamp === "number" ? stamp * 1000 : stamp);
+    if (Number.isNaN(date.getTime())) return "last active " + formatTime(stamp);
+    const days = Math.floor((Date.now() - date.getTime()) / 86400000);
+    if (days >= 7) return "last active " + formatTime(stamp) + " · not seen for " + days + " days";
+    return "last active " + formatTime(stamp);
+  };
+
+  const renderHubGuardEvents = () => {
+    const eventsBox = byId("hub-guard-events");
+    // The hub overview returns at most 20 events; cap legacy payloads too.
+    const events = (Array.isArray(state.hubGuardEvents) ? state.hubGuardEvents : []).slice(0, 20);
+    const filter = String(state.hubGuardFilter || "").trim().toLowerCase();
+    const labels = events.map((event) => String(hubGuardEventLabel(event)));
+    const filtered = filter ? labels.filter((label) => label.toLowerCase().includes(filter)) : labels;
+    setText("hub-guard-filter-note", events.length ? (filter ? filtered.length + " of " + events.length + " guard events shown." : events.length + " guard events.") : "");
+    if (!eventsBox) return;
+    clearNode(eventsBox);
+    if (!events.length) {
+      eventsBox.appendChild(make("li", { text: "No pause, resume or unavailable events have been recorded." }));
+      return;
+    }
+    if (!filtered.length) {
+      eventsBox.appendChild(make("li", { text: "No guard events match this filter." }));
+      return;
+    }
+    filtered.forEach((label) => eventsBox.appendChild(make("li", { text: String(label) })));
   };
 
   const renderHub = (data) => {
@@ -3847,7 +4958,11 @@
     const devicesBox = byId("hub-devices");
     if (devicesBox) {
       clearNode(devicesBox);
-      const devices = Array.isArray(hub.devices) ? hub.devices : [];
+      const devices = (Array.isArray(hub.devices) ? hub.devices.slice() : []).sort((a, b) => {
+        const aTime = new Date((a && (a.last_seen_at || a.updated_at || a.created_at)) || 0).getTime() || 0;
+        const bTime = new Date((b && (b.last_seen_at || b.updated_at || b.created_at)) || 0).getTime() || 0;
+        return bTime - aTime;
+      });
       if (!devices.length) renderListEmpty(devicesBox, "No paired devices yet.");
       devices.forEach((device) => {
         const id = String(device.id || "");
@@ -3855,7 +4970,7 @@
           make("div", { className: "list-item" }, [
             make("div", { className: "item-main" }, [
               make("strong", { text: String(device.label || device.name || "Device") }),
-              make("span", { className: "item-detail", text: [device.created_at ? "paired " + formatTime(device.created_at) : "", device.last_seen_at ? "seen " + formatTime(device.last_seen_at) : ""].filter(Boolean).join(" · ") || id })
+              make("span", { className: "item-detail", text: [device.created_at ? "paired " + formatTime(device.created_at) : "", hubDeviceActivity(device)].filter(Boolean).join(" · ") || id })
             ]),
             make("div", { className: "item-actions" }, [
               make("button", {
@@ -3873,16 +4988,11 @@
     if (revokeAll) revokeAll.disabled = !(Array.isArray(hub.devices) && hub.devices.length);
     const guard = hub.guard || {};
     const events = Array.isArray(guard.recent) ? guard.recent : Array.isArray(hub.guard_events) ? hub.guard_events : [];
+    state.hubGuardEvents = events;
     setText("hub-guard-last", eventText(guard.last_event) || guard.last_line || (events.length ? "" : "No guard events yet."));
-    const eventsBox = byId("hub-guard-events");
-    if (eventsBox) {
-      clearNode(eventsBox);
-      if (!events.length) eventsBox.appendChild(make("li", { text: "No pause, resume or unavailable events have been recorded." }));
-      events.slice(0, 12).forEach((event) => {
-        const label = typeof event === "string" ? event : [event.kind || "event", event.reason || event.detail || "", event.at || event.time ? formatTime(event.at || event.time) : ""].filter(Boolean).join(" · ");
-        eventsBox.appendChild(make("li", { text: String(label) }));
-      });
-    }
+    const filterInput = byId("hub-guard-filter");
+    if (filterInput && filterInput.value !== state.hubGuardFilter) filterInput.value = state.hubGuardFilter || "";
+    renderHubGuardEvents();
     const wall = hub.wall || {};
     const wallBits = [];
     if (wall.locked !== undefined) wallBits.push(wall.locked ? "Wall lock active" : "Wall unlocked");
@@ -3923,6 +5033,15 @@
   const bindHub = () => {
     const refresh = byId("hub-refresh");
     if (refresh) refresh.addEventListener("click", () => loadHub().catch((error) => setError("hub-error", friendlyApiError(error, "Hub status could not load."))));
+    const guardFilter = byId("hub-guard-filter");
+    if (guardFilter) {
+      const applyFilter = () => {
+        state.hubGuardFilter = String(guardFilter.value || "");
+        renderHubGuardEvents();
+      };
+      guardFilter.addEventListener("input", applyFilter);
+      guardFilter.addEventListener("change", applyFilter);
+    }
     const pairForm = byId("hub-pair-form");
     if (pairForm) pairForm.addEventListener("submit", async (event) => {
       event.preventDefault();
@@ -3969,6 +5088,7 @@
 
   const renderSecurity = (data) => {
     const payload = data || {};
+    state.securityData = payload;
     const review = payload.status || payload.review || payload;
     const checks = Array.isArray(review.checks) ? review.checks : [];
     const checklist = Array.isArray(payload.checklist) ? payload.checklist : Array.isArray(review.checklist) ? review.checklist : [];
@@ -4055,9 +5175,10 @@
           details.length ? make("p", { className: "action-detail", text: details.join(" · ") }) : null
         ]);
         if (Array.isArray(action.changes) && action.changes.length) {
+          main.appendChild(make("p", { className: "action-detail", text: "Before → after permission details" }));
           const list = make("ul", { className: "action-steps" });
           action.changes.slice(0, 6).forEach((change) => {
-            list.appendChild(make("li", { text: String(change.path || "path") + ": " + String(change.from || "?") + " → " + String(change.to || "?") }));
+            list.appendChild(make("li", { text: String(change.path || "path") + ": before " + String(change.from || "?") + " → after " + String(change.to || "?") }));
           });
           main.appendChild(list);
         }
@@ -4121,6 +5242,44 @@
       log.slice(-10).forEach((entry) => {
         logBox.appendChild(make("li", { text: [entry.at ? formatTime(entry.at) : "", String(entry.event || "event"), String(entry.action || ""), entry.ok ? "ok" : "failed", String(entry.summary || "")].filter(Boolean).join(" · ") }));
       });
+    }
+  };
+
+  const exportSecurityReport = () => {
+    const payload = state.securityData || {};
+    const review = payload.status || payload.review || payload;
+    const checks = Array.isArray(review.checks) ? review.checks : [];
+    const checklist = Array.isArray(payload.checklist) ? payload.checklist : [];
+    const lines = ["# OffGrid security report", "", "Generated: " + formatTime(new Date()), "", "Local posture: " + String(review.overall || "unknown").toUpperCase()];
+    if (review.summary) lines.push(String(review.summary));
+    lines.push("", "Local checks only. Nothing was uploaded or sent to the network.", "", "## Checks", "");
+    if (!checks.length) lines.push("- No checks were returned.");
+    checks.forEach((item) => lines.push("- [" + String(item.status || "info").toUpperCase() + "] " + String(item.title || item.id || "Check") + (item.detail ? " — " + String(item.detail) : "")));
+    lines.push("", "## Action checklist", "");
+    if (!checklist.length) lines.push("- No action items.");
+    checklist.forEach((item) => lines.push("- " + (typeof item === "string" ? item : String(item.text || item.title || item.label || ""))));
+    lines.push("", "## Guided actions before and after", "");
+    const actions = Array.isArray(payload.actions) ? payload.actions : [];
+    let changeLines = 0;
+    actions.forEach((action) => {
+      const changes = Array.isArray(action.changes) ? action.changes : [];
+      changes.forEach((change) => {
+        lines.push("- " + String(action.title || action.id || "Action") + " · " + String(change.path || "path") + ": before " + String(change.from || "?") + " → after " + String(change.to || "?"));
+        changeLines += 1;
+      });
+    });
+    if (!changeLines) lines.push("- No guided permission changes were listed.");
+    lines.push("", "## Pending undos", "");
+    const undos = Array.isArray(payload.pending_undos) ? payload.pending_undos : [];
+    if (!undos.length) lines.push("- None.");
+    undos.forEach((entry) => lines.push("- " + String(entry.action || "Action") + (entry.summary ? ": " + String(entry.summary) : "") + (entry.created_at ? " · " + formatTime(entry.created_at) : "")));
+    lines.push("", "## Action log", "");
+    const log = Array.isArray(payload.action_log) ? payload.action_log : [];
+    if (!log.length) lines.push("- No security actions recorded yet.");
+    log.slice(-20).forEach((entry) => lines.push("- " + [entry.at ? formatTime(entry.at) : "", String(entry.event || "event"), String(entry.action || ""), entry.ok ? "ok" : "failed", String(entry.summary || "")].filter(Boolean).join(" · ")));
+    lines.push("", "This report is a local self-check, not a guarantee of safety.", "");
+    if (downloadTextFile("offgrid-security-report-" + dateStamp() + ".md", lines.join("\n"), "text/markdown")) {
+      toast("Security report exported.");
     }
   };
 
@@ -4315,8 +5474,82 @@
     renderDrones(data);
   };
 
+  const telemetryAgeLabel = (stamp) => {
+    if (!stamp) return "age unknown";
+    const date = new Date(typeof stamp === "number" ? stamp * 1000 : stamp);
+    if (Number.isNaN(date.getTime())) return "age unknown";
+    const seconds = Math.max(0, Math.floor((Date.now() - date.getTime()) / 1000));
+    if (seconds < 60) return "age " + seconds + " s";
+    const minutes = Math.floor(seconds / 60);
+    if (minutes < 60) return "age " + minutes + " min" + (minutes >= 5 ? " (stale)" : "");
+    const hours = Math.floor(minutes / 60);
+    if (hours < 48) return "age " + hours + " h (stale)";
+    return "age " + Math.floor(hours / 24) + " days (stale)";
+  };
+
+  const showTelemetryAge = (data) => {
+    const stamp = data && (data.read_at || data.readAt || data.fetched_at || data.at);
+    setText("drone-telemetry-age", stamp ? "Snapshot read at " + formatTime(stamp) + " · " + telemetryAgeLabel(stamp) + ". Preflight uses your reviewed values." : "");
+  };
+
+  const exportDroneReport = () => {
+    const payload = state.drones || {};
+    const drones = Array.isArray(payload.drones) ? payload.drones : [];
+    const missions = Array.isArray(payload.missions) ? payload.missions : [];
+    const log = Array.isArray(payload.log) ? payload.log : Array.isArray(payload.mission_log) ? payload.mission_log : [];
+    const lines = [
+      "# OffGrid drone mission report",
+      "",
+      "Generated: " + formatTime(new Date()),
+      "",
+      "Read-only notice: this page only reads telemetry and plans or simulates missions. It never sends arm, takeoff, mission upload or other flight commands.",
+      "",
+      "## Drones",
+      ""
+    ];
+    if (!drones.length) lines.push("- No drones saved.");
+    drones.forEach((drone) => {
+      lines.push("- " + String(drone.name || drone.id || "Drone") + " · " + String(drone.kind || "simulator") + (drone.serial ? " · serial " + String(drone.serial) : "") + (drone.endpoint ? " · endpoint " + String(drone.endpoint) : ""));
+    });
+    lines.push("", "## Missions", "");
+    if (!missions.length) lines.push("- No missions planned.");
+    missions.forEach((mission) => {
+      lines.push(
+        "- " + String(mission.purpose || "Mission") + " · " + String(mission.id || mission.mission_id || "") +
+        (mission.drone_id ? " · drone " + String(mission.drone_id) : "") +
+        (mission.status ? " · " + String(mission.status) : "") +
+        (mission.distance_m !== undefined ? " · " + formatNumber(mission.distance_m, 0) + " m" : "") +
+        (mission.estimated_seconds !== undefined ? " · " + formatNumber(mission.estimated_seconds, 0) + " s" : "") +
+        (mission.battery_estimate_percent !== undefined ? " · battery est. " + formatNumber(mission.battery_estimate_percent, 0) + "%" : "")
+      );
+    });
+    lines.push("", "## Latest read-only telemetry snapshot", "");
+    const telemetryData = state.droneTelemetry;
+    if (!telemetryData) {
+      lines.push("- No live telemetry has been read in this session.");
+    } else {
+      const inputs = telemetryData.preflight_inputs && typeof telemetryData.preflight_inputs === "object" ? telemetryData.preflight_inputs : {};
+      const stamp = telemetryData.read_at || telemetryData.fetched_at || "";
+      if (stamp) lines.push("- Read at: " + formatTime(stamp) + " (" + telemetryAgeLabel(stamp) + ")");
+      lines.push("- Battery: " + (inputs.battery_percent !== undefined ? formatNumber(inputs.battery_percent, 1) + "%" : "?") + " · GPS: " + (inputs.gps_satellites !== undefined ? String(inputs.gps_satellites) : "?") + " · Link: " + (inputs.link_ok === false ? "down" : inputs.link_ok === true ? "up" : "?") + " · Home: " + (inputs.home_set === false ? "not set" : inputs.home_set === true ? "set" : "?"));
+      const warnings = Array.isArray(telemetryData.warnings) ? telemetryData.warnings : [];
+      warnings.forEach((warning) => lines.push("- Warning: " + String(warning)));
+    }
+    lines.push("", "## Recent activity", "");
+    if (!log.length) lines.push("- No drone activity yet.");
+    log.slice(0, 20).forEach((entry) => {
+      const line = typeof entry === "string" ? entry : [entry.at || entry.time ? formatTime(entry.at || entry.time) : "", entry.kind || entry.event || "", entry.detail || entry.message || entry.mission_id || ""].filter(Boolean).join(" · ");
+      lines.push("- " + String(line));
+    });
+    lines.push("", "Simulation and planning only. Keep a person ready whenever real hardware is used.", "");
+    if (downloadTextFile("offgrid-drone-report-" + dateStamp() + ".md", lines.join("\n"), "text/markdown")) {
+      toast("Drone mission report exported.");
+    }
+  };
+
   const clearDroneTelemetry = () => {
     state.droneTelemetry = null;
+    setText("drone-telemetry-age", "");
     ["drone-preflight-battery", "drone-preflight-gps", "drone-preflight-altitude", "drone-preflight-distance"].forEach((id) => {
       const node = byId(id);
       if (node) node.value = "";
@@ -4348,7 +5581,9 @@
     setBusy(button, true, "Reading…", "Read live telemetry (read-only)");
     try {
       const data = await request("/api/drones/telemetry/read", { method: "POST", body: { url }, timeout: 30000 });
+      if (data && typeof data === "object" && !data.read_at) data.read_at = new Date().toISOString();
       state.droneTelemetry = data;
+      showTelemetryAge(data);
       const inputs = data.preflight_inputs && typeof data.preflight_inputs === "object" ? data.preflight_inputs : {};
       const inputMap = [
         ["drone-preflight-battery", inputs.battery_percent],
@@ -4377,6 +5612,7 @@
         ];
         box.appendChild(make("p", { text: summary.join(" · ") }));
         if (telemetry.source) box.appendChild(make("p", { className: "muted small", text: "Source: " + String(telemetry.source) }));
+        if (data.read_at) box.appendChild(make("p", { className: "muted small", text: "Read at " + formatTime(data.read_at) + " · " + telemetryAgeLabel(data.read_at) }));
         const warnings = Array.isArray(data.warnings) ? data.warnings : [];
         warnings.forEach((warning) => box.appendChild(make("p", { text: "Warning: " + String(warning) })));
         box.appendChild(make("p", { className: "muted small", text: "Read-only snapshot. No arm, takeoff or upload command was sent. Preflight inputs below are filled for review." }));
@@ -4578,6 +5814,8 @@
   const bindSecurity = () => {
     const refresh = byId("security-refresh");
     if (refresh) refresh.addEventListener("click", () => loadSecurity().catch((error) => setError("security-error", friendlyApiError(error, "Security checks could not run."))));
+    const exportReport = byId("security-export-report");
+    if (exportReport) exportReport.addEventListener("click", exportSecurityReport);
     const safetyEval = byId("security-run-safety-eval");
     if (safetyEval) safetyEval.addEventListener("click", runSafetyEval);
     const telemetryForm = byId("drone-telemetry-read-form");
@@ -4611,6 +5849,8 @@
     });
     const dronesRefresh = byId("drones-refresh");
     if (dronesRefresh) dronesRefresh.addEventListener("click", () => loadDrones().catch((error) => setError("drone-add-error", friendlyApiError(error, "Drones could not load."))));
+    const dronesExport = byId("drones-export-report");
+    if (dronesExport) dronesExport.addEventListener("click", exportDroneReport);
     const droneForm = byId("drone-form");
     if (droneForm) droneForm.addEventListener("submit", async (event) => {
       event.preventDefault();
@@ -4647,9 +5887,199 @@
   /* Library                                                         */
   /* ---------------------------------------------------------------- */
 
+  const noteTags = (note) => {
+    if (Array.isArray(note && note.tags)) return note.tags.map((tag) => String(tag)).filter(Boolean);
+    return splitTags(note && note.tags);
+  };
+
+  const renderNoteRelated = (note) => {
+    const box = byId("library-note-related");
+    if (!box) return;
+    clearNode(box);
+    if (!note) {
+      box.hidden = true;
+      return;
+    }
+    const tags = noteTags(note);
+    const words = keywordSet([String(note.title || ""), tags.join(" ")].join(" "));
+    if (!words.size) {
+      box.hidden = true;
+      return;
+    }
+    const info = state.library || {};
+    const matches = (title) => {
+      const candidate = keywordSet(title);
+      if (!candidate.size) return false;
+      for (const word of words) {
+        if (candidate.has(word)) return true;
+      }
+      return false;
+    };
+    const manuals = (Array.isArray(info.manuals) ? info.manuals : []).filter((manual) => matches(manual.title || manual.source_name || "")).slice(0, 4);
+    const learning = state.learning || {};
+    const topicRows = (Array.isArray(learning.topics) && learning.topics.length ? learning.topics : Array.isArray(learning.plan) ? learning.plan : []).filter((topic) => matches(topic.title || topic.topic_title || "")).slice(0, 4);
+    box.hidden = false;
+    box.appendChild(make("strong", { text: "Related to “" + String(note.title || "note") + "”" }));
+    if (!manuals.length && !topicRows.length) {
+      box.appendChild(make("p", { className: "muted small", text: "No matching topics or manual titles yet." }));
+      return;
+    }
+    if (topicRows.length) {
+      const row = make("div", { className: "button-row wrap" });
+      row.appendChild(make("span", { className: "muted small", text: "Topics:" }));
+      topicRows.forEach((topic) => {
+        const id = String(topic.topic_id || topic.id || "");
+        row.appendChild(make("button", {
+          type: "button",
+          className: "button small secondary",
+          text: String(topic.title || id || "Topic"),
+          disabled: !id,
+          on: { click: () => { showView("learn"); startLesson(id); } }
+        }));
+      });
+      box.appendChild(row);
+    }
+    if (manuals.length) {
+      const row = make("div", { className: "button-row wrap" });
+      row.appendChild(make("span", { className: "muted small", text: "Manuals:" }));
+      manuals.forEach((manual) => {
+        const id = String(manual.id || "");
+        row.appendChild(make("button", {
+          type: "button",
+          className: "button small secondary",
+          text: String(manual.title || manual.source_name || id || "Manual"),
+          disabled: !id,
+          on: { click: () => openManual(id, String(manual.title || "Manual")) }
+        }));
+      });
+      box.appendChild(row);
+    }
+  };
+
+  const renderLibraryNotes = (info) => {
+    const box = byId("library-notes");
+    if (!box) return;
+    clearNode(box);
+    const data = info || {};
+    const notes = Array.isArray(data.notes) ? data.notes : [];
+    const filter = String(state.libraryNoteFilter || "").trim().toLowerCase();
+    const filtered = notes.filter((note) => {
+      if (!filter) return true;
+      return [note.title || "", note.path || "", note.preview || "", noteTags(note).join(" ")].join(" ").toLowerCase().includes(filter);
+    });
+    if (!notes.length) {
+      box.appendChild(make("p", { className: "empty-note", text: "No saved notes yet. Add one with the note form below." }));
+      return;
+    }
+    if (!filtered.length) {
+      box.appendChild(make("p", { className: "empty-note", text: "No notes match that filter." }));
+      return;
+    }
+    filtered.slice(0, 30).forEach((note) => {
+      const path = String(note.path || "");
+      const title = String(note.title || "Saved note");
+      const tags = noteTags(note);
+      const detail = [
+        tags.length ? "tags: " + tags.join(", ") : "",
+        note.updated_at ? formatTime(note.updated_at) : "",
+        shortText(note.preview || note.text || "", 120)
+      ].filter(Boolean).join(" · ");
+      box.appendChild(
+        make("div", { className: "list-item" }, [
+          make("div", { className: "item-main" }, [
+            make("strong", { text: title }),
+            make("span", { className: "item-detail", text: detail })
+          ]),
+          make("div", { className: "item-actions" }, [
+            make("button", { type: "button", className: "button small secondary", text: "Edit", disabled: !path, on: { click: () => openLibraryNoteForEdit(note) } }),
+            make("button", { type: "button", className: "button small danger", text: "Delete", disabled: !path, on: { click: () => deleteLibraryNote(note) } })
+          ])
+        ])
+      );
+    });
+  };
+
+  const libraryNoteText = async (note) => {
+    if (note && typeof note.text === "string") return note.text;
+    const data = await request("/api/library/notes/read", {
+      method: "POST",
+      body: { path: String((note && note.path) || "") },
+      timeout: 30000
+    });
+    const clean = data && typeof data.note === "object" && data.note ? data.note : data;
+    const text = String((clean && typeof clean.text === "string" && clean.text) || "");
+    if (!text.trim()) throw new Error("The saved note text is empty.");
+    return text.replace(/\s+$/, "") + "\n";
+  };
+
+  const openLibraryNoteForEdit = async (note) => {
+    if (!note || !note.path) return;
+    setError("library-error", "");
+    state.libraryEditingPath = String(note.path);
+    if (byId("library-note-title")) byId("library-note-title").value = String(note.title || "");
+    if (byId("library-note-tags")) byId("library-note-tags").value = noteTags(note).join(", ");
+    if (byId("library-note-overwrite")) byId("library-note-overwrite").checked = false;
+    setText("library-note-note", "Loading “" + String(note.title || note.path) + "” for editing…");
+    const form = byId("library-note-form");
+    const details = closestDetails(form);
+    if (details) details.open = true;
+    const cancel = byId("library-note-cancel");
+    if (cancel) cancel.hidden = false;
+    const box = byId("library-note-text");
+    try {
+      const text = await libraryNoteText(note);
+      if (box) box.value = text;
+    } catch (error) {
+      resetLibraryNoteForm();
+      setText("library-note-note", "");
+      setError("library-error", friendlyApiError(error, "The full note could not be loaded for editing."));
+      return;
+    }
+    setText("library-note-note", "Editing “" + String(note.title || note.path) + "”. Save to update this note.");
+    renderNoteRelated(note);
+    if (box && typeof box.focus === "function") box.focus();
+  };
+
+  const resetLibraryNoteForm = () => {
+    state.libraryEditingPath = "";
+    if (byId("library-note-title")) byId("library-note-title").value = "";
+    if (byId("library-note-tags")) byId("library-note-tags").value = "";
+    if (byId("library-note-text")) byId("library-note-text").value = "";
+    if (byId("library-note-overwrite")) byId("library-note-overwrite").checked = false;
+    const cancel = byId("library-note-cancel");
+    if (cancel) cancel.hidden = true;
+    const related = byId("library-note-related");
+    if (related) related.hidden = true;
+  };
+
+  const deleteLibraryNote = async (note) => {
+    if (!note || !note.path) return;
+    if (!window.confirm("Delete saved note “" + String(note.title || note.path) + "”? This removes the local note file.")) return;
+    setError("library-error", "");
+    try {
+      await request("/api/library/notes/delete", {
+        method: "POST",
+        body: { path: String(note.path), confirm: true },
+        timeout: 30000
+      });
+      if (state.libraryEditingPath === String(note.path)) resetLibraryNoteForm();
+      toast("Note deleted.");
+      await loadLibrary();
+    } catch (error) {
+      setError("library-error", friendlyApiError(error, "The note could not be deleted."));
+    }
+  };
+
   const renderLibrary = (data) => {
     const info = data || {};
     state.library = info;
+    const noteFilter = byId("library-note-filter");
+    if (noteFilter && noteFilter.value !== state.libraryNoteFilter) noteFilter.value = state.libraryNoteFilter || "";
+    const manualQuery = byId("library-manual-query");
+    if (manualQuery && !manualQuery.value && state.libraryManualQuery) manualQuery.value = state.libraryManualQuery;
+    const libQuery = byId("library-query");
+    if (libQuery && !libQuery.value && state.libraryQuery) libQuery.value = state.libraryQuery;
+    renderLibraryNotes(info);
     const stats = info.stats || {};
     const bits = [];
     if (stats.files !== undefined) bits.push(stats.files + " files");
@@ -4823,6 +6253,7 @@
         setError("library-error", "Type a word or question to search.");
         return;
       }
+      state.libraryQuery = query;
       const container = byId("library-results");
       if (container) {
         clearNode(container);
@@ -4863,6 +6294,15 @@
         setError("library-error", friendlyApiError(error, "The library search failed."));
       }
     });
+    const noteFilter = byId("library-note-filter");
+    if (noteFilter) {
+      const applyNoteFilter = () => {
+        state.libraryNoteFilter = String(noteFilter.value || "");
+        renderLibraryNotes(state.library || {});
+      };
+      noteFilter.addEventListener("input", applyNoteFilter);
+      noteFilter.addEventListener("change", applyNoteFilter);
+    }
     const noteForm = byId("library-note-form");
     if (noteForm) noteForm.addEventListener("submit", async (event) => {
       event.preventDefault();
@@ -4870,28 +6310,45 @@
       setText("library-note-note", "");
       const title = byId("library-note-title") ? byId("library-note-title").value.trim() : "";
       const text = byId("library-note-text") ? byId("library-note-text").value : "";
+      const tags = splitTags(byId("library-note-tags") ? byId("library-note-tags").value : "");
       if (!title || !text.trim()) {
         setError("library-error", "Enter a title and some text for the note.");
         return;
       }
+      const editingPath = String(state.libraryEditingPath || "");
       const overwrite = Boolean(byId("library-note-overwrite") && byId("library-note-overwrite").checked);
-      if (overwrite && !window.confirm("Replace the existing note “" + title + "”?")) return;
+      if (!editingPath && overwrite && !window.confirm("Replace the existing note “" + title + "”?")) return;
       const button = noteForm.querySelector("button[type=submit]");
-      setBusy(button, true, "Saving…", "Save note");
+      const idleLabel = editingPath ? "Update note" : "Save note";
+      setBusy(button, true, "Saving…", idleLabel);
       try {
-        await request("/api/library/save", {
-          method: "POST",
-          body: { title, text, overwrite },
-          timeout: 30000
-        });
-        setText("library-note-note", "Saved locally as “" + title + "”.");
-        if (byId("library-note-text")) byId("library-note-text").value = "";
+        if (editingPath) {
+          await request("/api/library/notes/update", {
+            method: "POST",
+            body: { path: editingPath, title, text, tags },
+            timeout: 30000
+          });
+          setText("library-note-note", "Updated local note “" + title + "”.");
+        } else {
+          await request("/api/library/save", {
+            method: "POST",
+            body: { title, text, overwrite, tags },
+            timeout: 30000
+          });
+          setText("library-note-note", "Saved locally as “" + title + "”.");
+        }
+        resetLibraryNoteForm();
         await loadLibrary();
       } catch (error) {
         setError("library-error", friendlyApiError(error, "The note could not be saved."));
       } finally {
-        setBusy(button, false, "Saving…", "Save note");
+        setBusy(button, false, "Saving…", editingPath ? "Update note" : "Save note");
       }
+    });
+    const noteCancel = byId("library-note-cancel");
+    if (noteCancel) noteCancel.addEventListener("click", () => {
+      resetLibraryNoteForm();
+      setText("library-note-note", "Edit cancelled.");
     });
     const importForm = byId("library-manual-import-form");
     if (importForm) importForm.addEventListener("submit", async (event) => {
@@ -4920,6 +6377,46 @@
         setBusy(submit, false, "Importing…", "Import manual");
       }
     });
+    const batchForm = byId("library-manual-batch-form");
+    if (batchForm) batchForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      setError("library-error", "");
+      setText("library-manual-batch-note", "");
+      setError("library-manual-batch-error", "");
+      const raw = byId("library-manual-batch-paths") ? byId("library-manual-batch-paths").value : "";
+      const paths = String(raw || "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+      if (!paths.length) {
+        setError("library-manual-batch-error", "Enter at least one local file or folder path to import.");
+        return;
+      }
+      const submit = batchForm.querySelector("button[type=submit]");
+      setBusy(submit, true, "Importing batch…", "Import batch");
+      setText("library-manual-batch-note", "Importing " + paths.length + " path(s). Large folders may take a moment…");
+      try {
+        const data = await request("/api/library/manuals/import-batch", {
+          method: "POST",
+          body: { paths },
+          timeout: 300000
+        });
+        const imported = Array.isArray(data.imported) ? data.imported : [];
+        const errors = Array.isArray(data.errors) ? data.errors : [];
+        const lines = [];
+        if (imported.length) lines.push("Imported " + imported.length + " item(s).");
+        errors.slice(0, 5).forEach((item) => {
+          lines.push("Failed: " + String((item && (item.path || item.source)) || "path") + " — " + String((item && (item.error || item.message)) || "could not import"));
+        });
+        if (errors.length > 5) lines.push("…and " + (errors.length - 5) + " more error(s).");
+        setText("library-manual-batch-note", lines.join(" ") || "Batch import finished.");
+        if (errors.length) setError("library-manual-batch-error", errors.length + " path(s) could not be imported. Other files were kept.");
+        if (imported.length && byId("library-manual-batch-paths")) byId("library-manual-batch-paths").value = "";
+        if (imported.length) await loadLibrary();
+      } catch (error) {
+        setText("library-manual-batch-note", "");
+        setError("library-manual-batch-error", friendlyApiError(error, "The batch import failed."));
+      } finally {
+        setBusy(submit, false, "Importing batch…", "Import batch");
+      }
+    });
     const manualSearchForm = byId("library-manual-search-form");
     if (manualSearchForm) manualSearchForm.addEventListener("submit", async (event) => {
       event.preventDefault();
@@ -4930,6 +6427,7 @@
         setError("library-error", "Type words to find in your manuals.");
         return;
       }
+      state.libraryManualQuery = query;
       const submit = manualSearchForm.querySelector("button[type=submit]");
       setBusy(submit, true, "Searching…", "Search my manuals");
       try {
@@ -4974,12 +6472,135 @@
   /* Coding                                                          */
   /* ---------------------------------------------------------------- */
 
+  const openCodingFile = async (path) => {
+    setError("coding-error", "");
+    setText("coding-save-note", "");
+    const clean = String(path || "").trim();
+    if (!clean) {
+      setError("coding-error", "Enter a workspace file path.");
+      return;
+    }
+    try {
+      const data = await request("/api/coding/read", { method: "POST", body: { path: clean }, timeout: 30000 });
+      const content = typeof data === "string" ? data : data.content !== undefined ? data.content : data.text || "";
+      const shown = typeof data === "object" && data.path ? data.path : clean;
+      if (byId("coding-file-path")) byId("coding-file-path").value = shown;
+      if (byId("coding-editor")) byId("coding-editor").value = content;
+      state.codingOpenPath = shown;
+      setText("coding-save-note", "Opened " + shown + ". Save writes only after your confirmation.");
+    } catch (error) {
+      state.codingOpenPath = "";
+      if (byId("coding-editor")) byId("coding-editor").value = "";
+      setText("coding-save-note", "");
+      setError("coding-error", friendlyApiError(error, "That file could not be opened."));
+    }
+  };
+
+  const renderCodingFileList = (info) => {
+    const box = byId("coding-file-list");
+    if (!box) return;
+    clearNode(box);
+    const files = Array.isArray(info && info.files) ? info.files : [];
+    if (!files.length) {
+      box.appendChild(make("p", { className: "empty-note", text: "No workspace files yet." }));
+      return;
+    }
+    files.slice(0, 120).forEach((path) => {
+      const clean = String(path || "");
+      if (!clean) return;
+      box.appendChild(make("button", {
+        type: "button",
+        className: "file-button",
+        text: clean,
+        title: "Open " + clean,
+        disabled: !clean,
+        on: { click: () => openCodingFile(clean) }
+      }));
+    });
+  };
+
+  const createCodingFile = async () => {
+    const path = byId("coding-file-path") ? byId("coding-file-path").value.trim() : "";
+    if (!path) {
+      setError("coding-error", "Enter a workspace file path in the open field first.");
+      return;
+    }
+    if (!window.confirm("Create a new empty file at “" + path + "”?")) return;
+    setError("coding-error", "");
+    try {
+      await request("/api/coding/write", {
+        method: "POST",
+        body: { path, content: "", confirm: true },
+        timeout: 30000
+      });
+      await loadCoding();
+      await openCodingFile(path);
+      setText("coding-save-note", "Created empty file " + path + ".");
+      toast("Empty file created.");
+    } catch (error) {
+      setError("coding-error", friendlyApiError(error, "The file could not be created."));
+    }
+  };
+
+  const renameCodingFile = async () => {
+    const current = String(state.codingOpenPath || (byId("coding-file-path") ? byId("coding-file-path").value.trim() : ""));
+    if (!current) {
+      setError("coding-error", "Open a file before renaming it.");
+      return;
+    }
+    const next = askPrompt("Rename “" + current + "” to a new workspace path", current);
+    if (next === null) return;
+    const newPath = next.trim();
+    if (!newPath || newPath === current) return;
+    if (!window.confirm("Rename “" + current + "” to “" + newPath + "”?")) return;
+    setError("coding-error", "");
+    try {
+      await request("/api/coding/rename", {
+        method: "POST",
+        body: { path: current, new_path: newPath, confirm: true },
+        timeout: 30000
+      });
+      state.codingOpenPath = newPath;
+      if (byId("coding-file-path")) byId("coding-file-path").value = newPath;
+      toast("File renamed.");
+      await loadCoding();
+    } catch (error) {
+      setError("coding-error", friendlyApiError(error, "The file could not be renamed."));
+    }
+  };
+
+  const deleteCodingFile = async () => {
+    const path = String(state.codingOpenPath || (byId("coding-file-path") ? byId("coding-file-path").value.trim() : ""));
+    if (!path) {
+      setError("coding-error", "Open a file before deleting it.");
+      return;
+    }
+    if (!window.confirm("Delete “" + path + "” from this local workspace? This cannot be undone.")) return;
+    setError("coding-error", "");
+    try {
+      await request("/api/coding/delete", {
+        method: "POST",
+        body: { path, confirm: true },
+        timeout: 30000
+      });
+      state.codingOpenPath = "";
+      if (byId("coding-editor")) byId("coding-editor").value = "";
+      if (byId("coding-file-path")) byId("coding-file-path").value = "";
+      setText("coding-save-note", "Deleted " + path + ".");
+      toast("File deleted.");
+      await loadCoding();
+    } catch (error) {
+      setError("coding-error", friendlyApiError(error, "The file could not be deleted."));
+    }
+  };
+
   const renderCoding = (data) => {
     const info = data || {};
     state.coding = info;
     setText("coding-root", info.root ? "Workspace: " + info.root : "Workspace files and the local coding team.");
     const tree = byId("coding-tree");
     if (tree) tree.textContent = typeof info.tree === "string" ? info.tree : (Array.isArray(info.files) ? info.files.join("\n") : "No files listed yet.");
+    renderCodingFileList(info);
     const recentBox = byId("coding-recent");
     if (recentBox) {
       clearNode(recentBox);
@@ -5066,6 +6687,118 @@
     if (undoBtn) undoBtn.disabled = !undo.length;
   };
 
+  const buildProposalDiffLines = (proposal) => {
+    const rows = [];
+    const before = proposal && typeof proposal.before === "string" ? proposal.before : null;
+    const after = proposal && typeof proposal.after === "string" ? proposal.after : null;
+    if (before !== null && after !== null) {
+      const oldLines = before.split(/\r?\n/);
+      const newLines = after.split(/\r?\n/);
+      if (oldLines.length <= 500 && newLines.length <= 500) {
+        const dp = Array.from({ length: oldLines.length + 1 }, () => new Uint16Array(newLines.length + 1));
+        for (let i = oldLines.length - 1; i >= 0; i -= 1) {
+          for (let j = newLines.length - 1; j >= 0; j -= 1) {
+            dp[i][j] = oldLines[i] === newLines[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+          }
+        }
+        let i = 0;
+        let j = 0;
+        let oldNo = 1;
+        let newNo = 1;
+        while (i < oldLines.length && j < newLines.length) {
+          if (oldLines[i] === newLines[j]) {
+            rows.push({ kind: "same", text: oldLines[i], oldNo: oldNo++, newNo: newNo++ });
+            i += 1;
+            j += 1;
+          } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+            rows.push({ kind: "del", text: oldLines[i], oldNo: oldNo++, newNo: "" });
+            i += 1;
+          } else {
+            rows.push({ kind: "add", text: newLines[j], oldNo: "", newNo: newNo++ });
+            j += 1;
+          }
+        }
+        while (i < oldLines.length) rows.push({ kind: "del", text: oldLines[i++], oldNo: oldNo++, newNo: "" });
+        while (j < newLines.length) rows.push({ kind: "add", text: newLines[j++], oldNo: "", newNo: newNo++ });
+        return rows;
+      }
+    }
+    const diff = String((proposal && proposal.diff) || "").split(/\r?\n/);
+    let oldNo = 1;
+    let newNo = 1;
+    diff.forEach((line) => {
+      if (line.startsWith("--- ") || line.startsWith("+++ ") || line.startsWith("\\ No newline")) return;
+      const hunk = /^@@\s+-(\d+)(?:,\d+)?\s+\+(\d+)/.exec(line);
+      if (hunk) {
+        oldNo = Number(hunk[1]) || 1;
+        newNo = Number(hunk[2]) || 1;
+        return;
+      }
+      if (line.startsWith("+")) rows.push({ kind: "add", text: line.slice(1), oldNo: "", newNo: newNo++ });
+      else if (line.startsWith("-")) rows.push({ kind: "del", text: line.slice(1), oldNo: oldNo++, newNo: "" });
+      else {
+        const text = line.startsWith(" ") ? line.slice(1) : line;
+        rows.push({ kind: "same", text, oldNo: oldNo++, newNo: newNo++ });
+      }
+    });
+    return rows;
+  };
+
+  const renderProposalDiff = (proposal) => {
+    const rows = buildProposalDiffLines(proposal || {});
+    const adds = rows.filter((row) => row.kind === "add").length;
+    const dels = rows.filter((row) => row.kind === "del").length;
+    const wrap = make("div", { className: "diff-wrap" }, [
+      make("p", { className: "diff-meta muted small", text: "+" + adds + " additions · −" + dels + " removals · line numbers show before and after" })
+    ]);
+    if (!rows.length) {
+      wrap.appendChild(make("pre", { text: String((proposal && proposal.diff) || "(no diff text)") }));
+      return wrap;
+    }
+    const diffBox = make("div", { className: "diff-box", role: "region", "aria-label": "Proposed before and after diff" });
+    rows.forEach((row) => {
+      const sign = row.kind === "add" ? "+" : row.kind === "del" ? "−" : " ";
+      diffBox.appendChild(make("div", { className: "diff-line diff-" + row.kind }, [
+        make("span", { className: "diff-lineno", text: row.oldNo === "" ? "" : String(row.oldNo) }),
+        make("span", { className: "diff-lineno", text: row.newNo === "" ? "" : String(row.newNo) }),
+        make("span", { className: "diff-sign", text: sign }),
+        make("code", { text: row.text })
+      ]));
+    });
+    wrap.appendChild(diffBox);
+    return wrap;
+  };
+
+  const exportWorkbenchSummary = () => {
+    const wb = state.coding && state.coding.workbench && typeof state.coding.workbench === "object" ? state.coding.workbench : {};
+    const pending = Array.isArray(wb.pending) ? wb.pending : [];
+    const proposal = state.workbenchProposal || pending[0] || null;
+    const lines = ["# OffGrid coding change summary", "", "Generated: " + formatTime(new Date()), ""];
+    if (proposal) {
+      lines.push("## Pending change", "", "- File: " + String(proposal.path || "file"), "- New file: " + (proposal.is_new ? "yes" : "no"));
+      if (proposal.summary) lines.push("- Summary: " + String(proposal.summary));
+      if (proposal.task) lines.push("- Task: " + String(proposal.task));
+      lines.push("", "```diff", String(proposal.diff || "(no diff text)"), "```", "");
+    } else {
+      lines.push("No pending workbench change is selected.", "");
+    }
+    const undo = Array.isArray(wb.undo) ? wb.undo : [];
+    if (undo.length) {
+      lines.push("## Undo history", "");
+      undo.forEach((entry) => lines.push("- " + String((entry && (entry.path || "file")) || "file") + (entry && entry.summary ? ": " + String(entry.summary) : "")));
+      lines.push("");
+    }
+    const history = Array.isArray(wb.history) ? wb.history : [];
+    if (history.length) {
+      lines.push("## Workbench history", "");
+      history.slice(-20).forEach((entry) => lines.push("- " + String((entry && (entry.action || "change")) || "change") + " · " + String((entry && (entry.path || "file")) || "file") + (entry && entry.summary ? ": " + String(entry.summary) : "")));
+      lines.push("");
+    }
+    if (downloadTextFile("offgrid-workbench-" + dateStamp() + ".md", lines.join("\n"), "text/markdown")) {
+      setText("coding-workbench-note", "Change summary exported as Markdown.");
+    }
+  };
+
   const showWorkbenchProposal = (proposal) => {
     const box = byId("coding-workbench-result");
     if (!box || !proposal) return;
@@ -5077,7 +6810,7 @@
     box.appendChild(make("strong", { text: (proposal.is_new ? "New file: " : "Change: ") + pathName }));
     if (proposal.summary) box.appendChild(make("p", { text: String(proposal.summary) }));
     if (proposal.task) box.appendChild(make("p", { className: "muted small", text: "Task: " + String(proposal.task) }));
-    box.appendChild(make("pre", { text: String(proposal.diff || "(no diff text)") }));
+    box.appendChild(renderProposalDiff(proposal));
     box.appendChild(
       make("div", { className: "button-row" }, [
         make("button", {
@@ -5276,28 +7009,15 @@
     const readForm = byId("coding-read-form");
     if (readForm) readForm.addEventListener("submit", async (event) => {
       event.preventDefault();
-      setError("coding-error", "");
-      setText("coding-save-note", "");
       const path = byId("coding-file-path") ? byId("coding-file-path").value.trim() : "";
-      if (!path) {
-        setError("coding-error", "Enter a workspace file path.");
-        return;
-      }
-      try {
-        const data = await request("/api/coding/read", { method: "POST", body: { path }, timeout: 30000 });
-        const content = typeof data === "string" ? data : data.content !== undefined ? data.content : data.text || "";
-        const shown = typeof data === "object" && data.path ? data.path : path;
-        if (byId("coding-file-path")) byId("coding-file-path").value = shown;
-        if (byId("coding-editor")) byId("coding-editor").value = content;
-        state.codingOpenPath = shown;
-        setText("coding-save-note", "Opened " + shown + ". Save writes only after your confirmation.");
-      } catch (error) {
-        state.codingOpenPath = "";
-        if (byId("coding-editor")) byId("coding-editor").value = "";
-        setText("coding-save-note", "");
-        setError("coding-error", friendlyApiError(error, "That file could not be opened."));
-      }
+      await openCodingFile(path);
     });
+    const fileNew = byId("coding-file-new");
+    if (fileNew) fileNew.addEventListener("click", createCodingFile);
+    const fileRename = byId("coding-file-rename");
+    if (fileRename) fileRename.addEventListener("click", renameCodingFile);
+    const fileDelete = byId("coding-file-delete");
+    if (fileDelete) fileDelete.addEventListener("click", deleteCodingFile);
     const saveBtn = byId("coding-save");
     if (saveBtn) saveBtn.addEventListener("click", async () => {
       setError("coding-error", "");
@@ -5377,13 +7097,197 @@
     if (undoBtn) undoBtn.addEventListener("click", undoWorkbench);
     const checkForm = byId("coding-workbench-check-form");
     if (checkForm) checkForm.addEventListener("submit", runWorkbenchCheck);
+    const exportBtn = byId("coding-workbench-export");
+    if (exportBtn) exportBtn.addEventListener("click", exportWorkbenchSummary);
   };
 
   /* ---------------------------------------------------------------- */
   /* Global bindings                                                 */
   /* ---------------------------------------------------------------- */
 
+  const closeSearchResults = () => {
+    if (state.searchTimer) {
+      window.clearTimeout(state.searchTimer);
+      state.searchTimer = 0;
+    }
+    const panel = byId("global-search-results");
+    if (panel) panel.hidden = true;
+    const close = byId("global-search-close");
+    if (close) close.hidden = true;
+  };
+
+  const openSearchResult = (group, item) => {
+    const entry = item && typeof item === "object" ? item : { title: String(item || "") };
+    closeSearchResults();
+    if (group === "topics" || group === "lessons") {
+      const topicId = String(entry.topic_id || entry.id || "");
+      setActiveView("learn");
+      syncHash("learn", true);
+      focusViewTitle();
+      Promise.resolve(loadLearning()).catch(() => {}).then(() => {
+        if (topicId) startLesson(topicId);
+        else {
+          const plan = byId("learn-plan-list");
+          if (plan && typeof plan.scrollIntoView === "function") {
+            try { plan.scrollIntoView({ behavior: "smooth", block: "start" }); } catch (ignored) { /* ignore */ }
+          }
+        }
+      });
+      return;
+    }
+    if (group === "manuals") {
+      const title = String(entry.title || state.searchQuery || "");
+      setActiveView("library");
+      syncHash("library", true);
+      focusViewTitle();
+      Promise.resolve(loadLibrary()).catch(() => {}).then(() => {
+        const input = byId("library-manual-query");
+        if (input) input.value = title;
+        state.libraryManualQuery = title;
+        if (entry.id) openManual(String(entry.id), title);
+      });
+      return;
+    }
+    if (group === "notes") {
+      const query = String(entry.title || entry.path || state.searchQuery || "");
+      setActiveView("library");
+      syncHash("library", true);
+      focusViewTitle();
+      Promise.resolve(loadLibrary()).catch(() => {}).then(() => {
+        state.libraryNoteFilter = query;
+        const filter = byId("library-note-filter");
+        if (filter) filter.value = query;
+        renderLibraryNotes(state.library || {});
+      });
+      return;
+    }
+    if (group === "field") {
+      const id = String(entry.id || entry.card_id || "");
+      setActiveView("field");
+      syncHash("field", true);
+      focusViewTitle();
+      Promise.resolve(loadFieldMode()).catch(() => {}).then(() => {
+        if (!id) return;
+        const info = state.fieldMode || {};
+        const cards = Array.isArray(info.cards) ? info.cards : [];
+        const checklists = Array.isArray(info.checklists) ? info.checklists : [];
+        if (cards.some((card) => String(card.id) === id)) openFieldCard(id, false);
+        else if (checklists.some((item) => String(item.id) === id)) openFieldChecklist(id, false);
+      });
+      return;
+    }
+    showView(entry.view || "library");
+  };
+
+  const renderSearchResults = (data, query) => {
+    const panel = byId("global-search-results");
+    if (!panel) return;
+    clearNode(panel);
+    panel.hidden = false;
+    const close = byId("global-search-close");
+    if (close) close.hidden = false;
+    const groups = data && data.groups && typeof data.groups === "object" ? data.groups : {};
+    const labels = [
+      ["topics", "Topics"],
+      ["lessons", "Lessons"],
+      ["manuals", "Manuals"],
+      ["notes", "Notes"],
+      ["field", "Field cards and checklists"]
+    ];
+    let total = 0;
+    panel.appendChild(make("div", { className: "search-head" }, [
+      make("strong", { text: query ? "Local search: " + query : "Local search" }),
+      make("span", { className: "muted small", text: "Searching only this computer" })
+    ]));
+    labels.forEach(([key, label]) => {
+      const items = Array.isArray(groups[key]) ? groups[key] : [];
+      if (!items.length) return;
+      total += items.length;
+      const section = make("section", { className: "search-group" }, [
+        make("h3", { text: label })
+      ]);
+      items.slice(0, 5).forEach((item) => {
+        const value = item && typeof item === "object" ? item : { title: String(item || "") };
+        const title = String(value.title || value.name || value.label || value.topic_id || value.id || "Result");
+        const detail = String(value.subtitle || value.detail || value.snippet || value.reason || value.preview || value.path || "");
+        section.appendChild(make("button", {
+          type: "button",
+          className: "search-result-button",
+          on: { click: () => openSearchResult(key, value) }
+        }, [
+          make("strong", { text: title }),
+          detail ? make("span", { className: "item-detail", text: shortText(detail, 160) }) : null
+        ]));
+      });
+      panel.appendChild(section);
+    });
+    if (!total) {
+      panel.appendChild(make("p", { className: "empty-note", text: "No local matches. Try other words or add manuals and notes." }));
+    }
+  };
+
+  const runGlobalSearch = async (query) => {
+    const text = String(query || "").trim();
+    const panel = byId("global-search-results");
+    if (!text) {
+      closeSearchResults();
+      return;
+    }
+    state.searchQuery = text;
+    if (panel) {
+      clearNode(panel);
+      panel.hidden = false;
+      panel.appendChild(make("p", { className: "empty-note", text: "Searching local topics, manuals, notes and field cards…" }));
+    }
+    const close = byId("global-search-close");
+    if (close) close.hidden = false;
+    try {
+      const data = await request("/api/search" + "?q=" + encodeURIComponent(text) + "&limit=5", { timeout: 30000 });
+      renderSearchResults(data, text);
+    } catch (error) {
+      if (panel) {
+        clearNode(panel);
+        panel.hidden = false;
+        panel.appendChild(make("p", { className: "empty-note", text: "Local search failed: " + friendlyApiError(error, "try again") }));
+      }
+    }
+  };
+
+  const bindGlobalSearch = () => {
+    const form = byId("global-search-form");
+    const input = byId("global-search-input");
+    const close = byId("global-search-close");
+    if (close) close.addEventListener("click", closeSearchResults);
+    if (form) form.addEventListener("submit", (event) => {
+      if (event && event.preventDefault) event.preventDefault();
+      if (state.searchTimer) {
+        window.clearTimeout(state.searchTimer);
+        state.searchTimer = 0;
+      }
+      const query = input ? String(input.value || "").trim() : "";
+      if (!query) {
+        closeSearchResults();
+        return;
+      }
+      runGlobalSearch(query);
+    });
+    if (input) {
+      input.addEventListener("input", () => {
+        const query = String(input.value || "").trim();
+        if (!query) {
+          closeSearchResults();
+          return;
+        }
+        if (state.searchTimer) window.clearTimeout(state.searchTimer);
+        state.searchTimer = window.setTimeout(() => {
+          runGlobalSearch(query);
+        }, 220);
+      });
+    }
+  };
+
   const bindGlobal = () => {
+    bindGlobalSearch();
     document.querySelectorAll(".nav-button").forEach((button) => {
       button.addEventListener("click", () => showView(button.dataset.view));
     });
@@ -5425,9 +7329,49 @@
     bindLibrary();
     bindCoding();
     setActiveView(state.activeView);
+    syncHash(state.activeView, false);
+    const handleLocationChange = () => {
+      const next = viewFromHash();
+      if (!next || next === state.activeView) return;
+      setActiveView(next);
+      loadView(next);
+      focusViewTitle();
+    };
+    if (window.addEventListener) {
+      window.addEventListener("popstate", handleLocationChange);
+      window.addEventListener("hashchange", handleLocationChange);
+    }
+    document.addEventListener("keydown", (event) => {
+      const key = String((event && event.key) || "").toLowerCase();
+      const target = (event && event.target) || document.activeElement;
+      const tag = target && target.tagName ? String(target.tagName).toUpperCase() : "";
+      const typing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || Boolean(target && target.isContentEditable);
+      if ((event && (event.ctrlKey || event.metaKey)) && key === "k") {
+        if (event.preventDefault) event.preventDefault();
+        const input = byId("global-search-input");
+        if (input && typeof input.focus === "function") input.focus();
+        return;
+      }
+      if (key === "/" && !typing) {
+        if (event.preventDefault) event.preventDefault();
+        const input = byId("global-search-input");
+        if (input && typeof input.focus === "function") input.focus();
+        return;
+      }
+      if (key === "escape") {
+        closeSearchResults();
+        if (document.body && document.body.classList && document.body.classList.contains("nav-open")) {
+          document.body.classList.remove("nav-open");
+          const menu = byId("menu-toggle");
+          if (menu) menu.setAttribute("aria-expanded", "false");
+        }
+      }
+    });
   };
 
   const start = () => {
+    const initial = viewFromHash();
+    if (initial) state.activeView = initial;
     bindGlobal();
     loadInitial();
   };

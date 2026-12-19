@@ -12,7 +12,7 @@ from typing import Any, Dict, List
 from unittest import mock
 
 from offgrid.control_center import ControlCenterApp
-from offgrid.embedded_runtime import EmbeddedRuntimeError
+from offgrid.embedded_runtime import EmbeddedRuntime, EmbeddedRuntimeError, MODELS
 from offgrid.field_pack import build_pack
 from offgrid.models import Completion
 
@@ -1159,6 +1159,317 @@ class FieldModeRouteTests(FollowupCase):
         for key in ("fit_card", "guard", "manuals_count", "project"):
             self.assertIn(key, data)
         self.assertEqual(data["project"]["project"], "Set up rainwater")
+
+
+class PlatformFollowupRouteTests(FollowupCase):
+    def test_chat_threads_create_select_rename_delete_and_persist(self) -> None:
+        status, data = _get(self.app, "/api/chat/threads")
+        self.assertEqual(status, 200, data)
+        self.assertEqual(len(data["threads"]), 1)
+        first_id = data["active_id"]
+        self.app._append_chat_history("hello there", "hi back")
+        status, data = _get(self.app, "/api/chat/threads")
+        self.assertEqual(data["threads"][0]["title"], "hello there")
+        self.assertEqual(data["threads"][0]["message_count"], 2)
+        status, data = _post(self.app, "/api/chat/threads/new", {"title": "Second chat"})
+        self.assertEqual(status, 200, data)
+        second_id = data["active_id"]
+        self.assertNotEqual(first_id, second_id)
+        self.assertEqual(data["messages"], [])
+        self.assertEqual(len(data["threads"]), 2)
+        self.app._append_chat_history("second question", "second reply")
+        status, data = _post(self.app, "/api/chat/threads/rename", {"id": second_id, "title": "Renamed"})
+        self.assertEqual(status, 200, data)
+        self.assertTrue(any(row["title"] == "Renamed" for row in data["threads"]))
+        status, data = _post(self.app, "/api/chat/threads/select", {"id": first_id})
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["active_id"], first_id)
+        self.assertEqual(len(data["messages"]), 2)
+        status, data = _post(self.app, "/api/chat/threads/delete", {"id": second_id})
+        self.assertEqual(status, 200, data)
+        self.assertEqual(len(data["threads"]), 1)
+        self.assertEqual(data["active_id"], first_id)
+        status, data = _post(self.app, "/api/chat/threads/delete", {"id": first_id})
+        self.assertEqual(status, 200, data)
+        self.assertEqual(len(data["threads"]), 1)
+        self.assertNotEqual(data["active_id"], first_id)
+        self.assertEqual(data["messages"], [])
+        reloaded = self._make_app()
+        status, data = _get(reloaded, "/api/chat/threads")
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["active_id"], data["threads"][0]["id"])
+        status, data = _get(self.app, "/api/chat/history")
+        self.assertEqual(status, 200, data)
+        self.assertIn("threads", data)
+        self.assertIn("active_id", data)
+
+    def test_chat_thread_title_and_preview_do_not_store_secrets(self) -> None:
+        status, data = _post(self.app, "/api/chat/threads/new", {})
+        self.assertEqual(status, 200, data)
+        self.app._append_chat_history("token=sk-title secret1234567890", "reply with sk-othersecret9876543210")
+        status, data = _get(self.app, "/api/chat/threads")
+        self.assertEqual(status, 200, data)
+        serialized = json.dumps(data)
+        self.assertNotIn("sk-title", serialized)
+        self.assertNotIn("sk-othersecret", serialized)
+        stored = (self.app.root / ".offgrid" / "command-center" / "chat_history.json").read_text(encoding="utf-8")
+        self.assertNotIn("sk-title", stored)
+        self.assertNotIn("sk-othersecret", stored)
+
+    def test_chat_legacy_list_upgrades_and_clear_keeps_thread(self) -> None:
+        path = self.app.root / ".offgrid" / "command-center" / "chat_history.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps(
+                [
+                    {"role": "user", "content": "old question", "at": "2026-01-01T00:00:00Z"},
+                    {"role": "assistant", "content": "old reply", "at": "2026-01-01T00:00:01Z"},
+                ]
+            ),
+            encoding="utf-8",
+        )
+        status, data = _get(self.app, "/api/chat/history")
+        self.assertEqual(status, 200, data)
+        self.assertEqual(len(data["messages"]), 2)
+        self.assertEqual(data["threads"][0]["title"], "old question")
+        status, data = _post(self.app, "/api/chat/clear", {})
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["cleared"], 2)
+        status, data = _get(self.app, "/api/chat/threads")
+        self.assertEqual(len(data["threads"]), 1)
+        self.assertEqual(data["threads"][0]["message_count"], 0)
+
+    def test_global_search_finds_topics_notes_and_field_items(self) -> None:
+        _post(self.app, "/api/learning/topics", {"title": "Water tank repair", "description": "fix a pump"})
+        _post(
+            self.app,
+            "/api/library/save",
+            {"title": "Water tank note", "text": "clean the tank screen", "overwrite": True, "tags": ["water"]},
+        )
+        status, data = _get(self.app, "/api/search?q=water&limit=5")
+        self.assertEqual(status, 200, data)
+        self.assertTrue(data["ok"])
+        self.assertIn("groups", data)
+        self.assertGreaterEqual(len(data["groups"]["topics"]), 1)
+        self.assertGreaterEqual(len(data["groups"]["notes"]), 1)
+        self.assertGreaterEqual(len(data["groups"]["field"]), 1)
+        self.assertEqual(data["groups"]["notes"][0]["view"], "library")
+        status, data = _get(self.app, "/api/search")
+        self.assertEqual(status, 400, data)
+        status, data = _get(self.app, "/api/search?q=water&limit=99")
+        self.assertEqual(status, 400, data)
+
+    def test_learning_custom_topic_lifecycle_and_practice_filters(self) -> None:
+        status, data = _post(
+            self.app,
+            "/api/learning/topics",
+            {"title": "Tiny wind turbine", "description": "safely inspect a small turbine"},
+        )
+        self.assertEqual(status, 200, data)
+        topic_id = data["topic"]["id"]
+        status, data = _post(
+            self.app,
+            "/api/learning/topic/update",
+            {"topic_id": topic_id, "title": "Small wind turbine", "description": "inspect safely"},
+        )
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["topic"]["title"], "Small wind turbine")
+        self.assertEqual(data["topic"]["id"], topic_id)
+        status, data = _post(self.app, "/api/learning/topic/archive", {"topic_id": topic_id})
+        self.assertEqual(status, 200, data)
+        archived = next(row for row in data["topics"] if row["id"] == topic_id)
+        self.assertTrue(archived.get("archived"))
+        status, data = _get(self.app, "/api/learning")
+        self.assertEqual(status, 200, data)
+        self.assertFalse(any(row["topic_id"] == topic_id for row in data["plan"]))
+        self.assertIn("topic_progress", data)
+        self.assertIn("review_planner", data)
+        self.assertIn("due", data["review_planner"])
+        status, data = _post(self.app, "/api/learning/topic/archive", {"topic_id": topic_id, "archived": False})
+        self.assertEqual(status, 200, data)
+        status, data = _post(
+            self.app,
+            "/api/learning/practice",
+            {"limit": 2, "topic_id": topic_id, "game_type": "quick-match"},
+        )
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["focus"]["topic_id"], topic_id)
+        self.assertEqual(data["focus"]["game_type"], "quick-match")
+        status, data = _post(self.app, "/api/learning/topic/delete", {"topic_id": topic_id})
+        self.assertEqual(status, 200, data)
+        self.assertTrue(data["deleted"])
+        self.assertFalse(any(row["id"] == topic_id for row in data["topics"]))
+        status, data = _post(self.app, "/api/learning/topic/delete", {"topic_id": topic_id})
+        self.assertEqual(status, 400, data)
+
+    def test_weak_spot_clear_and_review_postpone(self) -> None:
+        state = self.app.learning.store.load()
+        status, data = _get(self.app, "/api/learning")
+        topic_id = data["plan"][0]["topic_id"]
+        state["progress"].setdefault("topics", {})[topic_id] = {
+            "mastery": 0.3,
+            "attempts": 1,
+            "completed": 1,
+            "wrong": 1,
+            "weak_points": ["Test weak spot"],
+            "next_review": "2020-01-01T00:00:00Z",
+        }
+        self.app.learning.store.save(state)
+        status, data = _get(self.app, "/api/learning")
+        row = next(item for item in data["topic_progress"] if item["topic_id"] == topic_id)
+        self.assertIn("Test weak spot", row["weak_points"])
+        status, data = _post(
+            self.app,
+            "/api/learning/weak-spot/clear",
+            {"topic_id": topic_id, "weak_key": "Test weak spot"},
+        )
+        self.assertEqual(status, 200, data)
+        self.assertTrue(data["cleared"])
+        self.assertEqual(data["weak_points"], [])
+        status, data = _post(
+            self.app, "/api/learning/review/postpone", {"topic_id": topic_id, "days": 3}
+        )
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["days"], 3)
+        self.assertIn("review_planner", data)
+        record = self.app.learning.store.load()["progress"]["topics"][topic_id]
+        self.assertNotEqual(record["next_review"], "2020-01-01T00:00:00Z")
+
+    def test_library_notes_update_delete_and_batch_import(self) -> None:
+        status, data = _post(
+            self.app,
+            "/api/library/save",
+            {"title": "Pump log", "text": "pressure ok", "tags": ["water", "pump"]},
+        )
+        self.assertEqual(status, 200, data)
+        note_path = data["path"]
+        self.assertEqual(data["tags"], ["water", "pump"])
+        status, data = _get(self.app, "/api/library")
+        self.assertEqual(status, 200, data)
+        self.assertTrue(any(row["path"] == note_path for row in data["notes"]))
+        status, data = _post(self.app, "/api/library/notes/read", {"path": note_path})
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["note"]["text"], "pressure ok")
+        self.assertEqual(data["note"]["tags"], ["water", "pump"])
+        status, data = _post(
+            self.app,
+            "/api/library/notes/update",
+            {"path": note_path, "title": "Pump notes", "text": "pressure good", "tags": ["pump"]},
+        )
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["title"], "Pump notes")
+        new_path = data["path"]
+        self.assertNotEqual(new_path, note_path)
+        status, data = _post(self.app, "/api/library/notes/delete", {"path": new_path, "confirm": True})
+        self.assertEqual(status, 200, data)
+        self.assertTrue(data["ok"])
+        source = Path(self.tmp.name) / "source"
+        source.mkdir()
+        first = source / "pump.txt"
+        second = source / "filter.txt"
+        first.write_text("Pump maintenance checklist for clean water.", encoding="utf-8")
+        second.write_text("Filter screen cleaning steps and safety notes.", encoding="utf-8")
+        status, data = _post(
+            self.app,
+            "/api/library/manuals/import-batch",
+            {"paths": [str(source), str(source / "missing.txt")]},
+        )
+        self.assertEqual(status, 200, data)
+        self.assertEqual(len(data["imported"]), 2)
+        self.assertEqual(len(data["errors"]), 1)
+        self.assertFalse(data["ok"])
+
+    def test_coding_rename_and_delete_file_actions(self) -> None:
+        status, data = _post(
+            self.app, "/api/coding/write", {"path": "notes/todo.txt", "content": "one\n", "confirm": True}
+        )
+        self.assertEqual(status, 200, data)
+        status, data = _post(
+            self.app,
+            "/api/coding/rename",
+            {"path": "notes/todo.txt", "new_path": "notes/done.txt", "confirm": True},
+        )
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["new_path"], "notes/done.txt")
+        status, data = _post(self.app, "/api/coding/read", {"path": "notes/done.txt"})
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["content"], "one\n")
+        status, data = _post(self.app, "/api/coding/delete", {"path": "notes/done.txt", "confirm": True})
+        self.assertEqual(status, 200, data)
+        self.assertTrue(data["ok"])
+        status, data = _post(self.app, "/api/coding/delete", {"path": "notes/done.txt", "confirm": True})
+        self.assertEqual(status, 404, data)
+        status, data = _post(self.app, "/api/coding/rename", {"path": "x.txt", "new_path": "y.txt"})
+        self.assertEqual(status, 400, data)
+
+    def test_embedded_runtime_remove_model_deletes_only_downloaded_file(self) -> None:
+        runtime = EmbeddedRuntime(
+            Path(self.tmp.name) / "remove-workspace",
+            app_root=Path(self.tmp.name) / "remove-app",
+            guard_enabled=False,
+        )
+        key = next(iter(MODELS))
+        filename = str((MODELS.get(key) or {}).get("file") or "")
+        runtime.models_dir.mkdir(parents=True, exist_ok=True)
+        runtime.private_models_dir.mkdir(parents=True, exist_ok=True)
+        model_file = runtime.models_dir / filename
+        private_file = runtime.private_models_dir / filename
+        model_file.write_bytes(b"model-bytes")
+        private_file.write_bytes(b"private-model-copy")
+        result = runtime.remove_model(key)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["removed"], key)
+        self.assertEqual(result["freed_bytes"], len(b"model-bytes") + len(b"private-model-copy"))
+        self.assertFalse(model_file.exists())
+        self.assertFalse(private_file.exists())
+        with self.assertRaises(EmbeddedRuntimeError):
+            runtime.remove_model(key)
+        with self.assertRaises(EmbeddedRuntimeError):
+            runtime.remove_model("not-a-model")
+
+    def test_embedded_runtime_remove_model_rejects_linked_ancestors(self) -> None:
+        runtime = EmbeddedRuntime(
+            Path(self.tmp.name) / "link-workspace",
+            app_root=Path(self.tmp.name) / "link-app",
+            guard_enabled=False,
+        )
+        key = next(iter(MODELS))
+        filename = str((MODELS.get(key) or {}).get("file") or "")
+        runtime.models_dir.mkdir(parents=True, exist_ok=True)
+        model_file = runtime.models_dir / filename
+        model_file.write_bytes(b"model-bytes")
+        with mock.patch.object(
+            runtime, "_check_link_ancestors", side_effect=EmbeddedRuntimeError("linked path")
+        ):
+            with self.assertRaises(EmbeddedRuntimeError):
+                runtime.remove_model(key)
+        self.assertTrue(model_file.exists())
+
+    def test_system_housekeeping_backup_meta_and_model_remove(self) -> None:
+        status, data = _get(self.app, "/api/system")
+        self.assertEqual(status, 200, data)
+        house = data["housekeeping"]
+        self.assertEqual(house["last_backup_at"], "")
+        self.assertTrue(any(row["key"] == "0.5b" for row in house["models"]))
+        self.assertTrue(all("size_bytes" in row for row in house["models"]))
+        self.app._record_backup_meta(Path("backup-test.offgrid"))
+        status, data = _get(self.app, "/api/system")
+        self.assertTrue(data["housekeeping"]["last_backup_at"])
+        self.assertEqual(data["housekeeping"]["last_backup_name"], "backup-test.offgrid")
+        removed: List[str] = []
+        self.runtime.remove_model = lambda key: removed.append(key) or {
+            "ok": True,
+            "removed": key,
+            "freed_bytes": 123,
+            "status": self.runtime.status(),
+        }
+        status, data = _post(self.app, "/api/model/remove", {"model_key": "0.5b", "confirm": True})
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["removed"], "0.5b")
+        self.assertEqual(data["freed_bytes"], 123)
+        self.assertEqual(removed, ["0.5b"])
+        status, data = _post(self.app, "/api/model/remove", {"model_key": "0.5b"})
+        self.assertEqual(status, 400, data)
 
 
 if __name__ == "__main__":

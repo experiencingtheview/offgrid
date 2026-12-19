@@ -119,6 +119,160 @@ class LibrarySectionTests(TempRoot):
         self.assertEqual(len(text.splitlines()), 1)
         self.assertTrue(text.startswith("2| "))
 
+    def test_note_manager_lists_reads_updates_and_deletes(self):
+        section = ControlLibrary(self.root)
+        saved = section.save_text(
+            "Water Safety",
+            "Boil water.\nFilter first.",
+            tags=["field", "Water"],
+        )
+        self.assertTrue(saved["ok"])
+        self.assertEqual(saved["tags"], ["field", "Water"])
+        note_path = self.root / "offgrid-library" / saved["path"]
+        self.assertIn('tags: ["field", "Water"]', note_path.read_text(encoding="utf-8"))
+        section.save_text("Food Storage", "Store dry food.", tags="field, food")
+        notes = section.list_notes()
+        self.assertEqual({note["title"] for note in notes}, {"Water Safety", "Food Storage"})
+        water = next(note for note in notes if note["title"] == "Water Safety")
+        self.assertEqual(
+            set(water),
+            {"path", "title", "tags", "updated_at", "bytes", "preview"},
+        )
+        self.assertEqual(water["path"], saved["path"])
+        self.assertEqual(water["tags"], ["field", "Water"])
+        self.assertEqual(water["preview"], "Boil water. Filter first.")
+        self.assertTrue(water["updated_at"])
+        read = section.read_note(saved["path"])
+        self.assertEqual(read["title"], "Water Safety")
+        self.assertEqual(read["tags"], ["field", "Water"])
+        self.assertEqual(read["text"], "Boil water.\nFilter first.")
+
+        kept = section.update_note(saved["path"], text="Filter, then boil.")
+        self.assertTrue(kept["ok"])
+        self.assertEqual(kept["path"], saved["path"])
+        self.assertEqual(kept["tags"], ["field", "Water"])
+        self.assertEqual(kept["text"], "Filter, then boil.")
+        renamed = section.update_note(
+            saved["path"], title="Clean Water", tags=["water", "home"]
+        )
+        self.assertEqual(renamed["path"], "notes/clean-water.md")
+        self.assertFalse(note_path.exists())
+        self.assertEqual(section.read_note("notes/clean-water.md")["title"], "Clean Water")
+        self.assertEqual(section.read_note("notes/clean-water.md")["tags"], ["water", "home"])
+        index_paths = [item["path"] for item in section.library.downloaded()]
+        self.assertIn("notes/clean-water.md", index_paths)
+        self.assertNotIn("notes/water-safety.md", index_paths)
+
+        with self.assertRaises(LibraryError):
+            section.update_note("notes/clean-water.md", title="Food Storage")
+        self.assertEqual(section.read_note("notes/clean-water.md")["title"], "Clean Water")
+        with self.assertRaises(LibraryError):
+            section.delete_note("notes/clean-water.md")
+        self.assertTrue((self.root / "offgrid-library" / "notes" / "clean-water.md").is_file())
+        deleted = section.delete_note("notes/clean-water.md", confirm=True)
+        self.assertEqual(deleted, {"ok": True, "path": "notes/clean-water.md"})
+        self.assertFalse((self.root / "offgrid-library" / "notes" / "clean-water.md").exists())
+        self.assertEqual([note["title"] for note in section.list_notes()], ["Food Storage"])
+
+    def test_note_manager_tolerates_old_notes_and_refuses_unsafe_paths(self):
+        section = ControlLibrary(self.root)
+        notes_dir = self.root / "offgrid-library" / "notes"
+        notes_dir.mkdir(parents=True)
+        (notes_dir / "legacy.md").write_text("# Legacy Note\n\nOld body text.\n", encoding="utf-8")
+        (notes_dir / ".hidden.md").write_text("hidden", encoding="utf-8")
+        (notes_dir / "broken.md").write_text(
+            "---\ntitle: Broken\nbody without closing\n", encoding="utf-8"
+        )
+        notes = section.list_notes()
+        paths = [note["path"] for note in notes]
+        self.assertIn("notes/legacy.md", paths)
+        self.assertIn("notes/broken.md", paths)
+        self.assertNotIn("notes/.hidden.md", paths)
+        legacy = section.read_note("notes/legacy.md")
+        self.assertEqual(legacy["title"], "Legacy Note")
+        self.assertEqual(legacy["tags"], [])
+        self.assertEqual(legacy["text"], "Old body text.")
+        self.assertTrue(isinstance(section.read_note("notes/broken.md")["text"], str))
+        for bad in (
+            "",
+            "../outside.md",
+            "notes/../outside.md",
+            "notes/sub/note.md",
+            "other/note.md",
+            "notes/.hidden.md",
+            "notes\\legacy.md",
+            "/notes/legacy.md",
+            "notes/legacy.txt",
+            42,
+        ):
+            with self.subTest(bad=bad), self.assertRaises(LibraryError):
+                section.read_note(bad)
+        with self.assertRaises(LibraryError):
+            section.update_note("notes/missing.md", text="x")
+        with self.assertRaises(LibraryError):
+            section.delete_note("notes/missing.md", confirm=True)
+
+    def test_note_tags_are_cleaned_validated_and_bounded(self):
+        section = ControlLibrary(self.root)
+        saved = section.save_text(
+            "Tags", "Body", tags=["  field  ", "Field", "", "two words"]
+        )
+        self.assertEqual(saved["tags"], ["field", "two words"])
+        comma = section.save_text("Comma", "Body", tags="water, food, water")
+        self.assertEqual(comma["tags"], ["water", "food"])
+        cleared = section.update_note(comma["path"], tags=[])
+        self.assertEqual(cleared["tags"], [])
+        for bad in (42, [1], ["x" * 33], [f"tag{index}" for index in range(13)]):
+            with self.subTest(bad=bad), self.assertRaises(LibraryError):
+                section.save_text("Bad Tags", "x", tags=bad)
+
+    def test_batch_manual_import_files_folder_and_errors(self):
+        sources = self.root / "sources"
+        (sources / "sub").mkdir(parents=True)
+        pump = sources / "pump.md"
+        pump.write_text("# Pump\n\nCheck pressure and valves.", encoding="utf-8")
+        (sources / "sub" / "solar.txt").write_text(
+            "Solar panel cleaning steps.", encoding="utf-8"
+        )
+        (sources / "sub" / ".hidden.md").write_text("hidden", encoding="utf-8")
+        (sources / "skip.exe").write_text("binary", encoding="utf-8")
+        bad_pdf = sources / "bad.pdf"
+        bad_pdf.write_bytes(b"\x00\x01not a pdf")
+        section = ControlLibrary(self.root)
+        result = section.import_manuals(
+            [str(pump), str(sources / "sub"), str(sources / "missing.txt"), str(bad_pdf)]
+        )
+        self.assertFalse(result["ok"])
+        imported_paths = [item["path"] for item in result["imported"]]
+        self.assertTrue(any(path.endswith("pump.md") for path in imported_paths))
+        self.assertTrue(any(path.endswith("solar.txt") for path in imported_paths))
+        self.assertFalse(any(".hidden.md" in path for path in imported_paths))
+        errors = " ".join(item["error"] for item in result["errors"])
+        self.assertIn("no such file", errors)
+        self.assertTrue(any(item["path"] == str(bad_pdf) for item in result["errors"]))
+        self.assertEqual(result["total"], len(result["imported"]) + len(result["errors"]))
+        self.assertEqual(len(section.list_manuals()), 2)
+        with self.assertRaises(LibraryError):
+            section.import_manuals([])
+        with self.assertRaises(LibraryError):
+            section.import_manuals(42)
+
+    def test_batch_manual_import_caps_folder_at_50_files(self):
+        sources = self.root / "many"
+        sources.mkdir()
+        for index in range(52):
+            (sources / f"note-{index:02d}.txt").write_text(
+                f"Manual number {index}.", encoding="utf-8"
+            )
+        section = ControlLibrary(self.root)
+        result = section.import_manuals([str(sources)])
+        self.assertEqual(len(result["imported"]), 50)
+        self.assertFalse(result["ok"])
+        self.assertTrue(
+            any("batch limit" in item["error"] for item in result["errors"])
+        )
+        self.assertEqual(len(section.list_manuals()), 50)
+
 
 class CodingSectionTests(TempRoot):
     def setUp(self):
@@ -281,6 +435,71 @@ class CodingSectionTests(TempRoot):
         self.assertIn("main.py", listed)
         self.assertLessEqual(len(listed), 20)
         self.assertFalse(any("credentials" in name for name in listed))
+
+    def test_rename_and_delete_file_require_confirmation_and_safety(self):
+        section = ControlCoding(self.root)
+        (self.root / "notes.txt").write_text("keep", encoding="utf-8")
+        with self.assertRaises(CodingError) as caught:
+            section.rename_file("notes.txt", "renamed.txt")
+        self.assertIn("confirm", str(caught.exception))
+        self.assertTrue((self.root / "notes.txt").exists())
+        renamed = section.rename_file("notes.txt", "docs/renamed.txt", confirm=True)
+        self.assertEqual(
+            renamed, {"ok": True, "path": "notes.txt", "new_path": "docs/renamed.txt"}
+        )
+        self.assertFalse((self.root / "notes.txt").exists())
+        self.assertEqual(
+            (self.root / "docs" / "renamed.txt").read_text(encoding="utf-8"), "keep"
+        )
+        (self.root / "taken.txt").write_text("taken", encoding="utf-8")
+        with self.assertRaises(CodingError):
+            section.rename_file("docs/renamed.txt", "taken.txt", confirm=True)
+        self.assertTrue((self.root / "docs" / "renamed.txt").exists())
+        self.assertEqual((self.root / "taken.txt").read_text(encoding="utf-8"), "taken")
+        for old, new in (
+            ("../outside.txt", "x.txt"),
+            ("README.md", ".env"),
+            ("README.md", "missing/../x.txt"),
+            ("README.md", "secret.key"),
+            ("README.md", "README.md"),
+        ):
+            with self.subTest(old=old, new=new), self.assertRaises(CodingError):
+                section.rename_file(old, new, confirm=True)
+        with self.assertRaises(CodingError):
+            section.rename_file("missing.txt", "x.txt", confirm=True)
+        (self.root / "folder.md").mkdir()
+        with self.assertRaises(CodingError):
+            section.rename_file("folder.md", "other.md", confirm=True)
+        with self.assertRaises(CodingError):
+            section.delete_file("docs/renamed.txt")
+        self.assertTrue((self.root / "docs" / "renamed.txt").exists())
+        deleted = section.delete_file("docs/renamed.txt", confirm=True)
+        self.assertEqual(deleted, {"ok": True, "path": "docs/renamed.txt"})
+        self.assertFalse((self.root / "docs" / "renamed.txt").exists())
+        with self.assertRaises(CodingError):
+            section.delete_file("docs/renamed.txt", confirm=True)
+        for path in ("folder.md", ".env", "../outside.txt", "/etc/passwd", "id_rsa", "missing.txt"):
+            with self.subTest(path=path), self.assertRaises(CodingError):
+                section.delete_file(path, confirm=True)
+        self.assertTrue((self.root / "README.md").exists())
+
+    @unittest.skipUnless(os.name == "posix", "symlink creation needs POSIX")
+    def test_rename_and_delete_refuse_symlinks(self):
+        outside = tempfile.TemporaryDirectory(prefix="offgrid-outside-")
+        self.addCleanup(outside.cleanup)
+        outside_file = Path(outside.name) / "outside.txt"
+        outside_file.write_text("outside", encoding="utf-8")
+        try:
+            (self.root / "link.txt").symlink_to(outside_file)
+        except OSError:
+            self.skipTest("symlinks are not available")
+        section = ControlCoding(self.root)
+        with self.assertRaises(CodingError):
+            section.rename_file("link.txt", "moved.txt", confirm=True)
+        with self.assertRaises(CodingError):
+            section.delete_file("link.txt", confirm=True)
+        self.assertTrue(outside_file.exists())
+        self.assertEqual(outside_file.read_text(encoding="utf-8"), "outside")
 
     def test_run_task_uses_injected_runner_and_sanitizes_meta(self):
         class Runner:
@@ -491,6 +710,13 @@ class HubSectionTests(TempRoot):
         self.assertTrue(overview["wall"]["locked"])
         self.assertNotIn("2486", json.dumps(overview))
         self.assertNotIn("pbkdf2", json.dumps(overview).lower())
+
+    def test_guard_overview_keeps_more_than_five_recent_events(self):
+        guard = GuardEventStore(self.root / ".offgrid")
+        for index in range(8):
+            guard.record("unavailable", f"reading {index} missing", "")
+        overview = self.hub.overview()
+        self.assertEqual(len(overview["guard"]["recent"]), 8)
 
     def test_guard_state_dir_env_override_and_bad_state_does_not_crash(self):
         state_dir = self.root / "hub-state"

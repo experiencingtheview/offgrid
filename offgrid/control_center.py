@@ -20,6 +20,7 @@ import socket
 import threading
 import time
 import urllib.parse
+import uuid
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -98,8 +99,12 @@ MAX_PROMPT_CHARS = 8_000
 MAX_MESSAGES = 30
 MAX_TEXT_CHARS = 8_000
 CHAT_HISTORY_FILENAME = "chat_history.json"
+CHAT_HISTORY_VERSION = 2
 MAX_CHAT_HISTORY_MESSAGES = 20
 MAX_CHAT_HISTORY_CHARS = 4_000
+MAX_CHAT_THREADS = 30
+MAX_CHAT_THREAD_TITLE = 80
+BACKUP_META_FILENAME = "backup_meta.json"
 WEB_CONTENT_TYPES = {
     ".html": "text/html; charset=utf-8",
     ".css": "text/css; charset=utf-8",
@@ -121,7 +126,13 @@ ALLOWED_POST_PATHS = frozenset(
         "/api/model/chat",
         "/api/model/proof",
         "/api/model/peer-settings",
+        "/api/model/remove",
         "/api/chat/clear",
+        "/api/chat/threads/new",
+        "/api/chat/threads/select",
+        "/api/chat/threads/rename",
+        "/api/chat/threads/delete",
+        "/api/search",
         "/api/system/field-pack/preview",
         "/api/system/field-pack/install",
         "/api/learning/profile",
@@ -131,6 +142,11 @@ ALLOWED_POST_PATHS = frozenset(
         "/api/learning/start",
         "/api/learning/practice",
         "/api/learning/answer",
+        "/api/learning/topic/update",
+        "/api/learning/topic/archive",
+        "/api/learning/topic/delete",
+        "/api/learning/weak-spot/clear",
+        "/api/learning/review/postpone",
         "/api/learning/reset",
         "/api/learning/delete",
         "/api/security/events",
@@ -152,10 +168,16 @@ ALLOWED_POST_PATHS = frozenset(
         "/api/library/save",
         "/api/library/manuals/search",
         "/api/library/manuals/remove",
+        "/api/library/manuals/import-batch",
+        "/api/library/notes/read",
+        "/api/library/notes/update",
+        "/api/library/notes/delete",
         "/api/coding/create",
         "/api/coding/read",
         "/api/coding/write",
         "/api/coding/run",
+        "/api/coding/rename",
+        "/api/coding/delete",
         "/api/coding/workbench/propose",
         "/api/coding/workbench/hint",
         "/api/coding/workbench/apply",
@@ -184,6 +206,8 @@ ALLOWED_GET_PATHS = frozenset(
         "/api/model/proof",
         "/api/model/peers",
         "/api/chat/history",
+        "/api/chat/threads",
+        "/api/search",
         "/api/learning",
         "/api/learning/progress",
         "/api/learning/export",
@@ -1639,6 +1663,83 @@ class ControlCenterApp:
         clean = _system_preferences_from_learning(learning_profile)
         self.profiles.update({"preferences": clean})
 
+    def _backup_meta_path(self) -> Path:
+        return self.root / ".offgrid" / "command-center" / BACKUP_META_FILENAME
+
+    def _backup_meta(self) -> Dict[str, Any]:
+        path = self._backup_meta_path()
+        for guard in (self.root / ".offgrid", path.parent):
+            try:
+                if is_link_like(guard) or (guard.exists() and not guard.is_dir()):
+                    return {}
+            except OSError:
+                return {}
+        try:
+            if is_link_like(path) or not path.is_file():
+                return {}
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, UnicodeError):
+            return {}
+        if not isinstance(raw, Mapping):
+            return {}
+        return {
+            "last_backup_at": str(raw.get("last_backup_at") or "")[:40],
+            "last_backup_name": str(raw.get("last_backup_name") or "")[:160],
+        }
+
+    def _record_backup_meta(self, created: Path) -> None:
+        path = self._backup_meta_path()
+        try:
+            for guard in (self.root / ".offgrid", path.parent):
+                if is_link_like(guard) or (guard.exists() and not guard.is_dir()):
+                    return
+            ensure_private_dir(path.parent)
+            payload = {
+                "last_backup_at": self._chat_timestamp(),
+                "last_backup_name": str(created.name or "backup")[:160],
+            }
+            write_private_text(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+            harden_file(path)
+        except Exception:  # noqa: BLE001 - backup status is a convenience only
+            pass
+
+    def _system_housekeeping(self) -> Dict[str, Any]:
+        models: List[Dict[str, Any]] = []
+        try:
+            catalog = self._models_catalog()
+        except Exception:  # noqa: BLE001
+            catalog = []
+        for row in catalog if isinstance(catalog, list) else []:
+            if not isinstance(row, Mapping):
+                continue
+            key = str(row.get("key") or row.get("model_key") or "")
+            if not key:
+                continue
+            gb_value = row.get("gb")
+            size_bytes = row.get("size_bytes")
+            if not isinstance(size_bytes, (int, float)) or isinstance(size_bytes, bool):
+                try:
+                    size_bytes = int(float(gb_value) * (1024 ** 3)) if gb_value is not None else 0
+                except (TypeError, ValueError):
+                    size_bytes = 0
+            models.append(
+                {
+                    "key": key,
+                    "title": str(row.get("label") or row.get("title") or key),
+                    "gb": gb_value,
+                    "size_bytes": max(0, int(size_bytes)),
+                    "downloaded": bool(row.get("provisioned") or row.get("downloaded")),
+                    "fits_limits": bool(row.get("fits_limits", True)),
+                    "note": str(row.get("note") or "")[:200],
+                }
+            )
+        meta = self._backup_meta()
+        return {
+            "models": models,
+            "last_backup_at": meta.get("last_backup_at") or "",
+            "last_backup_name": meta.get("last_backup_name") or "",
+        }
+
     def _system_payload(self, profile: Mapping[str, Any], first_run: bool) -> Dict[str, Any]:
         try:
             learning_profile = self.learning.profile()
@@ -1652,7 +1753,144 @@ class ControlCenterApp:
             "preferences": copy.deepcopy(public.get("preferences") or {}),
             "profile": public,
             "first_run": bool(first_run),
+            "housekeeping": self._system_housekeeping(),
         }
+
+    def _global_search_payload(self, query: Optional[str]) -> Dict[str, Any]:
+        params = _single_query_params(query)
+        unknown = sorted(set(params) - {"q", "limit"})
+        if unknown:
+            raise RequestError("unknown search query parameter: " + ", ".join(unknown))
+        text = _required_text(params.get("q"), "q", 200)
+        limit = _bounded_integer(params.get("limit"), "limit", 5, 1, 20)
+        needle = text.casefold()
+        groups: Dict[str, List[Dict[str, Any]]] = {
+            "topics": [],
+            "lessons": [],
+            "manuals": [],
+            "notes": [],
+            "field": [],
+        }
+
+        def matches(*values: Any) -> bool:
+            return any(needle in str(value or "").casefold() for value in values)
+
+        try:
+            profile = self.learning.profile()
+            for topic in self._topics(profile):
+                if not isinstance(topic, dict) or topic.get("archived"):
+                    continue
+                raw_keywords = topic.get("keywords")
+                keyword_text = " ".join(str(item) for item in raw_keywords) if isinstance(raw_keywords, list) else str(raw_keywords or "")
+                if not matches(topic.get("title"), topic.get("summary"), topic.get("domain"), keyword_text):
+                    continue
+                ident = str(topic.get("id") or "")
+                groups["topics"].append(
+                    {
+                        "kind": "topic",
+                        "id": ident,
+                        "topic_id": ident,
+                        "title": str(topic.get("title") or ident),
+                        "subtitle": str(topic.get("domain") or "topic") + " · topic",
+                        "view": "learn",
+                    }
+                )
+                if len(groups["topics"]) >= limit:
+                    break
+        except Exception:  # noqa: BLE001 - one group cannot break search
+            pass
+        try:
+            plan = self.learning.plan(limit=200)
+            for row in plan if isinstance(plan, list) else []:
+                if not isinstance(row, dict):
+                    continue
+                raw_reasons = row.get("reasons")
+                reason_text = " ".join(str(item) for item in raw_reasons) if isinstance(raw_reasons, list) else str(raw_reasons or "")
+                if not matches(row.get("title"), row.get("topic_id"), row.get("domain"), reason_text):
+                    continue
+                ident = str(row.get("topic_id") or row.get("id") or "")
+                groups["lessons"].append(
+                    {
+                        "kind": "lesson",
+                        "id": ident,
+                        "topic_id": ident,
+                        "title": str(row.get("title") or ident),
+                        "subtitle": str(row.get("domain") or "lesson") + " · lesson",
+                        "view": "learn",
+                    }
+                )
+                if len(groups["lessons"]) >= limit:
+                    break
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            hits = self.library.search_manuals(text, limit=limit)
+            for hit in hits if isinstance(hits, list) else []:
+                if not isinstance(hit, dict):
+                    continue
+                ident = str(hit.get("id") or hit.get("manual_id") or "")
+                snippet = str(hit.get("snippet") or hit.get("citation") or "")[:180]
+                groups["manuals"].append(
+                    {
+                        "kind": "manual",
+                        "id": ident,
+                        "manual_id": ident,
+                        "title": str(hit.get("title") or "Imported manual"),
+                        "subtitle": snippet or "Imported manual",
+                        "view": "library",
+                    }
+                )
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            lister = getattr(self.library, "list_notes", None)
+            notes = lister() if callable(lister) else []
+            for note in notes if isinstance(notes, list) else []:
+                if not isinstance(note, dict):
+                    continue
+                raw_tags = note.get("tags")
+                tag_text = " ".join(str(item) for item in raw_tags) if isinstance(raw_tags, list) else str(raw_tags or "")
+                if not matches(note.get("title"), note.get("preview"), tag_text):
+                    continue
+                groups["notes"].append(
+                    {
+                        "kind": "note",
+                        "id": str(note.get("path") or ""),
+                        "path": str(note.get("path") or ""),
+                        "title": str(note.get("title") or "Note"),
+                        "subtitle": str(note.get("preview") or "Local note")[:160],
+                        "view": "library",
+                    }
+                )
+                if len(groups["notes"]) >= limit:
+                    break
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            field_data = self._field_mode_payload()
+            for label, key in (("Emergency card", "cards"), ("Checklist", "checklists")):
+                rows = field_data.get(key) if isinstance(field_data, dict) else []
+                for row in rows if isinstance(rows, list) else []:
+                    if not isinstance(row, dict):
+                        continue
+                    if not matches(row.get("title"), row.get("summary"), row.get("text")):
+                        continue
+                    ident = str(row.get("id") or "")
+                    groups["field"].append(
+                        {
+                            "kind": "field",
+                            "id": ident,
+                            "title": str(row.get("title") or label),
+                            "subtitle": label + " · " + str(row.get("summary") or "")[:120],
+                            "view": "field",
+                        }
+                    )
+                    if len(groups["field"]) >= limit:
+                        break
+        except Exception:  # noqa: BLE001
+            pass
+        total = sum(len(rows) for rows in groups.values())
+        return {"ok": True, "query": text, "total": total, "groups": groups}
 
     def _learning_payload(self) -> Dict[str, Any]:
         profile = self.learning.profile()
@@ -1692,6 +1930,14 @@ class ControlCenterApp:
         except Exception:  # noqa: BLE001
             personality = {}
         recommendation = self._learning_recommendation()
+        try:
+            topic_progress = self.learning.topic_progress_report()
+        except Exception:  # noqa: BLE001 - progress page is optional
+            topic_progress = []
+        try:
+            review_planner = self.learning.review_planner()
+        except Exception:  # noqa: BLE001 - fall back to flat schedule
+            review_planner = {"due": [], "upcoming": []}
         return {
             "ok": True,
             "profile": profile,
@@ -1708,6 +1954,12 @@ class ControlCenterApp:
             else [],
             "review_schedule": copy.deepcopy(review_schedule)
             if isinstance(review_schedule, list)
+            else [],
+            "review_planner": copy.deepcopy(review_planner)
+            if isinstance(review_planner, dict)
+            else {"due": [], "upcoming": []},
+            "topic_progress": copy.deepcopy(topic_progress)
+            if isinstance(topic_progress, list)
             else [],
             "game_templates": copy.deepcopy(game_templates)
             if isinstance(game_templates, list)
@@ -1778,6 +2030,10 @@ class ControlCenterApp:
                 return 200, self._peer_status_payload()
             if route == "/api/chat/history":
                 return 200, self._chat_history_payload()
+            if route == "/api/chat/threads":
+                return 200, self._chat_threads_payload()
+            if route == "/api/search":
+                return 200, self._global_search_payload(query)
             if route == "/api/learning":
                 return 200, self._learning_payload()
             if route == "/api/learning/progress":
@@ -1800,6 +2056,13 @@ class ControlCenterApp:
                 if not isinstance(overview, dict):
                     overview = {}
                 out = copy.deepcopy(overview)
+                try:
+                    note_lister = getattr(self.library, "list_notes", None)
+                    notes = note_lister() if callable(note_lister) else []
+                    out["notes"] = copy.deepcopy(notes) if isinstance(notes, list) else []
+                except Exception as exc:  # noqa: BLE001 - keep the library usable
+                    out["notes"] = []
+                    out["notes_error"] = _safe_message(exc, 200)
                 out["ok"] = True
                 return 200, out
             if route == "/api/library/manuals/read":
@@ -1876,6 +2139,38 @@ class ControlCenterApp:
             project_summary = {}
         guard = runtime.get("guard") if isinstance(runtime.get("guard"), dict) else None
         learning_summary["project"] = copy.deepcopy(project_summary)
+        active_summary: Optional[Dict[str, Any]] = None
+        try:
+            active = self.learning.active_lesson()
+            if isinstance(active, dict) and active.get("lesson") and not active.get("completed"):
+                active_lesson = active.get("lesson") if isinstance(active.get("lesson"), dict) else {}
+                steps = active_lesson.get("steps") if isinstance(active_lesson.get("steps"), list) else []
+                total_steps = len(steps) + (1 if isinstance(active_lesson.get("final_challenge"), dict) else 0)
+                answers = active.get("answers") if isinstance(active.get("answers"), dict) else {}
+                step_index = 0
+                while step_index < total_steps:
+                    answer = answers.get(str(step_index))
+                    if isinstance(answer, dict) and answer.get("correct"):
+                        step_index += 1
+                    else:
+                        break
+                next_prompt = ""
+                if step_index < len(steps) and isinstance(steps[step_index], dict):
+                    next_prompt = str(steps[step_index].get("prompt") or "")[:180]
+                elif step_index < total_steps:
+                    next_prompt = str((active_lesson.get("final_challenge") or {}).get("prompt") or "")[:180]
+                active_summary = {
+                    "lesson_id": str(active.get("lesson_id") or active_lesson.get("lesson_id") or "@active"),
+                    "topic_id": str(active.get("topic_id") or active_lesson.get("topic_id") or ""),
+                    "title": str(active_lesson.get("title") or "Active lesson")[:160],
+                    "step_index": min(step_index, max(0, total_steps - 1)),
+                    "step_number": min(step_index + 1, max(1, total_steps)),
+                    "total_steps": total_steps,
+                    "next_prompt": next_prompt,
+                }
+        except Exception:  # noqa: BLE001 - overview stays usable
+            active_summary = None
+        learning_summary["active_lesson"] = active_summary
         return {
             "ok": True,
             "first_run": bool(first_run),
@@ -1987,7 +2282,12 @@ class ControlCenterApp:
             "/api/model/chat": self._post_model_chat,
             "/api/model/proof": self._post_model_proof,
             "/api/model/peer-settings": self._post_model_peer_settings,
+            "/api/model/remove": self._post_model_remove,
             "/api/chat/clear": self._post_chat_clear,
+            "/api/chat/threads/new": self._post_chat_threads_new,
+            "/api/chat/threads/select": self._post_chat_threads_select,
+            "/api/chat/threads/rename": self._post_chat_threads_rename,
+            "/api/chat/threads/delete": self._post_chat_threads_delete,
             "/api/system/field-pack/preview": self._post_field_pack_preview,
             "/api/system/field-pack/install": self._post_field_pack_install,
             "/api/learning/profile": self._post_learning_profile,
@@ -1997,6 +2297,11 @@ class ControlCenterApp:
             "/api/learning/start": self._post_learning_start,
             "/api/learning/practice": self._post_learning_practice,
             "/api/learning/answer": self._post_learning_answer,
+            "/api/learning/topic/update": self._post_learning_topic_update,
+            "/api/learning/topic/archive": self._post_learning_topic_archive,
+            "/api/learning/topic/delete": self._post_learning_topic_delete,
+            "/api/learning/weak-spot/clear": self._post_learning_weak_spot_clear,
+            "/api/learning/review/postpone": self._post_learning_review_postpone,
             "/api/learning/reset": self._post_learning_reset,
             "/api/learning/delete": self._post_learning_delete,
             "/api/security/events": self._post_security_event,
@@ -2018,10 +2323,16 @@ class ControlCenterApp:
             "/api/library/save": self._post_library_save,
             "/api/library/manuals/search": self._post_library_manual_search,
             "/api/library/manuals/remove": self._post_library_manual_remove,
+            "/api/library/manuals/import-batch": self._post_library_manuals_import_batch,
+            "/api/library/notes/read": self._post_library_note_read,
+            "/api/library/notes/update": self._post_library_note_update,
+            "/api/library/notes/delete": self._post_library_note_delete,
             "/api/coding/create": self._post_coding_create,
             "/api/coding/read": self._post_coding_read,
             "/api/coding/write": self._post_coding_write,
             "/api/coding/run": self._post_coding_run,
+            "/api/coding/rename": self._post_coding_rename,
+            "/api/coding/delete": self._post_coding_delete,
             "/api/coding/workbench/propose": self._post_coding_workbench_propose,
             "/api/coding/workbench/hint": self._post_coding_workbench_hint,
             "/api/coding/workbench/apply": self._post_coding_workbench_apply,
@@ -2205,6 +2516,38 @@ class ControlCenterApp:
         result = self.runtime.stop()
         return 200, self._status_from_runtime_result(result)
 
+    def _post_model_remove(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"model_key", "confirm"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown model remove field: " + ", ".join(unknown))
+        model_key = body.get("model_key")
+        if not isinstance(model_key, str) or not model_key.strip() or len(model_key) > 64:
+            raise RequestError("a valid model_key is required")
+        if body.get("confirm") is not True:
+            raise RequestError("confirm=true is required before removing a model")
+        remover = getattr(self.runtime, "remove_model", None)
+        if not callable(remover):
+            return self._error(503, "model removal is not available yet")
+        try:
+            result = remover(model_key.strip().lower())
+        except EmbeddedRuntimeError as exc:
+            message = str(exc)
+            lowered = message.lower()
+            if any(token in lowered for token in ("unknown local model", "not downloaded", "stop the running")):
+                return self._error(400, message)
+            return self._error(503, message)
+        out = copy.deepcopy(result) if isinstance(result, dict) else {}
+        status = out.get("status")
+        response: Dict[str, Any] = {
+            "ok": True,
+            "removed": str(out.get("removed") or model_key.strip().lower()),
+            "freed_bytes": int(out.get("freed_bytes") or 0),
+            "runtime": self._status_from_runtime_result(status) if isinstance(status, dict) else self._runtime_status_safe(),
+        }
+        response["models"] = copy.deepcopy(response["runtime"].get("models") or [])
+        return 200, response
+
     def _status_from_runtime_result(self, result: Any) -> Dict[str, Any]:
         if isinstance(result, dict):
             status = copy.deepcopy(result)
@@ -2323,28 +2666,135 @@ class ControlCenterApp:
                 cleaned.append(message)
         return cleaned[-MAX_CHAT_HISTORY_MESSAGES:]
 
-    def _load_chat_history(self) -> List[Dict[str, str]]:
-        if self._chat_history_unsafe():
-            return []
-        path = self._chat_history_path()
-        try:
-            if not path.is_file():
-                return []
-            raw = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError, UnicodeError):
-            return []
-        return self._clean_chat_history(raw)
+    def _new_chat_thread(self, title: Any = "", initial: bool = False) -> Dict[str, Any]:
+        stamp = self._chat_timestamp()
+        return {
+            "id": "chat-default" if initial else "chat-" + uuid.uuid4().hex[:12],
+            "title": self._clean_chat_thread_title(title, "New chat"),
+            "created_at": stamp,
+            "updated_at": stamp,
+            "messages": [],
+        }
 
-    def _save_chat_history(self, messages: Sequence[Mapping[str, Any]]) -> None:
+    @staticmethod
+    def _clean_chat_thread_title(raw: Any, fallback: str = "New chat") -> str:
+        text = "".join(
+            ch if (32 <= ord(ch) < 127 or ord(ch) >= 160) else " " for ch in str(raw or "")
+        )
+        text = re.sub(r"\s+", " ", text).strip()[:MAX_CHAT_THREAD_TITLE]
+        if text:
+            try:
+                text = redact_secrets(text, MAX_CHAT_THREAD_TITLE).strip()
+            except Exception:  # noqa: BLE001 - title still stays bounded
+                pass
+        return text or fallback
+
+    def _clean_chat_thread(self, raw: Any) -> Optional[Dict[str, Any]]:
+        if not isinstance(raw, Mapping):
+            return None
+        ident = re.sub(r"[^A-Za-z0-9_-]", "", str(raw.get("id") or ""))[:48]
+        if not ident:
+            ident = "chat-" + uuid.uuid4().hex[:12]
+        messages = self._clean_chat_history(raw.get("messages") or [])
+        created = str(raw.get("created_at") or "")[:40]
+        updated = str(raw.get("updated_at") or "")[:40]
+        if not created:
+            created = messages[0]["at"] if messages else self._chat_timestamp()
+        if not updated:
+            updated = messages[-1]["at"] if messages else created
+        title = self._clean_chat_thread_title(raw.get("title"), "New chat")
+        if title == "New chat" and messages:
+            first_user = next((m["content"] for m in messages if m["role"] == "user"), "")
+            if first_user:
+                title = self._clean_chat_thread_title(first_user, "Saved chat")
+        return {
+            "id": ident,
+            "title": title,
+            "created_at": created,
+            "updated_at": updated,
+            "messages": messages,
+        }
+
+    def _chat_history_state(self) -> Dict[str, Any]:
+        """Load threads, upgrading the old flat message list in place in memory."""
+        if self._chat_history_unsafe():
+            thread = self._new_chat_thread(initial=True)
+            return {"version": CHAT_HISTORY_VERSION, "active_id": thread["id"], "threads": [thread]}
+        path = self._chat_history_path()
+        raw: Any = None
+        try:
+            if path.is_file():
+                raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, UnicodeError):
+            raw = None
+        threads: List[Dict[str, Any]] = []
+        active_id = ""
+        if isinstance(raw, Mapping) and isinstance(raw.get("threads"), list):
+            for item in raw.get("threads"):
+                thread = self._clean_chat_thread(item)
+                if thread and not any(existing["id"] == thread["id"] for existing in threads):
+                    threads.append(thread)
+                if len(threads) >= MAX_CHAT_THREADS:
+                    break
+            active_id = re.sub(r"[^A-Za-z0-9_-]", "", str(raw.get("active_id") or ""))[:48]
+        elif isinstance(raw, (list, Mapping)):
+            messages = self._clean_chat_history(raw)
+            if messages:
+                stamp = messages[0]["at"]
+                first_user = next((m["content"] for m in messages if m["role"] == "user"), "")
+                threads.append(
+                    {
+                        "id": "chat-saved",
+                        "title": self._clean_chat_thread_title(first_user, "Saved chat") if first_user else "Saved chat",
+                        "created_at": stamp,
+                        "updated_at": messages[-1]["at"] or stamp,
+                        "messages": messages,
+                    }
+                )
+        if not threads:
+            thread = self._new_chat_thread(initial=True)
+            return {"version": CHAT_HISTORY_VERSION, "active_id": thread["id"], "threads": [thread]}
+        if not active_id or not any(thread["id"] == active_id for thread in threads):
+            active_id = threads[0]["id"]
+        return {"version": CHAT_HISTORY_VERSION, "active_id": active_id, "threads": threads}
+
+    def _save_chat_state(self, state: Dict[str, Any]) -> None:
         if self._chat_history_unsafe():
             raise RequestError("the chat history file must be a regular local file")
-        cleaned = self._clean_chat_history(list(messages))
+        threads: List[Dict[str, Any]] = []
+        for item in state.get("threads") or []:
+            thread = self._clean_chat_thread(item)
+            if thread and not any(existing["id"] == thread["id"] for existing in threads):
+                threads.append(thread)
+            if len(threads) >= MAX_CHAT_THREADS:
+                break
+        if not threads:
+            threads = [self._new_chat_thread()]
+        active_id = str(state.get("active_id") or "")
+        if not any(thread["id"] == active_id for thread in threads):
+            active_id = threads[0]["id"]
+        payload = {"version": CHAT_HISTORY_VERSION, "active_id": active_id, "threads": threads}
         path = self._chat_history_path()
-        write_private_text(
-            path,
-            json.dumps(cleaned, ensure_ascii=False, indent=2) + "\n",
-        )
+        write_private_text(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
         harden_file(path)
+
+    def _load_chat_history(self) -> List[Dict[str, str]]:
+        state = self._chat_history_state()
+        active_id = str(state.get("active_id") or "")
+        thread = next((t for t in state.get("threads") or [] if str(t.get("id")) == active_id), None)
+        return copy.deepcopy(thread.get("messages") or []) if isinstance(thread, dict) else []
+
+    def _save_chat_history(self, messages: Sequence[Mapping[str, Any]]) -> None:
+        state = self._chat_history_state()
+        active_id = str(state.get("active_id") or "")
+        thread = next((t for t in state.get("threads") or [] if str(t.get("id")) == active_id), None)
+        if thread is None:
+            thread = self._new_chat_thread()
+            state["threads"].append(thread)
+            state["active_id"] = thread["id"]
+        thread["messages"] = self._clean_chat_history(list(messages))
+        thread["updated_at"] = self._chat_timestamp()
+        self._save_chat_state(state)
 
     def _append_chat_history(
         self,
@@ -2365,34 +2815,179 @@ class ControlCenterApp:
                 and expected_generation != self._chat_history_generation
             ):
                 return
-            current = self._load_chat_history()
-            current.extend([user, assistant])
-            self._save_chat_history(current)
+            state = self._chat_history_state()
+            active_id = str(state.get("active_id") or "")
+            thread = next((t for t in state.get("threads") or [] if str(t.get("id")) == active_id), None)
+            if thread is None:
+                thread = self._new_chat_thread()
+                state["threads"].append(thread)
+                state["active_id"] = thread["id"]
+            thread["messages"] = self._clean_chat_history(list(thread.get("messages") or []) + [user, assistant])
+            thread["updated_at"] = stamp
+            if thread.get("title") in ("", "New chat"):
+                thread["title"] = self._clean_chat_thread_title(user["content"], "Saved chat")
+            self._save_chat_state(state)
+
+    def _chat_threads_summary(self, state: Mapping[str, Any]) -> List[Dict[str, Any]]:
+        summaries: List[Dict[str, Any]] = []
+        for thread in state.get("threads") or []:
+            messages = thread.get("messages") if isinstance(thread, dict) else []
+            last = messages[-1] if isinstance(messages, list) and messages else {}
+            summaries.append(
+                {
+                    "id": str(thread.get("id") or ""),
+                    "title": str(thread.get("title") or "New chat"),
+                    "message_count": len(messages) if isinstance(messages, list) else 0,
+                    "preview": str(last.get("content") or "")[:100] if isinstance(last, dict) else "",
+                    "created_at": str(thread.get("created_at") or ""),
+                    "updated_at": str(thread.get("updated_at") or ""),
+                }
+            )
+        return summaries
+
+    def _chat_history_payload_from_state(self, state: Mapping[str, Any]) -> Dict[str, Any]:
+        active_id = str(state.get("active_id") or "")
+        thread = next((t for t in state.get("threads") or [] if str(t.get("id")) == active_id), {})
+        messages = copy.deepcopy(thread.get("messages") or []) if isinstance(thread, dict) else []
+        return {
+            "ok": True,
+            "messages": messages,
+            "active_id": active_id,
+            "thread_id": active_id,
+            "threads": self._chat_threads_summary(state),
+        }
 
     def _chat_history_payload(self) -> Dict[str, Any]:
         with self._chat_history_lock:
-            messages = self._load_chat_history()
-        return {"ok": True, "messages": messages}
+            return self._chat_history_payload_from_state(self._chat_history_state())
 
     def _clear_chat_history(self) -> int:
         with self._chat_history_lock:
             if self._chat_history_unsafe():
                 raise RequestError("the chat history file must be a regular local file")
             self._chat_history_generation += 1
-            current = self._load_chat_history()
-            path = self._chat_history_path()
-            try:
-                if path.is_file():
-                    path.unlink()
-            except OSError as exc:
-                raise RequestError("the chat history could not be cleared") from exc
+            state = self._chat_history_state()
+            active_id = str(state.get("active_id") or "")
+            thread = next((t for t in state.get("threads") or [] if str(t.get("id")) == active_id), None)
+            current = copy.deepcopy(thread.get("messages") or []) if isinstance(thread, dict) else []
+            if isinstance(thread, dict):
+                thread["messages"] = []
+                thread["updated_at"] = self._chat_timestamp()
+            self._save_chat_state(state)
         return len(current)
 
+    def _reset_all_chat_threads(self) -> int:
+        """Delete every thread for the delete-all-learning-data path."""
+        with self._chat_history_lock:
+            if self._chat_history_unsafe():
+                raise RequestError("the chat history file must be a regular local file")
+            state = self._chat_history_state()
+            count = sum(
+                len(thread.get("messages") or [])
+                for thread in state.get("threads") or []
+                if isinstance(thread, dict)
+            )
+            self._chat_history_generation += 1
+            fresh = self._new_chat_thread()
+            self._save_chat_state(
+                {"version": CHAT_HISTORY_VERSION, "active_id": fresh["id"], "threads": [fresh]}
+            )
+        return count
+
     def _post_chat_clear(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
-        unknown = sorted(set(body))
-        if unknown:
-            raise RequestError("unknown chat clear field: " + ", ".join(unknown))
+        if body:
+            raise RequestError("unknown chat clear field: " + ", ".join(sorted(body)))
         return 200, {"ok": True, "cleared": self._clear_chat_history()}
+
+    def _chat_threads_payload(self) -> Dict[str, Any]:
+        with self._chat_history_lock:
+            state = self._chat_history_state()
+        return {
+            "ok": True,
+            "active_id": str(state.get("active_id") or ""),
+            "threads": self._chat_threads_summary(state),
+        }
+
+    def _find_chat_thread(self, state: Dict[str, Any], thread_id: Any) -> Dict[str, Any]:
+        if not isinstance(thread_id, str) or not thread_id.strip():
+            raise RequestError("a chat thread id is required")
+        ident = thread_id.strip()
+        for thread in state.get("threads") or []:
+            if isinstance(thread, dict) and str(thread.get("id")) == ident:
+                return thread
+        raise RequestError("no chat thread with that id")
+
+    def _post_chat_threads_new(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        unknown = sorted(set(body) - {"title"})
+        if unknown:
+            raise RequestError("unknown chat thread field: " + ", ".join(unknown))
+        raw_title = body.get("title", "")
+        if not isinstance(raw_title, str):
+            raise RequestError("title must be text")
+        with self._chat_history_lock:
+            state = self._chat_history_state()
+            if len(state.get("threads") or []) >= MAX_CHAT_THREADS:
+                raise RequestError(
+                    f"chat thread limit reached ({MAX_CHAT_THREADS}); delete an old chat first"
+                )
+            thread = self._new_chat_thread(raw_title)
+            state.setdefault("threads", []).insert(0, thread)
+            state["active_id"] = thread["id"]
+            self._save_chat_state(state)
+            out = self._chat_history_payload_from_state(state)
+        out["thread"] = self._chat_threads_summary(state)[0]
+        return 200, out
+
+    def _post_chat_threads_select(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        if set(body) != {"id"}:
+            raise RequestError("id is required")
+        with self._chat_history_lock:
+            state = self._chat_history_state()
+            thread = self._find_chat_thread(state, body.get("id"))
+            state["active_id"] = thread["id"]
+            self._save_chat_state(state)
+            out = self._chat_history_payload_from_state(state)
+        return 200, out
+
+    def _post_chat_threads_rename(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"id", "title"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown chat rename field: " + ", ".join(unknown))
+        if "id" not in body or "title" not in body:
+            raise RequestError("id and title are required")
+        title = body.get("title")
+        if not isinstance(title, str) or not title.strip():
+            raise RequestError("a chat title is required")
+        with self._chat_history_lock:
+            state = self._chat_history_state()
+            thread = self._find_chat_thread(state, body.get("id"))
+            thread["title"] = self._clean_chat_thread_title(title, "Saved chat")
+            thread["updated_at"] = self._chat_timestamp()
+            self._save_chat_state(state)
+            out = {
+                "ok": True,
+                "active_id": str(state.get("active_id") or ""),
+                "threads": self._chat_threads_summary(state),
+            }
+        return 200, out
+
+    def _post_chat_threads_delete(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        if set(body) != {"id"}:
+            raise RequestError("id is required")
+        with self._chat_history_lock:
+            state = self._chat_history_state()
+            thread = self._find_chat_thread(state, body.get("id"))
+            state["threads"] = [t for t in state.get("threads") or [] if t is not thread]
+            if not state["threads"]:
+                fresh = self._new_chat_thread()
+                state["threads"] = [fresh]
+                state["active_id"] = fresh["id"]
+            elif str(state.get("active_id") or "") == str(thread.get("id")):
+                state["active_id"] = state["threads"][0]["id"]
+            self._save_chat_state(state)
+            out = self._chat_history_payload_from_state(state)
+        return 200, out
 
     def _learning_recommendation(self) -> Dict[str, Any]:
         builder = getattr(self.learning, "next_game", None)
@@ -2786,7 +3381,7 @@ class ControlCenterApp:
         return 200, {"ok": True, "lesson": session}
 
     def _post_learning_practice(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
-        allowed = {"limit"}
+        allowed = {"limit", "topic_id", "game_type"}
         unknown = sorted(set(body) - allowed)
         if unknown:
             raise RequestError("unknown practice field: " + ", ".join(unknown))
@@ -2795,15 +3390,166 @@ class ControlCenterApp:
             raise RequestError("limit must be a whole number between 2 and 6")
         if limit < 2 or limit > 6:
             raise RequestError("limit must be between 2 and 6")
+        topic_id = body.get("topic_id", "")
+        if topic_id is None:
+            topic_id = ""
+        if not isinstance(topic_id, str):
+            raise RequestError("topic_id must be text")
+        game_type = body.get("game_type", "")
+        if game_type is None:
+            game_type = ""
+        if not isinstance(game_type, str):
+            raise RequestError("game_type must be text")
         starter = getattr(self.learning, "start_practice_session", None)
         if not callable(starter):
             return self._error(503, "practice games are not available yet")
-        session = starter(limit=limit)
+        kwargs: Dict[str, Any] = {"limit": limit}
+        try:
+            params = inspect.signature(starter).parameters
+            accepts_any = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+        except (TypeError, ValueError):
+            params = {}
+            accepts_any = True
+        if topic_id.strip():
+            if "topic_id" in params or accepts_any:
+                kwargs["topic_id"] = topic_id.strip()
+            else:
+                raise RequestError("topic practice filters are not available yet")
+        if game_type.strip() and game_type.strip().lower() not in ("mixed", "auto"):
+            if "game_type" in params or accepts_any:
+                kwargs["game_type"] = game_type.strip().lower()
+            else:
+                raise RequestError("game type practice filters are not available yet")
+        session = starter(**kwargs)
         if isinstance(session, dict):
             out = {"ok": True, **copy.deepcopy(session)}
             self._attach_due_reviews(out.get("progress"))
             return 200, out
         return 200, {"ok": True, "lesson": session}
+
+    def _post_learning_topic_update(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"topic_id", "title", "description", "domain"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown topic update field: " + ", ".join(unknown))
+        topic_id = body.get("topic_id")
+        if not isinstance(topic_id, str) or not topic_id.strip():
+            raise RequestError("topic_id is required")
+        updater = getattr(self.learning, "update_custom_topic", None)
+        if not callable(updater):
+            return self._error(503, "custom topic editing is not available yet")
+        snapshot = self._learning_state_snapshot()
+        try:
+            topic = updater(
+                topic_id.strip(),
+                title=body.get("title"),
+                description=body.get("description"),
+                domain=body.get("domain"),
+            )
+            self._sync_system_from_learning(self.learning.profile())
+        except BaseException:
+            self._restore_learning_state(snapshot)
+            raise
+        profile = self.learning.profile()
+        return 200, {
+            "ok": True,
+            "topic": copy.deepcopy(topic),
+            "profile": profile,
+            "topics": self._topics(profile),
+        }
+
+    def _post_learning_topic_archive(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"topic_id", "archived"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown topic archive field: " + ", ".join(unknown))
+        topic_id = body.get("topic_id")
+        if not isinstance(topic_id, str) or not topic_id.strip():
+            raise RequestError("topic_id is required")
+        archived = body.get("archived", True)
+        if not isinstance(archived, bool):
+            raise RequestError("archived must be true or false")
+        archiver = getattr(self.learning, "archive_custom_topic", None)
+        if not callable(archiver):
+            return self._error(503, "custom topic archiving is not available yet")
+        snapshot = self._learning_state_snapshot()
+        try:
+            topic = archiver(topic_id.strip(), archived=archived)
+            self._sync_system_from_learning(self.learning.profile())
+        except BaseException:
+            self._restore_learning_state(snapshot)
+            raise
+        profile = self.learning.profile()
+        return 200, {
+            "ok": True,
+            "topic": copy.deepcopy(topic),
+            "profile": profile,
+            "topics": self._topics(profile),
+        }
+
+    def _post_learning_topic_delete(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        if set(body) != {"topic_id"}:
+            raise RequestError("topic_id is required")
+        topic_id = body.get("topic_id")
+        if not isinstance(topic_id, str) or not topic_id.strip():
+            raise RequestError("topic_id is required")
+        deleter = getattr(self.learning, "delete_custom_topic", None)
+        if not callable(deleter):
+            return self._error(503, "custom topic deletion is not available yet")
+        snapshot = self._learning_state_snapshot()
+        try:
+            result = deleter(topic_id.strip())
+            self._sync_system_from_learning(self.learning.profile())
+        except BaseException:
+            self._restore_learning_state(snapshot)
+            raise
+        profile = self.learning.profile()
+        out = copy.deepcopy(result) if isinstance(result, dict) else {}
+        out.update({"ok": True, "profile": profile, "topics": self._topics(profile)})
+        return 200, out
+
+    def _post_learning_weak_spot_clear(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        if set(body) != {"topic_id", "weak_key"}:
+            raise RequestError("topic_id and weak_key are required")
+        clearer = getattr(self.learning, "clear_weak_spot", None)
+        if not callable(clearer):
+            return self._error(503, "weak spot updates are not available yet")
+        result = clearer(body.get("topic_id"), body.get("weak_key"))
+        if isinstance(result, dict) and isinstance(result.get("progress"), dict):
+            out = copy.deepcopy(result)
+            self._attach_due_reviews(out["progress"])
+        elif isinstance(result, dict):
+            out = {"progress": copy.deepcopy(result)}
+            self._attach_due_reviews(out["progress"])
+        else:
+            out = {"progress": self._learning_progress()}
+        out["ok"] = True
+        return 200, out
+
+    def _post_learning_review_postpone(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"topic_id", "days"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown review postpone field: " + ", ".join(unknown))
+        topic_id = body.get("topic_id")
+        if not isinstance(topic_id, str) or not topic_id.strip():
+            raise RequestError("topic_id is required")
+        days = body.get("days", 1)
+        if isinstance(days, bool) or not isinstance(days, int) or days < 1 or days > 30:
+            raise RequestError("days must be a whole number from 1 to 30")
+        postponer = getattr(self.learning, "postpone_review", None)
+        if not callable(postponer):
+            return self._error(503, "review postpone is not available yet")
+        result = postponer(topic_id.strip(), days=days)
+        out = copy.deepcopy(result) if isinstance(result, dict) else {}
+        if isinstance(out.get("progress"), dict):
+            self._attach_due_reviews(out["progress"])
+        try:
+            out["review_planner"] = copy.deepcopy(self.learning.review_planner())
+        except Exception:  # noqa: BLE001 - optional planner
+            out["review_planner"] = {"due": [], "upcoming": []}
+        out["ok"] = True
+        return 200, out
 
     def _post_learning_answer(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
         allowed = {"lesson_id", "step_index", "response"}
@@ -2861,8 +3607,8 @@ class ControlCenterApp:
             raise RequestError("unknown delete field: " + ", ".join(unknown))
         if self._chat_history_unsafe():
             raise RequestError("the chat history file must be a regular local file")
-        # Clear chat first so a failed unlink cannot leave deleted chat history behind.
-        chat_cleared = self._clear_chat_history()
+        # Clear chat first so a failed write cannot leave deleted chat history behind.
+        chat_cleared = self._reset_all_chat_threads()
         self.learning.delete_all(confirm=True)
         return 200, {
             "ok": True,
@@ -3134,7 +3880,7 @@ class ControlCenterApp:
         }
 
     def _post_library_save(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
-        allowed = {"title", "text", "overwrite"}
+        allowed = {"title", "text", "overwrite", "tags"}
         unknown = sorted(set(body) - allowed)
         if unknown:
             raise RequestError("unknown note field: " + ", ".join(unknown))
@@ -3147,11 +3893,94 @@ class ControlCenterApp:
             raise RequestError("note text must be text")
         if not isinstance(overwrite, bool):
             raise RequestError("overwrite must be true or false")
-        result = self.library.save_text(title.strip(), text, overwrite=overwrite)
+        kwargs: Dict[str, Any] = {"overwrite": overwrite}
+        if "tags" in body:
+            kwargs["tags"] = body.get("tags")
+        try:
+            params = inspect.signature(self.library.save_text).parameters
+            accepts_any = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+        except (TypeError, ValueError):
+            accepts_any = True
+            params = {}
+        if "tags" in kwargs and "tags" not in params and not accepts_any:
+            raise RequestError("note tags are not available yet")
+        result = self.library.save_text(title.strip(), text, **kwargs)
         if not isinstance(result, dict):
             result = {"path": "", "title": title.strip()}
         out = copy.deepcopy(result)
         out["ok"] = True
+        return 200, out
+
+    def _post_library_note_read(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        if set(body) != {"path"}:
+            raise RequestError("path is required")
+        path = body.get("path")
+        if not isinstance(path, str) or not path.strip():
+            raise RequestError("a note path is required")
+        reader = getattr(self.library, "read_note", None)
+        if not callable(reader):
+            return self._error(503, "note reading is not available yet")
+        result = reader(path.strip())
+        note = copy.deepcopy(result) if isinstance(result, dict) else {}
+        note.pop("ok", None)
+        return 200, {**note, "ok": True, "note": note}
+
+    def _post_library_note_update(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"path", "title", "text", "tags"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown note update field: " + ", ".join(unknown))
+        path = body.get("path")
+        if not isinstance(path, str) or not path.strip():
+            raise RequestError("a note path is required")
+        updater = getattr(self.library, "update_note", None)
+        if not callable(updater):
+            return self._error(503, "note editing is not available yet")
+        result = updater(
+            path.strip(),
+            title=body.get("title"),
+            text=body.get("text"),
+            tags=body.get("tags"),
+        )
+        note = copy.deepcopy(result) if isinstance(result, dict) else {}
+        note.pop("ok", None)
+        return 200, {**note, "ok": True, "note": note}
+
+    def _post_library_note_delete(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        if set(body) != {"path", "confirm"}:
+            raise RequestError("path and confirm are required")
+        path = body.get("path")
+        if not isinstance(path, str) or not path.strip():
+            raise RequestError("a note path is required")
+        if body.get("confirm") is not True:
+            raise RequestError("confirm=true is required before deleting a note")
+        deleter = getattr(self.library, "delete_note", None)
+        if not callable(deleter):
+            return self._error(503, "note deletion is not available yet")
+        result = deleter(path.strip(), confirm=True)
+        out = copy.deepcopy(result) if isinstance(result, dict) else {}
+        out["ok"] = True
+        return 200, out
+
+    def _post_library_manuals_import_batch(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        if set(body) != {"paths"}:
+            raise RequestError("paths is required")
+        paths = body.get("paths")
+        if not isinstance(paths, (list, tuple)) or not paths:
+            raise RequestError("paths must be a non-empty list of manual files or folders")
+        if len(paths) > 50:
+            raise RequestError("at most 50 paths can be imported at once")
+        clean_paths: List[str] = []
+        for item in paths:
+            if not isinstance(item, str) or not item.strip():
+                raise RequestError("each manual path must be text")
+            clean_paths.append(_local_path(item))
+        importer = getattr(self.library, "import_manuals", None)
+        if not callable(importer):
+            return self._error(503, "batch manual import is not available yet")
+        result = importer(clean_paths)
+        out = copy.deepcopy(result) if isinstance(result, dict) else {}
+        out.setdefault("ok", False)
         return 200, out
 
     # -- coding ---------------------------------------------------------
@@ -3203,6 +4032,43 @@ class ControlCenterApp:
         if not isinstance(result, dict):
             result = {"path": path.strip()}
         out = copy.deepcopy(result)
+        out["ok"] = True
+        return 200, out
+
+    def _post_coding_rename(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"path", "new_path", "confirm"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown rename field: " + ", ".join(unknown))
+        path = body.get("path")
+        new_path = body.get("new_path")
+        if not isinstance(path, str) or not path.strip():
+            raise RequestError("a file path is required")
+        if not isinstance(new_path, str) or not new_path.strip():
+            raise RequestError("a new path is required")
+        if body.get("confirm") is not True:
+            raise RequestError("confirm=true is required before renaming a file")
+        renamer = getattr(self.coding, "rename_file", None)
+        if not callable(renamer):
+            return self._error(503, "file renaming is not available yet")
+        result = renamer(path.strip(), new_path.strip(), confirm=True)
+        out = copy.deepcopy(result) if isinstance(result, dict) else {}
+        out["ok"] = True
+        return 200, out
+
+    def _post_coding_delete(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        if set(body) != {"path", "confirm"}:
+            raise RequestError("path and confirm are required")
+        path = body.get("path")
+        if not isinstance(path, str) or not path.strip():
+            raise RequestError("a file path is required")
+        if body.get("confirm") is not True:
+            raise RequestError("confirm=true is required before deleting a file")
+        deleter = getattr(self.coding, "delete_file", None)
+        if not callable(deleter):
+            return self._error(503, "file deletion is not available yet")
+        result = deleter(path.strip(), confirm=True)
+        out = copy.deepcopy(result) if isinstance(result, dict) else {}
         out["ok"] = True
         return 200, out
 
@@ -3405,6 +4271,7 @@ class ControlCenterApp:
         return 200, {
             "ok": True,
             "read_only": True,
+            "read_at": self._chat_timestamp(),
             "telemetry": copy.deepcopy(snapshot),
             "preflight_inputs": copy.deepcopy(inputs),
             "drone_telemetry": copy.deepcopy(to_drone_center_telemetry(snapshot)),
@@ -3603,6 +4470,7 @@ class ControlCenterApp:
             size = Path(created).stat().st_size
         except OSError:
             size = 0
+        self._record_backup_meta(Path(created))
         return 200, {"ok": True, "path": str(created), "bytes": int(size)}
 
     def _post_backup_inspect(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:

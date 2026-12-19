@@ -1526,7 +1526,10 @@ class ChatHistoryAndFollowupRouteTests(TempAppCase):
     def test_chat_history_saves_redacts_and_clears(self) -> None:
         status, data = _get(self.app, "/api/chat/history")
         self.assertEqual(status, 200, data)
-        self.assertEqual(data, {"ok": True, "messages": []})
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["messages"], [])
+        self.assertIn("threads", data)
+        self.assertTrue(data["active_id"])
         self._ready_chat()
         # Model tests that do not opt in stay out of the saved Home chat history.
         status, data = _post(self.app, "/api/model/chat", {"prompt": "system model test"})

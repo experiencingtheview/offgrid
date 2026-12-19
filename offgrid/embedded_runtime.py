@@ -1204,6 +1204,72 @@ class EmbeddedRuntime:
             "guard": self._guard_status_locked(),
         }
 
+    def remove_model(self, key: str) -> Dict[str, Any]:
+        """Remove one provisioned model file that is not running."""
+        clean = str(key or "").strip().lower()
+        if clean not in MODELS:
+            raise EmbeddedRuntimeError("unknown local model")
+        with self._lock:
+            status = self._status_locked()
+            child_alive = False
+            if self._child is not None:
+                try:
+                    child_alive = self._child.poll() is None
+                except Exception:
+                    child_alive = True
+            if status.get("state") in ("running", "starting") or child_alive:
+                raise EmbeddedRuntimeError("stop the running model before removing a model")
+            filename = str((MODELS.get(clean) or {}).get("file") or "")
+            if not filename:
+                raise EmbeddedRuntimeError("that model has no local file to remove")
+            found: List[Path] = []
+            for directory, stop in (
+                (self.models_dir, self.app_root),
+                (self.private_models_dir, self.root),
+            ):
+                self._check_link_ancestors(directory, stop)
+                if is_link_like(directory):
+                    raise EmbeddedRuntimeError("the model folder must not be a link or junction")
+                candidate = directory / filename
+                if is_link_like(candidate):
+                    raise EmbeddedRuntimeError("the model file must not be a link or junction")
+                try:
+                    if not candidate.exists():
+                        continue
+                    if not candidate.is_file():
+                        raise EmbeddedRuntimeError("the model path must be a regular file")
+                    resolved = candidate.resolve()
+                    resolved.relative_to(directory.resolve())
+                except EmbeddedRuntimeError:
+                    raise
+                except (OSError, ValueError):
+                    raise EmbeddedRuntimeError("the model file is outside the model folder") from None
+                found.append(candidate)
+            if not found:
+                raise EmbeddedRuntimeError("that model is not downloaded")
+            try:
+                freed = 0
+                for candidate in found:
+                    freed += int(candidate.stat().st_size)
+                    candidate.unlink()
+            except OSError as exc:
+                raise EmbeddedRuntimeError(f"the model file could not be removed: {exc}") from None
+            try:
+                manifest = self._load_model_manifest()
+                if filename in manifest:
+                    manifest.pop(filename, None)
+                    manifest_path = self._model_manifest_path()
+                    write_private_text(
+                        manifest_path,
+                        json.dumps(manifest, sort_keys=True, indent=2, ensure_ascii=False) + "\n",
+                    )
+                    harden_file(manifest_path)
+            except Exception:  # noqa: BLE001 - removing the model file is what matters
+                pass
+            if self._selected_key == clean:
+                self._selected_key = ""
+            return {"ok": True, "removed": clean, "freed_bytes": freed, "status": self._status_locked()}
+
     def _probe_safe(self, endpoint: str) -> bool:
         try:
             if self.probe is not None:

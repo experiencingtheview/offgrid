@@ -13,19 +13,21 @@ helpers, and peer tokens, device tokens and key material are never returned.
 from __future__ import annotations
 
 import copy
+import json
 import os
 import re
 import shutil
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from .config import Config, load_config
 from .fleet import Fleet, FleetError
 from .guard_events import GuardEventError, GuardEventStore
 from .hub_access import HubAccessError, HubAccessStore
 from .library import COLLECTIONS, Library
-from .manuals import ManualError, pdftotext_available
+from .manuals import ManualError, SUPPORTED_SUFFIXES, pdftotext_available
 from .path_safety import is_link_like
 from .private import harden_file
 from .session import SessionLog
@@ -36,6 +38,10 @@ MAX_PROJECT_NAME = 40
 MAX_READ_CHARS = 2_000_000
 MAX_WRITE_BYTES = 2_000_000
 MAX_NOTE_CHARS = 500_000
+MAX_NOTE_TAGS = 12
+MAX_TAG_CHARS = 32
+MAX_NOTE_PREVIEW = 200
+MAX_BATCH_MANUAL_FILES = 50
 MAX_TASK_CHARS = 8_000
 
 _SECRET_NAMES = frozenset(
@@ -125,6 +131,98 @@ def _bounded_int(value: Any, default: int, minimum: int, maximum: int) -> int:
     except (TypeError, ValueError):
         return default
     return max(minimum, min(maximum, number))
+
+
+def _clean_tags(value: Any, *, strict: bool = True) -> List[str]:
+    """Normalize note tags: short text values, deduplicated case-insensitively."""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        raw: Sequence[Any] = value.split(",")
+    elif isinstance(value, (list, tuple)):
+        raw = list(value)
+    else:
+        if strict:
+            raise LibraryError("tags must be a list of short text values")
+        return []
+    tags: List[str] = []
+    seen = set()
+    for item in raw:
+        if not isinstance(item, str):
+            if strict:
+                raise LibraryError("each tag must be text")
+            continue
+        text = _CONTROL_RE.sub(" ", item).replace(",", " ")
+        text = re.sub(r"\s+", " ", text).strip()
+        if not text:
+            continue
+        if strict and len(text) > MAX_TAG_CHARS:
+            raise LibraryError(
+                f"each tag must be {MAX_TAG_CHARS} characters or fewer"
+            )
+        text = text[:MAX_TAG_CHARS]
+        folded = text.casefold()
+        if folded in seen:
+            continue
+        seen.add(folded)
+        if strict and len(tags) >= MAX_NOTE_TAGS:
+            raise LibraryError(f"use at most {MAX_NOTE_TAGS} tags per note")
+        if not strict and len(tags) >= MAX_NOTE_TAGS:
+            break
+        tags.append(text)
+    return tags
+
+
+def _note_frontmatter(raw: str) -> Tuple[Dict[str, Any], str]:
+    """Parse a note's small JSON-valued front matter without trusting it."""
+    text = raw.replace("\r\n", "\n").replace("\r", "\n")
+    if not text.startswith("---\n"):
+        return {}, text
+    end = text.find("\n---\n", 4)
+    if end < 0:
+        return {}, text
+    meta: Dict[str, Any] = {}
+    for line in text[4:end].splitlines():
+        key, separator, value = line.partition(":")
+        key = key.strip()
+        if not separator or not key:
+            continue
+        clean_value = value.strip()
+        try:
+            meta[key] = json.loads(clean_value)
+        except ValueError:
+            meta[key] = clean_value.strip('"')
+    return meta, text[end + 5 :]
+
+
+def _note_document(title: str, text: str, tags: Optional[List[str]] = None) -> str:
+    """Build the stored note format: simple front matter plus a heading."""
+    body = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
+    lines = ["---", f"title: {title}", "source: OffGrid command center note"]
+    if tags:
+        lines.append("tags: " + json.dumps(tags, ensure_ascii=False))
+    lines.extend(["---", "", f"# {title}"])
+    document = "\n".join(lines) + "\n"
+    if body.strip():
+        document += "\n" + body.rstrip() + "\n"
+    return document
+
+
+def _note_body_text(title: str, body: str) -> str:
+    """Return editable note text without the generated front matter or heading."""
+    text = body.lstrip("\n")
+    lines = text.split("\n")
+    if lines and lines[0].strip() == f"# {title}":
+        text = "\n".join(lines[1:]).lstrip("\n")
+    return text.rstrip("\n")
+
+
+def _iso_mtime(path: Path) -> str:
+    try:
+        stamp = path.stat().st_mtime
+    except OSError:
+        return ""
+    return datetime.fromtimestamp(stamp, timezone.utc).isoformat(timespec="seconds")
 
 
 def _workspace_config(root: Path, config: Optional[Config]) -> Config:
@@ -251,7 +349,11 @@ class ControlLibrary:
             raise LibraryError(str(exc)) from None
 
     def save_text(
-        self, title: str, text: str, overwrite: bool = False
+        self,
+        title: str,
+        text: str,
+        overwrite: bool = False,
+        tags: Optional[Any] = None,
     ) -> Dict[str, Any]:
         """Save a private note in ``notes/`` inside the library folder."""
         if not isinstance(title, str) or not title.strip():
@@ -266,15 +368,10 @@ class ControlLibrary:
             raise LibraryError(
                 f"the note is too long (maximum {MAX_NOTE_CHARS} characters)"
             )
+        clean_tags = _clean_tags(tags)
         slug = _SAFE_SLUG_RE.sub("-", clean_title.casefold()).strip("-") or "note"
         relative = f"notes/{slug}.md"
-        document = (
-            "---\n"
-            f"title: {clean_title}\n"
-            "source: OffGrid command center note\n"
-            "---\n\n"
-            f"# {clean_title}\n\n{body.rstrip()}\n"
-        )
+        document = _note_document(clean_title, body, clean_tags)
         try:
             self.library.save_text(relative, document, overwrite=bool(overwrite))
         except FileExistsError:
@@ -288,6 +385,330 @@ class ControlLibrary:
             "path": relative,
             "title": clean_title,
             "bytes": len(document.encode("utf-8")),
+            "tags": clean_tags,
+            "updated_at": _iso_mtime(self.library_root / relative),
+        }
+
+    def _note_path(self, path: Any) -> Tuple[str, Path]:
+        """Validate a note id and return its relative id plus filesystem path."""
+        if not isinstance(path, str):
+            raise LibraryError("a note path is required")
+        raw = path.strip()
+        if (
+            not raw
+            or len(raw) > 240
+            or "\\" in raw
+            or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw)
+        ):
+            raise LibraryError("choose a note inside notes/")
+        parts = raw.split("/")
+        if len(parts) != 2 or parts[0] != "notes":
+            raise LibraryError("choose a note inside notes/")
+        name = parts[1]
+        if not name.endswith(".md") or name.startswith(".") or name in (".md", ".."):
+            raise LibraryError("choose a note inside notes/")
+        if is_link_like(self.library_root):
+            raise LibraryError("the library folder must not be a link or junction")
+        notes_dir = self.library_root / "notes"
+        if is_link_like(notes_dir):
+            raise LibraryError("the notes folder must not be a link or junction")
+        target = notes_dir / name
+        if is_link_like(target):
+            raise LibraryError("notes must not be links or junctions")
+        if notes_dir.is_dir():
+            try:
+                target.resolve().relative_to(notes_dir.resolve())
+            except (OSError, ValueError):
+                raise LibraryError("choose a note inside notes/") from None
+        return f"notes/{name}", target
+
+    def _note_from_file(self, relative: str, target: Path) -> Dict[str, Any]:
+        try:
+            info = target.stat()
+            raw = target.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            raise LibraryError(f"the note could not be read: {exc}") from None
+        meta, body = _note_frontmatter(raw)
+        title = _clean_text(meta.get("title"), 80)
+        if not title:
+            heading = re.search(r"(?m)^#\s+(.+?)\s*$", body)
+            title = _clean_text(heading.group(1), 80) if heading else ""
+        if not title:
+            title = _clean_text(target.stem.replace("-", " "), 80) or "Note"
+        tags = _clean_tags(meta.get("tags"), strict=False) if meta.get("tags") is not None else []
+        text = _note_body_text(title, body)
+        return {
+            "path": relative,
+            "title": title,
+            "tags": tags,
+            "text": text,
+            "updated_at": _iso_mtime(target),
+            "bytes": int(info.st_size),
+        }
+
+    def list_notes(self) -> List[Dict[str, Any]]:
+        """List private notes with tags and short previews, newest first."""
+        if is_link_like(self.library_root):
+            raise LibraryError("the library folder must not be a link or junction")
+        notes_dir = self.library_root / "notes"
+        if is_link_like(notes_dir):
+            raise LibraryError("the notes folder must not be a link or junction")
+        if not notes_dir.is_dir():
+            return []
+        try:
+            children = sorted(notes_dir.iterdir(), key=lambda item: item.name)
+        except OSError as exc:
+            raise LibraryError(f"the notes could not be read: {exc}") from None
+        items: List[Dict[str, Any]] = []
+        for child in children:
+            if (
+                child.name.startswith(".")
+                or child.suffix.lower() != ".md"
+                or is_link_like(child)
+                or not child.is_file()
+            ):
+                continue
+            try:
+                payload = self._note_from_file(f"notes/{child.name}", child)
+            except LibraryError:
+                continue
+            preview = re.sub(r"\s+", " ", payload["text"]).strip()[:MAX_NOTE_PREVIEW]
+            items.append(
+                {
+                    "path": payload["path"],
+                    "title": payload["title"],
+                    "tags": payload["tags"],
+                    "updated_at": payload["updated_at"],
+                    "bytes": payload["bytes"],
+                    "preview": preview,
+                }
+            )
+        items.sort(key=lambda item: item["title"].casefold())
+        items.sort(key=lambda item: item["updated_at"], reverse=True)
+        return items
+
+    def read_note(self, path: str) -> Dict[str, Any]:
+        """Read one private note for editing, without its front matter."""
+        relative, target = self._note_path(path)
+        if not target.is_file():
+            raise LibraryError(f"no such note: {relative}")
+        return self._note_from_file(relative, target)
+
+    def update_note(
+        self,
+        path: str,
+        title: Optional[str] = None,
+        text: Optional[str] = None,
+        tags: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        """Edit a note, moving it to a new note id when the title changes."""
+        relative, target = self._note_path(path)
+        if not target.is_file():
+            raise LibraryError(f"no such note: {relative}")
+        current = self._note_from_file(relative, target)
+        if title is None:
+            clean_title = current["title"]
+        else:
+            if not isinstance(title, str) or not title.strip():
+                raise LibraryError("a note title is required")
+            clean_title = _clean_text(title, 80)
+            if not clean_title:
+                raise LibraryError("a note title is required")
+        if text is None:
+            clean_text = current["text"]
+        else:
+            if not isinstance(text, str):
+                raise LibraryError("note text must be text")
+            clean_text = text.replace("\r\n", "\n").replace("\r", "\n")
+            if len(clean_text) > MAX_NOTE_CHARS:
+                raise LibraryError(
+                    f"the note is too long (maximum {MAX_NOTE_CHARS} characters)"
+                )
+        clean_tags = current["tags"] if tags is None else _clean_tags(tags)
+        slug = _SAFE_SLUG_RE.sub("-", clean_title.casefold()).strip("-") or "note"
+        new_relative = f"notes/{slug}.md"
+        _, new_target = self._note_path(new_relative)
+        if new_relative != relative and (new_target.exists() or is_link_like(new_target)):
+            raise LibraryError(
+                f"a note named {slug!r} already exists; choose another title"
+            )
+        document = _note_document(clean_title, clean_text, clean_tags)
+        try:
+            self.library.save_text(
+                new_relative, document, overwrite=(new_relative == relative)
+            )
+        except FileExistsError:
+            raise LibraryError(
+                f"a note named {slug!r} already exists; choose another title"
+            ) from None
+        except (OSError, ValueError) as exc:
+            raise LibraryError(f"the note could not be updated: {exc}") from None
+        if new_relative != relative:
+            try:
+                target.unlink()
+            except OSError as exc:
+                try:
+                    new_target.unlink()
+                except OSError:
+                    pass
+                try:
+                    self.library.index()
+                except Exception:  # noqa: BLE001 - rollback index is best effort
+                    pass
+                raise LibraryError(
+                    f"the note could not be renamed: {exc}"
+                ) from None
+            try:
+                self.library.index()
+            except Exception:  # noqa: BLE001 - index refresh is best effort
+                pass
+        updated = self._note_from_file(new_relative, new_target)
+        return {"ok": True, **updated}
+
+    def delete_note(self, path: str, confirm: bool = False) -> Dict[str, Any]:
+        """Delete one private note after explicit confirmation."""
+        if confirm is not True:
+            raise LibraryError("confirm=true is required before deleting a note")
+        relative, target = self._note_path(path)
+        if not target.is_file():
+            raise LibraryError(f"no such note: {relative}")
+        try:
+            target.unlink()
+        except OSError as exc:
+            raise LibraryError(f"the note could not be deleted: {exc}") from None
+        try:
+            self.library.index()
+        except Exception:  # noqa: BLE001 - index refresh is best effort
+            pass
+        return {"ok": True, "path": relative}
+
+    def import_manuals(self, paths: Any) -> Dict[str, Any]:
+        """Import several local manuals, expanding folders and continuing on errors."""
+        if isinstance(paths, str):
+            raw_paths: List[Any] = [paths]
+        elif isinstance(paths, (list, tuple)):
+            raw_paths = list(paths)
+        else:
+            raise LibraryError("paths must be a list of manual files or folders")
+        if not raw_paths:
+            raise LibraryError("one or more manual paths are required")
+        candidates: List[Tuple[Path, str]] = []
+        errors: List[Dict[str, str]] = []
+        seen = set()
+        cap_reported = False
+
+        def add_candidate(actual: Path, shown: str) -> None:
+            nonlocal cap_reported
+            try:
+                key = os.path.normcase(str(actual.resolve()))
+            except OSError:
+                key = os.path.normcase(str(actual))
+            if key in seen:
+                return
+            if len(candidates) >= MAX_BATCH_MANUAL_FILES:
+                if not cap_reported:
+                    errors.append(
+                        {
+                            "path": shown,
+                            "error": (
+                                f"batch limit is {MAX_BATCH_MANUAL_FILES} files; "
+                                "extra files were skipped"
+                            ),
+                        }
+                    )
+                    cap_reported = True
+                return
+            seen.add(key)
+            candidates.append((actual, shown))
+
+        for raw in raw_paths:
+            if not isinstance(raw, str):
+                errors.append({"path": "", "error": "each manual path must be text"})
+                continue
+            clean = raw.strip()
+            if not clean:
+                errors.append({"path": "", "error": "a manual file path is required"})
+                continue
+            if len(clean) > 1000 or any(
+                ord(ch) < 32 or ord(ch) == 127 for ch in clean
+            ):
+                errors.append({"path": clean[:100], "error": "the manual path is not valid"})
+                continue
+            source = Path(clean).expanduser()
+            try:
+                exists = source.exists()
+            except OSError:
+                exists = False
+            if not exists:
+                errors.append({"path": clean, "error": "no such file or folder"})
+                continue
+            if is_link_like(source):
+                errors.append({"path": clean, "error": "links and junctions are not allowed"})
+                continue
+            if source.is_dir():
+                found = 0
+                walk_errors: List[str] = []
+
+                def on_walk_error(exc: OSError) -> None:
+                    walk_errors.append(str(exc))
+
+                try:
+                    for dirpath, dirnames, filenames in os.walk(
+                        source, topdown=True, onerror=on_walk_error, followlinks=False
+                    ):
+                        current = Path(dirpath)
+                        dirnames[:] = sorted(
+                            name
+                            for name in dirnames
+                            if not name.startswith(".")
+                            and not is_link_like(current / name)
+                        )
+                        for name in sorted(filenames):
+                            if name.startswith("."):
+                                continue
+                            file_path = current / name
+                            if (
+                                file_path.suffix.lower() not in SUPPORTED_SUFFIXES
+                                or is_link_like(file_path)
+                                or not file_path.is_file()
+                            ):
+                                continue
+                            found += 1
+                            add_candidate(file_path, str(file_path))
+                except OSError as exc:
+                    walk_errors.append(str(exc))
+                if found == 0:
+                    errors.append(
+                        {
+                            "path": clean,
+                            "error": "no supported manual files were found in the folder",
+                        }
+                    )
+                if walk_errors:
+                    errors.append(
+                        {"path": clean, "error": "the folder could not be read: " + walk_errors[0][:200]}
+                    )
+                continue
+            if source.is_file():
+                add_candidate(source, clean)
+            else:
+                errors.append({"path": clean, "error": "the path is not a file or folder"})
+
+        imported: List[Dict[str, Any]] = []
+        for actual, shown in candidates:
+            try:
+                result = self.import_manual(str(actual))
+            except LibraryError as exc:
+                errors.append({"path": shown, "error": str(exc)[:300]})
+                continue
+            item = copy.deepcopy(result)
+            item["path"] = shown
+            imported.append(item)
+        return {
+            "ok": not errors,
+            "imported": imported,
+            "errors": errors,
+            "total": len(imported) + len(errors),
         }
 
     def pdf_import_available(self) -> bool:
@@ -718,6 +1139,65 @@ class ControlCoding:
             raise CodingError(f"{path} could not be written: {exc}") from None
         return {"ok": True, "path": path, "bytes": len(encoded)}
 
+    def rename_file(
+        self, rel: str, new_rel: str, confirm: bool = False
+    ) -> Dict[str, Any]:
+        """Rename one regular workspace file after confirmation."""
+        if confirm is not True:
+            raise CodingError("confirm=true is required before renaming a file")
+        old_path = _relative_code_path(self.workspace, rel)
+        new_path = _relative_code_path(self.workspace, new_rel)
+        if old_path == new_path:
+            raise CodingError("the new path is the same as the current path")
+        source = self.workspace.resolve(old_path)
+        target = self.workspace.resolve(new_path)
+        if is_link_like(source):
+            raise CodingError("links or junctions are not available in the coding section")
+        if not source.exists():
+            raise CodingError(f"no such file: {old_path}")
+        if not source.is_file():
+            raise CodingError(f"{old_path} is a folder, not a file")
+        if is_link_like(target):
+            raise CodingError("links or junctions are not available in the coding section")
+        if target.exists():
+            raise CodingError(f"a file or folder already exists at {new_path}")
+        parent = target.parent
+        try:
+            parent_relative = parent.relative_to(self.root)
+        except ValueError:
+            raise CodingError("path is outside the coding workspace") from None
+        current = self.root
+        for part in parent_relative.parts:
+            current = current / part
+            if is_link_like(current):
+                raise CodingError("links or junctions are not available in the coding section")
+        try:
+            parent.mkdir(parents=True, exist_ok=True)
+            os.rename(source, target)
+        except OSError as exc:
+            raise CodingError(f"{old_path} could not be renamed: {exc}") from None
+        return {"ok": True, "path": old_path, "new_path": new_path}
+
+    def delete_file(self, rel: str, confirm: bool = False) -> Dict[str, Any]:
+        """Delete one regular workspace file after confirmation."""
+        if confirm is not True:
+            raise CodingError("confirm=true is required before deleting a file")
+        path = _relative_code_path(self.workspace, rel)
+        target = self.workspace.resolve(path)
+        if is_link_like(target):
+            raise CodingError("links or junctions are not available in the coding section")
+        if not target.exists():
+            raise CodingError(f"no such file: {path}")
+        if target.is_dir():
+            raise CodingError(f"{path} is a folder, not a file")
+        if not target.is_file():
+            raise CodingError(f"{path} is not a regular file")
+        try:
+            target.unlink()
+        except OSError as exc:
+            raise CodingError(f"{path} could not be deleted: {exc}") from None
+        return {"ok": True, "path": path}
+
     def run_task(
         self,
         task: str,
@@ -889,7 +1369,7 @@ class ControlHub:
             result["summary"] = summary
             result["last_event"] = summary.get("last_event")
             result["last_line"] = store.format_last_line()
-            result["recent"] = store.recent(5)
+            result["recent"] = store.recent(20)
         except (GuardEventError, OSError, ValueError) as exc:
             result["error"] = _clean_meta_text(str(exc), 200)
         return result

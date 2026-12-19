@@ -137,6 +137,54 @@ class ControlCenterDocsTests(unittest.TestCase):
         self.assertIn("reports an error instead of being replaced", flat)
         self.assertIn("checks same-origin requests", flat)
 
+    def test_follow_up_features_and_smoke_script_are_documented(self):
+        for phrase in (
+            "saved threads",
+            "shareable local links",
+            "global local search",
+            "resume card",
+            "skip link",
+            "topic progress",
+            "weak spot fixed",
+            "review planner",
+            "practice drills",
+            "cancel stops waiting",
+            "custom topics can be edited",
+            "print field",
+            "read-only local voice label",
+            "large text",
+            "notes manager",
+            "batch manual import",
+            "last activity",
+            "guard-event filter",
+            "file tree",
+            "unified diff",
+            "mission report",
+            "remove model",
+            "last successful",
+            "security report",
+            "control_followups_smoke.py",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase.lower(), self.doc.lower())
+        for endpoint in (
+            "/api/chat/threads",
+            "/api/search",
+            "/api/learning/practice",
+            "/api/learning/topic/update",
+            "/api/library/notes/delete",
+            "/api/library/manuals/import-batch",
+            "/api/coding/rename",
+            "/api/coding/delete",
+            "/api/model/remove",
+            "/api/system",
+        ):
+            with self.subTest(endpoint=endpoint):
+                self.assertIn(endpoint, self.doc)
+        self.assertTrue((REPO_ROOT / "scripts" / "control_followups_smoke.py").is_file())
+        self.assertIn("control_followups_smoke.py", self.changelog)
+        self.assertIn("scripts/control_followups_smoke.py", self.readme)
+
     def test_fleet_doctor_command_syntax_is_correct_everywhere(self):
         owned = {
             "docs/CONTROL_CENTER.md": self.doc,

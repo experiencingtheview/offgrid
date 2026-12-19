@@ -158,9 +158,16 @@ class ControlUiFollowupTests(unittest.TestCase):
             "Read aloud",
             "Stop audio",
             "first aid, water, fire or power",
+            'id="field-voice-label"',
+            'aria-labelledby="field-voice-label"',
         ):
             with self.subTest(text=text):
                 self.assertIn(text, self.index)
+        self.assertIn('<p id="field-voice-status"', self.index)
+        self.assertNotIn('id="field-voice"', self.index)
+        self.assertIn("field-voice-status", self.script)
+        self.assertNotIn('byId("field-voice")', self.script)
+        self.assertNotIn("fieldVoice", self.script)
         for marker in (
             "requestFieldSpeech",
             "playFieldAudio",
@@ -312,6 +319,157 @@ class ControlUiFollowupTests(unittest.TestCase):
         self.assertIn(".field-card-grid { grid-template-columns: 1fr; }", self.css)
         self.assertIn("@media (max-width: 820px)", self.css)
         self.assertIn("prefers-reduced-motion", self.css)
+
+    def test_followup_controls_search_and_reports_are_wired(self) -> None:
+        html_markers = (
+            'id="global-search-form"',
+            'id="global-search-input"',
+            'id="global-search-results"',
+            'id="global-search-close"',
+            'id="chat-threads-panel"',
+            'id="chat-thread-list"',
+            'id="chat-thread-new"',
+            'id="chat-thread-rename"',
+            'id="chat-thread-delete"',
+            'id="chat-thread-export"',
+            'id="home-resume-card"',
+            'id="home-resume-title"',
+            'id="home-resume-detail"',
+            'id="home-resume-btn"',
+            'id="learn-progress-panel"',
+            'id="learn-progress-list"',
+            'id="learn-practice-panel"',
+            'id="learn-practice-topic"',
+            'id="learn-practice-game"',
+            'id="learn-practice-length"',
+            'id="learn-practice-start"',
+            'id="learn-practice-note"',
+            'id="learn-cancel-start"',
+            'id="learn-offline-start"',
+            'id="learn-start-status"',
+            'id="learn-custom-topics-panel"',
+            'id="learn-custom-topics"',
+            'id="field-audio-rate"',
+            'id="field-voice-status"',
+            'id="field-large-text"',
+            'id="field-print"',
+            'id="field-print-options"',
+            'id="field-print-area"',
+            'id="hub-guard-filter"',
+            'id="security-export-report"',
+            'id="drones-export-report"',
+            'id="drone-telemetry-age"',
+            'id="library-notes"',
+            'id="library-note-filter"',
+            'id="library-note-tags"',
+            'id="library-note-related"',
+            'id="library-note-cancel"',
+            'id="library-manual-batch-form"',
+            'id="library-manual-batch-paths"',
+            'id="library-manual-batch-note"',
+            'id="library-manual-batch-error"',
+            'id="coding-file-list"',
+            'id="coding-file-new"',
+            'id="coding-file-rename"',
+            'id="coding-file-delete"',
+            'id="coding-workbench-export"',
+            'id="model-housekeeping"',
+            'id="model-download-note"',
+            'id="backup-reminder"',
+        )
+        for marker in html_markers:
+            with self.subTest(html=marker):
+                self.assertIn(marker, self.index)
+        script_markers = (
+            "viewFromHash",
+            "syncHash",
+            "renderChatThreads",
+            "newChatThread",
+            "renameChatThread",
+            "deleteChatThread",
+            "exportChatMarkdown",
+            "renderResumeCard",
+            "resumeActiveLesson",
+            "runGlobalSearch",
+            "renderSearchResults",
+            "renderTopicProgress",
+            "clearWeakSpot",
+            "postponeReview",
+            "populatePracticeControls",
+            "startPracticeDrill",
+            "lessonStartController",
+            "editCustomTopic",
+            "toggleCustomTopic",
+            "deleteCustomTopic",
+            "renderFieldPrintOptions",
+            "printSelectedField",
+            "applyFieldAudioSettings",
+            "renderLibraryNotes",
+            "openLibraryNoteForEdit",
+            "deleteLibraryNote",
+            "renderNoteRelated",
+            "import-batch",
+            "renderHubGuardEvents",
+            "openCodingFile",
+            "createCodingFile",
+            "renameCodingFile",
+            "deleteCodingFile",
+            "renderProposalDiff",
+            "exportWorkbenchSummary",
+            "exportDroneReport",
+            "telemetryAgeLabel",
+            "exportSecurityReport",
+            "renderModelHousekeeping",
+            "removeModel",
+            "renderBackupReminder",
+        )
+        for marker in script_markers:
+            with self.subTest(script=marker):
+                self.assertIn(marker, self.script)
+        for endpoint in (
+            "/api/chat/threads",
+            "/api/chat/threads/new",
+            "/api/chat/threads/select",
+            "/api/chat/threads/rename",
+            "/api/chat/threads/delete",
+            "/api/search",
+            "/api/learning/weak-spot/clear",
+            "/api/learning/review/postpone",
+            "/api/learning/topic/update",
+            "/api/learning/topic/archive",
+            "/api/learning/topic/delete",
+            "/api/library/notes/update",
+            "/api/library/notes/delete",
+            "/api/library/manuals/import-batch",
+            "/api/coding/rename",
+            "/api/coding/delete",
+            "/api/model/remove",
+        ):
+            with self.subTest(endpoint=endpoint):
+                self.assertIn(endpoint, self.script)
+        for selector in (
+            ".global-search",
+            ".search-results",
+            ".search-result-button",
+            ".chat-thread-button",
+            ".resume-box",
+            ".progress-item",
+            ".weak-chip",
+            ".field-toolbar",
+            ".field-large-text",
+            ".print-area",
+            ".file-list",
+            ".diff-box",
+            ".diff-add",
+            ".diff-del",
+            "@media print",
+        ):
+            with self.subTest(selector=selector):
+                self.assertIn(selector, self.css)
+        for forbidden in ("localStorage", "sessionStorage", "indexedDB", "speechSynthesis", "SpeechRecognition"):
+            with self.subTest(forbidden=forbidden):
+                self.assertNotIn(forbidden, self.script)
+                self.assertNotIn(forbidden, self.index)
 
     def test_script_syntax_and_unsafe_patterns(self) -> None:
         for unsafe in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function"):

@@ -14,7 +14,13 @@ const settle = async (count = 6) => {
 
 const all = [];
 const byId = new Map();
+const downloads = [];
+let printCalls = 0;
+let promptReply = null;
 let audioCreated = 0;
+let noteReadFails = false;
+let fieldModeFails = false;
+const confirmMessages = [];
 
 const makeElement = (tag = "div", id = "") => {
   const element = {
@@ -58,6 +64,11 @@ const makeElement = (tag = "div", id = "") => {
   Object.defineProperty(element, "firstChild", {
     get() {
       return element.children[0] || null;
+    },
+  });
+  Object.defineProperty(element, "childNodes", {
+    get() {
+      return element.children;
     },
   });
   element.appendChild = (child) => {
@@ -106,6 +117,17 @@ const makeElement = (tag = "div", id = "") => {
   };
   element.scrollIntoView = () => {};
   element.focus = () => {};
+  element.remove = () => {
+    if (element.parentNode && typeof element.parentNode.removeChild === "function") {
+      element.parentNode.removeChild(element);
+    }
+  };
+  element.click = () => {
+    if (element.tagName === "A") downloads.push(element.getAttribute("download") || "download");
+    for (const callback of element.listeners.get("click") || []) {
+      callback({ target: element, preventDefault() {} });
+    }
+  };
   if (id) byId.set(id, element);
   all.push(element);
   return element;
@@ -150,6 +172,21 @@ navHome.dataset.view = "home";
 const navLearn = makeElement("button");
 navLearn.className = "nav-button";
 navLearn.dataset.view = "learn";
+const navLibrary = makeElement("button");
+navLibrary.className = "nav-button";
+navLibrary.dataset.view = "library";
+const navCoding = makeElement("button");
+navCoding.className = "nav-button";
+navCoding.dataset.view = "coding";
+const navSystem = makeElement("button");
+navSystem.className = "nav-button";
+navSystem.dataset.view = "system";
+const navSecurity = makeElement("button");
+navSecurity.className = "nav-button";
+navSecurity.dataset.view = "security";
+const navHub = makeElement("button");
+navHub.className = "nav-button";
+navHub.dataset.view = "hub";
 
 const makeSelect = (id, values, selected) => {
   const select = makeElement("select", id);
@@ -201,6 +238,20 @@ const fieldData = {
   ],
 };
 
+const hubGuardEvents = Array.from({ length: 15 }, (_, index) => ({
+  kind: index % 3 === 0 ? "paused" : "resumed",
+  reason: "test event " + index,
+  at: "2026-01-01T00:00:00Z",
+}));
+const hubData = {
+  ok: true,
+  studio_url: "",
+  fleet: { peers: [] },
+  devices: [],
+  wall: {},
+  guard: { last_event: hubGuardEvents[14], recent: hubGuardEvents },
+};
+
 const onboardingPosts = [];
 const onboardingData = {
   first_run: true,
@@ -237,9 +288,30 @@ const onboardingData = {
 
 const learningData = {
   ok: true,
-  profile: { goals: ["electrical"], style: "mixed", experience: "beginner", preferences: { session_minutes: 20 } },
+  profile: { goals: ["electrical"], style: "mixed", experience: "beginner", preferences: { session_minutes: 20 }, custom_topics: [{ id: "custom-water", title: "Rainwater harvesting", description: "Catch and store rain", domain: "water" }] },
   progress: { xp: 20, level: 1, streak_days: 1, due_count: 0, topics: {} },
-  plan: [{ id: "electrical-safety", title: "Your first safe program", domain: "electrical", domain_name: "Electrical" }],
+  plan: [{ id: "electrical-safety", topic_id: "electrical-safety", title: "Your first safe program", domain: "electrical", domain_name: "Electrical" }],
+  topics: [{ id: "electrical-safety", title: "Your first safe program", domain: "electrical" }, { id: "water-safety", title: "Water safety", domain: "water" }],
+  topic_progress: [{ topic_id: "electrical-safety", title: "Your first safe program", domain: "electrical", mastery: 0.4, xp: 20, attempts: 2, weak_points: [{ key: "lockout", label: "Lockout order" }], next_review: "2026-01-02T00:00:00Z" }],
+  review_planner: {
+    due: [{ topic_id: "electrical-safety", title: "Your first safe program", due: true, days_overdue: 0 }],
+    upcoming: [{ topic_id: "water-safety", title: "Water safety", due: false, days_until: 2 }],
+  },
+  active_lesson: {
+    lesson_id: "active-lesson",
+    title: "Resume test lesson",
+    topic_id: "electrical-safety",
+    step_index: 1,
+    total_steps: 4,
+    lesson: {
+      lesson_id: "active-lesson",
+      topic_id: "electrical-safety",
+      title: "Resume test lesson",
+      domain: "electrical",
+      steps: [{ id: "a1", type: "multiple_choice", prompt: "Check the power.", options: ["Off", "On"], xp: 10 }],
+      final_challenge: { id: "af", type: "teach_back", prompt: "Explain the safe check.", rubric: ["Clear"] },
+    },
+  },
   personality: {
     style: "mixed",
     experience: "beginner",
@@ -264,11 +336,82 @@ let savedChatHistory = [
   { role: "user", content: "Saved question", at: "2026-01-01T00:00:00Z" },
   { role: "assistant", content: "Saved reply", at: "2026-01-01T01:00:00Z" },
 ];
+const savedThreads = [{ id: "thread-1", title: "Saved chat", message_count: 2, updated_at: "2026-01-01T01:00:00Z" }];
+let activeChatThreadId = "thread-1";
+let threadSeq = 1;
 const chatPosts = [];
 const chatClearCalls = [];
+const chatThreadPosts = [];
 const learningDeletePosts = [];
 const practicePosts = [];
 const startPosts = [];
+const weakClearPosts = [];
+const reviewPostponePosts = [];
+const topicActionPosts = [];
+const searchCalls = [];
+const librarySavePosts = [];
+const libraryNoteUpdates = [];
+const libraryNoteDeletes = [];
+const batchImportPosts = [];
+const codingReadPosts = [];
+const codingWritePosts = [];
+const codingRenamePosts = [];
+const codingDeletePosts = [];
+const modelRemovePosts = [];
+const libraryData = {
+  ok: true,
+  stats: { files: 2, searchable: 2, entries: 1 },
+  entries: [{ id: "field", title: "Field guides", description: "Local references" }],
+  downloaded: [],
+  manuals: [{ id: "manual-water", title: "Water field guide", source_name: "water.pdf", source_type: "pdf", imported_at: "2026-01-01T00:00:00Z" }],
+  notes: [{ path: "notes/water.md", title: "Water note", tags: ["water", "tools"], preview: "Boil water before drinking.", updated_at: "2026-01-01T00:00:00Z" }],
+  pdf_import_available: false,
+};
+const codingData = {
+  ok: true,
+  root: "/tmp/workspace",
+  tree: "README.md\napp.py",
+  files: ["README.md", "app.py"],
+  recent_runs: [],
+  workbench: {
+    pending: [{
+      id: "proposal-1",
+      path: "app.py",
+      summary: "Add a safety check",
+      task: "Add a check",
+      before: "alpha\nbeta\n",
+      after: "alpha\ngamma\n",
+      diff: "--- a/app.py\n+++ b/app.py\n@@ -1,2 +1,2 @@\n alpha\n-beta\n+gamma\n",
+    }],
+    undo: [],
+    history: [],
+  },
+};
+const systemData = {
+  ok: true,
+  measured: {},
+  limits: {},
+  preferences: {},
+  profile: { completed: true, limits: {} },
+  housekeeping: {
+    models: [
+      { key: "0.5b", title: "Small model", size_bytes: 524288000, downloaded: true },
+      { key: "3b", title: "Medium model", size_bytes: 3221225472, downloaded: true },
+    ],
+    last_backup_at: "2026-01-01T00:00:00Z",
+    last_backup_name: "backup.offgrid",
+  },
+};
+const securityData = {
+  ok: true,
+  review: { overall: "warn", summary: "security warn", checks: [{ title: "Local session", status: "pass", detail: "loopback only" }] },
+  checklist: ["Keep the backup password safe."],
+  events: [],
+  actions: [{ id: "tighten_permissions", title: "Tighten permissions", summary: "Owner only", available: true, changes: [{ path: "state.json", from: "0644", to: "0600" }] }],
+  pending_undos: [],
+  action_log: [],
+};
+const dronesData = { ok: true, drones: [{ id: "sim-1", name: "Scout", kind: "simulator" }], missions: [], log: [], telemetry: {} };
 let chatHold = false;
 let chatReply = "local test reply";
 const chatReleases = [];
@@ -332,7 +475,130 @@ const fetch = async (url, options = {}) => {
   const method = (options.method || "GET").toUpperCase();
   const body = options.body ? JSON.parse(options.body) : null;
   let data = {};
-  if (url === "/api/onboarding") {
+  const threadList = () => savedThreads.map((thread) => ({ ...thread }));
+  if (url === "/api/chat/threads") {
+    data = { ok: true, active_id: activeChatThreadId, threads: threadList() };
+  } else if (url === "/api/chat/history") {
+    data = { ok: true, active_id: activeChatThreadId, threads: threadList(), messages: savedChatHistory.slice() };
+  } else if (url === "/api/chat/clear") {
+    chatClearCalls.push(body);
+    const cleared = savedChatHistory.length;
+    savedChatHistory = [];
+    const active = savedThreads.find((thread) => thread.id === activeChatThreadId);
+    if (active) active.message_count = 0;
+    data = { ok: true, cleared, active_id: activeChatThreadId, threads: threadList() };
+  } else if (url === "/api/chat/threads/new") {
+    chatThreadPosts.push({ url, body });
+    threadSeq += 1;
+    const id = "thread-" + threadSeq;
+    savedThreads.push({ id, title: (body && body.title) || "New chat", message_count: 0, updated_at: "2026-02-01T00:00:00Z" });
+    activeChatThreadId = id;
+    savedChatHistory = [];
+    data = { ok: true, active_id: id, threads: threadList(), messages: [] };
+  } else if (url === "/api/chat/threads/select") {
+    chatThreadPosts.push({ url, body });
+    activeChatThreadId = String((body && body.id) || activeChatThreadId);
+    savedChatHistory = [];
+    data = { ok: true, active_id: activeChatThreadId, threads: threadList(), messages: [] };
+  } else if (url === "/api/chat/threads/rename") {
+    chatThreadPosts.push({ url, body });
+    const target = savedThreads.find((thread) => thread.id === String(body && body.id));
+    if (target) target.title = String((body && body.title) || target.title);
+    data = { ok: true, active_id: activeChatThreadId, threads: threadList() };
+  } else if (url === "/api/chat/threads/delete") {
+    chatThreadPosts.push({ url, body });
+    const index = savedThreads.findIndex((thread) => thread.id === String(body && body.id));
+    if (index >= 0) savedThreads.splice(index, 1);
+    if (!savedThreads.length) savedThreads.push({ id: "thread-1", title: "New chat", message_count: 0, updated_at: "2026-02-01T00:00:00Z" });
+    if (!savedThreads.some((thread) => thread.id === activeChatThreadId)) activeChatThreadId = savedThreads[0].id;
+    savedChatHistory = [];
+    data = { ok: true, active_id: activeChatThreadId, threads: threadList(), messages: [] };
+  } else if (url.startsWith("/api/search?")) {
+    searchCalls.push(url);
+    data = { ok: true, groups: {
+      topics: [{ topic_id: "electrical-safety", title: "Electrical safety", subtitle: "topic" }],
+      lessons: [{ topic_id: "electrical-safety", title: "Safe check lesson" }],
+      manuals: [{ id: "manual-water", title: "Water field guide", citation: "p1", snippet: "Boil water" }],
+      notes: [{ path: "notes/water.md", title: "Water note", preview: "Boil water" }],
+      field: [{ id: "water", title: "Water" }],
+    } };
+  } else if (url === "/api/learning/weak-spot/clear") {
+    weakClearPosts.push(body);
+    data = { ok: true };
+  } else if (url === "/api/learning/review/postpone") {
+    reviewPostponePosts.push(body);
+    data = { ok: true };
+  } else if (url === "/api/learning/topic/update" || url === "/api/learning/topic/archive" || url === "/api/learning/topic/delete") {
+    topicActionPosts.push({ url, body });
+    data = { ok: true, topic: { id: "custom-water", title: (body && body.title) || "Rainwater harvesting", archived: url.endsWith("/archive") ? Boolean(body && body.archived) : false } };
+  } else if (url === "/api/library" && method === "GET") {
+    data = JSON.parse(JSON.stringify(libraryData));
+  } else if (url === "/api/library/save") {
+    librarySavePosts.push(body);
+    data = { ok: true, path: "notes/new.md", title: body && body.title };
+  } else if (url === "/api/library/notes/update") {
+    libraryNoteUpdates.push(body);
+    data = { ok: true, path: body && body.path, title: body && body.title };
+  } else if (url === "/api/library/notes/delete") {
+    libraryNoteDeletes.push(body);
+    data = { ok: true, path: body && body.path };
+  } else if (url === "/api/library/notes/read") {
+    if (noteReadFails) {
+      data = { ok: false, error: "read failed" };
+      return {
+        ok: false,
+        status: 500,
+        headers: { get: () => "application/json" },
+        json: async () => data,
+        text: async () => JSON.stringify(data),
+      };
+    }
+    data = { ok: true, note: { path: body && body.path, title: "Water note", text: "Boil water before drinking." }, text: "Boil water before drinking." };
+  } else if (url === "/api/library/read") {
+    data = { ok: true, path: body && body.path, text: "---\ntitle: Water note\n---\n\n# Water note\n\nBoil water before drinking.\n" };
+  } else if (url === "/api/library/manuals/import-batch") {
+    batchImportPosts.push(body);
+    data = { ok: true, imported: [{ path: body.paths[0], title: "Imported manual" }], errors: [] };
+  } else if (url === "/api/coding" && method === "GET") {
+    data = JSON.parse(JSON.stringify(codingData));
+  } else if (url === "/api/coding/read") {
+    codingReadPosts.push(body);
+    data = { ok: true, path: body && body.path, content: "print('hi')\n" };
+  } else if (url === "/api/coding/write") {
+    codingWritePosts.push(body);
+    data = { ok: true, path: body && body.path, bytes: 0 };
+  } else if (url === "/api/coding/rename") {
+    codingRenamePosts.push(body);
+    data = { ok: true, path: body && body.path, new_path: body && body.new_path };
+  } else if (url === "/api/coding/delete") {
+    codingDeletePosts.push(body);
+    data = { ok: true, path: body && body.path };
+  } else if (url === "/api/system" && method === "GET") {
+    data = JSON.parse(JSON.stringify(systemData));
+  } else if (url === "/api/model/proof") {
+    data = { ok: true, fit_card: null, card: null };
+  } else if (url === "/api/model/peers") {
+    data = { ok: true, allow_peer: false, mode: "embedded", peers: [] };
+  } else if (url === "/api/model/remove") {
+    modelRemovePosts.push(body);
+    const removedKey = String((body && body.model_key) || "");
+    systemData.housekeeping.models.forEach((item) => {
+      if (String(item.key || "") === removedKey) item.downloaded = false;
+    });
+    data = {
+      ok: true,
+      runtime: {
+        state: "stopped",
+        models: [{ key: "0.5b", label: "Small model", size_bytes: 524288000, provisioned: false }],
+      },
+    };
+  } else if (url === "/api/hub") {
+    data = JSON.parse(JSON.stringify(hubData));
+  } else if (url === "/api/security") {
+    data = JSON.parse(JSON.stringify(securityData));
+  } else if (url === "/api/drones") {
+    data = JSON.parse(JSON.stringify(dronesData));
+  } else if (url === "/api/onboarding") {
     if (method === "POST") {
       onboardingPosts.push(body);
       data = { ok: true, first_run: false, profile: onboardingData.profile };
@@ -342,7 +608,19 @@ const fetch = async (url, options = {}) => {
   } else if (url === "/api/overview") {
     data = { profile: {}, system: { measured: {} }, runtime: {}, learning: {}, security_summary: {} };
   } else if (url === "/api/model") data = { state: "stopped", models: [] };
-  else if (url === "/api/field-mode") data = fieldData;
+  else if (url === "/api/field-mode") {
+    if (fieldModeFails) {
+      data = { ok: false, error: "field mode failed" };
+      return {
+        ok: false,
+        status: 500,
+        headers: { get: () => "application/json" },
+        json: async () => data,
+        text: async () => JSON.stringify(data),
+      };
+    }
+    data = fieldData;
+  }
   else if (url === "/api/field-mode/voice") {
     const text = String((body && body.text) || "").trim().toLowerCase();
     const intents = {
@@ -367,13 +645,6 @@ const fetch = async (url, options = {}) => {
     data = speechResponse;
   } else if (url === "/api/learning") {
     data = JSON.parse(JSON.stringify(learningData));
-  } else if (url === "/api/chat/history") {
-    data = { ok: true, messages: savedChatHistory.slice() };
-  } else if (url === "/api/chat/clear") {
-    chatClearCalls.push(body);
-    const cleared = savedChatHistory.length;
-    savedChatHistory = [];
-    data = { ok: true, cleared };
   } else if (url === "/api/learning/start") {
     startPosts.push(body);
     data = JSON.parse(JSON.stringify(startedLesson));
@@ -421,11 +692,23 @@ class FakeAudio {
   pause() {}
 }
 
+const fakeLocation = { hash: "" };
+const fakeHistory = {
+  pushState: (state, title, url) => { fakeLocation.hash = String(url || ""); },
+  replaceState: (state, title, url) => { fakeLocation.hash = String(url || ""); },
+};
 const window = {
   setTimeout: () => 0,
   clearTimeout: () => {},
   atob: (value) => Buffer.from(String(value), "base64").toString("binary"),
-  confirm: () => true,
+  confirm: (message) => {
+    confirmMessages.push(String(message || ""));
+    return true;
+  },
+  prompt: () => (promptReply === null ? null : promptReply),
+  print: () => { printCalls += 1; },
+  location: fakeLocation,
+  history: fakeHistory,
   addEventListener: () => {},
 };
 
@@ -446,6 +729,27 @@ const trigger = async (element, type, event) => {
   await element.dispatch(type, event);
   await settle(6);
 };
+
+const textOf = (node) => {
+  if (!node) return "";
+  if (node.nodeType === 3) return String(node.textContent || "");
+  let text = String(node.textContent || "");
+  for (const child of node.children || []) text += " " + textOf(child);
+  return text;
+};
+
+const buttonsIn = (root) => {
+  const found = [];
+  const visit = (node) => {
+    if (!node) return;
+    if (node.tagName === "BUTTON") found.push(node);
+    for (const child of node.children || []) visit(child);
+  };
+  visit(root);
+  return found;
+};
+
+const findButton = (root, needle) => buttonsIn(root).find((button) => textOf(button).toLowerCase().includes(String(needle).toLowerCase()));
 
 const sessionSelect = document.getElementById("onboard-session-minutes");
 assert.equal(sessionSelect.value, "20");
@@ -611,6 +915,7 @@ await trigger(navHome, "click");
 const clearButton = document.getElementById("home-chat-clear");
 await trigger(clearButton, "click");
 assert.equal(chatClearCalls.length, 1);
+assert.match(confirmMessages[confirmMessages.length - 1], /Clear all messages/);
 assert.deepEqual(chatClearCalls[0], {});
 assert.equal(document.getElementById("chat-messages").children.length, 1);
 
@@ -646,4 +951,241 @@ await trigger(clearButton, "click");
 assert.equal(chatClearCalls.length, 2);
 assert.equal(document.getElementById("chat-messages").children.length, 1);
 
+// Follow-up flows: resume card, chat threads, field print/audio, learn tools, library, coding, system, reports and search.
+assert.equal(window.location.hash, "#home");
+assert.equal(document.getElementById("home-resume-card").hidden, false);
+assert.equal(document.getElementById("home-resume-title").textContent, "Resume test lesson");
+assert.match(document.getElementById("home-resume-detail").textContent, /Next checkpoint 2 of 4/);
+
+await trigger(document.getElementById("chat-thread-new"), "click");
+assert.equal(chatThreadPosts.length, 1);
+assert.match(chatThreadPosts[0].url, /threads\/new$/);
+assert.ok(textOf(document.getElementById("chat-thread-list")).includes("New chat"));
+assert.ok(document.getElementById("chat-thread-list").children.length >= 2);
+promptReply = "Planned chat";
+await trigger(document.getElementById("chat-thread-rename"), "click");
+assert.equal(chatThreadPosts[1].body.title, "Planned chat");
+assert.ok(textOf(document.getElementById("chat-thread-list")).includes("Planned chat"));
+promptReply = null;
+await trigger(document.getElementById("chat-thread-delete"), "click");
+assert.equal(chatThreadPosts[2].url, "/api/chat/threads/delete");
+assert.ok(!textOf(document.getElementById("chat-thread-list")).includes("Planned chat"));
+
+await trigger(navField, "click");
+await settle(15);
+assert.equal(window.location.hash, "#field");
+const voiceStatus = document.getElementById("field-voice-status");
+assert.equal(voiceStatus.textContent, "Not available");
+const printOptionsBox = document.getElementById("field-print-options");
+assert.equal(printOptionsBox.children.length, 6);
+assert.equal(document.getElementById("field-print-note").textContent, "6 of 6 items selected for printing.");
+const firstPrintInput = printOptionsBox.children[0].children[0];
+firstPrintInput.checked = false;
+await trigger(firstPrintInput, "change", { target: firstPrintInput });
+assert.equal(document.getElementById("field-print-note").textContent, "5 of 6 items selected for printing.");
+firstPrintInput.checked = true;
+await trigger(firstPrintInput, "change", { target: firstPrintInput });
+assert.equal(document.getElementById("field-print-note").textContent, "6 of 6 items selected for printing.");
+const rateSelect = document.getElementById("field-audio-rate");
+rateSelect.value = "1.2";
+await trigger(rateSelect, "change");
+assert.match(document.getElementById("field-speech-note").textContent, /1\.2×/);
+const largeToggle = document.getElementById("field-large-text");
+largeToggle.checked = true;
+await trigger(largeToggle, "change");
+assert.equal(document.getElementById("view-field").classList.contains("field-large-text"), true);
+fieldData.speech = { available: true, backend: "sherpa-onnx", detail: "ready" };
+await trigger(document.getElementById("field-refresh"), "click");
+assert.equal(document.getElementById("field-voice-status").textContent, "Local engine default");
+const printsBefore = printCalls;
+await trigger(document.getElementById("field-print"), "click");
+assert.equal(printCalls, printsBefore + 1);
+assert.ok(textOf(document.getElementById("field-print-area")).includes("FIRST AID"));
+fieldModeFails = true;
+await trigger(document.getElementById("field-refresh"), "click");
+assert.equal(document.getElementById("field-voice-status").textContent, "Not available");
+assert.match(document.getElementById("field-error").textContent, /field mode failed|could not load/i);
+fieldModeFails = false;
+
+await trigger(navLearn, "click");
+await settle(25);
+assert.equal(window.location.hash, "#learn");
+const progressBox = document.getElementById("learn-progress-list");
+assert.ok(textOf(progressBox).includes("Lockout order"));
+const markFixed = findButton(progressBox, "Mark fixed");
+assert.ok(markFixed);
+await trigger(markFixed, "click");
+assert.deepEqual(weakClearPosts[weakClearPosts.length - 1], { topic_id: "electrical-safety", weak_key: "lockout" });
+const reviewList = document.getElementById("learn-review-list");
+assert.ok(textOf(reviewList).includes("Water safety"));
+const postpone = findButton(reviewList, "Postpone");
+assert.ok(postpone);
+await trigger(postpone, "click");
+assert.deepEqual(reviewPostponePosts[reviewPostponePosts.length - 1], { topic_id: "electrical-safety", days: 1 });
+const practiceTopic = document.getElementById("learn-practice-topic");
+const practiceGame = document.getElementById("learn-practice-game");
+practiceTopic.value = "electrical-safety";
+practiceGame.value = "review-remix";
+practiceGame.options = [];
+const practiceCount = practicePosts.length;
+await trigger(document.getElementById("learn-practice-start"), "click");
+assert.equal(practicePosts.length, practiceCount + 1);
+assert.deepEqual(practicePosts[practicePosts.length - 1], { limit: 4, topic_id: "electrical-safety", game_type: "review-remix" });
+const customBox = document.getElementById("learn-custom-topics");
+assert.ok(textOf(customBox).includes("Rainwater harvesting"));
+const archiveButton = findButton(customBox, "Archive");
+assert.ok(archiveButton);
+await trigger(archiveButton, "click");
+assert.equal(topicActionPosts[topicActionPosts.length - 1].url, "/api/learning/topic/archive");
+assert.deepEqual(topicActionPosts[topicActionPosts.length - 1].body, { topic_id: "custom-water", archived: true });
+
+await trigger(navLibrary, "click");
+await settle(25);
+assert.equal(window.location.hash, "#library");
+const notesBox = document.getElementById("library-notes");
+assert.ok(textOf(notesBox).includes("Water note"));
+const editNote = findButton(notesBox, "Edit");
+assert.ok(editNote);
+noteReadFails = true;
+await trigger(editNote, "click");
+await settle(12);
+assert.match(document.getElementById("library-error").textContent, /read failed|could not be loaded/i);
+assert.equal(document.getElementById("library-note-title").value, "");
+assert.equal(document.getElementById("library-note-text").value, "");
+assert.equal(document.getElementById("library-note-cancel").hidden, true);
+noteReadFails = false;
+await trigger(editNote, "click");
+assert.equal(document.getElementById("library-note-title").value, "Water note");
+assert.equal(document.getElementById("library-note-tags").value, "water, tools");
+assert.ok(String(document.getElementById("library-note-text").value).includes("Boil water"));
+assert.equal(document.getElementById("library-note-related").hidden, false);
+assert.ok(textOf(document.getElementById("library-note-related")).includes("Water safety"));
+document.getElementById("library-note-title").value = "Water note edited";
+const noteForm = document.getElementById("library-note-form");
+await trigger(noteForm, "submit", { target: noteForm });
+assert.equal(libraryNoteUpdates.length, 1);
+assert.equal(libraryNoteUpdates[0].title, "Water note edited");
+assert.deepEqual(libraryNoteUpdates[0].tags, ["water", "tools"]);
+const deleteNote = findButton(notesBox, "Delete");
+assert.ok(deleteNote);
+await trigger(deleteNote, "click");
+assert.equal(libraryNoteDeletes[0].path, "notes/water.md");
+const batchForm = document.getElementById("library-manual-batch-form");
+document.getElementById("library-manual-batch-paths").value = "C:\\manuals\\one.pdf\nC:\\manuals\\folder";
+await trigger(batchForm, "submit", { target: batchForm });
+assert.equal(batchImportPosts.length, 1);
+assert.equal(batchImportPosts[0].paths.length, 2);
+assert.ok(document.getElementById("library-manual-batch-note").textContent.includes("Imported 1 item"));
+
+await trigger(navCoding, "click");
+await settle(25);
+assert.equal(window.location.hash, "#coding");
+const fileBox = document.getElementById("coding-file-list");
+assert.equal(fileBox.children.length, 2);
+await trigger(fileBox.children[0], "click");
+assert.equal(codingReadPosts[0].path, "README.md");
+assert.ok(String(document.getElementById("coding-editor").value).includes("print('hi')"));
+promptReply = "renamed.md";
+await trigger(document.getElementById("coding-file-rename"), "click");
+assert.equal(codingRenamePosts[0].path, "README.md");
+assert.equal(codingRenamePosts[0].new_path, "renamed.md");
+assert.equal(codingRenamePosts[0].confirm, true);
+promptReply = null;
+await trigger(document.getElementById("coding-file-delete"), "click");
+assert.equal(codingDeletePosts[0].path, "renamed.md");
+assert.equal(codingDeletePosts[0].confirm, true);
+const pendingBox = document.getElementById("coding-workbench-pending");
+const reviewProposal = findButton(pendingBox, "Review");
+assert.ok(reviewProposal);
+await trigger(reviewProposal, "click");
+assert.equal(document.getElementById("coding-workbench-result").hidden, false);
+assert.ok(textOf(document.getElementById("coding-workbench-result")).includes("Add a safety check"));
+assert.ok(all.some((node) => node.className.split(/\s+/).includes("diff-add")));
+assert.ok(all.some((node) => node.className.split(/\s+/).includes("diff-del")));
+const downloadsBefore = downloads.length;
+await trigger(document.getElementById("coding-workbench-export"), "click");
+assert.ok(downloads.length > downloadsBefore);
+assert.match(downloads[downloads.length - 1], /^offgrid-workbench-/);
+
+await trigger(navSystem, "click");
+await settle(40);
+assert.equal(window.location.hash, "#system");
+const housekeeping = document.getElementById("model-housekeeping");
+assert.ok(textOf(housekeeping).includes("Small model"));
+assert.ok(textOf(housekeeping).includes("500 MB"));
+assert.ok(textOf(housekeeping).includes("Medium model"));
+assert.equal(buttonsIn(housekeeping).length, 2);
+assert.ok(document.getElementById("backup-reminder").textContent.includes("Last backup:"));
+const removeButton = findButton(housekeeping, "Remove");
+assert.ok(removeButton);
+await trigger(removeButton, "click");
+assert.equal(modelRemovePosts[0].model_key, "0.5b");
+assert.equal(modelRemovePosts[0].confirm, true);
+await settle(40);
+assert.ok(!textOf(housekeeping).includes("Small model"));
+assert.ok(textOf(housekeeping).includes("Medium model"));
+assert.equal(buttonsIn(housekeeping).length, 1);
+const remainingRemove = findButton(housekeeping, "Remove");
+assert.ok(remainingRemove);
+await trigger(remainingRemove, "click");
+assert.equal(modelRemovePosts[1].model_key, "3b");
+assert.equal(modelRemovePosts[1].confirm, true);
+await settle(40);
+assert.equal(buttonsIn(housekeeping).length, 0);
+assert.ok(textOf(housekeeping).includes("No local models are on disk."));
+
+await trigger(navSecurity, "click");
+await settle(40);
+assert.equal(window.location.hash, "#security");
+assert.ok(textOf(document.getElementById("security-actions")).includes("Before → after permission details"));
+const securityDownloadsBefore = downloads.length;
+await trigger(document.getElementById("security-export-report"), "click");
+assert.ok(downloads.length > securityDownloadsBefore);
+assert.match(downloads[downloads.length - 1], /^offgrid-security-report-/);
+const droneDownloadsBefore = downloads.length;
+await trigger(document.getElementById("drones-export-report"), "click");
+assert.ok(downloads.length > droneDownloadsBefore);
+assert.match(downloads[downloads.length - 1], /^offgrid-drone-report-/);
+
+await trigger(navHub, "click");
+await settle(25);
+assert.equal(window.location.hash, "#hub");
+const hubEventsBox = document.getElementById("hub-guard-events");
+assert.equal(hubEventsBox.children.length, 15);
+assert.equal(document.getElementById("hub-guard-filter-note").textContent, "15 guard events.");
+const hubFilter = document.getElementById("hub-guard-filter");
+hubFilter.value = "paused";
+await trigger(hubFilter, "input");
+assert.equal(hubEventsBox.children.length, 5);
+assert.equal(document.getElementById("hub-guard-filter-note").textContent, "5 of 15 guard events shown.");
+hubFilter.value = "missing";
+await trigger(hubFilter, "input");
+assert.equal(hubEventsBox.children.length, 1);
+assert.ok(textOf(hubEventsBox).includes("No guard events match this filter."));
+
+const searchForm = document.getElementById("global-search-form");
+document.getElementById("global-search-input").value = "water";
+await trigger(searchForm, "submit", { target: searchForm });
+await settle(20);
+assert.equal(searchCalls.length, 1);
+assert.equal(searchCalls[0], "/api/search?q=water&limit=5");
+const searchPanel = document.getElementById("global-search-results");
+assert.equal(searchPanel.hidden, false);
+assert.ok(textOf(searchPanel).includes("Water field guide"));
+assert.ok(findButton(searchPanel, "Water field guide"));
+await trigger(document.getElementById("global-search-close"), "click");
+assert.equal(searchPanel.hidden, true);
+
+// A pending search debounce must not reopen the panel after navigation.
+const searchInput = document.getElementById("global-search-input");
+searchInput.value = "solar";
+await trigger(searchInput, "input");
+await trigger(navHub, "click");
+await settle(260);
+assert.equal(window.location.hash, "#hub");
+assert.equal(searchPanel.hidden, true);
+assert.equal(searchCalls.length, 1);
+
+// Model proof and peers endpoints return plain objects; the system view stays usable.
+assert.ok(document.getElementById("model-housekeeping"));
 console.log("CONTROL_FIELD_COMMANDS_OK");

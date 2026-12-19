@@ -41,11 +41,17 @@
 
     <div class="main-column">
       <header class="topbar">
-        <button id="menu-toggle" type="button" class="menu-toggle" aria-label="Open navigation" aria-expanded="false">☰</button>
+        <button id="menu-toggle" type="button" class="menu-toggle" aria-label="Open navigation" aria-controls="main-nav" aria-expanded="false">☰</button>
         <div class="title-block">
-          <h1 id="view-title">Chat</h1>
+          <h1 id="view-title" tabindex="-1">Chat</h1>
           <p id="view-subtitle" class="subtitle">Ask your local guide.</p>
         </div>
+        <form id="global-search-form" class="global-search" role="search">
+          <label class="sr-only" for="global-search-input">Search local content</label>
+          <input id="global-search-input" type="search" maxlength="200" autocomplete="off" placeholder="Search topics, manuals, notes" aria-keyshortcuts="Control+K">
+          <button type="submit" class="button small secondary">Search</button>
+          <button id="global-search-close" type="button" class="button small secondary" hidden>Close</button>
+        </form>
         <div class="top-chips">
           <button id="refresh-view" type="button" class="button small secondary">Refresh</button>
         </div>
@@ -53,6 +59,7 @@
 
       <main id="view-root" class="view-root" tabindex="-1">
         <div id="global-banner" class="banner" role="status" aria-live="polite" hidden></div>
+        <div id="global-search-results" class="card search-results" role="region" aria-label="Search results" aria-live="polite" hidden></div>
 
         <section id="view-home" class="view" data-view-panel="home">
           <div class="chat-layout">
@@ -62,19 +69,39 @@
                 <span id="chat-voice-chip" class="chip">Guide</span>
               </div>
               <p id="chat-personality-summary" class="muted small">Local help that adapts to your goals.</p>
+              <details class="tool-section chat-threads" id="chat-threads-panel">
+                <summary>Saved chats <span id="chat-thread-count" class="muted small"></span></summary>
+                <label class="sr-only" for="chat-thread-filter">Filter saved chats</label>
+                <input id="chat-thread-filter" type="search" maxlength="80" autocomplete="off" placeholder="Filter saved chats">
+                <div class="button-row wrap">
+                  <button id="chat-thread-new" type="button" class="button small primary">Start new chat</button>
+                  <button id="chat-thread-rename" type="button" class="button small secondary">Rename</button>
+                  <button id="chat-thread-delete" type="button" class="button small danger">Delete</button>
+                  <button id="chat-thread-export" type="button" class="button small secondary">Export Markdown</button>
+                </div>
+                <div id="chat-thread-list" class="list-stack" aria-live="polite"></div>
+              </details>
               <div id="chat-messages" class="chat-messages" role="log" aria-live="polite" aria-label="Chat messages"></div>
               <form id="home-chat-form" class="chat-form">
                 <label class="sr-only" for="home-chat-input">Message to the OffGrid Guide</label>
                 <textarea id="home-chat-input" rows="2" maxlength="2000" placeholder="Ask a question or plan a task."></textarea>
                 <div class="button-row chat-actions">
                   <button id="home-chat-send" type="submit" class="button primary">Send message</button>
-                  <button id="home-chat-clear" type="button" class="button small secondary">New chat</button>
+                  <button id="home-chat-clear" type="button" class="button small secondary">Clear chat</button>
                 </div>
               </form>
               <p id="home-chat-note" class="muted small" role="status" aria-live="polite"></p>
               <p id="home-chat-error" class="error" role="alert" hidden></p>
             </div>
             <aside class="card chat-side">
+              <div id="home-resume-card" class="next-game-box resume-box" hidden>
+                <p class="eyebrow">In progress</p>
+                <h3 id="home-resume-title">Resume lesson</h3>
+                <p id="home-resume-detail" class="muted small"></p>
+                <div class="button-row">
+                  <button id="home-resume-btn" type="button" class="button primary">Resume lesson</button>
+                </div>
+              </div>
               <div id="home-next-game-card" class="next-game-box" hidden>
                 <p class="eyebrow">Your next game</p>
                 <h3 id="home-next-game-title">Next game</h3>
@@ -201,12 +228,22 @@
               </div>
               <div id="learn-plan-list" class="plan-list" aria-live="polite"></div>
 
+              <details class="tool-section" id="learn-progress-panel">
+                <summary>Progress and weak spots</summary>
+                <div id="learn-progress-list" class="list-stack" aria-live="polite"></div>
+              </details>
+
               <details class="tool-section">
                 <summary>Lesson options</summary>
                 <div class="field inline-field">
                   <label class="check-line"><input id="learn-use-ai" type="checkbox"> Use embedded AI to generate richer lessons</label>
                   <span id="learn-ai-note" class="muted small">Offline lesson bank always works.</span>
                 </div>
+                <div class="button-row wrap">
+                  <button id="learn-cancel-start" type="button" class="button small secondary" hidden>Cancel lesson start</button>
+                  <button id="learn-offline-start" type="button" class="button small secondary" hidden>Use offline lesson</button>
+                </div>
+                <p id="learn-start-status" class="muted small" role="status" aria-live="polite"></p>
                 <div class="form-row">
                   <div>
                     <label for="learn-style">Lesson style</label>
@@ -225,6 +262,36 @@
                       <option value="">Auto (tailored to me)</option>
                     </select>
                   </div>
+                </div>
+              </details>
+
+              <details class="tool-section" id="learn-practice-panel">
+                <summary>Practice drill</summary>
+                <div class="stack-form">
+                  <label for="learn-practice-topic">Topic</label>
+                  <select id="learn-practice-topic">
+                    <option value="">Weak spots from all topics</option>
+                  </select>
+                  <div class="form-row">
+                    <div>
+                      <label for="learn-practice-game">Game type</label>
+                      <select id="learn-practice-game">
+                        <option value="">Mixed games</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label for="learn-practice-length">Length</label>
+                      <select id="learn-practice-length">
+                        <option value="2">2 checkpoints</option>
+                        <option value="4" selected>4 checkpoints</option>
+                        <option value="6">6 checkpoints</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div class="button-row">
+                    <button id="learn-practice-start" type="button" class="button small primary">Start practice</button>
+                  </div>
+                  <p id="learn-practice-note" class="muted small" role="status" aria-live="polite"></p>
                 </div>
               </details>
 
@@ -247,6 +314,7 @@
                   </form>
                   <div id="learn-project-rows" class="list-stack"></div>
                   <h3>Review queue</h3>
+                  <p class="muted small">Planner: due and upcoming reviews. Start a review or postpone it by one day.</p>
                   <div id="learn-review-list" class="list-stack"></div>
                 </div>
               </details>
@@ -263,6 +331,11 @@
                   <button type="submit" class="button small primary">Add topic</button>
                   <p id="learn-topic-error" class="error" role="alert" hidden></p>
                 </form>
+              </details>
+
+              <details class="tool-section" id="learn-custom-topics-panel">
+                <summary>Your custom topics</summary>
+                <div id="learn-custom-topics" class="list-stack" aria-live="polite"></div>
               </details>
 
               <details class="tool-section">
@@ -367,6 +440,30 @@
             </div>
             <p id="field-disclaimer" class="muted small"></p>
             <p id="field-speech-status" class="muted small" role="status" aria-live="polite"></p>
+            <div class="field-toolbar no-print">
+              <div>
+                <label for="field-audio-rate">Read-aloud speed</label>
+                <select id="field-audio-rate">
+                  <option value="0.8">0.8×</option>
+                  <option value="1" selected>1×</option>
+                  <option value="1.2">1.2×</option>
+                </select>
+              </div>
+              <div role="group" aria-labelledby="field-voice-label">
+                <span id="field-voice-label" class="muted small">Local voice</span>
+                <p id="field-voice-status" class="muted small">Checking…</p>
+              </div>
+              <label class="check-line"><input id="field-large-text" type="checkbox"> Large text</label>
+              <button id="field-print" type="button" class="button small secondary">Print selected</button>
+            </div>
+            <details class="tool-section no-print" id="field-print-panel">
+              <summary>Choose items to print</summary>
+              <div id="field-print-options" class="check-column"></div>
+              <div class="button-row">
+                <button id="field-print-btn" type="button" class="button small primary">Print selected</button>
+              </div>
+              <p id="field-print-note" class="muted small" role="status" aria-live="polite"></p>
+            </details>
             <div id="field-cards" class="field-card-grid" aria-live="polite"></div>
             <div id="field-card-detail" class="field-card-detail" hidden>
               <h3 id="field-card-title"></h3>
@@ -401,6 +498,7 @@
               </section>
             </div>
           </div>
+          <div id="field-print-area" class="print-area" aria-hidden="true"></div>
         </section>
 
         <section id="view-hub" class="view" data-view-panel="hub" hidden>
@@ -439,6 +537,9 @@
               <summary>Guard and pause events</summary>
               <p id="hub-wall-line" class="muted small"></p>
               <p id="hub-guard-last" class="stat-line"></p>
+              <label for="hub-guard-filter">Filter guard events</label>
+              <input id="hub-guard-filter" type="search" maxlength="100" autocomplete="off" placeholder="Filter by kind or reason">
+              <p id="hub-guard-filter-note" class="muted small" role="status" aria-live="polite"></p>
               <ul id="hub-guard-events" class="plain-list" aria-live="polite"></ul>
             </details>
             <details class="tool-section">
@@ -457,7 +558,10 @@
           <div class="card">
             <div class="card-head">
               <h2>Security center</h2>
-              <button id="security-refresh" type="button" class="button small secondary">Run checks</button>
+              <div class="button-row">
+                <button id="security-export-report" type="button" class="button small secondary">Export report</button>
+                <button id="security-refresh" type="button" class="button small secondary">Run checks</button>
+              </div>
             </div>
             <p id="security-overall" class="lede">Checking local posture…</p>
             <p id="security-error" class="error" role="alert" hidden></p>
@@ -517,8 +621,12 @@
               <div>
                 <p class="eyebrow">Security &amp; Drone Center</p>
                 <h2>Drone fleet and safe missions</h2>
+                <p class="muted small"><span class="badge warn">Read-only · no flight commands</span></p>
               </div>
-              <button id="drones-refresh" type="button" class="button small secondary">Refresh</button>
+              <div class="button-row">
+                <button id="drones-export-report" type="button" class="button small secondary">Export mission report</button>
+                <button id="drones-refresh" type="button" class="button small secondary">Refresh</button>
+              </div>
             </div>
             <p class="muted">Plan private-LAN inspection missions, check preflight safety, and simulate flights. Hardware control stays off unless a confirmed local adapter is connected.</p>
             <p id="drone-add-error" class="error" role="alert" hidden></p>
@@ -598,6 +706,7 @@
                 <button type="submit" class="button small secondary">Read live telemetry (read-only)</button>
               </form>
               <p id="drone-telemetry-note" class="muted small" role="status" aria-live="polite"></p>
+              <p id="drone-telemetry-age" class="muted small"></p>
               <p id="drone-telemetry-error" class="error" role="alert" hidden></p>
               <div id="drone-telemetry-result" class="result-box" aria-live="polite" hidden></div>
               <div id="drone-preflight-inputs" class="telemetry-inputs" hidden>
@@ -661,15 +770,25 @@
                 <pre id="library-reader" class="reader-box" tabindex="0"></pre>
               </section>
               <section>
+                <h3>Saved notes</h3>
+                <label for="library-note-filter">Filter notes by title or tag</label>
+                <input id="library-note-filter" type="search" maxlength="100" autocomplete="off" placeholder="example: water">
+                <div id="library-notes" class="list-stack" aria-live="polite"></div>
+                <div id="library-note-related" class="result-box" hidden></div>
                 <details class="tool-section">
-                  <summary>Save a local note</summary>
+                  <summary>Save or edit a note</summary>
                   <form id="library-note-form" class="stack-form">
                     <label for="library-note-title">Title</label>
                     <input id="library-note-title" type="text" maxlength="120" required placeholder="Water filter checklist">
+                    <label for="library-note-tags">Tags / collections <span class="muted">(comma separated)</span></label>
+                    <input id="library-note-tags" type="text" maxlength="200" autocomplete="off" placeholder="water, tools">
                     <label for="library-note-text">Text</label>
                     <textarea id="library-note-text" rows="7" maxlength="50000" required placeholder="Write what you want to remember."></textarea>
                     <label class="check-line"><input id="library-note-overwrite" type="checkbox"> Replace an existing note with the same name</label>
-                    <button type="submit" class="button small primary">Save note</button>
+                    <div class="button-row">
+                      <button type="submit" class="button small primary">Save note</button>
+                      <button id="library-note-cancel" type="button" class="button small secondary" hidden>Cancel edit</button>
+                    </div>
                     <p id="library-note-note" class="muted small" role="status" aria-live="polite"></p>
                   </form>
                 </details>
@@ -702,6 +821,14 @@
                     <button type="submit" class="button small primary">Import manual</button>
                     <p id="library-manual-note" class="muted small" role="status" aria-live="polite"></p>
                   </form>
+                  <div class="divider"></div>
+                  <form id="library-manual-batch-form" class="stack-form">
+                    <label for="library-manual-batch-paths">Batch import file or folder paths <span class="muted">(one per line)</span></label>
+                    <textarea id="library-manual-batch-paths" rows="3" maxlength="20000" placeholder="One local file or folder path per line"></textarea>
+                    <button type="submit" class="button small primary">Import batch</button>
+                    <p id="library-manual-batch-note" class="muted small" role="status" aria-live="polite"></p>
+                    <p id="library-manual-batch-error" class="error" role="alert" hidden></p>
+                  </form>
                 </details>
                 <h3>Imported manuals</h3>
                 <div id="library-manuals" class="list-stack" aria-live="polite"></div>
@@ -733,6 +860,7 @@
               <section>
                 <h3>Workspace files</h3>
                 <pre id="coding-tree" class="tree-box" tabindex="0"></pre>
+                <div id="coding-file-list" class="file-list" role="group" aria-label="Workspace files"></div>
                 <details class="tool-section">
                   <summary>New project</summary>
                   <form id="coding-create-form" class="inline-form">
@@ -760,6 +888,11 @@
                 <div class="button-row">
                   <button id="coding-save" type="button" class="button small primary">Save file</button>
                   <span id="coding-save-note" class="muted small" role="status" aria-live="polite"></span>
+                </div>
+                <div class="button-row wrap">
+                  <button id="coding-file-new" type="button" class="button small secondary">Create empty file</button>
+                  <button id="coding-file-rename" type="button" class="button small secondary">Rename file</button>
+                  <button id="coding-file-delete" type="button" class="button small danger">Delete file</button>
                 </div>
               </section>
             </div>
@@ -803,6 +936,9 @@
                   <p id="coding-workbench-error" class="error" role="alert" hidden></p>
                 </form>
                 <div id="coding-workbench-result" class="result-box workbench-result" aria-live="polite" hidden></div>
+                <div class="button-row">
+                  <button id="coding-workbench-export" type="button" class="button small secondary">Export change summary</button>
+                </div>
               </section>
               <section>
                 <h3>Pending changes</h3>
@@ -887,10 +1023,15 @@
               <p class="muted">Uses its own local runtime and verified model file. Nothing loads until you start a task or press Start.</p>
               <p id="model-state-line" class="stat-line">Checking model runtime…</p>
               <p id="model-message" class="muted small"></p>
+              <p id="model-download-note" class="muted small" role="status" aria-live="polite"></p>
+              <progress id="model-download-progress" class="inline-progress" max="1" aria-label="Model download in progress" hidden></progress>
               <div class="button-row">
                 <button id="model-start" type="button" class="button primary">Start model</button>
                 <button id="model-stop" type="button" class="button secondary">Stop model</button>
               </div>
+              <h3>Model disk use</h3>
+              <div id="model-housekeeping" class="list-stack" aria-live="polite"></div>
+              <p id="backup-reminder" class="muted small" role="status" aria-live="polite"></p>
               <details class="tool-section">
                 <summary>Model catalog</summary>
                 <div id="model-catalog" class="list-stack" aria-live="polite"></div>
