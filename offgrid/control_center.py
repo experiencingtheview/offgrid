@@ -1668,6 +1668,14 @@ class ControlCenterApp:
             review_schedule = self.learning.review_schedule(limit=50)
         except Exception:  # noqa: BLE001
             review_schedule = []
+        try:
+            game_templates = self.learning.game_templates()
+        except Exception:  # noqa: BLE001
+            game_templates = []
+        try:
+            personality = self.learning.personality()
+        except Exception:  # noqa: BLE001
+            personality = {}
         return {
             "ok": True,
             "profile": profile,
@@ -1685,6 +1693,12 @@ class ControlCenterApp:
             "review_schedule": copy.deepcopy(review_schedule)
             if isinstance(review_schedule, list)
             else [],
+            "game_templates": copy.deepcopy(game_templates)
+            if isinstance(game_templates, list)
+            else [],
+            "personality": copy.deepcopy(personality)
+            if isinstance(personality, dict)
+            else {},
         }
 
     def _onboarding_payload(self) -> Dict[str, Any]:
@@ -2218,8 +2232,30 @@ class ControlCenterApp:
             return [Message(role="user", content=prompt.strip())]
         raise RequestError("a prompt or messages list is required")
 
+    def _learning_personality(self) -> Dict[str, Any]:
+        try:
+            value = self.learning.personality()
+            return copy.deepcopy(value) if isinstance(value, dict) else {}
+        except Exception:  # noqa: BLE001 - chat still works without a profile
+            return {}
+
+    def _personality_system_message(self) -> Message:
+        try:
+            prompt = self.learning.personality_prompt()
+        except Exception:  # noqa: BLE001
+            prompt = ""
+        if not isinstance(prompt, str) or not prompt.strip():
+            prompt = (
+                "You are the OffGrid Guide, the user's local AI companion. Be warm, calm, "
+                "plain-spoken, practical and honest. Never give dangerous procedural instructions."
+            )
+        return Message(role="system", content=prompt)
+
     def _post_model_chat(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
         messages = self._messages_from_chat_body(body)
+        # Chat always speaks in the guide voice shaped by learning goals and games.
+        if not any(isinstance(item, Message) and item.role == "system" for item in messages):
+            messages = [self._personality_system_message()] + messages
         paused = self._check_heavy_job()
         if paused:
             return paused
@@ -2242,6 +2278,16 @@ class ControlCenterApp:
         if isinstance(self._last_chat_source, Mapping):
             response["source"] = copy.deepcopy(self._last_chat_source)
         response["runtime"] = self._runtime_status_safe()
+        personality = self._learning_personality()
+        if personality:
+            response["personality"] = {
+                "name": personality.get("name") or "OffGrid Guide",
+                "voice": personality.get("voice") or "",
+                "style": personality.get("style") or "mixed",
+                "experience": personality.get("experience") or "beginner",
+                "preferred_games": list(personality.get("preferred_games") or []),
+                "traits": list(personality.get("traits") or []),
+            }
         return 200, response
 
     def _post_model_proof(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
@@ -2457,7 +2503,7 @@ class ControlCenterApp:
         return 200, out
 
     def _post_learning_start(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
-        allowed = {"topic_id", "use_ai", "style"}
+        allowed = {"topic_id", "use_ai", "style", "game_template", "template"}
         unknown = sorted(set(body) - allowed)
         if unknown:
             raise RequestError("unknown lesson field: " + ", ".join(unknown))
@@ -2470,6 +2516,19 @@ class ControlCenterApp:
         style = body.get("style")
         if style is not None and not isinstance(style, str):
             raise RequestError("style must be text")
+        game_template = body.get("game_template")
+        if game_template is None:
+            game_template = body.get("template")
+        if game_template is not None:
+            if not isinstance(game_template, str):
+                raise RequestError("game_template must be text")
+            game_template = game_template.strip().lower()
+            if game_template and game_template not in {
+                str(item.get("id")) for item in learning_content.GAME_TEMPLATES
+            }:
+                raise RequestError("unknown game_template")
+            if not game_template:
+                game_template = None
         if use_ai:
             paused = self._check_heavy_job()
             if paused:
@@ -2508,6 +2567,7 @@ class ControlCenterApp:
             "topic_id": topic_id.strip() if isinstance(topic_id, str) and topic_id.strip() else None,
             "provider": provider,
             "style": style,
+            "game_template": game_template,
         }
         if sources:
             try:

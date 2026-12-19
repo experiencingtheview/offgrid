@@ -3,6 +3,10 @@
   "use strict";
 
   const VIEW_META = {
+    home: {
+      title: "Chat",
+      subtitle: "Talk with your local OffGrid Guide. Your profile and games shape its voice."
+    },
     control: {
       title: "Control",
       subtitle: "Local system overview and quick launch."
@@ -51,7 +55,7 @@
 
   const state = {
     firstRun: true,
-    activeView: "control",
+    activeView: "home",
     onboarding: null,
     overview: null,
     profile: null,
@@ -63,6 +67,13 @@
     advanceReady: null,
     lessonComplete: false,
     orderCurrent: [],
+    matchAssign: {},
+    matchActive: "",
+    sortAssign: {},
+    buildCurrent: [],
+    chatMessages: [],
+    chatBusy: false,
+    homePersonality: null,
     onboardingOrder: [],
     onboardingPopulated: false,
     loading: {},
@@ -400,7 +411,7 @@
   /* ---------------------------------------------------------------- */
 
   const setActiveView = (view) => {
-    const selected = VIEW_META[view] ? view : "control";
+    const selected = VIEW_META[view] ? view : "home";
     state.activeView = selected;
     document.querySelectorAll(".nav-button").forEach((button) => {
       if (button.dataset.view === selected) button.setAttribute("aria-current", "page");
@@ -421,7 +432,8 @@
   const loadView = async (view) => {
     const selected = view || state.activeView;
     try {
-      if (selected === "control") await loadOverview();
+      if (selected === "home") await loadHome();
+      else if (selected === "control") await loadOverview();
       else if (selected === "learn") await loadLearning();
       else if (selected === "field") await loadFieldMode();
       else if (selected === "hub") await loadHub();
@@ -434,6 +446,7 @@
     } catch (error) {
       if (selected === "control") setText("overview-system", "Service unavailable");
       toast(friendlyApiError(error, "That section could not load."), true);
+      if (selected === "home") setError("home-chat-error", friendlyApiError(error, "The chat could not load."));
       if (selected === "learn") setError("lesson-error", friendlyApiError(error, "Learning data could not load."));
       if (selected === "field") setError("field-error", friendlyApiError(error, "Field mode could not load."));
       if (selected === "hub") setError("hub-error", friendlyApiError(error, "Hub status could not load."));
@@ -472,7 +485,7 @@
         updateModelPill(state.overview.runtime || state.overview.model);
       } else {
         closeOnboarding();
-        await loadView("control");
+        await loadView(state.activeView);
         try {
           const modelData = await request("/api/model");
           state.model = normalizeRuntime(modelData);
@@ -1060,6 +1073,7 @@
       } catch (ignored) {
         /* Model status can refresh later. */
       }
+      if (state.activeView === "home") await loadHome();
       if (state.activeView === "learn") await loadLearning();
       if (state.activeView === "system") await loadSystem();
     } catch (error) {
@@ -1757,6 +1771,173 @@
   };
 
   /* ---------------------------------------------------------------- */
+  /* Main page: chat with the adaptive guide                         */
+  /* ---------------------------------------------------------------- */
+
+  const CHAT_SUGGESTIONS = [
+    "What should I learn next?",
+    "Explain my current project in simple steps.",
+    "Suggest a game that fits how I like to learn.",
+    "Help me make a safe plan for today."
+  ];
+
+  const personalityStyleLabel = (style) => {
+    const id = String(style || "mixed");
+    return ({ mixed: "Mixed guide", story: "Story guide", puzzle: "Puzzle coach", "hands-on": "Hands-on coach", code: "Code mentor" })[id] || "OffGrid Guide";
+  };
+
+  const renderHomeSuggestions = (plan) => {
+    const box = byId("chat-suggestions");
+    if (!box) return;
+    clearNode(box);
+    const prompts = CHAT_SUGGESTIONS.slice();
+    const top = Array.isArray(plan) && plan.length ? plan[0] : null;
+    if (top && top.title) prompts.splice(1, 0, "Start a game lesson for " + String(top.title) + ".");
+    prompts.slice(0, 5).forEach((prompt) => {
+      box.appendChild(
+        make("button", {
+          type: "button",
+          className: "suggestion-button",
+          text: prompt,
+          on: {
+            click: () => {
+              const input = byId("home-chat-input");
+              if (input) {
+                input.value = prompt;
+                if (input.focus) input.focus();
+              }
+            }
+          }
+        })
+      );
+    });
+  };
+
+  const renderHomePersonality = (personality) => {
+    const info = personality && typeof personality === "object" ? personality : null;
+    if (!info) return;
+    state.homePersonality = info;
+    const style = String(info.style || "mixed");
+    const experience = String(info.experience || "beginner");
+    const games = Array.isArray(info.preferred_games) ? info.preferred_games : [];
+    setText("chat-voice-chip", personalityStyleLabel(style));
+    setText(
+      "chat-personality-summary",
+      "Guide style: " + personalityStyleLabel(style) + " · " + experience + " path" +
+        (games.length ? " · favorite games: " + games.slice(0, 3).join(", ") : "")
+    );
+    const traits = Array.isArray(info.traits) ? info.traits : [];
+    const detail = traits.length
+      ? traits.join(". ") + "."
+      : "Finish games and lessons to tailor the guide voice.";
+    setText("chat-personality-detail", detail);
+  };
+
+  const renderHomeChat = () => {
+    const box = byId("chat-messages");
+    if (!box) return;
+    clearNode(box);
+    if (!state.chatMessages.length) {
+      box.appendChild(make("article", { className: "chat-message assistant" }, [
+        make("span", { className: "chat-role", text: "OffGrid Guide" }),
+        make("p", { text: "Hello. I am your local OffGrid Guide. Ask me about a project or a lesson. I will match your style, goals and favorite games." })
+      ]));
+      return;
+    }
+    state.chatMessages.forEach((entry) => {
+      const node = make("article", { className: "chat-message " + (entry.role === "user" ? "user" : "assistant") }, [
+        make("span", { className: "chat-role", text: entry.role === "user" ? "You" : "OffGrid Guide" })
+      ]);
+      node.appendChild(make("p", { text: String(entry.content || "") }));
+      if (entry.meta) node.appendChild(make("span", { className: "chat-meta", text: String(entry.meta) }));
+      box.appendChild(node);
+    });
+    if (box.scrollHeight !== undefined) box.scrollTop = box.scrollHeight;
+  };
+
+  const sendHomeChat = async (event) => {
+    if (event && event.preventDefault) event.preventDefault();
+    if (state.chatBusy) return;
+    setError("home-chat-error", "");
+    setText("home-chat-note", "");
+    const input = byId("home-chat-input");
+    const text = input ? String(input.value || "").trim() : "";
+    if (!text) {
+      setError("home-chat-error", "Type a message first.");
+      return;
+    }
+    state.chatMessages.push({ role: "user", content: text });
+    if (input) input.value = "";
+    renderHomeChat();
+    state.chatBusy = true;
+    const submit = byId("home-chat-send");
+    setBusy(submit, true, "Thinking…", "Send message");
+    setText("home-chat-note", "Starting the embedded model only if needed…");
+    try {
+      const history = state.chatMessages.slice(-12).map((entry) => ({ role: entry.role, content: entry.content }));
+      const data = await request("/api/model/chat", {
+        method: "POST",
+        body: { messages: history },
+        timeout: 300000
+      });
+      const content = String((data && data.content) || "").trim() || "The local model returned an empty reply.";
+      const source = chatSourceLabel((data && data.source) || (data && data.routing && data.routing.source));
+      state.chatMessages.push({ role: "assistant", content, meta: source ? "Reply from " + source : "" });
+      if (data && data.personality) renderHomePersonality(data.personality);
+      setText("home-chat-note", source ? "Reply from " + source + "." : "Reply from the local model.");
+      renderHomeChat();
+    } catch (error) {
+      setText("home-chat-note", "");
+      setError("home-chat-error", friendlyApiError(error, "The local model could not answer. Check System & Model."));
+      renderHomeChat();
+    } finally {
+      state.chatBusy = false;
+      setBusy(submit, false, "Thinking…", "Send message");
+    }
+  };
+
+  const loadHome = async () => {
+    setError("home-chat-error", "");
+    let learning = null;
+    try {
+      learning = await request("/api/learning");
+      state.learning = learning || state.learning;
+      if (learning && learning.personality) renderHomePersonality(learning.personality);
+      renderHomeSuggestions(learning && learning.plan ? learning.plan : []);
+    } catch (ignored) {
+      renderHomeSuggestions([]);
+    }
+    renderHomeChat();
+    try {
+      const modelData = await request("/api/model");
+      state.model = normalizeRuntime(modelData);
+      updateModelPill(state.model);
+    } catch (ignored) {
+      /* Model details can load from System & Model later. */
+    }
+  };
+
+  const bindHome = () => {
+    const form = byId("home-chat-form");
+    if (form) form.addEventListener("submit", sendHomeChat);
+    const clear = byId("home-chat-clear");
+    if (clear) clear.addEventListener("click", () => {
+      state.chatMessages = [];
+      setError("home-chat-error", "");
+      setText("home-chat-note", "");
+      renderHomeChat();
+    });
+    const openLearn = byId("chat-open-learn");
+    if (openLearn) openLearn.addEventListener("click", () => showView("learn"));
+    const openGames = byId("chat-open-games");
+    if (openGames) openGames.addEventListener("click", () => {
+      showView("learn");
+      const select = byId("learn-game-template");
+      if (select && select.focus) select.focus();
+    });
+  };
+
+  /* ---------------------------------------------------------------- */
   /* Learn game                                                      */
   /* ---------------------------------------------------------------- */
 
@@ -1982,6 +2163,30 @@
     if (custom) summaryParts.push("Your topics: " + custom);
     if (!summaryParts.length) summaryParts.push("Your path starts with safety and practical basics. Add topics any time.");
     setText("learn-profile-summary", summaryParts.join(" · "));
+    if (info.personality) {
+      renderHomePersonality(info.personality);
+      const traits = Array.isArray(info.personality.traits) ? info.personality.traits : [];
+      const games = Array.isArray(info.personality.preferred_games) ? info.personality.preferred_games : [];
+      setText(
+        "learn-personality",
+        "Guide personality: " + personalityStyleLabel(info.personality.style) +
+          (games.length ? " · favorite games: " + games.slice(0, 3).join(", ") : "") +
+          (traits.length ? " · " + traits[0] : "")
+      );
+    }
+    const templateSelect = byId("learn-game-template");
+    if (templateSelect) {
+      const currentTemplate = templateSelect.value;
+      const templates = Array.isArray(info.game_templates) ? info.game_templates : [];
+      clearNode(templateSelect);
+      templateSelect.appendChild(make("option", { value: "", text: "Auto (tailored to me)" }));
+      templates.forEach((tpl) => {
+        const id = String(tpl.id || "");
+        if (!id) return;
+        templateSelect.appendChild(make("option", { value: id, text: String(tpl.title || id), title: String(tpl.summary || "") }));
+      });
+      if (currentTemplate && templates.some((tpl) => String(tpl.id) === currentTemplate)) templateSelect.value = currentTemplate;
+    }
     renderProjectBlock(info);
     const plan = info.plan || [];
     renderPlan(plan);
@@ -2064,9 +2269,14 @@
     const buttons = document.querySelectorAll("#learn-plan-list button");
     buttons.forEach((button) => { button.disabled = true; });
     try {
+      const styleSelect = byId("learn-style");
+      const templateSelect = byId("learn-game-template");
+      const startBody = { topic_id: topicId || null, use_ai: useAi };
+      if (styleSelect && styleSelect.value) startBody.style = styleSelect.value;
+      if (templateSelect && templateSelect.value) startBody.game_template = templateSelect.value;
       const data = await request("/api/learning/start", {
         method: "POST",
-        body: { topic_id: topicId || null, use_ai: useAi },
+        body: startBody,
         timeout: 300000
       });
       const session = extractSession(data);
@@ -2154,6 +2364,8 @@
     setText("lesson-source", source.includes("offline") ? "Offline lesson bank" : source.includes("ai") ? "Local AI lesson" : "Interactive lesson");
     setText("lesson-minutes", lesson.estimated_minutes ? lesson.estimated_minutes + " min" : "");
     setText("lesson-level", "Level " + (lesson.level || 1));
+    const templateName = String(lesson.game_title || lesson.game_template || lesson.template || "").replace(/-/g, " ");
+    setText("lesson-game", templateName ? "Game: " + templateName : "");
     const fill = byId("lesson-progress");
     if (fill) fill.style.width = Math.round(((state.lessonComplete ? total : currentIndex) / total) * 100) + "%";
     setText("lesson-step-count", state.lessonComplete ? "Mission complete" : "Checkpoint " + (currentIndex + 1) + " of " + total);
@@ -2269,6 +2481,194 @@
     renderOrderInput(checkpoint);
   };
 
+  const shuffleGameItems = (items, seedText) => {
+    const list = (Array.isArray(items) ? items : []).map((value) => String(value));
+    const seedBase = String(seedText || "");
+    let seed = 7;
+    for (let index = 0; index < seedBase.length; index += 1) {
+      seed = (seed * 31 + seedBase.charCodeAt(index)) >>> 0;
+    }
+    const ranked = list.map((value, index) => ({
+      value,
+      rank: (seed + (index + 1) * 2654435761) >>> 0,
+      index
+    }));
+    ranked.sort((left, right) => (left.rank === right.rank ? left.index - right.index : left.rank - right.rank));
+    const result = ranked.map((entry) => entry.value);
+    if (result.length > 1 && result.join("|") === list.join("|")) {
+      result.push(result.shift());
+    }
+    return result;
+  };
+
+  const renderMatchInput = (checkpoint) => {
+    const container = byId("lesson-input");
+    if (!container) return;
+    clearNode(container);
+    const pairs = (Array.isArray(checkpoint.pairs) ? checkpoint.pairs : [])
+      .filter((pair) => pair && typeof pair === "object")
+      .map((pair) => ({ left: String(pair.left || ""), right: String(pair.right || "") }))
+      .filter((pair) => pair.left && pair.right);
+    if (!pairs.length) {
+      container.appendChild(make("p", { className: "muted small", text: "This matching game has no clues yet." }));
+      return;
+    }
+    const lefts = pairs.map((pair) => pair.left);
+    const rightValues = shuffleGameItems(pairs.map((pair) => pair.right), String(checkpoint.prompt || "") + lefts.join("|"));
+    container.appendChild(make("p", { className: "game-help", text: "Tap a clue on the left, then tap the answer that matches it on the right." }));
+    const grid = make("div", { className: "match-grid" });
+    const leftColumn = make("div", { className: "match-column" }, [make("h4", { text: "Clues" })]);
+    lefts.forEach((left) => {
+      const assigned = state.matchAssign[left];
+      leftColumn.appendChild(
+        make("button", {
+          type: "button",
+          className: "match-button match-left" + (state.matchActive === left ? " active" : "") + (assigned ? " matched" : ""),
+          "aria-pressed": state.matchActive === left ? "true" : "false",
+          on: {
+            click: () => {
+              state.matchActive = left;
+              renderMatchInput(checkpoint);
+            }
+          }
+        }, [
+          make("span", { text: left }),
+          assigned ? make("small", { className: "match-tag", text: "Matched: " + assigned }) : null
+        ])
+      );
+    });
+    const rightColumn = make("div", { className: "match-column" }, [make("h4", { text: "Answers" })]);
+    rightValues.forEach((right) => {
+      const usedBy = Object.keys(state.matchAssign).find((key) => state.matchAssign[key] === right);
+      rightColumn.appendChild(
+        make("button", {
+          type: "button",
+          className: "match-button match-right" + (usedBy ? " matched" : ""),
+          on: {
+            click: () => {
+              let target = state.matchActive;
+              if (!target) target = lefts.find((left) => !state.matchAssign[left]) || lefts[0];
+              Object.keys(state.matchAssign).forEach((key) => {
+                if (state.matchAssign[key] === right) delete state.matchAssign[key];
+              });
+              state.matchAssign[target] = right;
+              state.matchActive = lefts.find((left) => !state.matchAssign[left]) || "";
+              renderMatchInput(checkpoint);
+            }
+          }
+        }, [
+          make("span", { text: right }),
+          usedBy ? make("small", { className: "match-tag", text: "Used" }) : null
+        ])
+      );
+    });
+    grid.appendChild(leftColumn);
+    grid.appendChild(rightColumn);
+    container.appendChild(grid);
+    container.appendChild(
+      make("button", {
+        type: "button",
+        className: "button small secondary",
+        text: "Clear matches",
+        on: {
+          click: () => {
+            state.matchAssign = {};
+            state.matchActive = "";
+            renderMatchInput(checkpoint);
+          }
+        }
+      })
+    );
+  };
+
+  const renderSortInput = (checkpoint) => {
+    const container = byId("lesson-input");
+    if (!container) return;
+    clearNode(container);
+    const options = Array.isArray(checkpoint.options) ? checkpoint.options.map((item) => String(item)) : [];
+    const buckets = Array.isArray(checkpoint.buckets) ? checkpoint.buckets.map((item) => String(item)) : [];
+    if (!options.length || !buckets.length) {
+      container.appendChild(make("p", { className: "muted small", text: "This sorting game has no items yet." }));
+      return;
+    }
+    container.appendChild(make("p", { className: "game-help", text: "Tap the best bucket for each item. Tap again to change your choice." }));
+    options.forEach((item) => {
+      const selected = state.sortAssign[item] || "";
+      const row = make("div", { className: "sort-row" }, [make("strong", { className: "sort-text", text: item })]);
+      const buttons = make("div", { className: "sort-buckets" });
+      buckets.forEach((bucket) => {
+        buttons.appendChild(
+          make("button", {
+            type: "button",
+            className: "sort-bucket" + (selected === bucket ? " selected" : ""),
+            "aria-pressed": selected === bucket ? "true" : "false",
+            text: bucket,
+            on: {
+              click: () => {
+                state.sortAssign[item] = bucket;
+                renderSortInput(checkpoint);
+              }
+            }
+          })
+        );
+      });
+      row.appendChild(buttons);
+      container.appendChild(row);
+    });
+  };
+
+  const renderBuildInput = (checkpoint) => {
+    const container = byId("lesson-input");
+    if (!container) return;
+    clearNode(container);
+    const options = Array.isArray(checkpoint.options) ? checkpoint.options.map((item) => String(item)) : [];
+    const built = Array.isArray(state.buildCurrent) ? state.buildCurrent : [];
+    container.appendChild(make("p", { className: "game-help", text: "Tap the right steps in order. Leave out risky shortcuts. Tap a chosen step to remove it." }));
+    const sequence = make("div", { className: "build-sequence" });
+    if (!built.length) {
+      sequence.appendChild(make("p", { className: "empty-note", text: "Your build is empty. Pick the first safe step below." }));
+    }
+    built.forEach((item, index) => {
+      sequence.appendChild(
+        make("button", {
+          type: "button",
+          className: "build-item",
+          "aria-label": "Remove step " + (index + 1),
+          on: {
+            click: () => {
+              state.buildCurrent.splice(index, 1);
+              renderBuildInput(checkpoint);
+            }
+          }
+        }, [
+          make("span", { className: "build-index", text: String(index + 1) }),
+          make("span", { text: item }),
+          make("small", { className: "build-remove", text: "remove" })
+        ])
+      );
+    });
+    container.appendChild(sequence);
+    const pool = make("div", { className: "build-pool" });
+    options.forEach((option) => {
+      const added = built.includes(option);
+      pool.appendChild(
+        make("button", {
+          type: "button",
+          className: "build-option" + (added ? " added" : ""),
+          disabled: added,
+          text: option,
+          on: {
+            click: () => {
+              if (!state.buildCurrent.includes(option)) state.buildCurrent.push(option);
+              renderBuildInput(checkpoint);
+            }
+          }
+        })
+      );
+    });
+    container.appendChild(pool);
+  };
+
   const renderCheckpoint = (checkpoint, index, total) => {
     if (!checkpoint || typeof checkpoint !== "object") return;
     const form = byId("lesson-step-form");
@@ -2283,6 +2683,16 @@
       const options = Array.isArray(checkpoint.options) ? checkpoint.options.map(String) : [];
       state.orderCurrent = options.slice();
       renderOrderInput(checkpoint);
+    } else if (type === "match") {
+      state.matchAssign = {};
+      state.matchActive = "";
+      renderMatchInput(checkpoint);
+    } else if (type === "sort") {
+      state.sortAssign = {};
+      renderSortInput(checkpoint);
+    } else if (type === "build") {
+      state.buildCurrent = [];
+      renderBuildInput(checkpoint);
     } else if (type === "fill_blank") {
       if (input) input.appendChild(make("input", {
         type: "text",
@@ -2363,6 +2773,22 @@
     if (type === "order") {
       return state.orderCurrent.slice();
     }
+    if (type === "match") {
+      const pairs = (Array.isArray(checkpoint.pairs) ? checkpoint.pairs : [])
+        .filter((pair) => pair && typeof pair === "object")
+        .map((pair) => ({ left: String(pair.left || ""), right: String(pair.right || "") }))
+        .filter((pair) => pair.left && pair.right);
+      return pairs
+        .map((pair) => [pair.left, state.matchAssign[pair.left] || ""])
+        .filter((entry) => entry[1]);
+    }
+    if (type === "sort") {
+      const options = Array.isArray(checkpoint.options) ? checkpoint.options.map((item) => String(item)) : [];
+      return options.map((item) => state.sortAssign[item] || "");
+    }
+    if (type === "build") {
+      return state.buildCurrent.slice();
+    }
     const field = byId("lesson-text-answer");
     return field ? field.value.trim() : "";
   };
@@ -2402,7 +2828,24 @@
     if (state.stepIndex >= checkpoints.length) return;
     const checkpoint = checkpoints[state.stepIndex];
     const response = readResponse(checkpoint);
-    if (Array.isArray(response) ? !response.length : !String(response || "").trim()) {
+    const responseType = String(checkpoint.type || "multiple_choice");
+    if (responseType === "match") {
+      const pairs = Array.isArray(checkpoint.pairs) ? checkpoint.pairs : [];
+      if (!Array.isArray(response) || response.length < pairs.length) {
+        setError("lesson-error", "Connect every clue to an answer first.");
+        return;
+      }
+    } else if (responseType === "sort") {
+      if (!Array.isArray(response) || response.some((item) => !String(item || "").trim())) {
+        setError("lesson-error", "Put every item into a bucket first.");
+        return;
+      }
+    } else if (responseType === "build") {
+      if (!Array.isArray(response) || !response.length) {
+        setError("lesson-error", "Pick the steps for your build first.");
+        return;
+      }
+    } else if (Array.isArray(response) ? !response.length : !String(response || "").trim()) {
       setError("lesson-error", "Choose or write an answer first.");
       return;
     }
@@ -4809,6 +5252,7 @@
         showBanner(friendlyApiError(error, "Refresh failed."), true);
       }
     });
+    bindHome();
     bindOnboarding();
     bindSystem();
     bindLearn();
@@ -4817,7 +5261,7 @@
     bindSecurity();
     bindLibrary();
     bindCoding();
-    setActiveView("control");
+    setActiveView(state.activeView);
   };
 
   const start = () => {

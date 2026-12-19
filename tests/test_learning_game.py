@@ -42,6 +42,10 @@ def answer_for(step):
         return "true" if str(step["answer"]).lower() == "true" else "false"
     if kind == "order":
         return list(step["answer"])
+    if kind == "match":
+        return list(step.get("answer") or step.get("pairs") or [])
+    if kind in ("sort", "build"):
+        return list(step.get("answer") or [])
     if kind == "fill_blank":
         return (step.get("accept") or [step.get("answer") or ""])[0]
     if kind == "code":
@@ -598,6 +602,102 @@ class LearningGameTests(unittest.TestCase):
         self.game.store.path.symlink_to(outside)
         with self.assertRaises(LearningError):
             self.game.store.load()
+
+    def test_interactive_games_grade_and_shape_guide_personality(self):
+        self.game.save_profile({"goals": ["coding"], "style": "puzzle", "experience": "confident"})
+        session = self.game.start_session("coding-first-steps", game_template="puzzle-path")
+        self.assertEqual(session["game_template"], "puzzle-path")
+        self.assertEqual(session["game_title"], "Puzzle path")
+        self.assertIn("match", session["game_types"])
+        self.assertIn("build", session["game_types"])
+        checkpoints = list(session["steps"]) + [session["final_challenge"]]
+        match_index = next(index for index, step in enumerate(checkpoints) if step["type"] == "match")
+        match_step = checkpoints[match_index]
+        wrong = [{"left": pair["left"], "right": "definitely wrong"} for pair in match_step["pairs"]]
+        result = self.game.answer(session["lesson_id"], match_index, wrong)
+        self.assertEqual(result["correct"], False)
+        stats = self.game.progress()["game_stats"]["match"]
+        self.assertEqual(stats, {"attempts": 1, "correct": 0, "wrong": 1})
+        for index, checkpoint in enumerate(checkpoints):
+            result = self.game.answer(session["lesson_id"], index, answer_for(checkpoint))
+            self.assertTrue(result["correct"], (index, checkpoint["type"], result))
+        stats = self.game.progress()["game_stats"]
+        self.assertGreaterEqual(stats["match"]["correct"], 1)
+        self.assertGreaterEqual(stats["build"]["correct"], 1)
+        info = self.game.personality()
+        self.assertEqual(info["style"], "puzzle")
+        self.assertEqual(info["experience"], "confident")
+        self.assertIn("puzzle", info["prompt"].lower())
+        self.assertIn("confident", info["prompt"].lower())
+        self.assertIn("Game history", info["prompt"])
+        self.assertTrue(set(info["preferred_games"]) & {"match", "sort", "build"})
+        self.assertEqual(self.game.personality_prompt(), info["prompt"])
+
+    def test_template_alias_and_history_keep_lessons_varied(self):
+        self.game.save_profile({"goals": ["coding"], "style": "puzzle", "experience": "confident"})
+        forced = self.game.start_session("coding-first-steps", template="story-quest")
+        self.assertEqual(forced["game_template"], "story-quest")
+        self.assertEqual(forced["game_title"], "Story quest")
+        self.assertIn("match", forced["game_types"])
+        self.assertIn("sort", forced["game_types"])
+        for index, checkpoint in enumerate(list(forced["steps"]) + [forced["final_challenge"]]):
+            self.game.answer(forced["lesson_id"], index, answer_for(checkpoint))
+        seen = []
+        for _ in range(4):
+            session = self.game.start_session("coding-first-steps")
+            seen.append(session["game_template"])
+            for index, checkpoint in enumerate(list(session["steps"]) + [session["final_challenge"]]):
+                self.game.answer(session["lesson_id"], index, answer_for(checkpoint))
+        self.assertGreaterEqual(len(set(seen)), 2, seen)
+        self.assertIn("Game history", self.game.personality_prompt())
+        with self.assertRaises(LearningError):
+            self.game.start_session("coding-first-steps", template="not-a-template")
+
+    def test_quiz_only_ai_lesson_is_repaired_with_template_games(self):
+        topic = content.topic_by_id("coding-first-steps")
+        quiz = ai_lesson(
+            steps=[
+                {"type": "multiple_choice", "prompt": "First move?", "options": ["Check the input", "Guess"], "answer": "Check the input", "hint": "h", "explanation": "e", "xp": 10},
+                {"type": "multiple_choice", "prompt": "Next move?", "options": ["Test one small change", "Rewrite everything"], "answer": "Test one small change", "hint": "h", "explanation": "e", "xp": 10},
+            ]
+        )
+        lesson = LessonGenerator(lambda messages: quiz).generate(
+            topic, {"goals": ["coding"], "style": "mixed", "experience": "beginner"}
+        )
+        self.assertEqual(lesson["source_kind"], "ai-local")
+        types = [step["type"] for step in lesson["steps"]]
+        self.assertIn("match", types)
+        self.assertIn("sort", types)
+        self.assertIn("teach_back", types)
+        self.assertNotIn("multiple_choice", types)
+        self.assertEqual(lesson["game_template"], "quick-match")
+        self.assertEqual(lesson["game_title"], "Quick match")
+
+    def test_personality_and_prompt_share_weak_points_and_favorite_games(self):
+        self.game.save_profile({"goals": ["coding"], "style": "hands-on", "experience": "some"})
+        stored = self.game.store.load()
+        stored["progress"]["topics"]["coding-first-steps"] = {
+            "mastery": 0.25,
+            "weak_points": ["check the loop stop rule"],
+        }
+        stored["progress"]["game_stats"] = {"match": {"attempts": 2, "correct": 1, "wrong": 1}}
+        self.game.store.save(stored)
+        info = self.game.personality()
+        self.assertIn("check the loop stop rule", info["weak_points"])
+        self.assertIn("match", info["preferred_games"])
+        prompt = self.game.personality_prompt()
+        self.assertEqual(prompt, info["prompt"])
+        self.assertIn("check the loop stop rule", prompt)
+        self.assertIn("Weak points", prompt)
+        self.assertIn("match", prompt)
+
+    def test_repeated_starts_without_finishing_rotate_templates(self):
+        self.game.save_profile({"goals": ["coding"], "style": "mixed", "experience": "beginner"})
+        seen = []
+        for _ in range(4):
+            session = self.game.start_session("coding-first-steps")
+            seen.append(session["game_template"])
+        self.assertGreaterEqual(len(set(seen)), 2, seen)
 
 
 if __name__ == "__main__":

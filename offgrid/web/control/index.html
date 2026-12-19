@@ -23,7 +23,10 @@
       </div>
       <div class="offline-pill"><span class="dot" aria-hidden="true"></span> Local system · no cloud</div>
       <nav id="main-nav" class="nav" aria-label="Sections">
-        <button type="button" class="nav-button" data-view="control" aria-current="page">
+        <button type="button" class="nav-button" data-view="home" aria-current="page">
+          <span class="nav-glyph" aria-hidden="true">✦</span><span>Chat</span>
+        </button>
+        <button type="button" class="nav-button" data-view="control">
           <span class="nav-glyph" aria-hidden="true">◈</span><span>Control</span>
         </button>
         <button type="button" class="nav-button" data-view="learn">
@@ -58,8 +61,8 @@
       <header class="topbar">
         <button id="menu-toggle" type="button" class="menu-toggle" aria-label="Open navigation" aria-expanded="false">☰</button>
         <div class="title-block">
-          <h1 id="view-title">Control</h1>
-          <p id="view-subtitle" class="subtitle">Local system overview and quick launch.</p>
+          <h1 id="view-title">Chat</h1>
+          <p id="view-subtitle" class="subtitle">Talk with your local OffGrid Guide. Your profile and games shape its voice.</p>
         </div>
         <div class="top-chips" aria-label="System limits">
           <span id="chip-ram" class="chip">RAM —</span>
@@ -72,7 +75,42 @@
       <main id="view-root" class="view-root" tabindex="-1">
         <div id="global-banner" class="banner" role="status" aria-live="polite" hidden></div>
 
-        <section id="view-control" class="view" data-view-panel="control">
+        <section id="view-home" class="view" data-view-panel="home">
+          <div class="chat-layout">
+            <div class="card chat-card">
+              <div class="card-head">
+                <div>
+                  <p class="eyebrow">Main page · local AI</p>
+                  <h2>Chat with your OffGrid Guide</h2>
+                </div>
+                <span id="chat-voice-chip" class="chip">Guide</span>
+              </div>
+              <p id="chat-personality-summary" class="muted small">Your goals, lessons and games shape how the guide talks with you.</p>
+              <div id="chat-messages" class="chat-messages" role="log" aria-live="polite" aria-label="Chat messages"></div>
+              <form id="home-chat-form" class="chat-form">
+                <label class="sr-only" for="home-chat-input">Message to the OffGrid Guide</label>
+                <textarea id="home-chat-input" rows="2" maxlength="2000" placeholder="Ask a question, plan a project or ask for a lesson suggestion."></textarea>
+                <div class="button-row">
+                  <button id="home-chat-send" type="submit" class="button primary">Send message</button>
+                  <button id="home-chat-clear" type="button" class="button small secondary">New chat</button>
+                </div>
+              </form>
+              <p id="home-chat-note" class="muted small" role="status" aria-live="polite"></p>
+              <p id="home-chat-error" class="error" role="alert" hidden></p>
+            </div>
+            <aside class="card chat-side">
+              <h3>Your guide adapts</h3>
+              <p id="chat-personality-detail" class="muted small">Open a lesson game and the guide learns your favorite ways to practice.</p>
+              <div id="chat-suggestions" class="list-stack" aria-live="polite"></div>
+              <div class="button-row wrap">
+                <button id="chat-open-learn" type="button" class="button secondary">Open learning games</button>
+                <button id="chat-open-games" type="button" class="button secondary">Choose a game template</button>
+              </div>
+            </aside>
+          </div>
+        </section>
+
+        <section id="view-control" class="view" data-view-panel="control" hidden>
           <div class="hero card">
             <div>
               <p class="eyebrow">Laptop control terminal</p>
@@ -192,6 +230,7 @@
                 <button id="learn-refresh" type="button" class="button small secondary">Refresh</button>
               </div>
               <p id="learn-profile-summary" class="muted"></p>
+              <p id="learn-personality" class="muted small"></p>
               <div id="learn-project-panel" class="project-box">
                 <h3>Real project</h3>
                 <p id="learn-project-summary" class="muted small"></p>
@@ -215,6 +254,25 @@
               <div class="field inline-field">
                 <label class="check-line"><input id="learn-use-ai" type="checkbox"> Use embedded AI to generate richer lessons</label>
                 <span id="learn-ai-note" class="muted small">Offline lesson bank always works.</span>
+              </div>
+              <div class="form-row">
+                <div>
+                  <label for="learn-style">Lesson style</label>
+                  <select id="learn-style">
+                    <option value="">Match my profile</option>
+                    <option value="mixed">Mixed games</option>
+                    <option value="story">Story quest</option>
+                    <option value="puzzle">Puzzle path</option>
+                    <option value="hands-on">Hands-on mission</option>
+                    <option value="code">Code lab</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="learn-game-template">Game template</label>
+                  <select id="learn-game-template">
+                    <option value="">Auto (tailored to me)</option>
+                  </select>
+                </div>
               </div>
               <div id="learn-plan-list" class="plan-list" aria-live="polite"></div>
               <div class="divider"></div>
@@ -253,6 +311,7 @@
                     <h2 id="lesson-title">Lesson</h2>
                   </div>
                   <div class="lesson-meta">
+                    <span id="lesson-game" class="chip"></span>
                     <span id="lesson-minutes" class="chip"></span>
                     <span id="lesson-level" class="chip"></span>
                   </div>

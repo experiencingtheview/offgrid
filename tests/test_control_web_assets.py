@@ -432,5 +432,64 @@ class ControlWebAssetTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
 
 
+class ChatHomeAndGameAssetTests(unittest.TestCase):
+    def setUp(self):
+        self.index = INDEX.read_text(encoding="utf-8")
+        self.css = CSS.read_text(encoding="utf-8")
+        self.script = SCRIPT.read_text(encoding="utf-8")
+
+    def test_hero_chat_home_page_is_default_and_wired(self):
+        self.assertIn('data-view="home"', self.index)
+        self.assertIn('data-view-panel="home"', self.index)
+        self.assertIn('aria-current="page"', self.index)
+        for marker in (
+            'id="view-home"',
+            'id="home-chat-form"',
+            'id="home-chat-input"',
+            'id="home-chat-send"',
+            'id="home-chat-clear"',
+            'id="chat-messages"',
+            'id="chat-personality-summary"',
+            'id="chat-personality-detail"',
+            'id="chat-suggestions"',
+            'id="chat-open-learn"',
+            'id="chat-open-games"',
+        ):
+            self.assertIn(marker, self.index)
+        self.assertIn('activeView: "home"', self.script)
+        self.assertIn("const bindHome", self.script)
+        self.assertIn("const sendHomeChat", self.script)
+        self.assertIn("const renderHomePersonality", self.script)
+        self.assertIn('setActiveView(state.activeView)', self.script)
+
+    def test_interactive_game_controls_and_templates_are_wired(self):
+        for marker in (
+            'id="learn-personality"',
+            'id="learn-style"',
+            'id="learn-game-template"',
+            'id="lesson-game"',
+        ):
+            self.assertIn(marker, self.index)
+        for function_name in (
+            "renderMatchInput",
+            "renderSortInput",
+            "renderBuildInput",
+            "renderHomeSuggestions",
+        ):
+            self.assertIn(f"const {function_name}", self.script)
+        self.assertIn("startBody.game_template = templateSelect.value", self.script)
+        self.assertIn('type === "match"', self.script)
+        self.assertIn('type === "sort"', self.script)
+        self.assertIn('type === "build"', self.script)
+        for selector in (
+            ".chat-layout",
+            ".chat-messages",
+            ".match-grid",
+            ".sort-bucket",
+            ".build-sequence",
+        ):
+            self.assertIn(selector, self.css)
+
+
 if __name__ == "__main__":
     unittest.main()

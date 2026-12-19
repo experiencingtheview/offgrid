@@ -337,6 +337,45 @@ class FallbackLessonTests(unittest.TestCase):
         with self.assertRaises(LearningContentError):
             fallback_lesson({"title": ""})
 
+    def test_game_templates_cover_varied_styles_and_games(self):
+        templates = content.game_templates()
+        self.assertGreaterEqual(len(templates), 5)
+        ids = {item["id"] for item in templates}
+        self.assertEqual(len(ids), len(templates))
+        for template in templates:
+            self.assertTrue(template["title"])
+            self.assertTrue(template["summary"])
+            self.assertGreaterEqual(len(set(template["games"]) & set(content.INTERACTIVE_GAME_TYPES)), 2)
+            self.assertTrue(set(template["games"]) <= set(content.INTERACTIVE_GAME_TYPES))
+        topic = topic_by_id("coding-first-steps")
+        picks = {
+            content.choose_game_template(topic, {"style": style, "experience": exp}, style, 0.0)["id"]
+            for style, exp in (
+                ("code", "confident"),
+                ("story", "beginner"),
+                ("hands-on", "some"),
+                ("puzzle", "confident"),
+            )
+        }
+        self.assertGreaterEqual(len(picks), 3)
+        self.assertTrue(picks <= ids)
+
+    def test_fallback_lessons_replace_quiz_steps_with_template_games(self):
+        for topic in STARTER_TOPICS[:10]:
+            for template in content.game_templates():
+                profile = {"style": "mixed", "experience": "beginner", "game_template": template["id"]}
+                lesson = fallback_lesson(topic, profile=profile, style="mixed")
+                self.assertValidLesson(lesson, topic)
+                self.assertEqual(lesson["game_template"], template["id"])
+                self.assertEqual(lesson["game_title"], template["title"])
+                types = [step["type"] for step in lesson["steps"]]
+                interactive = [kind for kind in types if kind in content.INTERACTIVE_GAME_TYPES]
+                self.assertGreaterEqual(len(set(interactive)), 2, (topic["id"], template["id"], types))
+                for game in template["games"]:
+                    self.assertIn(game, types, (topic["id"], template["id"]))
+                self.assertIn("teach_back", types)
+                self.assertIn("reflection", types)
+
 
 if __name__ == "__main__":
     unittest.main()

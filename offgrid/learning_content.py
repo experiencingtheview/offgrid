@@ -29,13 +29,68 @@ STEP_TYPES = (
     "fill_blank",
     "order",
     "scenario_choice",
+    "match",
+    "sort",
+    "build",
     "code",
     "plan",
     "reflection",
     "teach_back",
 )
+INTERACTIVE_GAME_TYPES = ("match", "sort", "build", "order", "scenario_choice")
 STYLES = ("mixed", "story", "puzzle", "hands-on", "code")
 RISK_LEVELS = ("low", "medium", "high")
+
+GAME_TEMPLATES = (
+    {
+        "id": "puzzle-path",
+        "title": "Puzzle path",
+        "summary": "Match clues, build the safe sequence and unlock the idea step by step.",
+        "styles": ["puzzle", "mixed"],
+        "games": ["match", "build"],
+        "experience": ["some", "confident"],
+    },
+    {
+        "id": "field-mission",
+        "title": "Field mission",
+        "summary": "Sort safe choices and build a practical plan for a real task.",
+        "styles": ["hands-on", "mixed"],
+        "games": ["sort", "build"],
+        "experience": ["beginner", "some"],
+    },
+    {
+        "id": "story-quest",
+        "title": "Story quest",
+        "summary": "Follow a short story, match clues and sort the next safe move.",
+        "styles": ["story", "mixed"],
+        "games": ["match", "sort"],
+        "experience": ["beginner", "some"],
+    },
+    {
+        "id": "code-lab",
+        "title": "Code lab",
+        "summary": "Build a check, match key ideas and debug with clear evidence.",
+        "styles": ["code", "mixed"],
+        "games": ["build", "match"],
+        "experience": ["some", "confident"],
+    },
+    {
+        "id": "quick-match",
+        "title": "Quick match",
+        "summary": "A short beginner mission with matching clues and a safe sort.",
+        "styles": ["mixed", "story"],
+        "games": ["match", "sort"],
+        "experience": ["beginner"],
+    },
+    {
+        "id": "sort-sprint",
+        "title": "Sort sprint",
+        "summary": "Sort right moves from risky shortcuts, then build the safe order.",
+        "styles": ["mixed", "hands-on", "puzzle"],
+        "games": ["sort", "build"],
+        "experience": ["some", "confident"],
+    },
+)
 
 GENERAL_SAFETY = (
     "This is educational practice, not certified trade, medical, legal or "
@@ -1695,6 +1750,11 @@ def _level_for(mastery: float) -> int:
     return 5
 
 
+def game_templates() -> List[Dict[str, Any]]:
+    """Return the interactive lesson recipes that mix games by style and level."""
+    return copy.deepcopy([dict(item) for item in GAME_TEMPLATES])
+
+
 def _normalize_style(style: Any, profile: Optional[Dict[str, Any]]) -> str:
     requested = str(style or "mixed").strip().lower()
     if requested == "mixed" and isinstance(profile, dict):
@@ -1705,6 +1765,95 @@ def _normalize_style(style: Any, profile: Optional[Dict[str, Any]]) -> str:
                 break
     return requested if requested in STYLES else "mixed"
 
+
+def _experience_for(profile: Dict[str, Any]) -> str:
+    value = str(profile.get("experience") or "beginner").strip().lower()
+    if value in ("some", "intermediate"):
+        return "some"
+    if value in ("confident", "experienced", "advanced"):
+        return "confident"
+    return "beginner"
+
+
+def choose_game_template(
+    topic: Dict[str, Any],
+    profile: Optional[Dict[str, Any]] = None,
+    style: str = "mixed",
+    mastery: float = 0.0,
+) -> Dict[str, Any]:
+    """Pick a deterministic game template from style, experience and game history."""
+    profile = profile if isinstance(profile, dict) else {}
+    chosen_style = _normalize_style(style, profile)
+    experience = _experience_for(profile)
+    forced = str(profile.get("game_template") or "").strip().lower()
+    if forced:
+        for raw in GAME_TEMPLATES:
+            if str(raw.get("id")) == forced:
+                return copy.deepcopy(dict(raw))
+    stats = profile.get("game_stats") if isinstance(profile.get("game_stats"), dict) else {}
+    template_history = profile.get("game_template_history") if isinstance(profile.get("game_template_history"), dict) else {}
+    try:
+        level = _level_for(mastery)
+    except (TypeError, ValueError):
+        level = 1
+    topic_key = str(topic.get("id") or topic.get("title") or "topic")
+    seed = int(hashlib.sha256(f"{topic_key}|{chosen_style}|{experience}".encode("utf-8")).hexdigest()[:8], 16) % 1000
+    best: Optional[Dict[str, Any]] = None
+    best_score = -10_000.0
+    for index, raw in enumerate(GAME_TEMPLATES):
+        template = dict(raw)
+        score = 0.0
+        styles = list(template.get("styles") or [])
+        if chosen_style in styles:
+            score += 4.0 if chosen_style != "mixed" else 1.0
+        if experience in (template.get("experience") or []):
+            score += 2.0
+        else:
+            # Keep templates matched to the learner's experience unless style is forced.
+            score -= 2.5
+        if chosen_style == "code" and template["id"] == "code-lab":
+            score += 3.0
+        if chosen_style == "hands-on" and template["id"] == "field-mission":
+            score += 2.0
+        if chosen_style == "puzzle" and template["id"] == "puzzle-path":
+            score += 2.0
+        if chosen_style == "story" and template["id"] == "story-quest":
+            score += 2.0
+        if experience == "beginner":
+            if template["id"] == "quick-match":
+                score += 3.0
+            elif template["id"] == "code-lab":
+                score -= 1.5
+        elif experience == "confident":
+            if template["id"] in ("puzzle-path", "sort-sprint", "code-lab") and chosen_style in styles:
+                score += 2.0
+            elif template["id"] == "quick-match":
+                score -= 2.0
+        if level >= 4 and template["id"] in ("puzzle-path", "sort-sprint"):
+            score += 1.0
+        # Least-played games come first so lessons keep some variety.
+        played = 0.0
+        for game in template.get("games") or []:
+            row = stats.get(game) if isinstance(stats, dict) else None
+            if isinstance(row, dict):
+                try:
+                    played += float(row.get("attempts") or row.get("correct") or 0)
+                except (TypeError, ValueError):
+                    pass
+            elif isinstance(row, (int, float)) and not isinstance(row, bool):
+                played += float(row)
+        score -= min(played, 20.0) * 0.2
+        try:
+            used_template = int(template_history.get(str(template.get("id"))) or 0)
+        except (TypeError, ValueError):
+            used_template = 0
+        score -= min(max(0, used_template), 10) * 3.5
+        # Stable tie-break keeps offline lessons deterministic.
+        score += ((seed + index * 37) % 101) / 1000.0
+        if score > best_score:
+            best_score = score
+            best = template
+    return best or dict(GAME_TEMPLATES[0])
 
 _DOMAIN_SCAFFOLDS: Dict[str, tuple] = {
     "coding": (
@@ -1869,6 +2018,233 @@ def _style_step(content: Dict[str, Any], topic: Dict[str, Any], chosen_style: st
     return _plan(f"Plan one small practice of {low}. Include {focus}, {second} and a stop rule.", [focus, second, "stop"], f"Planning with {focus} and a stop rule builds safe {title} habits.", "Mention the key ideas and a stop rule.")
 
 
+def _safe_game_text(text: Any, limit: int = 180) -> str:
+    value = re.sub(r"\s+", " ", str(text or "")).strip()
+    if not value or _game_text_unsafe(value):
+        return ""
+    return value[:limit]
+
+
+def _game_text_unsafe(text: str) -> bool:
+    low = str(text or "").lower()
+    markers = (
+        "touch the live wire",
+        "open the breaker panel",
+        "strip the live wire",
+        "eat the mushroom",
+        "make a bomb",
+        "gunpowder",
+        "backfeed",
+        "suicide cord",
+    )
+    return any(marker in low for marker in markers)
+
+
+def _quiz_wrong_options(steps: Sequence[Dict[str, Any]]) -> List[str]:
+    out: List[str] = []
+    for raw in steps:
+        if not isinstance(raw, dict):
+            continue
+        if raw.get("type") not in ("multiple_choice", "scenario_choice"):
+            continue
+        options = [str(item) for item in (raw.get("options") or []) if str(item).strip()]
+        answer = str(raw.get("answer") or "")
+        for option in options:
+            if option == answer or option in out:
+                continue
+            safe = _safe_game_text(option)
+            if safe:
+                out.append(safe)
+    return out
+
+
+def _match_step(topic: Dict[str, Any], content: Dict[str, Any], level: int, experience: str) -> Dict[str, Any]:
+    title = str(topic["title"])
+    pairs: List[Dict[str, str]] = []
+    seen_left = set()
+    seen_right = set()
+    for raw in content.get("steps") or []:
+        if not isinstance(raw, dict) or raw.get("type") not in ("multiple_choice", "scenario_choice"):
+            continue
+        left = _safe_game_text(raw.get("prompt"), 170)
+        right = _safe_game_text(raw.get("answer"), 170)
+        if not left or not right:
+            continue
+        if left.casefold() in seen_left or right.casefold() in seen_right:
+            continue
+        pairs.append({"left": left, "right": right})
+        seen_left.add(left.casefold())
+        seen_right.add(right.casefold())
+        if len(pairs) >= 3:
+            break
+    order = [str(item) for item in (content.get("order") or []) if str(item).strip()]
+    order_questions = (
+        f"What is the first safe step for {title}?",
+        f"After that first step for {title}, what comes next?",
+    )
+    for index, item in enumerate(order[:2]):
+        if len(pairs) >= 2:
+            break
+        left = order_questions[index]
+        right = _safe_game_text(item)
+        if right and left.casefold() not in seen_left and right.casefold() not in seen_right:
+            pairs.append({"left": left, "right": right})
+            seen_left.add(left.casefold())
+            seen_right.add(right.casefold())
+    if len(pairs) < 2:
+        summary = _safe_game_text(topic.get("summary"), 150) or f"Use {title} safely."
+        extra = _safe_game_text((content.get("principles") or ["Check safety first"])[0], 150) or "Check safety first."
+        pairs = [
+            {"left": f"{title}: main idea", "right": summary},
+            {"left": f"{title}: first habit", "right": extra},
+        ]
+        if experience == "confident" and order:
+            pairs.append({"left": f"{title}: final check", "right": _safe_game_text(order[-1]) or extra})
+    return {
+        "type": "match",
+        "prompt": f"Match each clue about {title.lower()} to its safe answer.",
+        "pairs": pairs[:4],
+        "answer": copy.deepcopy(pairs[:4]),
+        "explanation": f"Matching clues to safe answers builds recall for {title.lower()}.",
+        "hint": "Start with the clue you know best, then match the rest by meaning.",
+        "xp": 16,
+    }
+
+
+def _sort_step(topic: Dict[str, Any], content: Dict[str, Any], level: int, experience: str) -> Dict[str, Any]:
+    title = str(topic["title"])
+    buckets = ["Safe choice", "Risky shortcut", "Ask for help"]
+    items: List[Dict[str, str]] = []
+    seen = set()
+
+    def add(text: Any, bucket: str) -> None:
+        clean = _safe_game_text(text, 150)
+        if not clean or clean.casefold() in seen:
+            return
+        items.append({"text": clean, "bucket": bucket})
+        seen.add(clean.casefold())
+
+    for raw in content.get("steps") or []:
+        if not isinstance(raw, dict):
+            continue
+        if raw.get("type") in ("multiple_choice", "scenario_choice"):
+            add(raw.get("answer"), "Safe choice")
+            for wrong in raw.get("options") or []:
+                if str(wrong) != str(raw.get("answer")):
+                    if add(wrong, "Risky shortcut") is None:
+                        pass
+                    break
+        elif raw.get("type") == "true_false":
+            truth = str(raw.get("answer") or "").lower() == "true"
+            add(raw.get("prompt"), "Safe choice" if truth else "Risky shortcut")
+        if len(items) >= 4:
+            break
+    order = [str(item) for item in (content.get("order") or []) if str(item).strip()]
+    if order:
+        add(order[0], "Safe choice")
+        add(order[-1], "Safe choice")
+    add("Stop and ask a qualified person when unsure", "Ask for help")
+    add(f"Rush the whole {title.lower()} task without a check", "Risky shortcut")
+    if experience == "beginner":
+        items = items[:4]
+    if len(items) < 3:
+        add(_safe_game_text(topic.get("summary"), 140) or f"Plan {title} carefully", "Safe choice")
+        add("Ignore the safety notes", "Risky shortcut")
+    buckets_used = [bucket for bucket in buckets if any(item["bucket"] == bucket for item in items)]
+    if len(buckets_used) < 2:
+        add("Skip the safety check", "Risky shortcut")
+        buckets_used = [bucket for bucket in buckets if any(item["bucket"] == bucket for item in items)]
+    return {
+        "type": "sort",
+        "prompt": f"Sort each item about {title.lower()} into the right bucket.",
+        "options": [item["text"] for item in items],
+        "items": copy.deepcopy(items),
+        "buckets": buckets_used,
+        "answer": [item["bucket"] for item in items],
+        "explanation": f"Sorting safe choices from risky shortcuts makes {title.lower()} decisions faster and safer.",
+        "hint": "Ask whether each choice lowers risk, takes a risky shortcut, or needs qualified help.",
+        "xp": 16,
+    }
+
+
+def _build_step(topic: Dict[str, Any], content: Dict[str, Any], level: int, experience: str) -> Dict[str, Any]:
+    title = str(topic["title"])
+    order = [str(item) for item in (content.get("order") or []) if str(item).strip()]
+    if len(order) < 2:
+        for raw in content.get("steps") or []:
+            if isinstance(raw, dict) and raw.get("type") == "order":
+                order = [str(item) for item in (raw.get("answer") or []) if str(item).strip()]
+                break
+    if len(order) < 2:
+        order = [f"Read the safety notes for {title}", f"Try one small safe {title.lower()} step", "Check the result and record it"]
+    correct = list(dict.fromkeys(order))[:4]
+    decoys: List[str] = []
+    for wrong in _quiz_wrong_options(content.get("steps") or []):
+        if wrong.casefold() in {item.casefold() for item in correct + decoys}:
+            continue
+        decoys.append(wrong[:110])
+        if len(decoys) >= (2 if experience == "beginner" else 3):
+            break
+    for extra in ("Skip the safety check", "Rush the whole task without a check"):
+        if len(decoys) >= (1 if experience == "beginner" else 2):
+            break
+        if extra.casefold() not in {item.casefold() for item in correct + decoys}:
+            decoys.append(extra)
+    options = correct + decoys
+    key = f"{title}|{len(correct)}|{len(decoys)}"
+    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()
+    options.sort(key=lambda item: hashlib.sha256((digest + item).encode("utf-8")).hexdigest())
+    principle = str((content.get("principles") or ["Order matters for safety."])[0])
+    return {
+        "type": "build",
+        "prompt": f"Build the safe sequence for {title.lower()}: pick only the right moves in order.",
+        "options": options,
+        "answer": correct,
+        "explanation": f"Order matters in {title.lower()}: {principle}",
+        "hint": "Start with the first safe check, keep the right steps in order and leave out risky shortcuts.",
+        "xp": 18,
+    }
+
+
+def _game_step(
+    game_type: str,
+    topic: Dict[str, Any],
+    content: Dict[str, Any],
+    level: int,
+    experience: str,
+) -> Dict[str, Any]:
+    if game_type == "match":
+        return _match_step(topic, content, level, experience)
+    if game_type == "sort":
+        return _sort_step(topic, content, level, experience)
+    if game_type == "build":
+        return _build_step(topic, content, level, experience)
+    return _match_step(topic, content, level, experience)
+
+
+def make_game_step(
+    game_type: str,
+    topic: Dict[str, Any],
+    profile: Optional[Dict[str, Any]] = None,
+    mastery: float = 0.0,
+) -> Dict[str, Any]:
+    """Build one safe topic-specific game step for any lesson path."""
+    kind = str(game_type or "").strip().lower()
+    if kind not in INTERACTIVE_GAME_TYPES:
+        raise LearningContentError("unknown game type: " + (kind or "missing"))
+    if not isinstance(topic, dict) or not str(topic.get("title") or "").strip():
+        raise LearningContentError("topic title is required")
+    profile = profile if isinstance(profile, dict) else {}
+    content = _custom_content(topic) if topic.get("custom") else _TOPIC_LESSONS.get(str(topic.get("id") or ""))
+    if content is None:
+        content = _custom_content(topic)
+    try:
+        level = _level_for(mastery)
+    except (TypeError, ValueError):
+        level = 1
+    return _game_step(kind, topic, content, level, _experience_for(profile))
+
+
 def _goal_summary(profile: Dict[str, Any]) -> str:
     raw = profile.get("goals") if isinstance(profile, dict) else None
     parts: List[str] = []
@@ -1898,7 +2274,9 @@ def _build_rich_lesson(
     if content is None:
         content = _custom_content(topic)
     chosen_style = _normalize_style(style, profile)
+    experience = _experience_for(profile)
     level = _level_for(mastery)
+    template = choose_game_template(topic, profile, chosen_style, mastery)
     try:
         estimated = int(topic.get("estimated_minutes") or 12)
     except (TypeError, ValueError):
@@ -1918,7 +2296,15 @@ def _build_rich_lesson(
         "code": "Code mode: describe a short safe check as part of the mission.",
         "mixed": "Mixed mode: this mission mixes a story, a puzzle and a hands-on plan.",
     }[chosen_style]
-    story = f"{content['story']} {style_line}"
+    experience_line = {
+        "beginner": "Beginner path: clear hints and small steps.",
+        "some": "Some experience path: mix practice with quick checks.",
+        "confident": "Confident path: fewer hints, extra traps and a deeper build.",
+    }[experience]
+    story = (
+        f"{content['story']} {style_line} Game: {template['title']}. "
+        f"{template['summary']} {experience_line}"
+    )
     goal_text = _goal_summary(profile)
     if goal_text:
         story += f" Your goal: {goal_text}."
@@ -1940,6 +2326,28 @@ def _build_rich_lesson(
         item["id"] = f"step-{len(steps) + 1}"
         item.setdefault("xp", 12)
         steps.append(item)
+    # Replace quiz-style steps with template games so every lesson is playable.
+    game_types = [str(game) for game in (template.get("games") or []) if str(game) in ("match", "sort", "build")]
+    quiz_indices = [
+        index
+        for index, item in enumerate(steps)
+        if item.get("type") in ("multiple_choice", "true_false", "fill_blank")
+    ]
+    replaced_types: List[str] = []
+    for game_type, index in zip(game_types, reversed(quiz_indices)):
+        steps[index] = _game_step(game_type, topic, content, level, experience)
+        replaced_types.append(game_type)
+    if not replaced_types:
+        fallback_game = game_types[0] if game_types else "match"
+        if len(steps) >= 5:
+            steps[-1] = _game_step(fallback_game, topic, content, level, experience)
+        elif steps:
+            steps[0] = _game_step(fallback_game, topic, content, level, experience)
+        else:
+            steps.append(_game_step(fallback_game, topic, content, level, experience))
+        replaced_types.append(fallback_game)
+    for index, step in enumerate(steps, start=1):
+        step["id"] = f"step-{index}"
     if len(steps) < 5:
         style_step = _style_step(content, topic, chosen_style, domain)
         style_step["id"] = f"step-{len(steps) + 1}"
@@ -2006,6 +2414,11 @@ def _build_rich_lesson(
             "badge": content.get("badge") or f"{DOMAINS.get(domain, DOMAINS['custom'])['name']} starter",
         },
         "principles": principles,
+        "template": template["id"],
+        "game_template": template["id"],
+        "game_title": template["title"],
+        "game_types": list(dict.fromkeys(replaced_types)),
+        "experience": experience,
         "source_kind": "offline-bank",
     }
 

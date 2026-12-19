@@ -242,6 +242,10 @@ def _correct_response(checkpoint: Dict[str, Any]) -> Any:
         return checkpoint.get("answer")
     if step_type == "order":
         return list(checkpoint.get("answer") or [])
+    if step_type == "match":
+        return [[pair.get("left"), pair.get("right")] for pair in (checkpoint.get("pairs") or [])]
+    if step_type in ("sort", "build"):
+        return list(checkpoint.get("answer") or [])
     if step_type in ("fill_blank", "code", "plan"):
         accept = [str(item) for item in (checkpoint.get("accept") or []) if str(item)]
         if accept:
@@ -1510,6 +1514,73 @@ class LibraryCodingHubRouteTests(TempAppCase):
         status, data = _get(self.app, "/api/hub")
         self.assertEqual(data["devices"], [])
         self.assertNotIn(pair_code, json.dumps(data))
+
+
+class ChatAndGameTemplateRouteTests(TempAppCase):
+    def test_learning_and_chat_use_adaptive_game_personality(self) -> None:
+        status, data = _get(self.app, "/api/learning")
+        self.assertEqual(status, 200, data)
+        self.assertGreaterEqual(len(data["game_templates"]), 5)
+        self.assertTrue(data["personality"]["voice"])
+        self.assertTrue(data["personality"]["prompt"])
+        status, data = _post(
+            self.app,
+            "/api/learning/profile",
+            {"style": "story", "experience": "beginner", "goals": ["grow food"]},
+        )
+        self.assertEqual(status, 200, data)
+        _post(self.app, "/api/model/provision", {"model_key": "0.5b", "allow_download": True})
+        status, data = _post(
+            self.app,
+            "/api/model/chat",
+            {"messages": [{"role": "user", "content": "What should I learn next?"}]},
+        )
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["content"], "local test reply")
+        self.assertEqual(data["personality"]["style"], "story")
+        self.assertEqual(data["personality"]["experience"], "beginner")
+        sent = self.runtime.fake_provider.calls[-1]
+        self.assertEqual(sent[0].role, "system")
+        self.assertIn("story", sent[0].content.lower())
+        self.assertIn("beginner", sent[0].content.lower())
+        self.assertIn("Game history", sent[0].content)
+        self.assertEqual(sent[-1].role, "user")
+        self.assertEqual(sent[-1].content, "What should I learn next?")
+
+    def test_start_accepts_template_alias_and_grades_match_game(self) -> None:
+        status, data = _post(
+            self.app,
+            "/api/learning/start",
+            {"topic_id": "coding-first-steps", "use_ai": False, "template": "story-quest"},
+        )
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["game_template"], "story-quest")
+        self.assertEqual(data["game_title"], "Story quest")
+        self.assertIn("match", data["game_types"])
+        self.assertIn("sort", data["game_types"])
+        checkpoints = list(data["steps"]) + [data["final_challenge"]]
+        match_index = next(index for index, step in enumerate(checkpoints) if step["type"] == "match")
+        status, result = _post(
+            self.app,
+            "/api/learning/answer",
+            {
+                "lesson_id": data["lesson_id"],
+                "step_index": match_index,
+                "response": _correct_response(checkpoints[match_index]),
+            },
+        )
+        self.assertEqual(status, 200, result)
+        self.assertTrue(result["correct"], result)
+        self.assertEqual(result["progress"]["game_stats"]["match"]["correct"], 1)
+        status, learning = _get(self.app, "/api/learning")
+        self.assertEqual(status, 200)
+        self.assertIn("match", learning["personality"]["preferred_games"])
+        status, data = _post(
+            self.app,
+            "/api/learning/start",
+            {"topic_id": "coding-first-steps", "use_ai": False, "template": "missing-template"},
+        )
+        self.assertEqual(status, 400)
 
 
 if __name__ == "__main__":
