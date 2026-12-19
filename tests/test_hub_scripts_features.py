@@ -641,6 +641,11 @@ class HubScriptsRuntimeTests(unittest.TestCase):
         self.assertIn("paused", kinds)
         paused = [event for event in events["events"] if event["kind"] == "paused"][-1]
         self.assertIn("10%", paused["reason"])
+        _wait_for(
+            lambda: notices.is_file()
+            and "OffGrid paused" in notices.read_text(encoding="utf-8"),
+            message="paused notification",
+        )
         notice_text = notices.read_text(encoding="utf-8")
         self.assertIn("OffGrid paused", notice_text)
         self.assertIn("10%", notice_text)
@@ -671,6 +676,11 @@ class HubScriptsRuntimeTests(unittest.TestCase):
             ],
             timeout=10,
             message="resumed guard event",
+        )
+        _wait_for(
+            lambda: notices.is_file()
+            and "OffGrid resumed" in notices.read_text(encoding="utf-8"),
+            message="resumed notification",
         )
         notice_text = notices.read_text(encoding="utf-8")
         self.assertIn("OffGrid resumed", notice_text)
