@@ -1515,6 +1515,24 @@ class SecurityActions:
             "detail": "restored the previous hub access state",
         }
 
+    def _reapply_saved_directory_modes(self, snapshot: Dict[str, Any]) -> None:
+        if not self._is_posix():
+            return
+        for entry in snapshot["entries"]:
+            if entry.get("kind") not in ("directory", "dir"):
+                continue
+            rel = entry.get("path")
+            mode = _clean_mode(entry.get("mode"))
+            if not isinstance(rel, str) or mode is None:
+                continue
+            path = self._target_path(rel)
+            if _is_symlink(path) or not path.is_dir():
+                continue
+            try:
+                self._set_mode(path, int(mode), rel)
+            except SecurityActionsError:
+                pass
+
     def undo(self, undo_id: str, confirm: Any = False) -> Dict[str, Any]:
         """Restore a previous snapshot only after an explicit ``confirm=True``."""
         self._require_confirm(confirm, "undo a security action")
@@ -1531,6 +1549,7 @@ class SecurityActions:
             self._remove_snapshot(undo_id)
             summary = f"undid {action}: {result['detail']}"
             self._append_audit("undone", action, True, summary, undo_id)
+            self._reapply_saved_directory_modes(snapshot)
             return {
                 "ok": True,
                 "undo_id": undo_id,

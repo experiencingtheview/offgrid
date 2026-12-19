@@ -390,6 +390,8 @@ class SecurityActionsTests(unittest.TestCase):
         self.assertEqual(self._hub_bytes(), before_bytes)
         self.assertEqual(self._snapshot_files(actions), [])
         self.assertFalse(actions.audit_path.exists())
+        if os.name == "posix":
+            (self.root / ".offgrid/hub-access.json").chmod(0o644)
 
         result = actions.apply(
             "revoke_paired_device",
@@ -413,9 +415,6 @@ class SecurityActionsTests(unittest.TestCase):
         self.assertIsNone(after_store.validate_device_token(token, touch=False))
         pending = actions.pending_undos()
         self.assertEqual([row["undo_id"] for row in pending], [undo_id])
-        if os.name == "posix":
-            hub_path = self.root / ".offgrid/hub-access.json"
-            hub_path.chmod(0o644)
 
         undone = actions.undo(undo_id, confirm=True)
         if os.name == "posix":

@@ -431,7 +431,7 @@ class CodingWorkbench:
             try:
                 if is_link_like(path):
                     raise CodingWorkbenchError(
-                        "the workbench state path is a link or junction; remove it first"
+                        "the workbench state path is a symbolic link or junction; remove it first"
                     )
             except OSError:
                 raise CodingWorkbenchError("the workbench state path cannot be checked") from None
@@ -578,7 +578,7 @@ class CodingWorkbench:
             try:
                 if is_link_like(current):
                     raise CodingWorkbenchError(
-                        "links and junctions are not available in the coding workbench"
+                        "symbolic links and junctions are not available in the coding workbench"
                     )
             except OSError:
                 raise CodingWorkbenchError("the file path cannot be checked") from None
@@ -603,13 +603,13 @@ class CodingWorkbench:
         for part in relative_parent.parts:
             current = current / part
             if is_link_like(current):
-                raise CodingWorkbenchError("links and junctions are not available in the coding workbench")
+                raise CodingWorkbenchError("symbolic links and junctions are not available in the coding workbench")
         return path
 
     def _read_existing(self, rel: str) -> Optional[str]:
         path = self._target_path(rel)
         if is_link_like(path):
-            raise CodingWorkbenchError("links and junctions are not available in the coding workbench")
+            raise CodingWorkbenchError("symbolic links and junctions are not available in the coding workbench")
         if path.is_dir():
             raise CodingWorkbenchError(f"{rel} is a folder, not a file")
         if not path.exists():
@@ -1051,7 +1051,7 @@ class CodingWorkbench:
     def _atomic_write_text(self, rel: str, content: str) -> None:
         target = self._target_path(rel)
         if is_link_like(target):
-            raise CodingWorkbenchError("links and junctions are not available in the coding workbench")
+            raise CodingWorkbenchError("symbolic links and junctions are not available in the coding workbench")
         if target.is_dir():
             raise CodingWorkbenchError(f"{rel} is a folder, not a file")
         parent = target.parent
@@ -1322,7 +1322,7 @@ class CodingWorkbench:
         rel = self._relative_path(raw)
         path = self._target_path(rel)
         if is_link_like(path):
-            raise CodingWorkbenchError("links and junctions are not available for test checks")
+            raise CodingWorkbenchError("symbolic links and junctions are not available for test checks")
         if not path.exists():
             raise CodingWorkbenchError(f"test target does not exist: {rel}")
         if not (path.is_dir() or path.is_file()):
