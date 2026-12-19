@@ -51,8 +51,40 @@ require_termux() {
   fi
 }
 
+hub_https() {
+  case "${OFFGRID_HUB_HTTPS+x}" in
+    x)
+      case "$OFFGRID_HUB_HTTPS" in
+        1|true|TRUE|True|yes|YES|Yes|on|ON|On) return 0 ;;
+        *) return 1 ;;
+      esac
+      ;;
+  esac
+  if [ -f "$STATE_DIR/hub-https" ] && [ ! -L "$STATE_DIR/hub-https" ]; then
+    value=""
+    read -r value < "$STATE_DIR/hub-https" || value=""
+    if [ "$value" = "1" ]; then
+      return 0
+    fi
+  fi
+  return 1
+}
+
 healthy() {
   command -v python3 >/dev/null 2>&1 || return 1
+  if hub_https; then
+    python3 - "$PORT" <<'PY' >/dev/null 2>&1
+import ssl
+import sys
+import urllib.request
+
+context = ssl._create_unverified_context()
+urllib.request.urlopen(
+    "https://127.0.0.1:%s/health" % sys.argv[1], timeout=5, context=context
+).read(64)
+PY
+    return $?
+  fi
   python3 - "$PORT" <<'PY' >/dev/null 2>&1
 import sys
 import urllib.request
@@ -83,6 +115,14 @@ hub_running() {
   sh "$HUB" --status-code >/dev/null 2>&1
 }
 
+start_voice_helper() {
+  [ -f "$ROOT/scripts/termux_voice.sh" ] || return 0
+  case "${OFFGRID_HUB_VOICE_AUTOSTART:-1}" in
+    0|false|FALSE|False|no|NO|No|off|OFF|Off) return 0 ;;
+  esac
+  sh "$ROOT/scripts/termux_voice.sh" --start >/dev/null 2>&1 || true
+}
+
 start_hub() {
   [ -f "$HUB" ] || return 1
   mkdir -p "$STATE_DIR" 2>/dev/null || return 1
@@ -107,6 +147,7 @@ start_hub() {
       OFFGRID_HUB_STATE_DIR="$STATE_DIR" \
       nohup sh "$HUB" >> "$LOG" 2>&1 < /dev/null &
   fi
+  start_voice_helper
 }
 
 wait_healthy() {
@@ -130,7 +171,10 @@ check() {
   if hub_running; then
     running=1
   fi
-  if [ -s "$PAUSE_FILE" ] && [ "$running" = "1" ]; then
+  if [ -s "$PAUSE_FILE" ]; then
+    # The hub supervisor may also have exited while the battery guard was
+    # paused. A pause is not a crash: do not alert or restart until the hub
+    # starts again and clears the marker.
     record paused
     exit 0
   fi

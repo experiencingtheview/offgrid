@@ -333,13 +333,24 @@ Voice uses Chrome's speech recognition and speech synthesis by default. It may
 need a network connection and a speech service; a de-Googled Chrome without one
 shows that voice is unavailable. The typed chat works without either.
 
-For a local wake word and push-to-talk on the phone, install the helper and
-the small wake model with `sh scripts/termux_voice_setup.sh --install
---wake-model`, run `sh scripts/termux_voice.sh`, then tap **Local wake** in the
-Voice panel. Local wake listens for **“Hey OffGrid”** on the phone, starts a
-local recording when it hears the phrase, and sends the recording to the local
-speech model. Chrome speech remains the fallback for **Start listening**. See
-[WALL_PHONE.md](WALL_PHONE.md).
+For a local wake word, push-to-talk and local spoken replies on the phone,
+install the helper, the small wake model and the small reply voice:
+
+```console
+sh scripts/termux_voice_setup.sh --install --wake-model --tts-model
+```
+
+`--tts-model` downloads the pinned English Piper voice and its pronunciation
+lexicon and checks their SHA-256 before use. The hub starts the loopback voice
+helper with Studio when `scripts/termux_voice.sh` is present (set
+`OFFGRID_HUB_VOICE_AUTOSTART=0` to turn this off), or you can run
+`sh scripts/termux_voice.sh --start`, `--status` or `--stop` yourself. The
+helper serves local speech-to-text, wake and `POST /tts` WAV replies on
+`127.0.0.1:8100`. Studio plays local WAV replies when ready and shows a short
+note while falling back to browser speech. Tap **Local wake** in the Voice
+panel to listen for **“Hey OffGrid”**. Chrome speech remains the fallback for
+**Start listening**. See [WALL_PHONE.md](WALL_PHONE.md) and
+[TERMUX_FEATURES.md](TERMUX_FEATURES.md#3-local-spoken-replies).
 
 ## 4. Keep it running
 
@@ -385,14 +396,27 @@ from F-Droid and the matching package in Termux:
 pkg install termux-api
 ```
 
-If Termux:API is absent, the guard falls back to Android's
-`/sys/class/power_supply` files when the phone exposes them. A vendor build
-that puts them elsewhere can set `OFFGRID_POWER_SUPPLY_PATH` to that directory. If neither source
+If Termux:API is absent, fails or returns an unusable value, the guard falls
+back to Android's `/sys/class/power_supply` files when the phone exposes them.
+A vendor build that puts them elsewhere can set `OFFGRID_POWER_SUPPLY_PATH` to
+that directory. `probe` and `check` print a clear `termux-api fallback:` line
+when this happens so the failed primary source is visible. If neither source
 is readable, the hub warns once and keeps running without the guard rather
 than pretending a missing reading is healthy. If the battery source exposes no
 temperature sensor at all, the low-battery guard still works; a temperature
-that is present but empty, null or unreadable is treated as unsafe. `--status` shows the battery and
-whether the hub would pause. It also reports a pause already in progress.
+that is present but empty, null or unreadable is treated as unsafe.
+
+A pause, resume or unavailable guard posts a Termux notification with the
+reason when `termux-notification` is available. The last event is saved in
+`guard-events.json` in the private state folder and shown by `--status` as
+`last event: ...`; the watchdog treats a pause marker as paused, not a crash,
+and Studio shows the reason in its guard banner. Run
+`python3 scripts/termux_battery.py defaults --json` to print the shared guard
+defaults, rules and state file paths. See
+[TERMUX_FEATURES.md](TERMUX_FEATURES.md#8-visible-guard-pauses-and-chat-load-protection).
+
+`--status` shows the battery and whether the hub would pause. It also reports a
+pause already in progress.
 
 To check the real phone before you rely on the guard, run the read-only probe:
 
@@ -406,7 +430,8 @@ state, active policy, and guard decision (`ALLOW`, `WOULD PAUSE`, or
 `UNAVAILABLE`). If the hub has a pause marker, the probe reads it and applies
 the resume thresholds. Add `--paused` to test the resume thresholds by hand.
 If Termux:API is missing, fails or returns an unusable reading, the probe
-prints a note and names the `power_supply` source it used instead. The probe
+prints a `termux-api fallback:` note and names the `power_supply` source it
+used instead. The probe
 reads the same `OFFGRID_HUB_*` variables and `OFFGRID_POWER_SUPPLY_PATH` as the
 hub, so you can compare a threshold change before you start the hub:
 
@@ -599,13 +624,97 @@ sh scripts/termux_watchpet.sh --check
 sh scripts/termux_watchpet.sh --remove
 ```
 
+### Update from a signed release
+
+Put the release ZIP and its two detached files in one folder on the phone, for
+example `~/storage/downloads`:
+
+- `offgrid-portable.zip`
+- `offgrid-release.json`
+- `offgrid-release.json.sig`
+
+Then run the update from the current OffGrid folder:
+
+```console
+cd ~/offgrid-0.1.0
+sh scripts/termux_hub.sh --update ~/storage/downloads/offgrid-portable.zip
+```
+
+The update checks the signature with the release key built into OffGrid. It
+also checks the size and SHA-256 of the ZIP and every file in the install
+manifest before it stops the hub. A bad or modified ZIP is refused with no
+downtime. Use only a ZIP and release files from the same download; do not edit
+or rename the signature files.
+
+The update keeps the private state folder `$HOME/.offgrid`, the `models`
+folder, logs, runtimes, `config.json`, `MODEL.txt` and other top-level files and
+folders that are not part of the release. Files inside app folders from the
+release, such as `offgrid/`, `scripts/` and `docs/`, are replaced by the new
+release. It stops the old hub, puts the new app files in place, and starts the
+hub again in the background. It waits for Studio's `/health` check. The saved
+chat-only or full-team mode and the phone or fleet mode are used again. If you
+use a non-default port, local-only mode, battery settings, charge switch, state
+directory, key file, log file or session limits, set the same `OFFGRID_HUB_*`
+variables as for a normal start.
+
+If the battery guard pauses the new hub before Studio answers, the update is
+kept and the hub stays paused until the phone is safe. If the new hub fails to
+start, the update stops it, restores the previous app files and state, and
+starts the previous hub again. The command exits with a non-zero status. If the
+previous hub was stopped before the update, a failed update leaves it stopped.
+If an unexpected error prevents automatic rollback, the output prints the
+backup folder path; keep that folder and do not delete it. The update command
+needs `scripts/termux_update.py` in the release.
+
+Check the result with:
+
+```console
+sh scripts/termux_hub.sh --status
+```
+
+### Devices, HTTPS, shared chats, lock and backup
+
+The hub has more controls than one section can hold. The full commands and
+limits are in [TERMUX_FEATURES.md](TERMUX_FEATURES.md). Quick versions:
+
+- **Pair another device without the owner key:** open **Hub → Devices** in
+  Studio, or run `sh scripts/termux_hub.sh --pair "Kitchen tablet"`. List or
+  revoke devices with `--devices`, `--revoke <ID>` or `--revoke-all`.
+- **Optional HTTPS:** start with `sh scripts/termux_hub.sh --https` (also
+  `OFFGRID_HUB_HTTPS=1`). Studio prints the certificate SHA-256 fingerprint;
+  compare it in the browser warning. `OFFGRID_HUB_TLS_ADDRESS` chooses the
+  private IP on the certificate, and `OFFGRID_HUB_HTTPS=0` turns the saved mode
+  off. HTTPS is still LAN-only.
+- **Shared chats:** **Hub → Chats** lists chats saved on the hub, lets another
+  signed-in device continue one, and provides JSON export plus confirmed delete
+  paths for chats and memory.
+- **Wall lock:** **Hub → Wall lock** sets a quick PIN, auto-lock and a
+  full-screen lock overlay with access-key fallback. It does not sign out other
+  LAN devices.
+- **Encrypted backup:** `sh scripts/termux_hub.sh --backup FILE` saves chats,
+  settings, memory, peers, guides and battery settings in one encrypted file;
+  `--restore FILE` restores it on a new phone. Details and exclusions are in
+  [TERMUX_FEATURES.md](TERMUX_FEATURES.md#6-encrypted-backup-restore-and-phone-migration).
+- **Read-only self-test:** `sh scripts/termux_hub.sh --self-test` or
+  `python3 scripts/termux_selftest.py --json` prints a shareable report with no
+  keys or tokens.
+- **Phone peering:** `offgrid fleet add NAME URL [TOKEN] --mac MAC`,
+  `offgrid fleet wake NAME`, and `offgrid fleet --fleet doctor` wake a sleeping
+  PC and check firewall, token, model and a small chat. Peers reload live.
+- **Chat load guard:** chats run one at a time with a queue, cancel and a
+  cool-down after heavy jobs. See
+  [TERMUX_FEATURES.md](TERMUX_FEATURES.md#8-visible-guard-pauses-and-chat-load-protection).
+
 ## 5. Network and security boundaries
 
 - The hub listens on all interfaces (`0.0.0.0`) so other devices on the LAN can
   reach it. Studio refuses non-loopback clients unless an access key is set;
   the launcher always sets one.
-- The connection is HTTP, not HTTPS. The access key and session cookie are not
-  encrypted in transit. Use it only on a trusted private network.
+- The connection is HTTP by default, so the access key, session cookie and
+  chat text are not encrypted in transit. Use `--https` or
+  `OFFGRID_HUB_HTTPS=1` to serve Studio over a local self-signed certificate;
+  the browser shows a warning, and you compare the printed certificate
+  fingerprint. Plain HTTP is still for trusted private networks only.
 - Do not port-forward `8099` on your router and do not expose it through a
   tunnel. The hub is for the LAN, not the public internet.
 - Guest Wi-Fi and router "AP isolation" block device-to-device traffic. Use the
@@ -725,6 +834,12 @@ These are device checks, not things the desktop test suite can prove:
   on it, then repeat the long-running test.
 - [ ] If the Phone page is used, pair a second phone and verify the one-time
   code expires and the Studio key is not exposed there.
+- [ ] Run `python3 scripts/termux_selftest.py` and check every PASS/WARN/FAIL
+  line on the real device; share the report only after checking it has no
+  secrets. Also test `--backup` and `--restore` across two phones, HTTPS
+  certificate trust, wall PIN lock, local Piper replies, Wake-on-LAN and fleet
+  doctor as listed in
+  [TERMUX_FEATURES.md](TERMUX_FEATURES.md#what-still-needs-the-actual-phone).
 
 ## 8. Wall helpers and local voice
 
@@ -733,9 +848,12 @@ push-to-talk speech, the phone-only hub and the measurement and repair tools.
 For the short version:
 
 - `sh scripts/termux_wall.sh` opens, restarts or checks the wall setup.
-- `sh scripts/termux_voice.sh` runs the loopback local speech helper after
-  `sh scripts/termux_voice_setup.sh --install --wake-model` and a speech-model
-  download. The wake-model flag fetches the small English keyword spotter.
+- `sh scripts/termux_voice.sh --start` runs the loopback local speech helper
+  (or the hub starts it), after
+  `sh scripts/termux_voice_setup.sh --install --wake-model --tts-model` and a
+  speech-model download. The wake-model flag fetches the small English keyword
+  spotter; `--tts-model` fetches the checked local reply voice. Use `--status`
+  and `--stop` to check or stop it, and `--check-tts` to check reply speech.
 - `OFFGRID_HUB_LOCAL_ONLY=1 sh scripts/termux_hub.sh` binds Studio to
   `127.0.0.1` and skips the LAN address.
 - `python3 scripts/termux_bench.py` measures memory, battery, process RSS and
@@ -744,5 +862,12 @@ For the short version:
 
 **Local wake** listens for **“Hey OffGrid”** with the local keyword-spotting
 model and starts a local push-to-talk recording. **Local talk** records one
-message directly. Chrome's speech service remains the fallback for **Start
-listening**, and the typed chat works without either path.
+message directly. When the local reply voice is installed, replies play from
+local WAV audio; otherwise Studio shows a note and falls back to Chrome speech.
+Chrome's speech service remains the fallback for **Start listening**, and the
+typed chat works without either path. More detail is in
+[TERMUX_FEATURES.md](TERMUX_FEATURES.md).
+
+For one complete manual proof run on one real Android phone, follow
+[REAL_DEVICE_PROOF.md](REAL_DEVICE_PROOF.md). Start with
+`sh scripts/termux_real_check.sh` for a read-only summary that writes no files.

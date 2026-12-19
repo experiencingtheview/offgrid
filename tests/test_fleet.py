@@ -1,13 +1,17 @@
 """Peers on the LAN donate compute; the report says where the calls really ran."""
 
+import http.client
 import json
 import os
+import socket
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
 import urllib.error
 import urllib.request
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 from offgrid.config import Config
@@ -21,7 +25,8 @@ from offgrid.fleet import (
     _get,
     is_lan_url,
 )
-from offgrid.fleet_check import _is_lan_url, any_peer_awake
+from offgrid.fleet_check import any_peer_awake
+from offgrid.lan_http import LanAddress, _make_connection_class
 from offgrid.models import Message
 from offgrid.providers import LocalProvider
 from tests.fake_llm import serve, text
@@ -54,20 +59,6 @@ class LanAddressTests(unittest.TestCase):
         self.assertTrue(is_lan_url("http://127.0.0.1:8776"))
         self.assertTrue(is_lan_url("http://desk.local:8776"))
 
-    def test_the_fast_check_uses_the_same_lan_rule(self):
-        for url in (
-            "http://192.168.1.20:8776",
-            "http://10.0.0.5:8776",
-            "http://127.0.0.1:8776",
-            "http://desk.local:8776",
-            "http://8.8.8.8:8776",
-            "https://example.com",
-            "not a url",
-            "file://localhost/etc/passwd",
-            "http://169.254.169.254/latest/meta-data",
-        ):
-            self.assertEqual(_is_lan_url(url), is_lan_url(url), url)
-
     def test_public_addresses_are_refused(self):
         self.assertFalse(is_lan_url("http://8.8.8.8:8776"))
         self.assertFalse(is_lan_url("https://example.com"))
@@ -77,6 +68,114 @@ class LanAddressTests(unittest.TestCase):
         self.assertFalse(
             is_lan_url("http://[::ffff:169.254.169.254]/latest/meta-data")
         )
+        self.assertFalse(is_lan_url("http://0.0.0.0:8776"))
+        self.assertFalse(is_lan_url("http://255.255.255.255:8776"))
+        self.assertFalse(is_lan_url("http://224.0.0.1:8776"))
+
+    def test_dns_rebinding_cannot_switch_a_peer_connection(self):
+        seen_hosts = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802
+                seen_hosts.append(self.headers.get("Host"))
+                body = b'{"ok": true}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                return
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        lookups = []
+
+        def fake_getaddrinfo(host, port, *args, **kwargs):
+            lookups.append((host, port))
+            if len(lookups) > 1:
+                raise AssertionError("the connection resolved the host again")
+            return [
+                (
+                    socket.AF_INET,
+                    socket.SOCK_STREAM,
+                    socket.IPPROTO_TCP,
+                    "",
+                    ("127.0.0.1", port),
+                )
+            ]
+
+        url = f"http://desk.local:{server.server_port}/fleet/info"
+        with mock.patch("socket.getaddrinfo", side_effect=fake_getaddrinfo):
+            result = _get(url, timeout=2)
+        self.assertTrue(result["ok"])
+        self.assertEqual(lookups, [("desk.local", server.server_port)])
+        self.assertEqual(seen_hosts, [f"desk.local:{server.server_port}"])
+
+    def test_pinned_ipv6_loopback_peer_connection(self):
+        class IPv6HTTPServer(HTTPServer):
+            address_family = socket.AF_INET6
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802
+                body = b'{"ok": true}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                return
+
+        try:
+            server = IPv6HTTPServer(("::1", 0), Handler)
+        except OSError:
+            self.skipTest("IPv6 loopback is not available")
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        result = _get(f"http://[::1]:{server.server_port}/fleet/info", timeout=2)
+        self.assertTrue(result["ok"])
+
+    def test_pinned_https_keeps_the_original_server_hostname(self):
+        captured = {}
+
+        class FakeSocket:
+            def close(self):
+                return None
+
+        class FakeContext:
+            def wrap_socket(self, sock, server_hostname=None):
+                captured["socket"] = sock
+                captured["server_hostname"] = server_hostname
+                return sock
+
+        addresses = (
+            LanAddress(
+                socket.AF_INET,
+                socket.SOCK_STREAM,
+                socket.IPPROTO_TCP,
+                ("127.0.0.1", 443),
+            ),
+        )
+        connection_class = _make_connection_class(
+            http.client.HTTPSConnection, addresses, True
+        )
+        connection = connection_class("desk.local:443", timeout=2)
+        connection._context = FakeContext()
+        fake_socket = FakeSocket()
+        with mock.patch(
+            "offgrid.lan_http._connect_pinned", return_value=fake_socket
+        ):
+            connection.connect()
+        self.assertEqual(captured["server_hostname"], "desk.local")
+        self.assertIs(captured["socket"], fake_socket)
 
 
 class PeerTests(unittest.TestCase):

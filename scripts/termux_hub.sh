@@ -19,6 +19,7 @@ LAN_WATCH_PID=""
 FLEET_WATCH_PID=""
 CHAT_ONLY="${OFFGRID_HUB_CHAT_ONLY:-1}"
 FLEET="${OFFGRID_HUB_FLEET:-0}"
+UPDATE_HEALTH_TIMEOUT="${OFFGRID_HUB_UPDATE_TIMEOUT:-30}"
 FLEET_INTERVAL="${OFFGRID_HUB_FLEET_INTERVAL:-10}"
 FLEET_LAST_STATE=""
 LOCAL_ONLY="${OFFGRID_HUB_LOCAL_ONLY:-0}"
@@ -47,6 +48,16 @@ CHARGE_STATE_NOW=""
 CHARGE_LAST_STATE=""
 CHARGE_WARNED=0
 CHILD=""
+HUB_HTTPS=0
+HTTPS_ENV_SET=0
+case "${OFFGRID_HUB_HTTPS+x}" in
+  x) HTTPS_ENV_SET=1 ;;
+esac
+case "${OFFGRID_HUB_HTTPS:-0}" in
+  1|true|TRUE|True|yes|YES|Yes|on|ON|On) HUB_HTTPS=1 ;;
+esac
+GUARD_PAUSE_REASON=""
+GUARD_UNAVAILABLE_REASON=""
 umask 077
 
 say() {
@@ -156,7 +167,7 @@ EOF
 
 usage() {
   cat <<'EOF'
-Usage: sh scripts/termux_hub.sh [--status|--stop|--sign-out-all [--yes]|--stay-signed-in|--help]
+Usage: sh scripts/termux_hub.sh [--status|--stop|--https|--update <ZIP>|--sign-out-all [--yes]|--stay-signed-in|--self-test [ARGS]|--backup <FILE>|--restore <FILE>|--pair [LABEL]|--devices|--revoke <ID>|--revoke-all|--help]
 
 Run OffGrid on this phone as a keyed hub for the local network. By default the
 phone runs only the hub and the local AI: chat, with no coding team, tools,
@@ -170,14 +181,41 @@ disable battery optimization for Termux if Android stops it.
 
   --status   show whether the hub is running, where to reach it, the saved
              sign-in limits, and battery state
-  --stop     stop the hub, Studio and the model server it started
+  --stop     stop the hub, Studio, the local voice helper it started and the
+             model server it started
+  --https    start with local HTTPS. Also enabled by OFFGRID_HUB_HTTPS=1.
+             The browser shows a certificate warning; compare the SHA-256
+             fingerprint printed by Studio before you continue.
+  --update <ZIP>
+             check the signed release ZIP and the release manifest and signature
+             beside it, keep state and models, then restart the hub. The mode
+             saved in the state folder is restored. If the new hub does not
+             answer, the old files are put back and the old hub starts again.
+             The hub is started in the background after this command.
   --sign-out-all
-             stop the hub, sign out every device, and write a new access key.
+             stop the hub, revoke all paired devices and pending pairing
+             codes, sign out every device, and write a new access key.
              It first asks you to type "sign out all". Add --yes to skip the
              question in a script. Start the hub again after this.
   --stay-signed-in
              save ten-year sign-in limits in the private state folder and start
              the hub; later starts read them
+  --self-test [ARGS]
+             run the read-only phone self-test and print a shareable report
+             with no keys or tokens (extra arguments go to termux_selftest.py)
+  --backup <FILE>
+             save chats, settings, memory, peers, guides and battery settings
+             in one encrypted backup file (asks for a passphrase)
+  --restore <FILE>
+             stop a running hub, restore an encrypted backup into this folder
+             and the state folder, then start the hub again if it was running
+  --pair [LABEL]
+             create a short-lived pairing code for one LAN device
+  --devices  list paired devices without their tokens
+  --revoke <ID>
+             revoke one paired device by its ID; other sessions stay signed in
+  --revoke-all
+             revoke every paired device; access-key sessions stay signed in
   --help     show this help
 
 Environment:
@@ -201,9 +239,23 @@ Environment:
   OFFGRID_HUB_FLEET_INTERVAL
                          seconds between peer checks while the hub runs
                          (default 10)
+  OFFGRID_HUB_UPDATE_TIMEOUT
+                         seconds to wait for Studio health after --update
+                         (default 30)
   OFFGRID_HUB_LOCAL_ONLY
                          set to 1 to bind Studio to 127.0.0.1 and skip the
                          LAN address (default 0: listen on the local network)
+  OFFGRID_HUB_HTTPS     set to 1 (or true/yes/on) to serve Studio over local
+                         HTTPS with a private self-signed certificate. A start
+                         with --https saves this mode for later starts until
+                         it is set back to 0 (default 0)
+  OFFGRID_HUB_TLS_ADDRESS
+                         private LAN or loopback IP to put on the HTTPS
+                         certificate (default: this phone's LAN address)
+  OFFGRID_HUB_VOICE_AUTOSTART
+                         set to 0 to stop the hub from starting the local
+                         voice helper with Studio (default 1: start it when
+                         scripts/termux_voice.sh is present)
   OFFGRID_HUB_BATTERY_GUARD
                          set to 0 only to disable the battery/thermal guard
                          (default 1)
@@ -287,6 +339,16 @@ case "$STATE_DIR" in
     STATE_DIR="$ROOT/$STATE_DIR"
     ;;
 esac
+
+HTTPS_FILE="$STATE_DIR/hub-https"
+if [ "$HTTPS_ENV_SET" = "0" ] && [ -f "$HTTPS_FILE" ] && [ ! -L "$HTTPS_FILE" ]; then
+  saved_https=""
+  read -r saved_https < "$HTTPS_FILE" || saved_https=""
+  case "$saved_https" in
+    1) HUB_HTTPS=1 ;;
+    0) HUB_HTTPS=0 ;;
+  esac
+fi
 
 KEY_FILE="${OFFGRID_HUB_KEY_FILE:-$STATE_DIR/studio-key}"
 SESSION_FILE="$STATE_DIR/studio-sessions.json"
@@ -403,6 +465,10 @@ PY
 
 report_lan_url() {
   [ "${LOCAL_ONLY:-0}" = "1" ] && return 0
+  scheme=http
+  if [ "${HUB_HTTPS:-0}" = "1" ]; then
+    scheme=https
+  fi
   ip=$(lan_ip || true)
   if [ -z "$ip" ]; then
     if [ -n "$LAN_REPORTED_IP" ] || [ -n "$LAN_NOTIFIED_IP" ]; then
@@ -418,7 +484,7 @@ report_lan_url() {
       if timeout 10 termux-notification \
         --id offgrid-hub-lan \
         --title "OffGrid hub is on the phone only" \
-        --content "Turn on Wi-Fi to use the LAN URL from another device. Open http://127.0.0.1:$PORT on this phone." \
+        --content "Turn on Wi-Fi to use the LAN URL from another device. Open $scheme://127.0.0.1:$PORT on this phone." \
         >/dev/null 2>&1; then
         LAN_WARNED=1
       fi
@@ -430,14 +496,14 @@ report_lan_url() {
   if [ "$ip" != "$LAN_REPORTED_IP" ]; then
     LAN_REPORTED_IP="$ip"
     LAN_NOTIFIED_IP=""
-    say "LAN ready: http://$ip:$PORT"
+    say "LAN ready: $scheme://$ip:$PORT"
   fi
   if [ "$ip" != "$LAN_NOTIFIED_IP" ] &&
     command -v termux-notification >/dev/null 2>&1; then
     if timeout 10 termux-notification \
       --id offgrid-hub-lan \
       --title "OffGrid hub is ready" \
-      --content "Open http://$ip:$PORT from another device on this Wi-Fi." \
+      --content "Open $scheme://$ip:$PORT from another device on this Wi-Fi." \
       >/dev/null 2>&1; then
       LAN_NOTIFIED_IP="$ip"
     fi
@@ -504,16 +570,20 @@ watch_fleet() {
 }
 
 show_url() {
+  scheme=http
+  if [ "${HUB_HTTPS:-0}" = "1" ]; then
+    scheme=https
+  fi
   if [ "$LOCAL_ONLY" = "1" ]; then
-    say "  open: http://127.0.0.1:$PORT (this phone only)"
+    say "  open: $scheme://127.0.0.1:$PORT (this phone only)"
     say "  key:  $KEY_FILE"
     return 0
   fi
   ip=$(lan_ip || true)
   if [ -n "$ip" ]; then
-    say "  open: http://$ip:$PORT"
+    say "  open: $scheme://$ip:$PORT"
   else
-    say "  open: http://<this phone's Wi-Fi address>:$PORT"
+    say "  open: $scheme://<this phone's Wi-Fi address>:$PORT"
   fi
   say "  key:  $KEY_FILE"
 }
@@ -642,6 +712,19 @@ release_wakelock() {
 
 probe_studio() {
   command -v python3 >/dev/null 2>&1 || return 1
+  if [ "${HUB_HTTPS:-0}" = "1" ]; then
+    python3 - "$PORT" <<'PY' >/dev/null 2>&1
+import ssl
+import sys
+import urllib.request
+
+context = ssl._create_unverified_context()
+urllib.request.urlopen(
+    "https://127.0.0.1:%s/health" % sys.argv[1], timeout=2, context=context
+).read(64)
+PY
+    return $?
+  fi
   python3 - "$PORT" <<'PY' >/dev/null 2>&1
 import sys
 import urllib.request
@@ -660,23 +743,38 @@ studio_busy() {
   if [ ! -f "$KEY_FILE" ]; then
     return 2
   fi
+  studio_scheme=http
+  if [ "${HUB_HTTPS:-0}" = "1" ]; then
+    studio_scheme=https
+  elif [ -n "${STATE_DIR:-}" ] && [ -f "${STATE_DIR}/hub-https" ] && [ ! -L "${STATE_DIR}/hub-https" ]; then
+    saved_https=""
+    read -r saved_https < "${STATE_DIR}/hub-https" 2>/dev/null || saved_https=""
+    if [ "$saved_https" = "1" ]; then
+      studio_scheme=https
+    fi
+  fi
   busy_code='
 import json
 import sys
 import urllib.request
 
 port, path = sys.argv[1], sys.argv[2]
+scheme = sys.argv[3] if len(sys.argv) > 3 else "http"
 try:
     with open(path, encoding="utf-8") as handle:
         key = handle.read().strip()
 except OSError:
     raise SystemExit(2)
 request = urllib.request.Request(
-    "http://127.0.0.1:%s/slots" % port,
+    "%s://127.0.0.1:%s/slots" % (scheme, port),
     headers={"Authorization": "Bearer " + key},
 )
+kwargs = {}
+if scheme == "https":
+    import ssl
+    kwargs["context"] = ssl._create_unverified_context()
 try:
-    with urllib.request.urlopen(request, timeout=2) as response:
+    with urllib.request.urlopen(request, timeout=2, **kwargs) as response:
         data = json.load(response)
 except Exception:
     raise SystemExit(2)
@@ -686,9 +784,9 @@ busy = any(isinstance(item, dict) and item.get("is_processing") for item in data
 raise SystemExit(0 if busy else 1)
 '
   if command -v timeout >/dev/null 2>&1; then
-    timeout 5 python3 -c "$busy_code" "$PORT" "$KEY_FILE" >/dev/null 2>&1
+    timeout 5 python3 -c "$busy_code" "$PORT" "$KEY_FILE" "$studio_scheme" >/dev/null 2>&1
   else
-    python3 -c "$busy_code" "$PORT" "$KEY_FILE" >/dev/null 2>&1
+    python3 -c "$busy_code" "$PORT" "$KEY_FILE" "$studio_scheme" >/dev/null 2>&1
   fi
 }
 
@@ -818,6 +916,10 @@ charge_control() {
 
 charge_restore() {
   [ "$CHARGE_CONFIGURED" -eq 1 ] || return 0
+  if ! command -v python3 >/dev/null 2>&1; then
+    say "Warning: Python is missing; charger power was not restored."
+    return 0
+  fi
   result=$(python3 "$CHARGE_HELPER" restore \
     --config "$CHARGE_CONFIG_FILE" \
     --state "$CHARGE_STATE_FILE" --log "$CHARGE_LOG_FILE" 2>/dev/null) || true
@@ -900,7 +1002,8 @@ wait_for_safe() {
         fi
         BATTERY_WARNED=0
         BATTERY_LAST_REASON=""
-        rm -f "$PAUSE_FILE"
+        GUARD_UNAVAILABLE_REASON=""
+        guard_leave_pause
         return 0
         ;;
       10)
@@ -909,7 +1012,7 @@ wait_for_safe() {
           BATTERY_WARNED=1
           BATTERY_LAST_REASON="$BATTERY_REASON"
         fi
-        printf '%s\n' "$BATTERY_REASON" > "$PAUSE_FILE" 2>/dev/null || true
+        guard_enter_pause "$BATTERY_REASON"
         # Studio may have exited while its model was still loading.  A paused
         # hub must not leave that server running and draining the battery.
         model=$(live_pid "$MODEL_PID_FILE" || true)
@@ -920,6 +1023,7 @@ wait_for_safe() {
         ;;
       12)
         if [ -s "$PAUSE_FILE" ]; then
+          guard_unavailable "$BATTERY_REASON" "hub stays paused until a safe reading returns"
           if [ "$BATTERY_WARNED" -eq 0 ]; then
             say "Warning: battery guard unavailable while paused: $BATTERY_REASON"
             say "Keeping the hub paused until a safe reading returns."
@@ -927,6 +1031,7 @@ wait_for_safe() {
           fi
           sleep "$BATTERY_INTERVAL"
         else
+          guard_unavailable "$BATTERY_REASON" "hub keeps running without battery protection"
           if [ "$BATTERY_WARNED" -eq 0 ]; then
             say "Warning: battery guard unavailable: $BATTERY_REASON"
             say "The hub will keep running without battery protection."
@@ -967,6 +1072,197 @@ notify_charge() {
 clear_charge_notice() {
   command -v termux-notification-remove >/dev/null 2>&1 || return 0
   timeout 10 termux-notification-remove --id offgrid-hub-charge >/dev/null 2>&1 || true
+}
+
+notify_guard() {
+  title="${1:-OffGrid battery guard}"
+  message="${2:-}"
+  priority="${3:-high}"
+  [ -n "$message" ] || return 0
+  command -v termux-notification >/dev/null 2>&1 || return 0
+  timeout 10 termux-notification \
+    --id offgrid-hub-guard \
+    --title "$title" \
+    --content "$message" \
+    --priority "$priority" \
+    >/dev/null 2>&1 || true
+}
+
+record_guard_event() {
+  kind="${1:-}"
+  reason="${2:-}"
+  detail="${3:-}"
+  [ -n "$kind" ] || return 0
+  command -v python3 >/dev/null 2>&1 || return 0
+  PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}" python3 - \
+    "$STATE_DIR" "$kind" "$reason" "$detail" <<'PY' >/dev/null 2>&1 || true
+import json
+import os
+import re
+import sys
+import time
+from pathlib import Path
+
+state_dir, kind, reason, detail = sys.argv[1:5]
+
+
+def fallback():
+    """Keep the last-event file working if the package import is unavailable."""
+    try:
+        root = Path(state_dir)
+        os.makedirs(root, mode=0o700, exist_ok=True)
+        path = root / "guard-events.json"
+        events = []
+        if path.is_file():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                raw = data.get("events") if isinstance(data, dict) else data
+                if isinstance(raw, list):
+                    events = [item for item in raw if isinstance(item, dict)]
+            except Exception:
+                events = []
+
+        def clean(value, limit=240):
+            text = re.sub(r"[\x00-\x1f\x7f]+", " ", str(value or "")).strip()
+            return text[:limit]
+
+        events.append(
+            {
+                "kind": clean(kind, 40),
+                "reason": clean(reason),
+                "detail": clean(detail),
+                "source": "hub",
+                "at": time.time(),
+            }
+        )
+        tmp = path.with_name(path.name + ".tmp.%d" % os.getpid())
+        tmp.write_text(
+            json.dumps(
+                {"version": 1, "events": events[-50:]},
+                ensure_ascii=False,
+                indent=2,
+                sort_keys=True,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp, path)
+    except Exception:
+        pass
+
+
+try:
+    from offgrid.guard_events import GuardEventStore
+except Exception:
+    fallback()
+else:
+    try:
+        GuardEventStore(Path(state_dir)).record(
+            kind, reason=reason, detail=detail, source="hub"
+        )
+    except Exception:
+        fallback()
+PY
+}
+
+show_last_guard_event() {
+  last_line=""
+  if command -v python3 >/dev/null 2>&1; then
+    last_line=$(
+      PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}" python3 - "$STATE_DIR" <<'PY' 2>/dev/null || true
+import json
+import sys
+from pathlib import Path
+
+state_dir = Path(sys.argv[1])
+try:
+    from offgrid.guard_events import GuardEventStore
+
+    print(GuardEventStore(state_dir).format_last_line())
+except Exception:
+    try:
+        data = json.loads((state_dir / "guard-events.json").read_text(encoding="utf-8"))
+        events = data.get("events") if isinstance(data, dict) else data
+        event = events[-1] if isinstance(events, list) and events else None
+        if not isinstance(event, dict) or not event.get("kind"):
+            print("last event: none")
+        else:
+            detail = str(event.get("reason") or event.get("detail") or "")[:200]
+            line = "last event: " + str(event.get("kind"))
+            if detail:
+                line += " (" + detail + ")"
+            print(line)
+    except Exception:
+        print("last event: none")
+PY
+    )
+  fi
+  [ -n "$last_line" ] || last_line="last event: none"
+  say "  $last_line"
+}
+
+guard_enter_pause() {
+  reason="${1:-battery or temperature guard}"
+  already=0
+  if [ -s "$PAUSE_FILE" ]; then
+    already=1
+  fi
+  printf '%s\n' "$reason" > "$PAUSE_FILE" 2>/dev/null || true
+  if [ "$already" = "0" ]; then
+    record_guard_event paused "$reason" "hub paused" || true
+    notify_guard "OffGrid paused" "Battery guard paused the hub: $reason" high || true
+  fi
+  GUARD_PAUSE_REASON="$reason"
+}
+
+guard_leave_pause() {
+  was_paused=0
+  if [ -s "$PAUSE_FILE" ]; then
+    was_paused=1
+  fi
+  rm -f "$PAUSE_FILE"
+  GUARD_PAUSE_REASON=""
+  GUARD_UNAVAILABLE_REASON=""
+  if [ "$was_paused" = "1" ]; then
+    record_guard_event resumed "battery and temperature are safe again" "hub resumed" || true
+    notify_guard "OffGrid resumed" "Battery and temperature are safe again. OffGrid is resuming." normal || true
+  fi
+}
+
+guard_unavailable() {
+  reason="${1:-battery reading unavailable}"
+  detail="${2:-}"
+  if [ -n "${GUARD_UNAVAILABLE_REASON:-}" ] && [ "$reason" = "$GUARD_UNAVAILABLE_REASON" ]; then
+    return 0
+  fi
+  GUARD_UNAVAILABLE_REASON="$reason"
+  record_guard_event unavailable "$reason" "$detail" || true
+  notify_guard "OffGrid guard unavailable" "$reason. $detail" high || true
+}
+
+voice_autostart_enabled() {
+  case "${OFFGRID_HUB_VOICE_AUTOSTART:-1}" in
+    0|false|FALSE|False|no|NO|No|off|OFF|Off) return 1 ;;
+  esac
+  return 0
+}
+
+start_voice_helper() {
+  [ -f "$ROOT/scripts/termux_voice.sh" ] || return 0
+  voice_autostart_enabled || return 0
+  if ! sh "$ROOT/scripts/termux_voice.sh" --start >/dev/null 2>&1; then
+    say "Warning: local voice helper did not start; run: sh $ROOT/scripts/termux_voice.sh --start"
+  fi
+  return 0
+}
+
+stop_voice_helper() {
+  [ -f "$ROOT/scripts/termux_voice.sh" ] || return 0
+  sh "$ROOT/scripts/termux_voice.sh" --stop >/dev/null 2>&1 || true
 }
 
 charge_switch_ok() {
@@ -1026,7 +1322,7 @@ monitor_child() {
     fi
     charge_control
     if ! guard_disabled && [ "$BATTERY_CODE" -eq 10 ]; then
-      printf '%s\n' "$BATTERY_REASON" > "$PAUSE_FILE" 2>/dev/null || true
+      guard_enter_pause "$BATTERY_REASON"
       say "Battery guard pausing the hub: $BATTERY_REASON"
       current=$(live_pid "$CHILD_PID_FILE" || true)
       if [ "$current" = "$pid" ]; then
@@ -1038,12 +1334,22 @@ monitor_child() {
       [ -z "$model" ] || stop_pid "$model" "the model server"
       rm -f "$MODEL_PID_FILE"
       release_wakelock
+      stop_voice_helper
       say "Wake lock released while the hub is paused."
       return 0
     fi
-    if ! guard_disabled && [ "$BATTERY_CODE" -eq 12 ] && [ "$BATTERY_WARNED" -eq 0 ]; then
-      say "Warning: battery guard unavailable: $BATTERY_REASON"
-      BATTERY_WARNED=1
+    if ! guard_disabled && [ "$BATTERY_CODE" -eq 12 ]; then
+      if [ -s "$PAUSE_FILE" ]; then
+        guard_unavailable "$BATTERY_REASON" "hub stays paused until a safe reading returns"
+      else
+        guard_unavailable "$BATTERY_REASON" "hub keeps running without battery protection"
+      fi
+      if [ "$BATTERY_WARNED" -eq 0 ]; then
+        say "Warning: battery guard unavailable: $BATTERY_REASON"
+        BATTERY_WARNED=1
+      fi
+    else
+      GUARD_UNAVAILABLE_REASON=""
     fi
     handle_charge_notice
   done
@@ -1066,6 +1372,7 @@ stop_all() {
     [ -z "$child" ] || stop_pid "$child" "Studio"
     [ -z "$model" ] || stop_pid "$model" "the model server"
   fi
+  stop_voice_helper
   charge_restore
   rm -f "$SUPERVISOR_PID_FILE" "$CHILD_PID_FILE" "$MODEL_PID_FILE" \
     "$FLEET_START_PID_FILE" "$FLEET_WATCH_PID_FILE" "$PAUSE_FILE"
@@ -1226,9 +1533,53 @@ confirm_sign_out() {
   say "Confirmed."
 }
 
+remove_hub_access_file() {
+  access_dir="$ROOT/.offgrid"
+  access_file="$access_dir/hub-access.json"
+  if [ -L "$access_dir" ]; then
+    say "Warning: $access_dir is a symlink; refusing to follow it. Paired devices cannot sign in from this folder."
+    return 1
+  fi
+  if [ -L "$access_file" ]; then
+    rm -f "$access_file" || {
+      say "Warning: could not remove the hub access link: $access_file"
+      return 1
+    }
+    return 0
+  fi
+  if [ -e "$access_file" ] && [ ! -f "$access_file" ]; then
+    say "Warning: hub access path is not a regular file: $access_file"
+    return 1
+  fi
+  if [ -e "$access_file" ]; then
+    rm -f "$access_file" || {
+      say "Warning: could not remove the saved hub access: $access_file"
+      return 1
+    }
+  fi
+  return 0
+}
+
+revoke_paired_access() {
+  pair_helper="$ROOT/scripts/termux_pair.py"
+  pair_ok=0
+  if command -v python3 >/dev/null 2>&1 && [ -f "$pair_helper" ]; then
+    if python3 "$pair_helper" --root "$ROOT" revoke-all >/dev/null 2>&1 &&
+      python3 "$pair_helper" --root "$ROOT" clear-codes >/dev/null 2>&1; then
+      pair_ok=1
+    fi
+  fi
+  if [ "$pair_ok" -ne 1 ]; then
+    say "Warning: could not revoke paired devices with the pairing helper; removing the saved hub access instead."
+  fi
+  if ! remove_hub_access_file; then
+    say "Warning: remove or rename $ROOT/.offgrid/hub-access.json by hand before starting the hub."
+  fi
+  return 0
+}
+
 sign_out_all() {
   confirm_sign_out
-  command -v python3 >/dev/null 2>&1 || die "Python is missing; run 'sh scripts/termux_setup.sh' first."
   stop_all
   release_wakelock
   waited=0
@@ -1245,10 +1596,347 @@ sign_out_all() {
   rm -f "$SESSION_FILE" || die "could not remove the saved sign-ins: $SESSION_FILE"
   mkdir -p "$STATE_DIR" "$(dirname "$KEY_FILE")" 2>/dev/null || die "could not create the state directory: $STATE_DIR"
   chmod 700 "$STATE_DIR" 2>/dev/null || die "could not make the state directory private: $STATE_DIR"
-  rotate_access_key
+  revoke_paired_access
+  if command -v python3 >/dev/null 2>&1; then
+    rotate_access_key
+    say "New access key file: $KEY_FILE"
+  else
+    check_key_path
+    rm -f "$KEY_FILE" || die "could not remove the old access key: $KEY_FILE"
+    say "Python is missing; removed the old access key. The next start creates a new key."
+  fi
   say "Signed out every device."
-  say "New access key file: $KEY_FILE"
   say "Start the hub again: sh $0"
+}
+
+# The update helper verifies, stages, swaps and restores files. The shell keeps
+# the hub lifecycle: it stops the old hub only after staging succeeds, starts
+# the new hub, and starts the previous hub again after a rollback.
+update_cleanup_workspace() {
+  [ -n "${UPDATE_WORKSPACE:-}" ] || return 0
+  [ "${UPDATE_KEEP_WORKSPACE:-0}" = "0" ] || return 0
+  update_parent=$(dirname "$UPDATE_WORKSPACE")
+  update_base=$(basename "$UPDATE_WORKSPACE")
+  [ "$update_parent" = "$(dirname "$ROOT")" ] || return 0
+  case "$update_base" in
+    .offgrid-update.*) rm -rf -- "$UPDATE_WORKSPACE" 2>/dev/null || true ;;
+  esac
+}
+
+update_start_hub() {
+  mkdir -p "$STATE_DIR" "$(dirname "$LOG")" 2>/dev/null || return 1
+  chmod 700 "$STATE_DIR" 2>/dev/null || true
+  touch "$LOG" 2>/dev/null || return 1
+  chmod 600 "$LOG" 2>/dev/null || true
+  if command -v nohup >/dev/null 2>&1; then
+    if command -v setsid >/dev/null 2>&1; then
+      setsid nohup sh "$ROOT/scripts/termux_hub.sh" >>"$LOG" 2>&1 </dev/null &
+    else
+      nohup sh "$ROOT/scripts/termux_hub.sh" >>"$LOG" 2>&1 </dev/null &
+    fi
+  else
+    sh "$ROOT/scripts/termux_hub.sh" >>"$LOG" 2>&1 </dev/null &
+  fi
+  UPDATE_STARTED_PID=$!
+  return 0
+}
+
+update_wait_health() {
+  update_limit="${1:-$UPDATE_HEALTH_TIMEOUT}"
+  update_waited=0
+  while [ "$update_waited" -lt "$update_limit" ]; do
+    sleep 1
+    update_waited=$((update_waited + 1))
+    status_pids
+    if [ -n "$STATUS_SUPERVISOR" ] && [ -s "$PAUSE_FILE" ]; then
+      UPDATE_PAUSED=1
+      return 0
+    fi
+    if [ -n "$STATUS_SUPERVISOR" ] && probe_studio; then
+      return 0
+    fi
+    if [ "$update_waited" -ge 3 ] && [ -z "$STATUS_SUPERVISOR" ]; then
+      if [ -z "${UPDATE_STARTED_PID:-}" ] || ! pid_alive "$UPDATE_STARTED_PID"; then
+        return 1
+      fi
+    fi
+  done
+  return 1
+}
+
+update_stop_started_hub() {
+  stop_all || true
+  update_tries=0
+  while [ "$update_tries" -lt 5 ]; do
+    if [ -n "${UPDATE_STARTED_PID:-}" ] && pid_alive "$UPDATE_STARTED_PID"; then
+      stop_pid "$UPDATE_STARTED_PID" "the updated hub"
+    fi
+    status_pids
+    if [ -z "$STATUS_SUPERVISOR$STATUS_CHILD$STATUS_MODEL$STATUS_WATCH" ]; then
+      return 0
+    fi
+    stop_all || true
+    update_tries=$((update_tries + 1))
+    sleep 1
+  done
+  return 0
+}
+
+update_wait_down() {
+  update_waited=0
+  while probe_studio && [ "$update_waited" -lt 5 ]; do
+    sleep 1
+    update_waited=$((update_waited + 1))
+  done
+  if probe_studio; then
+    return 1
+  fi
+  update_waited=0
+  while [ "$update_waited" -lt 5 ]; do
+    status_pids
+    if [ -z "$STATUS_SUPERVISOR$STATUS_CHILD$STATUS_MODEL$STATUS_WATCH" ]; then
+      return 0
+    fi
+    sleep 1
+    update_waited=$((update_waited + 1))
+  done
+  status_pids
+  [ -z "$STATUS_SUPERVISOR$STATUS_CHILD$STATUS_MODEL$STATUS_WATCH" ]
+}
+
+update_restart_previous() {
+  if update_start_hub && update_wait_health; then
+    say "The previous hub is running again."
+  else
+    say "The previous hub did not answer after rollback. Start it manually: sh $ROOT/scripts/termux_hub.sh"
+  fi
+}
+
+update_run_rollback() {
+  update_old_helper="$UPDATE_WORKSPACE/previous/scripts/termux_update.py"
+  if [ -f "$update_old_helper" ] && [ ! -L "$update_old_helper" ]; then
+    if python3 "$update_old_helper" rollback \
+      --root "$ROOT" --workspace "$UPDATE_WORKSPACE"; then
+      return 0
+    fi
+    say "The previous update helper could not finish rollback; trying the installed helper."
+  fi
+  [ -f "$ROOT/scripts/termux_update.py" ] || return 1
+  python3 "$ROOT/scripts/termux_update.py" rollback \
+    --root "$ROOT" --workspace "$UPDATE_WORKSPACE"
+}
+
+# One preflight for both a normal start and an update restart, so an update
+# never stops a healthy hub for settings that the new hub cannot start with.
+validate_startup_settings() {
+  if [ -z "${TERMUX_VERSION:-}" ] && [ "${PREFIX:-}" != *com.termux* ]; then
+    die "run this inside Termux on Android, not in a desktop terminal."
+  fi
+  command -v python3 >/dev/null 2>&1 || die "Python is missing; run 'sh scripts/termux_setup.sh' first."
+  [ -f "$ROOT/OffGrid.sh" ] || die "OffGrid.sh is missing; extract the whole OffGrid folder."
+  [ -f "$BATTERY_HELPER" ] || die "battery helper is missing: $BATTERY_HELPER"
+  case "$PORT" in
+    ''|*[!0-9]*) die "OFFGRID_HUB_PORT must be a number." ;;
+  esac
+  if [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then
+    die "OFFGRID_HUB_PORT must be between 1 and 65535."
+  fi
+  if [ -L "$SESSION_LIMITS_FILE" ]; then
+    die "session limits file is a symlink; remove it: $SESSION_LIMITS_FILE"
+  fi
+  if [ -e "$SESSION_LIMITS_FILE" ] && [ ! -f "$SESSION_LIMITS_FILE" ]; then
+    die "session limits path is not a regular file: $SESSION_LIMITS_FILE"
+  fi
+  if [ -f "$SESSION_LIMITS_FILE" ] && read_saved_limits; then
+    [ -n "$SESSION_IDLE_SECONDS" ] || SESSION_IDLE_SECONDS="$SAVED_IDLE"
+    [ -n "$SESSION_TTL_SECONDS" ] || SESSION_TTL_SECONDS="$SAVED_TTL"
+  fi
+  SESSION_IDLE_SECONDS="${SESSION_IDLE_SECONDS:-604800}"
+  SESSION_TTL_SECONDS="${SESSION_TTL_SECONDS:-2592000}"
+  case "$SESSION_IDLE_SECONDS" in
+    ''|*[!0-9]*) die "OFFGRID_HUB_SESSION_IDLE_SECONDS must be a positive whole number." ;;
+  esac
+  case "$SESSION_TTL_SECONDS" in
+    ''|*[!0-9]*) die "OFFGRID_HUB_SESSION_TTL_SECONDS must be a positive whole number." ;;
+  esac
+  if [ "$SESSION_IDLE_SECONDS" -lt 1 ]; then
+    die "OFFGRID_HUB_SESSION_IDLE_SECONDS must be a positive whole number."
+  fi
+  if [ "$SESSION_TTL_SECONDS" -lt "$SESSION_IDLE_SECONDS" ]; then
+    die "OFFGRID_HUB_SESSION_TTL_SECONDS must be at least the idle seconds."
+  fi
+  case "$CHAT_ONLY" in
+    0|1) ;;
+    *) die "OFFGRID_HUB_CHAT_ONLY must be 0 or 1." ;;
+  esac
+  case "$FLEET" in
+    0|1) ;;
+    *) die "OFFGRID_HUB_FLEET must be 0 or 1." ;;
+  esac
+  case "$FLEET_INTERVAL" in
+    ''|*[!0-9]*) die "OFFGRID_HUB_FLEET_INTERVAL must be a positive whole number." ;;
+  esac
+  if [ "$FLEET_INTERVAL" -lt 1 ]; then
+    die "OFFGRID_HUB_FLEET_INTERVAL must be a positive whole number."
+  fi
+  if ! battery_error=$(python3 "$BATTERY_HELPER" validate \
+    "$BATTERY_GUARD" "$BATTERY_MIN" "$BATTERY_RESUME" "$BATTERY_MAX" \
+    "$BATTERY_MAX_TEMP" "$BATTERY_RESUME_TEMP" "$BATTERY_INTERVAL" 2>&1); then
+    die "${battery_error:-invalid battery settings}"
+  fi
+  for file in "$MODE_FILE" "$FLEET_MODE_FILE"; do
+    if [ -L "$file" ]; then
+      die "hub mode file is a symlink; remove it: $file"
+    fi
+  done
+}
+
+run_update() {
+  update_zip="$1"
+  [ -f "$ROOT/scripts/termux_update.py" ] || die "update helper is missing: $ROOT/scripts/termux_update.py"
+  case "$UPDATE_HEALTH_TIMEOUT" in
+    ''|*[!0-9]*) die "OFFGRID_HUB_UPDATE_TIMEOUT must be a positive whole number." ;;
+  esac
+  if [ "$UPDATE_HEALTH_TIMEOUT" -lt 1 ]; then
+    die "OFFGRID_HUB_UPDATE_TIMEOUT must be a positive whole number."
+  fi
+  validate_startup_settings
+
+  # Keep the saved chat-only and fleet modes unless the caller gave explicit
+  # environment values for this start. The background hub inherits these.
+  saved_mode=""
+  saved_fleet=""
+  if [ -f "$MODE_FILE" ] && [ ! -L "$MODE_FILE" ]; then
+    read -r saved_mode < "$MODE_FILE" || saved_mode=""
+  fi
+  if [ -f "$FLEET_MODE_FILE" ] && [ ! -L "$FLEET_MODE_FILE" ]; then
+    read -r saved_fleet < "$FLEET_MODE_FILE" || saved_fleet=""
+  fi
+  if [ -z "${OFFGRID_HUB_CHAT_ONLY:-}" ]; then
+    case "$saved_mode" in
+      chat-only) export OFFGRID_HUB_CHAT_ONLY=1 ;;
+      full-team) export OFFGRID_HUB_CHAT_ONLY=0 ;;
+    esac
+  fi
+  if [ -z "${OFFGRID_HUB_FLEET:-}" ]; then
+    case "$saved_fleet" in
+      fleet) export OFFGRID_HUB_FLEET=1 ;;
+      phone) export OFFGRID_HUB_FLEET=0 ;;
+    esac
+  fi
+
+  UPDATE_WORKSPACE=""
+  UPDATE_KEEP_WORKSPACE=0
+  UPDATE_STARTED_PID=""
+  UPDATE_PAUSED=0
+  trap update_cleanup_workspace EXIT
+  workspace="$(dirname "$ROOT")/.offgrid-update.$$"
+  update_suffix=1
+  while [ -e "$workspace" ] || [ -L "$workspace" ]; do
+    workspace="$(dirname "$ROOT")/.offgrid-update.$$-$update_suffix"
+    update_suffix=$((update_suffix + 1))
+  done
+  UPDATE_WORKSPACE="$workspace"
+  # Leave the app folder before the helper swaps it so no process keeps the
+  # old folder as its working directory.
+  cd "$(dirname "$ROOT")" 2>/dev/null || true
+
+  say "Checking the signed release ZIP..."
+  if ! python3 "$ROOT/scripts/termux_update.py" stage \
+    --root "$ROOT" --zip "$update_zip" --workspace "$workspace"; then
+    say "Update cancelled. The hub was not stopped and nothing changed."
+    exit 1
+  fi
+
+  WAS_RUNNING=0
+  status_pids
+  if [ -n "$STATUS_SUPERVISOR$STATUS_CHILD$STATUS_MODEL$STATUS_WATCH" ]; then
+    WAS_RUNNING=1
+  fi
+  if [ "$WAS_RUNNING" = "1" ]; then
+    say "Stopping the hub for the update..."
+    stop_all
+    release_wakelock
+    if ! update_wait_down; then
+      say "Update cancelled: the hub is still using port $PORT. Nothing was replaced."
+      if ! probe_studio; then
+        status_pids
+        if [ -z "$STATUS_SUPERVISOR$STATUS_CHILD$STATUS_MODEL$STATUS_WATCH" ]; then
+          update_start_hub || true
+          update_wait_health || true
+        fi
+      fi
+      exit 1
+    fi
+  elif probe_studio; then
+    say "Update cancelled: Studio already answers on port $PORT. Stop it before updating."
+    exit 1
+  fi
+
+  UPDATE_KEEP_WORKSPACE=1
+  say "Installing the verified release..."
+  if ! python3 "$ROOT/scripts/termux_update.py" activate \
+    --root "$ROOT" --workspace "$workspace"; then
+    cd "$ROOT" 2>/dev/null || true
+    if update_run_rollback >/dev/null 2>&1; then
+      UPDATE_KEEP_WORKSPACE=0
+      cd "$ROOT" 2>/dev/null || true
+      say "Update failed; the previous files are restored."
+      if [ "$WAS_RUNNING" = "1" ]; then
+        update_restart_previous
+      fi
+    else
+      say "Update failed and automatic rollback did not finish."
+      say "The previous files are kept in: $workspace"
+      say "Do not delete that folder. Check the error above."
+    fi
+    exit 1
+  fi
+  cd "$ROOT" 2>/dev/null || true
+
+  say "Starting the updated hub..."
+  update_failed=0
+  if ! update_start_hub; then
+    say "Could not start the updated hub; rolling back..."
+    update_failed=1
+  elif ! update_wait_health; then
+    say "The updated hub did not become healthy; rolling back..."
+    update_failed=1
+  fi
+  if [ "$update_failed" = "1" ]; then
+    update_stop_started_hub
+    release_wakelock
+    update_wait_down || true
+    if ! update_run_rollback; then
+      say "Rollback failed. The previous files are kept in: $workspace"
+      say "Do not delete that folder. Check the error above."
+      exit 1
+    fi
+    UPDATE_KEEP_WORKSPACE=0
+    cd "$ROOT" 2>/dev/null || true
+    say "The previous version was restored."
+    if [ "$WAS_RUNNING" = "1" ]; then
+      update_restart_previous
+    else
+      say "The hub was not running before the update, so it is left stopped."
+    fi
+    exit 1
+  fi
+
+  if ! python3 "$ROOT/scripts/termux_update.py" commit \
+    --root "$ROOT" --workspace "$workspace"; then
+    UPDATE_KEEP_WORKSPACE=1
+    say "Warning: the update is running, but the backup could not be removed from: $workspace"
+  else
+    UPDATE_KEEP_WORKSPACE=0
+  fi
+  if [ "$UPDATE_PAUSED" = "1" ]; then
+    say "OffGrid updated. The battery guard has paused the hub until the phone is safe."
+  else
+    say "OffGrid updated and running."
+  fi
+  say "Check: sh scripts/termux_hub.sh --status"
+  exit 0
 }
 
 # Read-only queries must not run setup or print setup warnings.
@@ -1267,13 +1955,145 @@ case "${1:-}" in
       exit 1
     fi
     ;;
+  --self-test)
+    shift
+    command -v python3 >/dev/null 2>&1 || die "Python is missing; run 'sh scripts/termux_setup.sh' first."
+    [ -f "$ROOT/scripts/termux_selftest.py" ] || die "self-test helper is missing: $ROOT/scripts/termux_selftest.py"
+    exec python3 "$ROOT/scripts/termux_selftest.py" --root "$ROOT" --port "$PORT" "$@"
+    ;;
+  --pair)
+    shift
+    [ "$#" -le 1 ] || die "usage: sh scripts/termux_hub.sh --pair [LABEL]"
+    command -v python3 >/dev/null 2>&1 || die "Python is missing; run 'sh scripts/termux_setup.sh' first."
+    [ -f "$ROOT/scripts/termux_pair.py" ] || die "pairing helper is missing: $ROOT/scripts/termux_pair.py"
+    if [ "$#" -eq 1 ]; then
+      [ -n "${1:-}" ] || die "usage: sh scripts/termux_hub.sh --pair [LABEL]"
+      exec python3 "$ROOT/scripts/termux_pair.py" --root "$ROOT" create --label "$1"
+    fi
+    exec python3 "$ROOT/scripts/termux_pair.py" --root "$ROOT" create
+    ;;
+  --devices)
+    [ "$#" -eq 1 ] || die "usage: sh scripts/termux_hub.sh --devices"
+    command -v python3 >/dev/null 2>&1 || die "Python is missing; run 'sh scripts/termux_setup.sh' first."
+    [ -f "$ROOT/scripts/termux_pair.py" ] || die "pairing helper is missing: $ROOT/scripts/termux_pair.py"
+    exec python3 "$ROOT/scripts/termux_pair.py" --root "$ROOT" devices
+    ;;
+  --revoke)
+    [ "$#" -eq 2 ] || die "usage: sh scripts/termux_hub.sh --revoke <DEVICE_ID>"
+    [ -n "${2:-}" ] || die "usage: sh scripts/termux_hub.sh --revoke <DEVICE_ID>"
+    command -v python3 >/dev/null 2>&1 || die "Python is missing; run 'sh scripts/termux_setup.sh' first."
+    [ -f "$ROOT/scripts/termux_pair.py" ] || die "pairing helper is missing: $ROOT/scripts/termux_pair.py"
+    revoke_id="$2"
+    exec python3 "$ROOT/scripts/termux_pair.py" --root "$ROOT" revoke "$revoke_id"
+    ;;
+  --revoke-all)
+    [ "$#" -eq 1 ] || die "usage: sh scripts/termux_hub.sh --revoke-all"
+    command -v python3 >/dev/null 2>&1 || die "Python is missing; run 'sh scripts/termux_setup.sh' first."
+    [ -f "$ROOT/scripts/termux_pair.py" ] || die "pairing helper is missing: $ROOT/scripts/termux_pair.py"
+    exec python3 "$ROOT/scripts/termux_pair.py" --root "$ROOT" revoke-all
+    ;;
+  --backup)
+    [ "$#" -eq 2 ] || die "usage: sh scripts/termux_hub.sh --backup <FILE>"
+    [ -n "${2:-}" ] || die "usage: sh scripts/termux_hub.sh --backup <FILE>"
+    command -v python3 >/dev/null 2>&1 || die "Python is missing; run 'sh scripts/termux_setup.sh' first."
+    [ -f "$ROOT/scripts/termux_backup.py" ] || die "backup helper is missing: $ROOT/scripts/termux_backup.py"
+    backup_file="$2"
+    exec python3 "$ROOT/scripts/termux_backup.py" backup \
+      --root "$ROOT" --state-dir "$STATE_DIR" --out "$backup_file"
+    ;;
+  --restore)
+    [ "$#" -eq 2 ] || die "usage: sh scripts/termux_hub.sh --restore <FILE>"
+    [ -n "${2:-}" ] || die "usage: sh scripts/termux_hub.sh --restore <FILE>"
+    command -v python3 >/dev/null 2>&1 || die "Python is missing; run 'sh scripts/termux_setup.sh' first."
+    [ -f "$ROOT/scripts/termux_backup.py" ] || die "backup helper is missing: $ROOT/scripts/termux_backup.py"
+    restore_file="$2"
+    configure_charge
+    restore_was_running=0
+    status_pids
+    if [ -n "$STATUS_SUPERVISOR$STATUS_CHILD$STATUS_MODEL$STATUS_WATCH" ]; then
+      restore_was_running=1
+      say "Stopping the hub for restore..."
+      stop_all
+      release_wakelock
+      restore_waited=0
+      while probe_studio && [ "$restore_waited" -lt 5 ]; do
+        sleep 1
+        restore_waited=$((restore_waited + 1))
+      done
+      if probe_studio; then
+        say "Restore cancelled: Studio still answers on 127.0.0.1:$PORT."
+        if update_start_hub; then
+          update_wait_health || true
+        fi
+        exit 1
+      fi
+    elif probe_studio; then
+      die "Studio already answers on port $PORT. Stop it before restoring."
+    fi
+    restore_code=0
+    python3 "$ROOT/scripts/termux_backup.py" restore "$restore_file" \
+      --root "$ROOT" --state-dir "$STATE_DIR" --replace || restore_code=$?
+    if [ "$restore_code" -ne 0 ]; then
+      say "Restore failed. Check the error above."
+      if [ "$restore_was_running" = "1" ]; then
+        if update_start_hub && update_wait_health; then
+          say "The previous hub is running again."
+        else
+          say "The hub did not restart. Start it manually: sh $ROOT/scripts/termux_hub.sh"
+        fi
+      fi
+      exit "$restore_code"
+    fi
+    say "Encrypted backup restored."
+    if [ "$restore_was_running" = "1" ]; then
+      if [ -z "${OFFGRID_HUB_CHAT_ONLY:-}" ] && [ -f "$MODE_FILE" ] && [ ! -L "$MODE_FILE" ]; then
+        restored_mode=""
+        read -r restored_mode < "$MODE_FILE" || restored_mode=""
+        case "$restored_mode" in
+          chat-only) export OFFGRID_HUB_CHAT_ONLY=1 ;;
+          full-team) export OFFGRID_HUB_CHAT_ONLY=0 ;;
+        esac
+      fi
+      if [ -z "${OFFGRID_HUB_FLEET:-}" ] && [ -f "$FLEET_MODE_FILE" ] && [ ! -L "$FLEET_MODE_FILE" ]; then
+        restored_fleet=""
+        read -r restored_fleet < "$FLEET_MODE_FILE" || restored_fleet=""
+        case "$restored_fleet" in
+          fleet) export OFFGRID_HUB_FLEET=1 ;;
+          phone) export OFFGRID_HUB_FLEET=0 ;;
+        esac
+      fi
+      if update_start_hub && update_wait_health; then
+        say "The hub is running again."
+      else
+        say "Restore finished, but the hub did not answer. Start it manually: sh $ROOT/scripts/termux_hub.sh"
+      fi
+    else
+      say "The hub was not running. Start it again with: sh $ROOT/scripts/termux_hub.sh"
+    fi
+    exit 0
+    ;;
 esac
 
 configure_charge
 
 case "${1:-}" in
+  --https)
+    HUB_HTTPS=1
+    shift
+    if [ "${1:-}" = "--stay-signed-in" ]; then
+      STAY_SIGNED_IN=1
+      shift
+    fi
+    [ "$#" -eq 0 ] || die "unknown option: $1 (try --help)"
+    ;;
   --stay-signed-in)
     STAY_SIGNED_IN=1
+    shift
+    if [ "${1:-}" = "--https" ]; then
+      HUB_HTTPS=1
+      shift
+    fi
+    [ "$#" -eq 0 ] || die "unknown option: $1 (try --help)"
     ;;
   --status)
     status_pids
@@ -1301,6 +2121,7 @@ case "${1:-}" in
       say "OffGrid hub is not running."
       battery_summary
     fi
+    show_last_guard_event
     show_session_limits
     exit 0
     ;;
@@ -1308,6 +2129,11 @@ case "${1:-}" in
     stop_all
     release_wakelock
     exit 0
+    ;;
+  --update)
+    [ "$#" -eq 2 ] || die "usage: sh scripts/termux_hub.sh --update <release.zip>"
+    [ -n "${2:-}" ] || die "usage: sh scripts/termux_hub.sh --update <release.zip>"
+    run_update "$2"
     ;;
   --sign-out-all)
     SIGN_OUT_ALL_YES=0
@@ -1332,72 +2158,7 @@ if [ "$STAY_SIGNED_IN" = "1" ]; then
   SESSION_TTL_SECONDS="$LONG_SESSION_SECONDS"
 fi
 
-if [ -z "${TERMUX_VERSION:-}" ] && [ "${PREFIX:-}" != *com.termux* ]; then
-  die "run this inside Termux on Android, not in a desktop terminal."
-fi
-
-command -v python3 >/dev/null 2>&1 || die "Python is missing; run 'sh scripts/termux_setup.sh' first."
-[ -f "$ROOT/OffGrid.sh" ] || die "OffGrid.sh is missing; extract the whole OffGrid folder."
-[ -f "$BATTERY_HELPER" ] || die "battery helper is missing: $BATTERY_HELPER"
-
-case "$PORT" in
-  ''|*[!0-9]*)
-    die "OFFGRID_HUB_PORT must be a number."
-    ;;
-esac
-if [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then
-  die "OFFGRID_HUB_PORT must be between 1 and 65535."
-fi
-
-if [ -L "$SESSION_LIMITS_FILE" ]; then
-  die "session limits file is a symlink; remove it: $SESSION_LIMITS_FILE"
-fi
-if [ -e "$SESSION_LIMITS_FILE" ] && [ ! -f "$SESSION_LIMITS_FILE" ]; then
-  die "session limits path is not a regular file: $SESSION_LIMITS_FILE"
-fi
-if [ -f "$SESSION_LIMITS_FILE" ] && read_saved_limits; then
-  [ -n "$SESSION_IDLE_SECONDS" ] || SESSION_IDLE_SECONDS="$SAVED_IDLE"
-  [ -n "$SESSION_TTL_SECONDS" ] || SESSION_TTL_SECONDS="$SAVED_TTL"
-fi
-SESSION_IDLE_SECONDS="${SESSION_IDLE_SECONDS:-604800}"
-SESSION_TTL_SECONDS="${SESSION_TTL_SECONDS:-2592000}"
-
-case "$SESSION_IDLE_SECONDS" in
-  ''|*[!0-9]*)
-    die "OFFGRID_HUB_SESSION_IDLE_SECONDS must be a positive whole number."
-    ;;
-esac
-case "$SESSION_TTL_SECONDS" in
-  ''|*[!0-9]*)
-    die "OFFGRID_HUB_SESSION_TTL_SECONDS must be a positive whole number."
-    ;;
-esac
-if [ "$SESSION_IDLE_SECONDS" -lt 1 ]; then
-  die "OFFGRID_HUB_SESSION_IDLE_SECONDS must be a positive whole number."
-fi
-if [ "$SESSION_TTL_SECONDS" -lt "$SESSION_IDLE_SECONDS" ]; then
-  die "OFFGRID_HUB_SESSION_TTL_SECONDS must be at least the idle seconds."
-fi
-case "$CHAT_ONLY" in
-  0|1) ;;
-  *) die "OFFGRID_HUB_CHAT_ONLY must be 0 or 1." ;;
-esac
-case "$FLEET" in
-  0|1) ;;
-  *) die "OFFGRID_HUB_FLEET must be 0 or 1." ;;
-esac
-case "$FLEET_INTERVAL" in
-  ''|*[!0-9]*) die "OFFGRID_HUB_FLEET_INTERVAL must be a positive whole number." ;;
-esac
-[ "$FLEET_INTERVAL" -ge 1 ] || die "OFFGRID_HUB_FLEET_INTERVAL must be a positive whole number."
-
-# The helper validates every battery setting once.  Keeping this as one call
-# avoids the launcher and the runtime parser disagreeing about a policy.
-if ! battery_error=$(python3 "$BATTERY_HELPER" validate \
-  "$BATTERY_GUARD" "$BATTERY_MIN" "$BATTERY_RESUME" "$BATTERY_MAX" \
-  "$BATTERY_MAX_TEMP" "$BATTERY_RESUME_TEMP" "$BATTERY_INTERVAL" 2>&1); then
-  die "${battery_error:-invalid battery settings}"
-fi
+validate_startup_settings
 
 mkdir -p "$STATE_DIR" "$(dirname "$KEY_FILE")" "$(dirname "$LOG")"
 chmod 700 "$STATE_DIR" 2>/dev/null || die "could not make the state directory private: $STATE_DIR"
@@ -1421,11 +2182,6 @@ done
 release_wakelock
 rm -f "$PAUSE_FILE" "$STOPPED_FILE"
 
-for file in "$MODE_FILE" "$FLEET_MODE_FILE"; do
-  if [ -L "$file" ]; then
-    die "hub mode file is a symlink; remove it: $file"
-  fi
-done
 if [ "$CHAT_ONLY" = "1" ]; then
   hub_mode=chat-only
 else
@@ -1440,6 +2196,8 @@ else
 fi
 printf '%s\n' "$fleet_mode" > "$FLEET_MODE_FILE" 2>/dev/null || die "could not record the fleet mode: $FLEET_MODE_FILE"
 chmod 600 "$FLEET_MODE_FILE" 2>/dev/null || true
+printf '%s\n' "$HUB_HTTPS" > "$HTTPS_FILE" 2>/dev/null || die "could not record the HTTPS mode: $HTTPS_FILE"
+chmod 600 "$HTTPS_FILE" 2>/dev/null || true
 charge_restore
 
 ensure_access_key
@@ -1469,6 +2227,7 @@ cleanup() {
   [ -z "$child" ] || stop_pid "$child" "Studio"
   model=$(read_pid "$MODEL_PID_FILE" || true)
   [ -z "$model" ] || stop_pid "$model" "the model server"
+  stop_voice_helper
   release_wakelock
   charge_restore
   rm -f "$SUPERVISOR_PID_FILE" "$CHILD_PID_FILE" "$MODEL_PID_FILE" \
@@ -1491,6 +2250,9 @@ else
   say "Starting OffGrid Studio as a keyed LAN hub."
 fi
 show_url
+if [ "$HUB_HTTPS" = "1" ]; then
+  say "  https: local HTTPS enabled; accept the certificate warning and compare the fingerprint shown by Studio."
+fi
 if [ "$FLEET" = "1" ]; then
   say "  model: fleet mode (LAN peers are tried first; the phone model runs only when no peer answers)"
 else
@@ -1518,6 +2280,7 @@ fi
 
 while :; do
   wait_for_safe
+  start_voice_helper
   peer_awake=0
   if [ "$FLEET" = "1" ] && fleet_peer_awake; then
     peer_awake=1
@@ -1553,11 +2316,16 @@ while :; do
   if [ "$CHAT_ONLY" = "1" ]; then
     set -- "$@" --chat-only
   fi
+  if [ "$HUB_HTTPS" = "1" ]; then
+    set -- "$@" --https --tls-address "${OFFGRID_HUB_TLS_ADDRESS:-}"
+  fi
   if [ "$peer_awake" = "1" ]; then
     OFFGRID_NO_SERVER=1 OFFGRID_MODEL_PID_FILE="$MODEL_PID_FILE" \
+      OFFGRID_HUB_STATE_DIR="$STATE_DIR" \
       sh "$ROOT/OffGrid.sh" studio "$@" >>"$LOG" 2>&1 &
   else
     OFFGRID_MODEL_PID_FILE="$MODEL_PID_FILE" \
+      OFFGRID_HUB_STATE_DIR="$STATE_DIR" \
       sh "$ROOT/OffGrid.sh" studio "$@" >>"$LOG" 2>&1 &
   fi
   CHILD=$!

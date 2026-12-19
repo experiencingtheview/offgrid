@@ -6,6 +6,73 @@ All notable changes to OffGrid are recorded here.
 
 ### Added
 
+- New laptop **OffGrid Command Center** (`offgrid command`): a local loopback control terminal with first-run system limits, an app-owned on-demand embedded llama.cpp/GGUF model (no Ollama required), an interactive AI-driven learning game with unlimited starter and custom topics, prioritized from user goals and progress, plus Hub, Security & Drone Center, Library, Coding, and System & Model sections. See [docs/CONTROL_CENTER.md](docs/CONTROL_CENTER.md).
+- Command Center follow-ups add a real model proof and fit card (`offgrid model-proof`), a live resource guard for the saved RAM/disk limits, and a real-device phone hub proof checklist with the read-only `scripts/termux_real_check.sh` helper. Automated tests still use fake runtimes except when you run the real proof. See [docs/MODEL_PROOF.md](docs/MODEL_PROOF.md) and [docs/REAL_DEVICE_PROOF.md](docs/REAL_DEVICE_PROOF.md).
+- Offline USB field packs (`offgrid field-pack build|verify|describe|list|install`) carry the pinned engine, chosen models, and selected library files in a hash-checked folder or zip, install without network, keep `.offgrid` state, and restore the old files on failure. See [docs/FIELD_PACK.md](docs/FIELD_PACK.md).
+- **My manuals** imports local text, Markdown, RST, HTML, EPUB, and PDF (with a local `pdftotext` extractor) into the workspace library, indexes them with page/section/line citations, and adds `offgrid library import`, `manuals`, `manual-search`, `manual-read`, and `manual-remove`. Imported files stay local and are treated as untrusted data.
+- Project-based learning adds optional projects and templates, curated field tasks for all starter topics, a non-punitive teach-back step, weak-point spaced review, source notes, and matching manual citations at lesson start. Older saved learning state still loads.
+- New coding workbench shows a before/after change, applies or rejects it with explicit confirmation, runs only bounded `unittest`/`pytest` checks, keeps undo points, and offers hint-only mode. It is not an autonomous team; the model does not edit files on its own.
+- Offline safety evaluation suite (`offgrid safety-eval`, `python -m offgrid.safety_suite`) checks unsafe lesson requests, bad model output, hidden instructions in context or imported text, and secret redaction. Learning validation now scans all student-visible fields, labels local context and mistakes as untrusted data, and redacts provider error notes. See [docs/SAFETY_EVAL.md](docs/SAFETY_EVAL.md).
+- Encrypted Command Center backup, restore, and move use one passphrase-protected file (`offgrid command-backup create|inspect|preview|restore`). Backups include small state, projects, guides, notes, and My manuals, and exclude secrets, TLS keys, tokens, models, runtimes, and library collections. Restore verifies the passphrase, integrity, and paths first and rolls back on failure. See [docs/COMMAND_BACKUP.md](docs/COMMAND_BACKUP.md).
+- Guided security actions add preview, explicit apply, undo, and a redacted audit log for tightening private file permissions (POSIX only), revoking paired hub devices, verifying runtime/model files, and showing manual key-rotation and firewall hints. OffGrid never changes the system firewall and cannot promise a machine is secure.
+- The drone center can read an optional read-only telemetry snapshot from a private-LAN or loopback JSON bridge for preflight inputs. It never sends arm, takeoff, mission upload, or any write command, and a separate adapter plus confirmation is still required for real flight.
+- New field mode gives offline emergency cards (first aid, water, fire, power), checklists, simple typed voice commands, local text-to-speech only (no cloud voice; it says when no local engine is available), and a low-battery/heat pause for heavy model work.
+- The Command Center can optionally use a trusted OffGrid peer on the private LAN for heavy model tasks. Peer use is off by default (`allow_peer=false`, mode `embedded`), only private-LAN fleet peers are used, source labels are shown, tokens stay hidden, and the embedded model remains the fallback.
+- The phone hub has a verified local update command:
+  `sh scripts/termux_hub.sh --update <release.zip>`. It checks the detached
+  release manifest signature with the pinned key, checks the ZIP and install
+  manifest, keeps state, models, logs and other user files, restarts the hub,
+  and restores the previous files and hub if the new hub fails its health
+  check. See [docs/TERMUX_HUB.md](docs/TERMUX_HUB.md).
+- The phone hub now has per-device pairing and session control. A LAN device
+  can sign in with a one-time code from the Studio sign-in page or
+  `sh scripts/termux_hub.sh --pair [LABEL]`; each device has a label and its own
+  revocable session in the new Studio **Hub → Devices** panel or with
+  `--devices`, `--revoke <ID>` and `--revoke-all`. See
+  [docs/TERMUX_FEATURES.md](docs/TERMUX_FEATURES.md).
+- The local voice loop is now complete. `termux_voice_setup.sh --tts-model`
+  downloads a pinned Piper reply voice and lexicon with SHA-256 checks, the
+  loopback helper serves `POST /tts` WAV replies, and Studio plays local speech
+  with a visible browser-speech fallback. The hub and boot hook start and
+  supervise the helper (`OFFGRID_HUB_VOICE_AUTOSTART=0` disables it).
+- Studio has optional local HTTPS with `--https` / `OFFGRID_HUB_HTTPS=1` and
+  `--tls-address`. It creates a private certificate, prints its SHA-256
+  fingerprint for the browser warning, marks cookies `Secure`, and enables
+  secure-context browser features without exposing the hub to the internet.
+- Shared chat history and memory live on the hub. Studio auto-saves chats to
+  private hub state, **Hub → Chats** lets another signed-in device open or
+  continue a conversation, and explicit export and confirmed delete paths cover
+  chats and memory.
+- Encrypted hub backup and phone migration use
+  `sh scripts/termux_hub.sh --backup FILE` / `--restore FILE` or
+  `scripts/termux_backup.py`. One passphrase-protected file holds chats,
+  settings, memory, peers, guides and battery settings; models and secrets such
+  as access keys, session cookies and TLS keys are excluded. Restore verifies
+  the passphrase, MAC and archive paths before writing and refuses an unsafe
+  destination.
+- **Hub → Wall lock** adds a quick PIN, auto-lock and a full-screen lock overlay
+  with access-key fallback. The PIN is stored as a salted PBKDF2 hash with
+  failed-attempt backoff; locking does not sign out other LAN sessions.
+- Battery-guard pauses, resumes and unavailable readings are now visible: the
+  hub records a reason in `guard-events.json`, posts a Termux notification and
+  prints `last event: ...` in `--status`; the watchdog treats a pause as paused,
+  not a crash. Studio shows a guard banner and chats run through a FIFO
+  one-at-a-time queue with cancel and a cool-down after heavy jobs. See
+  `OFFGRID_CHAT_QUEUE_LIMIT`, `OFFGRID_CHAT_COOLDOWN_SECONDS` and
+  `OFFGRID_CHAT_HEAVY_SECONDS`.
+- Fleet peers can be woken over the private LAN. Save a peer MAC with
+  `offgrid fleet add ... --mac` or `offgrid fleet set-mac`, then use
+  `offgrid fleet wake NAME` or the Studio **Wake** button; only private LAN
+  broadcast targets are accepted. The fleet registry now reloads live, moves a
+  peer found by name on a changed address, and `offgrid fleet --fleet doctor`
+  checks firewall, token, model and a small chat without printing tokens.
+- `python3 scripts/termux_selftest.py [--json]` is a read-only phone self-test
+  for key mode, port, health, battery source, wake lock, notifications, boot
+  hook, watchpet, model load, peers and voice helper; its shareable report has
+  no secrets. `scripts/termux_battery.py defaults --json` exposes the shared
+  guard defaults and state rules, and `probe`/`check` now print a
+  `termux-api fallback:` line when the Termux:API battery source fails and
+  sysfs supplies the reading.
 - The private-data guard scans tracked files and public ZIP archives for
   local account paths and an optional private deny-list supplied through the
   `OFFGRID_PRIVATE_TERMS` secret. It never prints a matched value. The Tests
@@ -433,6 +500,8 @@ All notable changes to OffGrid are recorded here.
 
 ### Fixed
 
+- The post-deploy site health probe now reads the artifact size from a header-only GET when the edge omits `Content-Length` on the HEAD response, so a healthy deployment is not reported as an incomplete validator. A failed fallback GET is reported as an artifact alert.
+- Field-pack installs now use OS file locks instead of a timestamped lock file, so a crashed install cannot leave a stale lock or race a new install.
 - The Studio recall and guides browser tests wait for the deferred Studio
   script to finish loading before they click a panel button, so a fast page
   parse cannot race the click handler.
@@ -442,7 +511,7 @@ All notable changes to OffGrid are recorded here.
 - The Termux watchpet script again uses its documented
   `scripts/termux_watchpet.sh` path, so the launcher tests and docs match.
 - Secret-scan allowlists now name the rewritten commits that contain only the
-  fake test credentials.
+  fake test credentials, including the RV hub security-check fixture.
 - The public portable download and site bundle are rebuilt from the current
   tree with the generic principal, not an older pre-cleanup archive.
 - In fleet mode, a peer that fails a chat is skipped for 30 seconds, not only

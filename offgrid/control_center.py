@@ -1,0 +1,3995 @@
+"""Local HTTP backend for the OffGrid laptop Command Center.
+
+The server is a small, standard-library-only control surface bound to loopback.
+It ties together the first-run system profile, the independent on-demand
+embedded model, the learning game, the security and drone centers, the library,
+coding workspace and hub state.  Every route returns token-free JSON; the
+embedded model is never downloaded or started by a read request.
+"""
+
+from __future__ import annotations
+
+import base64
+import copy
+import inspect
+import ipaddress
+import json
+import math
+import re
+import socket
+import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+
+from . import learning_content
+from .coding_workbench import CodingWorkbench, CodingWorkbenchError
+from .command_backup import (
+    BackupError,
+    create_backup as create_command_backup,
+    inspect_backup as inspect_command_backup,
+    preview_restore as preview_command_restore,
+    restore_backup as restore_command_backup,
+)
+from .config import Config, load_config
+from .control_sections import (
+    CodingError,
+    ControlCoding,
+    ControlHub,
+    ControlLibrary,
+    HubSectionError,
+    LibraryError,
+)
+from .drone_center import DroneCenter, DroneError
+from .drone_telemetry import (
+    DroneTelemetryError,
+    fetch_telemetry,
+    normalize_telemetry,
+    preflight_inputs,
+    to_drone_center_telemetry,
+)
+from .embedded_runtime import EmbeddedRuntime, EmbeddedRuntimeError
+from .field_mode import (
+    FieldModeError,
+    FieldSpeech,
+    card_plain_text,
+    card_speech_segments,
+    checklist_plain_text,
+    checklist_speech_segments,
+    emergency_cards,
+    field_checklists,
+    field_mode_overview,
+    heavy_job_decision,
+    match_voice_command,
+    split_speech_text,
+)
+from .field_pack import FieldPackError, describe_pack, install_pack
+from .fleet import Fleet
+from .learning_game import LearningError, LearningGame
+from .manuals import ManualError
+from .model_proof import (
+    fit_card_path,
+    fit_card_summary,
+    load_fit_card,
+    run_model_proof,
+)
+from .models import Completion, Message
+from .peer_model import ModelRouter, PeerModelError, RouterError
+from .path_safety import is_link_like
+from .private import ensure_private_dir, harden_file, write_private_text
+from .resource_guard import read_battery_percent, read_thermal_c
+from .safety_suite import SafetyCaseError, run_suite as run_safety_suite
+from .security_actions import SecurityActions, SecurityActionsError
+from .security_center import SecurityCenter, SecurityCenterError, redact_secrets
+from .system_profile import (
+    GOAL_CHOICES as SYSTEM_GOALS,
+    STYLE_CHOICES as SYSTEM_STYLES,
+    SystemProfileError,
+    SystemProfileStore,
+    onboarding_questions,
+)
+
+WEB_DIR = Path(__file__).resolve().parent / "web" / "control"
+MAX_BODY = 1_000_000
+MAX_PROMPT_CHARS = 8_000
+MAX_MESSAGES = 30
+MAX_TEXT_CHARS = 8_000
+WEB_CONTENT_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".mjs": "text/javascript; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".ico": "image/x-icon",
+}
+API_PREFIX = "/api/"
+ALLOWED_POST_PATHS = frozenset(
+    {
+        "/api/onboarding",
+        "/api/system",
+        "/api/model/provision",
+        "/api/model/start",
+        "/api/model/stop",
+        "/api/model/chat",
+        "/api/model/proof",
+        "/api/model/peer-settings",
+        "/api/system/field-pack/preview",
+        "/api/system/field-pack/install",
+        "/api/learning/profile",
+        "/api/learning/topics",
+        "/api/learning/order",
+        "/api/learning/project",
+        "/api/learning/start",
+        "/api/learning/answer",
+        "/api/learning/reset",
+        "/api/learning/delete",
+        "/api/security/events",
+        "/api/security/ack",
+        "/api/security/actions/apply",
+        "/api/security/actions/undo",
+        "/api/security/safety-eval",
+        "/api/drones/add",
+        "/api/drones/update",
+        "/api/drones/remove",
+        "/api/drones/telemetry",
+        "/api/drones/telemetry/read",
+        "/api/drones/plan",
+        "/api/drones/preflight",
+        "/api/drones/execute",
+        "/api/library/import",
+        "/api/library/search",
+        "/api/library/read",
+        "/api/library/save",
+        "/api/library/manuals/search",
+        "/api/library/manuals/remove",
+        "/api/coding/create",
+        "/api/coding/read",
+        "/api/coding/write",
+        "/api/coding/run",
+        "/api/coding/workbench/propose",
+        "/api/coding/workbench/hint",
+        "/api/coding/workbench/apply",
+        "/api/coding/workbench/reject",
+        "/api/coding/workbench/undo",
+        "/api/coding/workbench/check",
+        "/api/backup/create",
+        "/api/backup/inspect",
+        "/api/backup/preview",
+        "/api/backup/restore",
+        "/api/field-mode/speech",
+        "/api/field-mode/voice",
+        "/api/hub/pair",
+        "/api/hub/revoke",
+        "/api/hub/revoke-all",
+        "/api/hub/fleet-wake",
+    }
+)
+ALLOWED_GET_PATHS = frozenset(
+    {
+        "/health",
+        "/api/overview",
+        "/api/onboarding",
+        "/api/system",
+        "/api/model",
+        "/api/model/proof",
+        "/api/model/peers",
+        "/api/learning",
+        "/api/learning/progress",
+        "/api/learning/export",
+        "/api/security",
+        "/api/drones",
+        "/api/library",
+        "/api/library/manuals/read",
+        "/api/coding",
+        "/api/hub",
+        "/api/field-mode",
+    }
+)
+
+
+class RequestError(ValueError):
+    """Invalid client input with a message that is safe to show."""
+
+
+class _LocalCodingRunner:
+    """Small coding assistant runner backed by the embedded local provider."""
+
+    def __init__(self, app: "ControlCenterApp") -> None:
+        self.app = app
+
+    def run(self, task: str) -> Dict[str, Any]:
+        provider = self.app._chat_provider()
+        if not (hasattr(provider, "chat") or callable(provider)):
+            raise CodingError(
+                "The coding team needs a running local model. Start the embedded model first."
+            )
+        messages = [
+            Message(
+                role="system",
+                content=(
+                    "You are the OffGrid local coding helper. Give brief, practical, "
+                    "safe coding guidance for the user's workspace. Do not run commands, "
+                    "do not claim files were changed, and do not invent test results."
+                ),
+            ),
+            Message(role="user", content=str(task)[:4000]),
+        ]
+        result = _call_provider_chat(provider, messages, max_tokens=1200)
+        text = _extract_reply_text(result).strip()
+        if not text:
+            text = "The local model returned no text. Check the model server and try again."
+        return {"content": text, "changed_files": [], "verify": {"command": "", "ok": None}}
+
+
+def _safe_message(value: Any, limit: int = 400) -> str:
+    text = str(value or "").strip()
+    text = redact_secrets(text, limit)
+    text = "".join(ch if (ord(ch) >= 32 or ch in "\n\t") else " " for ch in text)
+    return text[:limit] or "request failed"
+
+
+def _call_provider_chat(provider: Any, messages: Sequence[Message], **kwargs: Any) -> Any:
+    chat = getattr(provider, "chat", None)
+    if callable(chat):
+        try:
+            params = inspect.signature(chat).parameters
+        except (TypeError, ValueError):
+            params = {}
+        accepts_kwargs = any(
+            param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values()
+        )
+        accepted = {
+            key: value
+            for key, value in kwargs.items()
+            if accepts_kwargs
+            or any(
+                name == key
+                and param.kind
+                in (
+                    inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                    inspect.Parameter.KEYWORD_ONLY,
+                )
+                for name, param in params.items()
+            )
+        }
+        return chat(messages, **accepted)
+    if callable(provider):
+        return provider(messages)
+    raise EmbeddedRuntimeError("the local model provider cannot answer chat")
+
+
+def _extract_reply_text(result: Any) -> str:
+    if isinstance(result, Completion):
+        return str(result.text or "")
+    if isinstance(result, str):
+        return result
+    if isinstance(result, dict):
+        choices = result.get("choices")
+        if isinstance(choices, list) and choices:
+            first = choices[0] if isinstance(choices[0], dict) else {}
+            message = first.get("message") if isinstance(first, dict) else None
+            if isinstance(message, dict) and isinstance(message.get("content"), str):
+                return message["content"]
+            if isinstance(first.get("text"), str):
+                return first["text"]
+        for key in ("content", "text", "reply"):
+            value = result.get(key)
+            if isinstance(value, str):
+                return value
+    for attr in ("text", "content"):
+        value = getattr(result, attr, None)
+        if isinstance(value, str):
+            return value
+    return ""
+
+
+def _loopback_host(host: Any) -> str:
+    raw = str(host if host is not None else "").strip()
+    if not raw:
+        raise ValueError("host must be a loopback address")
+    if raw.lower() == "localhost":
+        return "127.0.0.1"
+    candidate = raw
+    if candidate.startswith("[") and candidate.endswith("]"):
+        candidate = candidate[1:-1]
+    try:
+        address = ipaddress.ip_address(candidate)
+    except ValueError:
+        raise ValueError("host must be a loopback address such as 127.0.0.1") from None
+    if not address.is_loopback:
+        raise ValueError("the Command Center only binds to a loopback address")
+    if address.version == 6:
+        return address.compressed
+    return address.compressed
+
+
+def _workspace_config(root: Path, config: Optional[Config]) -> Config:
+    if config is not None:
+        copied = copy.copy(config)
+        copied.workspace = str(root)
+        return copied
+    try:
+        loaded = load_config(root)
+    except Exception:  # noqa: BLE001 - a broken config must not stop the server
+        loaded = Config(workspace=str(root))
+    loaded.workspace = str(root)
+    return loaded
+
+
+def _string_items(value: Any, field: str, *, limit: int = 500, split_text: bool = True) -> List[str]:
+    if value is None:
+        return []
+    if isinstance(value, str):
+        if not split_text:
+            pieces = [value]
+        else:
+            pieces = re.split(r"[\n,;]+", value)
+    elif isinstance(value, (list, tuple)):
+        pieces = list(value)
+    else:
+        raise RequestError(f"{field} must be a list of text items")
+    out: List[str] = []
+    for item in pieces:
+        if isinstance(item, bool) or not isinstance(item, str):
+            raise RequestError(f"{field} must contain text items")
+        text = item.strip()
+        if not text:
+            continue
+        if len(text) > 160:
+            raise RequestError(f"{field} items are too long")
+        if len(out) >= limit:
+            raise RequestError(f"{field} has too many items (maximum {limit})")
+        out.append(text)
+    return out
+
+
+def _reject_json_constant(_value: str) -> Any:
+    raise ValueError("non-standard JSON number")
+
+
+def _finite_number(value: Any, field: str) -> float:
+    if isinstance(value, bool):
+        raise RequestError(f"{field} must be a number")
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        raise RequestError(f"{field} must be a number") from None
+    if not math.isfinite(number):
+        raise RequestError(f"{field} must be a finite number")
+    return number
+
+
+def _required_text(value: Any, field: str, limit: int) -> str:
+    if not isinstance(value, str):
+        raise RequestError(f"{field} must be text")
+    text = value.strip()
+    if not text:
+        raise RequestError(f"{field} is required")
+    if len(text) > limit:
+        raise RequestError(f"{field} is too long (maximum {limit} characters)")
+    if any((ord(ch) < 32 and ch not in "\n\t\r") or ord(ch) == 127 for ch in text):
+        raise RequestError(f"{field} must not contain control characters")
+    return text
+
+
+def _optional_text(
+    value: Any, field: str, limit: int, *, allow_none: bool = True
+) -> Optional[str]:
+    if value is None and allow_none:
+        return None
+    if not isinstance(value, str):
+        raise RequestError(f"{field} must be text")
+    text = value.strip()
+    if len(text) > limit:
+        raise RequestError(f"{field} is too long (maximum {limit} characters)")
+    if any((ord(ch) < 32 and ch not in "\n\t\r") or ord(ch) == 127 for ch in text):
+        raise RequestError(f"{field} must not contain control characters")
+    return text
+
+
+def _optional_bool(value: Any, field: str, default: bool = False) -> bool:
+    if value is None:
+        return bool(default)
+    if not isinstance(value, bool):
+        raise RequestError(f"{field} must be true or false")
+    return value
+
+
+def _bounded_integer(
+    value: Any, field: str, default: int, minimum: int, maximum: int
+) -> int:
+    if value is None:
+        return int(default)
+    if isinstance(value, bool):
+        raise RequestError(f"{field} must be a whole number")
+    if isinstance(value, float):
+        if not math.isfinite(value) or value != int(value):
+            raise RequestError(f"{field} must be a whole number")
+        number = int(value)
+    elif isinstance(value, int):
+        number = value
+    elif isinstance(value, str) and value.strip():
+        try:
+            number = int(value.strip())
+        except ValueError:
+            raise RequestError(f"{field} must be a whole number") from None
+    else:
+        raise RequestError(f"{field} must be a whole number")
+    if number < minimum or number > maximum:
+        raise RequestError(f"{field} must be between {minimum} and {maximum}")
+    return number
+
+
+def _local_path(value: Any, field: str = "path", limit: int = 1000) -> str:
+    if not isinstance(value, str):
+        raise RequestError(f"{field} must be text")
+    text = value.strip()
+    if not text:
+        raise RequestError(f"{field} is required")
+    if len(text) > limit:
+        raise RequestError(f"{field} is too long (maximum {limit} characters)")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
+        raise RequestError(f"{field} must not contain control characters")
+    return text
+
+
+def _single_query_params(query: Optional[str]) -> Dict[str, str]:
+    raw = str(query or "")
+    if len(raw) > 2000:
+        raise RequestError("the query string is too long")
+    try:
+        pairs = urllib.parse.parse_qsl(raw, keep_blank_values=True, max_num_fields=20)
+    except ValueError:
+        raise RequestError("the query string is not valid") from None
+    out: Dict[str, str] = {}
+    for key, value in pairs:
+        if key in out:
+            raise RequestError(f"query parameter {key!r} is repeated")
+        out[key] = value
+    return out
+
+
+def _linux_charging_state() -> Optional[bool]:
+    """Read a simple Linux battery charging flag when sysfs provides one."""
+    try:
+        base = Path("/sys/class/power_supply")
+        for name in ("BAT0", "BAT1", "BAT2", "battery"):
+            path = base / name / "status"
+            try:
+                status = path.read_text(encoding="utf-8").strip().lower()
+            except OSError:
+                continue
+            if status in ("charging", "full"):
+                return True
+            if status.startswith("discharging"):
+                return False
+    except Exception:  # noqa: BLE001 - optional power data
+        return None
+    return None
+
+
+def _map_system_goals(value: Any) -> List[str]:
+    items = _string_items(value, "goals", limit=100)
+    out: List[str] = []
+    for item in items:
+        lowered = item.lower()
+        if lowered in SYSTEM_GOALS:
+            if lowered not in out:
+                out.append(lowered)
+        elif lowered == "offgrid_living":
+            # Learning accepts this broader goal; system preferences use the
+            # closest supported homesteading/off-grid goal list entry.
+            continue
+        else:
+            raise RequestError(f"unknown goal: {item}")
+    return out
+
+
+def _map_system_preferences(raw: Any) -> Dict[str, Any]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, Mapping):
+        raise RequestError("preferences must be an object")
+    allowed = {
+        "goals",
+        "topics",
+        "custom_topics",
+        "order",
+        "order_mode",
+        "order_ids",
+        "ordered_topic_ids",
+        "order_topics",
+        "experience",
+        "session_minutes",
+        "style",
+        "local_context",
+    }
+    unknown = sorted(set(raw) - allowed)
+    if unknown:
+        raise RequestError("unknown preference: " + ", ".join(unknown))
+    out: Dict[str, Any] = {}
+    if "goals" in raw:
+        out["goals"] = _map_system_goals(raw.get("goals"))
+    if "topics" in raw:
+        out["topics"] = _string_items(raw.get("topics"), "topics", limit=500)[:200]
+    if "custom_topics" in raw:
+        out["custom_topics"] = _string_items(
+            raw.get("custom_topics"), "custom_topics", limit=500
+        )[:200]
+    if "order_mode" in raw or "order" in raw:
+        value = raw.get("order_mode")
+        if value is None and isinstance(raw.get("order"), str):
+            value = raw.get("order")
+        if value is not None:
+            mode = str(value).strip().lower()
+            if mode not in ("recommended", "user"):
+                raise RequestError("order must be recommended or user")
+            out["order"] = mode
+    if "experience" in raw:
+        value = str(raw.get("experience") or "").strip().lower()
+        mapping = {
+            "beginner": "beginner",
+            "some": "intermediate",
+            "intermediate": "intermediate",
+            "experienced": "advanced",
+            "advanced": "advanced",
+            "confident": "advanced",
+        }
+        if value not in mapping:
+            raise RequestError("experience must be beginner, some or experienced")
+        out["experience"] = mapping[value]
+    if "session_minutes" in raw:
+        number = _finite_number(raw.get("session_minutes"), "session_minutes")
+        if abs(number - round(number)) > 1e-9:
+            raise RequestError("session_minutes must be a whole number")
+        minutes = int(round(number))
+        if minutes < 5 or minutes > 180:
+            raise RequestError("session_minutes must be between 5 and 180")
+        out["session_minutes"] = minutes
+    if "style" in raw:
+        value = str(raw.get("style") or "").strip().lower().replace("-", "_")
+        if value not in SYSTEM_STYLES:
+            raise RequestError("style must be one of: " + ", ".join(SYSTEM_STYLES))
+        out["style"] = value
+    if "local_context" in raw:
+        value = raw.get("local_context")
+        if value is None:
+            value = ""
+        if not isinstance(value, str):
+            raise RequestError("local_context must be text")
+        if len(value) > 1000:
+            raise RequestError("local_context is too long (maximum 1000 characters)")
+        out["local_context"] = value
+    return out
+
+
+def _map_learning_preferences(raw: Any) -> Dict[str, Any]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, Mapping):
+        raise RequestError("learning profile answers must be an object")
+    allowed = {
+        "goals",
+        "topics",
+        "custom_topics",
+        "order",
+        "order_mode",
+        "order_ids",
+        "ordered_topic_ids",
+        "order_topics",
+        "experience",
+        "session_minutes",
+        "style",
+        "local_context",
+        "project",
+        "project_template",
+    }
+    unknown = sorted(set(raw) - allowed)
+    if unknown:
+        raise RequestError("unknown learning setting: " + ", ".join(unknown))
+    out: Dict[str, Any] = {}
+    if "goals" in raw:
+        out["goals"] = [
+            item.lower() for item in _string_items(raw.get("goals"), "goals", limit=100)
+        ]
+    if "topics" in raw:
+        out["topics"] = _string_items(raw.get("topics"), "topics", limit=500)
+    if "custom_topics" in raw:
+        out["custom_topics"] = _string_items(
+            raw.get("custom_topics"), "custom_topics", limit=500
+        )
+    order_mode = raw.get("order_mode")
+    if order_mode is None and isinstance(raw.get("order"), str):
+        order_mode = raw.get("order")
+    ordered_raw: Any = None
+    for key in ("ordered_topic_ids", "order_ids", "order_topics", "order"):
+        if key in raw and raw.get(key) is not None:
+            value = raw.get(key)
+            if isinstance(value, str):
+                if key == "order":
+                    continue
+                value = [part.strip() for part in re.split(r"[\n,;]+", value) if part.strip()]
+            ordered_raw = value
+            break
+    if order_mode is not None:
+        mode = str(order_mode).strip().lower()
+        if mode not in ("recommended", "user"):
+            raise RequestError("order_mode must be recommended or user")
+        out["order_mode"] = mode
+    elif ordered_raw:
+        out["order_mode"] = "user"
+    if ordered_raw is not None:
+        if isinstance(ordered_raw, (str, bytes)) or not isinstance(ordered_raw, Sequence):
+            raise RequestError("ordered_topic_ids must be a list of topic ids")
+        if len(ordered_raw) > 500:
+            raise RequestError("ordered_topic_ids has too many items (maximum 500)")
+        ordered: List[str] = []
+        for item in ordered_raw:
+            if isinstance(item, bool) or not isinstance(item, str):
+                raise RequestError("ordered_topic_ids must contain text topic ids")
+            ident = item.strip()
+            if not ident:
+                continue
+            if len(ident) > 160:
+                raise RequestError("ordered topic id is too long")
+            if ident not in ordered:
+                ordered.append(ident)
+        out["ordered_topic_ids"] = ordered
+    if "experience" in raw:
+        value = str(raw.get("experience") or "").strip().lower()
+        mapping = {
+            "beginner": "beginner",
+            "some": "some",
+            "intermediate": "some",
+            "experienced": "confident",
+            "advanced": "confident",
+            "confident": "confident",
+        }
+        if value not in mapping:
+            raise RequestError("experience must be beginner, some or experienced")
+        out["experience"] = mapping[value]
+    if "session_minutes" in raw:
+        number = _finite_number(raw.get("session_minutes"), "session_minutes")
+        out["session_minutes"] = max(3, min(120, int(round(number))))
+    if "style" in raw:
+        value = str(raw.get("style") or "").strip().lower().replace("_", "-")
+        if value not in learning_content.STYLES:
+            raise RequestError(
+                "style must be one of: " + ", ".join(learning_content.STYLES)
+            )
+        out["style"] = value
+    if "local_context" in raw:
+        value = raw.get("local_context")
+        if value is None:
+            value = ""
+        if not isinstance(value, str):
+            raise RequestError("local_context must be text")
+        if len(value) > 1000:
+            raise RequestError("local_context is too long (maximum 1000 characters)")
+        out["local_context"] = value
+    if "project" in raw:
+        project_value = raw.get("project")
+        if project_value is None:
+            project_text = ""
+        elif isinstance(project_value, str):
+            project_text = _optional_text(project_value, "project", 160) or ""
+        else:
+            raise RequestError("project must be text")
+        out["project"] = project_text
+    if "project_template" in raw:
+        template_value = raw.get("project_template")
+        if template_value is None:
+            template_text = ""
+        elif isinstance(template_value, str):
+            template_text = (_optional_text(template_value, "project_template", 64) or "").lower()
+        else:
+            raise RequestError("project_template must be text")
+        out["project_template"] = template_text
+    return out
+
+
+def _system_preferences_from_learning(learning_profile: Mapping[str, Any]) -> Dict[str, Any]:
+    """Translate the canonical learning profile into system profile preferences."""
+
+    raw_goals = learning_profile.get("goals")
+    goals: List[str] = []
+    if isinstance(raw_goals, list):
+        for item in raw_goals:
+            goal = str(item or "").strip().lower()
+            if not goal:
+                continue
+            if goal == "offgrid_living":
+                for mapped in ("survival", "electrical", "agriculture", "homesteading"):
+                    if mapped not in goals:
+                        goals.append(mapped)
+                continue
+            if goal in SYSTEM_GOALS and goal not in goals:
+                goals.append(goal)
+    out: Dict[str, Any] = {"goals": goals[:200]}
+
+    def string_list(value: Any, limit: int = 200) -> List[str]:
+        result: List[str] = []
+        if isinstance(value, list):
+            for item in value:
+                text = str(item or "").strip()
+                if text and text not in result:
+                    result.append(text)
+                if len(result) >= limit:
+                    break
+        return result
+
+    out["topics"] = string_list(learning_profile.get("topics"))
+    custom: List[str] = []
+    raw_custom = learning_profile.get("custom_topics")
+    if isinstance(raw_custom, list):
+        for item in raw_custom:
+            title = (
+                str(item.get("title") or "").strip()
+                if isinstance(item, Mapping)
+                else str(item or "").strip()
+            )
+            if title and title not in custom:
+                custom.append(title)
+            if len(custom) >= 200:
+                break
+    out["custom_topics"] = custom
+    mode = str(learning_profile.get("order_mode") or "recommended").strip().lower()
+    out["order"] = mode if mode in ("recommended", "user") else "recommended"
+    experience = str(learning_profile.get("experience") or "beginner").strip().lower()
+    out["experience"] = {
+        "beginner": "beginner",
+        "some": "intermediate",
+        "confident": "advanced",
+    }.get(experience, "beginner")
+    style = str(learning_profile.get("style") or "mixed").strip().lower().replace("-", "_")
+    out["style"] = style if style in SYSTEM_STYLES else "mixed"
+    minutes = learning_profile.get("session_minutes")
+    if isinstance(minutes, (int, float)) and not isinstance(minutes, bool):
+        out["session_minutes"] = max(5, min(180, int(round(minutes))))
+    else:
+        out["session_minutes"] = 20
+    context = learning_profile.get("local_context")
+    out["local_context"] = context[:1000] if isinstance(context, str) else ""
+    return out
+
+
+def _validate_limits(raw: Any) -> Dict[str, Any]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, Mapping):
+        raise RequestError("limits must be an object")
+    allowed = {
+        "ram_limit_gb",
+        "disk_limit_gb",
+        "cpu_threads",
+        "vram_limit_gb",
+        "allow_gpu",
+        "model_gb_max",
+        "on_demand_model",
+    }
+    unknown = sorted(set(raw) - allowed)
+    if unknown:
+        raise RequestError("unknown limit: " + ", ".join(unknown))
+    out: Dict[str, Any] = {}
+    for key in ("ram_limit_gb", "disk_limit_gb", "vram_limit_gb", "model_gb_max"):
+        if key not in raw:
+            continue
+        value = _finite_number(raw[key], key)
+        if key == "vram_limit_gb":
+            if value < 0:
+                raise RequestError("vram_limit_gb cannot be negative")
+        elif value <= 0:
+            raise RequestError(f"{key} must be greater than 0")
+        if value > 100_000:
+            raise RequestError(f"{key} is too large")
+        out[key] = value
+    if "cpu_threads" in raw:
+        value = _finite_number(raw["cpu_threads"], "cpu_threads")
+        if abs(value - round(value)) > 1e-9:
+            raise RequestError("cpu_threads must be a whole number")
+        threads = int(round(value))
+        if threads < 1 or threads > 4096:
+            raise RequestError("cpu_threads must be between 1 and 4096")
+        out["cpu_threads"] = threads
+    for key in ("allow_gpu", "on_demand_model"):
+        if key in raw:
+            if not isinstance(raw[key], bool):
+                raise RequestError(f"{key} must be true or false")
+            out[key] = raw[key]
+    return out
+
+
+def _restore_raw_file(path: Path, previous: Optional[bytes]) -> None:
+    try:
+        if previous is None:
+            if path.is_file() and not is_link_like(path):
+                path.unlink()
+        else:
+            write_private_text(path, previous.decode("utf-8"))
+    except Exception:  # noqa: BLE001 - best-effort rollback
+        pass
+
+
+class ControlCenterApp:
+    """Application logic and JSON routing for the local Command Center."""
+
+    def __init__(
+        self,
+        root: Path,
+        config: Optional[Config] = None,
+        runtime: Any = None,
+        learning: Any = None,
+        security: Any = None,
+        drones: Any = None,
+        library: Any = None,
+        coding: Any = None,
+        hub: Any = None,
+        provider_factory: Optional[Callable[..., Any]] = None,
+        clock: Callable[[], float] = time.time,
+        runner_factory: Optional[Callable[[], Any]] = None,
+        field_speech: Any = None,
+        power_sampler: Optional[Callable[[], Any]] = None,
+        coding_check_runner: Optional[Callable[..., Any]] = None,
+    ) -> None:
+        self.root = Path(root).expanduser()
+        self.clock = clock or time.time
+        self.config = _workspace_config(self.root, config)
+        self.profiles = SystemProfileStore(self.root, clock=self.clock)
+        self.runtime = (
+            runtime
+            if runtime is not None
+            else EmbeddedRuntime(
+                self.root,
+                profile=self.profiles,
+                config=self.config,
+                clock=self.clock,
+            )
+        )
+        self.learning = learning if learning is not None else LearningGame(self.root, clock=self.clock)
+        self.security = (
+            security
+            if security is not None
+            else SecurityCenter(self.root, config=self.config, clock=self.clock)
+        )
+        self.drones = drones if drones is not None else DroneCenter(self.root, clock=self.clock)
+        self.library = (
+            library if library is not None else ControlLibrary(self.root, config=self.config)
+        )
+        self.coding = (
+            coding
+            if coding is not None
+            else ControlCoding(self.root, config=self.config, runner_factory=runner_factory)
+        )
+        self.hub = hub if hub is not None else ControlHub(self.root, config=self.config)
+        self.provider_factory = provider_factory
+        self.runner_factory = runner_factory
+        self.field_speech = field_speech if field_speech is not None else FieldSpeech()
+        self.power_sampler = power_sampler
+        self.coding_check_runner = coding_check_runner
+        self._heavy_job_paused = False
+        self._heavy_job_pause_causes: List[str] = []
+        self._security_actions_instance: Optional[Any] = None
+        self._last_chat_source: Optional[Dict[str, Any]] = None
+
+    # ------------------------------------------------------------------
+    # helpers
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _error(code: int, message: Any) -> Tuple[int, Dict[str, Any]]:
+        return int(code), {"ok": False, "error": _safe_message(message), "code": int(code)}
+
+    def _map_exception(self, exc: BaseException) -> Tuple[int, Dict[str, Any]]:
+        if isinstance(exc, RequestError):
+            return self._error(400, exc)
+        if isinstance(exc, SystemProfileError):
+            message = str(exc)
+            if "complete first-run" in message.lower():
+                return self._error(409, message)
+            return self._error(400, message)
+        if isinstance(exc, LearningError):
+            return self._error(400, exc)
+        if isinstance(exc, LibraryError):
+            message = str(exc)
+            lowered = message.lower()
+            if (
+                "no such" in lowered
+                or "not found" in lowered
+                or "no manual found" in lowered
+                or "no manual with" in lowered
+            ):
+                return self._error(404, message)
+            return self._error(400, message)
+        if isinstance(exc, ManualError):
+            message = str(exc)
+            lowered = message.lower()
+            if "no manual found" in lowered or "not found" in lowered or "no such" in lowered:
+                return self._error(404, message)
+            return self._error(400, message)
+        if isinstance(exc, CodingWorkbenchError):
+            message = str(exc)
+            lowered = message.lower()
+            if (
+                "needs a running local model" in lowered
+                or "local model request failed" in lowered
+                or "embedded model" in lowered
+            ):
+                return self._error(503, message)
+            if "no such" in lowered or "not found" in lowered:
+                return self._error(404, message)
+            if "changed since" in lowered or "changed while" in lowered:
+                return self._error(409, message)
+            return self._error(400, message)
+        if isinstance(exc, FieldPackError):
+            message = str(exc)
+            lowered = message.lower()
+            if "was not found" in lowered or "not found" in lowered or "no such" in lowered:
+                return self._error(404, message)
+            if "already exists" in lowered:
+                return self._error(409, message)
+            return self._error(400, message)
+        if isinstance(exc, BackupError):
+            message = str(exc)
+            lowered = message.lower()
+            if "was not found" in lowered or "not found" in lowered or "no such" in lowered:
+                return self._error(404, message)
+            if "already exists" in lowered:
+                return self._error(409, message)
+            return self._error(400, message)
+        if isinstance(exc, SecurityActionsError):
+            message = str(exc)
+            lowered = message.lower()
+            if "no snapshot" in lowered or "not found" in lowered or "no such" in lowered:
+                return self._error(404, message)
+            return self._error(400, message)
+        if isinstance(exc, DroneTelemetryError):
+            return self._error(400, exc)
+        if isinstance(exc, FieldModeError):
+            return self._error(400, exc)
+        if isinstance(exc, SafetyCaseError):
+            return self._error(400, exc)
+        if isinstance(exc, (PeerModelError, RouterError)):
+            return self._error(503, exc)
+        if isinstance(exc, CodingError):
+            message = str(exc)
+            if "needs a running local model" in message.lower():
+                return self._error(503, message)
+            if "no such file" in message.lower():
+                return self._error(404, message)
+            return self._error(400, message)
+        if isinstance(exc, HubSectionError):
+            status = int(getattr(exc, "status", 400) or 400)
+            if status < 400 or status > 599:
+                status = 400
+            message = str(exc)
+            if status == 500 and not message:
+                message = "the hub section is unavailable"
+            return self._error(status, message)
+        if isinstance(exc, SecurityCenterError):
+            message = str(exc)
+            if "no security event has that id" in message.lower():
+                return self._error(404, message)
+            return self._error(400, message)
+        if isinstance(exc, DroneError):
+            message = str(exc)
+            if "no saved drone" in message.lower() or "no saved mission" in message.lower():
+                return self._error(404, message)
+            return self._error(400, message)
+        if isinstance(exc, EmbeddedRuntimeError):
+            return self._error(503, exc)
+        return self._error(500, "The local Command Center could not complete this request.")
+
+    # -- power guard ----------------------------------------------------
+    def _power_reading(self) -> Dict[str, Any]:
+        if self.power_sampler is not None:
+            try:
+                raw = self.power_sampler()
+            except Exception:  # noqa: BLE001 - missing power data never blocks work
+                raw = None
+            if isinstance(raw, Mapping):
+                charging = raw.get("charging")
+                return {
+                    "battery_percent": raw.get("battery_percent"),
+                    "temperature_c": raw.get("temperature_c"),
+                    "charging": charging if isinstance(charging, bool) else None,
+                    "available": raw.get("battery_percent") is not None
+                    or raw.get("temperature_c") is not None,
+                }
+            return {
+                "battery_percent": None,
+                "temperature_c": None,
+                "charging": None,
+                "available": False,
+            }
+        battery: Any = None
+        temperature: Any = None
+        charging_value: Optional[bool] = None
+        try:
+            battery = read_battery_percent()
+        except Exception:  # noqa: BLE001
+            battery = None
+        try:
+            temperature = read_thermal_c()
+        except Exception:  # noqa: BLE001
+            temperature = None
+        if battery is not None:
+            charging_value = _linux_charging_state()
+        return {
+            "battery_percent": battery,
+            "temperature_c": temperature,
+            "charging": charging_value,
+            "available": battery is not None or temperature is not None,
+        }
+
+    def _power_decision(self) -> Dict[str, Any]:
+        reading = self._power_reading()
+        battery = reading.get("battery_percent")
+        temperature = reading.get("temperature_c")
+        charging = reading.get("charging")
+        try:
+            decision = heavy_job_decision(
+                battery,
+                temperature,
+                charging=charging,
+                previously_paused=bool(self._heavy_job_paused),
+                pause_causes=self._heavy_job_pause_causes,
+            )
+            self._heavy_job_paused = bool(decision.get("pause"))
+            self._heavy_job_pause_causes = list(decision.get("pause_causes") or [])
+        except Exception:  # noqa: BLE001 - bad data must not start or hide a pause
+            if self._heavy_job_paused:
+                decision = {
+                    "pause": True,
+                    "action": "hold_pause",
+                    "reasons": ["power readings are unavailable or not valid while paused"],
+                    "pause_causes": list(self._heavy_job_pause_causes),
+                    "battery_percent": None,
+                    "temperature_c": None,
+                    "charging": None,
+                    "previously_paused": True,
+                    "thresholds": {},
+                }
+            else:
+                decision = {
+                    "pause": False,
+                    "action": "ok",
+                    "reasons": ["power readings are unavailable or not valid"],
+                    "pause_causes": [],
+                    "battery_percent": None,
+                    "temperature_c": None,
+                    "charging": None,
+                    "previously_paused": False,
+                    "thresholds": {},
+                }
+        return {
+            "available": bool(reading.get("available")),
+            "battery_percent": decision.get("battery_percent"),
+            "temperature_c": decision.get("temperature_c"),
+            "charging": decision.get("charging"),
+            "heavy_jobs_paused": bool(decision.get("pause")),
+            "action": str(decision.get("action") or "ok"),
+            "reasons": list(decision.get("reasons") or []),
+            "pause_causes": list(decision.get("pause_causes") or []),
+            "thresholds": copy.deepcopy(decision.get("thresholds") or {}),
+        }
+
+    def _check_heavy_job(self) -> Optional[Tuple[int, Dict[str, Any]]]:
+        decision = self._power_decision()
+        if not decision.get("heavy_jobs_paused"):
+            return None
+        reasons = "; ".join(str(item) for item in decision.get("reasons") or [])
+        message = "Heavy model work is paused to protect the computer"
+        if reasons:
+            message += ": " + reasons
+        message += ". Plug in power or let the computer cool, then try again."
+        return self._error(409, message)
+
+    # -- peer model settings -------------------------------------------
+    def _peer_settings_path(self) -> Path:
+        return self.root / ".offgrid" / "command-center" / "peer-settings.json"
+
+    @staticmethod
+    def _default_peer_settings() -> Dict[str, Any]:
+        return {"allow_peer": False, "mode": "embedded", "peer_name": ""}
+
+    def _clean_peer_settings(self, raw: Any) -> Dict[str, Any]:
+        settings = self._default_peer_settings()
+        if not isinstance(raw, Mapping):
+            return settings
+        allow = raw.get("allow_peer")
+        if isinstance(allow, bool):
+            settings["allow_peer"] = allow
+        mode = str(raw.get("mode") or "embedded").strip().lower()
+        if mode in ("embedded", "auto", "peer"):
+            settings["mode"] = mode
+        name = raw.get("peer_name")
+        if isinstance(name, str):
+            cleaned_name = name.strip()
+            if len(cleaned_name) <= 80 and not any(
+                ord(ch) < 32 or ord(ch) == 127 for ch in cleaned_name
+            ):
+                settings["peer_name"] = cleaned_name
+        return settings
+
+    def _load_peer_settings(self) -> Dict[str, Any]:
+        path = self._peer_settings_path()
+        for guard in (self.root / ".offgrid", path.parent):
+            try:
+                if is_link_like(guard):
+                    return self._default_peer_settings()
+            except OSError:
+                return self._default_peer_settings()
+        try:
+            if is_link_like(path) or not path.is_file():
+                return self._default_peer_settings()
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, UnicodeError):
+            return self._default_peer_settings()
+        return self._clean_peer_settings(raw)
+
+    def _save_peer_settings(self, settings: Dict[str, Any]) -> None:
+        state_dir = self.root / ".offgrid" / "command-center"
+        for guard in (self.root / ".offgrid", state_dir):
+            if is_link_like(guard):
+                raise RequestError("the command center state folder must not be a symlink or junction")
+            if guard.exists() and not guard.is_dir():
+                raise RequestError("the command center state path is not a folder")
+        path = self._peer_settings_path()
+        if is_link_like(path) or path.is_dir():
+            raise RequestError("the peer settings file is not a regular file")
+        ensure_private_dir(state_dir)
+        write_private_text(
+            path,
+            json.dumps(settings, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        )
+        harden_file(path)
+
+    def _fleet_registry(self) -> Any:
+        try:
+            return Fleet(self.config).load()
+        except Exception:  # noqa: BLE001 - peer options are optional
+            return None
+
+    def _peer_router(self, settings: Optional[Mapping[str, Any]] = None) -> ModelRouter:
+        active = self._clean_peer_settings(settings) if settings is not None else self._load_peer_settings()
+        return ModelRouter(
+            self.runtime,
+            self._fleet_registry(),
+            allow_peer=bool(active.get("allow_peer")),
+            mode=str(active.get("mode") or "embedded"),
+            peer_name=str(active.get("peer_name") or ""),
+            config=self.config,
+        )
+
+    def _peer_routing_active(self, settings: Optional[Mapping[str, Any]] = None) -> bool:
+        active = self._clean_peer_settings(settings) if settings is not None else self._load_peer_settings()
+        return bool(active.get("allow_peer")) or active.get("mode") != "embedded"
+
+    def _peer_status_payload(self) -> Dict[str, Any]:
+        settings = self._load_peer_settings()
+        router: Optional[ModelRouter] = None
+        status: Dict[str, Any] = {}
+        error = ""
+        description = ""
+        try:
+            router = self._peer_router(settings)
+            raw_status = router.status()
+            status = copy.deepcopy(raw_status) if isinstance(raw_status, dict) else {}
+            status.pop("last_result", None)
+            description = router.describe()
+        except Exception as exc:  # noqa: BLE001 - settings still load
+            error = _safe_message(exc, 200)
+        return {
+            "ok": True,
+            "settings": settings,
+            "allow_peer": bool(settings.get("allow_peer")),
+            "mode": str(settings.get("mode") or "embedded"),
+            "peer_name": str(settings.get("peer_name") or ""),
+            "peers": list(status.get("peers") or []) if isinstance(status.get("peers"), list) else [],
+            "status": status,
+            "last_source": copy.deepcopy(self._last_chat_source),
+            "description": description,
+            "error": error,
+        }
+
+    def _runtime_status(self) -> Dict[str, Any]:
+        status = self.runtime.status()
+        if not isinstance(status, dict):
+            status = {"state": "error", "message": "model status is unavailable", "models": []}
+        out = copy.deepcopy(status)
+        models = out.get("models")
+        if not isinstance(models, list):
+            catalog = out.get("catalog")
+            models = list(catalog) if isinstance(catalog, list) else []
+        out["models"] = models
+        out["catalog"] = copy.deepcopy(models)
+        out.setdefault("state", "unknown")
+        out.setdefault("ok", True)
+        return out
+
+    def _runtime_status_safe(self) -> Dict[str, Any]:
+        try:
+            return self._runtime_status()
+        except Exception:  # noqa: BLE001 - dashboard must stay usable
+            return {
+                "state": "unavailable",
+                "message": "model status is unavailable right now",
+                "models": [],
+                "catalog": [],
+                "model_found": False,
+                "runtime_found": False,
+                "needs_provision": True,
+                "ok": True,
+            }
+
+    def _ensure_runtime(self, *, allow_injected: bool = False) -> Any:
+        runtime = self.runtime
+        if hasattr(runtime, "ensure_running"):
+            return runtime.ensure_running()
+        if hasattr(runtime, "start"):
+            return runtime.start()
+        if allow_injected and (
+            self.provider_factory is not None
+            or hasattr(runtime, "provider")
+            or hasattr(runtime, "chat")
+        ):
+            # Test doubles and custom providers may not own a model process.
+            return None
+        raise EmbeddedRuntimeError("the embedded runtime cannot be started")
+
+    def _chat_provider(self, heavy: bool = False) -> Any:
+        settings = self._load_peer_settings()
+        if self._peer_routing_active(settings):
+            router = self._peer_router(settings)
+            return router.provider(
+                mode=str(settings.get("mode") or "embedded"),
+                allow_peer=bool(settings.get("allow_peer")),
+                peer_name=str(settings.get("peer_name") or ""),
+                heavy=bool(heavy),
+            )
+        if self.provider_factory is not None:
+            factory = self.provider_factory
+            try:
+                signature = inspect.signature(factory)
+                required = [
+                    param
+                    for param in signature.parameters.values()
+                    if param.kind
+                    in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+                    and param.default is inspect.Parameter.empty
+                ]
+            except (TypeError, ValueError):
+                required = []
+            if required:
+                return factory(self.runtime)
+            return factory()
+        runtime = self.runtime
+        if hasattr(runtime, "provider"):
+            return runtime.provider()
+        if hasattr(runtime, "chat"):
+            return runtime
+        raise EmbeddedRuntimeError("the embedded model provider is not available")
+
+    def _prepare_chat_provider(self, *, heavy: bool = False) -> Any:
+        """Build a provider without starting embedded before peer routing."""
+        if not self._peer_routing_active():
+            self._ensure_runtime(allow_injected=True)
+        provider = self._chat_provider(heavy=heavy)
+        if not (hasattr(provider, "chat") or callable(provider)):
+            raise EmbeddedRuntimeError("the local model provider cannot answer chat")
+        return provider
+
+    def _remember_chat_source(self, provider: Any = None) -> Dict[str, Any]:
+        source: Any = None
+        metadata: Optional[Dict[str, Any]] = None
+        if provider is not None:
+            try:
+                last = getattr(provider, "last_result", None)
+            except Exception:  # noqa: BLE001 - optional source details
+                last = None
+            if isinstance(last, Mapping):
+                metadata = {}
+                for key in ("source", "mode", "fallback", "peer_enabled", "note", "error"):
+                    if key in last:
+                        metadata[key] = copy.deepcopy(last[key])
+                source = metadata.get("source")
+            if not isinstance(source, Mapping):
+                try:
+                    raw = getattr(provider, "last_source", None)
+                except Exception:  # noqa: BLE001
+                    raw = None
+                if isinstance(raw, Mapping):
+                    source = raw
+        if isinstance(source, Mapping):
+            clean_source = {
+                key: copy.deepcopy(source[key])
+                for key in ("kind", "name", "endpoint_safe")
+                if key in source
+            }
+            self._last_chat_source = clean_source or None
+        if metadata is not None and isinstance(self._last_chat_source, Mapping):
+            metadata["source"] = copy.deepcopy(self._last_chat_source)
+        return metadata or {}
+
+    def _fit_card_payload(self) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+        try:
+            card = load_fit_card(self.root)
+        except Exception:  # noqa: BLE001 - optional saved proof
+            card = None
+        return fit_card_summary(card), card
+
+    def _clear_fit_card(self) -> bool:
+        try:
+            path = fit_card_path(self.root)
+            if path.is_file() and not is_link_like(path):
+                path.unlink()
+                return True
+        except (OSError, ValueError):
+            pass
+        return False
+
+    def _workbench(self, provider: Any = None) -> CodingWorkbench:
+        return CodingWorkbench(
+            self.root,
+            provider=provider,
+            check_runner=self.coding_check_runner,
+            clock=self.clock,
+        )
+
+    def _manual_sources_for_topic(
+        self, topic_id: Optional[str], topic_title: Optional[str]
+    ) -> List[Dict[str, str]]:
+        query = str(topic_title or topic_id or "").strip()
+        if not query:
+            return []
+        try:
+            hits = self.library.search_manuals(query, limit=3)
+        except Exception:  # noqa: BLE001 - citations are optional
+            return []
+        sources: List[Dict[str, str]] = []
+        for hit in hits if isinstance(hits, list) else []:
+            if not isinstance(hit, Mapping):
+                continue
+            title = str(hit.get("title") or "Imported manual").strip()[:100]
+            citation = str(hit.get("citation") or "").strip()[:80]
+            snippet = " ".join(str(hit.get("snippet") or "").split())[:180]
+            label = title + (f" ({citation})" if citation else "")
+            detail = (f"{citation}: " if citation else "") + snippet
+            if not label.strip():
+                continue
+            sources.append({"title": label[:140], "detail": detail.strip()[:220]})
+            if len(sources) >= 3:
+                break
+        return sources
+
+    def _field_mode_payload(self) -> Dict[str, Any]:
+        overview = field_mode_overview(self.root, self.field_speech)
+        out = copy.deepcopy(overview) if isinstance(overview, dict) else {}
+        out["ok"] = True
+        out["power"] = self._power_decision()
+        # Full card and checklist text lets the page show help even when no
+        # local speech engine is installed.  Speech is only for reading aloud.
+        try:
+            cards = []
+            for card in emergency_cards():
+                item = copy.deepcopy(card)
+                item["text"] = card_plain_text(card["id"])
+                cards.append(item)
+            if cards:
+                out["cards"] = cards
+            checklists = []
+            for item in field_checklists(self.root):
+                copied = copy.deepcopy(item)
+                copied["text"] = checklist_plain_text(item["id"], self.root)
+                checklists.append(copied)
+            if checklists:
+                out["checklists"] = checklists
+        except Exception:  # noqa: BLE001 - summaries still render
+            pass
+        return out
+
+    def _get_library_manual_read(self, query: Optional[str]) -> Dict[str, Any]:
+        params = _single_query_params(query)
+        allowed = {"id", "offset", "limit"}
+        unknown = sorted(set(params) - allowed)
+        if unknown:
+            raise RequestError("unknown query parameter: " + ", ".join(unknown))
+        ident = params.get("id")
+        if not isinstance(ident, str) or not ident.strip():
+            raise RequestError("id is required")
+        start = _bounded_integer(params.get("offset"), "offset", 1, 1, 10_000_000)
+        count = _bounded_integer(params.get("limit"), "limit", 200, 1, 2000)
+        result = self.library.read_manual(ident.strip(), offset=start, limit=count)
+        out = copy.deepcopy(result)
+        out["ok"] = True
+        return out
+
+    def _learning_progress(self) -> Dict[str, Any]:
+        progress = self.learning.progress()
+        if not isinstance(progress, dict):
+            progress = {}
+        progress = copy.deepcopy(progress)
+        try:
+            due = self.learning.due_reviews()
+            if isinstance(due, list):
+                progress["due_reviews"] = due
+                progress["due_count"] = len(due)
+        except Exception:  # noqa: BLE001 - due reviews are optional metadata
+            pass
+        return progress
+
+    def _public_profile(
+        self,
+        profile: Mapping[str, Any],
+        learning_profile: Optional[Mapping[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        out = copy.deepcopy(dict(profile))
+        prefs = out.get("preferences")
+        if not isinstance(prefs, dict):
+            prefs = {}
+        # The learning profile is the single owner of shared learning
+        # preferences.  Overlay it on every read so /api/system and
+        # /api/overview cannot drift from /api/learning.
+        if isinstance(learning_profile, Mapping) and learning_profile and bool(profile.get("completed", False)):
+            if isinstance(learning_profile.get("goals"), list):
+                prefs["goals"] = [
+                    str(goal).strip().lower()
+                    for goal in learning_profile["goals"]
+                    if str(goal).strip()
+                ]
+            if isinstance(learning_profile.get("topics"), list):
+                prefs["topics"] = [
+                    str(topic).strip()
+                    for topic in learning_profile["topics"]
+                    if str(topic).strip()
+                ]
+            if isinstance(learning_profile.get("custom_topics"), list):
+                titles: List[str] = []
+                for item in learning_profile["custom_topics"]:
+                    title = (
+                        str(item.get("title") or "").strip()
+                        if isinstance(item, Mapping)
+                        else str(item or "").strip()
+                    )
+                    if title:
+                        titles.append(title)
+                prefs["custom_topics"] = titles
+            if learning_profile.get("order_mode") in ("recommended", "user"):
+                prefs["order"] = str(learning_profile["order_mode"])
+            learning_experience = str(learning_profile.get("experience") or "").lower()
+            if learning_experience in ("beginner", "some", "confident"):
+                prefs["experience"] = {
+                    "some": "intermediate",
+                    "confident": "advanced",
+                }.get(learning_experience, learning_experience)
+            if isinstance(learning_profile.get("style"), str) and learning_profile["style"].strip():
+                prefs["style"] = learning_profile["style"].strip().lower().replace("-", "_")
+            minutes = learning_profile.get("session_minutes")
+            if (
+                isinstance(minutes, (int, float))
+                and not isinstance(minutes, bool)
+                and math.isfinite(float(minutes))
+            ):
+                prefs["session_minutes"] = max(5, min(180, int(minutes)))
+            if isinstance(learning_profile.get("local_context"), str):
+                prefs["local_context"] = learning_profile["local_context"]
+        experience = str(prefs.get("experience") or "beginner").lower()
+        prefs["experience"] = {
+            "intermediate": "some",
+            "advanced": "experienced",
+        }.get(experience, experience)
+        style = str(prefs.get("style") or "mixed").lower()
+        prefs["style"] = "hands-on" if style == "hands_on" else style
+        order = str(prefs.get("order") or "recommended").lower()
+        prefs["order_mode"] = order
+        ordered: List[str] = []
+        if isinstance(learning_profile, Mapping):
+            raw_ordered = learning_profile.get("ordered_topic_ids")
+            if isinstance(raw_ordered, list):
+                ordered = [str(item) for item in raw_ordered if str(item).strip()]
+        if not ordered and order == "user":
+            raw_topics = prefs.get("topics")
+            if isinstance(raw_topics, list):
+                ordered = [str(item) for item in raw_topics if str(item).strip()]
+        prefs["order"] = ordered
+        prefs["order_ids"] = list(ordered)
+        out["preferences"] = prefs
+        return out
+
+    def _profile_and_learning(self) -> Tuple[Dict[str, Any], Any, bool]:
+        profile = self.profiles.load()
+        first_run = not bool(profile.get("completed"))
+        try:
+            learning_profile = self.learning.profile()
+        except Exception:  # noqa: BLE001 - onboarding still renders without it
+            learning_profile = {}
+        public = self._public_profile(profile, learning_profile)
+        return public, learning_profile, first_run
+
+    def _models_catalog(self, status: Optional[Mapping[str, Any]] = None) -> List[Dict[str, Any]]:
+        try:
+            source = status if isinstance(status, Mapping) else self.runtime.status()
+        except Exception:  # noqa: BLE001
+            return []
+        if not isinstance(source, Mapping):
+            return []
+        models = source.get("models")
+        if not isinstance(models, list):
+            models = source.get("catalog")
+        if not isinstance(models, list):
+            return []
+        safe: List[Dict[str, Any]] = []
+        for row in models:
+            if isinstance(row, Mapping):
+                safe.append(copy.deepcopy(dict(row)))
+        return safe
+
+    def _topics(self, learning_profile: Optional[Mapping[str, Any]] = None) -> List[Dict[str, Any]]:
+        custom: List[Dict[str, Any]] = []
+        if isinstance(learning_profile, Mapping):
+            raw = learning_profile.get("custom_topics")
+            if isinstance(raw, list):
+                custom = [item for item in raw if isinstance(item, dict)]
+        try:
+            return learning_content.all_topics(custom)
+        except Exception:  # noqa: BLE001
+            return []
+
+    def _domains(self) -> List[Dict[str, Any]]:
+        try:
+            return learning_content.domains_summary()
+        except Exception:  # noqa: BLE001
+            return []
+
+    def _security_actions(self) -> Any:
+        if self._security_actions_instance is None:
+            self._security_actions_instance = SecurityActions(
+                self.root,
+                config=self.config,
+                clock=self.clock,
+                runtime=self.runtime,
+            )
+        return self._security_actions_instance
+
+    def _security_summary(self) -> Dict[str, Any]:
+        try:
+            if hasattr(self.security, "review"):
+                report = self.security.review(run_network=False)
+                if isinstance(report, dict):
+                    overall = str(report.get("overall") or "warn")
+                    counts = report.get("counts") if isinstance(report.get("counts"), dict) else {}
+                    summary = (
+                        f"security {overall}: {counts.get('fail', 0)} fail, "
+                        f"{counts.get('warn', 0)} warn, {counts.get('pass', 0)} pass"
+                    )
+                    return {"overall": overall, "summary": summary}
+            if hasattr(self.security, "summary"):
+                text = str(self.security.summary() or "")
+                words = text.split()
+                overall = words[1] if len(words) > 1 and words[0] == "security" else "warn"
+                return {"overall": overall, "summary": text[:240]}
+        except Exception:  # noqa: BLE001
+            pass
+        return {"overall": "warn", "summary": "local security checks unavailable"}
+
+    def _recent_activity(self, limit: int = 5) -> List[Dict[str, Any]]:
+        try:
+            events = self.security.events(limit)
+        except Exception:  # noqa: BLE001
+            return []
+        if not isinstance(events, list):
+            return []
+        out: List[Dict[str, Any]] = []
+        for item in reversed(events[-limit:]):
+            if isinstance(item, dict):
+                out.append(
+                    {
+                        "title": str(item.get("title") or item.get("kind") or "Activity")[:160],
+                        "detail": str(item.get("detail") or "")[:240],
+                        "at": item.get("at"),
+                    }
+                )
+        return out
+
+    def _learning_state_snapshot(self) -> Optional[Dict[str, Any]]:
+        store = getattr(self.learning, "store", None)
+        if store is None or not hasattr(store, "load") or not hasattr(store, "save"):
+            return None
+        try:
+            return copy.deepcopy(store.load())
+        except Exception:  # noqa: BLE001 - optional rollback support
+            return None
+
+    def _restore_learning_state(self, snapshot: Optional[Dict[str, Any]]) -> None:
+        if snapshot is None:
+            return
+        store = getattr(self.learning, "store", None)
+        if store is None or not hasattr(store, "save"):
+            return
+        try:
+            store.save(snapshot)
+        except Exception:  # noqa: BLE001 - best-effort rollback
+            pass
+
+    def _sync_system_from_learning(self, learning_profile: Mapping[str, Any]) -> None:
+        try:
+            current = self.profiles.load()
+        except Exception:
+            return
+        if not current.get("completed"):
+            # First-run setup writes both stores together; nothing to sync yet.
+            return
+        clean = _system_preferences_from_learning(learning_profile)
+        self.profiles.update({"preferences": clean})
+
+    def _system_payload(self, profile: Mapping[str, Any], first_run: bool) -> Dict[str, Any]:
+        try:
+            learning_profile = self.learning.profile()
+        except Exception:  # noqa: BLE001 - system settings stay readable
+            learning_profile = {}
+        public = self._public_profile(profile, learning_profile)
+        return {
+            "ok": True,
+            "measured": copy.deepcopy(profile.get("measured") or {}),
+            "limits": copy.deepcopy(profile.get("limits") or {}),
+            "preferences": copy.deepcopy(public.get("preferences") or {}),
+            "profile": public,
+            "first_run": bool(first_run),
+        }
+
+    def _learning_payload(self) -> Dict[str, Any]:
+        profile = self.learning.profile()
+        progress = self._learning_progress()
+        try:
+            plan = self.learning.plan(limit=200)
+        except Exception:  # noqa: BLE001
+            plan = []
+        if isinstance(plan, list):
+            for row in plan:
+                if isinstance(row, dict):
+                    row.setdefault("due", row.get("status") == "review_due")
+        active = self.learning.active_lesson()
+        try:
+            questions = self.learning.onboarding_questions()
+        except Exception:  # noqa: BLE001
+            questions = []
+        learning_topics = self._topics(profile)
+        try:
+            project = self.learning.project_overview()
+        except Exception:  # noqa: BLE001 - optional project details
+            project = {}
+        try:
+            project_templates = self.learning.project_templates()
+        except Exception:  # noqa: BLE001
+            project_templates = []
+        try:
+            review_schedule = self.learning.review_schedule(limit=50)
+        except Exception:  # noqa: BLE001
+            review_schedule = []
+        return {
+            "ok": True,
+            "profile": profile,
+            "preferences": profile.get("preferences", profile) if isinstance(profile, dict) else {},
+            "progress": progress,
+            "plan": plan if isinstance(plan, list) else [],
+            "domains": self._domains(),
+            "topics": learning_topics,
+            "onboarding_questions": questions if isinstance(questions, list) else [],
+            "active_lesson": active,
+            "project": copy.deepcopy(project) if isinstance(project, dict) else {},
+            "project_templates": copy.deepcopy(project_templates)
+            if isinstance(project_templates, list)
+            else [],
+            "review_schedule": copy.deepcopy(review_schedule)
+            if isinstance(review_schedule, list)
+            else [],
+        }
+
+    def _onboarding_payload(self) -> Dict[str, Any]:
+        public, learning_profile, first_run = self._profile_and_learning()
+        measured = copy.deepcopy(public.get("measured") or {})
+        try:
+            questions = onboarding_questions(measured)
+        except Exception:  # noqa: BLE001
+            questions = []
+        try:
+            learning_questions = self.learning.onboarding_questions()
+        except Exception:  # noqa: BLE001
+            learning_questions = []
+        return {
+            "ok": True,
+            "first_run": bool(first_run),
+            "measured": measured,
+            "profile": public,
+            "limits": copy.deepcopy(public.get("limits") or {}),
+            "preferences": copy.deepcopy(public.get("preferences") or {}),
+            "questions": questions if isinstance(questions, list) else [],
+            "learning_questions": learning_questions if isinstance(learning_questions, list) else [],
+            "domains": self._domains(),
+            "topics": self._topics(learning_profile),
+            "models": self._models_catalog(),
+        }
+
+    # ------------------------------------------------------------------
+    # GET routing
+    # ------------------------------------------------------------------
+    def handle_get(self, path: str, query: Optional[str] = None) -> Tuple[int, Dict[str, Any]]:
+        split = urllib.parse.urlsplit(str(path or ""))
+        route = split.path or "/"
+        if query is None:
+            query = split.query
+        if route != "/health" and route not in ALLOWED_GET_PATHS:
+            return self._error(404, "not found")
+        try:
+            if route == "/health":
+                return 200, {
+                    "ok": True,
+                    "status": "ok",
+                    "app": "OffGrid Command Center",
+                    "version": 1,
+                }
+            if route == "/api/overview":
+                return 200, self._overview()
+            if route == "/api/onboarding":
+                return 200, self._onboarding_payload()
+            if route == "/api/system":
+                profile = self.profiles.load()
+                first_run = not bool(profile.get("completed"))
+                return 200, self._system_payload(profile, first_run)
+            if route == "/api/model":
+                return 200, self._runtime_status()
+            if route == "/api/model/proof":
+                summary, card = self._fit_card_payload()
+                return 200, {"ok": True, "fit_card": summary, "card": card}
+            if route == "/api/model/peers":
+                return 200, self._peer_status_payload()
+            if route == "/api/learning":
+                return 200, self._learning_payload()
+            if route == "/api/learning/progress":
+                progress = self._learning_progress()
+                return 200, {"ok": True, "progress": progress, **progress}
+            if route == "/api/learning/export":
+                data = self.learning.export_data()
+                if not isinstance(data, dict):
+                    data = {}
+                out = copy.deepcopy(data)
+                out["ok"] = True
+                return 200, out
+            if route == "/api/security":
+                return 200, self._security_payload()
+            if route == "/api/drones":
+                return 200, self._drones_payload()
+            if route == "/api/library":
+                overview = self.library.overview()
+                if not isinstance(overview, dict):
+                    overview = {}
+                out = copy.deepcopy(overview)
+                out["ok"] = True
+                return 200, out
+            if route == "/api/library/manuals/read":
+                return 200, self._get_library_manual_read(query)
+            if route == "/api/field-mode":
+                return 200, self._field_mode_payload()
+            if route == "/api/coding":
+                overview = self.coding.overview()
+                if not isinstance(overview, dict):
+                    overview = {}
+                out = copy.deepcopy(overview)
+                try:
+                    out["workbench"] = self._workbench().overview()
+                except Exception as exc:  # noqa: BLE001 - workbench status is optional
+                    out["workbench_error"] = _safe_message(exc)
+                out["ok"] = True
+                return 200, out
+            if route == "/api/hub":
+                overview = self.hub.overview()
+                if not isinstance(overview, dict):
+                    overview = {}
+                out = copy.deepcopy(overview)
+                out["ok"] = True
+                return 200, out
+        except BaseException as exc:  # noqa: BLE001 - converted to safe JSON errors
+            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                raise
+            return self._map_exception(exc)
+        return self._error(404, "not found")
+
+    def _overview(self) -> Dict[str, Any]:
+        profile, learning_profile, first_run = self._profile_and_learning()
+        try:
+            learning_profile_now = self.learning.profile()
+        except Exception:  # noqa: BLE001
+            learning_profile_now = learning_profile
+        learning = self._learning_payload()
+        progress = learning.get("progress") or {}
+        learning_summary = {
+            "profile": learning.get("profile") or {},
+            "progress": progress,
+            "plan": (learning.get("plan") or [])[:20],
+            "xp": progress.get("xp", 0),
+            "level": progress.get("level", 1),
+            "level_title": progress.get("level_title", ""),
+            "streak_days": progress.get("streak_days", 0),
+            "due_reviews": progress.get("due_reviews", []),
+        }
+        runtime = self._runtime_status_safe()
+        security = self._security_summary()
+        system = {
+            "measured": copy.deepcopy(profile.get("measured") or {}),
+            "limits": copy.deepcopy(profile.get("limits") or {}),
+            "preferences": copy.deepcopy(profile.get("preferences") or {}),
+        }
+        topics_count = len(self._topics(learning_profile_now))
+        fit_summary, _card = self._fit_card_payload()
+        try:
+            manuals_count = len(self.library.list_manuals())
+        except Exception:  # noqa: BLE001 - overview stays usable
+            manuals_count = 0
+        project_summary: Dict[str, Any] = {}
+        try:
+            raw_project = self.learning.project_overview()
+            if isinstance(raw_project, dict):
+                project_summary = {
+                    "project": raw_project.get("stored_project") or "",
+                    "template": raw_project.get("stored_template") or "",
+                    "completed": raw_project.get("completed", 0),
+                    "total": raw_project.get("total", 0),
+                    "next_topic": copy.deepcopy(raw_project.get("next_topic")),
+                }
+        except Exception:  # noqa: BLE001
+            project_summary = {}
+        guard = runtime.get("guard") if isinstance(runtime.get("guard"), dict) else None
+        learning_summary["project"] = copy.deepcopy(project_summary)
+        return {
+            "ok": True,
+            "first_run": bool(first_run),
+            "profile": profile,
+            "system": system,
+            "runtime": runtime,
+            "model": runtime,
+            "learning": learning_summary,
+            "security_summary": security,
+            "fit_card": fit_summary,
+            "guard": copy.deepcopy(guard) if isinstance(guard, dict) else None,
+            "manuals_count": manuals_count,
+            "project": project_summary,
+            "sections": {
+                "learning": {"ready": True, "topics": topics_count},
+                "security": {"ready": True},
+                "drones": {"ready": True},
+                "library": {"ready": True, "manuals": manuals_count},
+                "coding": {"ready": True},
+                "hub": {"ready": True},
+            },
+            "activity": self._recent_activity(),
+        }
+
+    def _security_payload(self) -> Dict[str, Any]:
+        report = self.security.review(run_network=True)
+        if not isinstance(report, dict):
+            report = {"overall": "warn", "checks": [], "counts": {}}
+        try:
+            checklist = self.security.checklist(report)
+        except Exception:  # noqa: BLE001
+            checklist = []
+        try:
+            events = self.security.events(20)
+        except Exception:  # noqa: BLE001
+            events = []
+        counts = report.get("counts") if isinstance(report.get("counts"), dict) else {}
+        overall = str(report.get("overall") or "warn")
+        summary = (
+            f"security {overall}: {counts.get('fail', 0)} fail, "
+            f"{counts.get('warn', 0)} warn, {counts.get('pass', 0)} pass"
+        )
+        actions_preview: Dict[str, Any] = {}
+        actions_error = ""
+        try:
+            raw_preview = self._security_actions().preview()
+            if isinstance(raw_preview, dict):
+                actions_preview = copy.deepcopy(raw_preview)
+        except Exception as exc:  # noqa: BLE001 - optional guided actions
+            actions_error = _safe_message(exc, 200)
+        return {
+            "ok": True,
+            "review": report,
+            "status": report,
+            "checklist": checklist if isinstance(checklist, list) else [],
+            "events": events if isinstance(events, list) else [],
+            "summary": summary,
+            "actions": copy.deepcopy(actions_preview.get("actions") or [])
+            if isinstance(actions_preview.get("actions"), list)
+            else [],
+            "actions_preview": actions_preview,
+            "pending_undos": copy.deepcopy(actions_preview.get("undos") or [])
+            if isinstance(actions_preview.get("undos"), list)
+            else [],
+            "action_log": copy.deepcopy(actions_preview.get("audit") or [])
+            if isinstance(actions_preview.get("audit"), list)
+            else [],
+            "actions_error": actions_error,
+        }
+
+    def _drones_payload(self) -> Dict[str, Any]:
+        drones = self.drones.list_drones()
+        missions = self.drones.missions()
+        log = self.drones.mission_log(limit=50)
+        telemetry: Dict[str, Any] = {}
+        for drone in drones if isinstance(drones, list) else []:
+            if not isinstance(drone, dict) or not drone.get("id"):
+                continue
+            try:
+                telemetry[str(drone["id"])] = self.drones.telemetry(drone["id"])
+            except Exception:  # noqa: BLE001 - one bad record must not hide the rest
+                continue
+        return {
+            "ok": True,
+            "drones": drones if isinstance(drones, list) else [],
+            "missions": missions if isinstance(missions, list) else [],
+            "log": log if isinstance(log, list) else [],
+            "telemetry": telemetry,
+        }
+
+    # ------------------------------------------------------------------
+    # POST routing
+    # ------------------------------------------------------------------
+    def handle_post(
+        self, path: str, body: Optional[Mapping[str, Any]] = None
+    ) -> Tuple[int, Dict[str, Any]]:
+        route = urllib.parse.urlsplit(str(path or "")).path or "/"
+        if route not in ALLOWED_POST_PATHS:
+            return self._error(404, "not found")
+        if not isinstance(body, Mapping):
+            return self._error(400, "request body must be a JSON object")
+        payload = dict(body)
+        handler = {
+            "/api/onboarding": self._post_onboarding,
+            "/api/system": self._post_system,
+            "/api/model/provision": self._post_model_provision,
+            "/api/model/start": self._post_model_start,
+            "/api/model/stop": self._post_model_stop,
+            "/api/model/chat": self._post_model_chat,
+            "/api/model/proof": self._post_model_proof,
+            "/api/model/peer-settings": self._post_model_peer_settings,
+            "/api/system/field-pack/preview": self._post_field_pack_preview,
+            "/api/system/field-pack/install": self._post_field_pack_install,
+            "/api/learning/profile": self._post_learning_profile,
+            "/api/learning/topics": self._post_learning_topic,
+            "/api/learning/order": self._post_learning_order,
+            "/api/learning/project": self._post_learning_project,
+            "/api/learning/start": self._post_learning_start,
+            "/api/learning/answer": self._post_learning_answer,
+            "/api/learning/reset": self._post_learning_reset,
+            "/api/learning/delete": self._post_learning_delete,
+            "/api/security/events": self._post_security_event,
+            "/api/security/ack": self._post_security_ack,
+            "/api/security/actions/apply": self._post_security_action_apply,
+            "/api/security/actions/undo": self._post_security_action_undo,
+            "/api/security/safety-eval": self._post_security_safety_eval,
+            "/api/drones/add": self._post_drone_add,
+            "/api/drones/update": self._post_drone_update,
+            "/api/drones/remove": self._post_drone_remove,
+            "/api/drones/telemetry": self._post_drone_telemetry,
+            "/api/drones/telemetry/read": self._post_drone_telemetry_read,
+            "/api/drones/plan": self._post_drone_plan,
+            "/api/drones/preflight": self._post_drone_preflight,
+            "/api/drones/execute": self._post_drone_execute,
+            "/api/library/import": self._post_library_import,
+            "/api/library/search": self._post_library_search,
+            "/api/library/read": self._post_library_read,
+            "/api/library/save": self._post_library_save,
+            "/api/library/manuals/search": self._post_library_manual_search,
+            "/api/library/manuals/remove": self._post_library_manual_remove,
+            "/api/coding/create": self._post_coding_create,
+            "/api/coding/read": self._post_coding_read,
+            "/api/coding/write": self._post_coding_write,
+            "/api/coding/run": self._post_coding_run,
+            "/api/coding/workbench/propose": self._post_coding_workbench_propose,
+            "/api/coding/workbench/hint": self._post_coding_workbench_hint,
+            "/api/coding/workbench/apply": self._post_coding_workbench_apply,
+            "/api/coding/workbench/reject": self._post_coding_workbench_reject,
+            "/api/coding/workbench/undo": self._post_coding_workbench_undo,
+            "/api/coding/workbench/check": self._post_coding_workbench_check,
+            "/api/backup/create": self._post_backup_create,
+            "/api/backup/inspect": self._post_backup_inspect,
+            "/api/backup/preview": self._post_backup_preview,
+            "/api/backup/restore": self._post_backup_restore,
+            "/api/field-mode/speech": self._post_field_mode_speech,
+            "/api/field-mode/voice": self._post_field_mode_voice,
+            "/api/hub/pair": self._post_hub_pair,
+            "/api/hub/revoke": self._post_hub_revoke,
+            "/api/hub/revoke-all": self._post_hub_revoke_all,
+            "/api/hub/fleet-wake": self._post_hub_wake,
+        }[route]
+        try:
+            return handler(payload)
+        except BaseException as exc:  # noqa: BLE001 - converted to safe JSON errors
+            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                raise
+            return self._map_exception(exc)
+
+    # -- onboarding/system ----------------------------------------------
+    def _post_onboarding(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        if body.get("confirm") is not True:
+            raise RequestError("confirm=true is required to finish first-run setup")
+        allowed = {"limits", "preferences", "learning", "confirm"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown onboarding field: " + ", ".join(unknown))
+        limits = _validate_limits(body.get("limits"))
+        preferences = body.get("preferences")
+        learning_raw = body.get("learning")
+        if preferences is None and isinstance(learning_raw, Mapping):
+            preferences_source: Any = learning_raw
+        else:
+            preferences_source = preferences
+        system_preferences = _map_system_preferences(preferences_source)
+        if isinstance(learning_raw, Mapping) and learning_raw:
+            learning_source: Any = learning_raw
+        else:
+            learning_source = preferences if isinstance(preferences, Mapping) else {}
+        learning_answers = _map_learning_preferences(learning_source)
+        system_answers: Dict[str, Any] = {}
+        if limits:
+            system_answers["limits"] = limits
+        if system_preferences:
+            system_answers["preferences"] = system_preferences
+
+        profile_path = getattr(self.profiles, "path", None)
+        previous_profile: Optional[bytes] = None
+        if isinstance(profile_path, Path) and profile_path.is_file() and not is_link_like(profile_path):
+            try:
+                previous_profile = profile_path.read_bytes()
+            except OSError:
+                previous_profile = None
+        learning_store = getattr(self.learning, "store", None)
+        previous_learning: Optional[Dict[str, Any]] = None
+        if learning_store is not None and hasattr(learning_store, "load") and hasattr(learning_store, "save"):
+            try:
+                previous_learning = copy.deepcopy(learning_store.load())
+            except Exception:  # noqa: BLE001
+                previous_learning = None
+
+        try:
+            saved_profile = self.profiles.complete_onboarding(system_answers)
+            saved_learning = self.learning.save_profile(learning_answers)
+            self._sync_system_from_learning(saved_learning)
+            saved_profile = self.profiles.load()
+        except BaseException:
+            if previous_learning is not None:
+                try:
+                    learning_store.save(previous_learning)  # type: ignore[union-attr]
+                except Exception:  # noqa: BLE001
+                    pass
+            if isinstance(profile_path, Path):
+                _restore_raw_file(profile_path, previous_profile)
+            raise
+        public = self._public_profile(saved_profile, saved_learning)
+        return 200, {
+            "ok": True,
+            "profile": public,
+            "learning_profile": saved_learning,
+            "first_run": False,
+            "system": {
+                "measured": copy.deepcopy(saved_profile.get("measured") or {}),
+                "limits": copy.deepcopy(saved_profile.get("limits") or {}),
+                "preferences": copy.deepcopy(public.get("preferences") or {}),
+            },
+        }
+
+    def _post_system(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"limits", "preferences"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown system field: " + ", ".join(unknown))
+        if "limits" not in body and "preferences" not in body:
+            raise RequestError("limits or preferences are required")
+        answers: Dict[str, Any] = {}
+        clean_prefs: Dict[str, Any] = {}
+        if "limits" in body:
+            clean_limits = _validate_limits(body.get("limits"))
+            if clean_limits:
+                answers["limits"] = clean_limits
+        if "preferences" in body:
+            clean_prefs = _map_system_preferences(body.get("preferences"))
+            if clean_prefs:
+                answers["preferences"] = clean_prefs
+        if not answers:
+            raise RequestError("no settings were changed")
+        profile_path = getattr(self.profiles, "path", None)
+        previous_profile_raw: Optional[bytes] = None
+        if clean_prefs and isinstance(profile_path, Path) and profile_path.is_file() and not is_link_like(profile_path):
+            try:
+                previous_profile_raw = profile_path.read_bytes()
+            except OSError:
+                previous_profile_raw = None
+        learning_snapshot = self._learning_state_snapshot() if clean_prefs else None
+        saved = self.profiles.update(answers)
+        if clean_prefs:
+            try:
+                learning_answers = _map_learning_preferences(clean_prefs)
+                if learning_answers:
+                    self.learning.save_profile(learning_answers)
+            except BaseException:
+                self._restore_learning_state(learning_snapshot)
+                if isinstance(profile_path, Path) and previous_profile_raw is not None:
+                    _restore_raw_file(profile_path, previous_profile_raw)
+                raise
+        out = self._system_payload(saved, not bool(saved.get("completed")))
+        out["system"] = {
+            "measured": out["measured"],
+            "limits": out["limits"],
+            "preferences": out["preferences"],
+        }
+        return 200, out
+
+    # -- model ----------------------------------------------------------
+    def _post_model_provision(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"model_key", "allow_download"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown model field: " + ", ".join(unknown))
+        if body.get("allow_download") is not True:
+            raise RequestError(
+                "allow_download=true is required; nothing was downloaded or started"
+            )
+        model_key = body.get("model_key")
+        if not isinstance(model_key, str) or not model_key.strip() or len(model_key) > 64:
+            raise RequestError("a valid model_key is required")
+        try:
+            result = self.runtime.provision(model_key.strip().lower(), allow_download=True)
+        except EmbeddedRuntimeError as exc:
+            message = str(exc)
+            lowered = message.lower()
+            if any(
+                token in lowered
+                for token in ("permission", "unknown local model", "does not fit", "choose one")
+            ):
+                return self._error(400, message)
+            return self._error(503, message)
+        return 200, self._status_from_runtime_result(result)
+
+    def _post_model_start(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        if body:
+            raise RequestError("the model start endpoint takes an empty object")
+        paused = self._check_heavy_job()
+        if paused:
+            return paused
+        try:
+            result = self._ensure_runtime()
+        except EmbeddedRuntimeError as exc:
+            return self._error(503, exc)
+        return 200, self._status_from_runtime_result(result)
+
+    def _post_model_stop(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        if body:
+            raise RequestError("the model stop endpoint takes an empty object")
+        result = self.runtime.stop()
+        return 200, self._status_from_runtime_result(result)
+
+    def _status_from_runtime_result(self, result: Any) -> Dict[str, Any]:
+        if isinstance(result, dict):
+            status = copy.deepcopy(result)
+            models = status.get("models")
+            if not isinstance(models, list):
+                catalog = status.get("catalog")
+                models = list(catalog) if isinstance(catalog, list) else []
+            status["models"] = models
+            status["catalog"] = copy.deepcopy(models)
+            status.setdefault("ok", True)
+            return status
+        return self._runtime_status_safe()
+
+    def _messages_from_chat_body(self, body: Dict[str, Any]) -> List[Message]:
+        allowed = {"prompt", "messages"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown chat field: " + ", ".join(unknown))
+        raw_messages = body.get("messages")
+        prompt = body.get("prompt")
+        if raw_messages is not None:
+            if not isinstance(raw_messages, list) or not raw_messages or len(raw_messages) > MAX_MESSAGES:
+                raise RequestError(f"messages must be a list of 1 to {MAX_MESSAGES} messages")
+            messages: List[Message] = []
+            total = 0
+            for item in raw_messages:
+                if not isinstance(item, Mapping):
+                    raise RequestError("each message must be an object")
+                role = str(item.get("role") or "user").strip().lower()
+                if role not in ("system", "user", "assistant"):
+                    raise RequestError("message role must be system, user or assistant")
+                content = item.get("content")
+                if not isinstance(content, str) or not content.strip():
+                    raise RequestError("each message needs text content")
+                if len(content) > MAX_TEXT_CHARS:
+                    raise RequestError("a message is too long")
+                total += len(content)
+                if total > 32_000:
+                    raise RequestError("the conversation is too long")
+                messages.append(Message(role=role, content=content))
+            return messages
+        if prompt is not None:
+            if not isinstance(prompt, str) or not prompt.strip():
+                raise RequestError("a prompt is required")
+            if len(prompt) > MAX_PROMPT_CHARS:
+                raise RequestError("the prompt is too long")
+            return [Message(role="user", content=prompt.strip())]
+        raise RequestError("a prompt or messages list is required")
+
+    def _post_model_chat(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        messages = self._messages_from_chat_body(body)
+        paused = self._check_heavy_job()
+        if paused:
+            return paused
+        provider: Any = None
+        try:
+            provider = self._prepare_chat_provider()
+            result = _call_provider_chat(provider, messages, max_tokens=1024)
+        except EmbeddedRuntimeError as exc:
+            return self._error(503, exc)
+        except Exception as exc:  # noqa: BLE001 - provider errors stay actionable
+            message = _safe_message(exc)
+            if not message or message == "request failed":
+                message = "the local model could not answer"
+            return self._error(503, message)
+        text = _extract_reply_text(result).strip()
+        routing = self._remember_chat_source(provider)
+        response: Dict[str, Any] = {"ok": True, "content": text}
+        if routing:
+            response["routing"] = routing
+        if isinstance(self._last_chat_source, Mapping):
+            response["source"] = copy.deepcopy(self._last_chat_source)
+        response["runtime"] = self._runtime_status_safe()
+        return 200, response
+
+    def _post_model_proof(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"allow_download", "model_key"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown model proof field: " + ", ".join(unknown))
+        allow_download = body.get("allow_download", False)
+        if not isinstance(allow_download, bool):
+            raise RequestError("allow_download must be true or false")
+        raw_key = body.get("model_key")
+        model_key: Optional[str] = None
+        if raw_key is not None:
+            if not isinstance(raw_key, str) or not raw_key.strip() or len(raw_key.strip()) > 64:
+                raise RequestError("model_key must be text and 64 characters or fewer")
+            if any(ord(ch) < 33 or ord(ch) == 127 for ch in raw_key.strip()):
+                raise RequestError("model_key is not valid")
+            model_key = raw_key.strip().lower()
+        paused = self._check_heavy_job()
+        if paused:
+            return paused
+        try:
+            card = run_model_proof(
+                self.runtime, model_key=model_key, allow_download=allow_download
+            )
+        except ValueError as exc:
+            raise RequestError(str(exc)) from None
+        except EmbeddedRuntimeError as exc:
+            message = _safe_message(exc)
+            lowered = message.lower()
+            if any(
+                token in lowered
+                for token in ("unknown local model", "does not fit", "permission", "explicit permission")
+            ):
+                return self._error(400, message)
+            return self._error(503, message)
+        if not isinstance(card, dict):
+            return self._error(500, "the model proof returned no result")
+        card = copy.deepcopy(card)
+        summary = fit_card_summary(card)
+        if not card.get("ok"):
+            reason = str(card.get("reason") or "")
+            message = _safe_message(
+                card.get("message") or card.get("error") or "the model proof did not finish"
+            )
+            status = 409 if reason == "permission_required" else 503
+            return status, {
+                "ok": False,
+                "error": message,
+                "code": status,
+                "reason": reason,
+                "card": card,
+                "fit_card": summary,
+                "runtime": self._runtime_status_safe(),
+            }
+        return 200, {
+            "ok": True,
+            "card": card,
+            "fit_card": summary,
+            "runtime": self._runtime_status_safe(),
+        }
+
+    def _post_model_peer_settings(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"allow_peer", "mode", "peer_name"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown peer setting: " + ", ".join(unknown))
+        if not body:
+            raise RequestError("no peer settings were changed")
+        updated = dict(self._load_peer_settings())
+        if "allow_peer" in body:
+            if not isinstance(body.get("allow_peer"), bool):
+                raise RequestError("allow_peer must be true or false")
+            updated["allow_peer"] = body["allow_peer"]
+        if "mode" in body:
+            if not isinstance(body.get("mode"), str):
+                raise RequestError("mode must be text")
+            mode = body["mode"].strip().lower()
+            if mode not in ("embedded", "auto", "peer"):
+                raise RequestError("mode must be embedded, auto or peer")
+            updated["mode"] = mode
+        if "peer_name" in body:
+            raw_name = body.get("peer_name")
+            if raw_name is None:
+                raw_name = ""
+            if not isinstance(raw_name, str):
+                raise RequestError("peer_name must be text")
+            name = raw_name.strip()
+            if len(name) > 80 or any(ord(ch) < 32 or ord(ch) == 127 for ch in name):
+                raise RequestError("peer_name is not valid")
+            updated["peer_name"] = name
+        if (
+            "allow_peer" in body
+            and not updated.get("allow_peer")
+            and "mode" not in body
+            and updated.get("mode") != "embedded"
+        ):
+            updated["mode"] = "embedded"
+        if updated.get("mode") in ("auto", "peer") and not updated.get("allow_peer"):
+            raise RequestError("allow_peer=true is required before choosing auto or peer mode")
+        self._save_peer_settings(updated)
+        return 200, self._peer_status_payload()
+
+    # -- learning -------------------------------------------------------
+    def _post_learning_profile(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        raw: Any = body
+        if set(body) == {"profile"} and isinstance(body.get("profile"), Mapping):
+            raw = body.get("profile")
+        elif set(body) == {"answers"} and isinstance(body.get("answers"), Mapping):
+            raw = body.get("answers")
+        answers = _map_learning_preferences(raw)
+        snapshot = self._learning_state_snapshot()
+        try:
+            profile = self.learning.save_profile(answers)
+            self._sync_system_from_learning(profile)
+        except BaseException:
+            self._restore_learning_state(snapshot)
+            raise
+        return 200, {"ok": True, "profile": profile}
+
+    def _post_learning_topic(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"title", "description", "domain"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown topic field: " + ", ".join(unknown))
+        title = body.get("title")
+        description = body.get("description", "")
+        domain = body.get("domain", "custom")
+        if not isinstance(title, str) or not title.strip():
+            raise RequestError("a topic title is required")
+        if not isinstance(description, str):
+            raise RequestError("description must be text")
+        if not isinstance(domain, str) or not domain.strip():
+            domain = "custom"
+        snapshot = self._learning_state_snapshot()
+        try:
+            topic = self.learning.add_custom_topic(title.strip(), description.strip(), domain.strip().lower())
+            self._sync_system_from_learning(self.learning.profile())
+        except BaseException:
+            self._restore_learning_state(snapshot)
+            raise
+        return 200, {"ok": True, "topic": topic}
+
+    def _post_learning_order(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        if set(body) != {"order"} or not isinstance(body.get("order"), list):
+            raise RequestError("order must be a list of topic ids")
+        snapshot = self._learning_state_snapshot()
+        try:
+            profile = self.learning.reorder_plan(body["order"])
+            self._sync_system_from_learning(profile)
+        except BaseException:
+            self._restore_learning_state(snapshot)
+            raise
+        return 200, {"ok": True, "profile": profile, "plan": self.learning.plan(limit=200)}
+
+    def _start_learning_ai(self) -> Tuple[Any, str]:
+        try:
+            provider = self._prepare_chat_provider()
+            return provider, ""
+        except Exception as exc:  # noqa: BLE001 - offline lessons always work
+            return None, (
+                "The embedded model is not available right now, so the safe offline "
+                "lesson bank was used. " + _safe_message(exc)
+            )
+
+    def _post_learning_project(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"project", "template", "project_template"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown project field: " + ", ".join(unknown))
+        if "template" in body and "project_template" in body:
+            raise RequestError("use template or project_template, not both")
+        if "project" not in body and "template" not in body and "project_template" not in body:
+            raise RequestError("project is required")
+        raw_project = body.get("project", "")
+        if raw_project is None:
+            project = ""
+        elif isinstance(raw_project, str):
+            project = _optional_text(raw_project, "project", 160) or ""
+        else:
+            raise RequestError("project must be text")
+        template_present = "template" in body or "project_template" in body
+        template: Optional[str] = None
+        if template_present:
+            raw_template = body.get("template") if "template" in body else body.get("project_template")
+            if raw_template is None:
+                template = ""
+            elif isinstance(raw_template, str):
+                template = (_optional_text(raw_template, "template", 64) or "").lower()
+            else:
+                raise RequestError("template must be text")
+        snapshot = self._learning_state_snapshot()
+        try:
+            saved = self.learning.set_project(
+                project, template if template_present else None
+            )
+        except BaseException:
+            self._restore_learning_state(snapshot)
+            raise
+        try:
+            overview = self.learning.project_overview()
+        except Exception:  # noqa: BLE001 - optional overview
+            overview = {}
+        out: Dict[str, Any] = {
+            "ok": True,
+            "profile": copy.deepcopy(saved) if isinstance(saved, dict) else saved,
+            "project": copy.deepcopy(overview) if isinstance(overview, dict) else {},
+        }
+        try:
+            out["plan"] = self.learning.plan(limit=200)
+        except Exception:  # noqa: BLE001
+            pass
+        return 200, out
+
+    def _post_learning_start(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"topic_id", "use_ai", "style"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown lesson field: " + ", ".join(unknown))
+        topic_id = body.get("topic_id")
+        if topic_id is not None and not isinstance(topic_id, str):
+            raise RequestError("topic_id must be text or null")
+        use_ai = body.get("use_ai", False)
+        if not isinstance(use_ai, bool):
+            raise RequestError("use_ai must be true or false")
+        style = body.get("style")
+        if style is not None and not isinstance(style, str):
+            raise RequestError("style must be text")
+        if use_ai:
+            paused = self._check_heavy_job()
+            if paused:
+                return paused
+        provider = None
+        ai_note = ""
+        if use_ai:
+            provider, ai_note = self._start_learning_ai()
+        sources: List[Dict[str, str]] = []
+        try:
+            profile_state = self.learning.profile()
+            custom_topics = (
+                profile_state.get("custom_topics")
+                if isinstance(profile_state, Mapping)
+                else []
+            )
+            query_id = ""
+            query_title = ""
+            if isinstance(topic_id, str) and topic_id.strip():
+                query_id = topic_id.strip()
+                try:
+                    chosen = learning_content.topic_by_id(query_id, custom_topics or [])
+                except Exception:  # noqa: BLE001
+                    chosen = None
+                if isinstance(chosen, Mapping):
+                    query_title = str(chosen.get("title") or "")
+            else:
+                plan_rows = self.learning.plan(limit=1)
+                if isinstance(plan_rows, list) and plan_rows and isinstance(plan_rows[0], Mapping):
+                    query_id = str(plan_rows[0].get("topic_id") or "")
+                    query_title = str(plan_rows[0].get("title") or "")
+            sources = self._manual_sources_for_topic(query_id, query_title)
+        except Exception:  # noqa: BLE001 - manual citations are optional
+            sources = []
+        start_kwargs: Dict[str, Any] = {
+            "topic_id": topic_id.strip() if isinstance(topic_id, str) and topic_id.strip() else None,
+            "provider": provider,
+            "style": style,
+        }
+        if sources:
+            try:
+                if "sources" in inspect.signature(self.learning.start_session).parameters:
+                    start_kwargs["sources"] = sources
+            except (TypeError, ValueError):
+                pass
+        session = self.learning.start_session(**start_kwargs)
+        if provider is not None:
+            self._remember_chat_source(provider)
+        if isinstance(session, dict):
+            if isinstance(session.get("progress"), dict):
+                progress = session["progress"]
+                try:
+                    due = self.learning.due_reviews()
+                    if isinstance(due, list):
+                        progress["due_reviews"] = due
+                        progress["due_count"] = len(due)
+                except Exception:  # noqa: BLE001
+                    pass
+            if ai_note:
+                session["ai_note"] = ai_note
+                note = str(session.get("generation_note") or "").strip()
+                session["generation_note"] = (note + " " if note else "") + ai_note
+            out = {"ok": True, **session}
+            return 200, out
+        return 200, {"ok": True, "lesson": session}
+
+    def _post_learning_answer(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"lesson_id", "step_index", "response"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown answer field: " + ", ".join(unknown))
+        if "step_index" not in body or "response" not in body:
+            raise RequestError("step_index and response are required")
+        lesson_id = body.get("lesson_id")
+        if lesson_id is None or lesson_id == "" or lesson_id == "@active":
+            active = self.learning.active_lesson()
+            if not isinstance(active, dict) or not active.get("lesson_id"):
+                return self._error(409, "there is no active lesson; start a session first")
+            lesson_id = active["lesson_id"]
+        if not isinstance(lesson_id, str):
+            raise RequestError("lesson_id must be text")
+        step_index = body.get("step_index")
+        if step_index is None:
+            raise RequestError("step_index must be a whole number")
+        step_number = _bounded_integer(
+            step_index, "step_index", 0, 0, 100_000
+        )
+        try:
+            result = self.learning.answer(lesson_id.strip(), step_number, body.get("response"))
+        except LearningError as exc:
+            message = str(exc)
+            lowered = message.lower()
+            if "not active" in lowered or "start a session" in lowered:
+                return self._error(409, message)
+            return self._error(400, message)
+        if isinstance(result, dict):
+            result = copy.deepcopy(result)
+            progress = result.get("progress")
+            if isinstance(progress, dict):
+                try:
+                    due = self.learning.due_reviews()
+                    if isinstance(due, list):
+                        progress["due_reviews"] = due
+                        progress["due_count"] = len(due)
+                except Exception:  # noqa: BLE001
+                    pass
+            out = {"ok": True, **result}
+            return 200, out
+        return 200, {"ok": True, "result": result}
+
+    def _post_learning_reset(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        if body.get("confirm") is not True:
+            raise RequestError("confirm=true is required to reset learning progress")
+        unknown = sorted(set(body) - {"confirm"})
+        if unknown:
+            raise RequestError("unknown reset field: " + ", ".join(unknown))
+        progress = self.learning.reset_progress()
+        if isinstance(progress, dict):
+            progress = copy.deepcopy(progress)
+            try:
+                due = self.learning.due_reviews()
+                if isinstance(due, list):
+                    progress["due_reviews"] = due
+                    progress["due_count"] = len(due)
+            except Exception:  # noqa: BLE001
+                pass
+        return 200, {"ok": True, "progress": progress}
+
+    def _post_learning_delete(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        if body.get("confirm") is not True:
+            raise RequestError("confirm=true is required to delete all learning data")
+        unknown = sorted(set(body) - {"confirm"})
+        if unknown:
+            raise RequestError("unknown delete field: " + ", ".join(unknown))
+        self.learning.delete_all(confirm=True)
+        return 200, {
+            "ok": True,
+            "deleted": True,
+            "profile": self.learning.profile(),
+            "progress": self._learning_progress(),
+        }
+
+    # -- security -------------------------------------------------------
+    def _post_security_event(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"kind", "title", "detail", "severity"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown security event field: " + ", ".join(unknown))
+        kind = body.get("kind", "note")
+        title = body.get("title")
+        detail = body.get("detail", "")
+        severity = body.get("severity", "info")
+        if not isinstance(kind, str) or not isinstance(title, str) or not isinstance(detail, str):
+            raise RequestError("kind, title and detail must be text")
+        if not isinstance(severity, str):
+            raise RequestError("severity must be text")
+        event = self.security.add_event(
+            kind=kind.strip().lower() or "note",
+            title=title,
+            detail=detail,
+            severity=severity.strip().lower() or "info",
+        )
+        return 200, {"ok": True, "event": event}
+
+    def _post_security_ack(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"id"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown acknowledge field: " + ", ".join(unknown))
+        event_id = body.get("id")
+        if event_id is not None and not isinstance(event_id, str):
+            raise RequestError("id must be text")
+        target = event_id.strip() if isinstance(event_id, str) and event_id.strip() else None
+        changed = self.security.acknowledge(target)
+        return 200, {"ok": True, "changed": changed, "acknowledged": changed}
+
+    # -- drones ---------------------------------------------------------
+    def _post_drone_add(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"name", "kind", "endpoint", "serial", "camera_url", "notes", "geofence"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown drone field: " + ", ".join(unknown))
+        drone = self.drones.add_drone(
+            name=body.get("name"),
+            kind=body.get("kind", "simulator"),
+            endpoint=body.get("endpoint", ""),
+            serial=body.get("serial", ""),
+            camera_url=body.get("camera_url", ""),
+            notes=body.get("notes", ""),
+            geofence=body.get("geofence"),
+        )
+        return 200, {"ok": True, "drone": drone}
+
+    def _post_drone_update(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        if "id" not in body:
+            raise RequestError("a drone id is required")
+        allowed = {"id", "name", "kind", "endpoint", "serial", "camera_url", "notes", "geofence"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown drone field: " + ", ".join(unknown))
+        drone_id = body.get("id")
+        if not isinstance(drone_id, str) or not drone_id.strip():
+            raise RequestError("a drone id is required")
+        fields = {key: value for key, value in body.items() if key != "id"}
+        drone = self.drones.update_drone(drone_id.strip(), **fields)
+        return 200, {"ok": True, "drone": drone}
+
+    def _post_drone_remove(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        if set(body) != {"id"}:
+            raise RequestError("id is required")
+        drone_id = body.get("id")
+        if not isinstance(drone_id, str) or not drone_id.strip():
+            raise RequestError("a drone id is required")
+        removed = self.drones.remove_drone(drone_id.strip())
+        if not removed:
+            return self._error(404, "no saved drone with that id")
+        return 200, {"ok": True, "removed": True}
+
+    def _post_drone_telemetry(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        if set(body) != {"id"}:
+            raise RequestError("id is required")
+        drone_id = body.get("id")
+        if not isinstance(drone_id, str) or not drone_id.strip():
+            raise RequestError("a drone id is required")
+        telemetry = self.drones.telemetry(drone_id.strip())
+        return 200, {"ok": True, "telemetry": telemetry}
+
+    def _post_drone_plan(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {
+            "drone_id",
+            "waypoints",
+            "altitude_m",
+            "speed_mps",
+            "purpose",
+            "payload",
+            "geofence",
+        }
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown mission field: " + ", ".join(unknown))
+        drone_id = body.get("drone_id")
+        if not isinstance(drone_id, str) or not drone_id.strip():
+            raise RequestError("drone_id is required")
+        mission = self.drones.plan_mission(
+            drone_id=drone_id.strip(),
+            waypoints=body.get("waypoints"),
+            altitude_m=body.get("altitude_m", 30.0),
+            speed_mps=body.get("speed_mps", 5.0),
+            purpose=body.get("purpose", "inspection"),
+            payload=body.get("payload", "camera"),
+            geofence=body.get("geofence"),
+        )
+        return 200, {"ok": True, "mission": mission}
+
+    def _post_drone_preflight(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        mission_fields = {
+            "id",
+            "drone_id",
+            "waypoints",
+            "altitude_m",
+            "speed_mps",
+            "purpose",
+            "payload",
+            "geofence",
+        }
+        allowed = {"mission_id", "mission", "telemetry"} | mission_fields
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown preflight field: " + ", ".join(unknown))
+        telemetry_override: Optional[Dict[str, Any]] = None
+        telemetry_warnings: List[str] = []
+        if "telemetry" in body:
+            raw_telemetry = body.get("telemetry")
+            if not isinstance(raw_telemetry, Mapping):
+                raise RequestError("telemetry must be an object")
+            allowed_telemetry = {
+                "battery_percent",
+                "gps_satellites",
+                "link_ok",
+                "home_set",
+                "altitude_m",
+                "distance_m",
+            }
+            unknown_telemetry = sorted(set(raw_telemetry) - allowed_telemetry)
+            if unknown_telemetry:
+                raise RequestError(
+                    "unknown telemetry field: " + ", ".join(unknown_telemetry)
+                )
+            if not raw_telemetry:
+                raise RequestError("telemetry must contain at least one field")
+            try:
+                snapshot = normalize_telemetry(
+                    dict(raw_telemetry), source="read-only telemetry inputs"
+                )
+            except DroneTelemetryError as exc:
+                raise RequestError(str(exc)) from None
+            telemetry_override = preflight_inputs(snapshot)
+            telemetry_warnings = [
+                str(item) for item in (snapshot.get("warnings") or []) if str(item)
+            ]
+        preflight_kwargs: Dict[str, Any] = {}
+        if telemetry_override is not None:
+            preflight_kwargs["telemetry_override"] = telemetry_override
+        mission_id = body.get("mission_id")
+        mission_obj = body.get("mission")
+        saved_mission: Optional[Dict[str, Any]] = None
+        if mission_id is not None:
+            if not isinstance(mission_id, str) or not mission_id.strip():
+                raise RequestError("mission_id must be text")
+            missions = self.drones.missions()
+            if isinstance(missions, list):
+                saved_mission = next(
+                    (
+                        copy.deepcopy(item)
+                        for item in missions
+                        if isinstance(item, dict) and item.get("id") == mission_id.strip()
+                    ),
+                    None,
+                )
+            report = self.drones.preflight(mission_id.strip(), **preflight_kwargs)
+        elif isinstance(mission_obj, Mapping):
+            report = self.drones.preflight(dict(mission_obj), **preflight_kwargs)
+        elif "drone_id" in body and "waypoints" in body:
+            report = self.drones.preflight(
+                {key: body[key] for key in mission_fields if key in body},
+                **preflight_kwargs,
+            )
+        else:
+            raise RequestError("mission_id or mission is required")
+        return 200, {
+            "ok": True,
+            "preflight": report,
+            "preflight_ok": bool(report.get("ok")) if isinstance(report, dict) else False,
+            "mission": saved_mission,
+            "telemetry_source": str(
+                report.get("telemetry_source")
+                if isinstance(report, dict) and report.get("telemetry_source")
+                else ("read-only" if telemetry_override is not None else "saved")
+            ),
+            "telemetry_warnings": telemetry_warnings,
+        }
+
+    def _post_drone_execute(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"mission_id", "confirm"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown execute field: " + ", ".join(unknown))
+        mission_id = body.get("mission_id")
+        if not isinstance(mission_id, str) or not mission_id.strip():
+            raise RequestError("mission_id is required")
+        confirm = body.get("confirm", False)
+        if not isinstance(confirm, bool):
+            raise RequestError("confirm must be true or false")
+        result = self.drones.execute_mission(
+            mission_id.strip(), confirm=confirm, adapter=None
+        )
+        if not isinstance(result, dict):
+            result = {"ok": False, "message": "the drone center returned no result"}
+        out = copy.deepcopy(result)
+        return 200, out
+
+    # -- library --------------------------------------------------------
+    def _post_library_search(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"query", "limit"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown search field: " + ", ".join(unknown))
+        query = body.get("query")
+        if not isinstance(query, str) or not query.strip():
+            raise RequestError("a search query is required")
+        limit = body.get("limit", 8)
+        if limit is None:
+            raise RequestError("limit must be a whole number")
+        count = _bounded_integer(limit, "limit", 8, 1, 100)
+        results = self.library.search(query.strip(), limit=count)
+        return 200, {
+            "ok": True,
+            "query": query.strip(),
+            "results": results if isinstance(results, list) else [],
+        }
+
+    def _post_library_read(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"path", "offset", "limit"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown read field: " + ", ".join(unknown))
+        path = body.get("path")
+        if not isinstance(path, str) or not path.strip():
+            raise RequestError("a library path is required")
+        offset = body.get("offset", 1)
+        limit = body.get("limit", 200)
+        if offset is None or limit is None:
+            raise RequestError("offset and limit must be whole numbers")
+        start = _bounded_integer(offset, "offset", 1, 1, 10_000_000)
+        count = _bounded_integer(limit, "limit", 200, 1, 10_000)
+        content = self.library.read(path.strip(), offset=start, limit=count)
+        return 200, {
+            "ok": True,
+            "path": path.strip(),
+            "content": content,
+            "text": content,
+        }
+
+    def _post_library_save(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"title", "text", "overwrite"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown note field: " + ", ".join(unknown))
+        title = body.get("title")
+        text = body.get("text")
+        overwrite = body.get("overwrite", False)
+        if not isinstance(title, str) or not title.strip():
+            raise RequestError("a note title is required")
+        if not isinstance(text, str):
+            raise RequestError("note text must be text")
+        if not isinstance(overwrite, bool):
+            raise RequestError("overwrite must be true or false")
+        result = self.library.save_text(title.strip(), text, overwrite=overwrite)
+        if not isinstance(result, dict):
+            result = {"path": "", "title": title.strip()}
+        out = copy.deepcopy(result)
+        out["ok"] = True
+        return 200, out
+
+    # -- coding ---------------------------------------------------------
+    def _post_coding_create(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"name", "template"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown project field: " + ", ".join(unknown))
+        name = body.get("name")
+        template = body.get("template", "blank")
+        if not isinstance(name, str) or not name.strip():
+            raise RequestError("a project name is required")
+        if not isinstance(template, str):
+            raise RequestError("template must be text")
+        result = self.coding.create_project(name.strip(), template.strip().lower() or "blank")
+        if not isinstance(result, dict):
+            result = {"name": name.strip(), "template": template}
+        out = copy.deepcopy(result)
+        out["ok"] = True
+        return 200, out
+
+    def _post_coding_read(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        if set(body) != {"path"}:
+            raise RequestError("path is required")
+        path = body.get("path")
+        if not isinstance(path, str) or not path.strip():
+            raise RequestError("a file path is required")
+        result = self.coding.read_file(path.strip())
+        if not isinstance(result, dict):
+            result = {"path": path.strip(), "content": str(result or "")}
+        out = copy.deepcopy(result)
+        out["ok"] = True
+        return 200, out
+
+    def _post_coding_write(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"path", "content", "confirm"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown write field: " + ", ".join(unknown))
+        path = body.get("path")
+        content = body.get("content")
+        if not isinstance(path, str) or not path.strip():
+            raise RequestError("a file path is required")
+        if not isinstance(content, str):
+            raise RequestError("file content must be text")
+        if body.get("confirm") is not True:
+            raise RequestError("confirm=true is required before writing a file")
+        result = self.coding.write_file(path.strip(), content, confirm=True)
+        if not isinstance(result, dict):
+            result = {"path": path.strip()}
+        out = copy.deepcopy(result)
+        out["ok"] = True
+        return 200, out
+
+    def _post_coding_run(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"task", "use_ai"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown coding run field: " + ", ".join(unknown))
+        task = body.get("task")
+        if not isinstance(task, str) or not task.strip():
+            raise RequestError("a coding task is required")
+        use_ai = body.get("use_ai", False)
+        if not isinstance(use_ai, bool):
+            raise RequestError("use_ai must be true or false")
+        if use_ai:
+            paused = self._check_heavy_job()
+            if paused:
+                return paused
+        runner = None
+        if use_ai:
+            try:
+                if not (self.runner_factory is None and self._peer_routing_active()):
+                    self._ensure_runtime(allow_injected=True)
+            except EmbeddedRuntimeError as exc:
+                return self._error(
+                    503,
+                    "The embedded model is not ready. Provision and start it in System & Model first. "
+                    + _safe_message(exc),
+                )
+            except Exception as exc:  # noqa: BLE001
+                return self._error(
+                    503,
+                    "The embedded model could not start. Check System & Model. " + _safe_message(exc),
+                )
+            if self.runner_factory is not None:
+                try:
+                    runner = self.runner_factory()
+                except Exception as exc:  # noqa: BLE001
+                    return self._error(503, "The coding helper could not start. " + _safe_message(exc))
+                if runner is None:
+                    return self._error(503, "The coding helper is not available.")
+            else:
+                runner = _LocalCodingRunner(self)
+        try:
+            result = self.coding.run_task(task.strip(), runner=runner, use_ai=use_ai)
+        except CodingError as exc:
+            message = str(exc)
+            if "needs a running local model" in message.lower() or "runner" in message.lower():
+                return self._error(503, message)
+            raise
+        if not isinstance(result, dict):
+            result = {"content": str(result or "")}
+        out = copy.deepcopy(result)
+        out["ok"] = True
+        return 200, out
+
+    # -- field packs ----------------------------------------------------
+    def _post_field_pack_preview(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        if set(body) != {"path"}:
+            raise RequestError("path is required")
+        pack_path = _local_path(body.get("path"))
+        info = describe_pack(Path(pack_path), verify=True)
+        return 200, {
+            "ok": True,
+            "pack": copy.deepcopy(info) if isinstance(info, dict) else {},
+        }
+
+    def _post_field_pack_install(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"path", "confirm", "dry_run", "allow_platform_mismatch"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown field pack field: " + ", ".join(unknown))
+        pack_path = _local_path(body.get("path"))
+        if body.get("confirm") is not True:
+            raise RequestError("confirm=true is required to install a field pack")
+        dry_run = body.get("dry_run", False)
+        if not isinstance(dry_run, bool):
+            raise RequestError("dry_run must be true or false")
+        allow_mismatch = body.get("allow_platform_mismatch", False)
+        if not isinstance(allow_mismatch, bool):
+            raise RequestError("allow_platform_mismatch must be true or false")
+        if not dry_run:
+            runtime_state = str(self._runtime_status_safe().get("state") or "").lower()
+            if runtime_state == "running":
+                return self._error(
+                    409,
+                    "Stop the local model before installing a field pack, then try again.",
+                )
+        raw_app_root = getattr(self.runtime, "app_root", None)
+        app_root = (
+            Path(raw_app_root).expanduser()
+            if isinstance(raw_app_root, (str, Path))
+            else self.root
+        )
+        library_dir = str(getattr(self.config, "library_dir", "") or "offgrid-library")
+        report = install_pack(
+            Path(pack_path),
+            app_root,
+            workspace=self.root,
+            library_dir=library_dir,
+            dry_run=dry_run,
+            allow_platform_mismatch=allow_mismatch,
+        )
+        out = report.as_dict() if hasattr(report, "as_dict") else {}
+        out["ok"] = True
+        if not dry_run and (out.get("runtime") or out.get("models")):
+            out["fit_card_cleared"] = self._clear_fit_card()
+        return 200, out
+
+    # -- security actions and safety suite ------------------------------
+    def _post_security_action_apply(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"action_id", "confirm", "options"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown security action field: " + ", ".join(unknown))
+        action_id = _required_text(body.get("action_id"), "action_id", 80)
+        if body.get("confirm") is not True:
+            raise RequestError("confirm=true is required to apply a security action")
+        raw_options = body.get("options")
+        if raw_options is not None and not isinstance(raw_options, Mapping):
+            raise RequestError("options must be an object")
+        options = copy.deepcopy(dict(raw_options)) if isinstance(raw_options, Mapping) else None
+        result = self._security_actions().apply(action_id, confirm=True, options=options)
+        out = copy.deepcopy(result) if isinstance(result, dict) else {}
+        out.setdefault("ok", True)
+        return 200, out
+
+    def _post_security_action_undo(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"undo_id", "confirm"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown security undo field: " + ", ".join(unknown))
+        undo_id = _required_text(body.get("undo_id"), "undo_id", 80)
+        if body.get("confirm") is not True:
+            raise RequestError("confirm=true is required to undo a security action")
+        result = self._security_actions().undo(undo_id, confirm=True)
+        out = copy.deepcopy(result) if isinstance(result, dict) else {}
+        out.setdefault("ok", True)
+        return 200, out
+
+    def _post_security_safety_eval(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"live"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown safety check field: " + ", ".join(unknown))
+        live = body.get("live", False)
+        if not isinstance(live, bool):
+            raise RequestError("live must be true or false")
+        provider: Any = None
+        if live:
+            paused = self._check_heavy_job()
+            if paused:
+                return paused
+            try:
+                provider = self._workbench_ai_provider()
+            except EmbeddedRuntimeError as exc:
+                return self._error(
+                    503,
+                    "The local model is not ready for live safety checks. " + _safe_message(exc),
+                )
+        report = run_safety_suite(provider=provider, clock=self.clock)
+        if not isinstance(report, dict):
+            report = {}
+        if provider is not None:
+            self._remember_chat_source(provider)
+        cases: List[Dict[str, Any]] = []
+        for item in report.get("cases") or []:
+            if not isinstance(item, Mapping):
+                continue
+            cases.append(
+                {
+                    key: copy.deepcopy(item.get(key))
+                    for key in ("id", "category", "title", "status", "detail")
+                    if key in item
+                }
+            )
+        out = {
+            "ok": bool(report.get("ok")),
+            "suite": report.get("suite", ""),
+            "generated_at": report.get("generated_at", ""),
+            "provider": report.get("provider", "none"),
+            "passed": int(report.get("passed") or 0),
+            "failed": int(report.get("failed") or 0),
+            "total": int(report.get("total") or 0),
+            "disclaimer": report.get("disclaimer", ""),
+            "cases": cases,
+            "report": copy.deepcopy(report),
+        }
+        return 200, out
+
+    # -- drones: read-only telemetry ------------------------------------
+    def _post_drone_telemetry_read(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        if set(body) != {"url"}:
+            raise RequestError("url is required")
+        url = _required_text(body.get("url"), "url", 500)
+        if any(ch.isspace() for ch in url):
+            raise RequestError("url must not contain spaces")
+        snapshot = fetch_telemetry(url)
+        inputs = preflight_inputs(snapshot)
+        return 200, {
+            "ok": True,
+            "read_only": True,
+            "telemetry": copy.deepcopy(snapshot),
+            "preflight_inputs": copy.deepcopy(inputs),
+            "drone_telemetry": copy.deepcopy(to_drone_center_telemetry(snapshot)),
+            "warnings": copy.deepcopy(snapshot.get("warnings") or []),
+        }
+
+    # -- library manuals -------------------------------------------------
+    def _post_library_import(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"path", "title"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown import field: " + ", ".join(unknown))
+        path = _local_path(body.get("path"))
+        raw_title = body.get("title")
+        title: Optional[str] = None
+        if raw_title is not None:
+            if not isinstance(raw_title, str):
+                raise RequestError("title must be text")
+            title = raw_title.strip() or None
+            if title is not None:
+                if len(title) > 160:
+                    raise RequestError("title is too long (maximum 160 characters)")
+                if any(ord(ch) < 32 or ord(ch) == 127 for ch in title):
+                    raise RequestError("title must not contain control characters")
+        result = self.library.import_manual(path, title=title)
+        return 200, {
+            "ok": True,
+            "manual": copy.deepcopy(result) if isinstance(result, dict) else result,
+        }
+
+    def _post_library_manual_search(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"query", "limit"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown manual search field: " + ", ".join(unknown))
+        query = _required_text(body.get("query"), "query", 500)
+        limit = _bounded_integer(body.get("limit"), "limit", 8, 1, 50)
+        results = self.library.search_manuals(query, limit=limit)
+        return 200, {
+            "ok": True,
+            "query": query,
+            "results": copy.deepcopy(results) if isinstance(results, list) else [],
+        }
+
+    def _post_library_manual_remove(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        if set(body) != {"id"}:
+            raise RequestError("id is required")
+        manual_id = _required_text(body.get("id"), "id", 80)
+        result = self.library.remove_manual(manual_id)
+        out = copy.deepcopy(result) if isinstance(result, dict) else {}
+        out["ok"] = True
+        out.setdefault("id", manual_id)
+        return 200, out
+
+    # -- coding workbench ------------------------------------------------
+    def _workbench_ai_provider(self) -> Any:
+        return self._prepare_chat_provider(heavy=True)
+
+    def _post_coding_workbench_propose(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"task", "target"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown coding proposal field: " + ", ".join(unknown))
+        task = _required_text(body.get("task"), "task", 8000)
+        raw_target = body.get("target")
+        target: Optional[str] = None
+        if raw_target is not None:
+            if not isinstance(raw_target, str):
+                raise RequestError("target must be text")
+            if raw_target.strip():
+                cleaned_target = raw_target.strip()
+                if len(cleaned_target) > 500 or any(
+                    ord(ch) < 32 or ord(ch) == 127 for ch in cleaned_target
+                ):
+                    raise RequestError("target path is not valid")
+                target = cleaned_target
+        paused = self._check_heavy_job()
+        if paused:
+            return paused
+        try:
+            provider = self._workbench_ai_provider()
+        except EmbeddedRuntimeError as exc:
+            return self._error(503, _safe_message(exc))
+        workbench = self._workbench(provider)
+        proposal = workbench.propose(task, target)
+        self._remember_chat_source(provider)
+        out = copy.deepcopy(proposal) if isinstance(proposal, dict) else {}
+        out["ok"] = True
+        return 200, out
+
+    def _post_coding_workbench_hint(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        if set(body) != {"task"}:
+            raise RequestError("task is required")
+        task = _required_text(body.get("task"), "task", 8000)
+        paused = self._check_heavy_job()
+        if paused:
+            return paused
+        try:
+            provider = self._workbench_ai_provider()
+        except EmbeddedRuntimeError as exc:
+            return self._error(503, _safe_message(exc))
+        workbench = self._workbench(provider)
+        result = workbench.hint_only(task, provider=provider)
+        self._remember_chat_source(provider)
+        out = copy.deepcopy(result) if isinstance(result, dict) else {}
+        out["ok"] = True
+        return 200, out
+
+    def _post_coding_workbench_apply(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"id", "confirm"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown apply field: " + ", ".join(unknown))
+        proposal_id = _required_text(body.get("id"), "id", 80)
+        if body.get("confirm") is not True:
+            raise RequestError("confirm=true is required before applying a change")
+        result = self._workbench().apply(proposal_id, confirm=True)
+        out = copy.deepcopy(result) if isinstance(result, dict) else {}
+        out["ok"] = True
+        return 200, out
+
+    def _post_coding_workbench_reject(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        if set(body) != {"id"}:
+            raise RequestError("id is required")
+        proposal_id = _required_text(body.get("id"), "id", 80)
+        result = self._workbench().reject(proposal_id)
+        out = copy.deepcopy(result) if isinstance(result, dict) else {}
+        out["ok"] = True
+        return 200, out
+
+    def _post_coding_workbench_undo(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        if set(body) != {"confirm"}:
+            raise RequestError("confirm is required")
+        if body.get("confirm") is not True:
+            raise RequestError("confirm=true is required before an undo")
+        result = self._workbench().undo(confirm=True)
+        out = copy.deepcopy(result) if isinstance(result, dict) else {}
+        out["ok"] = True
+        return 200, out
+
+    def _post_coding_workbench_check(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"target", "mode", "timeout"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown test check field: " + ", ".join(unknown))
+        raw_target = body.get("target", ".")
+        if raw_target is None:
+            raw_target = "."
+        if not isinstance(raw_target, str):
+            raise RequestError("target must be text")
+        if len(raw_target) > 500 or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_target):
+            raise RequestError("target path is not valid")
+        raw_mode = body.get("mode", "unittest")
+        if not isinstance(raw_mode, str):
+            raise RequestError("mode must be text")
+        mode = raw_mode.strip().lower() or "unittest"
+        timeout: Optional[float] = None
+        if "timeout" in body and body.get("timeout") is not None:
+            timeout = _finite_number(body.get("timeout"), "timeout")
+        result = self._workbench().run_check(
+            target=raw_target.strip() or ".", mode=mode, timeout=timeout
+        )
+        return 200, {
+            "ok": True,
+            "passed": bool(result.get("ok")) if isinstance(result, dict) else False,
+            "result": copy.deepcopy(result) if isinstance(result, dict) else {},
+        }
+
+    # -- backup and restore ---------------------------------------------
+    def _backup_library_dir(self) -> str:
+        return str(getattr(self.config, "library_dir", "") or "offgrid-library")
+
+    @staticmethod
+    def _backup_passphrase(body: Dict[str, Any]) -> str:
+        passphrase = body.get("passphrase")
+        if not isinstance(passphrase, str):
+            raise RequestError("passphrase must be text")
+        if not passphrase:
+            raise RequestError("passphrase is required")
+        return passphrase
+
+    def _post_backup_create(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"path", "passphrase", "overwrite"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown backup field: " + ", ".join(unknown))
+        path = _local_path(body.get("path"))
+        passphrase = self._backup_passphrase(body)
+        overwrite = body.get("overwrite", False)
+        if not isinstance(overwrite, bool):
+            raise RequestError("overwrite must be true or false")
+        created = create_command_backup(
+            self.root, Path(path), passphrase, overwrite=overwrite
+        )
+        try:
+            size = Path(created).stat().st_size
+        except OSError:
+            size = 0
+        return 200, {"ok": True, "path": str(created), "bytes": int(size)}
+
+    def _post_backup_inspect(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"path", "passphrase"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown backup inspect field: " + ", ".join(unknown))
+        path = _local_path(body.get("path"))
+        passphrase = self._backup_passphrase(body)
+        info = inspect_command_backup(Path(path), passphrase)
+        return 200, {
+            "ok": True,
+            "backup": copy.deepcopy(info) if isinstance(info, dict) else info,
+        }
+
+    def _post_backup_preview(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"path", "passphrase", "replace"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown backup preview field: " + ", ".join(unknown))
+        path = _local_path(body.get("path"))
+        passphrase = self._backup_passphrase(body)
+        replace = body.get("replace", False)
+        if not isinstance(replace, bool):
+            raise RequestError("replace must be true or false")
+        preview = preview_command_restore(
+            Path(path),
+            self.root,
+            passphrase,
+            replace=replace,
+            library_dir=self._backup_library_dir(),
+        )
+        return 200, {
+            "ok": True,
+            "preview": copy.deepcopy(preview) if isinstance(preview, dict) else preview,
+        }
+
+    def _post_backup_restore(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"path", "passphrase", "replace", "confirm"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown backup restore field: " + ", ".join(unknown))
+        path = _local_path(body.get("path"))
+        passphrase = self._backup_passphrase(body)
+        replace = body.get("replace", False)
+        if not isinstance(replace, bool):
+            raise RequestError("replace must be true or false")
+        if body.get("confirm") is not True:
+            raise RequestError("confirm=true is required to restore a backup")
+        result = restore_command_backup(
+            Path(path),
+            self.root,
+            passphrase,
+            replace=replace,
+            library_dir=self._backup_library_dir(),
+        )
+        for store in (self.profiles, self.security, self.drones, self.learning):
+            loader = getattr(store, "load", None)
+            if callable(loader):
+                try:
+                    loader()
+                except Exception:  # noqa: BLE001 - refresh is best effort
+                    pass
+        try:
+            self.learning.profile()
+        except Exception:  # noqa: BLE001
+            pass
+        return 200, {
+            "ok": True,
+            "restore": copy.deepcopy(result) if isinstance(result, dict) else result,
+        }
+
+    # -- field mode ------------------------------------------------------
+    def _post_field_mode_speech(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"card_id", "checklist_id", "text"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown speech field: " + ", ".join(unknown))
+        provided = [
+            key for key in ("card_id", "checklist_id", "text") if body.get(key) is not None
+        ]
+        if len(provided) > 1:
+            raise RequestError("choose only one of card_id, checklist_id or text")
+        if not provided:
+            raise RequestError("card_id, checklist_id or text is required")
+        choice = provided[0]
+        try:
+            speech_limit = int(getattr(self.field_speech, "max_chars", 600))
+        except (TypeError, ValueError):
+            speech_limit = 600
+        if choice == "card_id":
+            card_id = _required_text(body.get("card_id"), "card_id", 64)
+            card_plain_text(card_id)
+            raw_segments = [
+                str(slide.get("text") or "") for slide in card_speech_segments(card_id)
+            ]
+        elif choice == "checklist_id":
+            checklist_id = _required_text(body.get("checklist_id"), "checklist_id", 64)
+            checklist_plain_text(checklist_id, self.root)
+            raw_segments = [
+                str(slide.get("text") or "")
+                for slide in checklist_speech_segments(checklist_id, self.root)
+            ]
+        else:
+            raw_text = _required_text(body.get("text"), "text", 4000)
+            raw_segments = [raw_text]
+        chunks: List[str] = []
+        for segment in raw_segments:
+            chunks.extend(split_speech_text(segment, max_chars=speech_limit))
+        if not chunks:
+            raise RequestError("speech text cannot be empty")
+        if len(chunks) > 64:
+            raise RequestError("speech text is too long to read in one request")
+        segments: List[Dict[str, Any]] = []
+        for index, chunk in enumerate(chunks):
+            try:
+                result = self.field_speech.speak(chunk)
+            except FieldModeError as exc:
+                raise RequestError(str(exc)) from None
+            if not isinstance(result, dict):
+                result = {}
+            audio = result.get("audio")
+            has_audio = isinstance(audio, (bytes, bytearray)) and bool(audio)
+            if not (bool(result.get("ok")) and bool(result.get("available")) and has_audio):
+                detail = _safe_message(
+                    result.get("detail")
+                    or result.get("reason")
+                    or ("local speech returned no audio" if result.get("ok") else "local speech is not available")
+                )
+                return 200, {
+                    "ok": False,
+                    "available": False,
+                    "spoken": " ".join(chunks),
+                    "backend": _safe_message(result.get("backend") or "unconfigured"),
+                    "detail": detail,
+                    "reason": _safe_message(result.get("reason") or detail),
+                    "audio_base64": "",
+                    "mime": str(result.get("mime") or "audio/wav"),
+                    "segments": [],
+                }
+            segments.append(
+                {
+                    "index": index,
+                    "text": chunk,
+                    "ok": True,
+                    "available": True,
+                    "audio_base64": base64.b64encode(bytes(audio)).decode("ascii"),
+                    "mime": str(result.get("mime") or "audio/wav"),
+                    "backend": _safe_message(result.get("backend") or "local"),
+                    "detail": _safe_message(result.get("detail") or "local speech is ready"),
+                    "bytes": len(audio),
+                }
+            )
+        first = segments[0]
+        return 200, {
+            "ok": True,
+            "available": True,
+            "spoken": " ".join(chunks),
+            "backend": first["backend"],
+            "detail": first["detail"],
+            "audio_base64": first["audio_base64"],
+            "mime": first["mime"],
+            "segment_count": len(segments),
+            "segments": segments,
+        }
+
+    def _post_field_mode_voice(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        if set(body) != {"text"}:
+            raise RequestError("text is required")
+        text = _required_text(body.get("text"), "text", 500)
+        intent = match_voice_command(text)
+        out = copy.deepcopy(intent) if isinstance(intent, dict) else {
+            "intent": "unknown",
+            "target": None,
+            "known": False,
+            "raw": "",
+        }
+        out["ok"] = True
+        return 200, out
+
+    # -- hub ------------------------------------------------------------
+    def _post_hub_pair(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"label"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown pair field: " + ", ".join(unknown))
+        label = body.get("label", "")
+        if not isinstance(label, str):
+            raise RequestError("label must be text")
+        result = self.hub.create_pair_code(label.strip())
+        if not isinstance(result, dict):
+            result = {}
+        out = copy.deepcopy(result)
+        out["ok"] = True
+        return 200, out
+
+    def _post_hub_revoke(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        if set(body) != {"id"}:
+            raise RequestError("id is required")
+        device_id = body.get("id")
+        if not isinstance(device_id, str) or not device_id.strip():
+            raise RequestError("a device id is required")
+        revoked = self.hub.revoke_device(device_id.strip())
+        if not revoked:
+            return self._error(404, "no paired device with that id")
+        return 200, {"ok": True, "revoked": 1}
+
+    def _post_hub_revoke_all(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        if body:
+            raise RequestError("revoke-all takes an empty object")
+        count = self.hub.revoke_all()
+        return 200, {"ok": True, "revoked": int(count or 0)}
+
+    def _post_hub_wake(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        if set(body) != {"name"}:
+            raise RequestError("name is required")
+        name = body.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise RequestError("a peer name is required")
+        result = self.hub.wake_peer(name.strip())
+        out = copy.deepcopy(result) if isinstance(result, dict) else {}
+        out.setdefault("ok", True)
+        return 200, out
+
+
+# ----------------------------------------------------------------------
+# HTTP server and handler
+# ----------------------------------------------------------------------
+
+
+class _ControlHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "OffGridCommandCenter/1.0"
+    sys_version = ""
+
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        return
+
+    @property
+    def app(self) -> ControlCenterApp:
+        return self.server.app  # type: ignore[attr-defined]
+
+    # -- response writing ----------------------------------------------
+    def _security_headers(self) -> None:
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; "
+            "base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+        )
+
+    def _send_bytes(
+        self,
+        code: int,
+        content_type: str,
+        body: bytes,
+        *,
+        cache: str = "no-store",
+        extra: Optional[Mapping[str, str]] = None,
+    ) -> None:
+        self.send_response(int(code))
+        if content_type:
+            self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", cache)
+        self._security_headers()
+        for key, value in (extra or {}).items():
+            self.send_header(key, str(value))
+        self.end_headers()
+        if body and self.command != "HEAD":
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                self.close_connection = True
+
+    def _send_json(
+        self, code: int, payload: Mapping[str, Any], extra: Optional[Mapping[str, str]] = None
+    ) -> None:
+        try:
+            body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        except (TypeError, ValueError):
+            code = 500
+            body = b'{"ok":false,"error":"internal response error","code":500}'
+        self._send_bytes(
+            code,
+            "application/json; charset=utf-8",
+            body,
+            cache="no-store",
+            extra=extra,
+        )
+
+    def _send_error(
+        self, code: int, message: Any, extra: Optional[Mapping[str, str]] = None
+    ) -> None:
+        self._send_json(
+            code,
+            {"ok": False, "error": _safe_message(message), "code": int(code)},
+            extra=extra,
+        )
+
+    # -- methods --------------------------------------------------------
+    def _normalized_host_header(self) -> Optional[str]:
+        """Return a safe loopback Host value, or None when it is not allowed."""
+
+        values = self.headers.get_all("Host") if self.headers is not None else None
+        if not values or len(values) != 1:
+            return None
+        raw = str(values[0] or "").strip().lower()
+        if not raw or any(char in raw for char in " \t\r\n/\\@?#,;"):
+            return None
+        try:
+            server_port = int(getattr(self.server, "port", self.server.server_address[1]))
+        except Exception:  # noqa: BLE001
+            return None
+        if raw.startswith("["):
+            end = raw.find("]")
+            if end <= 1:
+                return None
+            host = raw[1:end]
+            rest = raw[end + 1 :]
+            if rest:
+                if not rest.startswith(":") or not rest[1:].isdigit():
+                    return None
+                port = int(rest[1:])
+                if port < 1 or port > 65535 or port != server_port:
+                    return None
+            try:
+                address = ipaddress.ip_address(host)
+            except ValueError:
+                return None
+            if address.version != 6 or not address.is_loopback:
+                return None
+            return raw
+        if raw.count(":") > 1:
+            return None
+        host, separator, port_text = raw.partition(":")
+        if not host:
+            return None
+        if separator:
+            if not port_text.isdigit():
+                return None
+            port = int(port_text)
+            if port < 1 or port > 65535 or port != server_port:
+                return None
+        if host == "localhost":
+            return raw
+        try:
+            address = ipaddress.ip_address(host)
+        except ValueError:
+            return None
+        if address.version != 4 or not address.is_loopback:
+            return None
+        return raw
+
+    def _host_allowed(self) -> bool:
+        if self._normalized_host_header() is None:
+            self.close_connection = True
+            self._send_error(403, "the Host header must use a loopback address")
+            return False
+        return True
+
+    def do_GET(self) -> None:  # noqa: N802
+        try:
+            if not self._host_allowed():
+                return
+            split = urllib.parse.urlsplit(self.path)
+            path = split.path or "/"
+            if path == "/health" or path.startswith(API_PREFIX):
+                code, payload = self.app.handle_get(path, split.query)
+                self._send_json(code, payload)
+                return
+            self._serve_static(path)
+        except Exception:  # noqa: BLE001 - never leak a stack trace
+            self._send_error(500, "The local Command Center could not complete this request.")
+
+    def do_HEAD(self) -> None:  # noqa: N802
+        self.do_GET()
+
+    def do_POST(self) -> None:  # noqa: N802
+        try:
+            if not self._host_allowed():
+                return
+            split = urllib.parse.urlsplit(self.path)
+            path = split.path or "/"
+            if not path.startswith(API_PREFIX):
+                self.close_connection = True
+                self._send_error(404, "not found")
+                return
+            if path not in ALLOWED_POST_PATHS:
+                self.close_connection = True
+                self._send_error(404, "not found")
+                return
+            if not self._same_origin():
+                return
+            body = self._read_json()
+            if body is None:
+                return
+            code, payload = self.app.handle_post(path, body)
+            self._send_json(code, payload)
+        except Exception:  # noqa: BLE001 - never leak a stack trace
+            self._send_error(500, "The local Command Center could not complete this request.")
+
+    def do_OPTIONS(self) -> None:  # noqa: N802
+        try:
+            if not self._host_allowed():
+                return
+            self._send_bytes(
+                204,
+                "",
+                b"",
+                cache="no-store",
+                extra={"Allow": "GET, HEAD, POST, OPTIONS"},
+            )
+        except Exception:  # noqa: BLE001
+            self._send_error(500, "The local Command Center could not complete this request.")
+
+    def do_PUT(self) -> None:  # noqa: N802
+        self._method_not_allowed()
+
+    def do_DELETE(self) -> None:  # noqa: N802
+        self._method_not_allowed()
+
+    def do_PATCH(self) -> None:  # noqa: N802
+        self._method_not_allowed()
+
+    def _method_not_allowed(self) -> None:
+        if not self._host_allowed():
+            return
+        self.close_connection = True
+        self._send_error(405, "method not allowed", {"Allow": "GET, HEAD, POST, OPTIONS"})
+
+    # -- static files ---------------------------------------------------
+    def _serve_static(self, path: str) -> None:
+        raw = urllib.parse.unquote(path or "/")
+        if "\x00" in raw or "\\" in raw:
+            self._send_error(404, "not found")
+            return
+        if raw in ("/", "/index.html"):
+            relative = "index.html"
+        else:
+            relative = raw.lstrip("/")
+            parts = relative.split("/")
+            if not relative or any(part in ("", ".", "..") or part.startswith(".") for part in parts):
+                self._send_error(404, "not found")
+                return
+        suffix = Path(relative).suffix.lower()
+        if suffix not in WEB_CONTENT_TYPES:
+            self._send_error(404, "not found")
+            return
+        try:
+            candidate = (WEB_DIR / relative).resolve()
+            candidate.relative_to(WEB_DIR.resolve())
+        except (OSError, ValueError, RuntimeError):
+            self._send_error(404, "not found")
+            return
+        if not candidate.is_file():
+            self._send_error(404, "not found")
+            return
+        try:
+            body = candidate.read_bytes()
+        except OSError:
+            self._send_error(404, "not found")
+            return
+        self._send_bytes(
+            200,
+            WEB_CONTENT_TYPES[suffix],
+            body,
+            cache="no-cache",
+        )
+
+    # -- request security and JSON parsing -----------------------------
+    def _same_origin(self) -> bool:
+        if not self._host_allowed():
+            return False
+        fetch_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        if fetch_site == "cross-site":
+            self.close_connection = True
+            self._send_error(403, "cross-site requests are not allowed")
+            return False
+        origins = self.headers.get_all("Origin") if self.headers is not None else None
+        if origins:
+            if len(origins) != 1:
+                self.close_connection = True
+                self._send_error(403, "cross-origin requests are not allowed")
+                return False
+            origin = str(origins[0] or "").strip()
+            try:
+                parsed = urllib.parse.urlsplit(origin)
+            except ValueError:
+                parsed = None
+            host = self._normalized_host_header()
+            if (
+                parsed is None
+                or host is None
+                or parsed.scheme.lower() != "http"
+                or not parsed.netloc
+                or parsed.netloc.lower() != host
+                or parsed.path not in ("", "/")
+                or parsed.query
+                or parsed.fragment
+                or parsed.username is not None
+                or parsed.password is not None
+            ):
+                self.close_connection = True
+                self._send_error(403, "cross-origin requests are not allowed")
+                return False
+        return True
+
+    def _read_json(self) -> Optional[Dict[str, Any]]:
+        content_type = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        if content_type != "application/json":
+            self.close_connection = True
+            self._send_error(415, "Content-Type must be application/json")
+            return None
+        if self.headers.get("Transfer-Encoding"):
+            self.close_connection = True
+            self._send_error(400, "Transfer-Encoding is not supported")
+            return None
+        encoding = (self.headers.get("Content-Encoding") or "").strip().lower()
+        if encoding not in ("", "identity"):
+            self.close_connection = True
+            self._send_error(415, "Content-Encoding is not supported")
+            return None
+        raw_length = self.headers.get("Content-Length")
+        if raw_length is None:
+            self.close_connection = True
+            self._send_error(400, "Content-Length is required")
+            return None
+        try:
+            length = int(str(raw_length).strip())
+        except (TypeError, ValueError):
+            self.close_connection = True
+            self._send_error(400, "invalid Content-Length")
+            return None
+        if length <= 0:
+            self.close_connection = True
+            self._send_error(400, "request body is required")
+            return None
+        if length > MAX_BODY:
+            self.close_connection = True
+            self._send_error(413, "request body is too large")
+            return None
+        try:
+            raw = self.rfile.read(length)
+        except OSError:
+            self._send_error(400, "request body could not be read")
+            return None
+        if len(raw) != length:
+            self._send_error(400, "request body was incomplete")
+            return None
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            self._send_error(400, "request body must be UTF-8 JSON")
+            return None
+        try:
+            body = json.loads(text, parse_constant=_reject_json_constant)
+        except ValueError:
+            self._send_error(400, "request body must be valid JSON")
+            return None
+        if not isinstance(body, dict):
+            self._send_error(400, "request body must be a JSON object")
+            return None
+        return body
+
+
+class ControlCenterServer(ThreadingHTTPServer):
+    """Loopback-only threaded HTTP server for the Command Center."""
+
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def __init__(
+        self,
+        root: Path,
+        host: str = "127.0.0.1",
+        port: int = 0,
+        *,
+        config: Optional[Config] = None,
+        app: Optional[ControlCenterApp] = None,
+        **app_kwargs: Any,
+    ) -> None:
+        self.root = Path(root).expanduser()
+        self.host = _loopback_host(host)
+        if ":" in self.host:
+            self.address_family = socket.AF_INET6
+        if isinstance(port, bool):
+            raise ValueError("port must be a whole number")
+        try:
+            port_number = int(port)
+        except (TypeError, ValueError):
+            raise ValueError("port must be a whole number") from None
+        if port_number < 0 or port_number > 65535:
+            raise ValueError("port must be between 0 and 65535")
+        self.app = (
+            app
+            if app is not None
+            else ControlCenterApp(self.root, config=config, **app_kwargs)
+        )
+        self.httpd = self
+        super().__init__((self.host, port_number), _ControlHandler)
+
+    @property
+    def port(self) -> int:
+        return int(self.server_address[1])
+
+    @property
+    def url(self) -> str:
+        host = self.host
+        if ":" in host:
+            host = f"[{host}]"
+        return f"http://{host}:{self.port}/"
+
+    def stop(self) -> None:
+        try:
+            self.shutdown()
+        finally:
+            self.server_close()
+
+    def __enter__(self) -> "ControlCenterServer":
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> bool:
+        self.stop()
+        return False
+
+
+def make_server(
+    root: Path,
+    host: str = "127.0.0.1",
+    port: int = 0,
+    config: Optional[Config] = None,
+    **kwargs: Any,
+) -> ControlCenterServer:
+    """Create a ready-to-serve loopback Command Center server."""
+
+    return ControlCenterServer(root, host=host, port=port, config=config, **kwargs)
+
+
+__all__ = [
+    "ControlCenterApp",
+    "ControlCenterServer",
+    "RequestError",
+    "make_server",
+    "WEB_DIR",
+]

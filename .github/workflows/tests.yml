@@ -192,8 +192,15 @@ jobs:
               "offgrid/cli.py", "OffGrid.sh", "OffGrid.bat",
               "launch/offgrid.sh", "launch/offgrid.bat",
               "scripts/setup_usb.py", "scripts/termux_setup.sh",
-              "scripts/termux_hub.sh", "scripts/termux_battery.py",
-              "scripts/termux_charge.py", "docs/TERMUX_HUB.md",
+              "scripts/termux_hub.sh", "scripts/termux_update.py",
+              "scripts/termux_battery.py", "scripts/termux_charge.py",
+              "scripts/termux_backup.py", "scripts/termux_pair.py",
+              "scripts/termux_selftest.py", "scripts/termux_real_check.sh",
+              "docs/CONTROL_CENTER.md",
+              "docs/MODEL_PROOF.md", "docs/FIELD_PACK.md",
+              "docs/COMMAND_BACKUP.md", "docs/SAFETY_EVAL.md",
+              "docs/REAL_DEVICE_PROOF.md",
+              "docs/TERMUX_HUB.md", "docs/TERMUX_FEATURES.md",
           )
           for item in required:
               if not any(name.endswith(item) for name in names):

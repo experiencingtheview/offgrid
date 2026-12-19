@@ -1,6 +1,7 @@
 """Offline library: manifest resolution, download, index, search, confinement."""
 
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -202,8 +203,24 @@ class IndexSearchTests(unittest.TestCase):
         self.write("coding/x.md.keep", "x")
         (self.root / "coding").mkdir(parents=True, exist_ok=True)
         (self.root / "coding" / "half.zim.part").write_text("partial")
+        (self.root / "coding" / "half.zim.part-tmp").write_text("partial")
         data = self.library.index()
         self.assertFalse(any(entry["path"].endswith(".part") for entry in data["entries"]))
+        self.assertFalse(any(entry["path"].endswith(".part-tmp") for entry in data["entries"]))
+
+    def test_index_skips_symbolic_links(self):
+        outside = tempfile.TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        secret = Path(outside.name) / "outside.txt"
+        secret.write_text("outside text", encoding="utf-8")
+        self.write("coding/real.md", "inside text")
+        try:
+            (self.root / "coding" / "linked.md").symlink_to(secret)
+        except (OSError, NotImplementedError):
+            self.skipTest("symlinks are not available")
+        data = self.library.index()
+        self.assertEqual([entry["path"] for entry in data["entries"]], ["coding/real.md"])
+        self.assertFalse(self.library.search("outside"))
 
 
 class DownloadTests(unittest.TestCase):
@@ -215,6 +232,44 @@ class DownloadTests(unittest.TestCase):
             download(source.as_uri(), dest)
             self.assertEqual(dest.read_bytes(), source.read_bytes())
             self.assertEqual(len(sha256_of(dest)), 64)
+
+    def test_download_refuses_linked_parent_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = base / "library"
+            outside = base / "outside"
+            root.mkdir()
+            outside.mkdir()
+            link = root / "survival"
+            try:
+                link.symlink_to(outside, target_is_directory=True)
+            except (OSError, NotImplementedError):
+                self.skipTest("symbolic links are not available here")
+            source = base / "source.bin"
+            source.write_bytes(b"data")
+            with self.assertRaises(ValueError):
+                download(source.as_uri(), link / "leak.bin", root=root)
+            self.assertFalse((outside / "leak.bin").exists())
+            library = Library(root=root, fetch_text=lambda url: LISTING)
+            with self.assertRaises(ValueError):
+                library.download(library.entry("water"))
+            self.assertFalse((outside / "zimgit-water_en_2024-08.zim").exists())
+
+    def test_index_does_not_overwrite_a_linked_index_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = base / "library"
+            root.mkdir()
+            outside = base / "outside-index.json"
+            outside.write_text("keep", encoding="utf-8")
+            index_path = root / "index.json"
+            try:
+                index_path.symlink_to(outside)
+            except (OSError, NotImplementedError):
+                self.skipTest("symbolic links are not available here")
+            Library(root=root).index()
+            self.assertEqual(outside.read_text(encoding="utf-8"), "keep")
+            self.assertTrue(index_path.is_symlink())
 
     def test_existing_file_is_not_redownloaded(self):
         with tempfile.TemporaryDirectory() as tmp:

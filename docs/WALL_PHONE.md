@@ -57,23 +57,26 @@ missing. Set `OFFGRID_BOOT_WAIT_SECONDS` to change the wait.
 
 ## Local voice and wake word
 
-Studio has two local paths on the phone:
+Studio has three local paths on the phone:
 
 - **Local wake** listens for **“Hey OffGrid”** with a small sherpa-onnx
   keyword-spotting model. It streams 16 kHz audio to the loopback helper and
   starts a local recording when it hears the phrase.
 - **Local talk** records one message and sends it to the same helper for local
   speech-to-text.
+- **Local spoken replies** use a small English Piper voice on the helper. When
+  it is not installed or not running, Studio shows a short note and falls back
+  to browser speech.
 
-Audio and transcripts stay on the phone. Chrome's speech recognition remains
-the fallback for **Start listening**; the local paths do not need Google's
-speech service.
+Audio, transcripts and reply WAV files stay on the phone. Chrome's speech
+recognition remains the fallback for **Start listening**; the local paths do
+not need Google's speech service.
 
-### Install the helper and wake model
+### Install the helper, wake model and reply voice
 
 ```console
 pkg install python
-sh scripts/termux_voice_setup.sh --install --wake-model
+sh scripts/termux_voice_setup.sh --install --wake-model --tts-model
 ```
 
 The setup creates a private environment at `~/.offgrid/voice/venv` and installs
@@ -81,6 +84,10 @@ The setup creates a private environment at `~/.offgrid/voice/venv` and installs
 `sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01` model (about 17 MB;
 about 20 MB on disk) into `~/.offgrid/voice/wake`, checks its SHA-256, and
 writes `keywords.txt` for **“Hey OffGrid”**. The model is Apache-2.0.
+`--tts-model` downloads the small Piper voice and pronunciation lexicon into
+`~/.offgrid/voice/tts`, checks their pinned SHA-256 values, and refuses a
+mismatch. Omit `--tts-model` if you only want wake and speech-to-text; the
+helper then keeps the browser speech fallback.
 
 The setup does not download the speech-to-text model. Put a small sherpa-onnx
 transducer model in `~/.offgrid/voice/model`:
@@ -99,27 +106,34 @@ sh scripts/termux_voice.sh --check-wake
 ```
 
 `--check` prints speech and wake health as JSON; `--check-wake` prints only
-the wake status. They return nonzero when a model or `sherpa-onnx` is missing.
-The wake model has its own tokens, so you can install it without a speech model;
-the setup prints a warning and still exits successfully when only the wake
-model is present. **Local wake** needs the speech model to transcribe the
-command after the wake word.
+the wake status; `--check-tts` prints only reply-voice status. They return
+nonzero when a model or `sherpa-onnx` is missing. The wake model has its own
+tokens, so you can install it without a speech model; the setup prints a
+warning and still exits successfully when only the wake model is present.
+**Local wake** needs the speech model to transcribe the command after the wake
+word.
 
 ### Run it
 
-Keep the helper running in a second Termux session:
+The hub starts the helper with Studio when `scripts/termux_voice.sh` is
+present and `OFFGRID_HUB_VOICE_AUTOSTART` is not set to `0` (or false/no/off).
+To run or manage it yourself:
 
 ```console
-sh scripts/termux_voice.sh
+sh scripts/termux_voice.sh --start
+sh scripts/termux_voice.sh --status
+sh scripts/termux_voice.sh --stop
 ```
 
-It listens only on `127.0.0.1:8100`. In Studio, tap **Voice**, then **Local
-wake**, and allow the microphone. Say **“Hey OffGrid”**; when the helper hears
-it, the wake stream stops and **Local talk** starts recording. Speak your
-message and tap **Stop and send**. The reply is still spoken by Chrome unless
-you turn off **Speak replies**. Local wake asks the browser to keep the screen
-awake while it listens; if Chrome hides the page, it stops and you tap **Local
-wake** again.
+A foreground helper still works with `sh scripts/termux_voice.sh`. It listens
+only on `127.0.0.1:8100`. In Studio, tap **Voice**, then **Local wake**, and
+allow the microphone. Say **“Hey OffGrid”**; when the helper hears it, the wake
+stream stops and **Local talk** starts recording. Speak your message and tap
+**Stop and send**. With the Piper voice ready, Studio plays the local WAV
+reply; otherwise a short note says local speech is unavailable and the reply
+uses browser speech unless **Speak replies** is off. Local wake asks the
+browser to keep the screen awake while it listens; if Chrome hides the page,
+it stops and you tap **Local wake** again.
 
 You can also use **Local talk** directly without the wake word. To use Chrome
 speech instead, tap **Start listening**; it keeps the original **“Hey OffGrid”**

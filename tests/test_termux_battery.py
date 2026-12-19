@@ -4,6 +4,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -975,6 +976,321 @@ class CommandTests(unittest.TestCase):
         )
         self.assertEqual(code, 12)
         self.assertIn(termux_battery.BAD_POLICY_REASON, out)
+
+
+class DefaultsTests(unittest.TestCase):
+    def test_defaults_json_exposes_every_policy_default_and_state_rule(self):
+        out = StringIO()
+        with redirect_stdout(out):
+            code = termux_battery.main(["defaults", "--json"])
+        self.assertEqual(code, 0)
+        data = json.loads(out.getvalue())
+        self.assertEqual(
+            data["schema"], termux_battery.DEFAULTS_SCHEMA
+        )
+        self.assertEqual(
+            data["policy_env_defaults"],
+            dict(termux_battery.POLICY_ENV_DEFAULTS),
+        )
+        self.assertEqual(
+            data["policy_env_order"],
+            [name for name, _ in termux_battery.POLICY_ENV_DEFAULTS],
+        )
+        self.assertEqual(set(data["policy_env_defaults"]), {
+            "OFFGRID_HUB_BATTERY_GUARD",
+            "OFFGRID_HUB_BATTERY_MIN",
+            "OFFGRID_HUB_BATTERY_RESUME",
+            "OFFGRID_HUB_BATTERY_MAX",
+            "OFFGRID_HUB_MAX_TEMP_C",
+            "OFFGRID_HUB_RESUME_TEMP_C",
+            "OFFGRID_HUB_BATTERY_INTERVAL",
+        })
+        self.assertTrue(data["guard_rules"])
+        self.assertTrue(any("OVERHEAT" in rule for rule in data["guard_rules"]))
+        rules = data["state_rules"]
+        self.assertEqual(rules["state_dir"]["env"], "OFFGRID_HUB_STATE_DIR")
+        self.assertEqual(
+            rules["state_dir"]["default"], "$HOME/.offgrid/termux-hub"
+        )
+        self.assertEqual(rules["state_dir"]["mode"], "0700")
+        self.assertEqual(rules["state_dir"]["symlink"], "refuse")
+        files = rules["files"]
+        self.assertEqual(
+            files["studio_key"]["env"], "OFFGRID_HUB_KEY_FILE"
+        )
+        self.assertEqual(
+            files["studio_key"]["default"], "<state_dir>/studio-key"
+        )
+        self.assertEqual(files["studio_key"]["mode"], "0600")
+        self.assertEqual(
+            files["pause_marker"]["default"],
+            "<state_dir>/battery-pause",
+        )
+        self.assertEqual(files["pause_marker"]["symlink"], "read_as_absent")
+        self.assertEqual(rules["boot_hook"]["mode"], "0700")
+        self.assertEqual(rules["watchpet_job_id"], "8099")
+        self.assertEqual(rules["watchpet_period_ms"], "900000")
+        # No private state or token values belong in a defaults report.
+        self.assertNotIn("token\"", out.getvalue().lower())
+
+    def test_defaults_human_output_lists_values_and_files(self):
+        out = StringIO()
+        with redirect_stdout(out):
+            code = termux_battery.main(["defaults"])
+        self.assertEqual(code, 0)
+        text = out.getvalue()
+        for name, default in termux_battery.POLICY_ENV_DEFAULTS:
+            self.assertIn(f"{name}={default}", text)
+        self.assertIn("battery-pause", text)
+        self.assertIn("studio-key", text)
+        self.assertIn("watchpet-job.sh", text)
+
+    def test_defaults_effective_values_follow_environment(self):
+        with patch.dict(
+            os.environ, {"OFFGRID_HUB_BATTERY_MIN": "15"}, clear=True
+        ):
+            payload = termux_battery.defaults_payload()
+        self.assertEqual(payload["policy_env_defaults"]["OFFGRID_HUB_BATTERY_MIN"], "20")
+        self.assertEqual(payload["policy_env_effective"]["OFFGRID_HUB_BATTERY_MIN"], "15")
+
+    def test_shared_state_rules_match_the_hub_watchpet_and_docs(self):
+        root = Path(__file__).resolve().parents[1]
+        hub = (root / "scripts" / "termux_hub.sh").read_text(encoding="utf-8")
+        watchpet = (root / "scripts" / "termux_watchpet.sh").read_text(
+            encoding="utf-8"
+        )
+        docs = (root / "docs" / "TERMUX_HUB.md").read_text(encoding="utf-8")
+        files = termux_battery.STATE_RULES["files"]
+        shell_variables = {
+            "studio_key": ("KEY_FILE", "OFFGRID_HUB_KEY_FILE"),
+            "session_file": ("SESSION_FILE", None),
+            "pause_marker": ("PAUSE_FILE", None),
+            "stopped_marker": ("STOPPED_FILE", None),
+            "wakelock_marker": ("WAKELOCK_FILE", None),
+            "hub_mode": ("MODE_FILE", None),
+            "fleet_mode": ("FLEET_MODE_FILE", None),
+        }
+        for key, (variable, env_name) in shell_variables.items():
+            self.assertIn(key, files)
+            name = files[key]["default"].rsplit("/", 1)[1]
+            if env_name:
+                expected = f'{variable}="${{{env_name}:-$STATE_DIR/{name}}}"'
+            else:
+                expected = f'{variable}="$STATE_DIR/{name}"'
+            self.assertIn(expected, hub)
+        self.assertIn(
+            'STATE_DIR="${OFFGRID_HUB_STATE_DIR:-$HOME/.offgrid/termux-hub}"',
+            hub,
+        )
+        self.assertIn(
+            'STATE_DIR="${OFFGRID_HUB_STATE_DIR:-$HOME/.offgrid/termux-hub}"',
+            watchpet,
+        )
+        for key, variable in (
+            ("watchpet_job", "JOB_FILE"),
+            ("watchpet_wrapper", "WRAPPER"),
+            ("watchpet_last", "RESULT_FILE"),
+        ):
+            name = files[key]["default"].rsplit("/", 1)[1]
+            self.assertIn(f'{variable}="$STATE_DIR/{name}"', watchpet)
+        self.assertIn("watchpet_job_id", termux_battery.STATE_RULES)
+        self.assertIn("JOB_ID=\"${OFFGRID_WATCHDOG_JOB_ID:-8099}\"", watchpet)
+        self.assertIn("PERIOD_MS=900000", watchpet)
+        self.assertIn(
+            "~/.termux/boot/offgrid-hub",
+            termux_battery.STATE_RULES["boot_hook"]["path"].replace(
+                "$HOME", "~"
+            ),
+        )
+        self.assertIn("chmod 700 ~/.termux/boot/offgrid-hub", docs)
+
+
+class SubprocessCliTests(unittest.TestCase):
+    SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "termux_battery.py"
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.home = Path(self.temp.name) / "home"
+        self.home.mkdir()
+        self.supply = Path(self.temp.name) / "power_supply"
+
+    def make_battery(self, capacity="15", status="Discharging", temp="320"):
+        battery = self.supply / "battery"
+        battery.mkdir(parents=True, exist_ok=True)
+        (battery / "type").write_text("Battery\n", encoding="utf-8")
+        (battery / "present").write_text("1\n", encoding="utf-8")
+        (battery / "capacity").write_text(capacity + "\n", encoding="utf-8")
+        (battery / "status").write_text(status + "\n", encoding="utf-8")
+        (battery / "health").write_text("Good\n", encoding="utf-8")
+        (battery / "temp").write_text(temp + "\n", encoding="utf-8")
+        return battery
+
+    def run_cli(self, arguments, extra_env=None):
+        env = os.environ.copy()
+        env.update(
+            {
+                "HOME": str(self.home),
+                "PATH": "",
+                "OFFGRID_POWER_SUPPLY_PATH": str(self.supply),
+                "PYTHONDONTWRITEBYTECODE": "1",
+            }
+        )
+        if extra_env:
+            env.update(extra_env)
+        return subprocess.run(
+            [sys.executable, str(self.SCRIPT), *arguments],
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+            check=False,
+        )
+
+    def test_real_helper_cli_probe_json_and_snapshot_show_api_fallback(self):
+        battery = self.make_battery(capacity="15")
+        probe = self.run_cli(["probe", "--json"])
+        self.assertEqual(probe.returncode, 10, probe.stderr)
+        self.assertEqual(probe.stderr, "")
+        report = json.loads(probe.stdout)
+        self.assertEqual(report["source"], str(battery))
+        self.assertEqual(report["percentage"], 15)
+        self.assertEqual(report["guard_decision"], "WOULD PAUSE")
+        self.assertTrue(report["termux_api_fallback"])
+        self.assertIn("not installed", report["fallback_reason"])
+        self.assertEqual(report["exit_code"], 10)
+        self.assertIn("battery 15% is at or below 20%", report["reason"])
+
+        text_probe = self.run_cli(["probe"])
+        self.assertEqual(text_probe.returncode, 10, text_probe.stderr)
+        self.assertIn(
+            "termux-api fallback: termux-battery-status is not installed",
+            text_probe.stdout,
+        )
+        self.assertIn("note: termux-battery-status was not used", text_probe.stdout)
+
+        check = self.run_cli(
+            ["check", "0", "1", "20", "30", "80", "45", "40", "60"]
+        )
+        self.assertEqual(check.returncode, 10, check.stderr)
+        fields = check.stdout.strip().split("|")
+        self.assertEqual(len(fields), 7)
+        self.assertEqual(fields[0], "15")
+        self.assertIn("termux-api fallback:", check.stderr)
+        self.assertFalse((self.home / ".offgrid").exists())
+
+    def test_real_helper_cli_exit_codes_for_allow_disabled_invalid_and_validate(self):
+        self.make_battery(capacity="50")
+        allow = self.run_cli(["probe", "--json"])
+        self.assertEqual(allow.returncode, 0, allow.stderr)
+        self.assertEqual(json.loads(allow.stdout)["guard_decision"], "ALLOW")
+        check = self.run_cli(
+            ["check", "1", "1", "20", "30", "80", "45", "40", "60"]
+        )
+        self.assertEqual(check.returncode, 0, check.stderr)
+        self.assertEqual(check.stdout.strip().split("|")[0], "50")
+
+        disabled = self.run_cli(
+            ["probe", "--json"],
+            {"OFFGRID_HUB_BATTERY_GUARD": "0"},
+        )
+        self.assertEqual(disabled.returncode, 0, disabled.stderr)
+        payload = json.loads(disabled.stdout)
+        self.assertFalse(payload["policy"]["enabled"])
+        self.assertEqual(payload["guard_decision"], "ALLOW")
+        check_disabled = self.run_cli(
+            ["check", "0", "0", "20", "30", "80", "45", "40", "60"]
+        )
+        self.assertEqual(check_disabled.returncode, 12, check_disabled.stderr)
+        self.assertIn(termux_battery.DISABLED_REASON, check_disabled.stdout)
+
+        bad_policy = self.run_cli(
+            ["probe", "--json"], {"OFFGRID_HUB_MAX_TEMP_C": "45C"}
+        )
+        self.assertEqual(bad_policy.returncode, 12, bad_policy.stderr)
+        invalid = json.loads(bad_policy.stdout)
+        self.assertFalse(invalid["policy"]["valid"])
+        self.assertIn("OFFGRID_HUB_MAX_TEMP_C", invalid["policy"]["error"])
+        self.assertEqual(invalid["guard_decision"], "UNAVAILABLE")
+
+        validate = self.run_cli(
+            ["validate", "1", "20", "30", "80", "45.5.5", "40", "60"]
+        )
+        self.assertEqual(validate.returncode, 2)
+        self.assertEqual(validate.stdout, "")
+        self.assertEqual(validate.stderr.strip(), termux_battery.TEMPERATURE_RANGE)
+
+        missing = self.run_cli(
+            ["probe", "--json"],
+            {"OFFGRID_POWER_SUPPLY_PATH": str(self.supply / "missing")},
+        )
+        self.assertEqual(missing.returncode, 12, missing.stderr)
+        unavailable = json.loads(missing.stdout)
+        self.assertEqual(unavailable["source"], "unavailable")
+        self.assertEqual(unavailable["guard_decision"], "UNAVAILABLE")
+        self.assertIn("not installed", unavailable["fallback_reason"])
+
+    def test_real_helper_cli_defaults_json_is_machine_readable(self):
+        proc = self.run_cli(["defaults", "--json"])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stderr, "")
+        payload = json.loads(proc.stdout)
+        self.assertEqual(payload["schema"], termux_battery.DEFAULTS_SCHEMA)
+        self.assertEqual(
+            payload["policy_env_defaults"],
+            dict(termux_battery.POLICY_ENV_DEFAULTS),
+        )
+
+    @unittest.skipUnless(
+        os.name == "posix", "fake Termux:API helper uses a shell script"
+    )
+    def test_real_helper_cli_uses_fake_api_helper_and_reports_its_failure(self):
+        bin_dir = Path(self.temp.name) / "bin"
+        bin_dir.mkdir()
+        helper = bin_dir / "termux-battery-status"
+        helper.write_text(
+            "#!/bin/sh\necho 'api bridge failed' >&2\nexit 1\n",
+            encoding="utf-8",
+        )
+        helper.chmod(0o755)
+        battery = self.make_battery(capacity="15")
+        failed = self.run_cli(
+            ["probe", "--json"], {"PATH": str(bin_dir)}
+        )
+        self.assertEqual(failed.returncode, 10, failed.stderr)
+        report = json.loads(failed.stdout)
+        self.assertEqual(report["source"], str(battery))
+        self.assertTrue(report["termux_api_fallback"])
+        self.assertIn("exit status 1", report["fallback_reason"])
+        self.assertIn("api bridge failed", report["fallback_reason"])
+
+        failed_text = self.run_cli(["probe"], {"PATH": str(bin_dir)})
+        self.assertEqual(failed_text.returncode, 10, failed_text.stderr)
+        self.assertIn("termux-api fallback:", failed_text.stdout)
+        self.assertIn("exit status 1", failed_text.stdout)
+
+        helper.write_text(
+            "#!/bin/sh\nprintf '%s\\n' '{\"percentage\": 50, \"status\": \"DISCHARGING\", "
+            "\"plugged\": \"UNPLUGGED\", \"temperature\": 32.0, "
+            "\"health\": \"GOOD\"}'\n",
+            encoding="utf-8",
+        )
+        helper.chmod(0o755)
+        works = self.run_cli(["probe", "--json"], {"PATH": str(bin_dir)})
+        self.assertEqual(works.returncode, 0, works.stderr)
+        good = json.loads(works.stdout)
+        self.assertEqual(good["source"], "termux-battery-status")
+        self.assertFalse(good["termux_api_fallback"])
+        self.assertEqual(good["percentage"], 50)
+        check = self.run_cli(
+            ["check", "0", "1", "20", "30", "80", "45", "40", "60"],
+            {"PATH": str(bin_dir)},
+        )
+        self.assertEqual(check.returncode, 0, check.stderr)
+        self.assertEqual(check.stdout.strip().split("|")[0], "50")
+        self.assertEqual(check.stderr, "")
 
 
 if __name__ == "__main__":

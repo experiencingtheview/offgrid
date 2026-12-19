@@ -1,0 +1,640 @@
+/* OffGrid Studio: hub tools panel, guard banner, wall lock overlay and peer wake buttons. */
+#offgrid-hub-toggle {
+  flex: 1 1 44%;
+  padding: 4px 10px;
+  border: 1px solid #52525b;
+  border-radius: 7px;
+  background: #1f2127;
+  color: #e4e4e7;
+  font: inherit;
+  cursor: pointer;
+}
+
+#offgrid-hub-toggle:hover {
+  background: #27272a;
+}
+
+#offgrid-hub-toggle[aria-expanded="true"] {
+  border-color: #ff8a3d;
+  color: #ff8a3d;
+}
+
+#offgrid-hub-panel {
+  max-height: min(62vh, 560px);
+  margin-top: 8px;
+  padding-top: 8px;
+  overflow: auto;
+  border-top: 1px solid #27272a;
+  color: #e4e4e7;
+  font-size: 11px;
+}
+
+#offgrid-hub-panel[hidden],
+#offgrid-hub-panel [hidden],
+#offgrid-hub-guard-banner[hidden],
+#offgrid-hub-guard-banner [hidden],
+#offgrid-hub-lock-overlay[hidden],
+#offgrid-hub-lock-overlay [hidden] {
+  display: none !important;
+}
+
+#offgrid-hub-panel .offgrid-hub-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+#offgrid-hub-panel .offgrid-hub-head strong {
+  font-size: 13px;
+}
+
+#offgrid-hub-panel h3 {
+  margin: 10px 0 4px;
+  font-size: 12px;
+  color: #f4f4f5;
+}
+
+#offgrid-hub-panel p {
+  margin: 5px 0;
+  color: #a1a1aa;
+  line-height: 1.4;
+}
+
+#offgrid-hub-panel label {
+  display: block;
+  margin-top: 8px;
+  color: #d4d4d8;
+  font-size: 10px;
+}
+
+#offgrid-hub-panel label span {
+  color: #71717a;
+}
+
+#offgrid-hub-panel input,
+#offgrid-hub-panel textarea,
+#offgrid-hub-panel select {
+  width: 100%;
+  margin-top: 4px;
+  padding: 6px 8px;
+  border: 1px solid #52525b;
+  border-radius: 6px;
+  background: #18181b;
+  color: #f4f4f5;
+  font: inherit;
+}
+
+#offgrid-hub-panel textarea {
+  resize: vertical;
+  min-height: 44px;
+}
+
+#offgrid-hub-panel input:focus,
+#offgrid-hub-panel textarea:focus,
+#offgrid-hub-panel select:focus {
+  border-color: #ff8a3d;
+  outline: none;
+  box-shadow: 0 0 0 2px rgba(255, 138, 61, 0.14);
+}
+
+#offgrid-hub-panel button,
+#offgrid-hub-guard-banner button,
+#offgrid-hub-lock-overlay button {
+  padding: 5px 9px;
+  border: 1px solid #52525b;
+  border-radius: 6px;
+  background: #27272a;
+  color: #f4f4f5;
+  font: inherit;
+  cursor: pointer;
+}
+
+#offgrid-hub-panel button:hover,
+#offgrid-hub-guard-banner button:hover,
+#offgrid-hub-lock-overlay button:hover {
+  background: #303036;
+}
+
+#offgrid-hub-panel button:focus-visible,
+#offgrid-hub-guard-banner button:focus-visible,
+#offgrid-hub-lock-overlay button:focus-visible,
+#offgrid-hub-lock-overlay input:focus-visible,
+#offgrid-hub-toggle:focus-visible {
+  outline: 2px solid #ff8a3d;
+  outline-offset: 2px;
+}
+
+#offgrid-hub-panel button:disabled,
+#offgrid-hub-guard-banner button:disabled,
+#offgrid-hub-lock-overlay button:disabled {
+  cursor: wait;
+  opacity: 0.55;
+}
+
+#offgrid-hub-panel button.offgrid-hub-primary,
+#offgrid-hub-lock-overlay button.offgrid-hub-primary {
+  border-color: #ff8a3d;
+  background: #ff8a3d;
+  color: #17191d;
+  font-weight: 700;
+}
+
+#offgrid-hub-panel button.offgrid-hub-primary:hover,
+#offgrid-hub-lock-overlay button.offgrid-hub-primary:hover {
+  background: #ff9a57;
+}
+
+#offgrid-hub-panel button.offgrid-hub-danger {
+  border-color: #7f1d1d;
+  background: #3a1717;
+  color: #fecaca;
+}
+
+#offgrid-hub-panel button.offgrid-hub-danger:hover {
+  background: #4c1d1d;
+}
+
+#offgrid-hub-panel button.offgrid-hub-small {
+  padding: 3px 7px;
+  font-size: 10px;
+}
+
+#offgrid-hub-panel .offgrid-hub-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 4px 0 8px;
+}
+
+#offgrid-hub-panel .offgrid-hub-tabs button {
+  flex: 1 1 auto;
+  padding: 4px 7px;
+  font-size: 10px;
+}
+
+#offgrid-hub-panel .offgrid-hub-tabs button[aria-selected="true"] {
+  border-color: #ff8a3d;
+  color: #ff8a3d;
+}
+
+#offgrid-hub-panel .offgrid-hub-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 7px 0;
+}
+
+#offgrid-hub-panel .offgrid-hub-row button {
+  margin-top: 0;
+}
+
+#offgrid-hub-panel .offgrid-hub-status,
+#offgrid-hub-panel .offgrid-hub-note {
+  color: #a1a1aa;
+  font-size: 10px;
+}
+
+#offgrid-hub-panel .offgrid-hub-error,
+#offgrid-hub-lock-overlay .offgrid-hub-error {
+  color: #fca5a5;
+  font-size: 10px;
+}
+
+#offgrid-hub-panel .offgrid-hub-mono,
+#offgrid-hub-lock-overlay .offgrid-hub-mono {
+  display: block;
+  padding: 5px 7px;
+  border: 1px solid #3f3f46;
+  border-radius: 6px;
+  background: #0e1013;
+  color: #f4f4f5;
+  font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  letter-spacing: 0.08em;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+#offgrid-hub-panel .offgrid-hub-pair-result {
+  margin-top: 8px;
+  padding: 8px;
+  border: 1px solid #3f3f46;
+  border-radius: 8px;
+  background: #16181d;
+}
+
+#offgrid-hub-panel .offgrid-hub-qr {
+  display: flex;
+  justify-content: center;
+  margin: 8px 0;
+}
+
+#offgrid-hub-panel .offgrid-hub-qr svg {
+  width: 128px;
+  height: 128px;
+  background: #fff;
+  border-radius: 6px;
+  padding: 4px;
+}
+
+#offgrid-hub-panel ul {
+  margin: 4px 0;
+  padding: 0;
+  list-style: none;
+}
+
+#offgrid-hub-panel li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 0;
+  border-top: 1px solid #27272a;
+}
+
+#offgrid-hub-panel li:first-child {
+  border-top: 0;
+}
+
+#offgrid-hub-panel .offgrid-hub-empty {
+  color: #71717a;
+  font-size: 10px;
+}
+
+#offgrid-hub-panel .offgrid-hub-device-label {
+  flex: 1 1 100px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: #f4f4f5;
+}
+
+#offgrid-hub-panel .offgrid-hub-meta {
+  flex: 1 1 100%;
+  color: #71717a;
+  font-size: 10px;
+  overflow-wrap: anywhere;
+}
+
+#offgrid-hub-panel .offgrid-hub-history-item {
+  align-items: stretch;
+}
+
+#offgrid-hub-panel .offgrid-hub-history-open {
+  flex: 1 1 160px;
+  min-width: 0;
+  display: block;
+  text-align: left;
+  background: #1f2127;
+}
+
+#offgrid-hub-panel .offgrid-hub-history-title {
+  display: block;
+  color: #f4f4f5;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+#offgrid-hub-panel .offgrid-hub-history-meta {
+  display: block;
+  margin-top: 2px;
+  color: #a1a1aa;
+  font-size: 10px;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+
+#offgrid-hub-panel .offgrid-hub-viewer {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid #3f3f46;
+}
+
+#offgrid-hub-panel .offgrid-hub-messages {
+  max-height: 240px;
+  overflow: auto;
+  margin: 6px 0;
+  padding: 6px;
+  border: 1px solid #27272a;
+  border-radius: 8px;
+  background: #0e1013;
+}
+
+#offgrid-hub-panel .offgrid-hub-message {
+  margin: 0 0 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: #1b1d23;
+}
+
+#offgrid-hub-panel .offgrid-hub-message:last-child {
+  margin-bottom: 0;
+}
+
+#offgrid-hub-panel .offgrid-hub-message-user {
+  background: #26303b;
+}
+
+#offgrid-hub-panel .offgrid-hub-message-assistant {
+  background: #23201c;
+}
+
+#offgrid-hub-panel .offgrid-hub-message-role {
+  display: block;
+  margin-bottom: 2px;
+  color: #fdba74;
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+#offgrid-hub-panel .offgrid-hub-message-content {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: #e4e4e7;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+#offgrid-hub-panel .offgrid-hub-wall-status {
+  color: #d4d4d8;
+}
+
+#offgrid-hub-panel .offgrid-hub-fingerprint {
+  letter-spacing: 0;
+  font-size: 10px;
+  user-select: all;
+}
+
+/* Peer wake button appended next to existing peer state. */
+#offgrid-badge .offgrid-hub-wake {
+  margin-left: 4px;
+  padding: 1px 6px;
+  border: 1px solid #52525b;
+  border-radius: 5px;
+  background: #1f2127;
+  color: #e4e4e7;
+  font: inherit;
+  font-size: 10px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+#offgrid-badge .offgrid-hub-wake:hover {
+  background: #27272a;
+}
+
+#offgrid-badge .offgrid-hub-wake:disabled {
+  cursor: wait;
+  opacity: 0.65;
+}
+
+#offgrid-badge .offgrid-hub-wake-ok {
+  border-color: #166534;
+  color: #86efac;
+}
+
+#offgrid-badge .offgrid-hub-wake-error {
+  border-color: #7f1d1d;
+  color: #fca5a5;
+}
+
+/* Visible guard state and last event, outside the collapsible panel. */
+#offgrid-hub-guard-banner {
+  position: fixed;
+  top: 10px;
+  right: 12px;
+  z-index: 2147483400;
+  width: min(420px, calc(100vw - 24px));
+  box-sizing: border-box;
+  padding: 7px 9px;
+  border: 1px solid #3f3f46;
+  border-radius: 10px;
+  background: rgba(17, 19, 23, 0.95);
+  color: #e4e4e7;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
+  font: 11px/1.4 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+#offgrid-hub-guard-banner .offgrid-hub-guard-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+#offgrid-hub-guard-banner .offgrid-hub-guard-title {
+  color: #a1a1aa;
+  font-weight: 700;
+}
+
+#offgrid-hub-guard-banner .offgrid-hub-guard-detail {
+  flex: 1 1 160px;
+  min-width: 0;
+  color: #d4d4d8;
+  overflow-wrap: anywhere;
+}
+
+#offgrid-hub-guard-banner .offgrid-hub-guard-last {
+  margin: 3px 0 0;
+  color: #71717a;
+  font-size: 10px;
+  overflow-wrap: anywhere;
+}
+
+#offgrid-hub-guard-banner.offgrid-hub-guard-paused {
+  border-color: #b45309;
+  background: rgba(58, 36, 18, 0.96);
+}
+
+#offgrid-hub-guard-banner.offgrid-hub-guard-paused .offgrid-hub-guard-title {
+  color: #fdba74;
+}
+
+#offgrid-hub-guard-banner.offgrid-hub-guard-unavailable {
+  border-color: #991b1b;
+  background: rgba(58, 20, 20, 0.96);
+}
+
+#offgrid-hub-guard-banner.offgrid-hub-guard-unavailable .offgrid-hub-guard-title {
+  color: #fca5a5;
+}
+
+#offgrid-hub-guard-banner.offgrid-hub-guard-busy {
+  border-color: #854d0e;
+}
+
+#offgrid-hub-guard-banner.offgrid-hub-guard-busy .offgrid-hub-guard-title {
+  color: #fde68a;
+}
+
+#offgrid-hub-guard-banner.offgrid-hub-guard-ready {
+  opacity: 0.82;
+}
+
+/* Full-screen wall lock overlay. LAN sessions are not signed out. */
+body.offgrid-hub-locked {
+  overflow: hidden;
+}
+
+#offgrid-hub-lock-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483600;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  padding: 20px 16px;
+  overflow: auto;
+  background: radial-gradient(circle at 50% 0, #27221b, #111316 48%);
+  color: #f4f4f5;
+  font: 14px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+#offgrid-hub-lock-overlay .offgrid-hub-lock-card {
+  width: min(100%, 380px);
+  padding: 24px;
+  border: 1px solid #3f3f46;
+  border-radius: 16px;
+  background: rgba(20, 22, 26, 0.97);
+  box-shadow: 0 22px 70px rgba(0, 0, 0, 0.5);
+}
+
+#offgrid-hub-lock-overlay .offgrid-hub-lock-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 18px;
+}
+
+#offgrid-hub-lock-overlay .offgrid-hub-lock-mark {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: #ff8a3d;
+  color: #17191d;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: -0.04em;
+}
+
+#offgrid-hub-lock-overlay .offgrid-hub-lock-brand strong,
+#offgrid-hub-lock-overlay .offgrid-hub-lock-brand small {
+  display: block;
+}
+
+#offgrid-hub-lock-overlay .offgrid-hub-lock-brand small {
+  color: #a1a1aa;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+#offgrid-hub-lock-overlay .offgrid-hub-lock-eyebrow {
+  margin: 0 0 4px;
+  color: #fdba74;
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+#offgrid-hub-lock-overlay h2 {
+  margin: 0 0 8px;
+  font-size: 22px;
+  line-height: 1.2;
+}
+
+#offgrid-hub-lock-overlay .offgrid-hub-lock-time {
+  margin: 6px 0 2px;
+  color: #f4f4f5;
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+#offgrid-hub-lock-overlay .offgrid-hub-lock-idle {
+  margin: 0 0 14px;
+  color: #a1a1aa;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+#offgrid-hub-lock-overlay label {
+  display: block;
+  color: #d4d4d8;
+  font-size: 11px;
+}
+
+#offgrid-hub-lock-overlay input {
+  width: 100%;
+  margin-top: 5px;
+  padding: 12px 11px;
+  border: 1px solid #52525b;
+  border-radius: 8px;
+  background: #18181b;
+  color: #f4f4f5;
+  font: inherit;
+}
+
+#offgrid-hub-lock-overlay #offgrid-hub-unlock-pin {
+  font-size: 20px;
+  letter-spacing: 0.16em;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+#offgrid-hub-lock-overlay input:focus {
+  border-color: #ff8a3d;
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(255, 138, 61, 0.13);
+}
+
+#offgrid-hub-lock-overlay form button {
+  width: 100%;
+  margin-top: 10px;
+  padding: 10px 12px;
+  font-weight: 700;
+}
+
+#offgrid-hub-lock-overlay .offgrid-hub-key-fallback {
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px solid #27272a;
+}
+
+#offgrid-hub-lock-overlay .offgrid-hub-key-fallback summary {
+  cursor: pointer;
+  color: #a1a1aa;
+  font-size: 11px;
+}
+
+#offgrid-hub-lock-overlay .offgrid-hub-error {
+  margin: 10px 0 0;
+  font-size: 12px;
+}
+
+#offgrid-hub-lock-overlay .offgrid-hub-hint {
+  margin: 14px 0 0;
+  color: #71717a;
+  font-size: 10px;
+}
+
+@media (max-width: 520px) {
+  #offgrid-hub-guard-banner {
+    top: auto;
+    bottom: 8px;
+    right: 8px;
+    width: calc(100vw - 16px);
+  }
+
+  #offgrid-hub-panel {
+    max-height: min(58vh, 480px);
+  }
+
+  #offgrid-hub-lock-overlay .offgrid-hub-lock-card {
+    padding: 20px;
+  }
+}

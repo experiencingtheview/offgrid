@@ -32,7 +32,9 @@ class _Handler(BaseHTTPRequestHandler):
     manifest_status = 200
     manifest_digest = DIGEST
     artifact_status = 200
+    artifact_get_status: Optional[int] = None
     artifact_size_header = "3"
+    artifact_head_omits_size = False
     artifact_content_type = "application/zip"
     stable_omit_location = False
     version_size: Optional[int] = 3
@@ -112,10 +114,15 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if self.path == f"/offgrid-portable-{self.version_digest}.zip":
             extra = {}
-            if self.artifact_size_header:
+            if self.artifact_size_header and not (
+                self.command == "HEAD" and self.artifact_head_omits_size
+            ):
                 extra["content-length"] = self.artifact_size_header
+            status = self.artifact_status
+            if self.command == "GET" and self.artifact_get_status is not None:
+                status = self.artifact_get_status
             self._send(
-                self.artifact_status,
+                status,
                 b"",
                 self.artifact_content_type,
                 extra,
@@ -145,7 +152,9 @@ class SiteAlertTests(unittest.TestCase):
         _Handler.manifest_status = 200
         _Handler.manifest_digest = DIGEST
         _Handler.artifact_status = 200
+        _Handler.artifact_get_status = None
         _Handler.artifact_size_header = "3"
+        _Handler.artifact_head_omits_size = False
         _Handler.artifact_content_type = "application/zip"
         _Handler.stable_omit_location = False
         _Handler.version_size = 3
@@ -296,6 +305,24 @@ class SiteAlertTests(unittest.TestCase):
         result = check_site_health(self.base)
         self.assertFalse(result["ok"])
         self.assertEqual(result["metrics"]["validator_mismatch"], 1)
+
+    def test_head_without_size_falls_back_to_get_headers(self) -> None:
+        _Handler.artifact_head_omits_size = True
+        result = check_site_health(self.base)
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["metrics"]["artifact_size_match"])
+        self.assertTrue(result["metrics"]["validator_match"])
+        artifact_path = f"/offgrid-portable-{DIGEST}.zip"
+        self.assertEqual(_Handler.requests.count(artifact_path), 2)
+
+    def test_head_without_size_and_failed_get_fallback_alerts(self) -> None:
+        _Handler.artifact_head_omits_size = True
+        _Handler.artifact_get_status = 503
+        result = check_site_health(self.base)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["metrics"]["artifact_status"], 503)
+        self.assertEqual(result["metrics"]["artifact_503"], 1)
+        self.assertEqual(result["alerts"][0]["kind"], "artifact_503")
 
     def test_artifact_size_mismatch_is_an_alert(self) -> None:
         _Handler.artifact_size_header = "4"

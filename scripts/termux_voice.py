@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Loopback speech and wake-word bridge for OffGrid Studio on Termux.
 
-The browser sends one 16 kHz mono WAV file for local speech-to-text, or raw
-16 kHz PCM chunks while listening for a local wake word. Both models run in
-sherpa-onnx on the phone. The helper binds to loopback only and never sends
-audio off the phone. Run with --mock for UI work and tests.
+The browser sends one 16 kHz mono WAV file for local speech-to-text, raw
+16 kHz PCM chunks while listening for a local wake word, or a reply text for
+local speech-to-text-to-speech. The models run in sherpa-onnx on the phone.
+The helper binds to loopback only and never sends audio or text off the phone.
+Run with --mock for UI work and tests.
 """
 
 import argparse
@@ -23,8 +24,15 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from offgrid import local_tts  # noqa: E402
+
 DEFAULT_PORT = 8100
 MAX_BODY_BYTES = 25 * 1024 * 1024
+MAX_TTS_BODY_BYTES = 64 * 1024
 SAMPLE_RATE = 16000
 MOCK_TEXT = "what is two plus two"
 MOCK_KEYWORD = "hey offgrid"
@@ -113,7 +121,15 @@ def wake_health(model_dir, keywords_file, mock=False):
     }
 
 
-def health(model_dir, mock=False, wake_model_dir=None, wake_keywords=None):
+def health(
+    model_dir,
+    mock=False,
+    wake_model_dir=None,
+    wake_keywords=None,
+    tts_model_dir=None,
+    tts_command=None,
+    tts_mock=None,
+):
     if mock:
         status = {
             "ok": True,
@@ -149,6 +165,11 @@ def health(model_dir, mock=False, wake_model_dir=None, wake_keywords=None):
     wake_model_dir = wake_model_dir or default_wake_dir()
     wake_keywords = wake_keywords or str(Path(wake_model_dir) / "keywords.txt")
     status["wake"] = wake_health(wake_model_dir, wake_keywords, mock)
+    status["tts"] = local_tts.tts_health(
+        tts_model_dir,
+        mock=mock if tts_mock is None else bool(tts_mock),
+        command=tts_command,
+    )
     return status
 
 
@@ -392,23 +413,59 @@ def write_wake_keywords(tokens_file, phrase, output_file):
 class VoiceHandler(BaseHTTPRequestHandler):
     server_version = "OffGridVoice/1.1"
 
+    def _allowed_origin(self):
+        origin = (self.headers.get("Origin") or "").strip()
+        if not origin:
+            return True
+        try:
+            parsed = urlsplit(origin)
+        except ValueError:
+            return False
+        host = (parsed.hostname or "").lower()
+        return parsed.scheme in ("http", "https") and host in (
+            "127.0.0.1",
+            "localhost",
+            "::1",
+        )
+
+    def _reject_bad_origin(self):
+        if self._allowed_origin():
+            return False
+        self._json(403, {"error": "origin not allowed"})
+        return True
+
+    def _send_cors(self):
+        origin = (self.headers.get("Origin") or "").strip()
+        if origin and self._allowed_origin():
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Offgrid-Wake")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+
     def _json(self, status, payload):
         body = json.dumps(payload).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Offgrid-Wake")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self._send_cors()
         self.end_headers()
         self.wfile.write(body)
 
+    def _wav(self, status, data):
+        self.send_response(status)
+        self.send_header("Content-Type", "audio/wav")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self._send_cors()
+        self.end_headers()
+        self.wfile.write(data)
+
     def do_OPTIONS(self):
+        if self._reject_bad_origin():
+            return
         self.send_response(204)
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Offgrid-Wake")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self._send_cors()
         self.end_headers()
 
     def _read_body(self):
@@ -429,6 +486,8 @@ class VoiceHandler(BaseHTTPRequestHandler):
         return (self.headers.get("X-Offgrid-Wake") or "").strip()
 
     def do_GET(self):
+        if self._reject_bad_origin():
+            return
         path = urlsplit(self.path).path
         if path == "/health":
             self._json(
@@ -438,6 +497,8 @@ class VoiceHandler(BaseHTTPRequestHandler):
                     self.server.mock,
                     self.server.wake_model_dir,
                     self.server.wake_keywords,
+                    self.server.tts_model_dir,
+                    self.server.tts_command,
                 ),
             )
             return
@@ -446,13 +507,22 @@ class VoiceHandler(BaseHTTPRequestHandler):
                 200,
                 {
                     "name": "OffGrid local voice",
-                    "endpoints": ["/health", "/transcribe", "/wake/start", "/wake/chunk", "/wake/end"],
+                    "endpoints": [
+                        "/health",
+                        "/transcribe",
+                        "/tts",
+                        "/wake/start",
+                        "/wake/chunk",
+                        "/wake/end",
+                    ],
                 },
             )
             return
         self._json(404, {"error": "not found"})
 
     def do_POST(self):
+        if self._reject_bad_origin():
+            return
         path = urlsplit(self.path).path
         if path == "/wake/start":
             if not self.server.mock:
@@ -483,6 +553,72 @@ class VoiceHandler(BaseHTTPRequestHandler):
                 return
             wake_end(session_id)
             self._json(200, {"ok": True})
+            return
+
+        if path == "/tts":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                self._json(400, {"error": "invalid Content-Length"})
+                return
+            if length < 1:
+                self._json(400, {"error": "empty request body"})
+                return
+            if length > MAX_TTS_BODY_BYTES:
+                self._json(413, {"error": "speech text request is too large"})
+                return
+            raw = self.rfile.read(length)
+            try:
+                payload = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, ValueError):
+                self._json(400, {"error": "expected a JSON object with text"})
+                return
+            if not isinstance(payload, dict):
+                self._json(400, {"error": "expected a JSON object with text"})
+                return
+            text = payload.get("text")
+            if not isinstance(text, str):
+                self._json(400, {"error": "text must be a string"})
+                return
+            if len(text) > local_tts.MAX_TTS_INPUT_CHARS:
+                self._json(
+                    400,
+                    {
+                        "error": "text is too long for local speech (limit %d characters)"
+                        % local_tts.MAX_TTS_INPUT_CHARS
+                    },
+                )
+                return
+            voice = payload.get("voice") if isinstance(payload.get("voice"), str) else ""
+            try:
+                audio = local_tts.synthesize_wav(
+                    text,
+                    voice=voice,
+                    mock=self.server.mock,
+                    command=self.server.tts_command,
+                    model_dir=self.server.tts_model_dir,
+                )
+            except local_tts.LocalTTSError as error:
+                self._json(
+                    int(getattr(error, "status", 503) or 503),
+                    {
+                        "error": str(error),
+                        "detail": str(error),
+                        "tts": local_tts.tts_health(
+                            self.server.tts_model_dir,
+                            mock=self.server.mock,
+                            command=self.server.tts_command,
+                        ),
+                    },
+                )
+                return
+            except Exception as error:
+                self._json(
+                    503,
+                    {"error": "local speech failed", "detail": str(error)},
+                )
+                return
+            self._wav(200, audio)
             return
 
         if path not in ("/transcribe", "/wake/chunk"):
@@ -530,6 +666,8 @@ class VoiceHandler(BaseHTTPRequestHandler):
             False,
             self.server.wake_model_dir,
             self.server.wake_keywords,
+            self.server.tts_model_dir,
+            self.server.tts_command,
         )
         if not status["ok"]:
             self._json(503, status)
@@ -569,9 +707,22 @@ def parse_args(argv=None):
         "--wake-keywords",
         default=os.environ.get("OFFGRID_WAKE_KEYWORDS", ""),
     )
-    parser.add_argument("--mock", action="store_true", help="fixed transcript and wake word")
+    parser.add_argument(
+        "--tts-model-dir",
+        default=local_tts.default_model_dir(),
+        help="folder with the local reply speech model",
+    )
+    parser.add_argument(
+        "--tts-command",
+        default=os.environ.get("OFFGRID_TTS_COMMAND", ""),
+        help="local speech command template (text is sent on stdin; {out} gets a temp WAV path)",
+    )
+    parser.add_argument("--mock", action="store_true", help="fixed transcript, wake word and test tone")
     parser.add_argument("--check", action="store_true", help="print health and exit")
     parser.add_argument("--check-wake", action="store_true", help="print wake health and exit")
+    parser.add_argument(
+        "--check-tts", action="store_true", help="print local reply speech health and exit"
+    )
     parser.add_argument(
         "--write-wake-keywords",
         metavar="PHRASE",
@@ -608,8 +759,21 @@ def main(argv=None):
         status = wake_health(args.wake_model_dir, keywords, args.mock)
         print(json.dumps(status, sort_keys=True))
         return 0 if status["ok"] else 1
+    if args.check_tts:
+        status = local_tts.tts_health(
+            args.tts_model_dir, mock=args.mock, command=args.tts_command
+        )
+        print(json.dumps(status, sort_keys=True))
+        return 0 if status["ok"] else 1
     if args.check:
-        status = health(args.model_dir, args.mock, args.wake_model_dir, keywords)
+        status = health(
+            args.model_dir,
+            args.mock,
+            args.wake_model_dir,
+            keywords,
+            args.tts_model_dir,
+            args.tts_command,
+        )
         print(json.dumps(status, sort_keys=True))
         return 0 if status["ok"] else 1
     try:
@@ -621,6 +785,8 @@ def main(argv=None):
     server.model_dir = args.model_dir
     server.wake_model_dir = args.wake_model_dir
     server.wake_keywords = keywords
+    server.tts_model_dir = args.tts_model_dir
+    server.tts_command = args.tts_command
     server.mock = args.mock
     url = "http://%s:%d" % (args.host, server.server_address[1])
     print("OffGrid local voice bridge: %s" % url, flush=True)

@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -21,6 +23,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from .manuals import Manuals, is_manual_storage_path
+from .path_safety import find_link_in_path, is_link_like
 from .querycache import QueryCache
 from .semantics import Lexicon, match, words as meaning_words
 
@@ -189,10 +193,20 @@ def download(
     dest: Path,
     progress: Optional[Callable[[int, Optional[int]], None]] = None,
     timeout: int = 120,
+    root: Optional[Path] = None,
 ) -> Path:
     """Resumable download. Safe to re-run after a dropped connection."""
-    dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_name(dest.name + ".part")
+    if is_link_like(part) or is_link_like(dest):
+        raise ValueError("download paths must not be links or junctions")
+    if root is not None:
+        for candidate in (dest, part):
+            linked = find_link_in_path(candidate, root)
+            if linked is not None:
+                raise ValueError(
+                    f"download paths must not be links or junctions: {linked}"
+                )
+    dest.parent.mkdir(parents=True, exist_ok=True)
     resume = part.stat().st_size if part.is_file() else 0
     headers = {"User-Agent": UA}
     if resume:
@@ -210,7 +224,10 @@ def download(
         total = (int(length) + resume) if length else None
         done = resume
         mode = "ab" if resume else "wb"
-        with part.open(mode) as handle:
+        flags = os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+        flags |= os.O_APPEND if resume else os.O_TRUNC
+        descriptor = os.open(str(part), flags, 0o600)
+        with os.fdopen(descriptor, mode) as handle:
             while True:
                 block = response.read(1 << 18)
                 if not block:
@@ -265,6 +282,8 @@ class Library:
                 "(the collection may have been renamed)"
             )
         newest = matches[-1]
+        if Path(newest).name != newest:
+            raise RuntimeError(f"refused unsafe collection filename from {entry.landing}")
         return f"{KIWIX}/{entry.directory}/{newest}", newest
 
     def resolve_url(self, url: str) -> Tuple[str, str]:
@@ -282,6 +301,13 @@ class Library:
     ) -> Path:
         url, filename = self.resolve(entry)
         dest = self.target_for(entry, filename)
+        linked = find_link_in_path(dest, self.root)
+        if linked is not None:
+            raise ValueError(f"download target is a link or junction: {linked}")
+        try:
+            dest.resolve().relative_to(self.root.resolve())
+        except (OSError, ValueError):
+            raise ValueError(f"download target is outside the library: {filename}") from None
         if dest.is_file() and dest.stat().st_size > 0:
             return dest
 
@@ -289,7 +315,7 @@ class Library:
             if progress:
                 progress(filename, done, total)
 
-        return download(url, dest, progress=report)
+        return download(url, dest, progress=report, root=self.root)
 
     def verify(self, entry: LibraryEntry) -> Tuple[bool, str]:
         """Is this collection still published? No download, one request."""
@@ -315,6 +341,11 @@ class Library:
         rel = Path(str(relative or ""))
         if not rel.parts or rel.is_absolute() or ".." in rel.parts:
             raise ValueError(f"invalid library path: {relative!r}")
+        current = self.root
+        for part in rel.parts:
+            current = current / part
+            if is_link_like(current):
+                raise ValueError("library paths must not be links or junctions")
         target = (self.root / rel).resolve()
         try:
             target.relative_to(self.root.resolve())
@@ -322,32 +353,76 @@ class Library:
             raise ValueError(f"'{relative}' is outside the library") from None
         if target == self.index_path().resolve():
             raise ValueError("index.json is not a library document")
+        if is_manual_storage_path(rel.as_posix()):
+            raise ValueError("the manuals folder is reserved for imported manuals")
         if target.suffix.lower() not in TEXT_SUFFIXES:
             raise ValueError(f"the library saves text files only: {relative}")
         if target.exists() and not overwrite:
             raise FileExistsError(f"library document already exists: {relative}")
         target.parent.mkdir(parents=True, exist_ok=True)
-        temporary = target.with_name(target.name + ".part-tmp")
-        temporary.write_text(text, encoding="utf-8")
-        temporary.replace(target)
+        descriptor, temporary = tempfile.mkstemp(
+            prefix=".offgrid-lib-", dir=str(target.parent)
+        )
+        temporary_path = Path(temporary)
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                handle.write(text)
+            try:
+                os.chmod(temporary_path, 0o600)
+            except OSError:
+                pass
+            os.replace(temporary_path, target)
+        except BaseException:
+            try:
+                temporary_path.unlink()
+            except OSError:
+                pass
+            raise
         self.index()
         return target
 
     def index(self) -> Dict[str, Any]:
         entries: List[Dict[str, Any]] = []
         if self.root.is_dir():
+            root_resolved = self.root.resolve()
             for path in sorted(self.root.rglob("*")):
-                if not path.is_file() or path.name.endswith(".part") or path == self.index_path():
+                if (
+                    not path.is_file()
+                    or is_link_like(path)
+                    or path.name.endswith((".part", ".part-tmp"))
+                    or path == self.index_path()
+                ):
                     continue
-                rel = path.relative_to(self.root).as_posix()
+                try:
+                    path.resolve().relative_to(root_resolved)
+                    rel = path.relative_to(self.root).as_posix()
+                except (OSError, ValueError):
+                    continue
+                if is_manual_storage_path(rel):
+                    continue
                 meta = self._describe(path, rel)
                 entries.append(meta)
         payload = {"version": 1, "updated": time.time(), "entries": entries}
+        index_path = self.index_path()
+        temporary_path: Optional[Path] = None
         try:
             self.root.mkdir(parents=True, exist_ok=True)
-            self.index_path().write_text(json.dumps(payload, indent=2), encoding="utf-8")
+            if find_link_in_path(index_path, self.root) is None:
+                descriptor, temporary = tempfile.mkstemp(
+                    prefix=".offgrid-index-", dir=str(self.root)
+                )
+                temporary_path = Path(temporary)
+                with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                    json.dump(payload, handle, indent=2)
+                os.replace(temporary_path, index_path)
         except OSError:
             pass
+        finally:
+            if temporary_path is not None:
+                try:
+                    temporary_path.unlink()
+                except OSError:
+                    pass
         return payload
 
     def _describe(self, path: Path, rel: str) -> Dict[str, Any]:
@@ -393,7 +468,7 @@ class Library:
 
     def index_data(self) -> Dict[str, Any]:
         path = self.index_path()
-        if path.is_file():
+        if path.is_file() and not is_link_like(path):
             try:
                 data = json.loads(path.read_text(encoding="utf-8"))
                 if isinstance(data, dict) and isinstance(data.get("entries"), list):
@@ -419,10 +494,12 @@ class Library:
         if not self.root.is_dir():
             return ""
         digest = hashlib.sha256()
+        root_resolved = self.root.resolve()
         for path in sorted(self.root.rglob("*")):
-            if not path.is_file():
+            if not path.is_file() or is_link_like(path):
                 continue
             try:
+                path.resolve().relative_to(root_resolved)
                 stat = path.stat()
                 rel = path.relative_to(self.root).as_posix()
             except (OSError, ValueError):
@@ -498,12 +575,24 @@ class Library:
             return found
         scanned = 0
         budget = MAX_SCAN_LINE_BUDGET
+        root_resolved = self.root.resolve()
         for path in sorted(self.root.rglob("*")):
             if len(found) >= limit or scanned >= MAX_SCAN_FILES or budget <= 0:
                 break
-            if not path.is_file() or path.suffix.lower() not in TEXT_SUFFIXES:
+            if (
+                not path.is_file()
+                or is_link_like(path)
+                or path.suffix.lower() not in TEXT_SUFFIXES
+            ):
                 continue
             if path == self.index_path():
+                continue
+            try:
+                path.resolve().relative_to(root_resolved)
+                rel = path.relative_to(self.root).as_posix()
+            except (OSError, ValueError):
+                continue
+            if is_manual_storage_path(rel):
                 continue
             try:
                 if path.stat().st_size > MAX_READ_BYTES:
@@ -531,9 +620,13 @@ class Library:
     def read(self, path: str, offset: int = 1, limit: int = 200) -> str:
         target = (self.root / path).resolve()
         try:
-            target.relative_to(self.root.resolve())
+            relative = target.relative_to(self.root.resolve()).as_posix()
         except ValueError:
             raise ValueError(f"'{path}' is outside the library") from None
+        if is_manual_storage_path(relative):
+            raise ValueError(
+                "manual storage files are read with the manual reader; use read_manual"
+            )
         if not target.is_file():
             raise ValueError(f"no such library file: {path}")
         if target.suffix.lower() not in TEXT_SUFFIXES:
@@ -547,3 +640,27 @@ class Library:
         start = max(int(offset) - 1, 0)
         end = min(start + max(int(limit), 1), len(lines))
         return "\n".join(f"{index + 1}| {lines[index]}" for index in range(start, end))
+
+    # -- My manuals ------------------------------------------------------
+    def _manuals(self) -> Manuals:
+        return Manuals(self.root, lexicon=self.lexicon)
+
+    def import_manual(self, source_path: Any, title: Optional[str] = None) -> Dict[str, Any]:
+        """Import one local document into the private manuals store."""
+        return self._manuals().import_manual(source_path, title=title)
+
+    def list_manuals(self) -> List[Dict[str, Any]]:
+        """List imported manuals with metadata and stored paths."""
+        return self._manuals().list_manuals()
+
+    def search_manuals(self, query: str, limit: int = 8) -> List[Dict[str, Any]]:
+        """Search imported manuals and return cited matches."""
+        return self._manuals().search_manuals(query, limit=limit)
+
+    def read_manual(self, citation: Any, offset: int = 1, limit: int = 200) -> Dict[str, Any]:
+        """Read numbered lines from an imported manual for a citation."""
+        return self._manuals().read_manual(citation, offset=offset, limit=limit)
+
+    def remove_manual(self, manual_id: str) -> Dict[str, Any]:
+        """Remove an imported manual and its stored files."""
+        return self._manuals().remove_manual(manual_id)

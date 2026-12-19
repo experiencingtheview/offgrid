@@ -9,7 +9,8 @@ run.  It prints a pipe-separated snapshot consumed by ``termux_hub.sh``.
 Commands:
     termux_battery.py validate GUARD MIN RESUME MAX MAX_TEMP RESUME_TEMP INTERVAL
     termux_battery.py check PAUSED GUARD MIN RESUME MAX MAX_TEMP RESUME_TEMP INTERVAL
-    termux_battery.py probe [--paused]
+    termux_battery.py probe [--paused] [--json]
+    termux_battery.py defaults [--json]
 
 ``validate`` exits 2 and prints one diagnostic for an invalid policy.  ``check``
 exits 0 when the hub may run, 10 when it must pause, and 12 when no policy or
@@ -19,10 +20,17 @@ reading is available; its stdout always has this shape:
 
 ``probe`` is a read-only diagnostic for a real phone.  It prints the selected
 source and raw value, percentage, temperature, charging state, active policy,
-and guard decision.  It reads the same environment variables as the hub and
-never writes state, sends notifications, or changes charging.  It exits 0 when
-the guard allows or is disabled, 10 when it would pause, and 12 when the policy
-is invalid or an enabled guard has no battery reading.
+and guard decision.  When Termux:API is missing, fails or returns an unusable
+reading, it prints a ``termux-api fallback:`` line that says why, before the
+power_supply reading.  Add ``--json`` for the same report as machine-readable
+JSON.  It reads the same environment variables as the hub and never writes
+state, sends notifications, or changes charging.  It exits 0 when the guard
+allows or is disabled, 10 when it would pause, and 12 when the policy is invalid
+or an enabled guard has no battery reading.
+
+``defaults --json`` prints the shared guard defaults and state file rules so the
+hub shell scripts and documentation can be checked for drift without reading
+any private state.
 """
 
 from __future__ import annotations
@@ -34,9 +42,10 @@ import os
 import shutil
 import subprocess
 import sys
-from dataclasses import dataclass
+from contextvars import ContextVar
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 EXIT_OK = 0
 EXIT_PAUSE = 10
@@ -67,6 +76,101 @@ POLICY_ENV_DEFAULTS: Tuple[Tuple[str, str], ...] = (
     ("OFFGRID_HUB_RESUME_TEMP_C", "40"),
     ("OFFGRID_HUB_BATTERY_INTERVAL", "60"),
 )
+
+DEFAULTS_SCHEMA = "offgrid.termux_battery.defaults.v1"
+GUARD_RULES: Tuple[str, ...] = (
+    "pause at or below OFFGRID_HUB_BATTERY_MIN",
+    "resume at or above OFFGRID_HUB_BATTERY_RESUME while paused",
+    "pause at or above OFFGRID_HUB_MAX_TEMP_C",
+    "resume at or below OFFGRID_HUB_RESUME_TEMP_C while paused",
+    "pause on battery health OVERHEAT, COLD, DEAD or OVER_VOLTAGE",
+    "pause if a present battery temperature is empty, null or unusable",
+    "remind to unplug at or above OFFGRID_HUB_BATTERY_MAX while charging; 0 disables the reminder",
+    "read termux-battery-status first, then OFFGRID_POWER_SUPPLY_PATH or /sys/class/power_supply",
+)
+
+# One source of truth for the state paths shared by termux_hub.sh,
+# termux_watchpet.sh, termux_boot_open.sh and termux_selftest.py.  The values
+# are names and rules only, never private state or tokens.
+STATE_RULES: Dict[str, Any] = {
+    "version": 1,
+    "relative_paths_resolve_from": "repository root",
+    "state_dir": {
+        "env": "OFFGRID_HUB_STATE_DIR",
+        "default": "$HOME/.offgrid/termux-hub",
+        "default_relative_to_home": ".offgrid/termux-hub",
+        "mode": "0700",
+        "symlink": "refuse",
+    },
+    "files": {
+        "studio_key": {
+            "env": "OFFGRID_HUB_KEY_FILE",
+            "default": "<state_dir>/studio-key",
+            "mode": "0600",
+            "symlink": "refuse",
+            "relative_to": "state_dir unless the env variable is set",
+        },
+        "session_file": {
+            "default": "<state_dir>/studio-sessions.json",
+            "mode": "0600",
+            "symlink": "refuse",
+        },
+        "pause_marker": {
+            "default": "<state_dir>/battery-pause",
+            "mode": "0600",
+            "symlink": "read_as_absent",
+            "meaning": "present while the guard keeps the hub paused; resume thresholds apply",
+        },
+        "stopped_marker": {
+            "default": "<state_dir>/user-stopped",
+            "mode": "0600",
+            "symlink": "refuse",
+            "meaning": "present after --stop; watchpet leaves a stopped hub down",
+        },
+        "wakelock_marker": {
+            "default": "<state_dir>/wakelock",
+            "mode": "0600",
+            "symlink": "refuse",
+            "meaning": "present while this hub holds the Termux wake lock",
+        },
+        "hub_mode": {
+            "default": "<state_dir>/hub-mode",
+            "mode": "0600",
+            "symlink": "refuse",
+            "meaning": "chat-only or full-team, restored across restarts and updates",
+        },
+        "fleet_mode": {
+            "default": "<state_dir>/fleet-mode",
+            "mode": "0600",
+            "symlink": "refuse",
+            "meaning": "phone-only or fleet preference, restored across restarts",
+        },
+        "watchpet_job": {
+            "default": "<state_dir>/watchpet-job",
+            "mode": "0600",
+            "symlink": "refuse",
+        },
+        "watchpet_wrapper": {
+            "default": "<state_dir>/watchpet-job.sh",
+            "mode": "0700",
+            "symlink": "refuse",
+        },
+        "watchpet_last": {
+            "default": "<state_dir>/watchpet-last",
+            "mode": "0600",
+            "symlink": "refuse",
+        },
+    },
+    "boot_hook": {
+        "path": "$HOME/.termux/boot/offgrid-hub",
+        "mode": "0700",
+        "meaning": "optional Termux:Boot hook starts the hub after reboot",
+    },
+    "watchpet_job_id": "8099",
+    "watchpet_period_ms": "900000",
+}
+
+_TERMUX_FAILURE: ContextVar[str] = ContextVar("termux_battery_failure", default="")
 
 
 class PolicyError(ValueError):
@@ -196,6 +300,9 @@ class BatterySample:
     source: str
     raw: str
     reading: BatteryReading
+    # Why Termux:API was not used, when a power_supply fallback supplied this
+    # sample.  Empty when Termux:API supplied the reading or no reason is known.
+    fallback_reason: str = ""
 
 
 @dataclass(frozen=True)
@@ -247,10 +354,20 @@ def parse_termux_status(output: str) -> Optional[BatteryReading]:
     )
 
 
+def _failure(reason: str) -> None:
+    _TERMUX_FAILURE.set(reason[:240])
+
+
 def sample_termux() -> Optional[BatterySample]:
-    """Read ``termux-battery-status`` and keep its raw JSON for the probe."""
+    """Read ``termux-battery-status`` and keep its raw JSON for the probe.
+
+    On failure, the reason is kept in a ContextVar so the probe can show a
+    specific ``termux-api fallback:`` line without changing the return type.
+    """
+    _failure("")
     executable = shutil.which("termux-battery-status")
     if not executable:
+        _failure("termux-battery-status is not installed")
         return None
     try:
         result = subprocess.run(
@@ -262,13 +379,29 @@ def sample_termux() -> Optional[BatterySample]:
             timeout=5,
             check=False,
         )
-    except (OSError, subprocess.SubprocessError, UnicodeError):
+    except subprocess.TimeoutExpired:
+        _failure("termux-battery-status timed out after 5 seconds")
+        return None
+    except UnicodeError:
+        _failure("termux-battery-status output was not valid UTF-8")
+        return None
+    except (OSError, subprocess.SubprocessError) as exc:
+        _failure("termux-battery-status could not run: %s" % exc)
         return None
     raw = result.stdout.strip()
-    if result.returncode != 0 or not raw:
+    if result.returncode != 0:
+        stderr = " ".join((result.stderr or "").splitlines()).strip()
+        detail = ("termux-battery-status failed with exit status %d" % result.returncode)
+        if stderr:
+            detail += ": " + stderr[:160]
+        _failure(detail)
+        return None
+    if not raw:
+        _failure("termux-battery-status returned no output")
         return None
     reading = parse_termux_status(raw)
     if reading is None:
+        _failure("termux-battery-status returned an invalid battery reading")
         return None
     return BatterySample(
         source="termux-battery-status",
@@ -396,11 +529,20 @@ def read_battery() -> Optional[BatteryReading]:
 
 
 def sample_battery(root: Optional[Path] = None) -> Optional[BatterySample]:
-    """Return the raw sample from the same source order as the guard."""
+    """Return the raw sample from the same source order as the guard.
+
+    A sample that came from the power_supply fallback keeps the reason
+    Termux:API was not used, so the probe can show why the fallback happened.
+    """
+    _failure("")
     sample = sample_termux()
     if sample is not None:
         return sample
-    return sample_sysfs(root)
+    reason = _TERMUX_FAILURE.get()
+    fallback = sample_sysfs(root)
+    if fallback is not None and reason:
+        return replace(fallback, fallback_reason=reason)
+    return fallback
 
 
 def evaluate(
@@ -544,6 +686,7 @@ def pause_marker() -> str:
 
 
 def _probe(args: argparse.Namespace) -> int:
+    _failure("")
     try:
         policy: Optional[BatteryPolicy] = policy_from_env()
         policy_error = ""
@@ -553,60 +696,138 @@ def _probe(args: argparse.Namespace) -> int:
     sample = sample_battery()
     marker = pause_marker()
     paused = bool(args.paused or marker)
+    fallback_reason = ""
+    if sample is not None:
+        fallback_reason = sample.fallback_reason
+    else:
+        fallback_reason = _TERMUX_FAILURE.get()
+    lines: List[str] = []
+    source = "unavailable"
+    raw_value = "none"
+    percentage: Any = None
+    temperature: Any = None
+    temperature_invalid: Optional[bool] = None
+    status_value = ""
+    plugged = ""
+    health = ""
+    decision: Optional[GuardDecision] = None
+    guard_decision = "UNAVAILABLE"
+    code = EXIT_UNAVAILABLE
 
     if sample is None:
-        print("source: unavailable")
-        print("raw: none")
-        print("percentage: unavailable")
-        print("temperature: unavailable")
-        print("charging state: unavailable")
-        print("health: unavailable")
+        lines.extend(
+            [
+                "source: unavailable",
+                "raw: none",
+            ]
+        )
+        if fallback_reason:
+            lines.append("termux-api fallback: " + fallback_reason)
+        lines.extend(
+            [
+                "percentage: unavailable",
+                "temperature: unavailable",
+                "charging state: unavailable",
+                "health: unavailable",
+            ]
+        )
     else:
         reading = sample.reading
-        print("source: " + sample.source)
-        print("raw: " + (sample.raw or "<empty>"))
+        source = sample.source
+        raw_value = sample.raw or "<empty>"
+        percentage = reading.percentage
+        temperature = reading.temperature
+        temperature_invalid = reading.temperature_invalid
+        status_value = reading.status or "UNKNOWN"
+        plugged = reading.plugged or "UNKNOWN"
+        health = reading.health or "UNKNOWN"
+        lines.append("source: " + source)
+        lines.append("raw: " + raw_value)
         if sample.source != "termux-battery-status":
-            print(
+            lines.append(
                 "note: termux-battery-status was not used "
                 "(missing, failed, or invalid); reading power_supply files"
             )
-        print("percentage: %d%%" % reading.percentage)
+            if fallback_reason:
+                lines.append("termux-api fallback: " + fallback_reason)
+        lines.append("percentage: %d%%" % reading.percentage)
         if reading.temperature_invalid:
-            print("temperature: invalid (sensor value is unusable)")
+            lines.append("temperature: invalid (sensor value is unusable)")
         elif reading.temperature is None:
-            print("temperature: not exposed")
+            lines.append("temperature: not exposed")
         else:
-            print("temperature: %.1f C" % reading.temperature)
-        print(
+            lines.append("temperature: %.1f C" % reading.temperature)
+        lines.append(
             "charging state: %s, plugged %s"
             % (reading.status or "UNKNOWN", reading.plugged or "UNKNOWN")
         )
-        print("health: " + (reading.health or "UNKNOWN"))
+        lines.append("health: " + (reading.health or "UNKNOWN"))
 
     if policy is None:
-        print("policy: invalid (%s)" % policy_error)
-        print("guard decision: UNAVAILABLE (bad battery policy)")
-        return EXIT_UNAVAILABLE
-    print("policy: " + policy_summary(policy))
-    if not policy.enabled:
-        print("guard decision: ALLOW (guard disabled)")
-        return EXIT_OK
-    if marker:
-        print("paused: yes (hub pause marker: %s)" % marker)
-    elif args.paused:
-        print("paused: yes (--paused)")
+        lines.append("policy: invalid (%s)" % policy_error)
+        lines.append("guard decision: UNAVAILABLE (bad battery policy)")
+        code = EXIT_UNAVAILABLE
     else:
-        print("paused: no")
-    if sample is None:
-        print("guard decision: UNAVAILABLE (%s)" % NO_BATTERY_REASON)
-        return EXIT_UNAVAILABLE
-    decision = evaluate(sample.reading, policy, paused)
-    print("guard decision: " + ("ALLOW" if decision.safe else "WOULD PAUSE"))
-    if decision.reason:
-        print("reason: " + decision.reason)
-    if decision.notice:
-        print("notice: " + decision.notice)
-    return EXIT_OK if decision.safe else EXIT_PAUSE
+        lines.append("policy: " + policy_summary(policy))
+        if not policy.enabled:
+            guard_decision = "ALLOW"
+            lines.append("guard decision: ALLOW (guard disabled)")
+            code = EXIT_OK
+        else:
+            if marker:
+                lines.append("paused: yes (hub pause marker: %s)" % marker)
+            elif args.paused:
+                lines.append("paused: yes (--paused)")
+            else:
+                lines.append("paused: no")
+            if sample is None:
+                lines.append("guard decision: UNAVAILABLE (%s)" % NO_BATTERY_REASON)
+                code = EXIT_UNAVAILABLE
+            else:
+                decision = evaluate(sample.reading, policy, paused)
+                guard_decision = "ALLOW" if decision.safe else "WOULD PAUSE"
+                lines.append("guard decision: " + guard_decision)
+                if decision.reason:
+                    lines.append("reason: " + decision.reason)
+                if decision.notice:
+                    lines.append("notice: " + decision.notice)
+                code = EXIT_OK if decision.safe else EXIT_PAUSE
+
+    if getattr(args, "json", False):
+        payload = {
+            "source": source,
+            "raw": raw_value,
+            "termux_api_fallback": bool(
+                fallback_reason
+                or (sample is not None and sample.source != "termux-battery-status")
+            ),
+            "fallback_reason": fallback_reason,
+            "percentage": percentage,
+            "temperature_c": None if temperature_invalid else temperature,
+            "temperature_invalid": bool(temperature_invalid),
+            "status": status_value,
+            "plugged": plugged,
+            "health": health,
+            "policy": {
+                "valid": policy is not None,
+                "enabled": bool(policy is not None and policy.enabled),
+                "error": policy_error,
+                "summary": policy_summary(policy) if policy is not None else "",
+            },
+            "paused": paused,
+            "pause_marker": marker,
+            "guard_decision": guard_decision,
+            "reason": (decision.reason if decision is not None else "")
+            or (policy_error if policy is None else "")
+            or (NO_BATTERY_REASON if guard_decision == "UNAVAILABLE" else ""),
+            "notice": decision.notice if decision is not None else "",
+            "exit_code": code,
+        }
+        print(json.dumps(payload, indent=2, sort_keys=True))
+    else:
+        for line in lines:
+            print(line)
+    return code
 
 
 def unavailable_snapshot(reason: str) -> str:
@@ -651,6 +872,7 @@ def _validate(args: argparse.Namespace) -> int:
 
 
 def _check(args: argparse.Namespace) -> int:
+    _failure("")
     try:
         policy = _policy_from_args(args)
     except PolicyError:
@@ -660,12 +882,72 @@ def _check(args: argparse.Namespace) -> int:
         print(unavailable_snapshot(DISABLED_REASON))
         return EXIT_UNAVAILABLE
     battery = read_battery()
+    fallback_reason = _TERMUX_FAILURE.get()
+    if fallback_reason:
+        # The hub consumes stdout as a fixed 7-field snapshot and discards
+        # stderr.  A manual run still sees why Termux:API was not used.
+        print("termux-api fallback: " + fallback_reason, file=sys.stderr)
     if battery is None:
         print(unavailable_snapshot(NO_BATTERY_REASON))
         return EXIT_UNAVAILABLE
     decision = evaluate(battery, policy, args.paused == "1")
     print(snapshot(battery, decision))
     return EXIT_OK if decision.safe else EXIT_PAUSE
+
+
+def defaults_payload(environ: Optional[Mapping[str, str]] = None) -> Dict[str, Any]:
+    """The stable, token-free guard defaults and state rules shared by tools."""
+    values = os.environ if environ is None else environ
+    return {
+        "schema": DEFAULTS_SCHEMA,
+        "policy_env_defaults": dict(POLICY_ENV_DEFAULTS),
+        "policy_env_order": [name for name, _ in POLICY_ENV_DEFAULTS],
+        "policy_env_effective": {
+            name: values.get(name, default) for name, default in POLICY_ENV_DEFAULTS
+        },
+        "guard_rules": list(GUARD_RULES),
+        "state_rules": json.loads(json.dumps(STATE_RULES)),
+    }
+
+
+def _render_defaults(payload: Mapping[str, Any]) -> str:
+    lines = ["schema: " + str(payload["schema"])]
+    lines.append("guard defaults:")
+    for name, default in payload["policy_env_defaults"].items():
+        lines.append("  %s=%s" % (name, default))
+    for rule in payload["guard_rules"]:
+        lines.append("  rule: " + rule)
+    rules = payload["state_rules"]
+    state = rules["state_dir"]
+    lines.append(
+        "state dir: %s=%s (mode %s, symlink %s, relative paths from %s)"
+        % (
+            state["env"],
+            state["default"],
+            state["mode"],
+            state["symlink"],
+            rules["relative_paths_resolve_from"],
+        )
+    )
+    for name, item in rules["files"].items():
+        lines.append(
+            "  %s: %s (mode %s, symlink %s)"
+            % (name, item["default"], item["mode"], item["symlink"])
+        )
+    boot = rules["boot_hook"]
+    lines.append(
+        "  boot_hook: %s (mode %s)" % (boot["path"], boot["mode"])
+    )
+    return "\n".join(lines)
+
+
+def _defaults(args: argparse.Namespace) -> int:
+    payload = defaults_payload()
+    if getattr(args, "json", False):
+        print(json.dumps(payload, indent=2, sort_keys=True))
+    else:
+        print(_render_defaults(payload))
+    return EXIT_OK
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -690,6 +972,17 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="use the resume thresholds as if the hub is paused",
     )
+    probe.add_argument(
+        "--json",
+        action="store_true",
+        help="print the same probe report as machine-readable JSON",
+    )
+    defaults = commands.add_parser(
+        "defaults", help="print shared guard defaults and state file rules"
+    )
+    defaults.add_argument(
+        "--json", action="store_true", help="print machine-readable JSON"
+    )
     return parser
 
 
@@ -699,6 +992,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return _validate(args)
     if args.command == "probe":
         return _probe(args)
+    if args.command == "defaults":
+        return _defaults(args)
     return _check(args)
 
 

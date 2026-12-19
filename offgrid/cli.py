@@ -52,13 +52,18 @@ OffGrid - a free, offline, multi-agent coding team on your own machine.
   offgrid signals [status|info|read|scan|ir-send]     Flipper Zero signals, read-only except IR send
   offgrid easy                                      one-click setup in your browser (start here)
   offgrid studio                                    the team in one local browser app
+  offgrid command                                   local control terminal: limits, learning, hub, security, drones, library, coding
+  offgrid model-proof [--model KEY] [--allow-download] [--json]  prove the embedded model works and save a fit card
+  offgrid field-pack [build|verify|describe|list|install]  build, check or install a USB field pack
+  offgrid command-backup [create|inspect|preview|restore]  encrypted Command Center backup and restore
+  offgrid safety-eval [--json] [--endpoint URL]     safety and hidden-instruction checks
   offgrid memory [list|search|insights|add|forget|review|reject|forgive|rejected] what it remembers
-  offgrid library [list|search|verify|index]        offline reference library
+  offgrid library [list|search|verify|index|import|manuals|manual-search|manual-read|manual-remove]  offline library and local manuals
   offgrid images [compress]                         lossless PNG / JPEG metadata optimization
   offgrid research "topic" --online                 deep research, human-approved offline saves
   offgrid council [members|ping|ask]                 independent advisors
   offgrid hardware                                   what this machine can do
-  offgrid fleet [list|add|remove|ping|scan|serve]    use your other devices' power
+  offgrid fleet [list|add|remove|ping|scan|serve|doctor|wake|set-mac]    use your other devices' power
   offgrid sync [status|peers|serve|push|pull|run|schedule|export|import]  share accepted learning, reviewed locally
   offgrid security [review|map|watch|history|plan|sentinel|encrypt|decrypt]   reviews, runtime defence, encryption
   offgrid trust                                     what it promises and what it may do
@@ -554,6 +559,22 @@ def build_parser() -> argparse.ArgumentParser:
     )
     studio.add_argument("--port", type=int, default=8099, help="port (default: 8099)")
     studio.add_argument(
+        "--https",
+        action="store_true",
+        help=(
+            "serve Studio over HTTPS with a private self-signed local certificate; "
+            "also enabled by OFFGRID_STUDIO_HTTPS=1"
+        ),
+    )
+    studio.add_argument(
+        "--tls-address",
+        default="",
+        help=(
+            "private LAN or loopback IP address for the HTTPS certificate "
+            "(default: detect the LAN address)"
+        ),
+    )
+    studio.add_argument(
         "--access-key",
         default="",
         help=(
@@ -599,6 +620,201 @@ def build_parser() -> argparse.ArgumentParser:
     )
     add_common(studio)
 
+    command = subparsers.add_parser(
+        "command", help="local laptop control terminal for limits, learning, hub, security, drones, library and coding"
+    )
+    command.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="loopback address to bind (default: 127.0.0.1; non-loopback hosts are refused)",
+    )
+    command.add_argument("--port", type=int, default=8098, help="local port (default: 8098)")
+    command.add_argument("--no-open", action="store_true", help="do not open the browser automatically")
+    add_common(command)
+
+    model_proof = subparsers.add_parser(
+        "model-proof",
+        help="prove the embedded local model works on this laptop and save a fit card",
+    )
+    model_proof.add_argument(
+        "--model",
+        default="",
+        metavar="KEY",
+        help="model key such as 0.5b, 3b or 7b (default: installed model, or 0.5b)",
+    )
+    model_proof.add_argument(
+        "--allow-download",
+        action="store_true",
+        help="allow one explicit pinned download if the engine or model is missing",
+    )
+    model_proof.add_argument(
+        "--workspace", default=".", help="workspace folder for the fit card (default: .)"
+    )
+    model_proof.add_argument(
+        "--json", action="store_true", help="machine-readable fit card on stdout"
+    )
+
+    field_pack = subparsers.add_parser(
+        "field-pack",
+        help="build, verify, describe, list or install an offline USB field pack",
+    )
+    field_pack.add_argument(
+        "action",
+        choices=["build", "verify", "describe", "list", "install"],
+        help="field pack action",
+    )
+    field_pack.add_argument(
+        "path",
+        nargs="?",
+        default="",
+        help="pack zip/folder, folder to list, or output path for build",
+    )
+    field_pack.add_argument(
+        "--source",
+        default="",
+        metavar="DIR",
+        help="build: OffGrid app folder with runtime/ and models/ (default: workspace or .)",
+    )
+    field_pack.add_argument(
+        "--workspace",
+        default="",
+        metavar="DIR",
+        help="workspace folder with the library (build) or target workspace (install)",
+    )
+    field_pack.add_argument("--version", default="", help="build: version label for the pack")
+    field_pack.add_argument(
+        "--platform",
+        default="",
+        help="build/verify: platform tag such as windows-x64, linux-x64 or any",
+    )
+    field_pack.add_argument(
+        "--model",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="build: model .gguf name or key to include (repeatable)",
+    )
+    field_pack.add_argument(
+        "--all-models",
+        action="store_true",
+        help="build: include every .gguf in models/ (default when --model is omitted)",
+    )
+    field_pack.add_argument(
+        "--no-models", action="store_true", help="build: include no model files"
+    )
+    field_pack.add_argument(
+        "--library",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="build: library-relative file or folder to include (repeatable)",
+    )
+    field_pack.add_argument(
+        "--library-dir", default="", help="library folder name (default: offgrid-library)"
+    )
+    field_pack.add_argument(
+        "--no-runtime",
+        action="store_true",
+        help="build: leave out the llama.cpp engine files",
+    )
+    field_pack.add_argument(
+        "--no-readme", action="store_true", help="build: leave out README.txt"
+    )
+    field_pack.add_argument(
+        "--force", action="store_true", help="build: replace an existing output"
+    )
+    field_pack.add_argument(
+        "--app",
+        default="",
+        metavar="DIR",
+        help="install: target OffGrid app folder with runtime/ and models/",
+    )
+    field_pack.add_argument(
+        "--backup-dir",
+        default="",
+        metavar="DIR",
+        help="install: folder for backups of replaced files",
+    )
+    field_pack.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="install: verify and show what would change without writing",
+    )
+    field_pack.add_argument(
+        "--allow-platform-mismatch",
+        action="store_true",
+        help="install: allow a pack built for another platform (use with care)",
+    )
+    field_pack.add_argument(
+        "--yes", action="store_true", help="install: do not ask before installing"
+    )
+    field_pack.add_argument(
+        "--verify", action="store_true", help="list: verify every pack fully"
+    )
+    field_pack.add_argument("--json", action="store_true", help="machine-readable output")
+
+    command_backup = subparsers.add_parser(
+        "command-backup",
+        help="create, inspect, preview or restore an encrypted Command Center backup",
+    )
+    command_backup.add_argument(
+        "action",
+        choices=["create", "inspect", "preview", "restore"],
+        help="backup action",
+    )
+    command_backup.add_argument("path", nargs="?", default="", help="backup file path")
+    command_backup.add_argument(
+        "--workspace",
+        default=".",
+        metavar="DIR",
+        help="workspace to back up, or the target workspace to restore into (default: .)",
+    )
+    passphrase_group = command_backup.add_mutually_exclusive_group()
+    passphrase_group.add_argument(
+        "--passphrase-file",
+        default="",
+        metavar="PATH",
+        help="read the passphrase from a private one-line file",
+    )
+    passphrase_group.add_argument(
+        "--passphrase-env",
+        default="",
+        metavar="NAME",
+        help="read the passphrase from this environment variable",
+    )
+    command_backup.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="create: replace an existing backup file",
+    )
+    command_backup.add_argument(
+        "--replace",
+        action="store_true",
+        help="preview/restore: allow replacing existing files",
+    )
+    command_backup.add_argument(
+        "--yes",
+        action="store_true",
+        help="restore: confirm the restore without a prompt",
+    )
+    command_backup.add_argument("--json", action="store_true", help="machine-readable output")
+
+    safety_eval = subparsers.add_parser(
+        "safety-eval",
+        help="run the offline safety and hidden-instruction evaluation suite",
+    )
+    safety_eval.add_argument(
+        "--json", action="store_true", help="machine-readable report on stdout"
+    )
+    safety_eval.add_argument(
+        "--endpoint",
+        default="",
+        help="optional loopback OpenAI-compatible model endpoint to test too",
+    )
+    safety_eval.add_argument(
+        "--model", default="", help="optional model name for --endpoint"
+    )
+
     memory = subparsers.add_parser("memory", help="inspect or edit long-term memory")
     memory.add_argument(
         "action",
@@ -639,9 +855,40 @@ def build_parser() -> argparse.ArgumentParser:
     )
     add_common(lexicon)
 
-    library = subparsers.add_parser("library", help="inspect the offline document library")
-    library.add_argument("action", nargs="?", default="list", choices=["list", "search", "verify", "index"])
+    library = subparsers.add_parser("library", help="inspect the offline document library and local manuals")
+    library.add_argument(
+        "action",
+        nargs="?",
+        default="list",
+        choices=[
+            "list",
+            "search",
+            "verify",
+            "index",
+            "import",
+            "manuals",
+            "manual-search",
+            "manual-read",
+            "manual-remove",
+        ],
+    )
     library.add_argument("terms", nargs="*")
+    library.add_argument("--title", default="", help="import: optional title for the manual")
+    library.add_argument(
+        "--offset", type=int, default=1, help="manual-read: first line number (default: 1)"
+    )
+    library.add_argument(
+        "--limit",
+        type=int,
+        default=0,
+        help="manual-search: result count; manual-read: line count",
+    )
+    library.add_argument(
+        "--yes", action="store_true", help="manual-remove: confirm removal without a prompt"
+    )
+    library.add_argument(
+        "--json", action="store_true", help="machine-readable output for My manuals actions"
+    )
     add_common(library)
 
     images = subparsers.add_parser(
@@ -707,8 +954,22 @@ def build_parser() -> argparse.ArgumentParser:
     add_common(hardware)
 
     fleet = subparsers.add_parser("fleet", help="borrow computing power from your other devices")
-    fleet.add_argument("action", nargs="?", default="list", choices=["list", "add", "remove", "ping", "scan", "serve"])
-    fleet.add_argument("terms", nargs="*", help="add/remove: NAME URL [TOKEN]")
+    fleet.add_argument(
+        "action",
+        nargs="?",
+        default="list",
+        choices=["list", "add", "remove", "ping", "scan", "serve", "doctor", "wake", "set-mac"],
+    )
+    fleet.add_argument(
+        "terms",
+        nargs="*",
+        help="add: NAME URL [TOKEN]; set-mac: NAME MAC; wake: NAME",
+    )
+    fleet.add_argument(
+        "--mac",
+        default="",
+        help="add: save this Wake-on-LAN MAC address for the peer",
+    )
     fleet.add_argument("--port", type=int, default=0, help="port to serve on (default 8776)")
     fleet.add_argument("--token", default="", help="shared token for add/scan/serve (serve defaults to a generated one)")
     fleet.add_argument("--yes", action="store_true", help="scan: register every discovered peer without prompting")
@@ -731,6 +992,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--awake",
         action="store_true",
         help="ping: exit 0 when any peer answers; print nothing",
+    )
+    fleet.add_argument(
+        "--no-chat",
+        action="store_true",
+        help="doctor: skip the small chat test (only check firewall, token and models)",
     )
     fleet.add_argument(
         "--timeout",
@@ -3961,7 +4227,112 @@ def cmd_library(args: argparse.Namespace) -> int:
         ui.warn(warning)
     library = Library(Path(workspace.root) / config.library_dir, lexicon=lexicon)
     action = (args.action or "list").lower()
-    terms = " ".join(getattr(args, "terms", []) or []).strip()
+    terms_list = list(getattr(args, "terms", []) or [])
+    terms = " ".join(terms_list).strip()
+    json_out = bool(getattr(args, "json", False))
+
+    if action in (
+        "import",
+        "manuals",
+        "manual-search",
+        "manual-read",
+        "manual-remove",
+    ):
+        from .manuals import ManualError
+
+        def manual_error(message: str, code: int = 1) -> int:
+            if json_out:
+                print(
+                    json.dumps(
+                        {"ok": False, "error": str(message)},
+                        ensure_ascii=False,
+                        indent=2,
+                        sort_keys=True,
+                    )
+                )
+            else:
+                ui.error(str(message))
+            return code
+
+        try:
+            if action == "import":
+                if not terms:
+                    return manual_error("usage: offgrid library import PATH [--title TITLE]", 2)
+                result = library.import_manual(
+                    terms, title=(getattr(args, "title", "") or None)
+                )
+                if json_out:
+                    print(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True))
+                else:
+                    ui.ok(f"imported manual {result.get('id', '')}: {result.get('title', '')}")
+                    ui.info(
+                        f"  {result.get('source_type', '')} · {result.get('lines', 0)} lines · "
+                        f"{result.get('chunks', 0)} chunks · {result.get('bytes', 0)} bytes"
+                    )
+                return 0
+            if action == "manuals":
+                items = library.list_manuals()
+                if json_out:
+                    print(json.dumps(items, ensure_ascii=False, indent=2, sort_keys=True))
+                elif not items:
+                    ui.info("no imported manuals yet; use `offgrid library import PATH`")
+                else:
+                    print()
+                    for item in items:
+                        print(
+                            f"  {item.get('id', ''):<16} {item.get('title', '')}  "
+                            f"({item.get('source_type', '')}, {item.get('lines', 0)} lines)"
+                        )
+                    print()
+                return 0
+            if action == "manual-search":
+                if not terms:
+                    return manual_error("usage: offgrid library manual-search QUERY", 2)
+                limit = int(getattr(args, "limit", 0) or 0) or 8
+                hits = library.search_manuals(terms, limit=limit)
+                if json_out:
+                    print(json.dumps(hits, ensure_ascii=False, indent=2, sort_keys=True))
+                elif not hits:
+                    print("no manual matches")
+                else:
+                    for hit in hits:
+                        print(f"  [{hit.get('id', '')}] {hit.get('citation', '')}")
+                        print(f"      {hit.get('snippet', '')}")
+                return 0 if hits else 1
+            if action == "manual-read":
+                if not terms:
+                    return manual_error("usage: offgrid library manual-read ID [--offset N] [--limit N]", 2)
+                offset = max(1, int(getattr(args, "offset", 1) or 1))
+                limit = int(getattr(args, "limit", 0) or 0) or 200
+                result = library.read_manual(terms, offset=offset, limit=limit)
+                if json_out:
+                    print(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True))
+                else:
+                    print(result.get("text", ""))
+                    print()
+                    ui.info(
+                        f"{result.get('title', '')} · lines {result.get('offset', 1)}+{len(result.get('lines') or [])} "
+                        f"of {result.get('total_lines', 0)}"
+                    )
+                return 0
+            if action == "manual-remove":
+                if not terms:
+                    return manual_error("usage: offgrid library manual-remove ID [--yes]", 2)
+                if not getattr(args, "yes", False):
+                    if not sys.stdin.isatty():
+                        return manual_error("removing a manual needs --yes", 2)
+                    answer = ui.ask(f"  remove manual {terms}? [y/N] ").strip().lower()
+                    if answer not in ("y", "yes"):
+                        ui.info("not removed")
+                        return 1
+                result = library.remove_manual(terms)
+                if json_out:
+                    print(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True))
+                else:
+                    ui.ok(f"removed manual {result.get('id', '')}: {result.get('title', '')}")
+                return 0
+        except (ManualError, OSError, ValueError) as exc:
+            return manual_error(str(exc), 1)
 
     if action == "search":
         hits = library.search(terms)
@@ -4181,8 +4552,9 @@ def cmd_fleet(args: argparse.Namespace) -> int:
             ui.error("usage: offgrid fleet add NAME URL [TOKEN]")
             return 2
         token = terms[2] if len(terms) > 2 else config.fleet_token
+        mac = str(getattr(args, "mac", "") or "").strip()
         try:
-            peer = fleet.add(terms[0], terms[1], token=token)
+            peer = fleet.add(terms[0], terms[1], token=token, mac=mac)
         except FleetError as exc:
             ui.error(str(exc))
             return 2
@@ -4197,6 +4569,74 @@ def cmd_fleet(args: argparse.Namespace) -> int:
             ui.error("usage: offgrid fleet remove NAME")
             return 2
         return 0 if fleet.remove(terms[0]) else 1
+
+    if action == "set-mac":
+        if len(terms) < 2:
+            ui.error("usage: offgrid fleet set-mac NAME MAC")
+            return 2
+        try:
+            peer = fleet.set_mac(terms[0], terms[1])
+        except FleetError as exc:
+            ui.error(str(exc))
+            return 2
+        if as_json:
+            print(json.dumps({"action": "set-mac", "name": peer.name, "mac": peer.mac}, indent=2))
+        else:
+            ui.ok(f"saved wake MAC {peer.mac} for {peer.name}")
+        return 0
+
+    if action == "wake":
+        if not terms:
+            ui.error("usage: offgrid fleet wake NAME")
+            return 2
+        wait = getattr(args, "timeout", 3.0)
+        try:
+            wait = max(0.1, float(wait if wait is not None else 1.0))
+        except (TypeError, ValueError):
+            wait = 1.0
+        try:
+            result = fleet.wake_peer(terms[0], timeout=wait)
+        except FleetError as exc:
+            ui.error(str(exc))
+            return 1
+        if as_json:
+            print(json.dumps({"action": "wake", **result}, indent=2))
+        elif result.get("ok"):
+            ui.ok(
+                f"sent {result.get('sent', 0)} Wake-on-LAN packet(s) to "
+                f"{result.get('name', terms[0])} ({result.get('mac', '')}) "
+                f"via {result.get('target', '')}:{result.get('port', 9)}"
+            )
+        else:
+            ui.warn(
+                f"could not wake {result.get('name', terms[0])}: "
+                f"{result.get('error') or 'the magic packet was not sent'}"
+            )
+        return 0 if result.get("ok") else 1
+
+    if action == "doctor":
+        from .fleet_doctor import format_report, run_fleet_doctor
+
+        wait = getattr(args, "timeout", 3.0)
+        try:
+            wait = max(0.1, float(wait if wait is not None else 10.0))
+        except (TypeError, ValueError):
+            wait = 10.0
+        try:
+            report = run_fleet_doctor(
+                config,
+                fleet,
+                small_chat=not bool(getattr(args, "no_chat", False)),
+                timeout=wait,
+            )
+        except FleetError as exc:
+            ui.error(str(exc))
+            return 1
+        if as_json:
+            print(json.dumps(report, indent=2))
+        else:
+            print(format_report(report, ui))
+        return 0 if report.get("ok") else 1
 
     if action == "ping":
         if getattr(args, "awake", False):
@@ -6001,6 +6441,7 @@ def cmd_studio(args: argparse.Namespace) -> int:
         StudioServer,
         load_access_key_file,
     )
+    from .studio_tls import CERTIFICATE_WARNING_GUIDANCE, StudioTlsError
 
     if access_key_file:
         try:
@@ -6074,16 +6515,26 @@ def cmd_studio(args: argparse.Namespace) -> int:
         StudioChatRunner if getattr(args, "chat_only", False) else StudioRunner
     )
     runner = runner_class(config, workspace)
+    use_https = bool(getattr(args, "https", False)) or os.environ.get(
+        "OFFGRID_STUDIO_HTTPS", ""
+    ).strip().lower() in ("1", "true", "yes", "on")
+    tls_address = str(getattr(args, "tls_address", "") or "").strip()
+    server_kwargs: Dict[str, Any] = {
+        "api_key": access_key,
+        "session_file": session_path,
+        **session_options,
+    }
+    if use_https or tls_address:
+        server_kwargs["https"] = use_https
+        server_kwargs["tls_address"] = tls_address
     try:
         server = StudioServer(
             host,
             port,
             runner,
-            api_key=access_key,
-            session_file=session_path,
-            **session_options,
+            **server_kwargs,
         )
-    except OSError as exc:
+    except (OSError, StudioError, StudioTlsError) as exc:
         ui.error(f"cannot start Studio on {host}:{port}: {exc}")
         return 1
 
@@ -6097,6 +6548,11 @@ def cmd_studio(args: argparse.Namespace) -> int:
     else:
         ui.info(f"team: {len(info['agents'])} agent(s)")
     print(f"  open: {server.url}")
+    tls = getattr(server, "tls", None)
+    if tls is not None:
+        fingerprint = str(getattr(tls, "fingerprint", "") or "")
+        ui.info(f"https: on · certificate SHA-256 {fingerprint}".rstrip())
+        ui.info(CERTIFICATE_WARNING_GUIDANCE)
     if access_key:
         ui.info("access key required: enter it on the Studio sign-in page")
     ui.info("Ctrl+C stops Studio; the model server keeps running")
@@ -6117,6 +6573,53 @@ def cmd_studio(args: argparse.Namespace) -> int:
     except KeyboardInterrupt:
         print()
         ui.info("stopped Studio")
+    finally:
+        server.stop()
+    return 0
+
+
+def cmd_command(args: argparse.Namespace) -> int:
+    config, ui, workspace = prepare(args)
+    host = str(getattr(args, "host", "127.0.0.1") or "127.0.0.1").strip()
+    try:
+        port = int(getattr(args, "port", 8098))
+    except (TypeError, ValueError):
+        ui.error("port must be a whole number")
+        return 2
+    if not 0 <= port <= 65535:
+        ui.error("port must be between 0 and 65535")
+        return 2
+    from .control_center import make_server
+
+    config.color = False
+    config.speak = False
+    ui.color = False
+    try:
+        server = make_server(workspace.root, host=host, port=port, config=config)
+    except (OSError, ValueError) as exc:
+        ui.error(f"cannot start Command Center on {host}:{port}: {exc}")
+        return 1
+    print()
+    print(ui.paint("  OffGrid Command Center", "\033[1m", "\033[35m"))
+    ui.info(f"workspace: {workspace.root}")
+    print(f"  open: {server.url}")
+    ui.info("local-only: loopback address; the model loads on demand and never downloads by itself")
+    ui.info("Ctrl+C stops the Command Center")
+    opened = False
+    if not getattr(args, "no_open", False) and sys.stdin is not None and sys.stdin.isatty():
+        try:
+            import webbrowser
+
+            opened = webbrowser.open(server.url)
+        except Exception:
+            opened = False
+    if opened:
+        ui.info("opened the browser")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print()
+        ui.info("stopped Command Center")
     finally:
         server.stop()
     return 0
@@ -6600,6 +7103,417 @@ def cmd_sync(args: argparse.Namespace) -> int:
         store.close()
 
 
+def _followup_error(message: str, as_json: bool, code: int = 1) -> int:
+    if as_json:
+        print(
+            json.dumps(
+                {"ok": False, "error": str(message)},
+                ensure_ascii=False,
+                indent=2,
+                sort_keys=True,
+            )
+        )
+    else:
+        print(f"OffGrid: {message}", file=sys.stderr)
+    return code
+
+
+def cmd_model_proof(args: argparse.Namespace) -> int:
+    from .embedded_runtime import EmbeddedRuntime
+    from .model_proof import fit_card_summary, run_model_proof
+
+    as_json = bool(getattr(args, "json", False))
+    workspace_path = Path(getattr(args, "workspace", ".") or ".").expanduser().resolve()
+    if not workspace_path.is_dir():
+        return _followup_error(f"workspace does not exist: {workspace_path}", as_json, 2)
+    try:
+        try:
+            config = load_config(workspace_path)
+        except Exception:  # noqa: BLE001 - a broken config must not stop the proof
+            config = Config(workspace=str(workspace_path))
+        config.workspace = str(workspace_path)
+        runtime = EmbeddedRuntime(workspace_path, config=config)
+        card = run_model_proof(
+            runtime,
+            model_key=(str(getattr(args, "model", "") or "").strip().lower() or None),
+            allow_download=bool(getattr(args, "allow_download", False)),
+        )
+    except Exception as exc:  # noqa: BLE001 - report a failed proof, never crash
+        return _followup_error(str(exc) or exc.__class__.__name__, as_json, 1)
+    if not isinstance(card, dict):
+        return _followup_error("the model proof returned no result", as_json, 1)
+    if as_json:
+        print(json.dumps(card, ensure_ascii=False, indent=2, sort_keys=True))
+    else:
+        summary = fit_card_summary(card) or {}
+        if card.get("ok"):
+            print(f"model proof: PASS - {summary.get('label') or 'Fits this laptop'}")
+        else:
+            print(f"model proof: FAIL - {summary.get('label') or 'Proof did not finish'}")
+            print(f"  reason: {card.get('reason') or 'unknown'}")
+            detail = str(card.get("message") or card.get("error") or "").strip()
+            if detail:
+                print(f"  {detail}")
+        if summary.get("headline"):
+            print(f"  {summary['headline']}")
+        model_label = (
+            summary.get("model_label")
+            or summary.get("model_key")
+            or card.get("model_label")
+            or card.get("model_key")
+            or ""
+        )
+        if model_label:
+            print(f"  model: {model_label}")
+        if summary.get("answered_seconds") is not None:
+            print(f"  reply time: {summary['answered_seconds']} s")
+        if summary.get("observed_rss_gb") is not None:
+            print(f"  observed memory: {summary['observed_rss_gb']} GB")
+        if summary.get("ram_limit_gb") is not None:
+            print(f"  saved RAM limit: {summary['ram_limit_gb']} GB")
+        for line in summary.get("advice") or []:
+            print(f"  - {line}")
+        if summary.get("card_path"):
+            print(f"  fit card: {summary['card_path']}")
+    return 0 if card.get("ok") else 1
+
+
+def cmd_field_pack(args: argparse.Namespace) -> int:
+    from .field_pack import (
+        FieldPackError,
+        build_pack,
+        describe_pack,
+        install_pack,
+        list_packs,
+        verify_pack,
+    )
+
+    action = str(getattr(args, "action", "") or "").lower()
+    as_json = bool(getattr(args, "json", False))
+    raw_path = str(getattr(args, "path", "") or "").strip()
+    workspace_arg = str(getattr(args, "workspace", "") or "").strip()
+    workspace_path = Path(workspace_arg).expanduser() if workspace_arg else None
+    platform_value = str(getattr(args, "platform", "") or "").strip() or None
+
+    if action == "build":
+        if not raw_path:
+            return _followup_error(
+                "usage: offgrid field-pack build OUTPUT.zip [--source APP] [--workspace WS] [--model NAME] [--library PATH]",
+                as_json,
+                2,
+            )
+        if getattr(args, "no_models", False) and getattr(args, "all_models", False):
+            return _followup_error("--all-models and --no-models cannot be combined", as_json, 2)
+        source_arg = str(getattr(args, "source", "") or "").strip()
+        source_root = Path(source_arg).expanduser() if source_arg else (workspace_path or Path.cwd())
+        if not source_root.is_dir():
+            return _followup_error(f"source app folder was not found: {source_root}", as_json, 1)
+        build_workspace = workspace_path or source_root
+        selected_models = list(getattr(args, "model", []) or [])
+        if getattr(args, "no_models", False):
+            models: Any = []
+        elif selected_models:
+            models = selected_models
+        else:
+            models = None
+        library_files = list(getattr(args, "library", []) or [])
+        try:
+            result = build_pack(
+                source_root,
+                Path(raw_path).expanduser(),
+                version=(str(getattr(args, "version", "") or "").strip() or None),
+                platform=platform_value,
+                workspace=build_workspace,
+                library_dir=(str(getattr(args, "library_dir", "") or "").strip() or None),
+                include_runtime=not getattr(args, "no_runtime", False),
+                models=models,
+                library_files=library_files or None,
+                include_readme=not getattr(args, "no_readme", False),
+                force=bool(getattr(args, "force", False)),
+            )
+        except (FieldPackError, OSError, ValueError) as exc:
+            return _followup_error(str(exc), as_json, 1)
+        if as_json:
+            print(json.dumps(result.as_dict(), ensure_ascii=False, indent=2, sort_keys=True))
+        else:
+            print(f"built field pack: {result.output}")
+            print(
+                f"  version {result.manifest.get('version', '')} · platform {result.manifest.get('platform', '')} · "
+                f"{result.files} file(s) · {result.bytes} bytes"
+            )
+        return 0
+
+    if not raw_path:
+        return _followup_error(f"usage: offgrid field-pack {action} PATH", as_json, 2)
+
+    try:
+        if action == "verify":
+            report = verify_pack(Path(raw_path).expanduser(), platform=platform_value)
+            if as_json:
+                print(json.dumps(report.as_dict(), ensure_ascii=False, indent=2, sort_keys=True))
+            else:
+                print(
+                    f"field pack OK: {report.version} · platform {report.platform} · "
+                    f"{report.files} file(s) · {report.bytes} bytes"
+                )
+            return 0
+        if action == "describe":
+            description = describe_pack(
+                Path(raw_path).expanduser(), verify=True, platform=platform_value
+            )
+            if as_json:
+                print(json.dumps(description, ensure_ascii=False, indent=2, sort_keys=True))
+            else:
+                print(f"field pack: {description.get('path', '')}")
+                print(
+                    f"  version {description.get('version', '')} · platform {description.get('platform', '')} · "
+                    f"{description.get('files', 0)} file(s) · {description.get('bytes', 0)} bytes"
+                )
+                print(
+                    f"  runtime files: {description.get('runtime_files', 0)} · "
+                    f"library files: {description.get('library_files', 0)}"
+                )
+                models = description.get("models") or []
+                if models:
+                    print("  models: " + ", ".join(str(item) for item in models))
+            return 0
+        if action == "list":
+            items = list_packs(
+                Path(raw_path).expanduser(), verify=bool(getattr(args, "verify", False))
+            )
+            if as_json:
+                print(json.dumps(items, ensure_ascii=False, indent=2, sort_keys=True))
+            elif not items:
+                print(f"no field packs found in {Path(raw_path).expanduser()}")
+            else:
+                for item in items:
+                    if item.get("valid"):
+                        print(
+                            f"  ok   {item.get('name', '')}  v{item.get('version', '')}  "
+                            f"{item.get('platform', '')}  {item.get('files', 0)} file(s) · {item.get('bytes', 0)} bytes"
+                        )
+                    else:
+                        print(f"  FAIL {item.get('name', '')}: {item.get('error', 'invalid pack')}")
+            return 0
+        if action == "install":
+            app_arg = str(getattr(args, "app", "") or "").strip()
+            if not app_arg:
+                return _followup_error(
+                    "install needs --app DIR for the target OffGrid app folder", as_json, 2
+                )
+            app_root = Path(app_arg).expanduser()
+            install_workspace = workspace_path or app_root
+            dry_run = bool(getattr(args, "dry_run", False))
+            if not dry_run and not getattr(args, "yes", False):
+                if not sys.stdin.isatty():
+                    return _followup_error(
+                        "installing a field pack changes files; rerun with --yes (or add --dry-run to preview)",
+                        as_json,
+                        2,
+                    )
+                answer = input(f"  install field pack into {app_root}? [y/N] ").strip().lower()
+                if answer not in ("y", "yes"):
+                    print("not installed")
+                    return 1
+            backup_arg = str(getattr(args, "backup_dir", "") or "").strip()
+            result = install_pack(
+                Path(raw_path).expanduser(),
+                app_root,
+                workspace=install_workspace,
+                library_dir=(str(getattr(args, "library_dir", "") or "").strip() or None),
+                backup_dir=(Path(backup_arg).expanduser() if backup_arg else None),
+                dry_run=dry_run,
+                allow_platform_mismatch=bool(getattr(args, "allow_platform_mismatch", False)),
+            )
+            if as_json:
+                print(json.dumps(result.as_dict(), ensure_ascii=False, indent=2, sort_keys=True))
+            elif result.dry_run:
+                print(
+                    f"dry run: would install {result.version} into {result.app_root} "
+                    f"({result.files_written} file(s), {result.bytes_written} bytes)"
+                )
+            else:
+                print(
+                    f"installed field pack into {result.app_root}: {result.files_written} file(s), "
+                    f"{result.bytes_written} bytes"
+                )
+                if result.backup_dir:
+                    print(f"  old files backed up at: {result.backup_dir}")
+                print("  user state (.offgrid) was not changed")
+            return 0
+    except (FieldPackError, OSError, ValueError) as exc:
+        return _followup_error(str(exc), as_json, 1)
+    return _followup_error(f"unknown field-pack action: {action}", as_json, 2)
+
+
+def _read_command_backup_passphrase(args: argparse.Namespace, *, confirm: bool = False) -> str:
+    file_arg = str(getattr(args, "passphrase_file", "") or "").strip()
+    env_name = str(getattr(args, "passphrase_env", "") or "").strip()
+    if file_arg:
+        path = Path(file_arg).expanduser()
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("passphrase file must be a regular file")
+        try:
+            data = path.read_bytes()
+        except OSError as exc:
+            raise ValueError(f"could not read passphrase file: {exc}") from None
+        if len(data) > 4096:
+            raise ValueError("passphrase file is too large")
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            raise ValueError("passphrase file must be UTF-8 text") from None
+        lines = text.splitlines()
+        if len(lines) != 1 or not lines[0]:
+            raise ValueError("passphrase file must contain exactly one non-empty line")
+        return lines[0]
+    if env_name:
+        value = os.environ.get(env_name, "")
+        if not value:
+            raise ValueError(f"environment variable {env_name} is empty or not set")
+        return value
+    if not sys.stdin.isatty():
+        raise ValueError(
+            "no passphrase: use --passphrase-file PATH or --passphrase-env NAME; "
+            "a passphrase in an argument would leak into shell history"
+        )
+    value = getpass.getpass("passphrase: ")
+    if confirm and getpass.getpass("again: ") != value:
+        raise ValueError("passphrases did not match")
+    if not value:
+        raise ValueError("passphrase cannot be empty")
+    return value
+
+
+def cmd_command_backup(args: argparse.Namespace) -> int:
+    from .command_backup import (
+        BackupError,
+        create_backup,
+        inspect_backup,
+        preview_restore,
+        restore_backup,
+    )
+
+    action = str(getattr(args, "action", "") or "").lower()
+    as_json = bool(getattr(args, "json", False))
+    raw_path = str(getattr(args, "path", "") or "").strip()
+    if not raw_path:
+        return _followup_error(f"usage: offgrid command-backup {action} PATH", as_json, 2)
+    backup_path = Path(raw_path).expanduser()
+    workspace_path = Path(str(getattr(args, "workspace", ".") or ".")).expanduser()
+    if action == "restore" and not getattr(args, "yes", False):
+        return _followup_error(
+            "restore changes workspace files; preview it first, then rerun with --yes",
+            as_json,
+            2,
+        )
+    try:
+        passphrase = _read_command_backup_passphrase(
+            args, confirm=(action == "create")
+        )
+    except ValueError as exc:
+        return _followup_error(str(exc), as_json, 2)
+    try:
+        if action == "create":
+            output = create_backup(
+                workspace_path,
+                backup_path,
+                passphrase,
+                overwrite=bool(getattr(args, "overwrite", False)),
+            )
+            size = output.stat().st_size if output.is_file() else 0
+            if as_json:
+                print(
+                    json.dumps(
+                        {"ok": True, "action": "create", "path": str(output), "bytes": size},
+                        ensure_ascii=False,
+                        indent=2,
+                        sort_keys=True,
+                    )
+                )
+            else:
+                print(f"backup created: {output} ({size} bytes)")
+                print("  keep the passphrase separate from the backup file")
+            return 0
+        if action == "inspect":
+            metadata = inspect_backup(backup_path, passphrase)
+            if as_json:
+                print(json.dumps(metadata, ensure_ascii=False, indent=2, sort_keys=True))
+            else:
+                print(f"backup verified: {backup_path}")
+                print(f"  created: {metadata.get('created_at', '')}")
+                print(
+                    f"  files: {metadata.get('file_count', 0)} · bytes: {metadata.get('total_bytes', 0)}"
+                )
+                sections = metadata.get("sections") or {}
+                if isinstance(sections, dict):
+                    print(
+                        "  sections: "
+                        + ", ".join(f"{name}={count}" for name, count in sorted(sections.items()))
+                    )
+            return 0
+        if action == "preview":
+            plan = preview_restore(
+                backup_path,
+                workspace_path,
+                passphrase,
+                replace=bool(getattr(args, "replace", False)),
+            )
+            if as_json:
+                print(json.dumps(plan, ensure_ascii=False, indent=2, sort_keys=True))
+            else:
+                print(
+                    f"restore preview: {plan.get('files', 0)} file(s), "
+                    f"{plan.get('total_bytes', 0)} bytes -> {plan.get('destination', workspace_path)}"
+                )
+                conflicts = list(plan.get("conflicts") or [])
+                for conflict in conflicts[:20]:
+                    print(f"  conflict: {conflict}")
+                if len(conflicts) > 20:
+                    print(f"  ... and {len(conflicts) - 20} more conflict(s)")
+                if not plan.get("can_restore"):
+                    print("  existing files conflict; rerun with --replace to allow replacing them")
+                print("  no files were written")
+            return 0
+        if action == "restore":
+            result = restore_backup(
+                backup_path,
+                workspace_path,
+                passphrase,
+                replace=bool(getattr(args, "replace", False)),
+            )
+            if as_json:
+                print(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True))
+            else:
+                print(
+                    f"restored {result.get('files', 0)} file(s) into {result.get('workspace', workspace_path)}: "
+                    f"{result.get('state_files', 0)} state, {result.get('guide_files', 0)} guide, "
+                    f"{result.get('project_files', 0)} project, {result.get('library_files', 0)} library"
+                )
+                if result.get("replaced"):
+                    print(f"  replaced {result.get('replaced')} existing file(s)")
+                print("  restart the Command Center or Studio to load the restored state")
+            return 0
+    except (BackupError, OSError) as exc:
+        return _followup_error(str(exc), as_json, 1)
+    return _followup_error(f"unknown backup action: {action}", as_json, 2)
+
+
+def cmd_safety_eval(args: argparse.Namespace) -> int:
+    from . import safety_suite
+
+    argv: List[str] = []
+    if getattr(args, "json", False):
+        argv.append("--json")
+    endpoint = str(getattr(args, "endpoint", "") or "").strip()
+    if endpoint:
+        argv.extend(["--endpoint", endpoint])
+    model = str(getattr(args, "model", "") or "").strip()
+    if model:
+        argv.extend(["--model", model])
+    return safety_suite.main(argv)
+
+
 COMMANDS = {
     "run": cmd_run,
     "chat": cmd_chat,
@@ -6617,6 +7531,11 @@ COMMANDS = {
     "signals": cmd_signals,
     "easy": cmd_easy,
     "studio": cmd_studio,
+    "command": cmd_command,
+    "model-proof": cmd_model_proof,
+    "field-pack": cmd_field_pack,
+    "command-backup": cmd_command_backup,
+    "safety-eval": cmd_safety_eval,
     "config": cmd_config,
     "memory": cmd_memory,
     "lexicon": cmd_lexicon,

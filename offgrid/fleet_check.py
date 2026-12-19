@@ -13,66 +13,22 @@ process startup is smaller.
 
 from __future__ import annotations
 
-import ipaddress
 import json
+import os
+import re
+import socket
 import sys
 import time
-import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from .config import load_config
+from .lan_http import pinned_http_opener, resolve_lan_url
 
 MAX_BODY = 8 * 1024 * 1024
-_METADATA_ADDRESSES = frozenset(
-    {"169.254.169.254", "100.100.100.200", "fd00:ec2::254"}
-)
-
-
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """Never follow a peer redirect to another host."""
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-
-def _opener() -> urllib.request.OpenerDirector:
-    """An opener for peer requests: no environment proxy and no redirects."""
-
-    return urllib.request.build_opener(_NoRedirect(), urllib.request.ProxyHandler({}))
-
-
-def _is_lan_url(url: str) -> bool:
-    """The same private-address rule as ``fleet.is_lan_url``.
-
-    Keep the two in step.  This copy exists so the watcher check does not
-    import the fleet module's model and tool dependencies.
-    """
-
-    try:
-        parsed = urllib.parse.urlparse(url)
-    except ValueError:
-        return False
-    if parsed.scheme not in ("http", "https"):
-        return False
-    host = parsed.hostname or ""
-    if not host:
-        return False
-    if host.lower() in ("localhost", "::1"):
-        return True
-    try:
-        address = ipaddress.ip_address(host)
-    except ValueError:
-        return host.endswith(".local") or "." not in host
-    mapped = getattr(address, "ipv4_mapped", None)
-    if mapped is not None:
-        address = mapped
-    if str(address) in _METADATA_ADDRESSES:
-        return False
-    return address.is_private or address.is_loopback or address.is_link_local
-
-
+BEACON = b"OFFGRID?/1"
+DISCOVERY_TIMEOUT = 0.8
 def _last_seen(peer: Dict[str, Any]) -> float:
     try:
         return float(peer.get("last_seen") or 0.0)
@@ -80,15 +36,151 @@ def _last_seen(peer: Dict[str, Any]) -> float:
         return 0.0
 
 
+def _base_name(name: str) -> str:
+    return re.sub(r"-\d+$", "", str(name or "").strip().casefold())
+
+
+def _names_match(known: str, discovered: str) -> bool:
+    known_text = str(known or "").strip().casefold()
+    found_text = str(discovered or "").strip().casefold()
+    if not known_text or not found_text:
+        return False
+    if known_text == found_text:
+        return True
+    known_base = _base_name(known_text)
+    found_base = _base_name(found_text)
+    if known_base != found_base:
+        return False
+    return known_text == known_base or found_text == found_base
+
+
+def _match_entry(
+    name: str, replies: List[Dict[str, Any]]
+) -> Optional[Dict[str, Any]]:
+    known = str(name or "").strip().casefold()
+    exact = [
+        entry
+        for entry in replies
+        if isinstance(entry, dict)
+        and str(entry.get("name") or "").strip().casefold() == known
+    ]
+    if len(exact) == 1:
+        return exact[0]
+    if len(exact) > 1:
+        return None
+    loose = []
+    for entry in replies:
+        if not isinstance(entry, dict):
+            continue
+        found = str(entry.get("name") or "").strip().casefold()
+        if found and found != known and _names_match(known, found):
+            loose.append(entry)
+    return loose[0] if len(loose) == 1 else None
+
+
+def _discover_replies(port: int, timeout: float) -> List[Dict[str, Any]]:
+    """Broadcast once and collect OffGrid LAN peer replies."""
+    replies: List[Dict[str, Any]] = []
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+            sock.settimeout(0.2)
+        except OSError:
+            return replies
+        try:
+            sock.sendto(BEACON, ("255.255.255.255", port))
+        except OSError:
+            return replies
+        deadline = time.time() + max(0.05, timeout)
+        while time.time() < deadline:
+            try:
+                payload, address = sock.recvfrom(4096)
+            except (socket.timeout, OSError):
+                continue
+            try:
+                data = json.loads(payload.decode("utf-8", errors="replace"))
+            except ValueError:
+                continue
+            if isinstance(data, dict) and data.get("offgrid") == 1:
+                data.setdefault("host", address[0])
+                replies.append(data)
+    finally:
+        sock.close()
+    return replies
+
+
+def _find_moved(
+    peer: Dict[str, Any], config: Any, timeout: float
+) -> Optional[Dict[str, Any]]:
+    """Look up one previously seen peer by name at a new LAN address."""
+    name = str(peer.get("name") or "").strip()
+    if not name:
+        return None
+    replies = _discover_replies(config.fleet_port + 1, timeout)
+    entry = _match_entry(name, replies)
+    if entry is None:
+        return None
+    host = str(entry.get("host") or "").strip()
+    if not host:
+        return None
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    try:
+        port = int(entry.get("port") or config.fleet_port)
+    except (TypeError, ValueError):
+        return None
+    url = f"http://{host}:{port}".rstrip("/")
+    if resolve_lan_url(url) is None:
+        return None
+    updated = dict(peer)
+    updated["url"] = url
+    for field in ("tier", "ram_gb", "vram_gb", "accelerators", "models"):
+        if entry.get(field):
+            updated[field] = entry[field]
+    return updated
+
+
+def _save_moved(registry: Path, previous_url: str, updated: Dict[str, Any]) -> None:
+    """Persist a moved peer URL so the hub's Fleet reload picks it up."""
+    try:
+        data = json.loads(registry.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    entries = data.get("peers") if isinstance(data, dict) else None
+    if not isinstance(entries, list):
+        return
+    changed = False
+    for index, entry in enumerate(entries):
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("name") == updated.get("name") and entry.get("url") == previous_url:
+            entries[index] = updated
+            changed = True
+            break
+    if not changed:
+        return
+    try:
+        from .private import write_private_text
+
+        write_private_text(registry, json.dumps(data, indent=2))
+    except OSError:
+        pass
+
+
 def _peer_awake(peer: Dict[str, Any], opener: Any, timeout: float) -> bool:
     url = str(peer.get("url") or "").rstrip("/")
-    if not url or not _is_lan_url(url):
+    if not url:
+        return False
+    target = resolve_lan_url(url)
+    if target is None:
         return False
     token = str(peer.get("token") or "")
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     request = urllib.request.Request(f"{url}/fleet/info", headers=headers, method="GET")
+    active = opener if opener is not None else pinned_http_opener(target)
     try:
-        with opener.open(request, timeout=timeout) as response:
+        with active.open(request, timeout=timeout) as response:
             raw = response.read(MAX_BODY + 1)
         if len(raw) > MAX_BODY:
             return False
@@ -125,10 +217,12 @@ def any_peer_awake(
         return False
     peers = [entry for entry in entries if isinstance(entry, dict)]
     peers.sort(key=_last_seen, reverse=True)
-    opener = _opener()
+    opener = None
     end = None
     if deadline is not None:
         end = time.monotonic() + max(0.1, float(deadline))
+    rediscover_setting = os.environ.get("OFFGRID_FLEET_REDISCOVER", "1").strip().lower()
+    rediscover = rediscover_setting not in ("0", "false", "no", "off")
     for peer in peers:
         wait = max(0.1, float(timeout))
         if end is not None:
@@ -137,6 +231,28 @@ def any_peer_awake(
                 break
             wait = min(wait, max(0.1, remaining))
         if _peer_awake(peer, opener, wait):
+            return True
+        # A peer that answered before may have a new DHCP address.  Only
+        # look for it after a failure, and keep the UDP search short.
+        if not rediscover or _last_seen(peer) <= 0:
+            continue
+        discover_wait = DISCOVERY_TIMEOUT
+        if end is not None:
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                break
+            discover_wait = min(discover_wait, max(0.05, remaining))
+        moved = _find_moved(peer, config, discover_wait)
+        if moved is None:
+            continue
+        _save_moved(registry, str(peer.get("url") or "").rstrip("/"), moved)
+        retry_wait = max(0.1, float(timeout))
+        if end is not None:
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                break
+            retry_wait = min(retry_wait, max(0.1, remaining))
+        if _peer_awake(moved, opener, retry_wait):
             return True
     return False
 

@@ -13,7 +13,9 @@
   const CHAT_ENDPOINT = /\/v1\/chat\/completions(?:[?#]|$)/;
   const LOCAL_VOICE_URL = "http://127.0.0.1:8100";
   const LOCAL_STT_URL = LOCAL_VOICE_URL + "/transcribe";
+  const LOCAL_TTS_URL = LOCAL_VOICE_URL + "/tts";
   const LOCAL_WAKE_HEALTH = LOCAL_VOICE_URL + "/health";
+  const LOCAL_TTS_HEALTH = LOCAL_WAKE_HEALTH;
   const LOCAL_WAKE_START = LOCAL_VOICE_URL + "/wake/start";
   const LOCAL_WAKE_CHUNK = LOCAL_VOICE_URL + "/wake/chunk";
   const LOCAL_WAKE_END = LOCAL_VOICE_URL + "/wake/end";
@@ -52,6 +54,8 @@
     "to the Termux voice helper on this phone. Start it with " +
     "<code>sh scripts/termux_voice.sh</code>. Local wake hears “Hey OffGrid” on the phone; " +
     "Chrome speech stays the fallback.</p>" +
+    '<p id="offgrid-voice-tts-note" class="offgrid-voice-note">Local reply speech uses the phone\'s ' +
+    "speech model when the helper is ready. Browser speech stays the fallback.</p>" +
     '<p id="offgrid-voice-wake-note" class="offgrid-voice-note">Local wake needs the small keyword model. ' +
     "After it hears the wake word, speak your message and tap <b>Stop and send</b>.</p>" +
     '<p id="offgrid-voice-error" class="offgrid-voice-error" role="alert" hidden></p>';
@@ -90,6 +94,13 @@
   // One object owns every part of local talk. A session stays after its
   // recorder stops; a one-off recording is removed when it finishes.
   let localTalk = null;
+  let localTtsReady = false;
+  let localTtsBackend = "";
+  let localTtsChecked = false;
+  let localTtsPromise = null;
+  let localAudio = null;
+  let localAudioUrl = "";
+  let speakChoiceTouched = false;
   const localSession = () => Boolean(localTalk && localTalk.session);
   const localBusy = () => Boolean(localTalk && localTalk.busy);
   let wakeActive = false;
@@ -119,6 +130,69 @@
 
   const setNote = (message) => {
     if (note && message) note.textContent = message;
+  };
+
+  const stopLocalAudio = () => {
+    if (localAudio) {
+      const audio = localAudio;
+      localAudio = null;
+      audio.onended = null;
+      audio.onerror = null;
+      try {
+        audio.pause();
+      } catch (error) {
+        // The audio may already be stopped.
+      }
+    }
+    if (localAudioUrl) {
+      const url = localAudioUrl;
+      localAudioUrl = "";
+      try {
+        URL.revokeObjectURL(url);
+      } catch (error) {
+        // Nothing else to release.
+      }
+    }
+  };
+
+  const refreshLocalTts = async () => {
+    if (typeof window.fetch !== "function") return false;
+    if (localTtsPromise) return localTtsPromise;
+    localTtsPromise = (async () => {
+      try {
+        const response = await fetch(LOCAL_TTS_HEALTH);
+        let payload = {};
+        try {
+          payload = await response.json();
+        } catch (error) {
+          // The status below handles a non-JSON reply.
+        }
+        const tts = (payload && payload.tts) || {};
+        localTtsReady = Boolean(response.ok && tts.ok);
+        localTtsBackend = tts.backend || "";
+        if (localTtsReady) {
+          setNote(
+            (localTtsBackend === "mock"
+              ? "Local reply speech is in test mode."
+              : "Local reply speech reads replies on this phone.") +
+              " Browser speech stays the fallback when it is unavailable."
+          );
+          if (!speakChoiceTouched) {
+            speakCheck.disabled = false;
+            speakReplies = true;
+            speakCheck.checked = true;
+          }
+        }
+      } catch (error) {
+        localTtsReady = false;
+        localTtsBackend = "";
+      } finally {
+        localTtsChecked = true;
+        localTtsPromise = null;
+      }
+      return localTtsReady;
+    })();
+    return localTtsPromise;
   };
 
   const otherToggles = [
@@ -334,17 +408,8 @@
       .trim();
   }
 
-  function speakReply(value) {
-    if (!active) return;
-    const readable = cleanForSpeech(value);
-    if (!speakReplies || !readable || !synthSupported) {
-      resumeAfterResponse();
-      return;
-    }
-    paused = true;
-    speaking = true;
-    abortRecognition();
-    const token = ++speechToken;
+  function speakBrowserReply(readable, token) {
+    if (!synthSupported) return false;
     window.speechSynthesis.cancel();
     const utterance = new SpeechSynthesisUtterance(readable);
     utterance.lang =
@@ -361,6 +426,126 @@
       window.speechSynthesis.speak(utterance);
     } catch (error) {
       finish();
+    }
+    return true;
+  }
+
+  async function speakLocalReply(readable, token) {
+    stopLocalAudio();
+    const response = await fetch(LOCAL_TTS_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: readable }),
+    });
+    if (token !== speechToken) return false;
+    if (!response.ok) {
+      let payload = {};
+      try {
+        payload = await response.json();
+      } catch (error) {
+        // The status below explains a non-JSON failure.
+      }
+      throw new Error(
+        payload.detail || payload.error || "the local speech helper returned " + response.status
+      );
+    }
+    const blob = await response.blob();
+    if (token !== speechToken) return false;
+    stopLocalAudio();
+    const url = URL.createObjectURL(blob);
+    localAudioUrl = url;
+    const audio = new Audio(url);
+    localAudio = audio;
+    return await new Promise((resolve, reject) => {
+      const cleanup = () => {
+        if (localAudio === audio) localAudio = null;
+        if (localAudioUrl === url) {
+          localAudioUrl = "";
+          try {
+            URL.revokeObjectURL(url);
+          } catch (error) {
+            // Nothing else to release.
+          }
+        }
+      };
+      audio.onended = () => {
+        cleanup();
+        resolve(true);
+      };
+      audio.onerror = () => {
+        cleanup();
+        reject(new Error("the local speech audio could not play"));
+      };
+      try {
+        const started = audio.play();
+        if (started && typeof started.catch === "function") {
+          started.catch((error) => {
+            cleanup();
+            reject(error);
+          });
+        }
+      } catch (error) {
+        cleanup();
+        reject(error);
+      }
+    });
+  }
+
+  async function speakReply(value) {
+    if (!active) return;
+    const readable = cleanForSpeech(value);
+    if (!speakReplies || !readable) {
+      resumeAfterResponse();
+      return;
+    }
+    if (!localTtsChecked) await refreshLocalTts();
+    if (!active) return;
+    if (!synthSupported && !localTtsReady) {
+      resumeAfterResponse();
+      return;
+    }
+    paused = true;
+    speaking = true;
+    abortRecognition();
+    const token = ++speechToken;
+    if (synthSupported) window.speechSynthesis.cancel();
+    stopLocalAudio();
+    setStatus("Speaking…");
+    if (localTtsReady) {
+      try {
+        const played = await speakLocalReply(readable, token);
+        if (token !== speechToken) return;
+        if (played) {
+          speaking = false;
+          if (active) resumeAfterResponse();
+          return;
+        }
+      } catch (error) {
+        if (token !== speechToken) return;
+        localTtsReady = false;
+        localTtsChecked = false;
+        if (!synthSupported) {
+          showError(
+            "Local speech failed: " +
+              (error && error.message ? error.message : error) +
+              ". The reply stays in the chat."
+          );
+          speaking = false;
+          if (active) resumeAfterResponse();
+          return;
+        }
+        setNote(
+          "Local speech was unavailable (" +
+            (error && error.message ? error.message : error) +
+            "). Using browser speech instead."
+        );
+      }
+    }
+    if (synthSupported) {
+      speakBrowserReply(readable, token);
+    } else {
+      speaking = false;
+      if (active) resumeAfterResponse();
     }
   }
 
@@ -1062,6 +1247,7 @@
     localButton.textContent = "Local talk";
     localButton.setAttribute("aria-pressed", "false");
     localButton.disabled = !canLocalTalk;
+    stopLocalAudio();
     if (synthSupported) window.speechSynthesis.cancel();
     releaseScreen();
     button.setAttribute("aria-pressed", "false");
@@ -1085,11 +1271,13 @@
   });
 
   speakCheck.addEventListener("change", () => {
+    speakChoiceTouched = true;
     speakReplies = Boolean(speakCheck.checked);
     if (!speakReplies && speaking) {
       speechToken += 1;
       speaking = false;
-      window.speechSynthesis.cancel();
+      stopLocalAudio();
+      if (synthSupported) window.speechSynthesis.cancel();
       resumeAfterResponse();
     }
   });
@@ -1170,7 +1358,10 @@
     speakCheck.checked = false;
     speakCheck.disabled = true;
     if (speechSupported) {
-      setNote("Spoken replies are not available in this browser. Voice input still works, and the reply stays in the chat.");
+      setNote("Spoken replies need local reply speech on this browser. Voice input still works, and the reply stays in the chat.");
     }
+  }
+  if (typeof window.fetch === "function") {
+    refreshLocalTts().catch(() => {});
   }
 })();

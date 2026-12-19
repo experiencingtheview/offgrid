@@ -1,0 +1,417 @@
+# Real-device proof for the phone hub
+
+Use this checklist to prove the OffGrid phone hub on **one real Android phone**
+with **Termux from F-Droid**. It covers the things a computer cannot prove:
+Android pairing and revocation, signed updates, the browser HTTPS warning and
+secure context, local wake and speech audio, real battery pause/resume, and
+encrypted backup and restore.
+
+This is a manual proof record. Automated tests still run on every change.
+
+## What is automated and what is manual
+
+| Area | Automated on Linux | Automated on Windows | Needs the real phone |
+| --- | --- | --- | --- |
+| Pairing, revoke, sign-out-all | Yes, POSIX shell tests | Skipped | Yes, with a second device signing in |
+| Signed update and rollback | Yes, real ZIP fixtures and a fake failing Studio | Skipped | Yes, with a signed release on the phone |
+| Battery helper, guard rules, self-test | Yes, mocks and local HTTP | Partial; POSIX shell parts skipped | Yes, real sensor and Termux:API |
+| Local voice helper and TTS | Yes, mocked helper and WAV checks | Partial; POSIX shell parts skipped | Yes, real audio and models |
+| TLS certificate and secure context | Yes, certificate and HTTP route tests | Yes for pure Python parts | Yes, browser warning, fingerprint and microphone |
+| Encrypted backup and restore | Yes, real files and passphrases | Yes | Yes, Termux shared storage and a second phone |
+
+The full test job in `.github/workflows/tests.yml` runs
+`python3 scripts/run_tests_parallel.py --jobs 4` on `ubuntu-22.04` and
+`ubuntu-latest`. That runner discovers every `tests/test*.py` module, including
+the phone hub modules: `test_termux_hub_pairing.py`,
+`test_termux_hub_lifecycle.py`, `test_termux_update.py`,
+`test_termux_wall.py`, `test_termux_repair.py`, `test_termux_battery.py`,
+`test_termux_selftest.py`, `test_termux_voice.py`, and the related tests.
+
+POSIX-only shell tests are marked with `unittest` skips such as
+`@unittest.skipUnless(os.name == "posix", ...)` or `os.name != "nt"`. They run
+on Linux and skip on Windows. No extra Linux job is added here: the Ubuntu
+full-test job already runs them, and a second job would repeat slow work.
+
+Windows cannot run the Termux POSIX shell tests. Windows also cannot prove
+Android audio routing, battery or thermal sensors, Termux wake locks, browser
+certificate trust on the phone, or the real Android process lifecycle. Those
+items need the phone.
+
+## Evidence rules
+
+Keep the proof record in a private local folder or a private note, for example
+`~/storage/downloads/offgrid-proof-YYYYMMDD/` on the phone. Do not add it to
+this git repository.
+
+Never record or share:
+
+- the Studio access key, session cookies, pairing codes, or QR images;
+- the backup passphrase, the backup file, or TLS private keys;
+- chat text or personal notes from the phone.
+
+The read-only check and `python3 scripts/termux_selftest.py --json` do not print
+keys, tokens, cookies, or chat text. The pairing command prints a one-time code
+once; do not record it. Read any output before you paste it into a report.
+
+## Before you start
+
+Record these facts first:
+
+- phone make and model, Android version, and Termux version
+  (`termux-info` shows Termux details);
+- OffGrid version (`python3 -m offgrid --version`) and release ZIP SHA-256;
+- the date and the person who did the proof;
+- the Wi-Fi or hotspot name (not the password).
+
+Then set up the phone as described in [TERMUX_HUB.md](TERMUX_HUB.md):
+
+1. Install **Termux** from **F-Droid**. Do not use the Play Store build.
+   Install **Termux:API** if you want guard notifications and the preferred
+   battery source. Install **Termux:Boot** only if you want boot start.
+2. Open Termux once, then allow shared storage and extract the portable ZIP:
+
+   ```console
+   termux-setup-storage
+   cd ~/storage/downloads
+   unzip offgrid-0.1.0-portable.zip
+   cd offgrid-0.1.0
+   sh scripts/termux_setup.sh
+   ```
+
+3. Keep Termux open and finish the starter model download in the setup page.
+4. Start the hub and check its status:
+
+   ```console
+   sh scripts/termux_hub.sh
+   sh scripts/termux_hub.sh --status
+   ```
+
+   Expected: the status says the hub process is running, health responds on
+   `127.0.0.1:8099`, the key file is shown by path only, and the key mode is
+   `0600`. A browser on another device on the same Wi-Fi can open the LAN URL
+   and sign in with the key.
+
+5. Run the read-only proof check:
+
+   ```console
+   sh scripts/termux_real_check.sh
+   ```
+
+   It only runs `termux_hub.sh --status`, `termux_selftest.py`, and
+   `termux_battery.py probe`. It starts nothing, stops nothing, and writes no
+   files. It prints a shareable summary with paths and health details, not keys
+   or tokens. The self-test exits `0` when no check failed and `1` when a check
+   failed. The battery probe exits `0` for allow, `10` when the guard would
+   pause, and `12` when no usable battery reading or policy is available; `10`
+   and `12` are readings, not script failures.
+
+Record the output path and any `warn` or `fail` lines.
+
+## 1. Pairing and revoke
+
+On the phone, create a one-time code:
+
+```console
+sh scripts/termux_hub.sh --pair "Proof laptop"
+```
+
+Expected: one short-lived code, an expiry time, and a QR code when available.
+Do not copy the code into the evidence file.
+
+On the laptop, open the hub LAN URL, choose the pairing-code sign-in, enter the
+code and the label `Proof laptop`, then sign in. Expected: the laptop opens the
+hub without knowing the owner key. A second use of the same code is refused.
+
+On the phone, list paired devices:
+
+```console
+sh scripts/termux_hub.sh --devices
+```
+
+Expected: `Proof laptop` is listed with a device ID, creation details, and no
+token or code hash. Copy the ID, then revoke that device:
+
+```console
+sh scripts/termux_hub.sh --revoke <DEVICE_ID>
+```
+
+Expected: the laptop is signed out and must sign in again. The owner-key browser
+session on another device stays signed in. Create another pairing code, revoke
+all paired devices with `sh scripts/termux_hub.sh --revoke-all`, and confirm the
+paired sessions end while the owner-key session still works.
+
+Optional cleanup test: `sh scripts/termux_hub.sh --sign-out-all --yes` stops the
+hub, revokes all paired devices and pending codes, and rotates the access key.
+Start the hub again after this and confirm the old key no longer works. Record
+whether this passed.
+
+**Record:** pairing success, single-use refusal, device ID shown without secret,
+revoked device signed out, other sessions kept, `--revoke-all` result.
+
+## 2. Update and rollback behavior
+
+Put a signed release ZIP and its two detached files in one folder, for example
+`~/storage/downloads`:
+
+- `offgrid-portable.zip`
+- `offgrid-release.json`
+- `offgrid-release.json.sig`
+
+Record the current version, then run from the current OffGrid folder:
+
+```console
+python3 -m offgrid --version
+sh scripts/termux_hub.sh --update ~/storage/downloads/offgrid-portable.zip
+sh scripts/termux_hub.sh --status
+```
+
+Expected: the updater checks the release signature, the ZIP size and SHA-256,
+and every install-manifest file before it stops the hub. It replaces app files,
+keeps `$HOME/.offgrid`, `models`, logs, `config.json`, `MODEL.txt`, and other
+user files, then starts the hub again. Status shows the new version and a
+healthy Studio. The access key, chats, and learning/settings state are still
+there. Record the before and after version and any error.
+
+Then prove refusal with a modified copy. Keep the copied release files beside
+the modified ZIP:
+
+```console
+mkdir -p ~/storage/downloads/offgrid-bad
+cp ~/storage/downloads/offgrid-portable.zip \
+   ~/storage/downloads/offgrid-release.json \
+   ~/storage/downloads/offgrid-release.json.sig \
+   ~/storage/downloads/offgrid-bad/
+python3 - <<'PY'
+from pathlib import Path
+
+zip_path = Path.home() / "storage/downloads/offgrid-bad/offgrid-portable.zip"
+data = bytearray(zip_path.read_bytes())
+data[-1] ^= 1
+zip_path.write_bytes(data)
+PY
+sh scripts/termux_hub.sh --update ~/storage/downloads/offgrid-bad/offgrid-portable.zip
+sh scripts/termux_hub.sh --status
+```
+
+Expected: a non-zero exit, a readable refusal about the ZIP or release check,
+and the hub was not stopped or changed. The old version still answers on
+`/health`, and status still reports the old app and running process. Remove
+`~/storage/downloads/offgrid-bad` afterwards.
+
+Rollback **after the new hub fails its health check** is covered by the Linux
+tests with a deliberately broken candidate. A real phone cannot trigger it with
+a normal signed release. Record `not exercised` for that branch unless you have
+a signed test build made to fail health; never edit a valid release to force it.
+The bad-ZIP refusal above is the manual phone check for safe failure.
+
+**Record:** signature and manifest check result, version before and after, state
+and models kept, hub healthy after update, bad ZIP refused with no downtime,
+rollback-after-failed-health marked automated-only or tested.
+
+## 3. TLS fingerprint and secure context
+
+Stop the hub before changing to HTTPS, then start it with local HTTPS:
+
+```console
+sh scripts/termux_hub.sh --stop
+sh scripts/termux_hub.sh --https
+sh scripts/termux_hub.sh --status
+```
+
+Expected: status shows an `https://` LAN address and that local HTTPS is on.
+Studio prints a SHA-256 certificate fingerprint at startup. In the browser the
+phone's private LAN address shows a certificate warning because the certificate
+is self-signed. Open the certificate details and compare the SHA-256
+fingerprint with the printed value. If `openssl` is installed, you can also
+print it on the phone from the OffGrid folder:
+
+```console
+openssl x509 -in .offgrid/studio-tls/studio.crt -noout -fingerprint -sha256
+```
+
+Expected: all three fingerprints match. After you trust it for this private
+network, the page opens over HTTPS. Check that features that need a secure
+context can be offered in the phone browser (for example microphone or screen
+wake lock prompts). Do not install or copy the private key; keep the certificate
+and key under `.offgrid/studio-tls/` private. Do not forward the port from the
+router.
+
+The self-test reads the saved HTTPS mode automatically:
+
+```console
+python3 scripts/termux_selftest.py --scheme https
+```
+
+Record the fingerprint (not a secret), the browser warning result, and each
+secure-context feature you observed. If the browser still blocks a feature,
+record the exact message; do not claim the feature passed.
+
+To return to plain HTTP for later starts, stop the hub, then start once with
+`OFFGRID_HUB_HTTPS=0 sh scripts/termux_hub.sh`. The saved mode is then HTTP.
+If the phone is already set up for HTTPS and you want to keep it, skip this.
+
+**Record:** HTTPS mode, certificate fingerprint match, page load after warning,
+microphone/wake-lock result, self-test HTTPS scheme result.
+
+## 4. Local wake, talk, and spoken replies
+
+The voice setup needs network once for packages and model files. After that,
+speech work stays on the phone. Run:
+
+```console
+sh scripts/termux_voice_setup.sh --install --wake-model --tts-model
+```
+
+Expected: a private Python environment is created, the wake model and the
+pinned Piper reply voice and lexicon are downloaded and checked. Local
+speech-to-text does not download a transcription model. To test **Local talk**,
+put a sherpa-onnx transducer model (`tokens.txt`, `encoder*.onnx`,
+`decoder*.onnx`, `joiner*.onnx`) in the voice model folder shown by the setup
+script, or record that Local talk is blocked for lack of that model.
+
+Start and check the loopback helper:
+
+```console
+sh scripts/termux_voice.sh --start
+sh scripts/termux_voice.sh --status
+sh scripts/termux_voice.sh --check-tts
+```
+
+Expected: the helper answers on `127.0.0.1:8100`; status reports speech and
+local reply speech ready when the Piper voice is installed. In Studio, open
+**Voice**, tap **Local wake**, and say **"Hey OffGrid"**. Expected: the wake
+phrase starts local push-to-talk/recording. Tap **Local talk**, speak one short
+message, and confirm a spoken reply plays from local WAV audio when reply speech
+is ready. If the local voice is not ready, record the visible fallback note and
+whether browser speech was used. Put the phone in airplane mode after the
+models are installed and repeat one local wake and one reply test. Record any
+CPU delay, battery drain, heat, or audio routing issue. The self-test reports
+the voice helper as `pass`, `warn`, `skip`, or `fail`.
+
+**Record:** setup result and hashes checked, wake phrase result, Local talk
+result (or blocked model), local WAV reply result, airplane-mode result, CPU and
+audio notes.
+
+## 5. Battery pause and resume
+
+First check the real reading:
+
+```console
+python3 scripts/termux_battery.py probe
+sh scripts/termux_hub.sh --status
+```
+
+Expected: the probe prints the chosen source, raw value, percentage,
+temperature (or `not exposed`/`invalid`), charging state, health, policy, and
+guard decision. Status shows the battery percentage, charging state,
+temperature, and the last guard event. If Termux:API is missing or fails, a
+`termux-api fallback:` line names the reason.
+
+To prove pause and automatic resume without draining the battery deeply, stop
+the hub, choose a pause threshold just above the current charge, and set the
+resume threshold above the pause threshold. For example, if the phone is at
+50%, use `60` and `65`; if it is at 70%, use `75` and `80`:
+
+```console
+sh scripts/termux_hub.sh --stop
+OFFGRID_HUB_BATTERY_GUARD=1 \
+OFFGRID_HUB_BATTERY_MIN=60 \
+OFFGRID_HUB_BATTERY_RESUME=65 \
+OFFGRID_HUB_BATTERY_INTERVAL=10 \
+sh scripts/termux_hub.sh
+```
+
+(Replace `60` and `65` with values above the current charge and at least five
+points apart.) Plug in the charger. Expected after the next guard check: Studio pauses (or does not start while the
+battery is below the pause level), a Termux notification says **OffGrid paused**
+when Termux:API is available, the wake lock is released, and
+`sh scripts/termux_hub.sh --status` shows a `last event: paused ...` line.
+`guard-events.json` in the private state folder records the reason. Keep charging until the battery reaches the resume
+threshold. Expected: Studio starts again, a notification says **OffGrid
+resumed**, status shows health and `last event: resumed ...`, and the browser
+can open the hub again. If Android suspends Termux during the pause, start the
+hub manually as documented and record that behavior. Check the pause marker is
+gone and that no false crash alert appears.
+
+For the default thresholds, a full test is: let the phone reach 20% or lower,
+confirm the pause, then charge to 30% or higher and confirm the resume. Do not
+drain the phone unattended. Do not heat the phone on purpose to test the thermal
+pause; record the actual temperature sensor behavior if it happens naturally.
+
+**Record:** probe exit code and shown source, thresholds used, pause result,
+notification result, status `last event` lines, automatic resume result,
+whether Android kept Termux alive, and any thermal result.
+
+## 6. Encrypted backup and restore
+
+Create a small test chat or note first so there is something to restore. Then
+run on the phone:
+
+```console
+sh scripts/termux_hub.sh --backup ~/storage/downloads/offgrid-proof.ogbackup
+python3 scripts/termux_backup.py list ~/storage/downloads/offgrid-proof.ogbackup
+```
+
+Both commands ask for a passphrase on a hidden prompt. Expected: one encrypted
+`.ogbackup` file is created; listing verifies the file and prints the format,
+creation time, file count, and sections (chats, memory, settings, peers, guides,
+battery settings, and small hub state). The file does not include models,
+runtimes, TLS private keys, the Studio access key, session cookies, or tokens.
+Keep the passphrase and backup file private. Record only the file size, list
+sections, and result.
+
+Change the test chat or note so you can see the restore effect, then restore.
+With a second phone, install the same OffGrid version first and copy the backup
+across. On the restore phone:
+
+```console
+sh scripts/termux_hub.sh --restore ~/storage/downloads/offgrid-proof.ogbackup
+sh scripts/termux_hub.sh --status
+```
+
+Expected: a running hub stops, the restore checks the passphrase, integrity
+check, manifest, and every archive path before writing, and any replaced files
+are saved in a timestamped backup folder. The hub starts again if it was
+running before. The test chat/note, settings and memory are back; models are
+not in the backup and must be downloaded again if needed. A wrong passphrase or
+a changed backup must be refused before any files are written. Record whether
+the proof used two phones or the same phone, and whether `--replace` saved
+previous files as expected. Delete the proof backup or store it privately; do
+not attach it to a report.
+
+**Record:** backup file result, list result, restore result, data seen after
+restore, wrong-passphrase or modified-file refusal result, model re-download
+note, and whether previous files were saved.
+
+## 7. Final read-only check and evidence record
+
+After the tests, start the hub in the mode you want to keep and run:
+
+```console
+sh scripts/termux_real_check.sh
+sh scripts/termux_hub.sh --status
+```
+
+Copy the output into the private proof folder. Review it before sharing. Then
+fill in this table:
+
+| Field | Result |
+| --- | --- |
+| Device, Android, Termux version | |
+| OffGrid version and release ZIP SHA-256 | |
+| Date and tester | |
+| Setup, hub status, self-test | pass / fail / notes |
+| Pairing, revoke, revoke-all | pass / fail / notes |
+| Signed update and bad-ZIP refusal | pass / fail / notes |
+| Rollback after failed health | tested / automated-only / not run |
+| HTTPS fingerprint and secure context | pass / fail / notes |
+| Local wake and Local talk | pass / fail / blocked / notes |
+| Local spoken reply and airplane mode | pass / fail / notes |
+| Battery pause and automatic resume | pass / fail / notes |
+| Thermal pause (if seen) | observed / not tested / notes |
+| Backup and restore | pass / fail / notes |
+| Private evidence path | |
+
+Leave the proof as passed only for items you saw work on the phone. Mark other
+items `not exercised` or `blocked` with the reason. One phone and one Android
+version do not prove every phone, carrier network, or Android battery manager.

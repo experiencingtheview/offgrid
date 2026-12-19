@@ -45,6 +45,18 @@ RUNTIME_FINGERPRINT_NAME = ".offgrid-runtime.json"
 RUNTIME_FINGERPRINT_SCHEMA = 1
 INPUT_MANIFEST_SCHEMA = "offgrid.fullbundle-inputs/1"
 INPUT_ROLES = ("python", "llama")
+DOC_ASSETS = (
+    "CONTROL_CENTER.md",
+    "MODEL_PROOF.md",
+    "FIELD_PACK.md",
+    "COMMAND_BACKUP.md",
+    "SAFETY_EVAL.md",
+    "TERMUX_HUB.md",
+    "TERMUX_FEATURES.md",
+    "REAL_DEVICE_PROOF.md",
+    "WALL_PHONE.md",
+    "PHONE_RECOVERY.md",
+)
 _CURRENT_STAGE = None
 
 
@@ -1508,12 +1520,12 @@ def _run_main(argv: Optional[List[str]] = None) -> int:
         target_path.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, target_path)
     plan.append("scripts/            Termux and setup helpers")
-    for docs_name in ("TERMUX_HUB.md", "WALL_PHONE.md", "PHONE_RECOVERY.md"):
+    for docs_name in DOC_ASSETS:
         docs = bundle_assets / "docs" / docs_name
         if docs.is_file():
             (target / "docs").mkdir(parents=True, exist_ok=True)
             shutil.copy2(docs, target / "docs" / docs.name)
-            plan.append("docs/%s  phone notes" % docs_name)
+            plan.append("docs/%s  local guide" % docs_name)
 
     _restore_kept_downloads(staged, downloads)
 

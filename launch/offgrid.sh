@@ -178,26 +178,80 @@ if [ -n "${OFFGRID_MODEL_PID_FILE:-}" ]; then
   EXISTING_MODEL=$(read_model_pid "$MODEL_PID_FILE" || true)
 fi
 
-start_model_server() {
-  # The hub can ask from two places: its Studio launcher and the fleet
-  # watcher.  A short-lived directory lock keeps those starts from racing
-  # and overwriting the same PID file.
-  model_lock="${MODEL_PID_FILE}.lock"
-  if ! mkdir "$model_lock" 2>/dev/null; then
-    holder=$(cat "$model_lock/pid" 2>/dev/null || true)
-    if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then
-      rm -rf "$model_lock" 2>/dev/null || true
-      mkdir "$model_lock" 2>/dev/null || {
-        echo "OffGrid: another model start is in progress."
-        return 0
-      }
-    else
-      echo "OffGrid: another model start is in progress${holder:+ (pid $holder)}."
+lock_holder() {
+  if [ -L "$model_lock" ]; then
+    readlink "$model_lock" 2>/dev/null || true
+  elif [ -f "$model_lock/pid" ]; then
+    cat "$model_lock/pid" 2>/dev/null || true
+  fi
+}
+
+release_model_lock() {
+  holder=$(readlink "$model_lock" 2>/dev/null || true)
+  if [ "$holder" = "$$" ]; then
+    rm -f "$model_lock" 2>/dev/null || true
+  fi
+}
+
+acquire_model_lock() {
+  if [ ! -e "$model_lock" ] && [ ! -L "$model_lock" ]; then
+    if ln -s "$$" "$model_lock" 2>/dev/null; then
       return 0
     fi
   fi
-  printf '%s\n' "$$" > "$model_lock/pid" 2>/dev/null || true
-  trap 'rm -rf "$model_lock" 2>/dev/null || true' EXIT HUP INT TERM
+  # An older lock can be a directory without a complete holder record. Give
+  # a launcher that just created it a moment to write its PID first.
+  holder=$(lock_holder)
+  case "$holder" in
+    ''|*[!0-9]*)
+      sleep 1
+      holder=$(lock_holder)
+      ;;
+  esac
+  case "$holder" in
+    ''|*[!0-9]*) ;;
+    *)
+      if kill -0 "$holder" 2>/dev/null; then
+        return 1
+      fi
+      ;;
+  esac
+  guard="${model_lock}.reclaim"
+  mkdir "$guard" 2>/dev/null || return 1
+  # Re-read under the guard: another launcher may have replaced the lock.
+  holder=$(lock_holder)
+  case "$holder" in
+    ''|*[!0-9]*) ;;
+    *)
+      if kill -0 "$holder" 2>/dev/null; then
+        rmdir "$guard" 2>/dev/null || true
+        return 1
+      fi
+      ;;
+  esac
+  if [ -d "$model_lock" ] && [ ! -L "$model_lock" ]; then
+    rm -rf "$model_lock" 2>/dev/null || true
+  else
+    rm -f "$model_lock" 2>/dev/null || true
+  fi
+  if ln -s "$$" "$model_lock" 2>/dev/null; then
+    rmdir "$guard" 2>/dev/null || true
+    return 0
+  fi
+  rmdir "$guard" 2>/dev/null || true
+  return 1
+}
+
+start_model_server() {
+  # The hub can ask from two places: its Studio launcher and the fleet
+  # watcher.  An atomic symlink lock keeps those starts from racing and
+  # overwriting the same PID file.
+  model_lock="${MODEL_PID_FILE}.lock"
+  if ! acquire_model_lock; then
+    echo "OffGrid: another model start is in progress."
+    return 0
+  fi
+  trap 'release_model_lock 2>/dev/null || true' EXIT HUP INT TERM
   # Another launcher may have finished between our first PID read and the
   # lock.  Trust the PID file only after the lock is held.
   EXISTING_MODEL=$(read_model_pid "$MODEL_PID_FILE" || true)
@@ -239,7 +293,7 @@ start_model_server() {
       fi
     fi
   fi
-  rm -rf "$model_lock" 2>/dev/null || true
+  release_model_lock
   trap - EXIT HUP INT TERM
 }
 

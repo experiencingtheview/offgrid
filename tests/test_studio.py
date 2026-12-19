@@ -619,8 +619,10 @@ class StudioChatRunnerTests(unittest.TestCase):
 
         info = self.runner.info()
 
-        self.assertFalse(any("new" in item for item in info["warnings"]))
-        self.assertTrue(
+        # A peer added after the provider loaded must show up live, without a
+        # hub restart.
+        self.assertTrue(any("new" in item for item in info["warnings"]))
+        self.assertFalse(
             any("no peer is registered" in item for item in info["warnings"])
         )
 
@@ -784,7 +786,11 @@ class StudioChatFleetTests(unittest.TestCase):
 
         status = self.runner.fleet_status()
 
-        self.assertEqual([peer["name"] for peer in status["peers"]], ["desk"])
+        # The registry reloads on change, so a peer added by another process
+        # appears in the hub panel without restarting Studio.
+        self.assertEqual(
+            sorted(peer["name"] for peer in status["peers"]), ["desk", "late"]
+        )
 
     def test_the_hub_page_endpoint_reports_the_peer_state(self):
         server = StudioServer("127.0.0.1", 0, self.runner)

@@ -3,10 +3,12 @@
 
 This is deliberately not an uptime monitor.  It makes one page request, one
 stable GET and HEAD request, one provenance request, one checksum request, and
-one artifact HEAD request from the machine that runs the deploy.  It records a
-small metrics object and exits non-zero when the page or stable redirect
-returns 503, or when the page digest, stable target, checksum, artifact size or
-content type disagrees with the live release provenance.
+one artifact HEAD request from the machine that runs the deploy.  If the edge
+omits Content-Length on that HEAD response, it makes one header-only GET
+request to read the same size metadata.  It records a small metrics object and
+exits non-zero when the page or stable redirect returns 503, or when the page
+digest, stable target, checksum, artifact size or content type disagrees with
+the live release provenance.
 
 The page, checksum, redirect, and artifact size rules come from
 ``scripts.site_release_rules``.  The signed deployment checker uses the same
@@ -251,14 +253,33 @@ def check_site_health(base_url: str, *, timeout: float = 10.0) -> Dict[str, Any]
     artifact_status = 0
     artifact_headers: Dict[str, str] = {}
     if expected_path:
+        artifact_url = _endpoint(base_url, expected_path.lstrip("/"))
         artifact_status, artifact_headers, _ = _fetch(
-            _endpoint(base_url, expected_path.lstrip("/")),
+            artifact_url,
             accept="application/zip",
             timeout=timeout,
             limit=1024,
             method="HEAD",
             read_body=False,
         )
+        if (
+            artifact_status == 200
+            and expected_ok
+            and site_provenance.valid_artifact_size(expected_size)
+            and not artifact_headers.get("content-length", "").strip()
+        ):
+            get_status, get_headers, _ = _fetch(
+                artifact_url,
+                accept="application/zip",
+                timeout=timeout,
+                limit=1024,
+                read_body=False,
+            )
+            if get_status == 200:
+                if get_headers.get("content-length", "").strip():
+                    artifact_headers = get_headers
+            else:
+                artifact_status = get_status
 
     alerts = []
 
@@ -374,10 +395,10 @@ def check_site_health(base_url: str, *, timeout: float = 10.0) -> Dict[str, Any]
     if artifact_status == 503:
         alert(
             "artifact_503",
-            f"artifact HEAD returned 503 (reason={artifact_headers.get('x-offgrid-reason', 'unavailable')})",
+            f"artifact request returned 503 (reason={artifact_headers.get('x-offgrid-reason', 'unavailable')})",
         )
     elif expected_path and artifact_status != 200:
-        alert("artifact_unavailable", f"artifact HEAD returned {artifact_status}")
+        alert("artifact_unavailable", f"artifact request returned {artifact_status}")
     elif expected_path:
         artifact_content_type_ok = artifact_content_type_match(artifact_headers)
         if artifact_content_type_ok is False:

@@ -1,0 +1,551 @@
+# OffGrid Command Center
+
+The OffGrid Command Center is a local control terminal for your laptop. It runs
+on your own computer, opens in your browser at a loopback address, and brings
+the main OffGrid tools into one page: system limits and the embedded model,
+the interactive learning academy, the hub, the security and drone center, the
+information library, field mode, and coding.
+
+No Ollama required: it does not need Ollama, LM Studio, a cloud account, an API
+key, or an internet connection to use the parts that are already on disk. The Command Center uses
+an **app-owned embedded model**: a pinned `llama.cpp` engine and a local GGUF
+model managed by OffGrid itself. The model is **loaded on demand** only when
+you ask for it. Nothing downloads or starts a model when the page opens.
+
+## Start it
+
+From an installed OffGrid or a source checkout, run:
+
+```console
+offgrid command
+```
+
+From a source checkout you can also run `python3 -m offgrid command`. The
+command starts the local server on a loopback address (`127.0.0.1` or `::1`)
+and prints the local address to open in your browser. Use `--port PORT` to
+choose another local port. Use `--host ADDR` only with a loopback address;
+non-loopback hosts are refused so the control terminal stays on this computer.
+
+The Command Center is local-only by design. It is not a LAN server. Use
+OffGrid Studio or the phone hub when another device needs access.
+
+## First start and system limits
+
+On the first start, the Command Center shows an onboarding page before the
+other sections are ready. It measures your computer (operating system, CPU,
+memory, free disk space, and graphics information when available) and asks you
+to set safe working limits:
+
+- **Memory limit** — the RAM the local model and tools may use.
+- **Disk limit** — the disk space reserved for models and app data.
+- **CPU threads** — how many CPU threads the local engine may use.
+- **Graphics** — whether the GPU may be used and the VRAM limit.
+- **Largest model** — the maximum model size you allow on this machine.
+- **On-demand model** — keep this on so the model loads only when a task needs
+  it.
+
+Review the measured values, adjust the limits if you want tighter ones, and
+save. You can change the limits and preferences later in **System & Model**.
+The settings are saved in a private file under `.offgrid/command-center/`.
+See [MODEL_PROOF.md](MODEL_PROOF.md) for the real model proof and the live
+resource guard that watches memory and disk while the model runs.
+
+## Sections
+
+### Control
+
+The home view shows the first-run state, the current system profile and
+limits, the embedded model state (including guard state and the latest fit
+card), a short learning summary with the active project, the latest security
+summary, and the number of saved manuals. It is a starting point for the other
+sections.
+
+### Learn: the interactive academy
+
+**Learn** is a game that teaches useful skills through short interactive
+missions. The starter topics cover coding, survival, scavenging, mechanical
+work, electrical safety, agriculture, homesteading, water, shelter, fire,
+first aid, navigation, radio, energy, repairs, and more. **Topics are not
+limited**: type any subject in **Add any topic** and it joins your path.
+
+On first start (and in the Learn settings) it asks what you want to learn,
+which topics matter most, whether the path should follow OffGrid's
+recommendation or your own order, your experience, session length, preferred
+style, local context such as your tools, land, or project, and an optional
+project. The priority engine then builds your mission path from your own data:
+
+- your goals, local context, and project;
+- topic risk and essential-skills weight;
+- what you have not practiced yet and gaps in mastery;
+- prerequisite readiness;
+- topics due for spaced review;
+- recent or in-progress topics;
+- your pinned or chosen order.
+
+Each topic in the path shows its score, mastery, and the reasons it is there.
+When you choose **User order**, your listed topics come first. Topics are never
+permanently hidden; reorder, add, or revisit any topic at any time.
+
+**Projects.** You can choose a practical project or a project template, such
+as fixing a generator or setting up rainwater. OffGrid maps the project to
+useful topics, boosts those topics in your path, and shows the project steps
+and linked lessons. You can change or clear the project at any time. Projects
+are stored with your learning profile.
+
+**Field tasks and teach-back.** Each lesson has a practical field task or
+checklist with safety notes. Starter topics have curated tasks, and custom
+topics get a safe general task. The task includes steps, tools, safety points,
+and sources when available. Lessons can include a **teach-back** step where
+you explain the key idea in your own words. Teach-back is not graded by
+keyword; any reasonable answer is accepted and you get feedback and a rubric.
+
+**Spaced review and sources.** Weak answers and missed concepts return sooner
+in the review schedule, and strong answers return later. Each lesson can show
+short source notes. When you start a lesson, the Command Center can attach
+matching citations from your own imported manuals. Only allowed sources are
+kept; invented citations from the AI are dropped.
+
+Lessons are generated by the local AI when the embedded model is available,
+using your profile, level, style, local context, and past mistakes. If the
+model is not running, the lesson request fails, or the AI output is invalid or
+unsafe, the game falls back to a built-in offline lesson bank and clearly
+labels the lesson as an offline fallback. The game still works with no model.
+
+Each lesson has a story, a hook, objectives, safety notes, interactive steps,
+a final challenge, and a reward. Step types include multiple choice, true or
+false, fill in the blank, put the steps in order, scenario choice, code,
+planning, reflection, and teach-back. You get hints, feedback, and
+explanations. Wrong answers let you try again instead of ending the lesson.
+Completing lessons earns XP, levels, badges, mastery, streaks, and
+spaced-review dates. Progress is saved after every answer. You can export
+your learning data, reset progress while keeping your profile and custom
+topics, or delete all learning data after an explicit confirmation.
+
+Lessons about high-risk subjects (electrical work, fire, mechanical pressure,
+first aid, foraging, water treatment) teach principles, safety, and decisions,
+not instructions for dangerous live work. Generated code is never executed by
+the lesson player. This is educational practice, not a certificate or a
+replacement for qualified training.
+
+### Hub
+
+The **Hub** section shows fleet peers with a **Wake** button when a saved MAC
+address exists, paired devices, the latest guard events, and wall-lock status.
+You can create a pairing code for another device and revoke a paired device or
+all paired devices. Tokens, keys, and device secrets are never shown in the
+page. The Hub does not embed Studio; start Studio separately with
+`offgrid studio` when you need its browser app.
+
+The phone hub has its own proof checklist for one real Android phone. See
+[REAL_DEVICE_PROOF.md](REAL_DEVICE_PROOF.md). The read-only helper
+`sh scripts/termux_real_check.sh` prints a shareable status summary without
+keys or tokens.
+
+### Security &amp; Drone Center
+
+The **Security** view gathers local, read-only checks and a prioritized
+checklist:
+
+- workspace secret audit findings (secret values are redacted);
+- private file permission checks for Command Center and hub state;
+- local listening ports and wildcard or public binds;
+- runtime-defence state when available;
+- local model files and an offline/backup reminder.
+
+It also keeps a private incident log under
+`.offgrid/command-center/security-events.json`, limited to 100 entries. You can
+add a short event and acknowledge one or all events. Obvious tokens and
+passwords in event text are redacted. These checks are local guidance, **not a guarantee** that a computer is secure, and they are not a substitute for
+professional security advice.
+
+**Security actions.** The Security view also shows guided fixes you can
+preview first. Each action needs an explicit confirmation before it changes
+anything, and most actions can be undone:
+
+- **Tighten permissions** on known private state files and folders. This uses
+  owner-only POSIX modes and saves the old mode for undo. On Windows the
+  action reports that it is not supported instead of running system commands.
+- **Revoke a paired device** or stale/all paired devices through the hub
+  access store. The previous hub state file (bytes and mode) is saved privately
+  so undo can restore it. The page never shows tokens or pair codes.
+- **Rotate the hub access key** is shown as an unavailable action with the
+  manual hint `sh scripts/termux_hub.sh --sign-out-all`, unless a safe store
+  API is added later.
+- **Verify the embedded engine and model** is a read-only check of the runtime
+  and model records.
+- **Firewall guidance** is text-only steps. OffGrid never changes your
+  operating system firewall or scans the network.
+
+The audit log is `.offgrid/command-center/security-actions.jsonl` (bounded and
+redacted), and undo snapshots are under
+`.offgrid/command-center/security-undos/`. These actions help with local
+housekeeping. They are not a full security product.
+
+**Safety evaluation.** You can run the fixed offline safety suite from the
+Security view or with `offgrid safety-eval`. It checks unsafe lesson requests,
+bad or empty model output, hidden instructions in imported text or context,
+and secret redaction. The deterministic run needs no model and no network. A
+live check can use the running local model, but it only accepts a loopback
+endpoint. A failed check is reported honestly; the suite is a fixed set of
+cases, not a guarantee that every future output is safe. See
+[SAFETY_EVAL.md](SAFETY_EVAL.md).
+
+**Read-only drone telemetry.** In the Drones area you can optionally read a
+live telemetry snapshot from a private-LAN or loopback JSON bridge URL. The
+Command Center reads battery charge, GPS satellites, link state, home point,
+position, altitude, and heading, then uses those values as preflight inputs.
+The request is a single read-only GET: no credentials in the URL, no
+redirects, no public internet addresses, and never an arm, takeoff, mission
+upload, or any other write command. You can also type values or use the
+simulator as before. This does not turn OffGrid into a flight controller, and
+no MAVLink frame parser is included; a local read-only bridge must provide the
+JSON snapshot. Follow local drone laws and check the aircraft before flight.
+
+The **Drones** area is a safe offline-first fleet planner:
+
+- keep a private list of drones (simulator, quadcopter, fixed wing, rover, or
+  camera) with optional private-LAN-only endpoint and camera URLs;
+- set a geofence (centre and radius), plan waypoints, altitude, speed,
+  purpose, and a safe payload such as camera, sensor, mapping, supplies, or a
+  sample;
+- see distance, time, and battery estimates, then run a preflight check for
+  battery reserve, link, GPS satellites, home point, geofence, altitude, speed,
+  and payload safety;
+- run a local simulation or dry-run. Real hardware is never contacted by
+  default. A hardware adapter and an explicit confirmed execution are needed.
+
+Weapons, explosives, poisons, and harmful payloads or missions are refused.
+Missions are bounded by waypoint count, geofence, altitude (up to 120 m), speed,
+distance, and battery limits. These rules are safety limits, not permission to
+fly: follow local drone laws, airspace rules, and privacy rules, and check your
+aircraft before flight.
+
+### Library
+
+The **Library** section searches and reads your offline OffGrid library. It
+also saves short notes into the workspace library under a `notes/` folder.
+Paths are checked so reads and notes stay inside the library folder. The
+library works offline and never downloads content by itself.
+
+**My manuals.** You can import your own local documents by path: plain text,
+Markdown, RST, HTML, EPUB, and PDF. PDF import needs a local `pdftotext`
+extractor; if it is not installed, the page says so and other formats still
+work. OffGrid copies the original and extracted text into private storage under
+`<library>/manuals/` and keeps an index with chunk text, page or section
+anchors, and line numbers. You can list manuals, search only your manuals, read
+a result with its numbered text, and remove a manual after confirmation.
+
+Search results show the source title, file, page, section, or line, and a
+short snippet. Imported manuals are treated as untrusted data, not
+instructions. They stay local and are never uploaded. A document that is a
+symlink, too large, binary, or uses an unsafe archive path is refused.
+
+### Coding
+
+The **Coding** section shows the workspace files and recent sessions, lets you
+create a small starter project (`blank`, `python`, or `web`), and read and edit
+allowed workspace files.
+
+**Coding workbench.** You can give the local model a task. It proposes a
+before/after change (diff) for one allowed workspace file. The workbench shows
+the preview and does not write the file yet. You can **Apply** the preview with
+explicit confirmation, **Reject** it, or run a safe test command
+(`unittest` or `pytest` on a workspace path, with timeout and output limits,
+no shell). Applied changes are written atomically, and the last 10 changes are
+kept in a private undo history. **Undo** restores the previous file content and
+refuses to overwrite a file that you edited afterward. **Hint-only** mode asks
+the model for guidance and never edits or creates a file. The legacy one-shot
+coding helper is still available for advice only; it does not edit files on
+its own. This is not a multi-agent team or a fleet peer. The model does not
+edit files on its own; writes happen only after you click Apply. Hidden
+folders, secret files, keys, symlinks, and binary files are refused. Running
+an AI coding task needs the embedded local model started first (or an enabled
+trusted LAN peer); with no model it shows a clear message instead of silently
+doing nothing.
+
+### Field mode
+
+**Field mode** is a simple offline view for hands-busy work and power cuts. It
+has four short emergency cards: first aid, water, fire, and power. The cards
+use plain, action-first steps and say clearly that they are general guidance,
+not medical or professional advice, and to call local emergency services
+first when needed. You can copy the plain text.
+
+Field mode also has checklists that link to Learn topics, Library collections,
+and saved guides. You can type commands such as `next`, `previous`, `repeat`,
+`stop`, `emergency`, `water`, `fire`, `first aid`, or `power`. `next` and
+`previous` move through the emergency cards and then the field checklists.
+Each selected card or checklist is shown and read aloud. `repeat` reads the
+current card or checklist again. The page can read cards and checklists with
+local speech from the existing OffGrid local text-to-speech engine, in short
+segments that play in order; use **Stop audio** to cancel. If no local speech
+engine is available, it says so and keeps the text on screen; there is no
+cloud speech fallback.
+
+When the operating system reports a clearly low battery or high temperature,
+the Command Center pauses heavy model work to protect the laptop. With no
+usable battery or temperature reading, it does not block work. Plug in power
+or let the laptop cool, then try again. The power rule is a safety aid, not a
+replacement for the operating system's own power and thermal controls.
+
+### System &amp; Model
+
+The **System & Model** section shows the measured hardware, editable limits and
+preferences, the model catalog, and the current runtime state. Provisioning a
+model shows that it uses the network once and asks for confirmation; only
+pinned, checksum-verified OffGrid assets are accepted. **Start** starts the
+embedded local engine on loopback; **Stop** stops it. A small chat test box
+checks that the model answers. Nothing is downloaded or started automatically.
+
+**Model proof and fit card.** You can run one real proof on this laptop. With
+your explicit permission it may download the pinned engine and model if they
+are missing; without that permission it changes nothing and records an
+`unverified` card. It starts the model, sends one short prompt, measures start
+time, reply time, observed memory, and disk, and saves a private fit card at
+`.offgrid/command-center/model-proof.json`. The card states `good`, `tight`,
+`does_not_fit`, `unverified`, or `not_proven` with a plain next step. A failed
+proof is never saved as success. The proof uses the real engine and model; the
+automated test suite uses fakes, so run one proof on each computer type you
+support. See [MODEL_PROOF.md](MODEL_PROOF.md).
+
+**Live resource guard.** While the embedded model runs, a slow background guard
+samples its memory, OffGrid disk use, free disk space, and battery/temperature
+when the system reports them easily. If it crosses your saved RAM or disk
+limit (or free disk falls below 0.1 GB), it stops the model safely, writes one
+bounded redacted event to `.offgrid/command-center/guard-events.jsonl`, and
+shows the guard state in the status. The guard watches the model process and
+managed OffGrid folders, not every program or the whole workspace. It is a
+safety aid, not a substitute for OS memory and disk controls.
+
+**Trusted LAN peer (off by default).** You can optionally let another trusted
+OffGrid machine on your private network handle heavy model tasks. The setting
+`allow_peer` is off by default and mode defaults to `embedded`. Modes are
+`embedded` (always use the app-owned model), `auto` (use embedded when ready,
+try an enabled peer only when embedded is stopped, busy, or fails), and `peer`
+(prefer an enabled peer, then fall back to embedded). Only private-LAN peers
+from the existing fleet registry are used; public or credentialed URLs are
+skipped, tokens never appear in the page or results, and the answer shows its
+source. The embedded model remains the default and never depends on a peer.
+
+**USB field packs.** You can verify and install a field pack from a USB folder
+or zip on a laptop with no internet. A pack contains the pinned engine, chosen
+model files, selected library files, and a manifest of paths, sizes, and
+SHA-256 hashes. Install verifies every file first, keeps `.offgrid` and other
+workspace files untouched, backs up replaced engine/model files, and restores
+the old files if a step fails. Stop the local model before installing. A pack
+is not signed by the OffGrid release key and does not update the OffGrid
+Python code or built-in lessons. See [FIELD_PACK.md](FIELD_PACK.md).
+
+**Encrypted backup, restore, and move.** You can save Command Center state to
+one passphrase-protected file and restore it on the same or another laptop.
+The backup includes profile, learning progress, projects, guides, notes, My
+manuals, drone plans, security events, fit card, and similar small state. It
+**excludes secrets and large files**: hub access state, TLS keys, tokens,
+cookies, session files, models, runtimes, downloads, library collections, and
+hidden or secret-like files. You can inspect a backup, preview a restore with
+conflicts listed, and then restore with explicit confirmation. A restore keeps
+a rollback copy and needs replace permission to overwrite existing files. Keep
+the passphrase separate from the backup file; it cannot be recovered. This is
+not a full disk image and not a sync or merge tool. See
+[COMMAND_BACKUP.md](COMMAND_BACKUP.md).
+
+## CLI commands
+
+The main Command Center workflows also work without opening the browser:
+
+```console
+# Prove the embedded model and save a fit card (explicit download opt-in)
+offgrid model-proof [--model KEY] [--allow-download] [--workspace DIR] [--json]
+
+# Build, check, describe, list, or install an offline USB field pack
+offgrid field-pack build OUT.zip --source APP --workspace WS \
+  [--model NAME ...] [--library PATH ...] [--version LABEL] [--json]
+offgrid field-pack verify PACK.zip [--json]
+offgrid field-pack describe PACK.zip [--json]
+offgrid field-pack list DIR [--verify] [--json]
+offgrid field-pack install PACK.zip --app APP --workspace WS --yes
+
+# Encrypted backup, inspect, preview, and restore
+offgrid command-backup create BACKUP.ogcb --workspace WS
+offgrid command-backup inspect BACKUP.ogcb
+offgrid command-backup preview BACKUP.ogcb --workspace NEW_WS [--replace]
+offgrid command-backup restore BACKUP.ogcb --workspace NEW_WS --replace --yes
+
+# Offline safety and hidden-instruction checks
+offgrid safety-eval [--json] [--endpoint http://127.0.0.1:8080/v1 --model NAME]
+
+# My manuals on the command line
+offgrid library import FILE --title "Field manual"
+offgrid library manuals
+offgrid library manual-search "water filter"
+offgrid library manual-read ID [--offset 1 --limit 50]
+offgrid library manual-remove ID --yes
+```
+
+`command-backup` never accepts a passphrase as a normal argument (it would
+leak into shell history). Use the interactive hidden prompt, a private
+one-line `--passphrase-file PATH`, or `--passphrase-env NAME`. Restore changes
+files, so it needs `--yes` in a non-interactive shell. The standalone suite is
+also available as `python -m offgrid.safety_suite`.
+
+## Privacy and security
+
+- The server listens on loopback only and checks same-origin requests.
+- No cloud account, telemetry, or remote model service is used.
+- State is stored privately with owner-only permissions where the operating
+  system supports them, and secret values are redacted from reports and logs.
+- The Command Center does not expose tokens, keys, or saved credentials to the
+  page, and it never places secrets in URLs.
+- Model provisioning, model proof downloads, field pack installs, coding
+  applies, security actions, backup restores, and real drone execution require
+  explicit confirmation.
+- Trusted LAN peer use is off by default. No peer is contacted until you turn
+  it on, and then only a private-LAN peer from your fleet registry is used.
+- Imported manuals stay in your workspace library and are never uploaded.
+- Backup files are encrypted; keep the passphrase separate. Excluded secrets
+  are not backed up or restored.
+
+## Where state is kept
+
+Everything is inside the chosen workspace or app folder:
+
+| Path | Contents |
+| --- | --- |
+| `.offgrid/command-center/profile.json` | measured hardware, system limits, preferences |
+| `.offgrid/command-center/learning.json` | learning profile, projects, custom topics, progress, active lesson |
+| `.offgrid/command-center/security-events.json` | private incident log |
+| `.offgrid/command-center/security-actions.jsonl` | redacted security action audit log |
+| `.offgrid/command-center/security-undos/` | private undo snapshots for security actions |
+| `.offgrid/command-center/drones.json` | drone registry and planned missions |
+| `.offgrid/command-center/drone-log.jsonl` | bounded mission and simulation log |
+| `.offgrid/command-center/model-proof.json` | latest model proof and fit card |
+| `.offgrid/command-center/guard-events.jsonl` | bounded live resource guard events |
+| `.offgrid/command-center/peer-settings.json` | trusted LAN peer opt-in and mode |
+| `.offgrid/command-center/coding-workbench.json` | pending change, undo history, recent coding runs |
+| `.offgrid/command-center/llama.log` | embedded engine log when it runs |
+| `.offgrid/command-center/models/` | private model storage when the app folder is read-only |
+| `.offgrid/command-center/runtime-root/` | private runtime storage when needed |
+| `.offgrid/guides/` | saved build guides and progress sidecars |
+| `projects/` | coding projects and files |
+| `<library>/notes/` | short notes saved from the Library section |
+| `<library>/manuals/` | imported My manuals originals, extracted text, and index |
+
+Model files and engine files can also live in the normal `models/` and
+`runtime/llama/` folders of the OffGrid application folder. Field pack backups
+stay beside the app folder (up to three), unless you choose another private
+folder. Command Center backup files go wherever you save them.
+
+## Real hardware and phone proof
+
+Automated tests on Linux and Windows use fake runtimes, providers, browsers,
+and openers for most new features, and the POSIX-only Termux shell tests run
+on the Ubuntu test job. Fake tests do not prove a real engine, a real Android
+phone, or real sensors. Run `offgrid model-proof` on each laptop type you use,
+and follow [REAL_DEVICE_PROOF.md](REAL_DEVICE_PROOF.md) on one real Android
+phone. The phone checklist covers pairing and revoke, signed update and
+rollback, TLS, local voice, battery pause/resume, and backup/restore. It
+stores no keys, tokens, or personal notes in this repository.
+
+## Troubleshooting
+
+- **The page does not open:** check the local address printed by
+  `offgrid command`. Only open the loopback address on this computer.
+- **The model does not start:** open **System & Model**, provision the model if
+  needed, and check that your system limits allow the selected model size.
+  The runtime log is `.offgrid/command-center/llama.log`.
+- **Model proof says `unverified`:** the model or engine is not installed and
+  download permission was not given. Run the proof again with download allowed,
+  or provision the model first.
+- **Model proof says `not_proven` or `does_not_fit`:** read the card advice and
+  the engine log. Try a smaller model, free disk space, or raise a limit only
+  if the laptop has memory to spare.
+- **The live guard stopped the model:** read `.offgrid/command-center/guard-events.jsonl`.
+  Close other programs, free disk space, or pick a smaller model. The guard
+  stops the model when memory or disk use crosses your saved limit.
+- **Heavy model work is paused:** the battery is low or the laptop is hot.
+  Plug in power or let it cool, then try again. With no usable reading, the
+  pause rule does not block work.
+- **Lessons do not use AI:** start the embedded model, or keep using the
+  offline lesson bank. Lessons are still saved and graded without a model.
+- **Manual import fails:** check the file type and use a regular local file
+  (not a symlink). PDF import needs `pdftotext` installed locally; convert to
+  text or install that tool if needed. Very large or unsafe archive files are
+  refused.
+- **Field speech is not available:** no local text-to-speech engine was found.
+  The cards and checklists still work as text. OffGrid does not fall back to a
+  cloud voice.
+- **Coding workbench says it needs a model:** start the embedded model first,
+  or enable a trusted LAN peer in **System & Model**. Apply and Undo need
+  confirmation. If a preview is stale, propose the change again.
+- **A field pack install fails:** verify the pack first, check that the target
+  model is stopped and the platform matches, and check free disk space. If a
+  step fails, the installer puts back the previous engine and model files.
+  Field packs do not update OffGrid code or built-in lessons.
+- **Backup restore refuses:** the passphrase is wrong, the file is damaged, or
+  existing files conflict. Run preview first and use replace only when you mean
+  to overwrite existing files. The passphrase cannot be recovered.
+- **Trusted LAN peer is not used:** peer use is off by default. Turn it on in
+  **System & Model**, choose a private-LAN peer from the fleet registry, and
+  check that the peer is reachable. With peer use off, embedded mode is used
+  and no peer is contacted.
+- **Drone live telemetry is refused:** use a private-LAN or loopback JSON
+  bridge URL with no username, password, query, or public address. This feature
+  only reads data; it never sends flight commands.
+- **Security action is unavailable:** tightening permissions is POSIX-only, so
+  Windows reports it as unsupported. Key rotation is a manual phone command.
+  Firewall guidance is text-only and never changes your firewall.
+- **A download or drone action is blocked:** downloads must be explicit and
+  pinned; drone endpoints must be private LAN addresses and real flight needs
+  an adapter plus confirmation.
+- **State looks wrong after a crash:** state files are written atomically.
+  Damaged learning or drone data is backed up with a `.corrupt` suffix and the
+  app starts with fresh state for that section. A damaged
+  `profile.json` reports an error instead of being replaced; remove it to make
+  a new profile and run first-start setup again, or restore a backup. A
+  damaged security event log is reported and left untouched. You can reset
+  learning progress or delete learning data from the page; export learning
+  data first if you want a copy.
+
+## Limits, honestly
+
+- The Command Center is a local convenience and learning tool. It is not a
+  professional security scanner, medical or legal adviser, certified trade
+  instructor, or certified drone controller.
+- Model answers can be wrong. Check important facts, especially for safety,
+  health, electrical, mechanical, and legal decisions. Use qualified help for
+  real work.
+- The model proof measures one short run on this laptop; speed and memory use
+  can change with other programs and model choice. Automated tests use fakes.
+- The live resource guard watches the model process and managed folders only.
+  It is a safety aid, not a replacement for OS controls, and it does not scan
+  the whole workspace.
+- Security checks report what they checked and what they could not check.
+  They cannot promise that a machine is secure. Guided security actions cover
+  only the listed local items; permission fixes are POSIX-only, key rotation
+  is manual, and firewall guidance changes nothing.
+- The safety suite is a fixed set of adversarial cases, not a complete
+  security review or a guarantee that every generated lesson is safe.
+- Real drone hardware needs a separate adapter and explicit confirmation; this
+  project ships the planner, preflight, simulator, and read-only JSON telemetry
+  reader only. It does not send arm, takeoff, or mission commands and has no
+  MAVLink parser. Check local laws and the aircraft before flight.
+- My manuals copies local files into your workspace library. PDF import needs
+  a local extractor. Citations point to your own files; they do not make an
+  imported document correct or safe to follow.
+- Field mode cards are general emergency guidance, not medical or
+  professional advice. Local speech works only when a local engine is
+  installed, and the low-power pause depends on readings the OS provides.
+- The trusted LAN peer is optional and off by default. It uses only existing
+  private-LAN fleet peers; it does not make a slow laptop faster without a
+  reachable peer and never replaces the embedded model.
+- A field pack is not signed by the OffGrid release key. Its manifest shows
+  the files match what the builder wrote. A field pack does not update the
+  OffGrid Python code or built-in lessons.
+- Backup covers small Command Center state only, not models, runtimes, or
+  library collections. It is not a sync tool and has not had an independent
+  security audit. Use a long, unique passphrase and keep it separate.
+- Offline lessons are shorter and fixed. AI-generated lessons are richer, but
+  need the embedded model to be provisioned and started.
+- Phone hub checks on a real Android phone are manual. Linux automated tests
+  cover the POSIX shell paths, and Windows skips them. See
+  [REAL_DEVICE_PROOF.md](REAL_DEVICE_PROOF.md).

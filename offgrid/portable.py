@@ -41,8 +41,13 @@ BUNDLE_EXECUTABLE_PATHS = frozenset(
         "launch/offgrid.command",
         "scripts/termux_setup.sh",
         "scripts/termux_hub.sh",
+        "scripts/termux_update.py",
         "scripts/termux_battery.py",
         "scripts/termux_charge.py",
+        "scripts/termux_backup.py",
+        "scripts/termux_pair.py",
+        "scripts/termux_selftest.py",
+        "scripts/termux_real_check.sh",
         "scripts/termux_wall.sh",
         "scripts/termux_boot_open.sh",
         "scripts/termux_repair.sh",
@@ -95,6 +100,14 @@ setup. You can move the whole OffGrid folder to another drive or computer.
 
 After that, OffGrid opens its Studio chat page. Use the buttons and text box;
 there are no commands to memorise.
+
+Laptop Command Center
+---------------------
+For a local control terminal with system limits, an on-demand embedded model,
+interactive learning lessons, security and drone planning, the library and
+coding, run `offgrid command` (or `python3 -m offgrid command`) from this
+folder. It opens on a local loopback address and does not need Ollama. Full
+notes are in docs/CONTROL_CENTER.md.
 
 Android phones and tablets
 --------------------------
@@ -569,7 +582,14 @@ def build_bundle(
             "pyproject.toml",
             "README.md",
             "LICENSE",
+            "docs/CONTROL_CENTER.md",
+            "docs/MODEL_PROOF.md",
+            "docs/FIELD_PACK.md",
+            "docs/COMMAND_BACKUP.md",
+            "docs/SAFETY_EVAL.md",
+            "docs/REAL_DEVICE_PROOF.md",
             "docs/TERMUX_HUB.md",
+            "docs/TERMUX_FEATURES.md",
             "docs/WALL_PHONE.md",
             "docs/PHONE_RECOVERY.md",
         ):

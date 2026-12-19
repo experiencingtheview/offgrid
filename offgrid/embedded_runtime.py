@@ -1,0 +1,1838 @@
+"""Independent, on-demand local model runtime for the OffGrid command center.
+
+The command center must not depend on a separately installed Ollama, LM Studio
+or other model service.  This module looks for the pinned llama.cpp runtime and
+a local GGUF model inside the OffGrid folder (or the private command-center
+folder when the app folder is read-only).  Nothing starts and nothing downloads
+until the user explicitly asks for it.
+
+The model server is started lazily on 127.0.0.1, with the CPU thread and memory
+limits from the system profile.  ``status()`` is strictly read-only: it never
+probes an external service, starts a process or downloads a file.
+"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import inspect
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path, PurePosixPath
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+
+from .config import Config
+from .fullbundle import MODELS
+from .path_safety import find_link_in_path, is_link_like
+from .private import ensure_private_dir, harden_file, write_private_text
+from .resource_guard import (
+    DEFAULT_GUARD_INTERVAL_SECONDS,
+    GUARD_EVENTS_FILENAME,
+    ResourceGuard,
+    disabled_guard_status,
+)
+
+DEFAULT_MODEL_KEY = "0.5b"
+DEFAULT_WAIT_SECONDS = 30.0
+DEFAULT_CONTEXT = 4096
+MIN_CONTEXT = 512
+MAX_CONTEXT = 131072
+PREFERRED_PORTS = (8089, 8090, 8091, 8092)
+STATE_DIRECTORY = ".offgrid/command-center"
+LOG_FILENAME = "llama.log"
+RUNTIME_NAMES = ("llama-server.exe", "llama-server")
+RUNTIME_FINGERPRINT_NAME = ".offgrid-runtime.json"
+RUNTIME_FINGERPRINT_SCHEMA = 1
+MODEL_MANIFEST_NAME = "models.json"
+RUNTIME_FILE_LIMIT = 2000
+SUSPICIOUS_RUNTIME_SUFFIXES = frozenset(
+    {
+        ".bat",
+        ".cmd",
+        ".ps1",
+        ".vbs",
+        ".vbe",
+        ".js",
+        ".jse",
+        ".wsf",
+        ".wsh",
+        ".hta",
+        ".lnk",
+        ".scr",
+        ".pif",
+        ".msi",
+        ".reg",
+    }
+)
+RUNTIME_ARCHIVE_ESTIMATE_GB = 0.5
+DISK_RESERVE_GB = 0.25
+GPU_NOTE = (
+    "The pinned llama.cpp runtime is a CPU-only build. GPU settings are saved, "
+    "but this runtime does not use a graphics chip and no GPU flags are passed."
+)
+DEFAULT_LIMITS: Dict[str, Any] = {
+    "ram_limit_gb": None,
+    "disk_limit_gb": None,
+    "cpu_threads": None,
+    "vram_limit_gb": 0.0,
+    "model_gb_max": None,
+    "allow_gpu": False,
+    "on_demand_model": True,
+}
+PREFERRED_MODEL_ORDER = ("0.5b", "3b", "7b", "12b", "14b", "35b", "80b")
+
+
+class EmbeddedRuntimeError(Exception):
+    """The local model runtime could not be prepared or started."""
+
+
+def _boolean(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    return str(value or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _number(value: Any) -> Optional[float]:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number != number or number in (float("inf"), float("-inf")):
+        return None
+    return number
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _platform_string() -> str:
+    try:
+        from .fullbundle import platform_key
+
+        os_name, arch = platform_key()
+        return f"{os_name}-{arch}"
+    except Exception:
+        return "unknown-unknown"
+
+
+def _pinned_runtime_version() -> str:
+    try:
+        from . import easy
+
+        tag = getattr(easy, "_PINNED_LLAMA_TAG", "")
+        if isinstance(tag, str) and tag.strip():
+            return tag.strip()
+    except Exception:
+        pass
+    return "pinned"
+
+
+def _safe_relative(value: Any) -> Optional[str]:
+    if not isinstance(value, str) or not value or "\x00" in value or "\\" in value:
+        return None
+    path = PurePosixPath(value)
+    if path.is_absolute() or not path.parts:
+        return None
+    if any(part in ("", ".", "..") for part in path.parts):
+        return None
+    if any(":" in part for part in path.parts):
+        return None
+    return path.as_posix()
+
+
+def _model_label(key: str, spec: Dict[str, Any]) -> str:
+    try:
+        from . import easy
+
+        choice = getattr(easy, "MODEL_CHOICES", {}).get(key)
+        if isinstance(choice, dict) and choice.get("label"):
+            return str(choice["label"])
+    except Exception:
+        pass
+    return str(spec.get("file") or key)
+
+
+def _required_ram_gb(spec: Dict[str, Any]) -> float:
+    explicit = _number(spec.get("min_ram_gb"))
+    if explicit is not None and explicit > 0:
+        return explicit
+    needed = _number(spec.get("ram_gb"))
+    if needed is not None and needed > 0:
+        return needed
+    text = str(spec.get("ram") or "")
+    found = re.search(r"(\d+(?:\.\d+)?)", text)
+    if found:
+        try:
+            return float(found.group(1))
+        except ValueError:
+            pass
+    gb = _number(spec.get("gb")) or 0.0
+    return round(max(1.0, gb * 1.5), 2)
+
+
+def _model_gb(spec: Dict[str, Any]) -> float:
+    value = _number(spec.get("gb"))
+    return round(value, 3) if value is not None and value >= 0 else 0.0
+
+
+def _model_vram_gb(spec: Dict[str, Any]) -> float:
+    value = _number(spec.get("vram_gb"))
+    return round(value, 3) if value is not None and value >= 0 else 0.0
+
+
+class EmbeddedRuntime:
+    """Own and start one local llama.cpp server only when it is needed.
+
+    ``downloader`` may be replaced for tests.  Its signature is
+    ``downloader(url, destination, expected_sha256, progress=progress)``.
+    ``extractor(archive, destination_dir)``, ``probe(endpoint)``,
+    ``process_factory(argv, **kwargs)``, ``port_finder(preferred_ports)`` and
+    ``provider_factory(config)`` can also be injected.
+    """
+
+    def __init__(
+        self,
+        root: Path,
+        profile: Any = None,
+        app_root: Optional[Path] = None,
+        config: Optional[Config] = None,
+        *,
+        downloader: Optional[Callable[..., Any]] = None,
+        extractor: Optional[Callable[[Path, Path], Any]] = None,
+        probe: Optional[Callable[[str], Any]] = None,
+        process_factory: Optional[Callable[..., Any]] = None,
+        port_finder: Optional[Callable[[Sequence[int]], int]] = None,
+        provider_factory: Optional[Callable[[Config], Any]] = None,
+        which: Optional[Callable[[str], Optional[str]]] = None,
+        clock: Callable[[], float] = time.time,
+        sleep: Callable[[float], None] = time.sleep,
+        rss_sampler: Optional[Callable[[Any], Optional[int]]] = None,
+        disk_free_sampler: Optional[Callable[[], Optional[float]]] = None,
+        disk_used_sampler: Optional[Callable[[], Optional[float]]] = None,
+        battery_sampler: Optional[Callable[[], Optional[float]]] = None,
+        thermal_sampler: Optional[Callable[[], Optional[float]]] = None,
+        guard_interval: float = DEFAULT_GUARD_INTERVAL_SECONDS,
+        guard_enabled: bool = True,
+        guard_clock: Callable[[], float] = time.time,
+    ) -> None:
+        self.root = Path(root).expanduser()
+        self.profile = profile
+        if app_root is None:
+            override = os.environ.get("OFFGRID_COMMAND_APP_ROOT", "").strip()
+            if override:
+                app_root = Path(override).expanduser()
+            else:
+                candidate = Path(__file__).resolve().parent.parent
+                if (candidate / "OffGrid.sh").is_file() and os.access(candidate, os.W_OK):
+                    app_root = candidate
+                else:
+                    app_root = self.root / STATE_DIRECTORY / "runtime-root"
+        self.app_root = Path(app_root).expanduser()
+        self.models_dir = self.app_root / "models"
+        self.private_models_dir = self.root / STATE_DIRECTORY / "models"
+        self.runtime_dir = self.app_root / "runtime" / "llama"
+        self.downloads_dir = self.app_root / ".downloads"
+        self.state_dir = self.root / STATE_DIRECTORY
+        self.log_path = self.state_dir / LOG_FILENAME
+        self.config = config or Config(workspace=str(self.root))
+        self.downloader = downloader
+        self.extractor = extractor
+        self.probe = probe
+        self.process_factory = process_factory or subprocess.Popen
+        self.port_finder = port_finder
+        self.provider_factory = provider_factory
+        self.which = which or shutil.which
+        self.clock = clock or time.time
+        self.sleep = sleep or time.sleep
+        self._rss_sampler = rss_sampler
+        self._disk_free_sampler = disk_free_sampler
+        self._disk_used_sampler = disk_used_sampler
+        self._battery_sampler = battery_sampler
+        self._thermal_sampler = thermal_sampler
+        try:
+            interval = float(guard_interval)
+        except (TypeError, ValueError):
+            interval = DEFAULT_GUARD_INTERVAL_SECONDS
+        self._guard_interval = max(0.01, interval)
+        self._guard_enabled = bool(guard_enabled)
+        self._guard_clock = guard_clock or time.time
+        self._lock = threading.RLock()
+        self._child: Any = None
+        self._log_handle: Any = None
+        self._endpoint = ""
+        self._owned = False
+        self._starting = False
+        self._selected_key = ""
+        self._last_error = ""
+        self._guard: Optional[ResourceGuard] = None
+        self._guard_generation = 0
+        self._guard_breach: Optional[Dict[str, Any]] = None
+
+    def _check_link_ancestors(self, path: Path, stop: Path) -> None:
+        linked = find_link_in_path(path, stop, include_stop=True)
+        if linked is not None:
+            raise EmbeddedRuntimeError(
+                "the local AI path is a link or junction; remove it first: "
+                f"{linked}"
+            )
+
+    # ------------------------------------------------------------------
+    # profile limits
+    # ------------------------------------------------------------------
+    def _profile_data(self) -> Any:
+        if self.profile is not None:
+            return self.profile
+        path = self.state_dir / "profile.json"
+        try:
+            if is_link_like(path) or not path.is_file():
+                return None
+            data = json.loads(path.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else None
+        except (OSError, ValueError):
+            return None
+
+    def _limits(self) -> Dict[str, Any]:
+        limits = dict(DEFAULT_LIMITS)
+        source = self._profile_data()
+        raw: Any = None
+        if isinstance(source, dict):
+            raw = source.get("limits") if isinstance(source.get("limits"), dict) else source
+        elif source is not None:
+            method = getattr(source, "limits", None)
+            if callable(method):
+                try:
+                    raw = method()
+                except Exception:
+                    raw = None
+        if isinstance(raw, dict):
+            for key in DEFAULT_LIMITS:
+                if key not in raw:
+                    continue
+                value = raw[key]
+                if key in ("allow_gpu", "on_demand_model"):
+                    limits[key] = _boolean(value)
+                elif key in ("ram_limit_gb", "disk_limit_gb", "vram_limit_gb", "model_gb_max"):
+                    if value is None or value == "":
+                        limits[key] = None if key != "vram_limit_gb" else 0.0
+                    else:
+                        number = _number(value)
+                        if number is not None and number >= 0:
+                            limits[key] = number
+                elif key == "cpu_threads":
+                    number = _number(value)
+                    if number is not None and number >= 1:
+                        limits[key] = int(number)
+        return limits
+
+    def _check_fit_reasons(
+        self,
+        *,
+        required_ram_gb: float,
+        required_disk_gb: float,
+        required_vram_gb: float = 0.0,
+        model_gb: Optional[float] = None,
+    ) -> List[str]:
+        model_size = required_disk_gb if model_gb is None else model_gb
+        source = self._profile_data()
+        if source is not None and not isinstance(source, dict):
+            checker = getattr(source, "check_fit", None)
+            if callable(checker):
+                try:
+                    result = checker(
+                        required_ram_gb,
+                        required_disk_gb,
+                        required_vram_gb=required_vram_gb,
+                        model_gb=model_size,
+                    )
+                except Exception as exc:
+                    raise EmbeddedRuntimeError(
+                        f"the system limits could not be checked: {exc}"
+                    ) from None
+                if isinstance(result, dict):
+                    reasons = result.get("reasons")
+                    if result.get("ok") is True:
+                        return []
+                    if isinstance(reasons, list):
+                        return [str(item) for item in reasons if str(item).strip()]
+                    if isinstance(reasons, str) and reasons.strip():
+                        return [reasons.strip()]
+                    return ["the model does not fit the saved system limits"]
+        limits = self._limits()
+        reasons: List[str] = []
+        maximum = _number(limits.get("model_gb_max"))
+        if maximum is not None and model_size > maximum + 1e-9:
+            reasons.append(
+                f"model needs {model_size:g} GB, above the {maximum:g} GB model limit"
+            )
+        ram = _number(limits.get("ram_limit_gb"))
+        if ram is not None and required_ram_gb > ram + 1e-9:
+            reasons.append(
+                f"model needs {required_ram_gb:g} GB RAM, above the {ram:g} GB RAM limit"
+            )
+        disk = _number(limits.get("disk_limit_gb"))
+        if disk is not None and required_disk_gb > disk + 1e-9:
+            reasons.append(
+                f"model needs {required_disk_gb:g} GB disk, above the {disk:g} GB disk limit"
+            )
+        vram = _number(limits.get("vram_limit_gb"))
+        if (
+            _boolean(limits.get("allow_gpu"))
+            and vram is not None
+            and vram > 0
+            and required_vram_gb > vram + 1e-9
+        ):
+            reasons.append(
+                f"model needs {required_vram_gb:g} GB VRAM, above the {vram:g} GB graphics limit"
+            )
+        return reasons
+
+    def _enforce_spec_fit(self, key: str, spec: Dict[str, Any]) -> None:
+        reasons = self._check_fit_reasons(
+            required_ram_gb=_required_ram_gb(spec),
+            required_disk_gb=_model_gb(spec),
+            required_vram_gb=_model_vram_gb(spec),
+            model_gb=_model_gb(spec),
+        )
+        if reasons:
+            raise EmbeddedRuntimeError(
+                f"model '{key}' does not fit your system limits: " + "; ".join(reasons)
+            )
+
+    def _enforce_custom_model_fit(self, path: Path) -> None:
+        try:
+            size_gb = max(0.0, path.stat().st_size / (1024 ** 3))
+        except OSError as exc:
+            raise EmbeddedRuntimeError(f"could not read the local model: {exc}") from None
+        reasons = self._check_fit_reasons(
+            required_ram_gb=round(max(1.0, size_gb * 1.5), 2),
+            required_disk_gb=round(size_gb, 3),
+            required_vram_gb=0.0,
+            model_gb=round(size_gb, 3),
+        )
+        if reasons:
+            raise EmbeddedRuntimeError(
+                "the local model does not fit your system limits: " + "; ".join(reasons)
+            )
+
+    def _cpu_capacity(self) -> int:
+        source = self._profile_data()
+        measured: Any = None
+        if isinstance(source, dict):
+            measured = source.get("measured")
+        elif source is not None:
+            method = getattr(source, "measured", None)
+            if callable(method):
+                try:
+                    measured = method()
+                except Exception:
+                    measured = None
+        if isinstance(measured, dict):
+            value = _number(measured.get("cpu_count"))
+            if value is not None and value >= 1:
+                return max(1, int(value))
+        return max(1, int(os.cpu_count() or 1))
+
+    def _threads(self, limits: Dict[str, Any]) -> int:
+        capacity = self._cpu_capacity()
+        value = _number(limits.get("cpu_threads"))
+        if value is None or value < 1:
+            value = float(max(1, min(4, capacity)))
+        return max(1, min(capacity, int(value)))
+
+    def _disk_anchor(self) -> Path:
+        candidate = self.app_root
+        while not candidate.exists() and candidate != candidate.parent:
+            candidate = candidate.parent
+        return candidate
+
+    def _free_disk_gb(self) -> Optional[float]:
+        try:
+            usage = shutil.disk_usage(self._disk_anchor())
+            return max(0.0, float(usage.free) / (1024 ** 3))
+        except OSError:
+            return None
+
+    # ------------------------------------------------------------------
+    # live resource guard
+    # ------------------------------------------------------------------
+    def _guard_roots(self) -> List[Path]:
+        return [
+            self.models_dir,
+            self.runtime_dir,
+            self.downloads_dir,
+            self.state_dir,
+        ]
+
+    def _guard_pid(self) -> Optional[int]:
+        child = self._child
+        if child is None:
+            return None
+        try:
+            if child.poll() is not None:
+                return None
+        except Exception:
+            pass
+        pid = getattr(child, "pid", None)
+        if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+            return None
+        return pid
+
+    def _on_guard_breach(self, generation: int, report: Dict[str, Any]) -> None:
+        with self._lock:
+            if generation != self._guard_generation:
+                return
+            self._guard_breach = copy.deepcopy(report)
+            if self._child is not None:
+                self._terminate_child_locked()
+            self._endpoint = ""
+            self._owned = False
+            self._starting = False
+            message = str(report.get("message") or "a saved system limit was crossed").strip()
+            self._last_error = "the safety guard stopped the local model. " + message
+
+    def _build_guard_locked(self, key: str) -> ResourceGuard:
+        limits = self._limits()
+        spec = MODELS.get(key) if key in MODELS else {}
+        model_label = _model_label(key, spec) if spec else ""
+        if not model_label:
+            model_path = self._model_path(key)
+            model_label = model_path.name if model_path is not None else ""
+        generation = self._guard_generation
+        return ResourceGuard(
+            ram_limit_gb=limits.get("ram_limit_gb"),
+            disk_limit_gb=limits.get("disk_limit_gb"),
+            pid_getter=self._guard_pid,
+            on_breach=lambda report, gen=generation: self._on_guard_breach(gen, report),
+            used_roots=self._guard_roots(),
+            free_disk_path=self._disk_anchor(),
+            event_log_path=self.state_dir / GUARD_EVENTS_FILENAME,
+            interval=self._guard_interval,
+            rss_sampler=self._rss_sampler,
+            free_disk_sampler=self._disk_free_sampler,
+            disk_used_sampler=self._disk_used_sampler,
+            battery_sampler=self._battery_sampler,
+            thermal_sampler=self._thermal_sampler,
+            clock=self._guard_clock,
+            model=model_label,
+        )
+
+    def _guard_status_locked(self) -> Dict[str, Any]:
+        if not self._guard_enabled:
+            return disabled_guard_status()
+        guard = self._guard
+        if guard is not None:
+            try:
+                status = guard.status()
+            except Exception as exc:  # noqa: BLE001 - status must stay available
+                status = disabled_guard_status()
+                status["enabled"] = True
+                status["state"] = "error"
+                status["log_error"] = str(exc)[:200]
+            if not status.get("breach") and self._guard_breach:
+                status["breach"] = copy.deepcopy(self._guard_breach)
+            return status
+        limits = self._limits()
+        return {
+            "enabled": True,
+            "state": "idle",
+            "interval_seconds": round(self._guard_interval, 3),
+            "limits": {
+                "ram_limit_gb": limits.get("ram_limit_gb"),
+                "disk_limit_gb": limits.get("disk_limit_gb"),
+            },
+            "metrics": {},
+            "breach": copy.deepcopy(self._guard_breach),
+            "event_log": str(self.state_dir / GUARD_EVENTS_FILENAME),
+            "log_error": "",
+            "callback_error": "",
+            "thread_alive": False,
+        }
+
+    def select_model(self, model_key: str) -> Dict[str, Any]:
+        """Choose a catalog model for the next start or proof run."""
+        key = str(model_key or "").strip().lower()
+        if key not in MODELS:
+            raise EmbeddedRuntimeError(
+                f"unknown local model '{key}'; choose one of: {', '.join(self._catalog_keys())}"
+            )
+        with self._lock:
+            self._selected_key = key
+            return self._status_locked()
+
+    def _enforce_free_disk(self, required_gb: float) -> None:
+        if required_gb <= 0:
+            return
+        free = self._free_disk_gb()
+        if free is None:
+            return
+        needed = required_gb + DISK_RESERVE_GB
+        if free + 1e-9 < needed:
+            raise EmbeddedRuntimeError(
+                f"not enough free disk space: need {needed:g} GB "
+                f"({required_gb:g} GB plus {DISK_RESERVE_GB:g} GB reserve), "
+                f"but only {free:g} GB is free"
+            )
+
+    # ------------------------------------------------------------------
+    # runtime/model integrity manifests
+    # ------------------------------------------------------------------
+    def _runtime_manifest_path(self) -> Path:
+        return self.runtime_dir / RUNTIME_FINGERPRINT_NAME
+
+    def _model_manifest_path(self) -> Path:
+        return self.state_dir / MODEL_MANIFEST_NAME
+
+    def _verify_runtime(self, binary: Path) -> Dict[str, Any]:
+        """Verify the complete runtime tree when an install manifest exists.
+
+        Manually supplied runtime binaries without a manifest stay usable, but
+        any runtime installed by this module carries a manifest with every
+        file's SHA-256 (binary, DLLs and shared libraries).  A missing or
+        modified dependency is refused instead of failing later with a cryptic
+        loader error.
+        """
+        if is_link_like(self.runtime_dir):
+            raise EmbeddedRuntimeError(
+                "the local AI runtime folder is a link or junction; remove it before starting"
+            )
+        manifest = self._runtime_manifest_path()
+        if is_link_like(manifest):
+            raise EmbeddedRuntimeError(
+                "the local AI runtime manifest is a symbolic link; provision the runtime again"
+            )
+        if not manifest.exists():
+            return {"verified": False, "files": 0}
+        if not manifest.is_file():
+            raise EmbeddedRuntimeError(
+                "the local AI runtime manifest is not a regular file; provision the runtime again"
+            )
+        try:
+            payload = json.loads(manifest.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise EmbeddedRuntimeError(
+                f"the local AI runtime manifest is damaged: {exc}; provision the runtime again"
+            ) from None
+        if not isinstance(payload, dict):
+            raise EmbeddedRuntimeError(
+                "the local AI runtime manifest is damaged; provision the runtime again"
+            )
+        if payload.get("schema") != RUNTIME_FINGERPRINT_SCHEMA:
+            raise EmbeddedRuntimeError(
+                "the local AI runtime manifest has an unsupported version; provision the runtime again"
+            )
+        expected_platform = _platform_string()
+        if payload.get("platform") != expected_platform:
+            raise EmbeddedRuntimeError(
+                "the local AI runtime was installed for another platform; provision the runtime again"
+            )
+        if not isinstance(payload.get("version"), str) or not payload["version"].strip():
+            raise EmbeddedRuntimeError(
+                "the local AI runtime manifest has no version; provision the runtime again"
+            )
+        if not isinstance(payload.get("archive_sha256"), str):
+            raise EmbeddedRuntimeError(
+                "the local AI runtime manifest has no archive checksum; provision the runtime again"
+            )
+        if is_link_like(binary):
+            raise EmbeddedRuntimeError(
+                "the local AI runtime binary is a symbolic link; provision the runtime again"
+            )
+        root = self.runtime_dir.resolve()
+        try:
+            binary_resolved = binary.resolve(strict=True)
+            binary_rel = binary_resolved.relative_to(root).as_posix()
+        except (OSError, RuntimeError, ValueError):
+            raise EmbeddedRuntimeError(
+                "the local AI runtime binary is outside the managed runtime folder; "
+                "provision the runtime again or use a manual runtime without a manifest"
+            ) from None
+        if binary_rel:
+            try:
+                if _sha256_file(binary_resolved) != str(payload.get("binary_sha256") or "").lower():
+                    raise EmbeddedRuntimeError(
+                        "the local AI runtime binary was changed or is incomplete; provision the runtime again"
+                    )
+            except OSError as exc:
+                raise EmbeddedRuntimeError(
+                    f"could not verify the local AI runtime binary: {exc}"
+                ) from None
+            files = payload.get("files")
+            if files is None:
+                return {"verified": True, "files": 0}
+            if not isinstance(files, dict) or not files:
+                raise EmbeddedRuntimeError(
+                    "the local AI runtime manifest has no file list; provision the runtime again"
+                )
+            if len(files) > RUNTIME_FILE_LIMIT:
+                raise EmbeddedRuntimeError(
+                    "the local AI runtime manifest lists too many files; provision the runtime again"
+                )
+            for raw_rel, expected_hash in sorted(files.items()):
+                rel = _safe_relative(raw_rel)
+                if rel is None or rel == RUNTIME_FINGERPRINT_NAME:
+                    raise EmbeddedRuntimeError(
+                        "the local AI runtime manifest contains an unsafe path; provision the runtime again"
+                    )
+                if not isinstance(expected_hash, str) or not re.fullmatch(
+                    r"[0-9a-f]{64}", expected_hash.lower()
+                ):
+                    raise EmbeddedRuntimeError(
+                        "the local AI runtime manifest has an invalid checksum; provision the runtime again"
+                    )
+                target = self.runtime_dir.joinpath(*PurePosixPath(rel).parts)
+                if is_link_like(target) or not target.is_file():
+                    raise EmbeddedRuntimeError(
+                        f"the local AI runtime is incomplete (missing {rel}); "
+                        "provision the runtime again with explicit permission"
+                    )
+                try:
+                    actual = _sha256_file(target)
+                except OSError as exc:
+                    raise EmbeddedRuntimeError(
+                        f"could not verify the local AI runtime file {rel}: {exc}"
+                    ) from None
+                if actual != expected_hash.lower():
+                    raise EmbeddedRuntimeError(
+                        f"the local AI runtime file {rel} was changed or is incomplete; "
+                        "provision the runtime again with explicit permission"
+                    )
+            if binary_rel not in {_safe_relative(key) for key in files}:
+                raise EmbeddedRuntimeError(
+                    "the local AI runtime manifest does not list its server binary; "
+                    "provision the runtime again"
+                )
+            return {"verified": True, "files": len(files)}
+        return {"verified": False, "files": 0}
+
+    def _quick_runtime_integrity(self, binary: Optional[Path]) -> Tuple[str, str]:
+        """Cheap status-only view of the runtime manifest (no file hashing)."""
+        if binary is None:
+            return "missing", "the llama.cpp runtime is not installed"
+        if is_link_like(self.runtime_dir):
+            return "invalid", "the runtime folder is a link or junction"
+        manifest = self._runtime_manifest_path()
+        if is_link_like(manifest):
+            return "invalid", "the runtime manifest is a symbolic link"
+        if not manifest.exists():
+            return "unmanaged", "manually supplied runtime (no install manifest)"
+        if not manifest.is_file():
+            return "invalid", "the runtime manifest is not a regular file"
+        try:
+            payload = json.loads(manifest.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return "invalid", "the runtime manifest is damaged"
+        if (
+            not isinstance(payload, dict)
+            or payload.get("schema") != RUNTIME_FINGERPRINT_SCHEMA
+            or payload.get("platform") != _platform_string()
+        ):
+            return "invalid", "the runtime manifest does not match this computer"
+        files = payload.get("files")
+        if isinstance(files, dict):
+            if len(files) > RUNTIME_FILE_LIMIT:
+                return "invalid", "the runtime manifest lists too many files"
+            root = self.runtime_dir.resolve()
+            try:
+                binary_rel = binary.resolve(strict=True).relative_to(root).as_posix()
+            except (OSError, RuntimeError, ValueError):
+                binary_rel = ""
+            if not binary_rel:
+                return "unmanaged", "runtime binary is outside the managed runtime folder"
+            for raw_rel, expected_hash in files.items():
+                rel = _safe_relative(raw_rel)
+                if rel is None or not isinstance(expected_hash, str):
+                    return "invalid", "the runtime manifest has an unsafe entry"
+                target = self.runtime_dir.joinpath(*PurePosixPath(rel).parts)
+                if is_link_like(target) or not target.is_file():
+                    return "incomplete", f"the runtime file is missing: {rel}"
+            if binary_rel not in {_safe_relative(key) for key in files}:
+                return "incomplete", "the runtime binary is not listed in the manifest"
+            return "recorded", "runtime files are present and will be verified before start"
+        return "recorded", "runtime manifest is present"
+
+    def _validate_extracted_tree(self, root: Path) -> None:
+        if is_link_like(root):
+            raise EmbeddedRuntimeError("the runtime extract folder is a symbolic link")
+        count = 0
+        for current, dirnames, filenames in os.walk(root, followlinks=False):
+            base = Path(current)
+            for name in list(dirnames):
+                candidate = base / name
+                if is_link_like(candidate):
+                    raise EmbeddedRuntimeError(
+                        f"refusing symbolic link in the runtime archive: {candidate.relative_to(root)}"
+                    )
+            for name in filenames:
+                candidate = base / name
+                if is_link_like(candidate):
+                    raise EmbeddedRuntimeError(
+                        f"refusing symbolic link in the runtime archive: {candidate.relative_to(root)}"
+                    )
+                if candidate.suffix.lower() in SUSPICIOUS_RUNTIME_SUFFIXES:
+                    raise EmbeddedRuntimeError(
+                        "refusing a script or installer file in the runtime archive: "
+                        f"{candidate.relative_to(root)}"
+                    )
+                try:
+                    mode = candidate.lstat().st_mode
+                except OSError as exc:
+                    raise EmbeddedRuntimeError(
+                        f"could not inspect the extracted runtime: {exc}"
+                    ) from None
+                if not candidate.is_file() or not (mode & 0o170000) == 0o100000:
+                    raise EmbeddedRuntimeError(
+                        f"refusing special file in the runtime archive: {candidate.relative_to(root)}"
+                    )
+                count += 1
+                if count > RUNTIME_FILE_LIMIT:
+                    raise EmbeddedRuntimeError(
+                        "the runtime archive contains too many files; refusing to install it"
+                    )
+        if count == 0:
+            raise EmbeddedRuntimeError("the runtime archive was empty")
+
+    def _resolve_staged_binary(self, root: Path) -> Optional[Path]:
+        for name in RUNTIME_NAMES:
+            direct = root / name
+            if direct.is_file() and not is_link_like(direct):
+                return direct
+        for name in RUNTIME_NAMES:
+            for found in sorted(root.rglob(name)):
+                if found.is_file() and not is_link_like(found):
+                    return found
+        return None
+
+    def _write_runtime_manifest(
+        self,
+        root: Path,
+        binary: Path,
+        *,
+        archive_sha256: str,
+        archive_name: str = "",
+    ) -> Path:
+        manifest = root / RUNTIME_FINGERPRINT_NAME
+        if is_link_like(manifest) or manifest.is_file():
+            manifest.unlink()
+        files: Dict[str, str] = {}
+        for path in sorted(root.rglob("*")):
+            if is_link_like(path):
+                raise EmbeddedRuntimeError(
+                    "refusing a link or junction in the runtime archive"
+                )
+            if not path.is_file():
+                continue
+            rel = path.relative_to(root).as_posix()
+            if rel == RUNTIME_FINGERPRINT_NAME:
+                continue
+            files[rel] = _sha256_file(path)
+        if not files:
+            raise EmbeddedRuntimeError("the runtime archive had no usable files")
+        binary_rel = binary.relative_to(root).as_posix()
+        if binary_rel not in files:
+            raise EmbeddedRuntimeError("the runtime binary could not be recorded")
+        payload = {
+            "schema": RUNTIME_FINGERPRINT_SCHEMA,
+            "platform": _platform_string(),
+            "version": _pinned_runtime_version(),
+            "archive_sha256": str(archive_sha256 or ""),
+            "archive_name": str(archive_name or ""),
+            "binary": binary_rel,
+            "binary_sha256": files[binary_rel],
+            "files": files,
+        }
+        write_private_text(
+            manifest,
+            json.dumps(payload, sort_keys=True, indent=2, ensure_ascii=False) + "\n",
+        )
+        harden_file(manifest)
+        return manifest
+
+    def _load_model_manifest(self) -> Dict[str, Any]:
+        path = self._model_manifest_path()
+        if (
+            is_link_like(self.state_dir.parent)
+            or is_link_like(self.state_dir)
+            or is_link_like(path)
+        ):
+            raise EmbeddedRuntimeError(
+                "the local model manifest path uses a link or junction; provision the model again"
+            )
+        if not path.exists():
+            return {}
+        if not path.is_file():
+            raise EmbeddedRuntimeError(
+                "the local model manifest is not a regular file; provision the model again"
+            )
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise EmbeddedRuntimeError(
+                f"the local model manifest is damaged: {exc}; provision the model again"
+            ) from None
+        if not isinstance(data, dict):
+            raise EmbeddedRuntimeError(
+                "the local model manifest is damaged; provision the model again"
+            )
+        return data
+
+    def _record_model_manifest(
+        self, filename: str, sha256: str, size: int, key: str = ""
+    ) -> None:
+        ensure_private_dir(self.state_dir)
+        manifest = self._load_model_manifest()
+        manifest[filename] = {
+            "sha256": sha256.lower(),
+            "size": int(size),
+            "key": key,
+        }
+        path = self._model_manifest_path()
+        write_private_text(
+            path,
+            json.dumps(manifest, sort_keys=True, indent=2, ensure_ascii=False) + "\n",
+        )
+        harden_file(path)
+
+    def _verify_model_file(self, path: Path) -> None:
+        manifest = self._load_model_manifest()
+        entry = manifest.get(path.name)
+        recorded_size: Optional[int] = None
+        if entry is not None:
+            if not isinstance(entry, dict):
+                raise EmbeddedRuntimeError(
+                    "the local model record is damaged; provision the model again"
+                )
+            expected = str(entry.get("sha256") or "").lower()
+            size_value = entry.get("size")
+            if isinstance(size_value, int) and size_value >= 0:
+                recorded_size = size_value
+        else:
+            spec: Optional[Dict[str, Any]] = None
+            for catalog_key in self._catalog_keys():
+                candidate = MODELS.get(catalog_key) or {}
+                if str(candidate.get("file") or "") == path.name:
+                    spec = candidate
+                    break
+            if spec is None:
+                return
+            expected = str(spec.get("sha256") or "").strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{64}", expected):
+            raise EmbeddedRuntimeError(
+                "the local model record has no valid checksum; provision the model again"
+            )
+        try:
+            if is_link_like(path) or not path.is_file():
+                raise OSError("not a regular file")
+            actual_size = path.stat().st_size
+            if recorded_size is not None and actual_size != recorded_size:
+                raise EmbeddedRuntimeError(
+                    "the local model file size changed; provision the model again with explicit permission"
+                )
+            actual = _sha256_file(path)
+        except OSError as exc:
+            raise EmbeddedRuntimeError(
+                f"could not verify the local model file: {exc}"
+            ) from None
+        if actual != expected:
+            raise EmbeddedRuntimeError(
+                "the local model file was changed or is incomplete (SHA-256 mismatch); "
+                "provision the model again with explicit permission"
+            )
+
+    # ------------------------------------------------------------------
+    # files and discovery (read-only)
+    # ------------------------------------------------------------------
+    def _runtime_binary(self) -> Optional[Path]:
+        override = os.environ.get("OFFGRID_COMMAND_RUNTIME_BINARY", "").strip()
+        if override:
+            candidate = Path(override).expanduser()
+            if is_link_like(candidate):
+                return None
+            return candidate if candidate.is_file() else None
+        try:
+            if os.environ.get("TERMUX_VERSION") or "com.termux" in os.environ.get(
+                "PREFIX", ""
+            ):
+                found = self.which("llama-server")
+                if found:
+                    candidate = Path(found)
+                    if is_link_like(candidate):
+                        return None
+                    path = candidate.resolve()
+                    if path.is_file():
+                        return path
+        except Exception:
+            pass
+        for name in RUNTIME_NAMES:
+            direct = self.runtime_dir / name
+            if direct.is_file() and not is_link_like(direct):
+                return direct
+        try:
+            if self.runtime_dir.is_dir() and not is_link_like(self.runtime_dir):
+                for name in RUNTIME_NAMES:
+                    for found in sorted(self.runtime_dir.rglob(name)):
+                        if found.is_file() and not is_link_like(found):
+                            return found
+        except OSError:
+            pass
+        return None
+
+    def _catalog_keys(self) -> List[str]:
+        keys = list(MODELS.keys())
+        ordered = [key for key in PREFERRED_MODEL_ORDER if key in keys]
+        ordered.extend(key for key in keys if key not in ordered)
+        return ordered
+
+    def _detect_model_key(self) -> str:
+        explicit = str(os.environ.get("OFFGRID_COMMAND_MODEL", "") or "").strip()
+        if explicit and explicit in MODELS:
+            filename = str(MODELS[explicit].get("file") or "")
+            for directory in (self.models_dir, self.private_models_dir):
+                candidate = directory / filename
+                if candidate.is_file() and not is_link_like(candidate):
+                    return explicit
+            return explicit
+        for key in self._catalog_keys():
+            spec = MODELS.get(key) or {}
+            filename = str(spec.get("file") or "")
+            if not filename:
+                continue
+            for directory in (self.models_dir, self.private_models_dir):
+                candidate = directory / filename
+                if candidate.is_file() and not is_link_like(candidate):
+                    return key
+        return ""
+
+    def _model_path(self, key: str) -> Optional[Path]:
+        if key and key in MODELS:
+            spec = MODELS[key]
+            filename = str(spec.get("file") or "")
+            if not filename:
+                return None
+            for directory in (self.models_dir, self.private_models_dir):
+                candidate = directory / filename
+                if candidate.is_file() and not is_link_like(candidate):
+                    return candidate
+            return None
+        for directory in (self.models_dir, self.private_models_dir):
+            try:
+                models = sorted(
+                    path
+                    for path in directory.glob("*.gguf")
+                    if path.is_file() and not is_link_like(path)
+                )
+            except OSError:
+                continue
+            if models:
+                return models[0]
+        return None
+
+    def _limits_for_status(self) -> Dict[str, Any]:
+        return self._limits()
+
+    def _model_catalog(self, limits: Dict[str, Any]) -> List[Dict[str, Any]]:
+        rows: List[Dict[str, Any]] = []
+        for key in self._catalog_keys():
+            spec = MODELS.get(key) or {}
+            size = _model_gb(spec)
+            ram = _required_ram_gb(spec)
+            reasons: List[str] = []
+            maximum = _number(limits.get("model_gb_max"))
+            if maximum is not None and size > maximum + 1e-9:
+                reasons.append(f"above {maximum:g} GB model limit")
+            ram_limit = _number(limits.get("ram_limit_gb"))
+            if ram_limit is not None and ram > ram_limit + 1e-9:
+                reasons.append(f"needs {ram:g} GB RAM, above limit")
+            disk_limit = _number(limits.get("disk_limit_gb"))
+            if disk_limit is not None and size > disk_limit + 1e-9:
+                reasons.append(f"above {disk_limit:g} GB disk limit")
+            filename = str(spec.get("file") or "")
+            provisioned = False
+            if filename:
+                for directory in (self.models_dir, self.private_models_dir):
+                    candidate = directory / filename
+                    try:
+                        if candidate.is_file() and not is_link_like(candidate):
+                            provisioned = True
+                            break
+                    except OSError:
+                        continue
+            rows.append(
+                {
+                    "key": key,
+                    "label": _model_label(key, spec),
+                    "file": filename,
+                    "gb": size,
+                    "ram": str(spec.get("ram") or ""),
+                    "ram_gb": ram,
+                    "note": str(spec.get("note") or ""),
+                    "provisioned": provisioned,
+                    "fits_limits": not reasons,
+                    "limit_reasons": reasons,
+                }
+            )
+        return rows
+
+    # ------------------------------------------------------------------
+    # status
+    # ------------------------------------------------------------------
+    def status(self) -> Dict[str, Any]:
+        with self._lock:
+            return self._status_locked()
+
+    def _status_locked(self) -> Dict[str, Any]:
+        limits = self._limits_for_status()
+        binary = self._runtime_binary()
+        key = self._selected_key or self._detect_model_key()
+        model_path = self._model_path(key)
+        if model_path is not None and key not in MODELS:
+            key = ""
+        running = False
+        endpoint = ""
+        owned = False
+        child_running = False
+        if self._child is not None:
+            try:
+                child_running = self._child.poll() is None
+            except Exception:
+                child_running = True
+            if not child_running:
+                self._child = None
+                self._owned = False
+                self._endpoint = ""
+        if self._endpoint and (self._child is None or child_running):
+            if self._probe_safe(self._endpoint):
+                running = True
+                endpoint = self._endpoint
+                owned = self._owned
+        if running:
+            state = "running"
+        elif self._starting:
+            state = "starting"
+        elif self._last_error:
+            state = "error"
+        elif binary is None or model_path is None:
+            state = "not_provisioned"
+        else:
+            state = "stopped"
+        if state == "running":
+            message = "the local model is running on this computer"
+        elif state == "starting":
+            message = "the local model is starting"
+        elif state == "error":
+            message = self._last_error or "the local model could not start"
+        elif state == "not_provisioned":
+            missing = []
+            if binary is None:
+                missing.append("llama.cpp runtime")
+            if model_path is None:
+                missing.append("local GGUF model")
+            message = (
+                "Missing " + " and ".join(missing) + ". "
+                "Nothing is downloaded by itself; provision the local model explicitly."
+            )
+        else:
+            message = "the local model is ready and will start only when needed"
+        spec = MODELS.get(key) if key in MODELS else {}
+        filename = str(spec.get("file") or "") if spec else (model_path.name if model_path else "")
+        integrity, integrity_detail = self._quick_runtime_integrity(binary)
+        if (
+            state not in ("running", "starting")
+            and integrity in ("invalid", "incomplete")
+        ):
+            state = "error"
+            message = integrity_detail
+        gpu_supported = False
+        gpu_requested = bool(_boolean(limits.get("allow_gpu"))) and (
+            (_number(limits.get("vram_limit_gb")) or 0.0) > 0
+        )
+        gpu_enabled = bool(gpu_supported and gpu_requested)
+        on_demand = _boolean(limits.get("on_demand_model", True))
+        effective = {
+            "cpu_threads": self._threads(limits),
+            "context": self._context_size(),
+            "gpu_supported": gpu_supported,
+            "gpu_enabled": gpu_enabled,
+            "gpu_requested": gpu_requested,
+            "on_demand_model": on_demand,
+            "ram_limit_gb": limits.get("ram_limit_gb"),
+            "disk_limit_gb": limits.get("disk_limit_gb"),
+            "vram_limit_gb": limits.get("vram_limit_gb"),
+        }
+        return {
+            "state": state,
+            "runtime_found": binary is not None,
+            "runtime_integrity": integrity,
+            "runtime_detail": integrity_detail,
+            "model_found": model_path is not None,
+            "model": model_path.name if model_path is not None else filename,
+            "model_key": key,
+            "model_file": filename,
+            "model_label": _model_label(key, spec) if spec else (model_path.name if model_path else ""),
+            "models": self._model_catalog(limits),
+            "endpoint": endpoint,
+            "owned": owned,
+            "on_demand": on_demand,
+            "gpu_supported": gpu_supported,
+            "gpu_enabled": gpu_enabled,
+            "gpu_note": GPU_NOTE,
+            "effective_limits": effective,
+            "limits": dict(limits),
+            "message": message,
+            "needs_provision": (
+                binary is None
+                or model_path is None
+                or integrity in ("invalid", "incomplete")
+            ),
+            "log": str(self.log_path),
+            "guard": self._guard_status_locked(),
+        }
+
+    def _probe_safe(self, endpoint: str) -> bool:
+        try:
+            if self.probe is not None:
+                return bool(self.probe(endpoint))
+            url = endpoint.rstrip("/") + "/models"
+            request = urllib.request.Request(url, method="GET")
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with opener.open(request, timeout=1.5) as response:
+                if int(getattr(response, "status", 200)) != 200:
+                    return False
+                raw = response.read(1024 * 1024 + 1)
+            if len(raw) > 1024 * 1024:
+                return False
+            data = json.loads(raw.decode("utf-8", errors="replace"))
+            return isinstance(data, (dict, list))
+        except Exception:
+            return False
+
+    # ------------------------------------------------------------------
+    # provisioning (explicit download only)
+    # ------------------------------------------------------------------
+    def _default_downloader(
+        self,
+        url: str,
+        destination: Path,
+        expected_sha256: str,
+        progress: Optional[Callable[[int, Optional[int]], None]] = None,
+    ) -> Path:
+        from .downloads import download
+
+        return download(
+            url,
+            destination,
+            expected_sha256,
+            progress=progress,
+        )
+
+    def _call_downloader(
+        self,
+        url: str,
+        destination: Path,
+        expected_sha256: str,
+        progress: Optional[Callable[[int, Optional[int]], None]] = None,
+    ) -> None:
+        downloader = self.downloader or self._default_downloader
+        accepts_progress = True
+        try:
+            parameters = inspect.signature(downloader).parameters.values()
+        except (TypeError, ValueError):
+            parameters = ()
+        else:
+            accepts_progress = any(
+                parameter.kind == inspect.Parameter.VAR_KEYWORD
+                or (
+                    parameter.name == "progress"
+                    and parameter.kind
+                    in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+                )
+                for parameter in parameters
+            )
+        if accepts_progress:
+            downloader(url, destination, expected_sha256, progress=progress)
+        else:
+            downloader(url, destination, expected_sha256)
+
+    def _runtime_asset(self) -> Tuple[str, str, str]:
+        try:
+            from . import easy
+            from .fullbundle import platform_key
+        except Exception as exc:
+            raise EmbeddedRuntimeError(f"runtime catalog is unavailable: {exc}") from None
+        os_name, arch = platform_key()
+        asset = getattr(easy, "PINNED_LLAMA", {}).get((os_name, arch))
+        digest = getattr(easy, "PINNED_LLAMA_SHA256", {}).get((os_name, arch), "")
+        if not asset or not digest:
+            raise EmbeddedRuntimeError(
+                f"no pinned llama.cpp runtime is available for {os_name}/{arch}. "
+                "Place a local llama-server binary in the app runtime/llama folder."
+            )
+        url, name = asset[0], asset[1]
+        return str(url), str(name), str(digest)
+
+    def _extract_runtime(
+        self,
+        archive: Path,
+        destination: Path,
+        *,
+        archive_sha256: str = "",
+        archive_name: str = "",
+    ) -> None:
+        """Install the complete extracted runtime tree atomically.
+
+        The archive's binary, DLLs and shared libraries must stay together; a
+        lone ``llama-server`` file cannot start on Windows or on Linux/macOS
+        builds that ship shared libraries.  Extraction goes into a sibling
+        staging folder, is validated, gets a file manifest, then replaces the
+        runtime folder in one rename.
+        """
+        if is_link_like(destination):
+            raise EmbeddedRuntimeError(
+                "the local AI runtime folder is a link or junction; remove it before provisioning"
+            )
+        self._check_link_ancestors(destination, self.app_root)
+        ensure_private_dir(destination.parent)
+        staging = destination.with_name(destination.name + ".provision")
+        backup = destination.with_name(destination.name + ".old")
+        for stale in (staging, backup):
+            if is_link_like(stale):
+                stale.unlink()
+            elif stale.is_dir():
+                shutil.rmtree(stale, ignore_errors=True)
+            elif stale.exists():
+                stale.unlink()
+        ensure_private_dir(staging)
+        moved_old = False
+        installed = False
+        try:
+            if self.extractor is not None:
+                self.extractor(archive, staging)
+            else:
+                from .fullbundle import extract
+
+                try:
+                    extract(archive, staging)
+                except SystemExit as exc:
+                    raise EmbeddedRuntimeError(
+                        f"the runtime archive could not be extracted: {exc}"
+                    ) from None
+                except Exception as exc:
+                    raise EmbeddedRuntimeError(
+                        f"the runtime archive was refused or could not be extracted safely: {exc}"
+                    ) from None
+            self._validate_extracted_tree(staging)
+            staged_binary = self._resolve_staged_binary(staging)
+            if staged_binary is None:
+                raise EmbeddedRuntimeError(
+                    "the runtime archive did not contain a llama-server binary; "
+                    "the archive may not match this computer"
+                )
+            if os.name == "posix":
+                try:
+                    staged_binary.chmod(staged_binary.stat().st_mode | 0o111)
+                except OSError:
+                    pass
+            self._write_runtime_manifest(
+                staging,
+                staged_binary,
+                archive_sha256=archive_sha256,
+                archive_name=archive_name,
+            )
+            if destination.exists() or is_link_like(destination):
+                if is_link_like(destination) or destination.is_file():
+                    destination.unlink()
+                else:
+                    shutil.move(str(destination), str(backup))
+                    moved_old = True
+            try:
+                os.replace(str(staging), str(destination))
+            except OSError:
+                shutil.move(str(staging), str(destination))
+            installed = True
+        except EmbeddedRuntimeError:
+            raise
+        except Exception as exc:
+            raise EmbeddedRuntimeError(
+                f"the local AI runtime could not be installed: {exc}"
+            ) from None
+        finally:
+            if not installed:
+                if staging.exists():
+                    shutil.rmtree(staging, ignore_errors=True)
+                if moved_old and backup.exists() and not destination.exists():
+                    try:
+                        shutil.move(str(backup), str(destination))
+                    except OSError:
+                        pass
+            elif backup.exists():
+                shutil.rmtree(backup, ignore_errors=True)
+
+    def provision(
+        self,
+        model_key: str = DEFAULT_MODEL_KEY,
+        allow_download: bool = False,
+        progress: Optional[Callable[[int, Optional[int]], None]] = None,
+    ) -> Dict[str, Any]:
+        """Download the pinned runtime and model after explicit permission.
+
+        This is the only method that touches the network.  Calling it without
+        ``allow_download=True`` gives an actionable error and changes nothing.
+        Disk, RAM and model-size limits are checked before anything downloads.
+        """
+        key = str(model_key or DEFAULT_MODEL_KEY).strip().lower()
+        if key not in MODELS:
+            raise EmbeddedRuntimeError(
+                f"unknown local model '{key}'; choose one of: {', '.join(self._catalog_keys())}"
+            )
+        if not allow_download:
+            raise EmbeddedRuntimeError(
+                "downloading the local model needs explicit permission; "
+                "call provision(model_key, allow_download=True) after the user agrees"
+            )
+        spec = MODELS[key]
+        self._enforce_spec_fit(key, spec)
+        with self._lock:
+            filename = str(spec.get("file") or "")
+            expected_model_sha = str(spec.get("sha256") or "").strip().lower()
+            repo = str(spec.get("repo") or "")
+            if not filename or not repo or not re.fullmatch(r"[0-9a-f]{64}", expected_model_sha):
+                raise EmbeddedRuntimeError(
+                    f"the catalog entry for '{key}' has no pinned model checksum"
+                )
+            self._check_link_ancestors(self.models_dir, self.app_root)
+            self._check_link_ancestors(self.runtime_dir, self.app_root)
+            self._check_link_ancestors(self.log_path, self.root)
+            destination = self.models_dir / filename
+            if is_link_like(destination):
+                raise EmbeddedRuntimeError(
+                    f"the model path is a link or junction; remove it before downloading: {destination}"
+                )
+            model_ok = False
+            if destination.is_file():
+                try:
+                    model_ok = _sha256_file(destination) == expected_model_sha
+                except OSError:
+                    model_ok = False
+            runtime_binary = self._runtime_binary()
+            runtime_needs_install = runtime_binary is None
+            if runtime_binary is not None:
+                try:
+                    self._verify_runtime(runtime_binary)
+                except EmbeddedRuntimeError:
+                    # A damaged managed runtime is reinstalled from the pinned
+                    # archive (after its checksum passes) rather than reused.
+                    runtime_needs_install = True
+            model_gb = _model_gb(spec)
+            extra_disk_gb = 0.0 if model_ok else model_gb
+            if runtime_needs_install:
+                extra_disk_gb += RUNTIME_ARCHIVE_ESTIMATE_GB
+            reasons = self._check_fit_reasons(
+                required_ram_gb=_required_ram_gb(spec),
+                required_disk_gb=round(max(0.0, extra_disk_gb), 3),
+                required_vram_gb=_model_vram_gb(spec),
+                model_gb=model_gb,
+            )
+            if reasons:
+                raise EmbeddedRuntimeError(
+                    f"model '{key}' does not fit your system limits: "
+                    + "; ".join(reasons)
+                )
+            self._enforce_free_disk(extra_disk_gb)
+            ensure_private_dir(self.state_dir)
+            self.models_dir.mkdir(parents=True, exist_ok=True)
+            if not model_ok:
+                url = f"https://huggingface.co/{repo}/resolve/main/{filename}?download=true"
+                try:
+                    self._call_downloader(url, destination, expected_model_sha, progress)
+                except EmbeddedRuntimeError:
+                    raise
+                except Exception as exc:
+                    raise EmbeddedRuntimeError(
+                        f"the local model could not be downloaded: {exc}"
+                    ) from None
+                if is_link_like(destination) or not destination.is_file():
+                    raise EmbeddedRuntimeError("the download did not produce a model file")
+                actual = _sha256_file(destination)
+                if actual != expected_model_sha:
+                    try:
+                        destination.unlink()
+                    except OSError:
+                        pass
+                    raise EmbeddedRuntimeError(
+                        f"the downloaded model failed its SHA-256 check "
+                        f"(expected {expected_model_sha[:12]}..., got {actual[:12]}...); "
+                        "the bad file was removed"
+                    )
+                harden_file(destination)
+                model_sha = actual
+            else:
+                model_sha = expected_model_sha
+            try:
+                self._record_model_manifest(
+                    filename, model_sha, destination.stat().st_size, key
+                )
+            except OSError as exc:
+                raise EmbeddedRuntimeError(
+                    f"the verified model record could not be saved: {exc}"
+                ) from None
+
+            runtime_binary = self._runtime_binary()
+            if runtime_needs_install or runtime_binary is None:
+                self.runtime_dir.parent.mkdir(parents=True, exist_ok=True)
+                self.downloads_dir.mkdir(parents=True, exist_ok=True)
+                url, archive_name, runtime_sha = self._runtime_asset()
+                archive = self.downloads_dir / archive_name
+                runtime_ok = False
+                if archive.is_file():
+                    try:
+                        runtime_ok = _sha256_file(archive) == runtime_sha
+                    except OSError:
+                        runtime_ok = False
+                if not runtime_ok:
+                    try:
+                        self._call_downloader(url, archive, runtime_sha, progress)
+                    except Exception as exc:
+                        raise EmbeddedRuntimeError(
+                            f"the local AI runtime could not be downloaded: {exc}"
+                        ) from None
+                    if not archive.is_file():
+                        raise EmbeddedRuntimeError("the runtime download produced no archive")
+                    actual = _sha256_file(archive)
+                    if actual != runtime_sha:
+                        try:
+                            archive.unlink()
+                        except OSError:
+                            pass
+                        raise EmbeddedRuntimeError(
+                            "the downloaded llama.cpp runtime failed its SHA-256 check; "
+                            "the bad archive was removed"
+                        )
+                try:
+                    self._extract_runtime(
+                        archive,
+                        self.runtime_dir,
+                        archive_sha256=runtime_sha,
+                        archive_name=archive_name,
+                    )
+                except EmbeddedRuntimeError:
+                    raise
+                except Exception as exc:
+                    raise EmbeddedRuntimeError(
+                        f"the local AI runtime could not be extracted: {exc}"
+                    ) from None
+                runtime_binary = self._runtime_binary()
+                if runtime_binary is None:
+                    raise EmbeddedRuntimeError(
+                        "the runtime was downloaded but no llama-server binary was found; "
+                        "the archive may not match this computer"
+                    )
+                self._verify_runtime(runtime_binary)
+                try:
+                    archive.unlink()
+                except OSError:
+                    pass
+            self._selected_key = key
+            self._last_error = ""
+            if not _boolean(self._limits().get("on_demand_model", True)):
+                # The user explicitly turned on-demand loading off.  They
+                # already gave permission to install, so start the installed
+                # model now; if it cannot start, keep the install and report.
+                try:
+                    return self.start()
+                except EmbeddedRuntimeError as exc:
+                    self._last_error = str(exc)
+            return self._status_locked()
+
+    # ------------------------------------------------------------------
+    # lazy process start / stop
+    # ------------------------------------------------------------------
+    def _find_free_port(self, preferred: Sequence[int]) -> int:
+        ports: List[int] = []
+        env_port = str(os.environ.get("OFFGRID_COMMAND_MODEL_PORT", "") or "").strip()
+        if env_port:
+            try:
+                numeric = int(env_port)
+                if 1 <= numeric <= 65535:
+                    ports.append(numeric)
+            except ValueError:
+                pass
+        for port in preferred:
+            if port not in ports:
+                ports.append(int(port))
+        for port in ports:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                try:
+                    sock.bind(("127.0.0.1", port))
+                    return port
+                except OSError:
+                    continue
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind(("127.0.0.1", 0))
+            return int(sock.getsockname()[1])
+
+    def _context_size(self) -> int:
+        raw = str(os.environ.get("OFFGRID_COMMAND_MODEL_CONTEXT", "") or "").strip()
+        try:
+            value = int(raw) if raw else DEFAULT_CONTEXT
+        except ValueError:
+            value = DEFAULT_CONTEXT
+        return max(MIN_CONTEXT, min(MAX_CONTEXT, value))
+
+    def _close_log_locked(self) -> None:
+        handle = self._log_handle
+        self._log_handle = None
+        if handle is not None:
+            try:
+                handle.close()
+            except Exception:
+                pass
+
+    def _terminate_child_locked(self) -> None:
+        child = self._child
+        self._child = None
+        self._owned = False
+        if child is not None:
+            try:
+                alive = child.poll() is None
+            except Exception:
+                alive = True
+            if alive:
+                try:
+                    child.terminate()
+                except Exception:
+                    pass
+                waited = False
+                if hasattr(child, "wait"):
+                    try:
+                        child.wait(timeout=5)
+                        waited = True
+                    except Exception:
+                        waited = False
+                if not waited:
+                    try:
+                        child.kill()
+                    except Exception:
+                        pass
+                    if hasattr(child, "wait"):
+                        try:
+                            child.wait(timeout=2)
+                        except Exception:
+                            pass
+        self._close_log_locked()
+
+    def start(self, wait_seconds: float = DEFAULT_WAIT_SECONDS) -> Dict[str, Any]:
+        """Start the pinned local runtime for the selected model on demand."""
+        with self._lock:
+            current = self._status_locked()
+            if current["state"] == "running":
+                return current
+            # Invalidate any old guard from a previous run before a new child
+            # is started.  A late callback from that guard is then ignored.
+            self._guard_generation += 1
+            old_guard = self._guard
+            if old_guard is not None:
+                try:
+                    old_guard.stop(join=False)
+                except Exception:
+                    pass
+                self._guard = None
+            if self._child is not None:
+                self._terminate_child_locked()
+            binary = self._runtime_binary()
+            key = self._selected_key or self._detect_model_key()
+            model_path = self._model_path(key)
+            if binary is None or model_path is None:
+                raise EmbeddedRuntimeError(
+                    "the independent local model is not installed yet. "
+                    "Run provision(model_key, allow_download=True) with your permission first; "
+                    "nothing was downloaded or started."
+                )
+            try:
+                self._verify_runtime(binary)
+                self._verify_model_file(model_path)
+            except EmbeddedRuntimeError as exc:
+                self._last_error = str(exc)
+                raise
+            if key in MODELS:
+                self._enforce_spec_fit(key, MODELS[key])
+            else:
+                self._enforce_custom_model_fit(model_path)
+            limits = self._limits()
+            ports = list(PREFERRED_PORTS)
+            try:
+                if self.port_finder is not None:
+                    port = int(self.port_finder(ports))
+                else:
+                    port = self._find_free_port(ports)
+            except EmbeddedRuntimeError:
+                raise
+            except Exception as exc:
+                raise EmbeddedRuntimeError(f"no free local port for the model: {exc}") from None
+            if not (1 <= port <= 65535):
+                raise EmbeddedRuntimeError("the model server port is not valid")
+            endpoint = f"http://127.0.0.1:{port}/v1"
+            command = [
+                str(binary),
+                "-m",
+                str(model_path),
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(port),
+                "-c",
+                str(self._context_size()),
+                "--threads",
+                str(self._threads(limits)),
+                "--jinja",
+            ]
+            # Pinned llama.cpp assets are CPU-only builds.  GPU requests are
+            # stored in the profile for other tools, but this runtime passes
+            # no GPU flags and reports gpu_supported/gpu_enabled honestly.
+            try:
+                self._check_link_ancestors(self.log_path, self.root)
+                ensure_private_dir(self.state_dir)
+                if is_link_like(self.log_path):
+                    raise EmbeddedRuntimeError(
+                        "the model log path is a link or junction"
+                    )
+                self._log_handle = self.log_path.open("ab")
+            except EmbeddedRuntimeError:
+                raise
+            except OSError as exc:
+                raise EmbeddedRuntimeError(f"could not open the model log: {exc}") from None
+            self._starting = True
+            self._last_error = ""
+            try:
+                child = self.process_factory(
+                    command,
+                    stdin=subprocess.DEVNULL,
+                    stdout=self._log_handle,
+                    stderr=subprocess.STDOUT,
+                    cwd=str(self.app_root),
+                )
+            except Exception as exc:
+                self._starting = False
+                self._close_log_locked()
+                self._last_error = f"the local model could not start: {exc}"
+                raise EmbeddedRuntimeError(self._last_error) from None
+            self._child = child
+            self._owned = True
+            self._endpoint = endpoint
+            deadline = time.monotonic() + max(0.05, min(120.0, float(wait_seconds or 0.05)))
+            ready = False
+            while True:
+                try:
+                    exited = child.poll() is not None
+                except Exception:
+                    exited = False
+                if exited:
+                    self._last_error = (
+                        "the local model exited before it became ready; "
+                        f"check {self.log_path}"
+                    )
+                    break
+                if self._probe_safe(endpoint):
+                    ready = True
+                    break
+                if time.monotonic() >= deadline:
+                    self._last_error = (
+                        "the local model did not answer in time; "
+                        f"check {self.log_path}"
+                    )
+                    break
+                remaining = max(0.0, deadline - time.monotonic())
+                self.sleep(min(0.25, max(0.01, remaining)))
+            self._starting = False
+            if not ready:
+                self._terminate_child_locked()
+                self._endpoint = ""
+                raise EmbeddedRuntimeError(self._last_error)
+            self._selected_key = key
+            self._guard_breach = None
+            if self._guard_enabled:
+                try:
+                    guard = self._build_guard_locked(key)
+                    self._guard = guard
+                    guard.start()
+                except Exception as exc:  # pragma: no cover - thread failure
+                    self._guard = None
+                    self._terminate_child_locked()
+                    self._endpoint = ""
+                    self._last_error = f"the resource guard could not start: {exc}"
+                    raise EmbeddedRuntimeError(self._last_error) from None
+            return self._status_locked()
+
+    def ensure_running(self, wait_seconds: float = DEFAULT_WAIT_SECONDS) -> Dict[str, Any]:
+        return self.start(wait_seconds=wait_seconds)
+
+    def stop(self) -> Dict[str, Any]:
+        # Stop and join the guard before taking the runtime lock.  The guard
+        # callback also takes the runtime lock, so holding it here while
+        # joining could deadlock.
+        guard = self._guard
+        if guard is not None:
+            try:
+                guard.stop(join=True)
+            except Exception:
+                pass
+        with self._lock:
+            self._guard_generation += 1
+            self._terminate_child_locked()
+            self._endpoint = ""
+            self._starting = False
+            self._last_error = ""
+            return self._status_locked()
+
+    # ------------------------------------------------------------------
+    # provider integration
+    # ------------------------------------------------------------------
+    def provider(self) -> Any:
+        status = self.status()
+        if status["state"] != "running":
+            status = self.start()
+        endpoint = str(status.get("endpoint") or "")
+        if not endpoint:
+            raise EmbeddedRuntimeError("the local model server is not running")
+        if self.provider_factory is not None:
+            config = copy.copy(self.config)
+            config.endpoint = endpoint
+            config.model = ""
+            return self.provider_factory(config)
+        from .providers import LocalProvider
+
+        config = copy.copy(self.config)
+        config.endpoint = endpoint
+        config.model = ""
+        config.endpoints = ()
+        config.fleet = False
+        return LocalProvider(config)
+
+    def chat(self, messages: Sequence[Any], **kwargs: Any) -> Any:
+        """Ensure the embedded model is running, then send one chat request."""
+        provider = self.provider()
+        if not hasattr(provider, "chat"):
+            raise EmbeddedRuntimeError("the local model provider cannot answer chat")
+        return provider.chat(messages, **kwargs)
+
+    def __enter__(self) -> "EmbeddedRuntime":
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> bool:
+        self.stop()
+        return False

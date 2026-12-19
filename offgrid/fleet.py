@@ -28,24 +28,26 @@ Honesty rules that are enforced, not just documented:
 
 from __future__ import annotations
 
+import hashlib
 import hmac
-import ipaddress
 import json
 import os
+import re
 import socket
 import subprocess
 import threading
 import time
 import urllib.error
-import urllib.parse
 import urllib.request
 from dataclasses import asdict, dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from . import wake_on_lan
 from .config import Config
 from .hardware import Capability, probe
+from .lan_http import is_lan_url, pinned_http_opener, resolve_lan_url
 from .models import Completion, Message
 from .providers import LocalProvider, ProviderError, local_http_opener
 from .tools import (
@@ -60,44 +62,45 @@ from .tools import (
 
 DEFAULT_PORT = 8776
 PEER_COOLDOWN_SECONDS = 30.0
+DEFAULT_WAKE_COOLDOWN_SECONDS = 60.0
+DEFAULT_WAKE_WAIT_SECONDS = 10.0
+DISCOVERY_TIMEOUT = 0.8
 BEACON = b"OFFGRID?/1"
 MAX_BODY = 8 * 1024 * 1024
-_METADATA_ADDRESSES = frozenset(
-    {"169.254.169.254", "100.100.100.200", "fd00:ec2::254"}
-)
 
 
 class FleetError(Exception):
     """A peer could not be used."""
 
 
-def is_lan_url(url: str) -> bool:
-    """True for loopback, private ranges and `.local` names. Never public IPs."""
-    try:
-        parsed = urllib.parse.urlparse(url)
-    except ValueError:
-        return False
-    if parsed.scheme not in ("http", "https"):
-        return False
-    host = parsed.hostname or ""
-    if not host:
-        return False
-    if host.lower() in ("localhost", "::1"):
+def _env_bool(name: str, default: bool = True) -> bool:
+    """Read a yes/no setting from the environment with a safe default."""
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    setting = str(raw).strip().lower()
+    if setting in ("1", "true", "yes", "on"):
         return True
-    try:
-        address = ipaddress.ip_address(host)
-    except ValueError:
-        # A LAN hostname (desk.local, thinkpad). Public DNS names are not peers.
-        return host.endswith(".local") or "." not in host
-    mapped = getattr(address, "ipv4_mapped", None)
-    if mapped is not None:
-        address = mapped
-    if str(address) in _METADATA_ADDRESSES:
+    if setting in ("0", "false", "no", "off"):
         return False
-    return address.is_private or address.is_loopback or address.is_link_local
+    return default
+
+
+def _env_seconds(name: str, default: float, minimum: float, maximum: float) -> float:
+    """Read a bounded duration from the environment."""
+    try:
+        value = float(os.environ.get(name, ""))
+    except (TypeError, ValueError):
+        return float(default)
+    if not (value == value) or value in (float("inf"), float("-inf")):
+        return float(default)
+    return max(float(minimum), min(float(maximum), value))
 
 
 def _post(url: str, payload: Dict[str, Any], token: str = "", timeout: int = 120) -> Dict[str, Any]:
+    target = resolve_lan_url(url)
+    if target is None:
+        raise FleetError("peer URL does not resolve to a private local network address")
     headers = {"Content-Type": "application/json"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
@@ -108,7 +111,7 @@ def _post(url: str, payload: Dict[str, Any], token: str = "", timeout: int = 120
         method="POST",
     )
     try:
-        with local_http_opener().open(request, timeout=timeout) as response:
+        with pinned_http_opener(target).open(request, timeout=timeout) as response:
             raw = response.read(MAX_BODY + 1)
         if len(raw) > MAX_BODY:
             raise FleetError("peer response was too large")
@@ -129,12 +132,15 @@ def _post(url: str, payload: Dict[str, Any], token: str = "", timeout: int = 120
 
 
 def _get(url: str, token: str = "", timeout: int = 5) -> Dict[str, Any]:
+    target = resolve_lan_url(url)
+    if target is None:
+        raise FleetError("peer URL does not resolve to a private local network address")
     headers = {}
     if token:
         headers["Authorization"] = f"Bearer {token}"
     request = urllib.request.Request(url, headers=headers, method="GET")
     try:
-        with local_http_opener().open(request, timeout=timeout) as response:
+        with pinned_http_opener(target).open(request, timeout=timeout) as response:
             raw = response.read(MAX_BODY + 1)
         if len(raw) > MAX_BODY:
             raise FleetError("peer response was too large")
@@ -152,6 +158,34 @@ def _get(url: str, token: str = "", timeout: int = 5) -> Dict[str, Any]:
 # --------------------------------------------------------------------------
 # peers
 # --------------------------------------------------------------------------
+def _peer_key(peer: "Peer") -> Tuple[str, str, str]:
+    """Identity of a registry entry whose runtime state can be kept on reload."""
+    return (peer.name, peer.url, peer.token)
+
+
+def _base_peer_name(name: str) -> str:
+    """Return a hostname without OffGrid's collision suffix (for example desk-2)."""
+    text = str(name or "").strip().casefold()
+    return re.sub(r"-\d+$", "", text)
+
+
+def _names_match(known: str, discovered: str) -> bool:
+    """True for the same hostname, including a unique-name numeric suffix."""
+    known_text = str(known or "").strip().casefold()
+    found_text = str(discovered or "").strip().casefold()
+    if not known_text or not found_text:
+        return False
+    if known_text == found_text:
+        return True
+    known_base = _base_peer_name(known_text)
+    found_base = _base_peer_name(found_text)
+    if known_base != found_base:
+        return False
+    # Allow a suffix on one side only: desk-2 <-> desk.  Two different
+    # suffixed names (desk-2 and desk-3) are different machines.
+    return known_text == known_base or found_text == found_base
+
+
 @dataclass
 class Peer:
     name: str
@@ -165,6 +199,7 @@ class Peer:
     last_seen: float = 0.0
     latency_ms: float = 0.0
     last_error: str = ""
+    mac: str = ""
 
     def __post_init__(self) -> None:
         self.url = self.url.rstrip("/")
@@ -174,6 +209,13 @@ class Peer:
                 "addresses (192.168.x.x, 10.x.x.x, .local) - OffGrid does not farm work out "
                 "to the internet."
             )
+        if self.mac:
+            try:
+                self.mac = wake_on_lan.normalize_mac(self.mac)
+            except wake_on_lan.WakeError as exc:
+                raise FleetError(f"invalid MAC address for {self.name}: {exc}") from None
+        else:
+            self.mac = ""
 
     @property
     def healthy(self) -> bool:
@@ -204,6 +246,7 @@ class Peer:
             last_seen=float(data.get("last_seen") or 0.0),
             latency_ms=float(data.get("latency_ms") or 0.0),
             last_error=str(data.get("last_error") or ""),
+            mac=str(data.get("mac") or ""),
         )
 
 
@@ -252,46 +295,157 @@ class Fleet:
     _retry_after: Dict[str, float] = field(
         default_factory=dict, repr=False, compare=False, init=False
     )
+    _lock: Any = field(
+        default_factory=threading.RLock, repr=False, compare=False, init=False
+    )
+    _signature: Optional[Tuple[int, int, str]] = field(
+        default=None, repr=False, compare=False, init=False
+    )
+    _registry_seen: bool = field(
+        default=False, repr=False, compare=False, init=False
+    )
 
     @property
     def path(self) -> Path:
         return Path(self.config.workspace) / self.config.fleet_file
 
     # -- registry --------------------------------------------------------
-    def load(self) -> "Fleet":
+    def _read_registry(self) -> Tuple[Optional[bytes], Optional[Tuple[int, int, str]]]:
+        """Read the registry bytes and a content signature.
+
+        The file holds only a small peer list.  Reading and hashing it is cheap
+        and catches same-size rewrites that a coarse mtime check can miss.
+        """
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return self
+            raw = self.path.read_bytes()
+            stat = self.path.stat()
+        except OSError:
+            return None, None
+        signature = (
+            int(stat.st_mtime_ns),
+            int(stat.st_size),
+            hashlib.sha256(raw).hexdigest(),
+        )
+        return raw, signature
+
+    @staticmethod
+    def _decode_registry(raw: bytes) -> Optional[List[Peer]]:
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (UnicodeError, ValueError):
+            return None
         entries = data.get("peers") if isinstance(data, dict) else None
         if not isinstance(entries, list):
-            return self
+            return None
+        peers: List[Peer] = []
         for entry in entries:
             if not isinstance(entry, dict):
                 continue
             try:
-                self.peers.append(Peer.from_dict(entry))
+                peers.append(Peer.from_dict(entry))
             except FleetError:
                 continue
+        return peers
+
+    def load(self) -> "Fleet":
+        raw, signature = self._read_registry()
+        if raw is None:
+            with self._lock:
+                self._signature = None
+                self._registry_seen = False
+            return self
+        loaded = self._decode_registry(raw)
+        if loaded is None:
+            return self
+        with self._lock:
+            self.peers = loaded
+            self._signature = signature
+            self._registry_seen = True
+            urls = {peer.url for peer in loaded}
+            self._retry_after = {
+                url: deadline
+                for url, deadline in self._retry_after.items()
+                if url in urls
+            }
         return self
 
-    def save(self) -> None:
-        try:
-            from .private import write_private_text
+    def refresh(self, force: bool = False) -> bool:
+        """Reload the registry when its file changed since the last read.
 
-            # Peer entries contain bearer tokens.  Use the no-follow private
-            # writer so a workspace symlink cannot redirect them elsewhere.
-            write_private_text(
-                self.path,
-                json.dumps({"peers": [peer.as_dict() for peer in self.peers]}, indent=2),
+        Returns True when the peer list was reloaded.  Runtime fields for
+        unchanged entries (name, URL and token) survive the reload, including
+        their cooldown so a failing peer does not get retried too soon.  A
+        removed or replaced peer loses its old runtime state.  A corrupt or
+        unreadable registry is ignored, leaving the last good peer list live.
+        """
+        raw, signature = self._read_registry()
+        with self._lock:
+            if raw is None:
+                if self._registry_seen or self._signature is not None:
+                    self.peers = []
+                    self._retry_after = {}
+                    self._signature = None
+                    self._registry_seen = False
+                    return True
+                self._signature = None
+                return False
+            if not force and signature is not None and signature == self._signature:
+                return False
+            loaded = self._decode_registry(raw)
+            if loaded is None:
+                # Keep the last good list if another process is mid-write or
+                # the file is damaged.  Leave the old signature in place so
+                # the next refresh tries again.
+                return False
+            old_by_key = {_peer_key(peer): peer for peer in self.peers}
+            old_retry = dict(self._retry_after)
+            for peer in loaded:
+                previous = old_by_key.get(_peer_key(peer))
+                if previous is None:
+                    continue
+                peer.last_seen = previous.last_seen
+                peer.latency_ms = previous.latency_ms
+                peer.last_error = previous.last_error
+                if previous.models and not peer.models:
+                    peer.models = previous.models
+            kept_retry: Dict[str, float] = {}
+            for peer in loaded:
+                key = _peer_key(peer)
+                if key in old_by_key and peer.url in old_retry:
+                    kept_retry[peer.url] = old_retry[peer.url]
+            self.peers = loaded
+            self._retry_after = kept_retry
+            self._signature = signature
+            self._registry_seen = True
+            return True
+
+    def save(self) -> None:
+        with self._lock:
+            text = json.dumps(
+                {"peers": [peer.as_dict() for peer in self.peers]}, indent=2
             )
-        except OSError:
-            pass
+            try:
+                from .private import write_private_text
+
+                # Peer entries contain bearer tokens.  Use the no-follow private
+                # writer so a workspace symlink cannot redirect them elsewhere.
+                write_private_text(self.path, text)
+                raw = self.path.read_bytes()
+                stat = self.path.stat()
+                self._signature = (
+                    int(stat.st_mtime_ns),
+                    int(stat.st_size),
+                    hashlib.sha256(raw).hexdigest(),
+                )
+                self._registry_seen = True
+            except OSError:
+                pass
 
     def unique_name(self, base: str) -> str:
         """Keep two different machines with the same hostname from colliding."""
         base = (base or "peer").strip() or "peer"
-        names = {peer.name for peer in self.peers}
+        with self._lock:
+            names = {peer.name for peer in self.peers}
         if base not in names:
             return base
         index = 2
@@ -301,68 +455,214 @@ class Fleet:
 
     def register(self, peer: Peer) -> Peer:
         """Add or replace a peer by name or URL, then save the registry."""
-        self.peers = [
-            existing
-            for existing in self.peers
-            if existing.name != peer.name and existing.url != peer.url
-        ]
-        self.peers.append(peer)
-        self.save()
+        with self._lock:
+            self.peers = [
+                existing
+                for existing in self.peers
+                if existing.name != peer.name and existing.url != peer.url
+            ]
+            self.peers.append(peer)
+            self._retry_after.pop(peer.url, None)
+            self.save()
         return peer
 
-    def add(self, name: str, url: str, token: str = "") -> Peer:
-        return self.register(Peer(name=name, url=url, token=token))
+    def add(self, name: str, url: str, token: str = "", mac: str = "") -> Peer:
+        return self.register(Peer(name=name, url=url, token=token, mac=mac))
+
+    def set_mac(self, name: str, mac: str) -> Peer:
+        """Save the Wake-on-LAN MAC address for one registered peer."""
+        self.refresh()
+        wanted = str(name or "").strip()
+        if not wanted:
+            raise FleetError("a peer name is required to save a MAC address")
+        try:
+            normalized = wake_on_lan.normalize_mac(mac)
+        except wake_on_lan.WakeError as exc:
+            raise FleetError(f"invalid MAC address: {exc}") from None
+        with self._lock:
+            matches = [peer for peer in self.peers if peer.name == wanted]
+            if not matches:
+                folded = wanted.casefold()
+                matches = [
+                    peer for peer in self.peers if peer.name.casefold() == folded
+                ]
+            if not matches:
+                raise FleetError(f"no peer named {wanted!r} is registered")
+            if len(matches) > 1:
+                raise FleetError(
+                    f"more than one peer matches {wanted!r}; use the exact saved name"
+                )
+            matches[0].mac = normalized
+            self.save()
+            return matches[0]
+
+    def wake_peer(
+        self,
+        name: str,
+        broadcast: str = "255.255.255.255",
+        port: int = 9,
+        timeout: float = 1.0,
+        repeats: int = 3,
+        interval: float = 0.05,
+        bind_address: str = "",
+        sock_factory: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        """Send a private-LAN Wake-on-LAN magic packet to a saved peer."""
+        self.refresh()
+        wanted = str(name or "").strip()
+        if not wanted:
+            raise FleetError("a peer name is required to wake a peer")
+        with self._lock:
+            matches = [peer for peer in self.peers if peer.name == wanted]
+            if not matches:
+                folded = wanted.casefold()
+                matches = [
+                    peer for peer in self.peers if peer.name.casefold() == folded
+                ]
+            if not matches:
+                raise FleetError(f"no peer named {wanted!r} is registered")
+            if len(matches) > 1:
+                raise FleetError(
+                    f"more than one peer matches {wanted!r}; use the exact saved name"
+                )
+            peer = matches[0]
+            mac = peer.mac
+            peer_name = peer.name
+        if not mac:
+            raise FleetError(
+                f"no MAC saved for {peer_name}; run `offgrid fleet set-mac {peer_name} "
+                "AA:BB:CC:DD:EE:FF` first"
+            )
+        try:
+            report = wake_on_lan.wake(
+                mac,
+                broadcast=broadcast,
+                port=port,
+                bind_address=bind_address,
+                timeout=timeout,
+                sock_factory=sock_factory,
+                repeats=repeats,
+                interval=interval,
+            )
+        except wake_on_lan.WakeError as exc:
+            raise FleetError(str(exc)) from None
+        result = {"name": peer_name}
+        result.update(report)
+        return result
 
     def remove(self, name: str) -> bool:
-        before = len(self.peers)
-        self.peers = [peer for peer in self.peers if peer.name != name]
-        if len(self.peers) != before:
-            self.save()
-            return True
-        return False
+        with self._lock:
+            before = len(self.peers)
+            removed = [peer for peer in self.peers if peer.name == name]
+            self.peers = [peer for peer in self.peers if peer.name != name]
+            for peer in removed:
+                self._retry_after.pop(peer.url, None)
+            if len(self.peers) != before:
+                self.save()
+                return True
+            return False
 
     # -- liveness --------------------------------------------------------
     def _cool_down(self, peer: Peer) -> None:
-        self._retry_after[peer.url] = time.time() + PEER_COOLDOWN_SECONDS
+        with self._lock:
+            self._retry_after[peer.url] = time.time() + PEER_COOLDOWN_SECONDS
 
-    def ping(self, peer: Peer, timeout: float = 5.0, cooldown: bool = False) -> bool:
-        if cooldown and time.time() < self._retry_after.get(peer.url, 0.0):
+    @staticmethod
+    def _auto_rediscover(peer: Peer, rediscover: Optional[bool]) -> bool:
+        """Whether a failed ping should look for this peer at a new address.
+
+        Automatic discovery is limited to peers that answered before (so a
+        never-seen dead address does not add a UDP wait to every request) and
+        can be switched off with OFFGRID_FLEET_REDISCOVER=0.  Passing
+        rediscover=True asks for the search even on a first failure.
+        """
+        if rediscover is not None:
+            return bool(rediscover)
+        setting = os.environ.get("OFFGRID_FLEET_REDISCOVER", "1").strip().lower()
+        if setting in ("0", "false", "no", "off"):
             return False
+        return peer.last_seen > 0
+
+    def ping(
+        self,
+        peer: Peer,
+        timeout: float = 5.0,
+        cooldown: bool = False,
+        rediscover: Optional[bool] = None,
+        discover_timeout: float = DISCOVERY_TIMEOUT,
+    ) -> bool:
+        if cooldown:
+            with self._lock:
+                retry_at = self._retry_after.get(peer.url, 0.0)
+            if time.time() < retry_at:
+                return False
         started = time.time()
-        try:
-            info = _get(f"{peer.url}/fleet/info", token=peer.token, timeout=timeout)
-        except FleetError as exc:
-            peer.last_error = str(exc)
-            peer.last_seen = 0.0
-            if cooldown:
-                self._cool_down(peer)
-            return False
-        self._retry_after.pop(peer.url, None)
-        peer.last_error = ""
-        peer.last_seen = time.time()
-        peer.latency_ms = round((peer.last_seen - started) * 1000, 1)
-        peer.tier = str(info.get("tier") or peer.tier or "")
-        peer.ram_gb = float(info.get("ram_gb") or peer.ram_gb or 0.0)
-        peer.vram_gb = float(info.get("vram_gb") or peer.vram_gb or 0.0)
-        peer.accelerators = tuple(info.get("accelerators") or peer.accelerators)
+        tried_move = False
+        current = peer
+        while True:
+            try:
+                info = _get(
+                    f"{current.url}/fleet/info", token=current.token, timeout=timeout
+                )
+                break
+            except FleetError as exc:
+                if not tried_move and self._auto_rediscover(current, rediscover):
+                    tried_move = True
+                    old_url = current.url
+                    moved = self.find_moved(current.name, timeout=discover_timeout)
+                    if moved is not None and moved.url != old_url:
+                        current = moved
+                        started = time.time()
+                        continue
+                current.last_error = str(exc)
+                current.last_seen = 0.0
+                if cooldown:
+                    self._cool_down(current)
+                return False
+        with self._lock:
+            self._retry_after.pop(current.url, None)
+        current.last_error = ""
+        current.last_seen = time.time()
+        current.latency_ms = round((current.last_seen - started) * 1000, 1)
+        current.tier = str(info.get("tier") or current.tier or "")
+        current.ram_gb = float(info.get("ram_gb") or current.ram_gb or 0.0)
+        current.vram_gb = float(info.get("vram_gb") or current.vram_gb or 0.0)
+        current.accelerators = tuple(
+            info.get("accelerators") or current.accelerators
+        )
         if "models" in info:
-            peer.models = tuple(info.get("models") or ())
+            current.models = tuple(info.get("models") or ())
         return True
 
     def ping_all(self, timeout: int = 3) -> List[Peer]:
-        for peer in self.peers:
+        with self._lock:
+            peers = list(self.peers)
+        for peer in peers:
             self.ping(peer, timeout=timeout)
         self.save()
-        return self.peers
+        return peers
 
     def available(
-        self, limit: int = 3, timeout: int = 3, cooldown: bool = False
+        self,
+        limit: int = 3,
+        timeout: int = 3,
+        cooldown: bool = False,
+        rediscover: Optional[bool] = None,
+        discover_timeout: float = DISCOVERY_TIMEOUT,
     ) -> List[Peer]:
         """Peers that answer right now, best first. Pings each at most once."""
+        with self._lock:
+            peers = list(self.peers)
         answering = [
             peer
-            for peer in self.peers
-            if self.ping(peer, timeout=timeout, cooldown=cooldown)
+            for peer in peers
+            if self.ping(
+                peer,
+                timeout=timeout,
+                cooldown=cooldown,
+                rediscover=rediscover,
+                discover_timeout=discover_timeout,
+            )
         ]
         answering.sort(key=lambda peer: peer.score, reverse=True)
         if answering:
@@ -381,7 +681,9 @@ class Fleet:
         the first answer.  A failed peer is left alone; it is not marked for
         cooldown, because this check runs again while the hub keeps working.
         """
-        ordered = sorted(self.peers, key=lambda peer: peer.last_seen, reverse=True)
+        with self._lock:
+            peers = list(self.peers)
+        ordered = sorted(peers, key=lambda peer: peer.last_seen, reverse=True)
         for peer in ordered:
             if self.ping(peer, timeout=timeout) and peer.models:
                 return peer
@@ -437,6 +739,106 @@ class Fleet:
         return results
 
     # -- discovery -------------------------------------------------------
+    def _match_discovery_entry(
+        self, name: str, replies: Sequence[Dict[str, Any]]
+    ) -> Optional[Dict[str, Any]]:
+        """Pick the discovery reply for one known peer, or None if ambiguous."""
+        known = str(name or "").strip().casefold()
+        exact = [
+            entry
+            for entry in replies
+            if isinstance(entry, dict)
+            and str(entry.get("name") or "").strip().casefold() == known
+        ]
+        if len(exact) == 1:
+            return exact[0]
+        if len(exact) > 1:
+            return None
+        loose = []
+        for entry in replies:
+            if not isinstance(entry, dict):
+                continue
+            found = str(entry.get("name") or "").strip().casefold()
+            if not found or found == known:
+                continue
+            if _names_match(known, found):
+                loose.append(entry)
+        if len(loose) == 1:
+            return loose[0]
+        return None
+
+    def find_moved(
+        self, name: str, timeout: float = DISCOVERY_TIMEOUT
+    ) -> Optional[Peer]:
+        """Find a known peer by name after its LAN address changed.
+
+        Discovery is a short UDP broadcast on the local network.  A reply is
+        accepted only when it matches one known peer name (including a
+        collision suffix such as ``desk-2``) and has a private LAN address.
+        The known peer's token is kept; discovery replies never carry a token.
+        """
+        target_name = str(name or "").strip()
+        if not target_name:
+            return None
+        with self._lock:
+            known_peers = list(self.peers)
+        target = next(
+            (peer for peer in known_peers if peer.name == target_name), None
+        )
+        if target is None:
+            folded = target_name.casefold()
+            target = next(
+                (
+                    peer
+                    for peer in known_peers
+                    if peer.name.strip().casefold() == folded
+                ),
+                None,
+            )
+        if target is None:
+            return None
+        try:
+            seconds = max(0.05, min(float(timeout), 5.0))
+        except (TypeError, ValueError):
+            seconds = DISCOVERY_TIMEOUT
+        try:
+            replies = self.discover(timeout=seconds)
+        except OSError:
+            return None
+        entry = self._match_discovery_entry(target.name, replies)
+        if entry is None:
+            return None
+        try:
+            moved = peer_from_discovery(
+                entry, token=target.token, fallback_port=self.config.fleet_port
+            )
+        except FleetError:
+            return None
+        with self._lock:
+            current = next(
+                (peer for peer in self.peers if peer.name == target.name), None
+            )
+            if current is None:
+                return None
+            previous_url = current.url
+            changed = False
+            if moved.url and moved.url != previous_url:
+                self._retry_after.pop(previous_url, None)
+                self._retry_after.pop(moved.url, None)
+                current.url = moved.url
+                current.last_error = ""
+                # Keep the previous last_seen until the ping proves the new
+                # address works; ping updates or clears it immediately after.
+                changed = True
+            for attr in ("tier", "ram_gb", "vram_gb", "accelerators", "models"):
+                value = getattr(moved, attr)
+                if value and getattr(current, attr) != value:
+                    setattr(current, attr, value)
+                    changed = True
+            if changed:
+                self.save()
+            return current
+
     def discover(self, hosts: Sequence[str] = ("255.255.255.255",), timeout: float = 1.5) -> List[Dict[str, Any]]:
         """Broadcast for machines running `offgrid fleet serve` on this LAN."""
         replies: List[Dict[str, Any]] = []
@@ -477,8 +879,10 @@ class Fleet:
                 "no peers configured (run `offgrid fleet scan`, or add one with "
                 "`offgrid fleet add NAME URL --token ...`)"
             ]
+        with self._lock:
+            peers = list(self.peers)
         lines = []
-        for peer in sorted(self.peers, key=lambda item: item.score, reverse=True):
+        for peer in sorted(peers, key=lambda item: item.score, reverse=True):
             state = "ok" if peer.healthy else (peer.last_error or "not checked")
             extra = f"{peer.tier or '?'} tier"
             if peer.vram_gb:
@@ -549,6 +953,10 @@ class FleetProvider:
         self.failures = 0
         self.last_route = ""
         self.last_peer_failure = ""
+        self.wake_attempts = 0
+        self.last_wake = ""
+        self.last_wake_error = ""
+        self._woken_at: Dict[str, float] = {}
 
     @property
     def endpoint(self) -> str:
@@ -558,10 +966,22 @@ class FleetProvider:
     def remote_calls(self) -> int:
         return sum(count for name, count in self.routes.items() if name != "local")
 
+    def _refresh_fleet(self) -> None:
+        """Pick up peer registry changes made by another command or process."""
+        refresh = getattr(self.fleet, "refresh", None)
+        if callable(refresh):
+            try:
+                refresh()
+            except Exception:
+                # A registry read must never stop a chat from using the
+                # current peer list.
+                pass
+
     def models(self) -> List[str]:
         return self.local.models()
 
     def health(self) -> Tuple[bool, str]:
+        self._refresh_fleet()
         local_ok, local_message = self.local.health()
         if local_ok:
             return True, local_message
@@ -578,6 +998,99 @@ class FleetProvider:
         self.fleet.mark_failed(peer, error)
         if not self.last_peer_failure:
             self.last_peer_failure = peer.name
+
+    @staticmethod
+    def _auto_wake_settings() -> Tuple[bool, float, float]:
+        """Return (enabled, cooldown seconds, wait seconds) for automatic wake."""
+        enabled = _env_bool("OFFGRID_FLEET_AUTO_WAKE", True)
+        cooldown = _env_seconds(
+            "OFFGRID_FLEET_WAKE_COOLDOWN_SECONDS",
+            DEFAULT_WAKE_COOLDOWN_SECONDS,
+            0.0,
+            24 * 60 * 60.0,
+        )
+        wait = _env_seconds(
+            "OFFGRID_FLEET_WAKE_WAIT_SECONDS",
+            DEFAULT_WAKE_WAIT_SECONDS,
+            0.0,
+            60.0,
+        )
+        return enabled, cooldown, wait
+
+    def _wake_sleeping_peers(self) -> Tuple[bool, float]:
+        """Wake peers with a saved MAC, at most once per cooldown interval.
+
+        Returns ``(woken, wait_seconds)``.  A failed wake is remembered for
+        the same cooldown so an offline PC cannot slow every chat request.
+        """
+        enabled, cooldown, wait = self._auto_wake_settings()
+        if not enabled:
+            return False, wait
+        try:
+            peers = list(self.fleet.peers)
+        except Exception:
+            return False, wait
+        now = time.time()
+        woken = False
+        for peer in peers:
+            mac = str(getattr(peer, "mac", "") or "").strip()
+            if not mac:
+                continue
+            key = str(getattr(peer, "name", "") or "").casefold()
+            last = self._woken_at.get(key)
+            if last is not None and now - last < cooldown:
+                continue
+            self._woken_at[key] = now
+            self.wake_attempts += 1
+            try:
+                result = self.fleet.wake_peer(peer.name)
+            except Exception as exc:  # noqa: BLE001 - chat falls back locally
+                self.last_wake_error = f"{peer.name}: {str(exc)[:200]}"
+                continue
+            if isinstance(result, dict) and result.get("ok"):
+                woken = True
+                self.last_wake = peer.name
+                self.last_wake_error = ""
+            else:
+                detail = ""
+                if isinstance(result, dict):
+                    detail = str(result.get("error") or "")[:200]
+                self.last_wake_error = f"{peer.name}: {detail or 'wake packet was not sent'}"
+        return woken, wait
+
+    def _wait_for_woken_peer(self, wait_seconds: float) -> List[Peer]:
+        """Check again for a peer after a wake packet, bounded by wait_seconds.
+
+        The wait bypasses the short failed-ping cooldown so a peer that just
+        booted can answer.  It still pings only registered LAN peers through
+        the normal ``Fleet.available`` path.
+        """
+        wait = max(0.0, float(wait_seconds))
+        try:
+            fleet_timeout = min(1.0, max(0.2, float(self.config.fleet_timeout)))
+        except (TypeError, ValueError, AttributeError):
+            fleet_timeout = 1.0
+        deadline = time.monotonic() + wait
+        first = True
+        while True:
+            remaining = deadline - time.monotonic()
+            if wait > 0 and remaining <= 0 and not first:
+                break
+            if wait <= 0:
+                timeout = fleet_timeout
+            else:
+                timeout = min(fleet_timeout, max(0.2, remaining))
+            candidates = self.fleet.available(
+                limit=2, timeout=timeout, cooldown=False
+            )
+            if candidates:
+                return list(candidates)
+            first = False
+            remaining = deadline - time.monotonic()
+            if wait <= 0 or remaining <= 0:
+                break
+            time.sleep(min(0.5, remaining))
+        return []
 
     def chat(
         self,
@@ -597,10 +1110,15 @@ class FleetProvider:
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
 
+        self._refresh_fleet()
         self.last_peer_failure = ""
         candidates = self.fleet.available(
             limit=2, timeout=self.config.fleet_timeout, cooldown=True
         )
+        if not candidates:
+            woken, wait = self._wake_sleeping_peers()
+            if woken:
+                candidates = self._wait_for_woken_peer(wait)
         if not candidates and self.fleet.peers:
             # Every peer is asleep or cooling down. Name one, so the reply can
             # say why the phone answered.
@@ -647,6 +1165,7 @@ class FleetProvider:
     def summary(self) -> str:
         if not self.routes:
             return ""
+        self._refresh_fleet()
         parts = [f"{count} on {name}" for name, count in sorted(self.routes.items())]
         text = "compute: " + ", ".join(parts)
         if self.failures:
@@ -738,6 +1257,15 @@ class FleetServer:
             payload["tool_choice"] = body.get("tool_choice", "auto")
 
         url = f"{self.config.resolved_endpoint()}/chat/completions"
+        if is_lan_url(url):
+            target = resolve_lan_url(url)
+            if target is None:
+                raise FleetError(
+                    "local server URL does not resolve to a private local network address"
+                )
+            opener = pinned_http_opener(target)
+        else:
+            opener = local_http_opener()
         headers = {"Content-Type": "application/json"}
         if self.config.api_key:
             headers["Authorization"] = f"Bearer {self.config.api_key}"
@@ -750,7 +1278,7 @@ class FleetServer:
         with self._lock:
             self._load += 1
         try:
-            with local_http_opener().open(
+            with opener.open(
                 request, timeout=self.config.request_timeout
             ) as response:
                 raw = response.read(MAX_BODY + 1)

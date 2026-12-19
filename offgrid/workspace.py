@@ -5,7 +5,7 @@ from __future__ import annotations
 import difflib
 import os
 from pathlib import Path
-from typing import Dict, Iterator, List, Optional, Tuple
+from typing import Callable, Dict, Iterator, List, Optional, Tuple
 
 IGNORE_DIRS = {
     ".git",
@@ -175,10 +175,16 @@ class Workspace:
         return f"deleted {rel_path}"
 
     # -- walking ---------------------------------------------------------
-    def iter_files(self, subdir: str = ".", limit: int = 400) -> Iterator[Path]:
+    def iter_files(
+        self,
+        subdir: str = ".",
+        limit: int = 400,
+        accept: Optional[Callable[[Path], bool]] = None,
+    ) -> Iterator[Path]:
         base = self.resolve(subdir)
         if base.is_file():
-            yield base
+            if accept is None or accept(base):
+                yield base
             return
         count = 0
         for dirpath, dirnames, filenames in os.walk(base):
@@ -187,6 +193,8 @@ class Workspace:
                 if name.startswith(".") or name.endswith(IGNORE_SUFFIXES):
                     continue
                 path = Path(dirpath) / name
+                if accept is not None and not accept(path):
+                    continue
                 yield path
                 count += 1
                 if count >= limit:

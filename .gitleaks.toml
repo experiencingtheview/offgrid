@@ -13,8 +13,19 @@ regexTarget = "secret"
 regexes = ['''^abcdefghijklmnop$''', '''^qrstuvwxyz123456$''']
 
 [[allowlists]]
+description = "Fake secrets in offline safety-eval and control-center tests"
+regexTarget = "secret"
+regexes = [
+  '''^AKIAABCDEFGHIJKLMNOP$''',
+  '''^sk-testsecret1234567890abcdef$''',
+  '''^urlsecret987654321$''',
+  '''^abcdef123456$''',
+]
+
+[[allowlists]]
 description = "Fake RV hub token in the security-check test fixture"
-commits = ["8d4f98941ef0c60bee50343b5f27c06ddccae26e"]
+regexTarget = "secret"
+regexes = ['''^Q7m2Vn8pL4xR9tY6cK3sW1dF$''']
 
 [[allowlists]]
 description = "Fake test keys in the unmerged local-first feature branch"

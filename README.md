@@ -79,6 +79,7 @@ The interesting part is not the model — it is the **orchestration**. A 7B mode
 | **Mechanic** | save vehicles, generators, appliances and electrical equipment with model, serial and VIN; get a safe first plan and official manual lookup |
 | **Build guides** | turn a saved tutorial transcript into a draft checklist of steps, parts, tools, warnings and safety checks; no model or network |
 | **Signal hardware** | with a connected Flipper Zero, read RFID/NFC/iButton/IR and receive Sub-GHz; read-only except one explicitly authorized IR send |
+| **Command center** | laptop control terminal with on-demand embedded model, model proof and fit card, project learning, My manuals, coding workbench, security actions, read-only drone data, field mode, encrypted backup, offline USB field packs, and an optional trusted LAN peer (off by default) |
 | **Safe-ish** | writes confined to the workspace, destructive commands refused or gated, shell policy per run |
 
 ---
@@ -129,6 +130,62 @@ still opens directly, and API clients may continue to use
 shell commands without asking; the normal command policy still refuses the
 dangerous ones. The interface is derived from llama.cpp (MIT); see
 `offgrid/web/NOTICE` and `offgrid/web/LICENSE.llama.cpp`.
+
+## Command Center: a laptop control terminal
+
+`offgrid command` opens the **OffGrid Command Center** on a local loopback
+address. It is a single offline page for the whole machine: first-run system
+limits (RAM, disk, CPU threads, graphics, model size), an app-owned embedded
+model that loads only when needed, an interactive learning game, the hub,
+security checks and safe drone planning, the information library, and a coding
+workspace. It does not need Ollama or a cloud account. The embedded model is a
+pinned `llama.cpp` engine and GGUF file managed by OffGrid; nothing is
+downloaded or started until you click to allow it.
+
+The **Learn** game teaches coding, survival, scavenging, mechanical work,
+electrical safety, agriculture, homesteading, and other topics. Topics are not
+limited: add any subject you want. The game orders lessons from your goals,
+local context, current mastery, spaced review, and your own chosen order. The
+local AI generates richer lessons when the model is running, with a built-in
+offline lesson bank as a safe fallback. Lessons are interactive, with hints,
+explanations, XP, levels, streaks, and a final challenge. See
+[docs/CONTROL_CENTER.md](docs/CONTROL_CENTER.md) for setup, all sections,
+state paths, safety limits, and troubleshooting.
+
+Recent follow-up tools make the Command Center useful in the field. You can
+run a real **model proof** that saves a fit card and watch a **live resource
+guard** while the model runs. **Learn** supports projects, practical field
+tasks, teach-back, spaced review, and source citations. **Library** can import
+your own manuals (text, Markdown, HTML, EPUB, and PDF with a local
+`pdftotext` extractor) and cite file and page or line. **Coding** has a
+workbench that shows a before/after change, applies or rejects it with your
+confirmation, runs safe tests, and keeps undo points, plus a hint-only mode.
+**Security** offers previewed, reversible actions and a fixed safety
+evaluation suite. Drones can read a read-only telemetry snapshot from a
+private-LAN bridge and never send flight commands. A **Field mode** view has
+emergency cards, local speech, voice commands, and a low-power pause for heavy
+work. **System & Model** adds encrypted backup and restore, USB field packs, and an optional trusted private-LAN peer that is off by default. Automated tests use fakes for these features; run `offgrid model-proof` on each real computer and use the phone proof checklist on a real phone.
+
+```console
+offgrid model-proof [--model KEY] [--allow-download]
+offgrid field-pack build|verify|describe|list|install ...
+offgrid command-backup create|inspect|preview|restore ...
+offgrid safety-eval [--json]
+offgrid library import FILE [--title NAME]
+```
+
+`offgrid command-backup` takes the passphrase from a prompt, a private file,
+or an environment variable, never a normal argument. See
+[docs/MODEL_PROOF.md](docs/MODEL_PROOF.md),
+[docs/FIELD_PACK.md](docs/FIELD_PACK.md),
+[docs/COMMAND_BACKUP.md](docs/COMMAND_BACKUP.md),
+[docs/SAFETY_EVAL.md](docs/SAFETY_EVAL.md), and
+[docs/REAL_DEVICE_PROOF.md](docs/REAL_DEVICE_PROOF.md) for the phone hub
+real-device checklist.
+
+```console
+offgrid command
+```
 
 ## Property and rig control
 

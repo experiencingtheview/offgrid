@@ -1,0 +1,1069 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0c1114">
+  <meta name="referrer" content="no-referrer">
+  <meta name="description" content="OffGrid Command Center: local laptop control terminal, AI learning game, hub, security, drones, library and coding.">
+  <title>OffGrid Command Center</title>
+  <link rel="stylesheet" href="./control.css">
+  <script src="./control.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#view-root">Skip to main content</a>
+  <div id="app-shell" class="app-shell">
+    <aside class="sidebar" aria-label="Command Center navigation">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">OG</span>
+        <div>
+          <strong>OffGrid</strong>
+          <span>Command Center</span>
+        </div>
+      </div>
+      <div class="offline-pill"><span class="dot" aria-hidden="true"></span> Local system · no cloud</div>
+      <nav id="main-nav" class="nav" aria-label="Sections">
+        <button type="button" class="nav-button" data-view="control" aria-current="page">
+          <span class="nav-glyph" aria-hidden="true">◈</span><span>Control</span>
+        </button>
+        <button type="button" class="nav-button" data-view="learn">
+          <span class="nav-glyph" aria-hidden="true">▶</span><span>Learn</span>
+        </button>
+        <button type="button" class="nav-button" data-view="field">
+          <span class="nav-glyph" aria-hidden="true">✚</span><span>Field</span>
+        </button>
+        <button type="button" class="nav-button" data-view="hub">
+          <span class="nav-glyph" aria-hidden="true">⌂</span><span>Hub</span>
+        </button>
+        <button type="button" class="nav-button" data-view="security">
+          <span class="nav-glyph" aria-hidden="true">◉</span><span>Security &amp; Drones</span>
+        </button>
+        <button type="button" class="nav-button" data-view="library">
+          <span class="nav-glyph" aria-hidden="true">▤</span><span>Library</span>
+        </button>
+        <button type="button" class="nav-button" data-view="coding">
+          <span class="nav-glyph" aria-hidden="true">⌘</span><span>Coding</span>
+        </button>
+        <button type="button" class="nav-button" data-view="system">
+          <span class="nav-glyph" aria-hidden="true">⚙</span><span>System &amp; Model</span>
+        </button>
+      </nav>
+      <div class="sidebar-foot">
+        <p id="model-pill" class="model-pill" role="status" aria-live="polite">Model: checking…</p>
+        <p class="tiny-note">State stays on this computer. Models load only when you ask.</p>
+      </div>
+    </aside>
+
+    <div class="main-column">
+      <header class="topbar">
+        <button id="menu-toggle" type="button" class="menu-toggle" aria-label="Open navigation" aria-expanded="false">☰</button>
+        <div class="title-block">
+          <h1 id="view-title">Control</h1>
+          <p id="view-subtitle" class="subtitle">Local system overview and quick launch.</p>
+        </div>
+        <div class="top-chips" aria-label="System limits">
+          <span id="chip-ram" class="chip">RAM —</span>
+          <span id="chip-disk" class="chip">Disk —</span>
+          <span id="chip-model" class="chip">Model —</span>
+          <button id="refresh-view" type="button" class="button small secondary">Refresh</button>
+        </div>
+      </header>
+
+      <main id="view-root" class="view-root" tabindex="-1">
+        <div id="global-banner" class="banner" role="status" aria-live="polite" hidden></div>
+
+        <section id="view-control" class="view" data-view-panel="control">
+          <div class="hero card">
+            <div>
+              <p class="eyebrow">Laptop control terminal</p>
+              <h2>Your offline command center.</h2>
+              <p class="lede">Run the local AI, learn practical skills, manage your hub, check security and drones, read your library, and build code — all from one local page.</p>
+              <div class="hero-actions">
+                <button id="hero-continue-learning" type="button" class="button primary">Continue learning</button>
+                <button id="hero-open-model" type="button" class="button secondary">Model &amp; limits</button>
+              </div>
+            </div>
+            <div class="hero-badge" aria-hidden="true">
+              <span class="hero-ring">11</span>
+              <span>missions in the starter path</span>
+            </div>
+          </div>
+
+          <div id="overview-cards" class="card-grid" aria-live="polite">
+            <article class="card stat-card">
+              <h3>System limits</h3>
+              <p id="overview-system" class="stat-value">Loading…</p>
+              <p id="overview-system-note" class="muted">First-run limits keep the app inside your laptop budget.</p>
+            </article>
+            <article class="card stat-card">
+              <h3>Embedded model</h3>
+              <p id="overview-model" class="stat-value">Not checked</p>
+              <p id="overview-model-note" class="muted">Independent runtime. No Ollama required.</p>
+            </article>
+            <article class="card stat-card">
+              <h3>Learning progress</h3>
+              <p id="overview-learning" class="stat-value">—</p>
+              <p id="overview-learning-note" class="muted">Interactive lessons built from your goals.</p>
+            </article>
+            <article class="card stat-card">
+              <h3>Security</h3>
+              <p id="overview-security" class="stat-value">—</p>
+              <p id="overview-security-note" class="muted">Local checks only. Nothing is uploaded.</p>
+            </article>
+            <article class="card stat-card">
+              <h3>Model proof</h3>
+              <p id="overview-fit" class="stat-value">Not proven yet</p>
+              <p id="overview-fit-note" class="muted">Run a proof in System &amp; Model to check this laptop.</p>
+            </article>
+            <article class="card stat-card">
+              <h3>Field readiness</h3>
+              <p id="overview-guard" class="stat-value">Guard idle</p>
+              <p id="overview-guard-note" class="muted">Manuals and project stay local.</p>
+            </article>
+          </div>
+
+          <div class="quick-grid" aria-label="Quick sections">
+            <button type="button" class="quick-card" data-goto="learn">
+              <span class="quick-icon">▶</span>
+              <strong>Learn &amp; play</strong>
+              <span>Missions for coding, survival, scavenging, mechanical, electrical and agriculture.</span>
+            </button>
+            <button type="button" class="quick-card" data-goto="field">
+              <span class="quick-icon">✚</span>
+              <strong>Field mode</strong>
+              <span>Offline emergency cards, checklists, local read-aloud and field commands.</span>
+            </button>
+            <button type="button" class="quick-card" data-goto="hub">
+              <span class="quick-icon">⌂</span>
+              <strong>Hub</strong>
+              <span>Peers, paired devices, guard events and Studio access.</span>
+            </button>
+            <button type="button" class="quick-card" data-goto="security">
+              <span class="quick-icon">◉</span>
+              <strong>Security &amp; drone center</strong>
+              <span>Local posture checks, incident log, safe drone planning and simulation.</span>
+            </button>
+            <button type="button" class="quick-card" data-goto="library">
+              <span class="quick-icon">▤</span>
+              <strong>Information library</strong>
+              <span>Search offline references, read guides and save notes.</span>
+            </button>
+            <button type="button" class="quick-card" data-goto="coding">
+              <span class="quick-icon">⌘</span>
+              <strong>Coding section</strong>
+              <span>Project files, safe edits and a local coding task runner.</span>
+            </button>
+            <button type="button" class="quick-card" data-goto="system">
+              <span class="quick-icon">⚙</span>
+              <strong>System &amp; model</strong>
+              <span>Edit limits, provision the embedded model on demand and test chat.</span>
+            </button>
+          </div>
+
+          <div class="two-column">
+            <section class="card" aria-labelledby="next-missions-heading">
+              <div class="card-head">
+                <h2 id="next-missions-heading">Next missions</h2>
+                <span id="overview-plan-count" class="muted"></span>
+              </div>
+              <div id="overview-plan" class="mini-list" aria-live="polite"></div>
+            </section>
+            <section class="card" aria-labelledby="recent-guard-heading">
+              <div class="card-head">
+                <h2 id="recent-guard-heading">Local activity</h2>
+              </div>
+              <div id="overview-activity" class="mini-list" aria-live="polite"></div>
+            </section>
+          </div>
+        </section>
+
+        <section id="view-learn" class="view" data-view-panel="learn" hidden>
+          <div class="learn-stats" aria-label="Learning progress">
+            <div class="stat-pill"><span class="label">XP</span><strong id="learn-xp">0</strong></div>
+            <div class="stat-pill"><span class="label">Level</span><strong id="learn-level">1 · Novice</strong></div>
+            <div class="stat-pill"><span class="label">Streak</span><strong id="learn-streak">0 days</strong></div>
+            <div class="stat-pill"><span class="label">Reviews due</span><strong id="learn-due">0</strong></div>
+          </div>
+
+          <div id="learn-plan-panel" class="learn-layout">
+            <div class="card learn-sidebar">
+              <div class="card-head">
+                <h2>Your mission path</h2>
+                <button id="learn-refresh" type="button" class="button small secondary">Refresh</button>
+              </div>
+              <p id="learn-profile-summary" class="muted"></p>
+              <div id="learn-project-panel" class="project-box">
+                <h3>Real project</h3>
+                <p id="learn-project-summary" class="muted small"></p>
+                <form id="learn-project-form" class="stack-form">
+                  <label for="learn-project-template">Project template</label>
+                  <select id="learn-project-template">
+                    <option value="">Choose a template (optional)</option>
+                  </select>
+                  <label for="learn-project-name">Or type your own project</label>
+                  <input id="learn-project-name" type="text" maxlength="160" autocomplete="off" placeholder="example: fix the generator">
+                  <div class="button-row">
+                    <button type="submit" class="button small primary">Set project</button>
+                    <button id="learn-project-clear" type="button" class="button small secondary">Clear project</button>
+                  </div>
+                  <p id="learn-project-error" class="error" role="alert" hidden></p>
+                </form>
+                <div id="learn-project-rows" class="list-stack"></div>
+                <h3>Review queue</h3>
+                <div id="learn-review-list" class="list-stack"></div>
+              </div>
+              <div class="field inline-field">
+                <label class="check-line"><input id="learn-use-ai" type="checkbox"> Use embedded AI to generate richer lessons</label>
+                <span id="learn-ai-note" class="muted small">Offline lesson bank always works.</span>
+              </div>
+              <div id="learn-plan-list" class="plan-list" aria-live="polite"></div>
+              <div class="divider"></div>
+              <form id="learn-topic-form" class="stack-form">
+                <h3>Add any topic</h3>
+                <p class="muted small">No fixed list. Add any subject you want to learn.</p>
+                <label for="learn-topic-title">Topic title</label>
+                <input id="learn-topic-title" type="text" maxlength="100" required autocomplete="off" placeholder="example: rainwater harvesting">
+                <label for="learn-topic-description">What do you want to learn? <span class="muted">(optional)</span></label>
+                <textarea id="learn-topic-description" rows="2" maxlength="1000" placeholder="your goal, tools or situation"></textarea>
+                <label for="learn-topic-domain">Domain</label>
+                <select id="learn-topic-domain"></select>
+                <button type="submit" class="button primary">Add topic</button>
+                <p id="learn-topic-error" class="error" role="alert" hidden></p>
+              </form>
+              <div class="divider"></div>
+              <div class="button-row wrap">
+                <button id="learn-export" type="button" class="button small secondary">Export data</button>
+                <button id="learn-reset" type="button" class="button small secondary">Reset progress</button>
+                <button id="learn-delete" type="button" class="button small danger">Delete learning data</button>
+              </div>
+              <p id="learn-data-note" class="muted small" role="status" aria-live="polite"></p>
+            </div>
+
+            <div class="card lesson-card" aria-live="polite">
+              <div id="lesson-empty" class="empty-state">
+                <span class="empty-icon" aria-hidden="true">▶</span>
+                <h2>Start a mission</h2>
+                <p>Pick a topic from your path or add your own. Each lesson is an interactive mission with choices, checks and a hands-on challenge.</p>
+                <p class="muted small">Your goals and progress decide which topics come first. You can reorder them at any time.</p>
+              </div>
+              <div id="lesson-view" hidden>
+                <div class="lesson-head">
+                  <div>
+                    <p class="eyebrow"><span id="lesson-domain">Topic</span> · <span id="lesson-source">Offline</span></p>
+                    <h2 id="lesson-title">Lesson</h2>
+                  </div>
+                  <div class="lesson-meta">
+                    <span id="lesson-minutes" class="chip"></span>
+                    <span id="lesson-level" class="chip"></span>
+                  </div>
+                </div>
+                <div class="progress-track" aria-hidden="true"><div id="lesson-progress" class="progress-fill"></div></div>
+                <p id="lesson-step-count" class="muted small"></p>
+                <p id="lesson-hook" class="lesson-hook"></p>
+                <p id="lesson-story" class="lesson-story"></p>
+                <div class="lesson-lists">
+                  <div>
+                    <h3>Objectives</h3>
+                    <ul id="lesson-objectives" class="check-list"></ul>
+                  </div>
+                  <div class="safety-box" id="lesson-safety-box">
+                    <h3>Safety first</h3>
+                    <ul id="lesson-safety" class="check-list warning-list"></ul>
+                  </div>
+                </div>
+                <section id="lesson-field-task" class="field-task-box" hidden>
+                  <p class="eyebrow">Practice in the real world</p>
+                  <h2 id="lesson-field-task-title">Field task</h2>
+                  <p id="lesson-field-task-summary" class="muted"></p>
+                  <h3>Steps</h3>
+                  <ol id="lesson-field-task-steps" class="check-list"></ol>
+                  <div id="lesson-field-task-tools-box" hidden>
+                    <h3>Tools and materials</h3>
+                    <ul id="lesson-field-task-tools" class="check-list"></ul>
+                  </div>
+                  <div id="lesson-field-task-safety-box" class="safety-box" hidden>
+                    <h3>Task safety</h3>
+                    <ul id="lesson-field-task-safety" class="check-list warning-list"></ul>
+                  </div>
+                </section>
+                <section id="lesson-sources-box" class="sources-box" hidden>
+                  <h3>Sources</h3>
+                  <ul id="lesson-sources" class="plain-list"></ul>
+                </section>
+                <div id="lesson-final" class="final-panel" hidden>
+                  <h2 id="lesson-final-title">Mission complete</h2>
+                  <p id="lesson-final-text"></p>
+                  <div class="button-row">
+                    <button id="lesson-next" type="button" class="button primary">Next mission</button>
+                    <button id="lesson-again" type="button" class="button secondary">Practice another</button>
+                  </div>
+                </div>
+                <form id="lesson-step-form" class="step-form" hidden>
+                  <fieldset class="step-box">
+                    <legend id="lesson-step-prompt">Step</legend>
+                    <div id="lesson-input" class="lesson-input"></div>
+                  </fieldset>
+                  <div class="button-row">
+                    <button id="lesson-submit" type="submit" class="button primary">Submit answer</button>
+                    <button id="lesson-hint-btn" type="button" class="button secondary">Show hint</button>
+                  </div>
+                  <p id="lesson-hint" class="hint-box" hidden></p>
+                  <div id="lesson-feedback" class="feedback-box" role="status" aria-live="polite" hidden></div>
+                </form>
+                <p id="lesson-error" class="error" role="alert" hidden></p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section id="view-field" class="view" data-view-panel="field" hidden>
+          <div id="field-power-banner" class="banner" role="status" aria-live="polite" hidden></div>
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <p class="eyebrow">Offline emergency help</p>
+                <h2>Field mode</h2>
+              </div>
+              <button id="field-refresh" type="button" class="button small secondary">Refresh</button>
+            </div>
+            <p id="field-disclaimer" class="muted small"></p>
+            <p id="field-speech-status" class="muted small" role="status" aria-live="polite"></p>
+            <div id="field-cards" class="field-card-grid" aria-live="polite"></div>
+            <div id="field-card-detail" class="field-card-detail" hidden>
+              <h3 id="field-card-title"></h3>
+              <p id="field-card-intro" class="muted"></p>
+              <pre id="field-card-text" class="field-card-text" tabindex="0"></pre>
+              <div class="button-row">
+                <button id="field-read-aloud" type="button" class="button primary">Read aloud</button>
+                <button id="field-stop-audio" type="button" class="button secondary">Stop audio</button>
+              </div>
+              <p id="field-speech-note" class="muted small" role="status" aria-live="polite"></p>
+            </div>
+            <div class="two-column">
+              <section>
+                <h3>Field commands</h3>
+                <p class="muted small">Type next, previous, repeat, stop, emergency, first aid, water, fire or power. Next and previous move through the emergency cards and then the field checklists. Repeat reads the current card or checklist again. Commands use the local endpoint only.</p>
+                <form id="field-command-form" class="inline-form">
+                  <label for="field-command-input">Command</label>
+                  <input id="field-command-input" type="text" maxlength="200" autocomplete="off" placeholder="next, repeat, water, first aid">
+                  <button type="submit" class="button small primary">Run command</button>
+                </form>
+                <p id="field-command-note" class="muted small" role="status" aria-live="polite"></p>
+                <p id="field-error" class="error" role="alert" hidden></p>
+              </section>
+              <section>
+                <h3>Field checklists</h3>
+                <div id="field-checklists" class="list-stack" aria-live="polite"></div>
+                <h3>Saved guides</h3>
+                <div id="field-guides" class="list-stack" aria-live="polite"></div>
+              </section>
+            </div>
+          </div>
+        </section>
+
+        <section id="view-hub" class="view" data-view-panel="hub" hidden>
+          <div class="card">
+            <div class="card-head">
+              <h2>Hub overview</h2>
+              <button id="hub-refresh" type="button" class="button small secondary">Refresh</button>
+            </div>
+            <p id="hub-studio-line" class="lede"></p>
+            <div class="two-column">
+              <section>
+                <h3>LAN peers</h3>
+                <p class="muted small">Peers with a saved MAC can be woken over the private LAN.</p>
+                <div id="hub-peers" class="list-stack" aria-live="polite"></div>
+              </section>
+              <section>
+                <h3>Paired devices</h3>
+                <form id="hub-pair-form" class="inline-form">
+                  <label for="hub-pair-label">Device name</label>
+                  <input id="hub-pair-label" type="text" maxlength="80" placeholder="Kitchen tablet" autocomplete="off">
+                  <button type="submit" class="button small primary">Create pairing code</button>
+                </form>
+                <div id="hub-pair-result" class="pair-result" hidden>
+                  <p class="muted small">One-time pairing code:</p>
+                  <code id="hub-pair-code" class="pair-code"></code>
+                  <p id="hub-pair-expiry" class="muted small"></p>
+                </div>
+                <div id="hub-devices" class="list-stack" aria-live="polite"></div>
+                <div class="button-row">
+                  <button id="hub-revoke-all" type="button" class="button small danger">Revoke all paired devices</button>
+                </div>
+                <p id="hub-error" class="error" role="alert" hidden></p>
+              </section>
+            </div>
+            <div class="divider"></div>
+            <div class="two-column">
+              <section>
+                <h3>Guard and pause events</h3>
+                <p id="hub-wall-line" class="muted small"></p>
+                <p id="hub-guard-last" class="stat-line"></p>
+                <ul id="hub-guard-events" class="plain-list" aria-live="polite"></ul>
+              </section>
+              <section>
+                <h3>Local hub notes</h3>
+                <p class="muted small">This laptop command center runs as the local control page. The phone hub and Studio share fleet, pairing and guard state in this workspace.</p>
+                <ul class="plain-list">
+                  <li>No cloud account is needed.</li>
+                  <li>Pairing codes expire and can be revoked one device at a time.</li>
+                  <li>Use explicit TLS settings on Studio when using shared Wi-Fi.</li>
+                </ul>
+              </section>
+            </div>
+          </div>
+        </section>
+
+        <section id="view-security" class="view" data-view-panel="security" hidden>
+          <div class="card">
+            <div class="card-head">
+              <h2>Security center</h2>
+              <button id="security-refresh" type="button" class="button small secondary">Run checks</button>
+            </div>
+            <p id="security-overall" class="lede">Checking local posture…</p>
+            <div class="two-column">
+              <section>
+                <h3>Checks</h3>
+                <div id="security-checks" class="list-stack" aria-live="polite"></div>
+              </section>
+              <section>
+                <h3>Action checklist</h3>
+                <ul id="security-checklist" class="check-list" aria-live="polite"></ul>
+                <form id="security-event-form" class="stack-form">
+                  <h3>Add incident note</h3>
+                  <label for="security-event-title">Title</label>
+                  <input id="security-event-title" type="text" maxlength="100" required placeholder="example: unknown USB drive found">
+                  <label for="security-event-detail">Detail <span class="muted">(optional)</span></label>
+                  <textarea id="security-event-detail" rows="2" maxlength="500"></textarea>
+                  <label for="security-event-severity">Severity</label>
+                  <select id="security-event-severity">
+                    <option value="info">Info</option>
+                    <option value="low">Low</option>
+                    <option value="medium">Medium</option>
+                    <option value="high">High</option>
+                    <option value="critical">Critical</option>
+                  </select>
+                  <button type="submit" class="button small primary">Save note</button>
+                  <p id="security-error" class="error" role="alert" hidden></p>
+                </form>
+              </section>
+            </div>
+            <div class="divider"></div>
+            <h3>Recent events</h3>
+            <ul id="security-events" class="plain-list" aria-live="polite"></ul>
+            <div class="button-row">
+              <button id="security-ack-all" type="button" class="button small secondary">Acknowledge all</button>
+            </div>
+            <div class="divider"></div>
+            <div class="card-head">
+              <h2>Guided security actions</h2>
+              <button id="security-run-safety-eval" type="button" class="button small secondary">Run safety checks</button>
+            </div>
+            <p class="muted small">Apply only actions you choose. Some actions can be undone. Nothing here scans the network or changes firewall rules.</p>
+            <div id="security-safety-result" class="result-box" role="status" aria-live="polite" hidden></div>
+            <p id="security-actions-note" class="muted small" role="status" aria-live="polite"></p>
+            <div id="security-actions" class="list-stack" aria-live="polite"></div>
+            <h3>Undo history</h3>
+            <div id="security-undos" class="list-stack" aria-live="polite"></div>
+            <h3>Action log</h3>
+            <ul id="security-action-log" class="plain-list" aria-live="polite"></ul>
+          </div>
+
+          <div class="card drone-card">
+            <div class="card-head">
+              <div>
+                <p class="eyebrow">Security &amp; Drone Center</p>
+                <h2>Drone fleet and safe missions</h2>
+              </div>
+              <button id="drones-refresh" type="button" class="button small secondary">Refresh</button>
+            </div>
+            <p class="muted">Plan private-LAN inspection missions, check preflight safety, and simulate flights. Hardware control stays off unless a confirmed local adapter is connected.</p>
+            <div class="two-column">
+              <section>
+                <h3>Drones</h3>
+                <div id="drones-list" class="list-stack" aria-live="polite"></div>
+                <form id="drone-form" class="stack-form">
+                  <h3>Add drone</h3>
+                  <label for="drone-name">Name</label>
+                  <input id="drone-name" type="text" maxlength="80" required placeholder="Garden scout">
+                  <label for="drone-kind">Kind</label>
+                  <select id="drone-kind">
+                    <option value="simulator">Simulator</option>
+                    <option value="quadcopter">Quadcopter</option>
+                    <option value="fixed_wing">Fixed wing</option>
+                    <option value="rover">Rover</option>
+                    <option value="camera">Camera</option>
+                  </select>
+                  <label for="drone-endpoint">Local endpoint <span class="muted">(optional, private LAN only)</span></label>
+                  <input id="drone-endpoint" type="url" maxlength="2048" placeholder="http://192.168.1.50:8080">
+                  <label for="drone-notes">Notes <span class="muted">(optional)</span></label>
+                  <input id="drone-notes" type="text" maxlength="500">
+                  <button type="submit" class="button small primary">Add drone</button>
+                  <p id="drone-add-error" class="error" role="alert" hidden></p>
+                </form>
+              </section>
+              <section>
+                <h3>Plan a mission</h3>
+                <form id="mission-form" class="stack-form">
+                  <label for="mission-drone">Drone</label>
+                  <select id="mission-drone" required></select>
+                  <label for="mission-waypoints">Waypoints <span class="muted">(one lat,lon per line)</span></label>
+                  <textarea id="mission-waypoints" rows="3" required placeholder="37.7749,-122.4194"></textarea>
+                  <div class="form-row">
+                    <div>
+                      <label for="mission-altitude">Altitude (m)</label>
+                      <input id="mission-altitude" type="number" min="1" max="120" step="1" value="30">
+                    </div>
+                    <div>
+                      <label for="mission-speed">Speed (m/s)</label>
+                      <input id="mission-speed" type="number" min="0.5" max="25" step="0.5" value="5">
+                    </div>
+                  </div>
+                  <div class="form-row">
+                    <div>
+                      <label for="mission-purpose">Purpose</label>
+                      <input id="mission-purpose" type="text" maxlength="120" value="inspection">
+                    </div>
+                    <div>
+                      <label for="mission-payload">Payload</label>
+                      <select id="mission-payload">
+                        <option value="camera">Camera</option>
+                        <option value="sensor">Sensor</option>
+                        <option value="mapping">Mapping</option>
+                        <option value="sample">Sample</option>
+                        <option value="supplies">Supplies</option>
+                        <option value="">None</option>
+                      </select>
+                    </div>
+                  </div>
+                  <button type="submit" class="button primary">Plan mission</button>
+                  <p id="mission-error" class="error" role="alert" hidden></p>
+                </form>
+                <div id="mission-result" class="result-box" aria-live="polite" hidden></div>
+              </section>
+            </div>
+            <div class="divider"></div>
+            <section class="telemetry-readonly" aria-labelledby="drone-live-heading">
+              <h3 id="drone-live-heading">Read-only live telemetry</h3>
+              <p class="muted small">Read battery, GPS, link, home and position data from a private-LAN address. It never arms, takes off, or uploads a mission.</p>
+              <form id="drone-telemetry-read-form" class="inline-form">
+                <label for="drone-telemetry-url">Private-LAN telemetry URL</label>
+                <input id="drone-telemetry-url" type="url" maxlength="500" autocomplete="off" placeholder="http://192.168.1.50/telemetry">
+                <button type="submit" class="button small secondary">Read live telemetry (read-only)</button>
+              </form>
+              <p id="drone-telemetry-note" class="muted small" role="status" aria-live="polite"></p>
+              <p id="drone-telemetry-error" class="error" role="alert" hidden></p>
+              <div id="drone-telemetry-result" class="result-box" aria-live="polite" hidden></div>
+              <div id="drone-preflight-inputs" class="telemetry-inputs" hidden>
+                <h4>Preflight inputs from live telemetry</h4>
+                <p class="muted small">Review these values. The next Preflight check uses them. Nothing is sent to the aircraft.</p>
+                <div class="form-row">
+                  <div>
+                    <label for="drone-preflight-battery">Battery (%)</label>
+                    <input id="drone-preflight-battery" type="number" step="0.1">
+                  </div>
+                  <div>
+                    <label for="drone-preflight-gps">GPS satellites</label>
+                    <input id="drone-preflight-gps" type="number" step="1">
+                  </div>
+                </div>
+                <div class="form-row">
+                  <div>
+                    <label for="drone-preflight-altitude">Altitude (m)</label>
+                    <input id="drone-preflight-altitude" type="number" step="0.1">
+                  </div>
+                  <div>
+                    <label for="drone-preflight-distance">Distance (m)</label>
+                    <input id="drone-preflight-distance" type="number" step="0.1">
+                  </div>
+                </div>
+                <div class="check-column">
+                  <label class="check-line"><input id="drone-preflight-link" type="checkbox"> Link is up</label>
+                  <label class="check-line"><input id="drone-preflight-home" type="checkbox"> Home point is set</label>
+                </div>
+              </div>
+            </section>
+            <div class="divider"></div>
+            <h3>Missions</h3>
+            <div id="drones-missions" class="list-stack" aria-live="polite"></div>
+            <h3>Activity log</h3>
+            <ul id="drones-log" class="plain-list" aria-live="polite"></ul>
+          </div>
+        </section>
+
+        <section id="view-library" class="view" data-view-panel="library" hidden>
+          <div class="card">
+            <div class="card-head">
+              <h2>Information library</h2>
+              <button id="library-refresh" type="button" class="button small secondary">Refresh</button>
+            </div>
+            <p id="library-stats" class="lede">Your offline references and notes.</p>
+            <form id="library-search-form" class="inline-form">
+              <label for="library-query">Search library</label>
+              <input id="library-query" type="search" maxlength="200" placeholder="example: water purification" autocomplete="off">
+              <button type="submit" class="button small primary">Search</button>
+            </form>
+            <div id="library-results" class="list-stack" aria-live="polite"></div>
+            <div class="two-column">
+              <section>
+                <h3>Reader</h3>
+                <p id="library-reader-path" class="muted small">Choose a result or saved file.</p>
+                <pre id="library-reader" class="reader-box" tabindex="0"></pre>
+              </section>
+              <section>
+                <h3>Save a local note</h3>
+                <form id="library-note-form" class="stack-form">
+                  <label for="library-note-title">Title</label>
+                  <input id="library-note-title" type="text" maxlength="120" required placeholder="Water filter checklist">
+                  <label for="library-note-text">Text</label>
+                  <textarea id="library-note-text" rows="7" maxlength="50000" required placeholder="Write what you want to remember."></textarea>
+                  <label class="check-line"><input id="library-note-overwrite" type="checkbox"> Replace an existing note with the same name</label>
+                  <button type="submit" class="button small primary">Save note</button>
+                  <p id="library-note-note" class="muted small" role="status" aria-live="polite"></p>
+                  <p id="library-error" class="error" role="alert" hidden></p>
+                </form>
+                <h3>Collections</h3>
+                <ul id="library-collections" class="plain-list"></ul>
+              </section>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <p class="eyebrow">Your own documents</p>
+                <h2>My manuals</h2>
+              </div>
+            </div>
+            <p class="muted">Import your own local files and search them offline. Text, Markdown, HTML, EPUB and PDF with a local PDF tool are supported. Files stay on this computer.</p>
+            <p id="library-manual-pdf-note" class="muted small"></p>
+            <div class="two-column">
+              <section>
+                <h3>Import a manual</h3>
+                <form id="library-manual-import-form" class="stack-form">
+                  <label for="library-manual-path">Local file path</label>
+                  <input id="library-manual-path" type="text" maxlength="1000" required autocomplete="off" placeholder="Full path to a file on this computer">
+                  <label for="library-manual-title">Title <span class="muted">(optional)</span></label>
+                  <input id="library-manual-title" type="text" maxlength="160" autocomplete="off" placeholder="example: Generator guide">
+                  <button type="submit" class="button small primary">Import manual</button>
+                  <p id="library-manual-note" class="muted small" role="status" aria-live="polite"></p>
+                </form>
+                <h3>Imported manuals</h3>
+                <div id="library-manuals" class="list-stack" aria-live="polite"></div>
+              </section>
+              <section>
+                <h3>Search my manuals</h3>
+                <form id="library-manual-search-form" class="inline-form">
+                  <label for="library-manual-query">Words to find</label>
+                  <input id="library-manual-query" type="search" maxlength="200" autocomplete="off" placeholder="example: oil change">
+                  <button type="submit" class="button small primary">Search my manuals</button>
+                </form>
+                <div id="library-manual-results" class="list-stack" aria-live="polite"></div>
+                <h3>Manual reader</h3>
+                <p id="library-manual-reader-title" class="muted small">Choose a manual or search result.</p>
+                <pre id="library-manual-reader" class="reader-box" tabindex="0"></pre>
+              </section>
+            </div>
+          </div>
+        </section>
+
+        <section id="view-coding" class="view" data-view-panel="coding" hidden>
+          <div class="card">
+            <div class="card-head">
+              <h2>Coding section</h2>
+              <button id="coding-refresh" type="button" class="button small secondary">Refresh</button>
+            </div>
+            <p id="coding-root" class="lede">Workspace files and the local coding team.</p>
+            <div class="two-column">
+              <section>
+                <h3>Workspace files</h3>
+                <pre id="coding-tree" class="tree-box" tabindex="0"></pre>
+                <form id="coding-create-form" class="inline-form">
+                  <label for="coding-project-name">New project</label>
+                  <input id="coding-project-name" type="text" maxlength="60" required placeholder="garden-log">
+                  <select id="coding-project-template" aria-label="Project template">
+                    <option value="blank">Blank</option>
+                    <option value="python">Python</option>
+                    <option value="web">Web page</option>
+                  </select>
+                  <button type="submit" class="button small primary">Create</button>
+                </form>
+                <p id="coding-create-note" class="muted small" role="status" aria-live="polite"></p>
+              </section>
+              <section>
+                <h3>Open and edit a file</h3>
+                <form id="coding-read-form" class="inline-form">
+                  <label for="coding-file-path">Workspace path</label>
+                  <input id="coding-file-path" type="text" maxlength="300" placeholder="README.md" autocomplete="off">
+                  <button type="submit" class="button small secondary">Open</button>
+                </form>
+                <label for="coding-editor" class="sr-only">File content</label>
+                <textarea id="coding-editor" class="code-editor" rows="12" spellcheck="false" placeholder="Open a file to view or edit it."></textarea>
+                <div class="button-row">
+                  <button id="coding-save" type="button" class="button small primary">Save file</button>
+                  <span id="coding-save-note" class="muted small" role="status" aria-live="polite"></span>
+                </div>
+              </section>
+            </div>
+            <div class="divider"></div>
+            <div class="two-column">
+              <section>
+                <h3>Run a coding task</h3>
+                <form id="coding-run-form" class="stack-form">
+                  <label for="coding-task">Task</label>
+                  <textarea id="coding-task" rows="3" maxlength="4000" required placeholder="Add a health check endpoint and a small test."></textarea>
+                  <label class="check-line"><input id="coding-use-ai" type="checkbox" checked> Start the embedded model only if needed for this task</label>
+                  <button type="submit" class="button primary">Run task</button>
+                  <p id="coding-run-note" class="muted small" role="status" aria-live="polite"></p>
+                  <p id="coding-error" class="error" role="alert" hidden></p>
+                </form>
+                <div id="coding-run-result" class="result-box" aria-live="polite" hidden></div>
+              </section>
+              <section>
+                <h3>Recent runs</h3>
+                <ul id="coding-recent" class="plain-list" aria-live="polite"></ul>
+              </section>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <p class="eyebrow">Preview before writing</p>
+                <h2>Change workbench</h2>
+              </div>
+              <span id="coding-workbench-state" class="muted small"></span>
+            </div>
+            <p class="muted">The local model proposes one-file changes. Nothing is written until you confirm. Use hint-only mode for learning without edits.</p>
+            <div class="two-column">
+              <section>
+                <form id="coding-workbench-form" class="stack-form">
+                  <label for="coding-workbench-task">Task</label>
+                  <textarea id="coding-workbench-task" rows="3" maxlength="4000" required placeholder="Describe the change you want."></textarea>
+                  <label for="coding-workbench-target">Target file <span class="muted">(optional, workspace path)</span></label>
+                  <input id="coding-workbench-target" type="text" maxlength="300" autocomplete="off" placeholder="example: app.py">
+                  <div class="button-row">
+                    <button type="submit" class="button primary">Propose change</button>
+                    <button id="coding-workbench-hint" type="button" class="button secondary">Hint only</button>
+                  </div>
+                  <p id="coding-workbench-note" class="muted small" role="status" aria-live="polite"></p>
+                  <p id="coding-workbench-error" class="error" role="alert" hidden></p>
+                </form>
+                <div id="coding-workbench-result" class="result-box workbench-result" aria-live="polite" hidden></div>
+              </section>
+              <section>
+                <h3>Pending changes</h3>
+                <div id="coding-workbench-pending" class="list-stack" aria-live="polite"></div>
+                <h3>Undo history</h3>
+                <div id="coding-workbench-undo" class="list-stack" aria-live="polite"></div>
+                <div class="button-row">
+                  <button id="coding-workbench-undo-btn" type="button" class="button small secondary">Undo last change</button>
+                </div>
+                <h3>Workbench history</h3>
+                <div id="coding-workbench-history" class="list-stack" aria-live="polite"></div>
+                <h3>Run allowed tests</h3>
+                <form id="coding-workbench-check-form" class="inline-form">
+                  <label for="coding-workbench-check-target">Test path</label>
+                  <input id="coding-workbench-check-target" type="text" maxlength="300" value="." autocomplete="off">
+                  <label for="coding-workbench-check-mode" class="sr-only">Test runner</label>
+                  <select id="coding-workbench-check-mode">
+                    <option value="unittest">unittest</option>
+                    <option value="pytest">pytest</option>
+                  </select>
+                  <button type="submit" class="button small secondary">Run tests</button>
+                </form>
+                <p id="coding-workbench-check-note" class="muted small" role="status" aria-live="polite"></p>
+                <pre id="coding-workbench-check-result" class="reader-box" hidden></pre>
+              </section>
+            </div>
+          </div>
+        </section>
+
+        <section id="view-system" class="view" data-view-panel="system" hidden>
+          <div class="two-column">
+            <section class="card">
+              <div class="card-head">
+                <h2>System limits</h2>
+                <button id="system-reopen-onboarding" type="button" class="button small secondary">Guided setup</button>
+              </div>
+              <p class="muted">These limits keep the embedded model and data inside your laptop budget. Measured values are read locally.</p>
+              <dl id="system-measured" class="spec-list"></dl>
+              <form id="system-form" class="stack-form" novalidate>
+                <div class="form-row">
+                  <div>
+                    <label for="system-ram">RAM limit (GB)</label>
+                    <input id="system-ram" name="ram_limit_gb" type="number" min="0.5" step="0.5" required>
+                  </div>
+                  <div>
+                    <label for="system-disk">Disk space limit (GB)</label>
+                    <input id="system-disk" name="disk_limit_gb" type="number" min="0.1" step="0.1" required>
+                  </div>
+                </div>
+                <div class="form-row">
+                  <div>
+                    <label for="system-threads">CPU threads</label>
+                    <input id="system-threads" name="cpu_threads" type="number" min="1" step="1" required>
+                  </div>
+                  <div>
+                    <label for="system-vram">VRAM limit (GB)</label>
+                    <input id="system-vram" name="vram_limit_gb" type="number" min="0" step="0.5" required>
+                  </div>
+                </div>
+                <div class="form-row">
+                  <div>
+                    <label for="system-model-gb">Max model size (GB)</label>
+                    <input id="system-model-gb" name="model_gb_max" type="number" min="0.1" step="0.1" required>
+                  </div>
+                  <div class="check-column">
+                    <label class="check-line"><input id="system-allow-gpu" name="allow_gpu" type="checkbox"> Allow local GPU use</label>
+                    <label class="check-line"><input id="system-on-demand" name="on_demand_model" type="checkbox"> Load model only when needed</label>
+                  </div>
+                </div>
+                <button type="submit" class="button primary">Save limits</button>
+                <p id="system-note" class="muted small" role="status" aria-live="polite"></p>
+                <p id="system-error" class="error" role="alert" hidden></p>
+              </form>
+            </section>
+
+            <section class="card">
+              <div class="card-head">
+                <h2>Embedded model</h2>
+                <button id="model-refresh" type="button" class="button small secondary">Refresh</button>
+              </div>
+              <p class="muted">OffGrid uses its own app-local runtime and verified model file. It does not start Ollama or another server. Nothing loads until you start a mission with AI or press Start.</p>
+              <p id="model-state-line" class="stat-line">Checking model runtime…</p>
+              <p id="model-message" class="muted small"></p>
+              <div class="button-row">
+                <button id="model-start" type="button" class="button primary">Start model</button>
+                <button id="model-stop" type="button" class="button secondary">Stop model</button>
+              </div>
+              <h3>Model catalog</h3>
+              <div id="model-catalog" class="list-stack" aria-live="polite"></div>
+              <div class="divider"></div>
+              <h3>Test local chat</h3>
+              <form id="model-chat-form" class="stack-form">
+                <label for="model-chat-prompt">Prompt</label>
+                <input id="model-chat-prompt" type="text" maxlength="1000" placeholder="Say hello and name one use for this control center.">
+                <button type="submit" class="button small primary">Send test prompt</button>
+                <p id="model-chat-note" class="muted small" role="status" aria-live="polite"></p>
+                <p id="model-chat-error" class="error" role="alert" hidden></p>
+              </form>
+              <pre id="model-chat-reply" class="reader-box" hidden></pre>
+              <p id="model-error" class="error" role="alert" hidden></p>
+            </section>
+          </div>
+
+          <div class="two-column">
+            <section class="card">
+              <div class="card-head">
+                <h2>Model proof and guard</h2>
+              </div>
+              <p id="system-fit-card" class="stat-line">Not proven yet.</p>
+              <p id="system-fit-detail" class="muted small"></p>
+              <p id="model-guard-line" class="stat-line">Guard: not reported.</p>
+              <p id="model-guard-detail" class="muted small"></p>
+              <form id="model-proof-form" class="stack-form">
+                <label for="model-proof-model-key">Model key <span class="muted">(optional, example: 0.5b)</span></label>
+                <input id="model-proof-model-key" type="text" maxlength="64" autocomplete="off" placeholder="current model">
+                <label class="check-line"><input id="model-proof-allow-download" type="checkbox"> Allow one verified download if the engine or model is missing</label>
+                <div class="button-row">
+                  <button id="model-proof-run" type="submit" class="button primary">Prove model works</button>
+                </div>
+                <p id="model-proof-note" class="muted small" role="status" aria-live="polite"></p>
+                <p id="model-proof-error" class="error" role="alert" hidden></p>
+              </form>
+              <div id="model-proof-result" class="result-box" aria-live="polite" hidden></div>
+            </section>
+
+            <section class="card">
+              <div class="card-head">
+                <h2>Local-network model</h2>
+              </div>
+              <p class="muted small">Off by default. When you allow it, OffGrid can use another trusted OffGrid machine on your private network for heavy tasks. It never contacts public addresses.</p>
+              <form id="peer-form" class="stack-form">
+                <label class="check-line"><input id="peer-allow" type="checkbox"> Allow a trusted local-network OffGrid machine</label>
+                <label for="peer-mode">Mode</label>
+                <select id="peer-mode">
+                  <option value="embedded">Embedded local model only</option>
+                  <option value="auto">Use a local-network machine when the local model is busy or stopped</option>
+                  <option value="peer">Prefer a local-network machine, fall back to embedded</option>
+                </select>
+                <label for="peer-name">Machine name <span class="muted">(optional)</span></label>
+                <select id="peer-name">
+                  <option value="">Best trusted machine</option>
+                </select>
+                <button type="submit" class="button small primary">Save network model settings</button>
+                <p id="peer-status" class="muted small" role="status" aria-live="polite"></p>
+                <p id="peer-error" class="error" role="alert" hidden></p>
+              </form>
+            </section>
+          </div>
+
+          <div class="two-column">
+            <section class="card">
+              <div class="card-head">
+                <h2>USB field pack</h2>
+              </div>
+              <p class="muted small">Check a verified pack from a USB stick, then install its engine, model or library files. User state stays untouched. Stop the local model before install.</p>
+              <form id="field-pack-form" class="stack-form">
+                <label for="field-pack-path">Pack folder or zip path</label>
+                <input id="field-pack-path" type="text" maxlength="1000" required autocomplete="off" placeholder="Full path to a field pack">
+                <div class="button-row">
+                  <button id="field-pack-preview-btn" type="submit" class="button secondary">Check pack</button>
+                  <button id="field-pack-install-btn" type="button" class="button primary" disabled>Install pack</button>
+                </div>
+                <p id="field-pack-note" class="muted small" role="status" aria-live="polite"></p>
+                <p id="field-pack-error" class="error" role="alert" hidden></p>
+              </form>
+              <div id="field-pack-preview-result" class="result-box" aria-live="polite" hidden></div>
+              <div id="field-pack-result" class="result-box" aria-live="polite" hidden></div>
+            </section>
+
+            <section class="card">
+              <div class="card-head">
+                <h2>Backup and move</h2>
+              </div>
+              <p class="muted small">Create one encrypted file with your profile, learning progress, projects, notes and guides. The password is never saved by the page or sent anywhere except this local server.</p>
+              <form id="backup-form" class="stack-form">
+                <label for="backup-path">Backup file path</label>
+                <input id="backup-path" type="text" maxlength="1000" autocomplete="off" placeholder="Full path for the backup file">
+                <label for="backup-passphrase">Backup password</label>
+                <input id="backup-passphrase" type="password" maxlength="400" autocomplete="new-password" placeholder="Enter a strong password">
+                <div class="check-column">
+                  <label class="check-line"><input id="backup-overwrite" type="checkbox"> Overwrite an existing backup file</label>
+                  <label class="check-line"><input id="backup-replace" type="checkbox"> Allow restore to replace matching local files</label>
+                </div>
+                <div class="button-row">
+                  <button id="backup-create" type="button" class="button small primary">Create backup</button>
+                  <button id="backup-inspect" type="button" class="button small secondary">Inspect backup</button>
+                  <button id="backup-preview" type="button" class="button small secondary">Preview restore</button>
+                  <button id="backup-restore" type="button" class="button small danger">Restore backup</button>
+                </div>
+                <p id="backup-note" class="muted small" role="status" aria-live="polite"></p>
+                <p id="backup-error" class="error" role="alert" hidden></p>
+              </form>
+              <pre id="backup-result" class="reader-box" tabindex="0" hidden></pre>
+            </section>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <div id="onboarding-overlay" class="modal-overlay" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="onboarding-title" tabindex="-1">
+      <div class="modal-head">
+        <div>
+          <p class="eyebrow">First start</p>
+          <h2 id="onboarding-title">Set your laptop limits and learning goals</h2>
+        </div>
+        <button id="onboarding-close" type="button" class="icon-button" aria-label="Close setup" hidden>✕</button>
+      </div>
+      <p class="muted">This setup runs once on this computer. You can change limits later in <strong>System &amp; Model</strong>. Nothing is downloaded or started here; the embedded model loads only when you ask.</p>
+      <div id="onboarding-measured" class="measured-grid" aria-live="polite"></div>
+      <form id="onboarding-form" class="stack-form" novalidate>
+        <fieldset class="form-section">
+          <legend>1 · System limits</legend>
+          <div class="form-row">
+            <div>
+              <label for="onboard-ram">RAM limit (GB)</label>
+              <input id="onboard-ram" name="ram_limit_gb" type="number" min="0.5" step="0.5" required>
+              <span id="onboard-ram-hint" class="muted small"></span>
+            </div>
+            <div>
+              <label for="onboard-disk">Disk space limit (GB)</label>
+              <input id="onboard-disk" name="disk_limit_gb" type="number" min="0.1" step="0.1" required>
+              <span id="onboard-disk-hint" class="muted small"></span>
+            </div>
+          </div>
+          <div class="form-row">
+            <div>
+              <label for="onboard-threads">CPU threads</label>
+              <input id="onboard-threads" name="cpu_threads" type="number" min="1" step="1" required>
+              <span id="onboard-threads-hint" class="muted small"></span>
+            </div>
+            <div>
+              <label for="onboard-vram">VRAM limit (GB)</label>
+              <input id="onboard-vram" name="vram_limit_gb" type="number" min="0" step="0.5" required>
+              <span id="onboard-vram-hint" class="muted small"></span>
+            </div>
+          </div>
+          <div class="form-row">
+            <div>
+              <label for="onboard-model-gb">Max model size (GB)</label>
+              <input id="onboard-model-gb" name="model_gb_max" type="number" min="0.1" step="0.1" required>
+              <span id="onboard-model-gb-hint" class="muted small"></span>
+            </div>
+            <div class="check-column">
+              <label class="check-line"><input id="onboard-allow-gpu" name="allow_gpu" type="checkbox"> Allow local GPU use</label>
+              <label class="check-line"><input id="onboard-on-demand" name="on_demand_model" type="checkbox" checked> Load the model only when needed</label>
+            </div>
+          </div>
+        </fieldset>
+
+        <fieldset class="form-section">
+          <legend>2 · What should you learn first?</legend>
+          <p class="muted small">Choose your goals. Topics are never limited — type anything you want below.</p>
+          <div id="onboard-goals" class="check-grid"></div>
+          <label for="onboard-topics">Starter topics</label>
+          <select id="onboard-topics" multiple size="7" aria-describedby="onboard-topics-hint"></select>
+          <span id="onboard-topics-hint" class="muted small">Hold Ctrl or Command to choose more than one.</span>
+          <label for="onboard-custom-topics">Any other topics <span class="muted">(one per line, unlimited)</span></label>
+          <textarea id="onboard-custom-topics" rows="3" maxlength="4000" placeholder="example: solar water pumping&#10;bicycle repair&#10;first aid"></textarea>
+          <fieldset id="onboard-order-mode" class="nested-fieldset">
+            <legend>Lesson order</legend>
+            <label class="check-line"><input id="onboard-order-recommended" type="radio" name="onboard-order-mode" value="recommended" checked> Recommended order from my goals and progress</label>
+            <label class="check-line"><input id="onboard-order-user" type="radio" name="onboard-order-mode" value="user"> I choose the order</label>
+            <div id="onboard-order-builder" hidden>
+              <div class="inline-form">
+                <label for="onboard-order-topic" class="sr-only">Topic to add to order</label>
+                <select id="onboard-order-topic"></select>
+                <button id="onboard-order-add" type="button" class="button small secondary">Add to order</button>
+              </div>
+              <ol id="onboard-order-list" class="order-list"></ol>
+            </div>
+          </fieldset>
+          <div class="form-row">
+            <div>
+              <label for="onboard-experience">Experience</label>
+              <select id="onboard-experience">
+                <option value="beginner">Beginner</option>
+                <option value="some">Some experience</option>
+                <option value="experienced">Experienced</option>
+              </select>
+            </div>
+            <div>
+              <label for="onboard-session-minutes">Minutes per session</label>
+              <select id="onboard-session-minutes">
+                <option value="10">10 minutes</option>
+                <option value="15" selected>15 minutes</option>
+                <option value="25">25 minutes</option>
+                <option value="45">45 minutes</option>
+              </select>
+            </div>
+          </div>
+          <label for="onboard-style">Lesson style</label>
+          <select id="onboard-style">
+            <option value="mixed">Mixed (recommended)</option>
+            <option value="story">Story missions</option>
+            <option value="puzzle">Puzzles and order steps</option>
+            <option value="hands-on">Hands-on plans</option>
+            <option value="code">Code practice</option>
+          </select>
+          <label for="onboard-local-context">Your situation <span class="muted">(optional, private, local only)</span></label>
+          <textarea id="onboard-local-context" rows="2" maxlength="1000" placeholder="example: small apartment, bike commute, solar battery, want to grow food"></textarea>
+        </fieldset>
+        <p id="onboarding-error" class="error" role="alert" hidden></p>
+        <div class="button-row modal-actions">
+          <button id="onboarding-defaults" type="button" class="button secondary">Use safe defaults</button>
+          <button id="onboarding-submit" type="submit" class="button primary">Save and enter Command Center</button>
+        </div>
+        <p id="onboarding-note" class="muted small" role="status" aria-live="polite"></p>
+      </form>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <noscript><p class="noscript">OffGrid Command Center needs JavaScript enabled locally.</p></noscript>
+</body>
+</html>

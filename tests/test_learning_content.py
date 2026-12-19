@@ -1,0 +1,342 @@
+import copy
+import unittest
+
+from offgrid import learning_content as content
+from offgrid.learning_content import (
+    DOMAINS,
+    STARTER_TOPICS,
+    STEP_TYPES,
+    LearningContentError,
+    all_topics,
+    domains_summary,
+    fallback_lesson,
+    make_custom_topic,
+    safety_guidance,
+    topic_by_id,
+)
+
+
+class CatalogTests(unittest.TestCase):
+    def test_domains_cover_required_subjects(self):
+        summary = domains_summary()
+        ids = {item["id"] for item in summary}
+        for required in (
+            "coding",
+            "survival",
+            "scavenging",
+            "mechanical",
+            "electrical",
+            "agriculture",
+            "custom",
+        ):
+            self.assertIn(required, ids)
+        self.assertGreaterEqual(len(ids), 20)
+        self.assertNotIn("custom", {item["id"] for item in STARTER_TOPICS})
+        for item in summary:
+            for key in ("id", "name", "description", "icon", "risk", "color"):
+                self.assertIn(key, item)
+            self.assertIn(item["risk"], ("low", "medium", "high"))
+
+    def test_starter_topics_are_complete_unique_and_linked(self):
+        ids = [topic["id"] for topic in STARTER_TOPICS]
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertGreaterEqual(len(STARTER_TOPICS), 24)
+        domains = {topic["domain"] for topic in STARTER_TOPICS}
+        for required in ("coding", "survival", "scavenging", "mechanical", "electrical", "agriculture"):
+            self.assertIn(required, domains)
+        for topic in STARTER_TOPICS:
+            with self.subTest(topic=topic["id"]):
+                self.assertIn(topic["domain"], DOMAINS)
+                self.assertNotEqual(topic["domain"], "custom")
+                self.assertTrue(topic["title"])
+                self.assertTrue(topic["summary"])
+                self.assertTrue(topic["why"])
+                self.assertIn(topic["risk"], ("low", "medium", "high"))
+                self.assertGreaterEqual(topic["essential"], 1)
+                self.assertLessEqual(topic["essential"], 5)
+                self.assertGreaterEqual(len(topic["keywords"]), 3)
+                self.assertFalse(topic["custom"])
+                self.assertGreaterEqual(topic["estimated_minutes"], 5)
+                self.assertLessEqual(topic["estimated_minutes"], 45)
+                for prerequisite in topic["prerequisites"]:
+                    self.assertIn(prerequisite, ids)
+
+    def test_lookup_and_custom_topics_are_not_limited(self):
+        self.assertEqual(topic_by_id("coding-first-steps")["domain"], "coding")
+        self.assertIsNone(topic_by_id("no-such-topic"))
+        first = make_custom_topic("Solar oven cooking", "Cook food with sunlight and a safe box.", "energy")
+        second = make_custom_topic("Blacksmithing", "Shape heated metal with hand tools.", "custom")
+        third = make_custom_topic("Rocket science", "Learn orbits and thrust basics.")
+        self.assertTrue(first["custom"])
+        self.assertEqual(first["title"], "Solar oven cooking")
+        self.assertEqual(first["domain"], "energy")
+        self.assertEqual(second["domain"], "custom")
+        self.assertEqual(third["domain"], "custom")
+        self.assertTrue(second["id"].startswith("custom-blacksmithing-"))
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertTrue(first["safety"])
+        self.assertTrue(second["safety"])
+        custom = [first, second, third]
+        self.assertEqual(len(all_topics(custom)), len(STARTER_TOPICS) + 3)
+        self.assertEqual(topic_by_id(first["id"], custom)["title"], "Solar oven cooking")
+        self.assertNotIn(first["id"], [topic["id"] for topic in all_topics()])
+
+    def test_custom_topic_validation(self):
+        with self.assertRaises(LearningContentError):
+            make_custom_topic("", "empty")
+        with self.assertRaises(LearningContentError):
+            make_custom_topic("   ")
+        with self.assertRaises(LearningContentError):
+            make_custom_topic("bad\x00title")
+        with self.assertRaises(LearningContentError):
+            make_custom_topic("Line\nbreak")
+        with self.assertRaises(LearningContentError):
+            make_custom_topic("x" * 500)
+        long_description = make_custom_topic("ok", "a" * 900, "unknown-domain")
+        self.assertEqual(long_description["domain"], "custom")
+        self.assertLessEqual(len(long_description["summary"]), 1000)
+        with self.assertRaises(LearningContentError):
+            make_custom_topic("ok", "a" * 1200)
+
+    def test_unknown_domain_falls_back_to_custom(self):
+        topic = make_custom_topic("Basket weaving", "Weave reeds into a basket.", "handicrafts")
+        self.assertEqual(topic["domain"], "custom")
+
+    def test_risk_inference_and_high_risk_safety(self):
+        risky = make_custom_topic("Mains panel wiring", "Replace a breaker")
+        self.assertEqual(risky["risk"], "high")
+        notes = " ".join(safety_guidance(risky)).lower()
+        self.assertIn("qualified electrician", notes)
+        self.assertIn("live mains", notes)
+        mushroom = make_custom_topic("Wild mushroom foraging", "Find edible mushrooms")
+        self.assertIn("do not eat unidentified", " ".join(safety_guidance(mushroom)).lower())
+        fire = topic_by_id("fire-safety")
+        fire_notes = " ".join(safety_guidance(fire)).lower()
+        self.assertIn("never leave a flame", fire_notes)
+        first_aid = " ".join(safety_guidance(topic_by_id("first-aid-basics"))).lower()
+        self.assertIn("not medical diagnosis", first_aid)
+        water = " ".join(safety_guidance(topic_by_id("water-purification"))).lower()
+        self.assertIn("public-health", water)
+        drone = make_custom_topic("Drone survey", "Map a neighbor's field")
+        self.assertIn("authorized", " ".join(safety_guidance(drone)).lower())
+        self.assertIn("educational practice", " ".join(safety_guidance(topic_by_id("coding-first-steps"))).lower())
+
+    def test_catalog_copies_are_not_live_references(self):
+        topic = STARTER_TOPICS[0]
+        original = copy.deepcopy(topic)
+        listed = all_topics()
+        listed[0]["title"] = "changed"
+        self.assertEqual(topic["title"], original["title"])
+        summary = domains_summary()
+        summary[0]["name"] = "changed"
+        self.assertNotEqual(DOMAINS["coding"]["name"], "changed")
+
+
+class FallbackLessonTests(unittest.TestCase):
+    def assertValidLesson(self, lesson, topic):
+        self.assertEqual(lesson["schema"], 1)
+        self.assertEqual(lesson["topic_id"], topic["id"])
+        self.assertEqual(lesson["domain"], topic["domain"])
+        self.assertIn(lesson["level"], (1, 2, 3, 4, 5))
+        self.assertGreaterEqual(lesson["estimated_minutes"], 5)
+        self.assertLessEqual(lesson["estimated_minutes"], 45)
+        for key in ("story", "hook", "title"):
+            self.assertTrue(lesson[key])
+        self.assertGreaterEqual(len(lesson["objectives"]), 3)
+        self.assertGreaterEqual(len(lesson["safety"]), 1)
+        self.assertGreaterEqual(len(lesson["principles"]), 2)
+        self.assertEqual(lesson["source_kind"], "offline-bank")
+        self.assertIn("field_task", lesson)
+        self.assertGreaterEqual(len(lesson["field_task"]["steps"]), 2)
+        self.assertTrue(lesson["field_task"]["safety"])
+        self.assertTrue(lesson["sources"])
+        self.assertEqual(lesson["field_task"]["sources"], lesson["sources"])
+        self.assertIn("teach_back", [step["type"] for step in lesson["steps"]])
+        self.assertGreaterEqual(len(lesson["steps"]), 4)
+        self.assertLessEqual(len(lesson["steps"]), 7)
+        step_ids = [step["id"] for step in lesson["steps"]]
+        self.assertEqual(len(step_ids), len(set(step_ids)))
+        for step in lesson["steps"]:
+            self.assertIn(step["type"], STEP_TYPES)
+            self.assertTrue(step["prompt"])
+            self.assertTrue(step["explanation"])
+            self.assertTrue(step["hint"])
+            self.assertGreater(step["xp"], 0)
+            answer = step.get("answer")
+            if step["type"] in ("multiple_choice", "scenario_choice"):
+                self.assertIn(step["type"], ("multiple_choice", "scenario_choice"))
+                self.assertIsInstance(step["options"], list)
+                self.assertIn(answer, step["options"])
+            elif step["type"] == "true_false":
+                self.assertIn(answer, ("true", "false"))
+                self.assertIn(answer, step.get("options", []))
+            elif step["type"] == "order":
+                self.assertIsInstance(answer, list)
+                self.assertEqual(sorted(answer), sorted(step["options"]))
+            elif step["type"] in ("fill_blank", "plan", "code"):
+                self.assertTrue(step.get("accept"))
+                self.assertIsInstance(step["accept"], list)
+            elif step["type"] == "reflection":
+                self.assertEqual(answer, "")
+                self.assertEqual(step.get("accept"), [])
+            elif step["type"] == "teach_back":
+                self.assertEqual(answer, "")
+                self.assertEqual(step.get("accept"), [])
+                self.assertTrue(step.get("rubric"))
+        challenge = lesson["final_challenge"]
+        for key in ("prompt", "type", "answer", "explanation"):
+            self.assertIn(key, challenge)
+        self.assertIn(challenge["type"], STEP_TYPES)
+        if challenge["type"] in ("multiple_choice", "scenario_choice"):
+            self.assertIn(challenge["answer"], challenge["options"])
+        reward = lesson["reward"]
+        self.assertGreater(reward["xp"], 0)
+        self.assertTrue(reward["badge"])
+
+    def test_every_starter_topic_has_valid_offline_lesson(self):
+        for topic in STARTER_TOPICS:
+            with self.subTest(topic=topic["id"]):
+                lesson = fallback_lesson(topic)
+                self.assertValidLesson(lesson, topic)
+
+    def test_all_styles_produce_valid_interactive_steps(self):
+        topic = topic_by_id("coding-debugging")
+        seen_types = set()
+        for style in ("mixed", "story", "puzzle", "hands-on", "code"):
+            lesson = fallback_lesson(topic, style=style)
+            self.assertValidLesson(lesson, topic)
+            seen_types.update(step["type"] for step in lesson["steps"])
+        self.assertIn("code", seen_types)
+        self.assertIn("order", seen_types)
+        self.assertIn("plan", seen_types)
+        self.assertIn("reflection", seen_types)
+
+    def test_style_and_profile_adaptation(self):
+        topic = topic_by_id("agriculture-soil-basics")
+        lesson = fallback_lesson(
+            topic,
+            profile={"style": "hands-on", "time_per_session": 8, "goals": "grow food"},
+            mastery=0.1,
+        )
+        self.assertEqual(lesson["level"], 1)
+        self.assertLessEqual(lesson["estimated_minutes"], 8)
+        self.assertIn("grow food", lesson["story"])
+        self.assertIn("hands-on", lesson["story"].lower())
+        self.assertIn("plan", [step["type"] for step in lesson["steps"]])
+        higher = fallback_lesson(topic, mastery=0.9)
+        self.assertEqual(higher["level"], 5)
+        self.assertIn("level 5", higher["title"].lower())
+        self.assertEqual(len(higher["objectives"]), 4)
+        choice = fallback_lesson(topic, style="not-a-style")
+        self.assertEqual(choice["id"], fallback_lesson(topic, style="mixed")["id"])
+
+    def test_fallback_is_deterministic(self):
+        topic = topic_by_id("water-purification")
+        first = fallback_lesson(topic, profile={"goals": "water"}, mastery=0.45, style="puzzle")
+        second = fallback_lesson(topic, profile={"goals": "water"}, mastery=0.45, style="puzzle")
+        self.assertEqual(first, second)
+        self.assertNotEqual(first["id"], fallback_lesson(topic, mastery=0.9)["id"])
+
+    def test_high_risk_topics_do_not_teach_dangerous_procedures(self):
+        banned = ("strip the live wire", "open the breaker panel", "eat the mushroom", "make a bomb", "gunpowder")
+        for topic in STARTER_TOPICS:
+            if topic["risk"] != "high":
+                continue
+            with self.subTest(topic=topic["id"]):
+                lesson = fallback_lesson(topic)
+                blob = repr(lesson).lower()
+                for phrase in banned:
+                    self.assertNotIn(phrase, blob)
+                self.assertIn("educational practice", " ".join(lesson["safety"]).lower())
+
+    def test_curated_lessons_are_topic_specific_and_varied(self):
+        all_prompts = set()
+        for topic in STARTER_TOPICS:
+            with self.subTest(topic=topic["id"]):
+                lesson = fallback_lesson(topic)
+                self.assertGreaterEqual(len(lesson["steps"]), 5)
+                self.assertLessEqual(len(lesson["steps"]), 7)
+                types = {step["type"] for step in lesson["steps"]}
+                self.assertGreaterEqual(len(types), 4)
+                self.assertIn("reflection", types)
+                prompts = {step["prompt"] for step in lesson["steps"]}
+                self.assertEqual(len(prompts), len(lesson["steps"]))
+                self.assertFalse(prompts & all_prompts, f"shared prompts in {topic['id']}")
+                all_prompts.update(prompts)
+                lower = repr(lesson).lower()
+                self.assertNotIn("opening move: what do you do first in this", lower)
+                self.assertNotIn("check it with a small ____", lower)
+
+    def test_required_subjects_contain_real_safe_content(self):
+        expected = {
+            "coding-debugging": ["error", "reproduce", "input"],
+            "coding-functions-tests": ["function", "test", "edge"],
+            "survival-priorities": ["shelter", "danger", "signal"],
+            "water-purification": ["boil", "filter", "public-health"],
+            "survival-shelter": ["ventilation", "insulate", "fuel"],
+            "fire-safety": ["extinguisher", "unattended", "clearance"],
+            "scavenging-safe-salvage": ["gloves", "unknown", "permission"],
+            "mechanical-tool-safety": ["eye protection", "wrench", "inspect"],
+            "electrical-safety": ["mains", "qualified electrician", "low-voltage"],
+            "electrical-multimeter": ["range", "known source", "mains"],
+            "energy-battery-basics": ["charger", "fuse", "swollen"],
+            "agriculture-soil-basics": ["compost", "mulch", "drainage"],
+            "agriculture-seed-starting": ["moisture", "thin", "light"],
+            "agriculture-composting": ["greens", "browns", "turn"],
+            "agriculture-crop-rotation": ["family", "rotate", "pollinator"],
+        }
+        for topic_id, keywords in expected.items():
+            topic = topic_by_id(topic_id)
+            lesson = fallback_lesson(topic)
+            blob = repr(lesson).lower()
+            for word in keywords:
+                self.assertIn(word, blob, f"{topic_id} should mention {word}")
+
+    def test_story_formats_profile_goals_without_python_list_repr(self):
+        topic = topic_by_id("coding-debugging")
+        lesson = fallback_lesson(topic, profile={"goals": ["offgrid_living", "grow food"]})
+        self.assertIn("offgrid_living, grow food", lesson["story"])
+        self.assertNotIn("['", lesson["story"])
+        self.assertNotIn("Your larger goal is: [", lesson["story"])
+        self.assertEqual(len(lesson["safety"]), len({item.lower() for item in lesson["safety"]}))
+
+    def test_interactive_grading_matches_curated_answer_shapes(self):
+        for topic in STARTER_TOPICS:
+            lesson = fallback_lesson(topic)
+            for step in lesson["steps"]:
+                if step["type"] == "order":
+                    self.assertEqual(sorted(step["answer"]), sorted(step["options"]))
+                if step["type"] in ("fill_blank", "code", "plan"):
+                    self.assertTrue(all(item == item.lower() for item in step["accept"]))
+                    self.assertTrue(all(len(item) <= 160 for item in step["accept"]))
+            challenge = lesson["final_challenge"]
+            self.assertEqual(challenge["type"], "scenario_choice")
+            self.assertIn(challenge["answer"], challenge["options"])
+
+    def test_custom_topics_get_domain_aware_not_identical_lessons(self):
+        solar = make_custom_topic("Solar oven cooking", "Cook food with sunlight and a safe box.", "energy")
+        rocket = make_custom_topic("Rocket science", "Learn orbits and thrust basics.", "custom")
+        wiring = make_custom_topic("Mains panel wiring", "Replace a breaker", "electrical")
+        coding = make_custom_topic("Python task tracker", "Build a small offline tracker.", "coding")
+        lessons = [fallback_lesson(topic) for topic in (solar, rocket, wiring, coding)]
+        for topic, lesson in zip((solar, rocket, wiring, coding), lessons):
+            self.assertValidLesson(lesson, topic)
+            self.assertIn(topic["title"].lower(), repr(lesson).lower())
+        self.assertNotEqual({s["prompt"] for s in lessons[0]["steps"]}, {s["prompt"] for s in lessons[1]["steps"]})
+        wiring_blob = repr(lessons[2]).lower()
+        self.assertIn("qualified electrician", wiring_blob)
+        self.assertIn("low-voltage", wiring_blob)
+        coding_blob = repr(lessons[3]).lower()
+        self.assertIn("input", coding_blob)
+        self.assertIn("output", coding_blob)
+        self.assertNotIn("make a bomb", wiring_blob)
+
+    def test_fallback_requires_topic_title(self):
+        with self.assertRaises(LearningContentError):
+            fallback_lesson({})
+        with self.assertRaises(LearningContentError):
+            fallback_lesson({"title": ""})
+
+
+if __name__ == "__main__":
+    unittest.main()

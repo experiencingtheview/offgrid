@@ -21,6 +21,7 @@ import io
 import ipaddress
 import json
 import math
+import os
 import queue
 import secrets
 import threading
@@ -67,11 +68,30 @@ from .model_names import (
 )
 from .models import Message
 from .orchestrator import RunResult, Team
+from .guard_events import GuardEventError, GuardEventStore
+from .hub_access import MAX_DEVICES as HUB_ACCESS_MAX_DEVICES
+from .hub_access import HubAccessError, HubAccessStore
+from .hub_history import HubHistoryError, HubHistoryStore
+from .load_guard import (
+    ChatCancelled,
+    ChatLoadGuard,
+    ChatTimeout,
+    DuplicateRequestError,
+    LoadGuardError,
+    QueueFullError,
+)
 from .phone import DEFAULT_PORT as PHONE_DEFAULT_PORT
-from .phone import PhoneError, PhoneGateway
+from .phone import PhoneError, PhoneGateway, qr_svg
 from .private import mode_of, write_private_text
 from .providers import ProviderError, open_provider
 from .session import SessionLog
+from .studio_tls import (
+    CERTIFICATE_WARNING_GUIDANCE,
+    HTTPS_GUIDANCE,
+    StudioTlsError,
+    ensure_studio_certificate,
+    wrap_socket as wrap_tls_socket,
+)
 from .tone import VOICE
 from .training import (
     TrainingBusy,
@@ -84,6 +104,7 @@ from .training import (
     training_paths,
 )
 from .ui import UI
+from .wall_lock import WallLockError, WallLockStore
 from .workspace import Workspace, WorkspaceError
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
@@ -110,7 +131,40 @@ STUDIO_MAX_SESSIONS = 8
 LOGIN_MAX_FAILURES = 5
 LOGIN_WINDOW_SECONDS = 60
 MAX_BODY = 1_000_000
+PAIR_COOKIE_MAX_AGE = 400 * 24 * 60 * 60
+CHAT_QUEUE_LIMIT = 8
+CHAT_COOLDOWN_SECONDS = 5.0
+CHAT_HEAVY_SECONDS = 20.0
+CHAT_QUEUE_TIMEOUT_SECONDS = 120.0
 MIN_GZIP_BYTES = 256
+
+
+def _env_float(name: str, default: float, minimum: float, maximum: float) -> float:
+    """Read a bounded numeric environment setting; ignore bad values."""
+    raw = os.environ.get(name)
+    if raw is None or not str(raw).strip():
+        return float(default)
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return float(default)
+    if not math.isfinite(value) or value < minimum or value > maximum:
+        return float(default)
+    return float(value)
+
+
+def _env_int(name: str, default: int, minimum: int, maximum: int) -> int:
+    """Read a bounded integer environment setting; ignore bad values."""
+    raw = os.environ.get(name)
+    if raw is None or not str(raw).strip():
+        return int(default)
+    try:
+        value = int(str(raw).strip(), 10)
+    except (TypeError, ValueError):
+        return int(default)
+    if value < minimum or value > maximum:
+        return int(default)
+    return int(value)
 CONTENT_TYPES = {
     ".css": "text/css; charset=utf-8",
     ".html": "text/html; charset=utf-8",
@@ -1168,6 +1222,11 @@ class StudioChatRunner:
                 from .fleet import Fleet
 
                 self._fleet = Fleet(self.config).load()
+            elif hasattr(self._fleet, "refresh"):
+                try:
+                    self._fleet.refresh()
+                except Exception:  # noqa: BLE001 - keep the last good registry
+                    pass
             return self._fleet
 
     def _selected(self, model: str) -> Tuple[str, Config]:
@@ -1324,10 +1383,10 @@ class StudioChatRunner:
     def fleet_status(self) -> Dict[str, Any]:
         """Return each registered peer's current state for the hub page.
 
-        The hub's loaded registry is the source of truth, so the page cannot
-        show a peer that chat will not use.  A newly scanned peer appears
-        after the hub restarts, as described in the hub docs.  The short
-        timeout keeps the page usable when one peer is asleep.
+        The hub's loaded registry is the source of truth, and it reloads the
+        registry before reporting, so a newly scanned or moved peer appears
+        without a hub restart.  The short timeout keeps the page usable when
+        one peer is asleep.
         """
         if not self.config.fleet:
             return {"enabled": False, "peers": [], "any_awake": False}
@@ -1350,12 +1409,27 @@ class StudioChatRunner:
                     "reachable": reachable,
                     "models": list(peer.models),
                     "latency_ms": peer.latency_ms if reachable else 0,
+                    "mac": str(getattr(peer, "mac", "") or ""),
+                    "can_wake": bool(getattr(peer, "mac", "")),
                 }
             )
         return {"enabled": True, "peers": peers, "any_awake": any_awake}
 
+    def wake_peer(self, name: str) -> Dict[str, Any]:
+        """Send a private-LAN Wake-on-LAN packet to a saved peer."""
+        if not self.config.fleet:
+            raise StudioError("fleet is off; start Studio with --fleet to wake peers")
+        from .fleet import Fleet, FleetError
+        from .wake_on_lan import WakeError
+
+        try:
+            return Fleet(self.config).load().wake_peer(name)
+        except (FleetError, WakeError) as exc:
+            raise StudioError(str(exc)) from None
+
     def busy(self) -> bool:
         return self._lock.locked()
+
 
 
 def _reply(result: RunResult) -> Dict[str, Any]:
@@ -1438,21 +1512,38 @@ def _accepts_gzip(value: str) -> bool:
     return wildcard
 
 
+def _history_content_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for part in content:
+            if isinstance(part, dict) and isinstance(part.get("text"), str):
+                parts.append(part["text"])
+        return "".join(parts)
+    return ""
+
+
+def _first_user_message(messages: Any) -> str:
+    """Return the first user message text, for a stable shared-chat id."""
+    if not isinstance(messages, list):
+        return ""
+    for message in messages:
+        if not isinstance(message, dict) or message.get("role") != "user":
+            continue
+        text = _history_content_text(message.get("content")).strip()
+        if text:
+            return text
+    return ""
+
+
 def _last_user_message(messages: Any) -> str:
     if not isinstance(messages, list):
         return ""
     for message in reversed(messages):
         if not isinstance(message, dict) or message.get("role") != "user":
             continue
-        content = message.get("content")
-        if isinstance(content, str):
-            return content.strip()
-        if isinstance(content, list):
-            parts = []
-            for part in content:
-                if isinstance(part, dict) and isinstance(part.get("text"), str):
-                    parts.append(part["text"])
-            return "".join(parts).strip()
+        return _history_content_text(message.get("content")).strip()
     return ""
 
 
@@ -1501,11 +1592,14 @@ class StudioServer:
         login_max_attempts: int = LOGIN_MAX_FAILURES,
         login_window_seconds: float = LOGIN_WINDOW_SECONDS,
         session_file: Optional[Path] = None,
+        https: bool = False,
+        tls_address: str = "",
     ) -> None:
         self.host = str(host or "").strip()
         self.runner = runner
         self.api_key = (api_key or "").strip()
         workspace_root = getattr(getattr(runner, "workspace", None), "root", None)
+        self.workspace_root = Path(workspace_root) if workspace_root else None
         # The browser gets a separate random session token instead of the
         # master key.  Loopback cookies are shared by every port on the same
         # host, so keeping the access key out of them limits what another local
@@ -1524,9 +1618,83 @@ class StudioServer:
         )
         self.verbose = False
         self._assets = _StaticAssetCache()
+        # New hub features keep their own private state next to Studio's
+        # workspace.  A read-only or unusual workspace must not stop Studio
+        # from serving chat: a broken optional store becomes unavailable on
+        # its own routes instead of taking down the whole server.
+        self.hub_access: Optional[HubAccessStore] = None
+        self.history: Optional[HubHistoryStore] = None
+        self.wall: Optional[WallLockStore] = None
+        if self.workspace_root is not None:
+            try:
+                self.hub_access = HubAccessStore(self.workspace_root)
+            except Exception:  # noqa: BLE001 - optional store stays unavailable
+                self.hub_access = None
+            try:
+                self.history = HubHistoryStore(self.workspace_root)
+            except Exception:  # noqa: BLE001 - optional store stays unavailable
+                self.history = None
+            try:
+                self.wall = WallLockStore(self.workspace_root)
+            except Exception:  # noqa: BLE001 - optional store stays unavailable
+                self.wall = None
+
+        # Guard events are written by the Termux hub and read here.  The hub
+        # exports OFFGRID_HUB_STATE_DIR to Studio so both sides use one file.
+        self.guard_state_dir: Optional[Path] = None
+        env_state = str(os.environ.get("OFFGRID_HUB_STATE_DIR") or "").strip()
+        if env_state:
+            self.guard_state_dir = Path(env_state)
+        elif self.workspace_root is not None:
+            self.guard_state_dir = self.workspace_root / ".offgrid"
+        self.guard_events: Optional[GuardEventStore] = None
+        if self.guard_state_dir is not None:
+            try:
+                self.guard_events = GuardEventStore(self.guard_state_dir)
+            except Exception:  # noqa: BLE001 - guard status still works
+                self.guard_events = None
+        self.load_guard = ChatLoadGuard(
+            max_queue=_env_int("OFFGRID_CHAT_QUEUE_LIMIT", CHAT_QUEUE_LIMIT, 0, 100),
+            cooldown_seconds=_env_float(
+                "OFFGRID_CHAT_COOLDOWN_SECONDS", CHAT_COOLDOWN_SECONDS, 0.0, 3600.0
+            ),
+            heavy_seconds=_env_float(
+                "OFFGRID_CHAT_HEAVY_SECONDS", CHAT_HEAVY_SECONDS, 0.0, 3600.0
+            ),
+        )
+        self.chat_queue_timeout = _env_float(
+            "OFFGRID_CHAT_QUEUE_TIMEOUT", CHAT_QUEUE_TIMEOUT_SECONDS, 1.0, 3600.0
+        )
+
+        self.uses_https = bool(https)
+        self.tls = None
+        tls_cert = None
+        if self.uses_https:
+            tls_root = self.workspace_root or Path.cwd()
+            requested_address = str(tls_address or "").strip()
+            if not requested_address:
+                bound_host = self.host
+                if bound_host.startswith("[") and bound_host.endswith("]"):
+                    bound_host = bound_host[1:-1]
+                if bound_host.lower() == "localhost":
+                    requested_address = "127.0.0.1"
+                elif bound_host and bound_host not in ("0.0.0.0", "::"):
+                    requested_address = bound_host
+            try:
+                tls_cert = ensure_studio_certificate(tls_root, requested_address)
+            except StudioTlsError as exc:
+                raise OSError(f"Studio HTTPS could not start: {exc}") from exc
+
         self.httpd = ThreadingHTTPServer((host, port), _StudioHandler)
         self.httpd.daemon_threads = True
         self.httpd.studio = self  # type: ignore[attr-defined]
+        if tls_cert is not None:
+            try:
+                wrap_tls_socket(self.httpd, tls_cert)
+            except StudioTlsError as exc:
+                self.httpd.server_close()
+                raise OSError(f"Studio HTTPS could not start: {exc}") from exc
+            self.tls = tls_cert
         from . import immune
 
         immune.protect(_StudioHandler)
@@ -1539,6 +1707,12 @@ class StudioServer:
     @property
     def url(self) -> str:
         host = self.host
+        uses_https = bool(getattr(self, "uses_https", False))
+        tls = getattr(self, "tls", None)
+        scheme = "https" if uses_https else "http"
+        if uses_https and tls is not None:
+            if host in ("0.0.0.0", "::", "") or self._is_loopback_host(host.lower()):
+                host = tls.address
         if host in ("0.0.0.0", "::", ""):
             host = "127.0.0.1"
         if ":" in host:
@@ -1547,7 +1721,7 @@ class StudioServer:
             # RFC 6874 puts the IPv6 zone separator in the URI authority as
             # %25, while the bind address and Host parser use the raw zone.
             host = f"[{host.replace('%', '%25', 1)}]"
-        return f"http://{host}:{self.port}/"
+        return f"{scheme}://{host}:{self.port}/"
 
     def serve_forever(self) -> None:
         self.httpd.serve_forever(poll_interval=0.5)
@@ -1826,7 +2000,44 @@ class StudioServer:
         if self._secret_matches(auth, f"Bearer {self.api_key}"):
             return True
         token = self._cookie_token(handler)
+        if token and self.sessions.validate(token, touch=touch):
+            return True
+        if token and self.hub_access is not None:
+            return bool(self.hub_access.validate_device_token(token, touch=touch))
+        return False
+
+    def _owner_authorized(
+        self, handler: BaseHTTPRequestHandler, *, touch: bool = True
+    ) -> bool:
+        """Owner actions need the access-key login, not a paired device."""
+        if not self.api_key:
+            return True
+        auth = handler.headers.get("Authorization", "")
+        if self._secret_matches(auth, f"Bearer {self.api_key}"):
+            return True
+        token = self._cookie_token(handler)
         return bool(token and self.sessions.validate(token, touch=touch))
+
+    def _require_owner(
+        self, handler: BaseHTTPRequestHandler, *, touch: bool = True
+    ) -> bool:
+        if self._owner_authorized(handler, touch=touch):
+            return True
+        if self._authorized(handler, touch=touch):
+            handler.close_connection = True
+            self._send_error(
+                handler,
+                403,
+                "this device-management action needs the owner access-key session",
+            )
+            return False
+        handler.close_connection = True
+        self._send_error(
+            handler,
+            401,
+            "missing, expired, or invalid OffGrid Studio access key",
+        )
+        return False
 
     def _require_auth(
         self, handler: BaseHTTPRequestHandler, *, touch: bool = True
@@ -1841,6 +2052,265 @@ class StudioServer:
         )
         return False
 
+    def _paired_device(
+        self, token: str, *, touch: bool = False
+    ) -> Optional[Dict[str, Any]]:
+        if not token or self.hub_access is None:
+            return None
+        return self.hub_access.validate_device_token(token, touch=touch)
+
+    def _token_remaining(self, token: str) -> Tuple[float, Optional[Dict[str, Any]]]:
+        remaining = float(self.sessions.remaining(token) or 0.0)
+        device = self._paired_device(token, touch=False)
+        if device is not None:
+            try:
+                until_expiry = float(device.get("expires_at", 0.0)) - time.time()
+            except (TypeError, ValueError):
+                until_expiry = 0.0
+            return max(0.0, until_expiry), device
+        return max(0.0, remaining), None
+
+    def _wall_payload(self) -> Dict[str, Any]:
+        """Return wall-lock status plus the minimal safe idle view."""
+        if self.wall is None:
+            raise StudioError("wall lock is not available in this Studio")
+        payload = self.wall.status()
+        latest_title: Any = None
+        latest_at: Any = None
+        if self.history is not None:
+            try:
+                conversations = self.history.list_conversations()
+                if conversations:
+                    latest_title = conversations[0].get("title")
+                    latest_at = conversations[0].get("updated")
+            except HubHistoryError:
+                pass
+        payload["idle_view"] = self.wall.idle_view_status(latest_title, latest_at)
+        return payload
+
+    def _record_guard_event(
+        self, kind: str, reason: str = "", detail: str = "", source: str = "studio"
+    ) -> None:
+        if self.guard_events is None:
+            return
+        try:
+            self.guard_events.record(kind, reason=reason, detail=detail, source=source)
+        except (GuardEventError, OSError, ValueError):
+            pass
+
+    def _guard_payload(self) -> Dict[str, Any]:
+        summary: Dict[str, Any] = {}
+        recent: List[Dict[str, Any]] = []
+        last_line = "last event: none"
+        if self.guard_events is not None:
+            try:
+                summary = self.guard_events.summary()
+                recent = self.guard_events.recent(20)
+                last_line = self.guard_events.format_last_line()
+            except (GuardEventError, OSError, ValueError):
+                pass
+        paused_marker = bool(
+            self.guard_state_dir is not None
+            and (self.guard_state_dir / "battery-pause").is_file()
+        )
+        return {
+            "load": self.load_guard.status(),
+            "events": summary,
+            "recent": recent,
+            "last_event": last_line,
+            "paused_marker": paused_marker,
+            "tls": bool(self.uses_https),
+        }
+
+    @staticmethod
+    def _history_messages_from(raw_messages: Any) -> List[Dict[str, Any]]:
+        """Normalize OpenAI-style messages for the private hub history store."""
+        if not isinstance(raw_messages, list):
+            return []
+        messages: List[Dict[str, Any]] = []
+        for item in raw_messages:
+            if not isinstance(item, dict):
+                continue
+            role = str(item.get("role") or "").strip().lower()
+            if role not in ("user", "assistant", "system", "tool"):
+                continue
+            content = _history_content_text(item.get("content"))
+            if len(content) > 200_000:
+                content = content[:200_000]
+            messages.append({"role": role, "content": content})
+        if len(messages) > 400:
+            messages = messages[-400:]
+        return messages
+
+    @staticmethod
+    def _safe_chat_identifier(value: Any, max_length: int) -> str:
+        """Return a safe ASCII id for a header or private state file, or ""."""
+        if not isinstance(value, str):
+            return ""
+        candidate = value.strip()
+        if not candidate or len(candidate) > max_length:
+            return ""
+        first = candidate[0]
+        if not (first.isascii() and first.isalnum()):
+            return ""
+        for char in candidate[1:]:
+            if not (
+                char.isascii()
+                and (char.isalnum() or char in "._:" or char == "-")
+            ):
+                return ""
+        return candidate
+
+    @classmethod
+    def _request_id_from_chat_body(cls, body: Dict[str, Any]) -> Tuple[str, str]:
+        """Return (request_id, error) for an optional client request id."""
+        raw = body.get("request_id")
+        if raw is None or raw == "":
+            raw = body.get("client_request_id")
+        if raw is None or raw == "":
+            return "", ""
+        if not isinstance(raw, str):
+            return "", "request_id must be text"
+        candidate = cls._safe_chat_identifier(raw, 128)
+        if not candidate:
+            return "", (
+                "request_id must be 1 to 128 characters using only letters, "
+                "numbers, '.', '_', ':' or '-'"
+            )
+        return candidate, ""
+
+    def _conversation_id_for_chat(
+        self,
+        body: Dict[str, Any],
+        raw_messages: Any,
+        history_messages: Optional[List[Dict[str, Any]]] = None,
+    ) -> str:
+        """Return an explicit id, a matching saved chat id, or a fresh id.
+
+        Two different chats that start with the same first message must stay
+        separate.  A follow-up request usually carries the earlier messages as
+        its prefix, so it matches and updates the saved conversation instead of
+        creating another copy.  First turns get a random id rather than a hash
+        of the prompt.
+        """
+        explicit = self._safe_chat_identifier(
+            body.get("conversation_id") or body.get("conversationId") or "", 64
+        )
+        if explicit:
+            return explicit
+        incoming = (
+            history_messages
+            if history_messages is not None
+            else self._history_messages_from(raw_messages)
+        )
+        summaries: List[Dict[str, Any]] = []
+        if self.history is not None:
+            try:
+                summaries = self.history.list_conversations()
+            except Exception:  # noqa: BLE001 - chat must work with bad history
+                summaries = []
+            if incoming:
+                for summary in summaries:
+                    if not isinstance(summary, dict):
+                        continue
+                    try:
+                        count = int(summary.get("message_count") or 0)
+                    except (TypeError, ValueError):
+                        continue
+                    if count <= 0 or count > len(incoming):
+                        continue
+                    try:
+                        conversation = self.history.get_conversation(
+                            str(summary.get("id") or "")
+                        )
+                    except Exception:  # noqa: BLE001 - skip unreadable rows
+                        continue
+                    if not isinstance(conversation, dict):
+                        continue
+                    existing = self._history_messages_from(
+                        conversation.get("messages")
+                    )
+                    if not existing or existing != incoming[: len(existing)]:
+                        continue
+                    ident = self._safe_chat_identifier(
+                        conversation.get("id"), 64
+                    )
+                    if ident:
+                        return ident
+        existing_ids = {
+            str(item.get("id") or "")
+            for item in summaries
+            if isinstance(item, dict)
+        }
+        for _ in range(8):
+            candidate = "chat-" + uuid.uuid4().hex[:16]
+            if candidate not in existing_ids:
+                return candidate
+        return "chat-" + uuid.uuid4().hex[:16]
+
+    def _save_chat_history(
+        self,
+        conversation_id: str,
+        messages: List[Dict[str, Any]],
+        reply_content: Optional[str] = None,
+    ) -> None:
+        """Save a chat snapshot; history trouble must never break chat."""
+        if self.history is None or not conversation_id:
+            return
+        try:
+            final = [dict(message) for message in messages]
+            if reply_content is not None:
+                final.append(
+                    {
+                        "role": "assistant",
+                        "content": str(reply_content)[:200_000],
+                    }
+                )
+            self.history.upsert_conversation(
+                {"id": conversation_id, "messages": final}
+            )
+        except Exception:  # noqa: BLE001 - keep chat working if state is bad
+            pass
+
+    def _release_guard_after_thread(
+        self, guard_id: str, thread: threading.Thread
+    ) -> None:
+        """Keep the active slot until a cancelled worker really finishes."""
+        if not guard_id:
+            return
+        if not thread.is_alive():
+            self.load_guard.finish(guard_id)
+            return
+
+        def wait() -> None:
+            try:
+                thread.join()
+            finally:
+                self.load_guard.finish(guard_id)
+
+        threading.Thread(
+            target=wait, daemon=True, name="offgrid-chat-guard-release"
+        ).start()
+
+    def _sse_error(
+        self,
+        handler: BaseHTTPRequestHandler,
+        request_id: str,
+        code: int,
+        message: str,
+    ) -> None:
+        self._sse(
+            handler,
+            {
+                "id": request_id,
+                "error": {
+                    "message": message,
+                    "type": "offgrid_error",
+                    "code": code,
+                },
+            },
+        )
+
     @staticmethod
     def _safe_local_path(path: Any) -> str:
         """Only redirect back into Studio; never to another origin."""
@@ -1853,7 +2323,7 @@ class StudioServer:
         return target
 
     @staticmethod
-    def _session_cookie(value: str, max_age: int) -> str:
+    def _session_cookie(value: str, max_age: int, *, secure: bool = False) -> str:
         cookie = SimpleCookie()
         cookie[STUDIO_COOKIE] = value
         cookie[STUDIO_COOKIE]["path"] = "/"
@@ -1863,6 +2333,8 @@ class StudioServer:
         # top-level navigation, so the signed-in user would see the form again.
         cookie[STUDIO_COOKIE]["samesite"] = "Lax"
         cookie[STUDIO_COOKIE]["max-age"] = str(max(0, int(max_age)))
+        if secure:
+            cookie[STUDIO_COOKIE]["secure"] = True
         if max_age <= 0:
             cookie[STUDIO_COOKIE]["expires"] = "Thu, 01 Jan 1970 00:00:00 GMT"
         return cookie.output(header="").strip()
@@ -1922,14 +2394,24 @@ class StudioServer:
         token = self._cookie_token(handler)
         authenticated = self._authorized(handler, touch=False)
         expires_in = 0.0
+        device = None
         if token and authenticated:
-            expires_in = self.sessions.remaining(token)
-        return {
+            expires_in, device = self._token_remaining(token)
+        info: Dict[str, Any] = {
             "required": bool(self.api_key),
             "authenticated": bool(authenticated),
             "expires_in": int(expires_in),
             "idle_seconds": int(self.sessions.idle_seconds),
         }
+        if device is not None:
+            info["paired"] = True
+            info["device"] = {
+                "id": str(device.get("id") or ""),
+                "label": str(device.get("label") or ""),
+            }
+        elif self.api_key:
+            info["paired"] = False
+        return info
 
     def _peer_key(self, handler: BaseHTTPRequestHandler) -> str:
         address = getattr(handler, "client_address", None)
@@ -1963,6 +2445,57 @@ class StudioServer:
         body = self._read_json(handler)
         if body is None:
             return
+        pair_code = body.get("pair_code")
+        if pair_code is None:
+            pair_code = body.get("code")
+        if pair_code is not None and str(pair_code).strip():
+            if self.hub_access is None:
+                self._send_error(handler, 503, "device pairing is not available in this Studio")
+                return
+            label = body.get("device_label") or body.get("label") or ""
+            try:
+                claimed = self.hub_access.claim_pairing_code(
+                    str(pair_code), str(label), caller=peer
+                )
+            except HubAccessError as exc:
+                self.login_limiter.fail(peer)
+                status = int(getattr(exc, "status", 400) or 400)
+                extra = {"Retry-After": "5"} if status == 429 else None
+                self._send_json(
+                    handler,
+                    status,
+                    {
+                        "error": {
+                            "message": str(exc),
+                            "type": "offgrid_error",
+                            "code": status,
+                        }
+                    },
+                    extra=extra,
+                )
+                return
+            self.login_limiter.success(peer)
+            token = str(claimed["token"])
+            ttl = float(claimed.get("expires_in") or self.sessions.ttl_seconds)
+            max_age = int(min(max(ttl, 0.0), PAIR_COOKIE_MAX_AGE))
+            self._send_json(
+                handler,
+                200,
+                {
+                    "ok": True,
+                    "authenticated": True,
+                    "required": True,
+                    "paired": True,
+                    "device": claimed.get("device") or {},
+                    "expires_in": int(ttl),
+                },
+                extra={
+                    "Set-Cookie": self._session_cookie(
+                        token, max_age, secure=self.uses_https
+                    )
+                },
+            )
+            return
         # Access keys are commonly copied from a terminal, which can add a
         # trailing newline.  Ignore surrounding whitespace just like a person
         # would when pasting the key into the sign-in form.
@@ -1984,7 +2517,7 @@ class StudioServer:
             },
             extra={
                 "Set-Cookie": self._session_cookie(
-                    token, int(self.sessions.ttl_seconds)
+                    token, int(self.sessions.ttl_seconds), secure=self.uses_https
                 )
             },
         )
@@ -1993,6 +2526,12 @@ class StudioServer:
         token = self._cookie_token(handler)
         if token:
             self.sessions.revoke(token)
+            device = self._paired_device(token, touch=False)
+            if device is not None and self.hub_access is not None:
+                try:
+                    self.hub_access.revoke_device(str(device.get("id") or ""))
+                except Exception:  # noqa: BLE001 - logout still clears the cookie
+                    pass
         # Logout may be called with an expired cookie.  Close the connection so
         # an unread request body cannot be mistaken for the next request.
         handler.close_connection = True
@@ -2000,7 +2539,11 @@ class StudioServer:
             handler,
             200,
             {"ok": True, "authenticated": False},
-            extra={"Set-Cookie": self._session_cookie("", 0)},
+            extra={
+                "Set-Cookie": self._session_cookie(
+                    "", 0, secure=self.uses_https
+                )
+            },
         )
 
     def _serve_static(self, handler: BaseHTTPRequestHandler, path: str) -> None:
@@ -2071,9 +2614,10 @@ class StudioServer:
                 # Browsers cap a cookie at 400 days.  The hub session can live
                 # longer, so renew the cookie with the session's remaining
                 # lifetime each time the app asks who is signed in.
+                remaining, _device = self._token_remaining(token)
                 extra = {
                     "Set-Cookie": self._session_cookie(
-                        token, int(self.sessions.remaining(token))
+                        token, int(remaining), secure=self.uses_https
                     )
                 }
             self._send_json(handler, 200, info, extra=extra)
@@ -2122,6 +2666,118 @@ class StudioServer:
                     "warnings": list(self.runner.models.warnings),
                 },
             )
+            return
+        if path == "/v1/offgrid/tls":
+            if not self._require_auth(handler, touch=False):
+                return
+            self._send_json(
+                handler,
+                200,
+                {
+                    "enabled": bool(self.uses_https),
+                    "scheme": "https" if self.uses_https else "http",
+                    "fingerprint": self.tls.fingerprint if self.tls is not None else "",
+                    "guidance": HTTPS_GUIDANCE
+                    if self.uses_https
+                    else (
+                        "HTTPS is off. Use --https to protect the access key, "
+                        "session cookie and chat text on the local network."
+                    ),
+                    "certificate_warning": CERTIFICATE_WARNING_GUIDANCE,
+                },
+            )
+            return
+        if path == "/v1/offgrid/devices":
+            if not self._require_owner(handler, touch=False):
+                return
+            if self.hub_access is None:
+                self._send_error(handler, 503, "device pairing is not available in this Studio")
+                return
+            try:
+                devices = self.hub_access.list_devices()
+            except HubAccessError as exc:
+                self._send_error(handler, exc.status or 400, str(exc))
+                return
+            self._send_json(
+                handler,
+                200,
+                {
+                    "devices": devices,
+                    "count": len(devices),
+                    "max_devices": HUB_ACCESS_MAX_DEVICES,
+                },
+            )
+            return
+        if path == "/v1/offgrid/history/export":
+            if not self._require_auth(handler):
+                return
+            if self.history is None:
+                self._send_error(handler, 503, "shared history is not available in this Studio")
+                return
+            try:
+                payload = self.history.export_all()
+            except HubHistoryError as exc:
+                self._send_error(handler, 400, str(exc))
+                return
+            self._send_json(handler, 200, payload)
+            return
+        if path == "/v1/offgrid/history":
+            if not self._require_auth(handler, touch=False):
+                return
+            if self.history is None:
+                self._send_error(handler, 503, "shared history is not available in this Studio")
+                return
+            try:
+                conversations = self.history.list_conversations()
+                memory = self.history.export_memory()
+            except HubHistoryError as exc:
+                self._send_error(handler, 400, str(exc))
+                return
+            entries = memory.get("entries") or []
+            self._send_json(
+                handler,
+                200,
+                {
+                    "conversations": conversations,
+                    "count": len(conversations),
+                    "memory_count": len(entries),
+                    "memory": {
+                        "available": bool(memory.get("available")),
+                        "entries": len(entries),
+                        "accepted": len(memory.get("accepted") or []),
+                        "pending": len(memory.get("pending") or []),
+                        "lessons": len(memory.get("lessons") or []),
+                        "rejected": len(memory.get("rejected") or []),
+                    },
+                },
+            )
+            return
+        if path == "/v1/offgrid/wall/idle":
+            if not self._require_auth(handler, touch=False):
+                return
+            if self.wall is None:
+                self._send_error(handler, 503, "wall lock is not available in this Studio")
+                return
+            try:
+                self._send_json(handler, 200, self._wall_payload()["idle_view"])
+            except WallLockError as exc:
+                self._send_error(handler, exc.status or 400, str(exc))
+            return
+        if path == "/v1/offgrid/wall":
+            if not self._require_auth(handler, touch=False):
+                return
+            if self.wall is None:
+                self._send_error(handler, 503, "wall lock is not available in this Studio")
+                return
+            try:
+                self._send_json(handler, 200, self._wall_payload())
+            except WallLockError as exc:
+                self._send_error(handler, exc.status or 400, str(exc))
+            return
+        if path == "/v1/offgrid/guard":
+            if not self._require_auth(handler, touch=False):
+                return
+            self._send_json(handler, 200, self._guard_payload())
             return
         if path == "/v1/offgrid/fleet":
             # The page polls this in the background.  It must not keep an idle
@@ -2331,7 +2987,12 @@ class StudioServer:
             handler.close_connection = True
             self._send_error(handler, 400, "invalid request path")
             return
-        if path in ("/login", "/v1/offgrid/session", "/v1/offgrid/login"):
+        if path in (
+            "/login",
+            "/v1/offgrid/session",
+            "/v1/offgrid/login",
+            "/v1/offgrid/pair/claim",
+        ):
             self._handle_login(handler)
             return
         if path in (
@@ -2340,6 +3001,325 @@ class StudioServer:
             "/logout",
         ):
             self._handle_logout(handler)
+            return
+        if path == "/v1/offgrid/pair/code":
+            if not self._require_owner(handler):
+                return
+            body = self._read_optional_json(handler)
+            if body is None:
+                return
+            if self.hub_access is None:
+                self._send_error(handler, 503, "device pairing is not available in this Studio")
+                return
+            try:
+                ttl_value = body.get("ttl_seconds")
+                meta = self.hub_access.create_pairing_code(
+                    label_hint=str(body.get("label") or ""),
+                    ttl_seconds=ttl_value,
+                )
+            except HubAccessError as exc:
+                self._send_error(handler, exc.status or 400, str(exc))
+                return
+            payload = dict(meta)
+            try:
+                payload["qr_svg"] = qr_svg(str(meta.get("code") or ""))
+            except Exception:  # noqa: BLE001 - the code text still works
+                pass
+            payload["login_url"] = self.url + "login"
+            self._send_json(handler, 200, payload)
+            return
+        if path in (
+            "/v1/offgrid/devices/revoke",
+            "/v1/offgrid/devices/revoke-all",
+        ):
+            if not self._require_owner(handler):
+                return
+            body = self._read_optional_json(handler)
+            if body is None:
+                return
+            if self.hub_access is None:
+                self._send_error(handler, 503, "device pairing is not available in this Studio")
+                return
+            try:
+                if path.endswith("revoke-all"):
+                    count = self.hub_access.revoke_all_devices()
+                    self._send_json(handler, 200, {"ok": True, "revoked": count})
+                    return
+                device_id = str(body.get("id") or body.get("device_id") or "").strip()
+                if not device_id:
+                    self._send_error(handler, 400, "a device id is required")
+                    return
+                if not self.hub_access.revoke_device(device_id):
+                    self._send_error(handler, 404, "no paired device with that id")
+                    return
+            except HubAccessError as exc:
+                self._send_error(handler, exc.status or 400, str(exc))
+                return
+            self._send_json(handler, 200, {"ok": True, "revoked": 1})
+            return
+        if path in (
+            "/v1/offgrid/history/get",
+            "/v1/offgrid/history/save",
+            "/v1/offgrid/history/delete",
+            "/v1/offgrid/history/clear",
+            "/v1/offgrid/history/delete-memory",
+            "/v1/offgrid/history/delete-all",
+            "/v1/offgrid/history/import",
+        ):
+            if not self._require_auth(handler):
+                return
+            body = self._read_json(handler)
+            if body is None:
+                return
+            if self.history is None:
+                self._send_error(handler, 503, "shared history is not available in this Studio")
+                return
+            try:
+                if path.endswith("/get"):
+                    conversation = self.history.get_conversation(str(body.get("id") or ""))
+                    if conversation is None:
+                        self._send_error(handler, 404, "no saved conversation with that id")
+                        return
+                    self._send_json(handler, 200, conversation)
+                    return
+                if path.endswith("/save"):
+                    data = body.get("conversation")
+                    if not isinstance(data, dict):
+                        data = body
+                    saved = self.history.upsert_conversation(data)
+                    self._send_json(handler, 200, {"ok": True, "conversation": saved})
+                    return
+                if path.endswith("/delete"):
+                    ident = str(body.get("id") or "").strip()
+                    if not ident:
+                        self._send_error(handler, 400, "a conversation id is required")
+                        return
+                    if not self.history.delete_conversation(ident):
+                        self._send_error(handler, 404, "no saved conversation with that id")
+                        return
+                    self._send_json(handler, 200, {"ok": True, "deleted": ident})
+                    return
+                if path.endswith("/clear"):
+                    if body.get("confirm") is not True:
+                        self._send_error(
+                            handler, 400, "confirm must be true to clear shared history"
+                        )
+                        return
+                    count = self.history.clear_conversations()
+                    self._send_json(handler, 200, {"ok": True, "cleared": count})
+                    return
+                if path.endswith("/delete-memory"):
+                    ids = body.get("ids")
+                    if ids is not None:
+                        if not isinstance(ids, list):
+                            self._send_error(handler, 400, "ids must be a list of memory ids")
+                            return
+                        deleted = self.history.delete_memory_items(ids)
+                        self._send_json(handler, 200, {"ok": True, "deleted": deleted})
+                        return
+                    if body.get("all") is True:
+                        if body.get("confirm") is not True:
+                            self._send_error(
+                                handler,
+                                400,
+                                "confirm must be true to delete all memory entries",
+                            )
+                            return
+                        deleted = self.history.delete_memory_items(None)
+                        lessons = self.history.delete_lessons()
+                        self._send_json(
+                            handler,
+                            200,
+                            {"ok": True, "deleted": deleted, "lessons": lessons},
+                        )
+                        return
+                    self._send_error(
+                        handler,
+                        400,
+                        "provide ids, or all=true with confirm=true",
+                    )
+                    return
+                if path.endswith("/delete-all"):
+                    if body.get("confirm") is not True:
+                        self._send_error(
+                            handler, 400, "confirm must be true to delete history and memory"
+                        )
+                        return
+                    counts = self.history.delete_all(confirm=True)
+                    self._send_json(handler, 200, {"ok": True, "deleted": counts})
+                    return
+                if path.endswith("/import"):
+                    raw = body.get("conversations")
+                    if not isinstance(raw, list) or not raw:
+                        self._send_error(handler, 400, "conversations must be a non-empty list")
+                        return
+                    if len(raw) > 200:
+                        self._send_error(handler, 400, "too many conversations to import")
+                        return
+                    imported = 0
+                    for item in raw:
+                        if not isinstance(item, dict):
+                            self._send_error(handler, 400, "each conversation must be an object")
+                            return
+                        self.history.upsert_conversation(item)
+                        imported += 1
+                    self._send_json(
+                        handler,
+                        200,
+                        {"ok": True, "imported": imported, "conversations": self.history.list_conversations()},
+                    )
+                    return
+            except HubHistoryError as exc:
+                self._send_error(handler, 400, str(exc))
+                return
+        if path in (
+            "/v1/offgrid/wall/lock",
+            "/v1/offgrid/wall/unlock",
+            "/v1/offgrid/wall/pin",
+            "/v1/offgrid/wall/auto-lock",
+            "/v1/offgrid/wall/activity",
+        ):
+            owner_only = path.endswith("/pin") or path.endswith("/auto-lock")
+            if owner_only:
+                if not self._require_owner(handler):
+                    return
+            elif not self._require_auth(handler):
+                return
+            body = self._read_optional_json(handler)
+            if body is None:
+                return
+            if self.wall is None:
+                self._send_error(handler, 503, "wall lock is not available in this Studio")
+                return
+            try:
+                if path.endswith("/lock"):
+                    self.wall.lock()
+                    self._send_json(handler, 200, {"ok": True, "wall": self._wall_payload()})
+                    return
+                if path.endswith("/unlock"):
+                    pin_value = body.get("pin")
+                    if pin_value is not None and not isinstance(pin_value, str):
+                        if isinstance(pin_value, bool) or not isinstance(pin_value, (int, float)):
+                            self._send_error(handler, 400, "PIN must be digits")
+                            return
+                        pin_value = str(pin_value)
+                    supplied: Optional[str] = None
+                    if "access_key" in body:
+                        supplied = str(body.get("access_key") or "")
+                    elif "key" in body:
+                        supplied = str(body.get("key") or "")
+                    if pin_value is None and supplied is None:
+                        self._send_error(handler, 400, "enter the PIN or the access key")
+                        return
+                    if not self.wall.unlock(
+                        pin=pin_value,
+                        access_key=self.api_key or None,
+                        supplied_key=supplied,
+                    ):
+                        retry_after = self.wall.retry_after()
+                        if retry_after > 0:
+                            wait = max(1, int(math.ceil(retry_after)))
+                            self._send_json(
+                                handler,
+                                429,
+                                {
+                                    "error": {
+                                        "message": "too many PIN attempts; try again shortly",
+                                        "type": "offgrid_error",
+                                        "code": 429,
+                                    }
+                                },
+                                extra={"Retry-After": str(wait)},
+                            )
+                            return
+                        self._send_error(handler, 403, "PIN or access key was not accepted")
+                        return
+                    self._send_json(handler, 200, {"ok": True, "wall": self._wall_payload()})
+                    return
+                if path.endswith("/pin"):
+                    action = str(body.get("action") or "set").strip().lower()
+                    force = body.get("force") is True
+                    current_pin = body.get("current_pin")
+                    if current_pin is not None and not isinstance(current_pin, str):
+                        current_pin = str(current_pin)
+                    if action == "clear":
+                        cleared = self.wall.clear_pin(current_pin, force=force)
+                        self._send_json(
+                            handler,
+                            200,
+                            {"ok": True, "cleared": bool(cleared), "wall": self._wall_payload()},
+                        )
+                        return
+                    if action not in ("set", "change"):
+                        self._send_error(handler, 400, "action must be set, change or clear")
+                        return
+                    new_pin = body.get("new_pin")
+                    if new_pin is None:
+                        new_pin = body.get("pin")
+                    if new_pin is not None and not isinstance(new_pin, str):
+                        if isinstance(new_pin, bool) or not isinstance(new_pin, (int, float)):
+                            self._send_error(handler, 400, "PIN must be digits")
+                            return
+                        new_pin = str(new_pin)
+                    self.wall.set_pin(new_pin if isinstance(new_pin, str) else "", current_pin, force=force)
+                    self._send_json(handler, 200, {"ok": True, "wall": self._wall_payload()})
+                    return
+                if path.endswith("/auto-lock"):
+                    self.wall.set_auto_lock(body.get("seconds"))
+                    self._send_json(handler, 200, {"ok": True, "wall": self._wall_payload()})
+                    return
+                self.wall.note_activity()
+                self._send_json(handler, 200, {"ok": True, "wall": self._wall_payload()})
+                return
+            except WallLockError as exc:
+                self._send_error(handler, exc.status or 400, str(exc))
+                return
+        if path == "/v1/offgrid/chat/cancel":
+            if not self._require_auth(handler):
+                return
+            body = self._read_json(handler)
+            if body is None:
+                return
+            request_id = str(body.get("id") or body.get("request_id") or "").strip()
+            if not request_id:
+                self._send_error(handler, 400, "a chat request id is required")
+                return
+            try:
+                cancelled = self.load_guard.cancel(request_id)
+            except LoadGuardError as exc:
+                self._send_error(handler, 400, str(exc))
+                return
+            if not cancelled:
+                self._send_error(handler, 404, "no active or queued chat with that id")
+                return
+            self._send_json(
+                handler,
+                200,
+                {"ok": True, "id": request_id, "cancelled": True, "load": self.load_guard.status()},
+            )
+            return
+        if path == "/v1/offgrid/fleet/wake":
+            if not self._require_auth(handler):
+                return
+            body = self._read_json(handler)
+            if body is None:
+                return
+            name = str(body.get("name") or "").strip()
+            if not name:
+                self._send_error(handler, 400, "a peer name is required")
+                return
+            if self.runner is None or not hasattr(self.runner, "wake_peer"):
+                self._send_error(handler, 503, "fleet wake is not available in this Studio")
+                return
+            try:
+                result = self.runner.wake_peer(name)
+            except StudioError as exc:
+                self._send_error(handler, 400, str(exc))
+                return
+            except Exception as exc:  # noqa: BLE001 - browser needs a readable error
+                self._send_error(handler, 500, f"peer could not be woken: {exc}")
+                return
+            self._send_json(handler, 200, result)
             return
         if path == "/v1/offgrid/models":
             if not self._require_auth(handler):
@@ -2674,47 +3654,139 @@ class StudioServer:
             self._send_error(handler, 400, f"no model named '{selected_model}' is configured")
             return
         response_model = selected_model or MODEL_ID
-        request_id = "chatcmpl-" + uuid.uuid4().hex
+        client_request_id, request_error = self._request_id_from_chat_body(body)
+        if request_error:
+            self._send_error(handler, 400, request_error)
+            return
+        request_id = client_request_id or ("chatcmpl-" + uuid.uuid4().hex)
         created = int(time.time())
+        raw_messages = body.get("messages")
+        history_messages = self._history_messages_from(raw_messages)
+        conversation_id = self._conversation_id_for_chat(
+            body, raw_messages, history_messages
+        )
+        while True:
+            try:
+                self.load_guard.enqueue(request_id)
+                break
+            except DuplicateRequestError:
+                if not client_request_id:
+                    self._send_error(
+                        handler, 409, "chat request id is already active"
+                    )
+                    return
+                # A client may retry with an old id.  Give this request its
+                # own generated id instead of rejecting a valid chat.
+                client_request_id = ""
+                request_id = "chatcmpl-" + uuid.uuid4().hex
+                continue
+            except QueueFullError as exc:
+                self._record_guard_event("unavailable", "chat queue full", str(exc))
+                self._send_json(
+                    handler,
+                    429,
+                    {
+                        "error": {
+                            "message": "the chat queue is full; try again shortly",
+                            "type": "offgrid_error",
+                            "code": 429,
+                        }
+                    },
+                    extra={"Retry-After": "5"},
+                )
+                return
+            except LoadGuardError as exc:
+                self._send_error(handler, 409, str(exc))
+                return
+        try:
+            self.load_guard.wait(request_id, timeout=self.chat_queue_timeout)
+        except ChatCancelled:
+            self._send_error(handler, 409, "chat request was cancelled")
+            return
+        except ChatTimeout:
+            self._record_guard_event(
+                "unavailable", "chat queue wait timed out", request_id
+            )
+            self._send_json(
+                handler,
+                429,
+                {
+                    "error": {
+                        "message": "timed out waiting for the current chat to finish; try again",
+                        "type": "offgrid_error",
+                        "code": 429,
+                    }
+                },
+                extra={"Retry-After": "10"},
+            )
+            return
+        except LoadGuardError as exc:
+            self._send_error(handler, 409, str(exc))
+            return
+        # This request now owns the one active chat slot.
+        self._save_chat_history(conversation_id, history_messages)
         if bool(body.get("stream")):
-            self._stream(handler, task, request_id, created, response_model, selected_model)
+            self._stream(
+                handler,
+                task,
+                request_id,
+                created,
+                response_model,
+                selected_model,
+                guard_id=request_id,
+                conversation_id=conversation_id,
+                history_messages=history_messages,
+            )
             return
         try:
-            reply = (
-                self.runner.run(task, model=selected_model)
-                if self.runner and selected_model
-                else self.runner.run(task) if self.runner else None
+            try:
+                reply = (
+                    self.runner.run(task, model=selected_model)
+                    if self.runner and selected_model
+                    else self.runner.run(task) if self.runner else None
+                )
+            except (StudioError, ProviderError) as exc:
+                self._send_error(handler, 502, str(exc))
+                return
+            except Exception as exc:  # noqa: BLE001 - the browser needs a readable error
+                self._send_error(handler, 500, f"the team stopped: {exc}")
+                return
+            if not isinstance(reply, dict):
+                self._send_error(handler, 502, "the team returned no result")
+                return
+            if self.load_guard.is_cancelled(request_id):
+                self._send_error(handler, 409, "chat request was cancelled")
+                return
+            content = str(reply.get("content") or "")
+            self._save_chat_history(conversation_id, history_messages, content)
+            self._send_json(
+                handler,
+                200,
+                {
+                    "id": request_id,
+                    "object": "chat.completion",
+                    "created": created,
+                    "model": response_model,
+                    "conversation_id": conversation_id,
+                    "choices": [
+                        {
+                            "index": 0,
+                            "message": {
+                                "role": "assistant",
+                                "content": content,
+                            },
+                            "finish_reason": "stop",
+                        }
+                    ],
+                    "usage": reply.get("usage") or {},
+                },
+                extra={
+                    "X-OffGrid-Conversation": conversation_id,
+                    "X-OffGrid-Request-Id": request_id,
+                },
             )
-        except (StudioError, ProviderError) as exc:
-            self._send_error(handler, 502, str(exc))
-            return
-        except Exception as exc:  # noqa: BLE001 - the browser needs a readable error
-            self._send_error(handler, 500, f"the team stopped: {exc}")
-            return
-        if not isinstance(reply, dict):
-            self._send_error(handler, 502, "the team returned no result")
-            return
-        self._send_json(
-            handler,
-            200,
-            {
-                "id": request_id,
-                "object": "chat.completion",
-                "created": created,
-                "model": response_model,
-                "choices": [
-                    {
-                        "index": 0,
-                        "message": {
-                            "role": "assistant",
-                            "content": str(reply.get("content") or ""),
-                        },
-                        "finish_reason": "stop",
-                    }
-                ],
-                "usage": reply.get("usage") or {},
-            },
-        )
+        finally:
+            self.load_guard.finish(request_id)
 
     def _reject_body(
         self, handler: BaseHTTPRequestHandler, code: int, message: str
@@ -2723,6 +3795,15 @@ class StudioServer:
         # request, where it could be interpreted as a request line.
         handler.close_connection = True
         self._send_error(handler, code, message)
+
+    def _read_optional_json(
+        self, handler: BaseHTTPRequestHandler
+    ) -> Optional[Dict[str, Any]]:
+        """Read a JSON body, or return an empty object when none was sent."""
+        raw_length = handler.headers.get("Content-Length")
+        if raw_length is None or str(raw_length).strip() in ("", "0"):
+            return {}
+        return self._read_json(handler)
 
     def _read_json(self, handler: BaseHTTPRequestHandler) -> Optional[Dict[str, Any]]:
         content_type = handler.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
@@ -2776,95 +3857,146 @@ class StudioServer:
         created: int,
         model: str = MODEL_ID,
         selected_model: str = "",
+        *,
+        guard_id: str = "",
+        conversation_id: str = "",
+        history_messages: Optional[List[Dict[str, Any]]] = None,
     ) -> None:
-        handler.send_response(200)
-        handler.send_header("Content-Type", "text/event-stream; charset=utf-8")
-        handler.send_header("Cache-Control", "no-cache")
-        handler.send_header("Connection", "close")
-        handler.send_header("X-Accel-Buffering", "no")
-        handler.end_headers()
-        handler.close_connection = True
-        self._sse(
-            handler,
-            {
-                "id": request_id,
-                "object": "chat.completion.chunk",
-                "created": created,
-                "model": model,
-                "choices": [
-                    {
-                        "index": 0,
-                        "delta": {"role": "assistant"},
-                        "finish_reason": None,
-                    }
-                ],
-            },
-        )
-        results: "queue.Queue[Tuple[str, Any]]" = queue.Queue()
+        """Stream one guard-owned chat reply.
 
-        def work() -> None:
-            try:
-                results.put(
-                    (
-                        "ok",
-                        self.runner.run(task, model=selected_model)
-                        if self.runner and selected_model
-                        else self.runner.run(task) if self.runner else None,
-                    )
-                )
-            except BaseException as exc:  # noqa: BLE001 - reported to the browser
-                results.put(("error", exc))
-
-        thread = threading.Thread(target=work, daemon=True)
-        thread.start()
-        outcome = ""
-        value: Any = None
-        while True:
-            try:
-                outcome, value = results.get(timeout=10.0)
-                break
-            except queue.Empty:
-                if not self._write(handler, b": keepalive\n\n"):
-                    return
-        if outcome == "error":
-            content = f"\n\n**OffGrid could not run this task:** {value}"
-            usage: Dict[str, Any] = {}
-        else:
-            reply = value if isinstance(value, dict) else {}
-            content = str(reply.get("content") or "")
-            usage = reply.get("usage") or {}
-        for start in range(0, len(content), 800):
-            piece = content[start : start + 800]
-            if not self._sse(
+        The caller must already hold the guard slot for ``guard_id``.  This
+        method releases it on every ordinary path, and hands it to a watcher
+        if a cancelled worker is still running so the next chat cannot overlap.
+        """
+        handed_off = False
+        try:
+            handler.send_response(200)
+            handler.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            handler.send_header("Cache-Control", "no-cache")
+            handler.send_header("Connection", "close")
+            handler.send_header("X-Accel-Buffering", "no")
+            if conversation_id:
+                handler.send_header("X-OffGrid-Conversation", conversation_id)
+            handler.send_header("X-OffGrid-Request-Id", request_id)
+            handler.end_headers()
+            handler.close_connection = True
+            self._sse(
                 handler,
                 {
                     "id": request_id,
+                    "conversation_id": conversation_id,
                     "object": "chat.completion.chunk",
                     "created": created,
                     "model": model,
                     "choices": [
                         {
                             "index": 0,
-                            "delta": {"content": piece},
+                            "delta": {"role": "assistant"},
                             "finish_reason": None,
                         }
                     ],
                 },
+            )
+            results: "queue.Queue[Tuple[str, Any]]" = queue.Queue()
+
+            def work() -> None:
+                try:
+                    results.put(
+                        (
+                            "ok",
+                            self.runner.run(task, model=selected_model)
+                            if self.runner and selected_model
+                            else self.runner.run(task) if self.runner else None,
+                        )
+                    )
+                except BaseException as exc:  # noqa: BLE001 - reported to the browser
+                    results.put(("error", exc))
+
+            thread = threading.Thread(
+                target=work, daemon=True, name="offgrid-chat-worker"
+            )
+            thread.start()
+            outcome = ""
+            value: Any = None
+            last_keepalive = time.monotonic()
+            while True:
+                if guard_id and self.load_guard.is_cancelled(guard_id):
+                    self._sse_error(
+                        handler, request_id, 409, "chat request was cancelled"
+                    )
+                    self._write(handler, b"data: [DONE]\n\n")
+                    self._release_guard_after_thread(guard_id, thread)
+                    handed_off = True
+                    return
+                try:
+                    outcome, value = results.get(timeout=0.05)
+                    break
+                except queue.Empty:
+                    if time.monotonic() - last_keepalive >= 10.0:
+                        last_keepalive = time.monotonic()
+                        if not self._write(handler, b": keepalive\n\n"):
+                            self._release_guard_after_thread(guard_id, thread)
+                            handed_off = True
+                            return
+            if outcome == "error":
+                content = f"\n\n**OffGrid could not run this task:** {value}"
+                usage: Dict[str, Any] = {}
+            else:
+                reply = value if isinstance(value, dict) else {}
+                content = str(reply.get("content") or "")
+                usage = reply.get("usage") or {}
+                if guard_id and self.load_guard.is_cancelled(guard_id):
+                    self._sse_error(
+                        handler, request_id, 409, "chat request was cancelled"
+                    )
+                    self._write(handler, b"data: [DONE]\n\n")
+                    return
+                if conversation_id:
+                    self._save_chat_history(
+                        conversation_id, history_messages or [], content
+                    )
+            for start in range(0, len(content), 800):
+                if guard_id and self.load_guard.is_cancelled(guard_id):
+                    self._sse_error(
+                        handler, request_id, 409, "chat request was cancelled"
+                    )
+                    self._write(handler, b"data: [DONE]\n\n")
+                    return
+                piece = content[start : start + 800]
+                if not self._sse(
+                    handler,
+                    {
+                        "id": request_id,
+                        "object": "chat.completion.chunk",
+                        "created": created,
+                        "model": model,
+                        "choices": [
+                            {
+                                "index": 0,
+                                "delta": {"content": piece},
+                                "finish_reason": None,
+                            }
+                        ],
+                    },
+                ):
+                    return
+            if not self._sse(
+                handler,
+                {
+                    "id": request_id,
+                    "conversation_id": conversation_id,
+                    "object": "chat.completion.chunk",
+                    "created": created,
+                    "model": model,
+                    "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                    "usage": usage,
+                },
             ):
                 return
-        if not self._sse(
-            handler,
-            {
-                "id": request_id,
-                "object": "chat.completion.chunk",
-                "created": created,
-                "model": model,
-                "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
-                "usage": usage,
-            },
-        ):
-            return
-        self._write(handler, b"data: [DONE]\n\n")
+            self._write(handler, b"data: [DONE]\n\n")
+        finally:
+            if guard_id and not handed_off:
+                self.load_guard.finish(guard_id)
 
     @staticmethod
     def _write(handler: BaseHTTPRequestHandler, data: bytes) -> bool:
