@@ -292,7 +292,13 @@ The page also remembers your manual search words while it is open.
 tags. Tags act as simple collections: filter notes by tag, edit a note, change
 its tags, or delete a note after confirmation. Related items show lessons or
 manuals that share words with the note title or tags. Notes and manuals stay
-inside the local library folder.
+inside the local library folder. While a note form is open, a draft is
+autosaved in the open page, so switching to another note does not lose typing;
+drafts last only for the current page session. If a note changed since you
+opened it, Save stops with a conflict warning and asks you to reload the latest
+note instead of overwriting it. The editor sends an optional `expected_version`
+with updates. Deleted notes, manuals, and saved chats go to **Recently deleted**
+for restore or permanent removal.
 
 ### Coding
 
@@ -322,6 +328,12 @@ an AI coding task needs the embedded local model started first (or an enabled
 trusted LAN peer); with no model it shows a clear message instead of silently
 doing nothing.
 
+**Git view.** A read-only Git view shows the current branch, changed files,
+recent commits, and a redacted diff for a selected changed or tracked file.
+Untracked text files have a bounded preview. It never commits, stages, resets,
+or changes files, and it reports clearly when the coding folder is not a Git
+repository.
+
 ### Field mode
 
 **Field mode** is a simple offline view for hands-busy work and power cuts. It
@@ -343,13 +355,24 @@ cloud speech fallback.
 
 Emergency cards and checklists can be selected and printed with **Print field
 cards** for a paper binder; print styles hide the page controls and split long
-sections across pages. A read-only local voice label says "Local engine
+sections across pages. You can also build a printable **field packet** from
+selected cards, checklists, saved notes, and short manual excerpts with an
+optional title. The packet has escaped HTML, Markdown, and plain text forms;
+you can print it or download the HTML file. It uses only local OffGrid data,
+and a note or manual is included only when you select it. A read-only local voice label says "Local engine
 default" when local speech is ready, or "Not available" when it is not set up,
 because OffGrid uses only one local voice. A speed control sets the read rate
 (0.8x, 1x, or 1.2x), and a **Large text** switch enlarges card and checklist
 text. If local speech playback is unavailable, the page says what failed and
 that the full text stays on screen. Voice commands are typed in Field mode;
 there is no microphone or cloud voice service.
+
+The phone hub also serves an installable **OffGrid Field** page at
+`/phone/field/` (when phone access is running). It has a web app manifest,
+standalone display, icons, a large-text switch, local read-aloud, and an
+**Install** button or home-screen hint when the browser offers one. The install
+prompt depends on the phone browser and a secure connection; pairing is still
+required from OffGrid Studio.
 
 When the operating system reports a clearly low battery or high temperature,
 the Command Center pauses heavy model work to protect the laptop. With no
@@ -372,6 +395,22 @@ checks that the model answers. Nothing is downloaded or started automatically.
 The section also records the date and file name of the last successful
 Command Center backup and shows a reminder when there is no backup yet or the
 last one is more than seven days old.
+
+Model downloads can run as a background job with progress, a **Cancel
+download** button, and **Clean partial downloads** cleanup. Cancel takes effect
+at the next progress check; partial files stay for resume until you run
+cleanup, and cleanup refuses while a download is active. One shared model
+status normalizer keeps `/api/model`, `/api/system`, readiness checks, proof,
+and chat status shapes consistent.
+
+**Readiness check.** A read-only readiness self-check lists saved limits, disk
+space, engine and model files, manuals, backup age, security, and power state
+with plain next steps. It never starts the model or downloads files.
+
+**Local storage and privacy.** A read-only local storage dashboard measures
+managed workspace folders, shows file counts and sizes by area, and lists
+privacy notes. It skips links and secret-looking files; it is a folder summary,
+not a disk-wide privacy scanner or a secure erase tool.
 
 **Model proof and fit card.** You can run one real proof on this laptop. With
 your explicit permission it may download the pinned engine and model if they
@@ -422,8 +461,64 @@ hidden or secret-like files. You can inspect a backup, preview a restore with
 conflicts listed, and then restore with explicit confirmation. A restore keeps
 a rollback copy and needs replace permission to overwrite existing files. Keep
 the passphrase separate from the backup file; it cannot be recovered. This is
-not a full disk image and not a sync or merge tool. See
-[COMMAND_BACKUP.md](COMMAND_BACKUP.md).
+not a full disk image and not a sync or merge tool.
+
+The backup panel also tracks **changes since the last backup** by comparing a
+bounded snapshot digest of small state, notes, manuals, guides, and projects;
+it lists added, modified, and removed files. **Verify backup** checks the
+container, manifest, sizes, and every file hash without restoring anything.
+Change tracking is a convenience, not a guarantee that files are safe, and it
+is limited by the snapshot entry cap. See [COMMAND_BACKUP.md](COMMAND_BACKUP.md).
+
+## Follow-up reliability, privacy, and field tools
+
+This release adds a set of local Command Center follow-ups:
+
+- **Chat controls.** Stop a reply in the page, retry the last reply, or edit
+the last user message and ask again. Edited or retried threads are saved with
+`/api/chat/threads/replace`, and a memory meter shows saved messages and
+characters (`/api/chat/history` and chat replies include `memory`). Stop
+cancels the page request and saves the visible thread without a stopped reply,
+so a late reply cannot appear after reload. Retry and edit keep the saved
+thread until the new reply succeeds.
+- **Model download jobs.** `/api/model/provision/start`, `/api/model/provision/status`,
+  `/api/model/provision/cancel`, and `/api/model/provision/cleanup` run and
+  manage background downloads with progress, cancel, and partial-file cleanup.
+- **System readiness.** `/api/system/readiness` returns a read-only checklist
+  with pass, warning, and blocked items.
+- **Local trash and undo.** `/api/trash`, `/api/trash/restore`,
+  `/api/trash/delete`, and `/api/trash/clear` keep the last 25 deleted notes,
+  manuals, and saved chats in `.offgrid/command-center/trash.json`
+  (owner-only on POSIX). Manual restore rebuilds an imported manual from a
+  bounded saved text copy; notes and chats restore their saved content. Items
+  that are too large or not saved cannot be restored, and emptying the trash
+  cannot be undone.
+- **Printable field packets.** `/api/field-mode/packet` builds escaped HTML,
+  Markdown, and text packets from selected local cards, checklists, notes, and
+  manual excerpts, with redaction and size limits.
+- **Backup tracking and verification.** `/api/backup/status` compares the last
+  recorded snapshot with current data, and `/api/backup/verify` checks a backup
+  file end to end without restoring it.
+- **Local storage and privacy dashboard.** `/api/privacy` reports bounded local
+  folder sizes and privacy notes without following links or including
+  secret-looking files.
+- **Note drafts and conflict warnings.** Note edits keep an in-page draft and
+  include the note `version`; update requests with a stale `expected_version`
+  return HTTP 409 instead of overwriting newer text.
+- **Coding Git view.** `/api/coding/git` returns a bounded, redacted, read-only
+  branch, status, commit, and optional diff view for the coding folder.
+- **Installable Field page.** The phone hub serves `/phone/field/` with a web
+  app manifest and service worker cache update for one-tap home-screen access.
+- **Split helper modules and one model status source.** New backend helpers
+  live in `offgrid/control_trash.py`, `offgrid/control_readiness.py`,
+  `offgrid/control_privacy.py`, `offgrid/control_packets.py`,
+  `offgrid/control_git.py`, and `offgrid/model_status.py`. The router file
+  `offgrid/control_center.py` stays the shared integration layer.
+- **Real-browser check.** `node scripts/control_browser_check.mjs` (with
+  `scripts/control_browser_fixture.py`) uses an installed Chromium browser and
+  Node built-ins to check main views, onboarding, search, and a narrow viewport.
+  It needs Edge or Chrome on the test machine; it is not a replacement for
+  testing on your own phone.
 
 ## CLI commands
 
@@ -629,6 +724,13 @@ stores no keys, tokens, or personal notes in this repository.
 - Field mode cards are general emergency guidance, not medical or
   professional advice. Local speech works only when a local engine is
   installed, and the low-power pause depends on readings the OS provides.
+- Note drafts live only in the open page and are lost on reload; save the note
+  to keep it. Trash keeps at most 25 small items, manual restore uses a bounded
+  text snapshot, and emptying the trash cannot be undone. The storage dashboard
+  skips links and secret-looking names and is not a full disk audit.
+- The Git view is read-only and redacted but bounded; it does not replace Git
+  review or test your changes. Field packets and phone Field install depend on
+  selected local data and on what the browser and phone allow.
 - The trusted LAN peer is optional and off by default. It uses only existing
   private-LAN fleet peers; it does not make a slow laptop faster without a
   reachable peer and never replaces the embedded model.

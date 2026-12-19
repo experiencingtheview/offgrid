@@ -98,14 +98,25 @@
     fieldPrintSelection: {},
     fieldAudioRate: 1,
     fieldLargeText: false,
+    fieldPacket: null,
+    fieldPacketLibrary: null,
+    chatAbort: null,
+    chatMemory: null,
+    trash: [],
     libraryNoteFilter: "",
     libraryEditingPath: "",
+    libraryNoteVersion: "",
+    libraryDraftTimer: null,
+    noteDrafts: {},
     libraryManualQuery: "",
     libraryQuery: "",
     hubGuardFilter: "",
     hubGuardEvents: [],
     securityData: null,
     systemHousekeeping: {},
+    backupStatus: null,
+    codingGit: null,
+    modelJobTimer: null,
     lessonStartController: null,
     lessonCancelRequested: false,
     lastLessonRequest: null,
@@ -1522,6 +1533,11 @@
     const data = await request("/api/system");
     state.systemHousekeeping = data.housekeeping && typeof data.housekeeping === "object" ? data.housekeeping : {};
     renderBackupReminder(state.systemHousekeeping);
+    try {
+      renderBackupStatus(await request("/api/backup/status", { timeout: 30000 }));
+    } catch (ignored) {
+      setText("backup-status-line", "Backup change tracking could not load.");
+    }
     const profile = data.profile || state.profile || {};
     const measured = data.measured || (profile && profile.measured) || state.measured || {};
     const limits = data.limits || profile.limits || defaultLimits(measured, [], profile);
@@ -1533,8 +1549,13 @@
     const note = byId("system-measured");
     if (note && data.first_run) setError("system-error", "First-run setup is not complete yet.");
     try {
-      const modelData = await request("/api/model");
-      renderModel(modelData);
+      const canonicalModel = data && data.model && typeof data.model === "object" ? data.model : null;
+      if (canonicalModel) {
+        renderModel(canonicalModel);
+      } else {
+        const modelData = await request("/api/model");
+        renderModel(modelData);
+      }
       try {
         const proofData = await request("/api/model/proof");
         state.fitCard = proofData.fit_card || null;
@@ -1553,6 +1574,73 @@
     }
   };
 
+  const stopModelJobPolling = () => {
+    if (state.modelJobTimer) {
+      window.clearTimeout(state.modelJobTimer);
+      state.modelJobTimer = 0;
+    }
+  };
+
+  const setModelJobUi = (job) => {
+    const progress = byId("model-download-progress");
+    const cancel = byId("model-provision-cancel");
+    const active = Boolean(job && (job.active || job.state === "running"));
+    if (cancel) cancel.hidden = !active;
+    if (progress) {
+      progress.hidden = !job;
+      if (job) {
+        const percent = Number(job.percent);
+        progress.max = 100;
+        progress.value = Number.isFinite(percent) ? Math.max(0, Math.min(100, percent)) : 0;
+      }
+    }
+    if (job) {
+      const parts = [];
+      if (job.message) parts.push(String(job.message));
+      if (job.percent !== null && job.percent !== undefined && Number.isFinite(Number(job.percent))) parts.push(String(job.percent) + "%");
+      if (job.received_bytes) parts.push(formatBytes(job.received_bytes) + (job.total_bytes ? " of " + formatBytes(job.total_bytes) : ""));
+      setText("model-job-line", parts.join(" · "));
+    } else {
+      setText("model-job-line", "");
+    }
+  };
+
+  const pollModelJob = async (button, key, label) => {
+    stopModelJobPolling();
+    let data;
+    try {
+      data = await request("/api/model/provision/status", { timeout: 30000 });
+    } catch (error) {
+      setModelJobUi(null);
+      setError("model-error", friendlyApiError(error, "Download status could not be read."));
+      setBusy(button, false, "Downloading or checking files…", "Provision model");
+      return;
+    }
+    const job = data && data.job && typeof data.job === "object" ? data.job : null;
+    setModelJobUi(job);
+    if (data && data.active) {
+      state.modelJobTimer = window.setTimeout(() => { pollModelJob(button, key, label); }, 700);
+      return;
+    }
+    setBusy(button, false, "Downloading or checking files…", "Provision model");
+    if (job && job.state === "success") {
+      setText("model-download-note", "Model files are ready.");
+      setError("model-error", "");
+      try {
+        renderModel(await request("/api/model"));
+      } catch (ignored) { /* keep the job result visible */ }
+      toast("Model provisioned and verified.");
+    } else if (job && job.state === "cancelled") {
+      setText("model-download-note", "Download cancelled. Partial files can resume later.");
+      setError("model-error", "");
+    } else if (job && job.state === "failed") {
+      setText("model-download-note", "");
+      setError("model-error", String(job.error || "The model could not be provisioned."));
+    } else {
+      setText("model-download-note", "");
+    }
+  };
+
   const provisionModel = async (key, label, button) => {
     if (!key) return;
     const ok = window.confirm(
@@ -1561,25 +1649,84 @@
     );
     if (!ok) return;
     setError("model-error", "");
-    setText("model-download-note", "Downloading or checking model files. Keep this page open…");
+    setText("model-download-note", "Starting the download job…");
     const progress = byId("model-download-progress");
     if (progress) progress.hidden = false;
     setBusy(button, true, "Downloading or checking files…", "Provision model");
+    let useSync = false;
     try {
-      const data = await request("/api/model/provision", {
+      const started = await request("/api/model/provision/start", {
         method: "POST",
         body: { model_key: key, allow_download: true },
-        timeout: 900000
+        timeout: 30000
       });
-      setText("model-download-note", "");
-      renderModel(data);
-      toast("Model provisioned and verified.");
+      const job = started && started.job && typeof started.job === "object" ? started.job : null;
+      if (job) {
+        setText("model-download-note", "Download in progress. You can keep using other pages or cancel.");
+        setModelJobUi(job);
+        state.modelJobTimer = window.setTimeout(() => { pollModelJob(button, key, label); }, 150);
+        return;
+      }
+      useSync = true;
     } catch (error) {
-      setError("model-error", friendlyApiError(error, "The model could not be provisioned."));
+      const status = Number(error && error.status);
+      if (status !== 404 && status !== 405) {
+        setText("model-download-note", "");
+        if (progress) progress.hidden = true;
+        setBusy(button, false, "Downloading or checking files…", "Provision model");
+        setError("model-error", friendlyApiError(error, "The model could not be provisioned."));
+        return;
+      }
+      useSync = true;
+    }
+    if (useSync) {
+      try {
+        const data = await request("/api/model/provision", {
+          method: "POST",
+          body: { model_key: key, allow_download: true },
+          timeout: 900000
+        });
+        setText("model-download-note", "");
+        setModelJobUi(null);
+        renderModel(data);
+        toast("Model provisioned and verified.");
+      } catch (error) {
+        setError("model-error", friendlyApiError(error, "The model could not be provisioned."));
+      } finally {
+        setText("model-download-note", "");
+        if (progress) progress.hidden = true;
+        setBusy(button, false, "Downloading or checking files…", "Provision model");
+      }
+    }
+  };
+
+  const cancelModelDownload = async () => {
+    setError("model-error", "");
+    try {
+      const data = await request("/api/model/provision/cancel", { method: "POST", body: {}, timeout: 30000 });
+      setModelJobUi(data && data.job ? data.job : null);
+      setText("model-download-note", "Cancelling the download. Partial files stay for resume.");
+    } catch (error) {
+      setError("model-error", friendlyApiError(error, "The download could not be cancelled."));
+    }
+  };
+
+  const cleanupModelPartials = async () => {
+    if (!window.confirm("Remove partial model downloads and stale staging files? Finished models stay.")) return;
+    setError("model-error", "");
+    const button = byId("model-cleanup-partials");
+    setBusy(button, true, "Cleaning…", "Clean partial downloads");
+    try {
+      const data = await request("/api/model/provision/cleanup", { method: "POST", body: {}, timeout: 60000 });
+      const removed = Array.isArray(data.removed) ? data.removed.length : 0;
+      const freed = Number(data.freed_bytes || 0);
+      setText("model-job-line", "Removed " + removed + " partial file" + (removed === 1 ? "" : "s") + (freed ? ", freed " + formatBytes(freed) : "") + ".");
+      setText("model-download-note", removed ? "Partial downloads cleaned." : "No partial downloads were found.");
+      if (data && data.runtime) renderModel(data.runtime);
+    } catch (error) {
+      setError("model-error", friendlyApiError(error, "Partial downloads could not be cleaned."));
     } finally {
-      setText("model-download-note", "");
-      if (progress) progress.hidden = true;
-      setBusy(button, false, "Downloading or checking files…", "Provision model");
+      setBusy(button, false, "Cleaning…", "Clean partial downloads");
     }
   };
 
@@ -1828,6 +1975,103 @@
     }
   };
 
+  const renderReadiness = (data) => {
+    const box = byId("system-readiness-list");
+    const report = data && typeof data === "object" ? data : {};
+    const checks = Array.isArray(report.checks) ? report.checks : [];
+    if (box) {
+      clearNode(box);
+      if (!checks.length) {
+        box.appendChild(make("p", { className: "empty-note", text: "Run the check to see readiness details." }));
+      }
+      checks.forEach((check) => {
+        const status = String(check.status || "warn");
+        const label = status === "pass" ? "Ready" : status === "fail" ? "Blocked" : "Check";
+        box.appendChild(make("div", { className: "list-item readiness-" + status }, [
+          make("div", { className: "item-main" }, [
+            make("strong", { text: String(check.label || check.id || "Check") + " · " + label }),
+            make("span", { className: "item-detail", text: String(check.detail || "") }),
+            check.action ? make("span", { className: "item-detail", text: "Next: " + String(check.action) }) : null
+          ])
+        ]));
+      });
+    }
+    if (!report.status) {
+      setText("system-readiness-note", "");
+      return;
+    }
+    const counts = report.counts && typeof report.counts === "object" ? report.counts : {};
+    const label = report.ready ? "Ready" : "Needs attention";
+    setText("system-readiness-note", label + ": " + String(counts.pass || 0) + " ready, " + String(counts.warn || 0) + " check, " + String(counts.fail || 0) + " blocked.");
+  };
+
+  const runReadinessCheck = async () => {
+    setError("system-readiness-error", "");
+    const button = byId("system-readiness-run");
+    setText("system-readiness-note", "Checking local status without starting the model…");
+    setBusy(button, true, "Checking…", "Run readiness check");
+    try {
+      const data = await request("/api/system/readiness", { timeout: 60000 });
+      renderReadiness(data);
+    } catch (error) {
+      setText("system-readiness-note", "");
+      setError("system-readiness-error", friendlyApiError(error, "The readiness check could not run."));
+    } finally {
+      setBusy(button, false, "Checking…", "Run readiness check");
+    }
+  };
+
+  const renderPrivacy = (data) => {
+    const report = data && typeof data === "object" ? data : {};
+    const areas = Array.isArray(report.areas) ? report.areas : [];
+    const box = byId("privacy-areas");
+    if (box) {
+      clearNode(box);
+      if (!areas.length) box.appendChild(make("p", { className: "empty-note", text: "No storage areas were reported." }));
+      areas.forEach((area) => {
+        const detail = [
+          String(area.path || ""),
+          String(area.files || 0) + " file" + (Number(area.files) === 1 ? "" : "s"),
+          area.note || ""
+        ].filter(Boolean).join(" · ");
+        box.appendChild(make("div", { className: "list-item" }, [
+          make("div", { className: "item-main" }, [
+            make("strong", { text: String(area.label || area.key || "Folder") }),
+            make("span", { className: "item-detail", text: detail })
+          ]),
+          make("span", { className: "item-detail", text: formatBytes(area.bytes || 0) || "0 B" })
+        ]));
+      });
+    }
+    const notes = byId("privacy-notes");
+    if (notes) {
+      clearNode(notes);
+      (Array.isArray(report.privacy) ? report.privacy : []).forEach((line) => {
+        notes.appendChild(make("li", { text: String(line) }));
+      });
+    }
+    if (!report.areas) {
+      setText("privacy-summary", "Refresh to measure local folders.");
+      return;
+    }
+    setText("privacy-summary", formatBytes(report.total_bytes || 0) + " in " + String(report.total_files || 0) + " files. Secret-looking files and links are skipped.");
+  };
+
+  const loadPrivacyReport = async () => {
+    setError("privacy-error", "");
+    const button = byId("privacy-refresh");
+    setText("privacy-summary", "Reading local folder sizes…");
+    setBusy(button, true, "Reading…", "Refresh storage report");
+    try {
+      renderPrivacy(await request("/api/privacy", { timeout: 60000 }));
+    } catch (error) {
+      setText("privacy-summary", "");
+      setError("privacy-error", friendlyApiError(error, "The storage report could not load."));
+    } finally {
+      setBusy(button, false, "Reading…", "Refresh storage report");
+    }
+  };
+
   const showBackupText = (lines) => {
     const pre = byId("backup-result");
     if (!pre) return;
@@ -1872,6 +2116,71 @@
     return fields;
   };
 
+  const renderBackupStatus = (data) => {
+    const status = data && typeof data === "object" ? data : {};
+    state.backupStatus = status;
+    if (!status.status) {
+      setText("backup-status-line", "Backup activity status will appear here after it loads.");
+      return;
+    }
+    const diff = status.diff && typeof status.diff === "object" ? status.diff : {};
+    const added = Array.isArray(diff.added) ? diff.added : [];
+    const modified = Array.isArray(diff.modified) ? diff.modified : [];
+    const removed = Array.isArray(diff.removed) ? diff.removed : [];
+    const parts = [
+      added.length ? added.length + " added" : "",
+      modified.length ? modified.length + " modified" : "",
+      removed.length ? removed.length + " removed" : ""
+    ].filter(Boolean);
+    const examples = added.concat(modified, removed).slice(0, 3).map((item) => {
+      if (typeof item === "string") return item;
+      return String(item && (item.path || item.name) || "");
+    }).filter(Boolean);
+    let line = "";
+    if (status.status === "never") line = "No backup is recorded yet. Create one below to protect your work.";
+    else if (status.status === "current") line = "Changes since last backup: none. Last backup: " + formatTime(status.last_backup_at) + ".";
+    else if (status.status === "changed") {
+      const detail = parts.length ? parts.join(", ") + (examples.length ? " (" + examples.join(", ") + ")" : "") : "snapshot changed (file list is limited to the first 1,000 entries)";
+      line = "Changes since last backup: " + detail + ".";
+    }
+    else if (status.status === "unknown") line = "A backup is recorded. This version cannot compare changes yet; make a new backup to track them.";
+    else line = "Backup status is not available yet.";
+    if (status.snapshot_error && status.status === "unknown") line += " " + String(status.snapshot_error);
+    setText("backup-status-line", line);
+  };
+
+  const loadBackupStatus = async () => {
+    try {
+      const data = await request("/api/backup/status", { timeout: 30000 });
+      renderBackupStatus(data);
+    } catch (error) {
+      setText("backup-status-line", "Backup change tracking could not load.");
+    }
+  };
+
+  const verifyBackup = async () => {
+    setError("backup-error", "");
+    setText("backup-note", "");
+    const fields = requireBackupFields();
+    if (!fields) return;
+    const button = byId("backup-verify");
+    setBusy(button, true, "Checking…", "Verify backup");
+    try {
+      const data = await request("/api/backup/verify", { method: "POST", body: { path: fields.path, passphrase: fields.passphrase }, timeout: 300000 });
+      const result = data.verification && typeof data.verification === "object" ? data.verification : {};
+      const lines = ["Backup verified", "Message: " + String(result.message || "All checks passed.")];
+      if (result.files !== undefined) lines.push("Files: " + String(result.files));
+      if (result.bytes !== undefined) lines.push("Size: " + String(result.bytes) + " bytes");
+      if (result.created_at) lines.push("Created: " + String(result.created_at));
+      showBackupText(lines);
+      setText("backup-note", "Backup verified: manifest, sizes and file hashes match. Nothing was restored.");
+    } catch (error) {
+      setError("backup-error", friendlyApiError(error, "The backup could not be verified. Check the password and file."));
+    } finally {
+      setBusy(button, false, "Checking…", "Verify backup");
+    }
+  };
+
   const createBackup = async () => {
     setError("backup-error", "");
     setText("backup-note", "");
@@ -1888,6 +2197,7 @@
       const backupName = String(data.path || fields.path || "").split(/[\\/]/).filter(Boolean).pop() || "backup";
       state.systemHousekeeping = { ...(state.systemHousekeeping || {}), last_backup_at: new Date().toISOString(), last_backup_name: backupName };
       renderBackupReminder(state.systemHousekeeping);
+      await loadBackupStatus();
       toast("Backup created.");
     } catch (error) {
       setError("backup-error", friendlyApiError(error, "The backup could not be created."));
@@ -2003,6 +2313,14 @@
     });
     const reopen = byId("system-reopen-onboarding");
     if (reopen) reopen.addEventListener("click", () => openOnboarding(true));
+    const readiness = byId("system-readiness-run");
+    if (readiness) readiness.addEventListener("click", runReadinessCheck);
+    const privacyRefresh = byId("privacy-refresh");
+    if (privacyRefresh) privacyRefresh.addEventListener("click", loadPrivacyReport);
+    const modelCancel = byId("model-provision-cancel");
+    if (modelCancel) modelCancel.addEventListener("click", cancelModelDownload);
+    const modelCleanup = byId("model-cleanup-partials");
+    if (modelCleanup) modelCleanup.addEventListener("click", cleanupModelPartials);
     const modelRefresh = byId("model-refresh");
     if (modelRefresh) modelRefresh.addEventListener("click", async () => {
       setError("model-error", "");
@@ -2030,6 +2348,8 @@
     if (backupCreate) backupCreate.addEventListener("click", createBackup);
     const backupInspect = byId("backup-inspect");
     if (backupInspect) backupInspect.addEventListener("click", inspectBackup);
+    const backupVerify = byId("backup-verify");
+    if (backupVerify) backupVerify.addEventListener("click", verifyBackup);
     const backupPreview = byId("backup-preview");
     if (backupPreview) backupPreview.addEventListener("click", previewBackupRestore);
     const backupRestore = byId("backup-restore");
@@ -2361,7 +2681,7 @@
       return;
     }
     const active = chatThreadList().find((thread) => String(thread.id) === id);
-    if (!window.confirm("Delete saved chat “" + String((active && active.title) || "this chat") + "”? This cannot be undone.")) return;
+    if (!window.confirm("Delete saved chat “" + String((active && active.title) || "this chat") + "”? You can restore it from Recently deleted in Library.")) return;
     setError("home-chat-error", "");
     try {
       const data = await request("/api/chat/threads/delete", { method: "POST", body: { id }, timeout: 30000 });
@@ -2375,7 +2695,7 @@
       state.chatMessages = chatMessagesFrom(messages);
       renderHomeChat();
       renderChatThreads();
-      setText("home-chat-note", "Chat deleted.");
+      setText("home-chat-note", data && data.trash ? "Chat moved to the trash." : "Chat deleted.");
     } catch (error) {
       setError("home-chat-error", friendlyApiError(error, "The chat could not be deleted."));
     }
@@ -2421,6 +2741,115 @@
     if (box.scrollHeight !== undefined) box.scrollTop = box.scrollHeight;
   };
 
+  const renderChatMemory = (memory) => {
+    const info = memory && typeof memory === "object" ? memory : null;
+    const progress = byId("chat-memory-progress");
+    if (!info) {
+      const count = state.chatMessages.length;
+      const chars = state.chatMessages.reduce((sum, entry) => sum + String(entry.content || "").length, 0);
+      setText("chat-memory-label", count + " of 20 messages");
+      setText("chat-memory-detail", chars + " of 4,000 saved characters kept in this local chat.");
+      if (progress) {
+        progress.max = 100;
+        progress.value = Math.max(count ? Math.round(count / 20 * 100) : 0, chars ? Math.round(chars / 4000 * 100) : 0);
+      }
+      return;
+    }
+    state.chatMemory = info;
+    const maxMessages = Number(info.max_messages || 20);
+    const maxChars = Number(info.max_chars || 4000);
+    const usedMessages = Number(info.messages || 0);
+    const usedChars = Number(info.chars || 0);
+    const percent = Number.isFinite(Number(info.percent)) ? Number(info.percent) : 0;
+    setText("chat-memory-label", usedMessages + " of " + maxMessages + " messages");
+    setText("chat-memory-detail", usedChars + " of " + maxChars + " saved characters. Older messages drop off first.");
+    if (progress) {
+      progress.max = 100;
+      progress.value = Math.max(0, Math.min(100, percent));
+    }
+  };
+
+  const setChatBusyUi = (busy) => {
+    const submit = byId("home-chat-send");
+    const stop = byId("home-chat-stop");
+    const retry = byId("home-chat-retry");
+    const edit = byId("home-chat-edit-last");
+    setBusy(submit, busy, "Thinking…", "Send message");
+    if (stop) stop.hidden = !busy;
+    if (retry) retry.disabled = Boolean(busy);
+    if (edit) edit.disabled = Boolean(busy);
+  };
+
+  const runChatReply = async (replaceHistory, restoreOnError) => {
+    if (state.chatBusy) return;
+    state.chatBusy = true;
+    const submit = byId("home-chat-send");
+    const stop = byId("home-chat-stop");
+    setChatBusyUi(true);
+    setText("home-chat-note", "Starting the embedded model only if needed…");
+    const controller = new AbortController();
+    state.chatAbort = controller;
+    const history = state.chatMessages.slice(-12).map((entry) => ({ role: entry.role, content: entry.content }));
+    try {
+      const data = await request("/api/model/chat", {
+        method: "POST",
+        body: { messages: history, save_history: !replaceHistory },
+        timeout: 300000,
+        signal: controller.signal
+      });
+      const content = String((data && data.content) || "").trim() || "The local model returned an empty reply.";
+      const source = chatSourceLabel((data && data.source) || (data && data.routing && data.routing.source));
+      state.chatMessages.push({ role: "assistant", content, meta: source ? "Reply from " + source : "" });
+      if (data && data.personality) renderHomePersonality(data.personality);
+      setError("home-chat-error", "");
+      setText("home-chat-note", source ? "Reply from " + source + "." : "Reply from the local model.");
+      renderHomeChat();
+      renderChatMemory(data && data.memory ? data.memory : null);
+      if (replaceHistory) {
+        try {
+          const saved = await request("/api/chat/threads/replace", {
+            method: "POST",
+            body: { messages: state.chatMessages.slice(-40).map((entry) => ({ role: entry.role, content: entry.content })) },
+            timeout: 30000
+          });
+          if (saved && saved.memory) renderChatMemory(saved.memory);
+        } catch (ignored) { /* the reply is still visible in this page */ }
+      }
+      await refreshChatThreads();
+    } catch (error) {
+      if (error && error.name === "AbortError") {
+        setText("home-chat-note", "Reply stopped.");
+        setError("home-chat-error", "");
+      } else {
+        setText("home-chat-note", "");
+        setError("home-chat-error", friendlyApiError(error, "The local model could not answer. Check System & Model."));
+      }
+      if (restoreOnError) {
+        state.chatMessages = restoreOnError.slice();
+        renderChatMemory(null);
+      } else if (!replaceHistory) {
+        // Stop or failure on a normal send: replace the saved thread with the
+        // visible user message so a late server save cannot revive a stopped reply.
+        try {
+          const saved = await request("/api/chat/threads/replace", {
+            method: "POST",
+            body: { messages: state.chatMessages.slice(-40).map((entry) => ({ role: entry.role, content: entry.content })) },
+            timeout: 30000
+          });
+          if (saved && saved.memory) renderChatMemory(saved.memory);
+        } catch (ignored) { /* the page still shows the stopped turn */ }
+        await refreshChatThreads();
+      }
+      renderHomeChat();
+    } finally {
+      state.chatBusy = false;
+      state.chatAbort = null;
+      setChatBusyUi(false);
+      if (stop) stop.hidden = true;
+      if (submit) setBusy(submit, false, "Thinking…", "Send message");
+    }
+  };
+
   const sendHomeChat = async (event) => {
     if (event && event.preventDefault) event.preventDefault();
     if (state.chatBusy) return;
@@ -2435,33 +2864,68 @@
     state.chatMessages.push({ role: "user", content: text });
     if (input) input.value = "";
     renderHomeChat();
-    state.chatBusy = true;
-    const submit = byId("home-chat-send");
-    setBusy(submit, true, "Thinking…", "Send message");
-    setText("home-chat-note", "Starting the embedded model only if needed…");
-    try {
-      const history = state.chatMessages.slice(-12).map((entry) => ({ role: entry.role, content: entry.content }));
-      const data = await request("/api/model/chat", {
-        method: "POST",
-        body: { messages: history, save_history: true },
-        timeout: 300000
-      });
-      const content = String((data && data.content) || "").trim() || "The local model returned an empty reply.";
-      const source = chatSourceLabel((data && data.source) || (data && data.routing && data.routing.source));
-      state.chatMessages.push({ role: "assistant", content, meta: source ? "Reply from " + source : "" });
-      if (data && data.personality) renderHomePersonality(data.personality);
-      setError("home-chat-error", "");
-      setText("home-chat-note", source ? "Reply from " + source + "." : "Reply from the local model.");
-      renderHomeChat();
-      await refreshChatThreads();
-    } catch (error) {
-      setText("home-chat-note", "");
-      setError("home-chat-error", friendlyApiError(error, "The local model could not answer. Check System & Model."));
-      renderHomeChat();
-    } finally {
-      state.chatBusy = false;
-      setBusy(submit, false, "Thinking…", "Send message");
+    renderChatMemory(null);
+    await runChatReply(false);
+  };
+
+  const stopHomeChat = () => {
+    if (!state.chatBusy || !state.chatAbort) {
+      setText("home-chat-note", "No reply is running.");
+      return;
     }
+    try { state.chatAbort.abort(); } catch (ignored) { /* ignore */ }
+    setText("home-chat-note", "Stopping the local reply…");
+    setError("home-chat-error", "");
+  };
+
+  const lastUserIndex = () => {
+    for (let index = state.chatMessages.length - 1; index >= 0; index -= 1) {
+      if (state.chatMessages[index].role === "user") return index;
+    }
+    return -1;
+  };
+
+  const retryLastReply = async () => {
+    if (state.chatBusy) {
+      setError("home-chat-error", "Wait for the current reply, then retry.");
+      return;
+    }
+    const index = lastUserIndex();
+    if (index < 0) {
+      setError("home-chat-error", "Send a message before retrying a reply.");
+      return;
+    }
+    const previous = state.chatMessages.slice();
+    state.chatMessages = state.chatMessages.slice(0, index + 1);
+    setError("home-chat-error", "");
+    renderHomeChat();
+    await runChatReply(true, previous);
+  };
+
+  const editLastMessage = async () => {
+    if (state.chatBusy) {
+      setError("home-chat-error", "Wait for the current reply, then edit.");
+      return;
+    }
+    const index = lastUserIndex();
+    if (index < 0) {
+      setError("home-chat-error", "Send a message before editing it.");
+      return;
+    }
+    const current = String(state.chatMessages[index].content || "");
+    const reply = window.prompt("Edit your last message", current);
+    if (reply === null || reply === undefined) return;
+    const text = String(reply).trim();
+    if (!text) {
+      setError("home-chat-error", "The edited message cannot be empty.");
+      return;
+    }
+    const previous = state.chatMessages.slice();
+    state.chatMessages = state.chatMessages.slice(0, index + 1);
+    state.chatMessages[index] = { role: "user", content: text };
+    setError("home-chat-error", "");
+    renderHomeChat();
+    await runChatReply(true, previous);
   };
 
   const clearSavedChat = async () => {
@@ -2503,11 +2967,13 @@
         if (Array.isArray(data.threads)) state.chatThreads = data.threads.slice();
         if (data.active_id) state.activeThreadId = String(data.active_id);
         if (data.thread_id && !state.activeThreadId) state.activeThreadId = String(data.thread_id);
+        if (data.memory) renderChatMemory(data.memory);
         const saved = chatMessagesFrom(data.messages);
         if (saved.length && !state.chatMessages.length && !state.chatBusy) {
           state.chatMessages = saved;
         }
       }
+      if (!state.chatMemory) renderChatMemory(null);
       if (!Array.isArray(state.chatThreads) || !state.chatThreads.length) {
         await refreshChatThreads();
       }
@@ -2661,6 +3127,12 @@
     if (form) form.addEventListener("submit", sendHomeChat);
     const clear = byId("home-chat-clear");
     if (clear) clear.addEventListener("click", clearSavedChat);
+    const stopChat = byId("home-chat-stop");
+    if (stopChat) stopChat.addEventListener("click", stopHomeChat);
+    const retryChat = byId("home-chat-retry");
+    if (retryChat) retryChat.addEventListener("click", retryLastReply);
+    const editChat = byId("home-chat-edit-last");
+    if (editChat) editChat.addEventListener("click", editLastMessage);
     const startGame = byId("home-start-game");
     if (startGame) startGame.addEventListener("click", startRecommendedGame);
     const practiceHome = byId("home-practice-weak");
@@ -4574,6 +5046,175 @@
     setText("field-print-note", "The print dialog is not available in this browser. The selected text is ready in the print area.");
   };
 
+  const packetInputs = (root) => {
+    const found = [];
+    const walk = (node) => {
+      if (!node) return;
+      if (String(node.tagName || "").toUpperCase() === "INPUT") found.push(node);
+      const children = node.children || node.childNodes || [];
+      for (let index = 0; index < children.length; index += 1) walk(children[index]);
+    };
+    walk(root);
+    return found;
+  };
+
+  const renderFieldPacketOptions = (info, library) => {
+    const cardsBox = byId("field-packet-options");
+    const libraryBox = byId("field-packet-library-options");
+    if (cardsBox) {
+      clearNode(cardsBox);
+      const entries = fieldPrintEntries(info);
+      if (!entries.length) cardsBox.appendChild(make("p", { className: "empty-note", text: "No field cards or checklists are available." }));
+      entries.forEach((entry) => {
+        const label = (entry.kind === "card" ? "Card: " : "Checklist: ") + entry.title;
+        cardsBox.appendChild(make("label", { className: "check-line" }, [
+          make("input", { type: "checkbox", checked: true, dataset: { packetKind: entry.kind, packetId: entry.id } }),
+          make("span", { text: label })
+        ]));
+      });
+    }
+    if (libraryBox) {
+      clearNode(libraryBox);
+      const data = library && typeof library === "object" ? library : {};
+      const notes = Array.isArray(data.notes) ? data.notes : [];
+      const manuals = Array.isArray(data.manuals) ? data.manuals : [];
+      if (!notes.length && !manuals.length) {
+        libraryBox.appendChild(make("p", { className: "empty-note", text: "Open this panel to load saved notes and manuals." }));
+      }
+      notes.forEach((note) => {
+        const path = String(note.path || "");
+        if (!path) return;
+        libraryBox.appendChild(make("label", { className: "check-line" }, [
+          make("input", { type: "checkbox", dataset: { packetKind: "note", packetId: path } }),
+          make("span", { text: "Note: " + String(note.title || path) })
+        ]));
+      });
+      manuals.forEach((manual) => {
+        const id = String(manual.id || "");
+        if (!id) return;
+        libraryBox.appendChild(make("label", { className: "check-line" }, [
+          make("input", { type: "checkbox", dataset: { packetKind: "manual", packetId: id } }),
+          make("span", { text: "Manual: " + String(manual.title || id) })
+        ]));
+      });
+    }
+  };
+
+  const loadFieldPacketLibrary = async () => {
+    try {
+      const data = await request("/api/library", { timeout: 60000 });
+      state.fieldPacketLibrary = data && typeof data === "object" ? data : {};
+      renderFieldPacketOptions(state.fieldMode || {}, state.fieldPacketLibrary);
+      setError("field-packet-error", "");
+      setText("field-packet-note", "Choose items, then build the packet.");
+    } catch (error) {
+      setError("field-packet-error", friendlyApiError(error, "Saved notes and manuals could not load."));
+    }
+  };
+
+  const renderFieldPacketPrintArea = (packet) => {
+    const area = byId("field-print-area");
+    if (!area || !packet) return false;
+    clearNode(area);
+    const sections = Array.isArray(packet.sections) ? packet.sections : [];
+    if (!sections.length) return false;
+    area.appendChild(make("h1", { text: String(packet.title || "OffGrid field packet") }));
+    sections.forEach((section) => {
+      const kindLabel = { card: "Emergency card", checklist: "Field checklist", note: "Saved note", manual: "Manual excerpt" }[String(section.kind || "")] || "Field item";
+      area.appendChild(make("article", { className: "print-item" }, [
+        make("p", { className: "print-kind", text: kindLabel }),
+        make("h2", { text: String(section.title || "") }),
+        make("pre", { text: String(section.text || "") })
+      ]));
+    });
+    area.appendChild(make("p", { className: "print-note", text: "Generated locally from OffGrid data. Check official sources and local emergency services for important decisions." }));
+    return true;
+  };
+
+  const buildFieldPacket = async () => {
+    setError("field-packet-error", "");
+    setText("field-packet-note", "");
+    const cardsBox = byId("field-packet-options");
+    const libraryBox = byId("field-packet-library-options");
+    if (libraryBox && !state.fieldPacketLibrary) await loadFieldPacketLibrary();
+    const inputs = packetInputs(cardsBox).concat(packetInputs(libraryBox));
+    const cards = [];
+    const checklists = [];
+    const notePaths = [];
+    const manualIds = [];
+    inputs.forEach((input) => {
+      if (!input.checked) return;
+      const kind = String(input.dataset && input.dataset.packetKind || "");
+      const id = String(input.dataset && input.dataset.packetId || "");
+      if (!id) return;
+      if (kind === "card") cards.push(id);
+      else if (kind === "checklist") checklists.push(id);
+      else if (kind === "note") notePaths.push(id);
+      else if (kind === "manual") manualIds.push(id);
+    });
+    if (!cards.length && !checklists.length && !notePaths.length && !manualIds.length) {
+      setError("field-packet-error", "Choose at least one card, checklist, note or manual.");
+      return;
+    }
+    const manualLinesValue = Number(byId("field-packet-manual-lines") ? byId("field-packet-manual-lines").value : 25);
+    const manualLines = Number.isFinite(manualLinesValue) ? Math.max(1, Math.min(80, Math.round(manualLinesValue))) : 25;
+    const title = byId("field-packet-title") ? byId("field-packet-title").value.trim() : "";
+    const body = {
+      cards,
+      checklists,
+      note_paths: notePaths,
+      manual_ids: manualIds,
+      manual_lines: manualLines
+    };
+    if (title) body.title = title;
+    const button = byId("field-packet-build");
+    setBusy(button, true, "Building…", "Build packet");
+    setText("field-packet-note", "Building the local packet…");
+    try {
+      const data = await request("/api/field-mode/packet", { method: "POST", body, timeout: 60000 });
+      state.fieldPacket = data && typeof data === "object" ? data : null;
+      const rendered = renderFieldPacketPrintArea(state.fieldPacket);
+      const printBtn = byId("field-packet-print");
+      const downloadBtn = byId("field-packet-download");
+      if (printBtn) printBtn.disabled = !rendered;
+      if (downloadBtn) downloadBtn.disabled = !(state.fieldPacket && state.fieldPacket.html);
+      const counts = state.fieldPacket && state.fieldPacket.counts ? state.fieldPacket.counts : {};
+      setText("field-packet-note", "Packet ready: " + String(counts.sections || 0) + " section" + (Number(counts.sections) === 1 ? "" : "s") + " · " + String(counts.cards || 0) + " cards, " + String(counts.checklists || 0) + " checklists, " + String(counts.notes || 0) + " notes, " + String(counts.manuals || 0) + " manuals. Print or download it.");
+    } catch (error) {
+      state.fieldPacket = null;
+      setText("field-packet-note", "");
+      setError("field-packet-error", friendlyApiError(error, "The field packet could not be built."));
+    } finally {
+      setBusy(button, false, "Building…", "Build packet");
+    }
+  };
+
+  const printFieldPacket = () => {
+    if (!state.fieldPacket || !renderFieldPacketPrintArea(state.fieldPacket)) {
+      setError("field-packet-error", "Build a packet before printing.");
+      return;
+    }
+    if (typeof window.print === "function") {
+      try {
+        window.print();
+        return;
+      } catch (ignored) { /* fall through */ }
+    }
+    setText("field-packet-note", "The print dialog is not available in this browser. The packet is ready in the print area.");
+  };
+
+  const downloadFieldPacket = () => {
+    const packet = state.fieldPacket;
+    if (!packet || !packet.html) {
+      setError("field-packet-error", "Build a packet before downloading.");
+      return;
+    }
+    const base = String(packet.title || "offgrid-field-packet").replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "offgrid-field-packet";
+    if (downloadTextFile(base + ".html", String(packet.html), "text/html")) {
+      setText("field-packet-note", "Field packet downloaded as " + base + ".html.");
+    }
+  };
+
   const setFieldVoiceStatus = (speech) => {
     const voice = byId("field-voice-status");
     if (!voice) return;
@@ -4671,6 +5312,12 @@
     syncFieldSelectionControls();
     renderFieldPrintOptions(info);
     renderFieldPrintArea();
+    renderFieldPacketOptions(info, state.fieldPacketLibrary || null);
+    state.fieldPacket = null;
+    const packetPrint = byId("field-packet-print");
+    const packetDownload = byId("field-packet-download");
+    if (packetPrint) packetPrint.disabled = true;
+    if (packetDownload) packetDownload.disabled = true;
   };
 
   const loadFieldMode = async () => {
@@ -4875,6 +5522,16 @@
     if (printTop) printTop.addEventListener("click", printSelectedField);
     const printBtn = byId("field-print-btn");
     if (printBtn) printBtn.addEventListener("click", printSelectedField);
+    const packetPanel = byId("field-packet-panel");
+    if (packetPanel) packetPanel.addEventListener("toggle", () => {
+      if (!state.fieldPacketLibrary) loadFieldPacketLibrary();
+    });
+    const packetBuild = byId("field-packet-build");
+    if (packetBuild) packetBuild.addEventListener("click", buildFieldPacket);
+    const packetPrint = byId("field-packet-print");
+    if (packetPrint) packetPrint.addEventListener("click", printFieldPacket);
+    const packetDownload = byId("field-packet-download");
+    if (packetDownload) packetDownload.addEventListener("click", downloadFieldPacket);
   };
 
   /* ---------------------------------------------------------------- */
@@ -5956,6 +6613,97 @@
     }
   };
 
+  const trashKindLabel = (kind) => ({ note: "Note", manual: "Manual", chat: "Chat" }[String(kind || "")] || "Item");
+
+  const renderTrash = (data) => {
+    const items = Array.isArray(data && data.items) ? data.items : [];
+    state.trash = items;
+    setText("trash-count", items.length ? "(" + items.length + ")" : "");
+    const box = byId("trash-list");
+    if (!box) return;
+    clearNode(box);
+    if (!items.length) {
+      box.appendChild(make("p", { className: "empty-note", text: "Trash is empty." }));
+      return;
+    }
+    items.forEach((item) => {
+      const id = String(item.id || "");
+      const detail = [
+        trashKindLabel(item.kind),
+        item.detail || "",
+        item.deleted_at ? "deleted " + formatTime(item.deleted_at) : ""
+      ].filter(Boolean).join(" · ");
+      box.appendChild(make("div", { className: "list-item" }, [
+        make("div", { className: "item-main" }, [
+          make("strong", { text: String(item.title || "Deleted item") }),
+          make("span", { className: "item-detail", text: detail })
+        ]),
+        make("div", { className: "item-actions" }, [
+          make("button", { type: "button", className: "button small primary", text: "Restore", disabled: !id, on: { click: () => restoreTrashEntry(item) } }),
+          make("button", { type: "button", className: "button small danger", text: "Delete forever", disabled: !id, on: { click: () => deleteTrashEntry(item) } })
+        ])
+      ]));
+    });
+  };
+
+  const loadTrash = async () => {
+    setError("trash-error", "");
+    const data = await request("/api/trash", { timeout: 30000 });
+    renderTrash(data);
+  };
+
+  const restoreTrashEntry = async (item) => {
+    if (!item || !item.id) return;
+    if (!window.confirm("Restore “" + String(item.title || "this item") + "” from the trash?")) return;
+    setError("trash-error", "");
+    setText("trash-note", "Restoring…");
+    try {
+      const data = await request("/api/trash/restore", { method: "POST", body: { id: String(item.id) }, timeout: 60000 });
+      const kind = String(data.kind || item.kind || "");
+      setText("trash-note", trashKindLabel(kind) + " restored: “" + String(item.title || "item") + "”.");
+      toast(trashKindLabel(kind) + " restored.");
+      await loadTrash();
+      if (kind === "chat") {
+        const history = await request("/api/chat/history", { timeout: 30000 });
+        applyChatThreads(history);
+        state.chatMessages = chatMessagesFrom(history && Array.isArray(history.messages) ? history.messages : []);
+        renderChatMemory(history && history.memory ? history.memory : null);
+        renderHomeChat();
+        renderChatThreads();
+      } else {
+        await loadLibrary();
+      }
+    } catch (error) {
+      setText("trash-note", "");
+      setError("trash-error", friendlyApiError(error, "The item could not be restored."));
+    }
+  };
+
+  const deleteTrashEntry = async (item) => {
+    if (!item || !item.id) return;
+    if (!window.confirm("Delete “" + String(item.title || "this item") + "” forever? This cannot be undone.")) return;
+    setError("trash-error", "");
+    try {
+      await request("/api/trash/delete", { method: "POST", body: { id: String(item.id) }, timeout: 30000 });
+      setText("trash-note", "Item deleted forever.");
+      await loadTrash();
+    } catch (error) {
+      setError("trash-error", friendlyApiError(error, "The item could not be deleted."));
+    }
+  };
+
+  const clearTrash = async () => {
+    if (!window.confirm("Empty the trash? All deleted notes, manuals and chats in it will be removed forever.")) return;
+    setError("trash-error", "");
+    try {
+      const data = await request("/api/trash/clear", { method: "POST", body: { confirm: true }, timeout: 30000 });
+      setText("trash-note", data && data.cleared ? "Trash emptied." : "Trash was already empty.");
+      await loadTrash();
+    } catch (error) {
+      setError("trash-error", friendlyApiError(error, "The trash could not be emptied."));
+    }
+  };
+
   const renderLibraryNotes = (info) => {
     const box = byId("library-notes");
     if (!box) return;
@@ -5999,8 +6747,78 @@
     });
   };
 
-  const libraryNoteText = async (note) => {
-    if (note && typeof note.text === "string") return note.text;
+  const noteDraftKey = (path) => path ? "note:" + path : "new";
+
+  const noteDrafts = () => {
+    if (!state.noteDrafts || typeof state.noteDrafts !== "object") state.noteDrafts = {};
+    return state.noteDrafts;
+  };
+
+  const readNoteDraft = (path) => {
+    const draft = noteDrafts()[noteDraftKey(path)];
+    return draft && typeof draft === "object" ? { ...draft } : null;
+  };
+
+  const writeNoteDraft = (path, draft) => {
+    const key = noteDraftKey(path);
+    if (!draft || (!String(draft.title || "").trim() && !String(draft.text || "").trim())) {
+      delete noteDrafts()[key];
+      return false;
+    }
+    noteDrafts()[key] = { ...draft };
+    return true;
+  };
+
+  const clearNoteDraft = (path) => {
+    delete noteDrafts()[noteDraftKey(path)];
+    const actions = byId("library-note-draft-actions");
+    const note = byId("library-note-draft-note");
+    if (actions) actions.hidden = true;
+    if (note) note.textContent = "";
+  };
+
+  const currentNoteDraft = () => ({
+    title: byId("library-note-title") ? byId("library-note-title").value : "",
+    tags: byId("library-note-tags") ? byId("library-note-tags").value : "",
+    text: byId("library-note-text") ? byId("library-note-text").value : "",
+    saved_at: new Date().toISOString()
+  });
+
+  const refreshNoteDraftPrompt = () => {
+    const path = String(state.libraryEditingPath || "");
+    const draft = readNoteDraft(path);
+    const actions = byId("library-note-draft-actions");
+    const note = byId("library-note-draft-note");
+    const current = currentNoteDraft();
+    const hasDraft = Boolean(draft && (String(draft.text || "").trim() || String(draft.title || "").trim()));
+    const differs = hasDraft && (String(draft.text || "") !== String(current.text || "") || String(draft.title || "") !== String(current.title || "") || String(draft.tags || "") !== String(current.tags || ""));
+    if (actions) actions.hidden = !differs;
+    if (note) {
+      if (differs) {
+        note.textContent = "Saved draft found" + (draft.saved_at ? " from " + formatTime(draft.saved_at) : "") + ". Restore it or discard it.";
+      } else if (!hasDraft) {
+        note.textContent = "";
+      }
+    }
+  };
+
+  const scheduleNoteDraftSave = () => {
+    if (state.libraryDraftTimer) window.clearTimeout(state.libraryDraftTimer);
+    state.libraryDraftTimer = window.setTimeout(() => {
+      state.libraryDraftTimer = 0;
+      const draft = currentNoteDraft();
+      if (!String(draft.title || "").trim() && !String(draft.text || "").trim()) return;
+      const path = String(state.libraryEditingPath || "");
+      if (writeNoteDraft(path, draft)) {
+        setText("library-note-draft-note", "Draft autosaved " + formatTime(draft.saved_at) + ". Save the note to keep it.");
+      }
+    }, 400);
+  };
+
+  const fetchLibraryNote = async (note) => {
+    if (note && typeof note.text === "string") {
+      return { text: note.text.replace(/\s+$/, "") + "\n", version: String(note.version || "") };
+    }
     const data = await request("/api/library/notes/read", {
       method: "POST",
       body: { path: String((note && note.path) || "") },
@@ -6009,13 +6827,21 @@
     const clean = data && typeof data.note === "object" && data.note ? data.note : data;
     const text = String((clean && typeof clean.text === "string" && clean.text) || "");
     if (!text.trim()) throw new Error("The saved note text is empty.");
-    return text.replace(/\s+$/, "") + "\n";
+    return {
+      text: text.replace(/\s+$/, "") + "\n",
+      version: String((clean && clean.version) || (data && data.version) || (note && note.version) || "")
+    };
   };
 
   const openLibraryNoteForEdit = async (note) => {
     if (!note || !note.path) return;
     setError("library-error", "");
+    const conflict = byId("library-note-conflict");
+    const conflictActions = byId("library-note-conflict-actions");
+    if (conflict) { conflict.hidden = true; conflict.textContent = ""; }
+    if (conflictActions) conflictActions.hidden = true;
     state.libraryEditingPath = String(note.path);
+    state.libraryNoteVersion = String(note.version || "");
     if (byId("library-note-title")) byId("library-note-title").value = String(note.title || "");
     if (byId("library-note-tags")) byId("library-note-tags").value = noteTags(note).join(", ");
     if (byId("library-note-overwrite")) byId("library-note-overwrite").checked = false;
@@ -6027,8 +6853,9 @@
     if (cancel) cancel.hidden = false;
     const box = byId("library-note-text");
     try {
-      const text = await libraryNoteText(note);
-      if (box) box.value = text;
+      const loaded = await fetchLibraryNote(note);
+      if (box) box.value = loaded.text;
+      if (loaded.version) state.libraryNoteVersion = loaded.version;
     } catch (error) {
       resetLibraryNoteForm();
       setText("library-note-note", "");
@@ -6037,11 +6864,13 @@
     }
     setText("library-note-note", "Editing “" + String(note.title || note.path) + "”. Save to update this note.");
     renderNoteRelated(note);
+    refreshNoteDraftPrompt();
     if (box && typeof box.focus === "function") box.focus();
   };
 
   const resetLibraryNoteForm = () => {
     state.libraryEditingPath = "";
+    state.libraryNoteVersion = "";
     if (byId("library-note-title")) byId("library-note-title").value = "";
     if (byId("library-note-tags")) byId("library-note-tags").value = "";
     if (byId("library-note-text")) byId("library-note-text").value = "";
@@ -6050,6 +6879,14 @@
     if (cancel) cancel.hidden = true;
     const related = byId("library-note-related");
     if (related) related.hidden = true;
+    const conflict = byId("library-note-conflict");
+    const conflictActions = byId("library-note-conflict-actions");
+    if (conflict) { conflict.hidden = true; conflict.textContent = ""; }
+    if (conflictActions) conflictActions.hidden = true;
+    const draftNote = byId("library-note-draft-note");
+    const draftActions = byId("library-note-draft-actions");
+    if (draftNote) draftNote.textContent = "";
+    if (draftActions) draftActions.hidden = true;
   };
 
   const deleteLibraryNote = async (note) => {
@@ -6057,13 +6894,13 @@
     if (!window.confirm("Delete saved note “" + String(note.title || note.path) + "”? This removes the local note file.")) return;
     setError("library-error", "");
     try {
-      await request("/api/library/notes/delete", {
+      const data = await request("/api/library/notes/delete", {
         method: "POST",
         body: { path: String(note.path), confirm: true },
         timeout: 30000
       });
       if (state.libraryEditingPath === String(note.path)) resetLibraryNoteForm();
-      toast("Note deleted.");
+      toast(data && data.trash ? "Note moved to the trash." : "Note deleted.");
       await loadLibrary();
     } catch (error) {
       setError("library-error", friendlyApiError(error, "The note could not be deleted."));
@@ -6198,11 +7035,11 @@
 
   const removeManual = async (manualId, title) => {
     if (!manualId) return;
-    if (!window.confirm("Remove imported manual “" + String(title || manualId) + "”? The original file stays where it was.")) return;
+    if (!window.confirm("Remove imported manual “" + String(title || manualId) + "”? The original file stays where it was. You can restore it from Recently deleted in Library.")) return;
     setError("library-error", "");
     try {
-      await request("/api/library/manuals/remove", { method: "POST", body: { id: manualId }, timeout: 30000 });
-      toast("Manual removed.");
+      const data = await request("/api/library/manuals/remove", { method: "POST", body: { id: manualId }, timeout: 30000 });
+      toast(data && data.trash ? "Manual moved to the trash." : "Manual removed.");
       setText("library-manual-note", "Removed “" + String(title || manualId) + "”.");
       if (String(state.openManualId || "") === String(manualId)) clearManualReader();
       await loadLibrary();
@@ -6215,6 +7052,12 @@
     setError("library-error", "");
     const data = await request("/api/library");
     renderLibrary(data);
+    if (!state.libraryEditingPath) refreshNoteDraftPrompt();
+    try {
+      renderTrash(await request("/api/trash", { timeout: 30000 }));
+    } catch (ignored) {
+      setText("trash-note", "Trash could not load.");
+    }
   };
 
   const openLibraryFile = async (path) => {
@@ -6244,6 +7087,10 @@
   const bindLibrary = () => {
     const refresh = byId("library-refresh");
     if (refresh) refresh.addEventListener("click", () => loadLibrary().catch((error) => setError("library-error", friendlyApiError(error, "Library could not load."))));
+    const trashRefresh = byId("trash-refresh");
+    if (trashRefresh) trashRefresh.addEventListener("click", () => loadTrash().catch((error) => setError("trash-error", friendlyApiError(error, "Trash could not load."))));
+    const trashClear = byId("trash-clear");
+    if (trashClear) trashClear.addEventListener("click", clearTrash);
     const searchForm = byId("library-search-form");
     if (searchForm) searchForm.addEventListener("submit", async (event) => {
       event.preventDefault();
@@ -6323,9 +7170,11 @@
       setBusy(button, true, "Saving…", idleLabel);
       try {
         if (editingPath) {
+          const body = { path: editingPath, title, text, tags };
+          if (state.libraryNoteVersion) body.expected_version = state.libraryNoteVersion;
           await request("/api/library/notes/update", {
             method: "POST",
-            body: { path: editingPath, title, text, tags },
+            body,
             timeout: 30000
           });
           setText("library-note-note", "Updated local note “" + title + "”.");
@@ -6337,10 +7186,24 @@
           });
           setText("library-note-note", "Saved locally as “" + title + "”.");
         }
+        clearNoteDraft(editingPath);
         resetLibraryNoteForm();
         await loadLibrary();
       } catch (error) {
-        setError("library-error", friendlyApiError(error, "The note could not be saved."));
+        const status = Number(error && error.status);
+        const message = friendlyApiError(error, "The note could not be saved.");
+        if (editingPath && (status === 409 || /changed since it was opened/i.test(String(message)))) {
+          const conflict = byId("library-note-conflict");
+          const conflictActions = byId("library-note-conflict-actions");
+          if (conflict) {
+            conflict.hidden = false;
+            conflict.textContent = "This note changed since you opened it. Your edits are still in the form. Reload the latest note before saving again.";
+          }
+          if (conflictActions) conflictActions.hidden = false;
+          setText("library-note-note", "Conflict: the note changed on another edit. Reload the latest note to continue.");
+        } else {
+          setError("library-error", message);
+        }
       } finally {
         setBusy(button, false, "Saving…", editingPath ? "Update note" : "Save note");
       }
@@ -6349,6 +7212,45 @@
     if (noteCancel) noteCancel.addEventListener("click", () => {
       resetLibraryNoteForm();
       setText("library-note-note", "Edit cancelled.");
+    });
+    ["library-note-title", "library-note-tags", "library-note-text"].forEach((id) => {
+      const field = byId(id);
+      if (field) field.addEventListener("input", scheduleNoteDraftSave);
+    });
+    const restoreDraft = byId("library-note-restore-draft");
+    if (restoreDraft) restoreDraft.addEventListener("click", () => {
+      const draft = readNoteDraft(String(state.libraryEditingPath || ""));
+      if (!draft) {
+        setText("library-note-draft-note", "No saved draft was found.");
+        return;
+      }
+      if (byId("library-note-title")) byId("library-note-title").value = String(draft.title || "");
+      if (byId("library-note-tags")) byId("library-note-tags").value = String(draft.tags || "");
+      if (byId("library-note-text")) byId("library-note-text").value = String(draft.text || "");
+      setText("library-note-draft-note", "Draft restored into the form.");
+      setText("library-note-note", "Draft restored. Save to keep it.");
+      const actions = byId("library-note-draft-actions");
+      if (actions) actions.hidden = true;
+    });
+    const discardDraft = byId("library-note-discard-draft");
+    if (discardDraft) discardDraft.addEventListener("click", () => {
+      clearNoteDraft(String(state.libraryEditingPath || ""));
+      setText("library-note-draft-note", "Draft discarded.");
+    });
+    const reloadNote = byId("library-note-reload");
+    if (reloadNote) reloadNote.addEventListener("click", () => {
+      const path = String(state.libraryEditingPath || "");
+      const title = byId("library-note-title") ? byId("library-note-title").value.trim() : "";
+      if (!path) return;
+      const keepDraft = currentNoteDraft();
+      writeNoteDraft(path, keepDraft);
+      openLibraryNoteForEdit({ path, title }).then(() => {
+        refreshNoteDraftPrompt();
+        const draftNote = byId("library-note-draft-note");
+        if (draftNote && keepDraft.text) draftNote.textContent = "Latest note loaded. Your unsaved edits are still saved as a draft; restore them if needed.";
+        const actions = byId("library-note-draft-actions");
+        if (actions) actions.hidden = false;
+      }).catch((error) => setError("library-error", friendlyApiError(error, "The latest note could not be loaded.")));
     });
     const importForm = byId("library-manual-import-form");
     if (importForm) importForm.addEventListener("submit", async (event) => {
@@ -6829,10 +7731,94 @@
     );
   };
 
+  const renderCodingGit = (data) => {
+    const info = data && typeof data === "object" ? data : {};
+    state.codingGit = info;
+    const statusBox = byId("coding-git-status");
+    const commitsBox = byId("coding-git-commits");
+    const diffBox = byId("coding-git-diff");
+    setError("coding-git-error", "");
+    if (diffBox) diffBox.hidden = true;
+    if (!info.is_repo) {
+      setText("coding-git-summary", "");
+      setText("coding-git-note", String(info.message || "This coding folder is not a Git repository."));
+      if (statusBox) {
+        clearNode(statusBox);
+        statusBox.appendChild(make("p", { className: "empty-note", text: "No Git repository found in the coding folder." }));
+      }
+      if (commitsBox) {
+        clearNode(commitsBox);
+        commitsBox.appendChild(make("p", { className: "empty-note", text: "No commits to show." }));
+      }
+      return;
+    }
+    const branch = String(info.branch || "HEAD");
+    const changed = Array.isArray(info.status) ? info.status : [];
+    setText("coding-git-summary", branch + " · " + (info.clean ? "clean" : changed.length + " changed"));
+    setText("coding-git-note", info.clean ? "No local changes in this repository." : changed.length + " changed file" + (changed.length === 1 ? "" : "s") + " in this repository. Choose a file to read its diff.");
+    if (statusBox) {
+      clearNode(statusBox);
+      if (!changed.length) statusBox.appendChild(make("p", { className: "empty-note", text: "Working tree is clean." }));
+      changed.slice(0, 40).forEach((item) => {
+        const path = String(item.path || "");
+        const label = [item.index || item.status || "", item.working || "", item.kind || ""].filter(Boolean).join(" ").trim();
+        statusBox.appendChild(make("div", { className: "list-item" }, [
+          make("div", { className: "item-main" }, [
+            make("strong", { text: path || "Changed file" }),
+            make("span", { className: "item-detail", text: [label, item.old_path ? "from " + String(item.old_path) : "", item.untracked ? "untracked" : ""].filter(Boolean).join(" · ") })
+          ]),
+          make("div", { className: "item-actions" }, [
+            make("button", { type: "button", className: "button small secondary", text: "View diff", disabled: !path, on: { click: () => loadCodingGit(path) } })
+          ])
+        ]));
+      });
+    }
+    if (commitsBox) {
+      clearNode(commitsBox);
+      const commits = Array.isArray(info.commits) ? info.commits : [];
+      if (!commits.length) commitsBox.appendChild(make("p", { className: "empty-note", text: "No commits yet." }));
+      commits.forEach((commit) => {
+        commitsBox.appendChild(make("div", { className: "list-item" }, [
+          make("div", { className: "item-main" }, [
+            make("strong", { text: String(commit.subject || "(no subject)") }),
+            make("span", { className: "item-detail", text: [String(commit.hash || ""), String(commit.date || "")].filter(Boolean).join(" · ") })
+          ])
+        ]));
+      });
+    }
+    if (diffBox && info.diff_path) {
+      const lines = ["File: " + String(info.diff_path)];
+      if (info.diff_untracked) lines.push("Untracked preview:");
+      if (info.diff_error) lines.push(String(info.diff_error));
+      lines.push(String(info.diff || "No text differences are shown for this file."));
+      if (info.diff_truncated) lines.push("[diff truncated]");
+      diffBox.textContent = lines.join("\n");
+      diffBox.hidden = false;
+    }
+  };
+
+  const loadCodingGit = async (path) => {
+    setError("coding-git-error", "");
+    const button = byId("coding-git-refresh");
+    if (button) setBusy(button, true, "Reading…", "Refresh Git view");
+    try {
+      const query = path ? "?path=" + encodeURIComponent(String(path)) : "";
+      renderCodingGit(await request("/api/coding/git" + query, { timeout: 30000 }));
+      if (path) setText("coding-git-note", "Read-only diff for " + String(path) + ". OffGrid did not change any file.");
+    } catch (error) {
+      setError("coding-git-error", friendlyApiError(error, "The Git view could not load."));
+    } finally {
+      if (button) setBusy(button, false, "Reading…", "Refresh Git view");
+    }
+  };
+
   const loadCoding = async () => {
     setError("coding-error", "");
     const data = await request("/api/coding", { timeout: 30000 });
     renderCoding(data);
+    try {
+      await loadCodingGit();
+    } catch (ignored) { /* Git view is an optional extra */ }
   };
 
   const proposeWorkbenchChange = async (event) => {
@@ -7099,6 +8085,8 @@
     if (checkForm) checkForm.addEventListener("submit", runWorkbenchCheck);
     const exportBtn = byId("coding-workbench-export");
     if (exportBtn) exportBtn.addEventListener("click", exportWorkbenchSummary);
+    const gitRefresh = byId("coding-git-refresh");
+    if (gitRefresh) gitRefresh.addEventListener("click", () => loadCodingGit());
   };
 
   /* ---------------------------------------------------------------- */

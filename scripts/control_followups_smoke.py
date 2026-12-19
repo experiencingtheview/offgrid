@@ -153,11 +153,32 @@ def run_smoke(client: SmokeClient, root: Path) -> None:
     titles = [str(item.get("title") or "") for item in renamed.get("threads", []) if isinstance(item, dict)]
     expect("Smoke chat" in titles, "chat thread rename did not persist")
     client.post("/api/chat/threads/select", {"id": thread_id})
+    replaced = client.post(
+        "/api/chat/threads/replace",
+        {
+            "messages": [
+                {"role": "user", "content": "Smoke question"},
+                {"role": "assistant", "content": "Smoke reply"},
+            ]
+        },
+    )
+    memory = replaced.get("memory") if isinstance(replaced.get("memory"), dict) else {}
+    expect(memory.get("messages") == 2, "chat replace did not report memory use")
+    expect(memory.get("max_messages", 0) >= 20, "chat memory meter limits are missing")
     history = client.get("/api/chat/history")
     expect(isinstance(history.get("messages"), list), "chat history has no messages list")
+    expect(isinstance(history.get("memory"), dict), "chat history has no memory meter")
     expect(str(history.get("thread_id") or "") == thread_id, "active chat thread did not change")
     deleted = client.post("/api/chat/threads/delete", {"id": thread_id})
     expect(isinstance(deleted.get("threads"), list), "deleted chat thread response is invalid")
+    expect(isinstance(deleted.get("trash"), dict), "deleted chat did not return a trash entry")
+    trash = client.get("/api/trash")
+    chat_trash = [item for item in trash.get("items", []) if isinstance(item, dict) and item.get("kind") == "chat"]
+    expect(len(chat_trash) >= 1, "deleted chat is missing from the trash")
+    restored_chat = client.post("/api/trash/restore", {"id": chat_trash[0]["id"]})
+    expect(restored_chat.get("kind") == "chat", "chat restore failed")
+    threads = client.get("/api/chat/threads")
+    expect(any(str(item.get("id")) == thread_id for item in threads.get("threads", []) if isinstance(item, dict)), "restored chat thread is missing")
 
     # Global local search.
     search = client.get("/api/search?q=" + quote("water"))
@@ -211,14 +232,31 @@ def run_smoke(client: SmokeClient, root: Path) -> None:
     library = client.get("/api/library")
     notes = library.get("notes") if isinstance(library.get("notes"), list) else []
     expect(any(isinstance(note, dict) and note.get("path") == note_path for note in notes), "saved note is not listed")
+    read_note = client.post("/api/library/notes/read", {"path": note_path})
+    note_version = str((read_note.get("note") or {}).get("version") or read_note.get("version") or "")
+    expect(bool(note_version), "note read did not return a version")
+    stale_status, stale_data = client.raw(
+        "POST",
+        "/api/library/notes/update",
+        {"path": note_path, "title": "Smoke water note", "text": "Stale edit.", "tags": ["smoke"], "expected_version": "stale"},
+    )
+    expect(stale_status == 409, f"stale note update should return 409, got {stale_status}: {stale_data!r}")
     updated_note = client.post(
         "/api/library/notes/update",
-        {"path": note_path, "title": "Smoke water note", "text": "Filter and boil water.", "tags": ["smoke"]},
+        {"path": note_path, "title": "Smoke water note", "text": "Filter and boil water.", "tags": ["smoke"], "expected_version": note_version},
     )
     note = updated_note.get("note") if isinstance(updated_note.get("note"), dict) else {}
     updated_path = str(note.get("path") or note_path)
     expect("Filter and boil water." in str(note.get("text") or note.get("preview") or ""), "note update failed")
-    client.post("/api/library/notes/delete", {"path": updated_path, "confirm": True})
+    deleted_note = client.post("/api/library/notes/delete", {"path": updated_path, "confirm": True})
+    expect(isinstance(deleted_note.get("trash"), dict), "deleted note did not return a trash entry")
+    trash = client.get("/api/trash")
+    note_trash = [item for item in trash.get("items", []) if isinstance(item, dict) and item.get("kind") == "note"]
+    expect(len(note_trash) >= 1, "deleted note is missing from the trash")
+    restored_note = client.post("/api/trash/restore", {"id": note_trash[0]["id"]})
+    expect(restored_note.get("kind") == "note", "note restore failed")
+    library = client.get("/api/library")
+    expect(any(isinstance(note, dict) and note.get("path") == updated_path for note in library.get("notes", [])), "restored note is missing")
 
     sample = root / "smoke-manual.txt"
     sample.write_text("Water filter notes for the smoke check.\n", encoding="utf-8")
@@ -243,7 +281,8 @@ def run_smoke(client: SmokeClient, root: Path) -> None:
             or ""
         )
     if manual_id:
-        client.post("/api/library/manuals/remove", {"id": manual_id})
+        removed_manual = client.post("/api/library/manuals/remove", {"id": manual_id})
+        expect(isinstance(removed_manual.get("trash"), dict), "removed manual did not return a trash entry")
 
     # Coding file tree actions with confirmations.
     client.post(
@@ -266,6 +305,52 @@ def run_smoke(client: SmokeClient, root: Path) -> None:
     expect(isinstance(housekeeping.get("models"), list), "system housekeeping models are missing")
     expect("last_backup_at" in housekeeping, "system housekeeping last_backup_at is missing")
     expect("last_backup_name" in housekeeping, "system housekeeping last_backup_name is missing")
+
+    # Readiness self-check, storage dashboard, model job status, and Git view.
+    readiness = client.get("/api/system/readiness")
+    expect(readiness.get("status") in ("ready", "attention", "blocked"), "readiness status is invalid")
+    expect(isinstance(readiness.get("checks"), list) and len(readiness.get("checks", [])) > 0, "readiness checks are missing")
+    privacy = client.get("/api/privacy")
+    expect(isinstance(privacy.get("areas"), list), "privacy dashboard areas are missing")
+    expect(isinstance(privacy.get("privacy"), list), "privacy notes are missing")
+    provision = client.get("/api/model/provision/status")
+    expect(provision.get("active") is False, "provision job status is not idle")
+    git_view = client.get("/api/coding/git")
+    expect("is_repo" in git_view, "coding git view is missing is_repo")
+
+    # Printable field packet from local cards.
+    packet = client.post(
+        "/api/field-mode/packet",
+        {"title": "Smoke field packet", "cards": ["water"], "manual_lines": 10},
+    )
+    expect("<html" in str(packet.get("html") or "").lower(), "field packet HTML is missing")
+    expect("Smoke field packet" in str(packet.get("markdown") or ""), "field packet markdown title is missing")
+
+    # Backup change tracking and full verification.
+    backup_path = str(root / "smoke-backup.ogcb")
+    created_backup = client.post(
+        "/api/backup/create",
+        {"path": backup_path, "passphrase": "smoke test passphrase 123", "overwrite": True},
+    )
+    expect(isinstance(created_backup.get("snapshot"), dict), "backup create did not store a snapshot")
+    backup_status = client.get("/api/backup/status")
+    expect(backup_status.get("status") == "current", f"backup status should be current: {backup_status!r}")
+    client.post(
+        "/api/library/save",
+        {"title": "Smoke note after backup", "text": "New work after the backup.", "overwrite": True},
+    )
+    changed_status = client.get("/api/backup/status")
+    expect(changed_status.get("status") == "changed" and changed_status.get("changed") is True, "backup change tracking missed a new note")
+    verified = client.post(
+        "/api/backup/verify",
+        {"path": backup_path, "passphrase": "smoke test passphrase 123"},
+    )
+    verification = verified.get("verification") if isinstance(verified.get("verification"), dict) else {}
+    expect(verification.get("verified") is True, "backup verify did not confirm the file")
+
+    # Empty the local trash after the restore checks.
+    cleared = client.post("/api/trash/clear", {"confirm": True})
+    expect(cleared.get("count") == 0, "trash clear did not empty the trash")
 
 
 def main() -> int:

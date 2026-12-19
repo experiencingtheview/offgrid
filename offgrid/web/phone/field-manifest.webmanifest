@@ -1,0 +1,33 @@
+{
+  "name": "OffGrid Field",
+  "short_name": "Field",
+  "description": "Offline emergency cards and field checklists from your own OffGrid phone hub.",
+  "id": "/phone/field/",
+  "start_url": "/phone/field/",
+  "scope": "/phone/field/",
+  "display": "standalone",
+  "background_color": "#101114",
+  "theme_color": "#101114",
+  "orientation": "portrait-primary",
+  "categories": ["utilities", "health", "lifestyle"],
+  "icons": [
+    {
+      "src": "/phone/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/phone/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/phone/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

@@ -46,6 +46,14 @@ from . import ar
 from . import private
 from ._qrcodegen import QrCode
 from .devices import DeviceError, DeviceManager
+from .field_mode import (
+    CARD_DISCLAIMER,
+    FieldModeError,
+    card_plain_text,
+    checklist_plain_text,
+    emergency_cards,
+    field_checklists,
+)
 
 PHONE_DIR = Path(__file__).resolve().parent / "web" / "phone"
 DEFAULT_PORT = 8790
@@ -999,6 +1007,42 @@ class PhoneGateway:
             self._ar_cache = (now, payload)
         return payload
 
+    def field_snapshot(self) -> Dict[str, Any]:
+        """Return read-only field cards and checklists for the phone page."""
+        cards: List[Dict[str, Any]] = []
+        checklists: List[Dict[str, Any]] = []
+        try:
+            for card in emergency_cards():
+                card_id = str(card.get("id") or "")
+                cards.append(
+                    {
+                        "id": card_id,
+                        "title": _safe_text(card.get("title"), 160),
+                        "intro": _safe_text(card.get("intro"), 300),
+                        "text": card_plain_text(card_id),
+                    }
+                )
+            for item in field_checklists(self.root):
+                checklist_id = str(item.get("id") or "")
+                checklists.append(
+                    {
+                        "id": checklist_id,
+                        "title": _safe_text(item.get("title"), 160),
+                        "summary": _safe_text(item.get("summary"), 300),
+                        "text": checklist_plain_text(checklist_id, self.root),
+                    }
+                )
+        except FieldModeError as exc:
+            raise PhoneError("Field guidance could not be built: " + _safe_text(exc, 160), 503) from exc
+        return {
+            "ok": True,
+            "app": "OffGrid Field",
+            "cards": cards,
+            "checklists": checklists,
+            "disclaimer": CARD_DISCLAIMER,
+            "updated_at": int(time.time()),
+        }
+
     def control(self, device: Any, point: Any, value: Any) -> Dict[str, Any]:
         try:
             manager = self._configured_manager()
@@ -1181,6 +1225,9 @@ class PhoneGateway:
         if path == "/phone/ar":
             self._redirect(handler, "/phone/ar/")
             return
+        if path == "/phone/field":
+            self._redirect(handler, "/phone/field/")
+            return
         if path == "/phone/pair":
             try:
                 token = self.claim((query.get("code") or [""])[0])
@@ -1197,6 +1244,20 @@ class PhoneGateway:
             return
         if path in ("/phone/ar.css", "/phone/ar.js"):
             self._serve_static(handler, path.rsplit("/", 1)[-1])
+            return
+        if path in ("/phone/field/", "/phone/field/index.html", "/phone/field/field.html"):
+            self._serve_static(handler, "field.html")
+            return
+        if path in (
+            "/phone/field/field.css",
+            "/phone/field/field.js",
+            "/phone/field/field-manifest.webmanifest",
+            "/phone/field/manifest.webmanifest",
+        ):
+            name = path.rsplit("/", 1)[-1]
+            if name == "manifest.webmanifest":
+                name = "field-manifest.webmanifest"
+            self._serve_static(handler, name)
             return
         if path == "/phone/icon-192.png":
             self._send(handler, 200, "image/png", phone_icon_png(192), cache="public, max-age=86400")
@@ -1217,6 +1278,12 @@ class PhoneGateway:
             if path == "/phone/api/ar":
                 try:
                     self._send_json(handler, 200, self.ar_snapshot())
+                except PhoneError as exc:
+                    self._send_error(handler, exc.status, str(exc))
+                return
+            if path == "/phone/api/field":
+                try:
+                    self._send_json(handler, 200, self.field_snapshot())
                 except PhoneError as exc:
                     self._send_error(handler, exc.status, str(exc))
                 return

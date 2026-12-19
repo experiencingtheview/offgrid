@@ -69,6 +69,14 @@
                 <span id="chat-voice-chip" class="chip">Guide</span>
               </div>
               <p id="chat-personality-summary" class="muted small">Local help that adapts to your goals.</p>
+              <div class="memory-meter" aria-label="Chat memory use">
+                <div class="card-head">
+                  <span class="muted small">Chat memory</span>
+                  <span id="chat-memory-label" class="muted small">0 of 20 messages</span>
+                </div>
+                <progress id="chat-memory-progress" max="100" value="0" aria-label="Chat memory use"></progress>
+                <p id="chat-memory-detail" class="muted small">Messages kept in this local chat.</p>
+              </div>
               <details class="tool-section chat-threads" id="chat-threads-panel">
                 <summary>Saved chats <span id="chat-thread-count" class="muted small"></span></summary>
                 <label class="sr-only" for="chat-thread-filter">Filter saved chats</label>
@@ -87,6 +95,9 @@
                 <textarea id="home-chat-input" rows="2" maxlength="2000" placeholder="Ask a question or plan a task."></textarea>
                 <div class="button-row chat-actions">
                   <button id="home-chat-send" type="submit" class="button primary">Send message</button>
+                  <button id="home-chat-stop" type="button" class="button small danger" hidden>Stop reply</button>
+                  <button id="home-chat-retry" type="button" class="button small secondary">Retry last reply</button>
+                  <button id="home-chat-edit-last" type="button" class="button small secondary">Edit last message</button>
                   <button id="home-chat-clear" type="button" class="button small secondary">Clear chat</button>
                 </div>
               </form>
@@ -464,6 +475,29 @@
               </div>
               <p id="field-print-note" class="muted small" role="status" aria-live="polite"></p>
             </details>
+            <details class="tool-section no-print" id="field-packet-panel">
+              <summary>Build a printable field packet</summary>
+              <p class="muted small">Make one printable handout with selected emergency cards, checklists, notes and a short manual excerpt. Everything stays on this computer.</p>
+              <label for="field-packet-title">Packet title</label>
+              <input id="field-packet-title" type="text" maxlength="100" autocomplete="off" placeholder="OffGrid field packet">
+              <h3>Cards and checklists</h3>
+              <div id="field-packet-options" class="check-column"></div>
+              <h3>Saved notes and manuals</h3>
+              <div id="field-packet-library-options" class="check-column"></div>
+              <div class="form-row">
+                <div>
+                  <label for="field-packet-manual-lines">Manual lines per excerpt</label>
+                  <input id="field-packet-manual-lines" type="number" min="1" max="80" value="25">
+                </div>
+              </div>
+              <div class="button-row">
+                <button id="field-packet-build" type="button" class="button small primary">Build packet</button>
+                <button id="field-packet-print" type="button" class="button small secondary" disabled>Print packet</button>
+                <button id="field-packet-download" type="button" class="button small secondary" disabled>Download HTML</button>
+              </div>
+              <p id="field-packet-note" class="muted small" role="status" aria-live="polite"></p>
+              <p id="field-packet-error" class="error" role="alert" hidden></p>
+            </details>
             <div id="field-cards" class="field-card-grid" aria-live="polite"></div>
             <div id="field-card-detail" class="field-card-detail" hidden>
               <h3 id="field-card-title"></h3>
@@ -790,6 +824,15 @@
                       <button id="library-note-cancel" type="button" class="button small secondary" hidden>Cancel edit</button>
                     </div>
                     <p id="library-note-note" class="muted small" role="status" aria-live="polite"></p>
+                    <p id="library-note-draft-note" class="muted small" role="status" aria-live="polite"></p>
+                    <div id="library-note-draft-actions" class="button-row wrap" hidden>
+                      <button id="library-note-restore-draft" type="button" class="button small secondary">Restore draft</button>
+                      <button id="library-note-discard-draft" type="button" class="button small secondary">Discard draft</button>
+                    </div>
+                    <p id="library-note-conflict" class="banner" role="alert" hidden></p>
+                    <div id="library-note-conflict-actions" class="button-row wrap" hidden>
+                      <button id="library-note-reload" type="button" class="button small secondary">Reload latest note</button>
+                    </div>
                   </form>
                 </details>
                 <details class="tool-section">
@@ -847,6 +890,20 @@
               </section>
             </div>
           </div>
+
+          <details class="card collapsible-card" id="trash-panel">
+            <summary>Recently deleted <span id="trash-count" class="muted small"></span></summary>
+            <div class="details-body">
+              <p class="muted small">Deleted notes, manuals and saved chats stay here for undo. Emptying the trash cannot be undone.</p>
+              <div class="button-row wrap">
+                <button id="trash-refresh" type="button" class="button small secondary">Refresh trash</button>
+                <button id="trash-clear" type="button" class="button small danger">Empty trash</button>
+              </div>
+              <div id="trash-list" class="list-stack" aria-live="polite"></div>
+              <p id="trash-note" class="muted small" role="status" aria-live="polite"></p>
+              <p id="trash-error" class="error" role="alert" hidden></p>
+            </div>
+          </details>
         </section>
 
         <section id="view-coding" class="view" data-view-panel="coding" hidden>
@@ -915,6 +972,20 @@
                 <ul id="coding-recent" class="plain-list" aria-live="polite"></ul>
               </section>
             </div>
+            <details class="tool-section" id="coding-git-panel">
+              <summary>Git view <span id="coding-git-summary" class="muted small"></span></summary>
+              <p class="muted small">Read-only view of this workspace repository. OffGrid does not commit, stage or change files here.</p>
+              <div class="button-row wrap">
+                <button id="coding-git-refresh" type="button" class="button small secondary">Refresh Git view</button>
+              </div>
+              <p id="coding-git-note" class="muted small" role="status" aria-live="polite"></p>
+              <p id="coding-git-error" class="error" role="alert" hidden></p>
+              <h3>Changed files</h3>
+              <div id="coding-git-status" class="list-stack" aria-live="polite"></div>
+              <h3>Recent commits</h3>
+              <div id="coding-git-commits" class="list-stack" aria-live="polite"></div>
+              <pre id="coding-git-diff" class="reader-box" tabindex="0" hidden></pre>
+            </details>
           </div>
 
           <details class="card collapsible-card">
@@ -1029,6 +1100,11 @@
                 <button id="model-start" type="button" class="button primary">Start model</button>
                 <button id="model-stop" type="button" class="button secondary">Stop model</button>
               </div>
+              <div class="button-row wrap">
+                <button id="model-provision-cancel" type="button" class="button small danger" hidden>Cancel download</button>
+                <button id="model-cleanup-partials" type="button" class="button small secondary">Clean partial downloads</button>
+              </div>
+              <p id="model-job-line" class="muted small" role="status" aria-live="polite"></p>
               <h3>Model disk use</h3>
               <div id="model-housekeeping" class="list-stack" aria-live="polite"></div>
               <p id="backup-reminder" class="muted small" role="status" aria-live="polite"></p>
@@ -1133,13 +1209,44 @@
                 <div class="button-row">
                   <button id="backup-create" type="button" class="button small primary">Create backup</button>
                   <button id="backup-inspect" type="button" class="button small secondary">Inspect backup</button>
+                  <button id="backup-verify" type="button" class="button small secondary">Verify backup</button>
                   <button id="backup-preview" type="button" class="button small secondary">Preview restore</button>
                   <button id="backup-restore" type="button" class="button small danger">Restore backup</button>
                 </div>
+                <p id="backup-status-line" class="muted small" role="status" aria-live="polite"></p>
                 <p id="backup-note" class="muted small" role="status" aria-live="polite"></p>
                 <p id="backup-error" class="error" role="alert" hidden></p>
               </form>
               <pre id="backup-result" class="reader-box" tabindex="0" hidden></pre>
+              </div>
+            </details>
+          </div>
+
+          <div class="two-column">
+            <details class="card collapsible-card" id="readiness-card">
+              <summary>Readiness check</summary>
+              <div class="details-body">
+                <p class="muted small">Check setup, limits, model files, manuals, backup and power guard. This reads status only and never starts the model.</p>
+                <div class="button-row wrap">
+                  <button id="system-readiness-run" type="button" class="button small primary">Run readiness check</button>
+                </div>
+                <p id="system-readiness-note" class="muted small" role="status" aria-live="polite"></p>
+                <p id="system-readiness-error" class="error" role="alert" hidden></p>
+                <div id="system-readiness-list" class="list-stack" aria-live="polite"></div>
+              </div>
+            </details>
+
+            <details class="card collapsible-card" id="privacy-card">
+              <summary>Local storage and privacy</summary>
+              <div class="details-body">
+                <p class="muted small">See which local folders use disk space. This scan reads sizes only and follows no links.</p>
+                <div class="button-row wrap">
+                  <button id="privacy-refresh" type="button" class="button small secondary">Refresh storage report</button>
+                </div>
+                <p id="privacy-summary" class="muted small" role="status" aria-live="polite"></p>
+                <p id="privacy-error" class="error" role="alert" hidden></p>
+                <div id="privacy-areas" class="list-stack" aria-live="polite"></div>
+                <ul id="privacy-notes" class="plain-list"></ul>
               </div>
             </details>
           </div>

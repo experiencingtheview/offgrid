@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#101114">
+  <meta name="color-scheme" content="dark">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="OffGrid Field">
+  <meta name="description" content="Offline emergency cards and field checklists on your phone.">
+  <title>OffGrid Field</title>
+  <link rel="manifest" href="./field-manifest.webmanifest">
+  <link rel="icon" href="../icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="../icon-192.png">
+  <link rel="stylesheet" href="./field.css">
+</head>
+<body>
+  <header class="field-top">
+    <a class="field-back" href="../" aria-label="Back to OffGrid Home">‹</a>
+    <div class="field-title">
+      <strong>OffGrid Field</strong>
+      <small id="field-connection">Local emergency help</small>
+    </div>
+    <div class="field-top-actions">
+      <a class="field-nav" href="../ar/">AR</a>
+      <button id="field-install" class="field-nav" type="button" hidden>Install</button>
+      <button id="field-refresh" class="field-nav" type="button">Refresh</button>
+    </div>
+  </header>
+
+  <main class="field-page">
+    <section id="field-install-card" class="field-card install-card" hidden>
+      <div>
+        <strong>Keep this on your Home Screen</strong>
+        <p id="field-install-copy" class="field-muted">Install OffGrid Field for one-tap access to emergency cards.</p>
+      </div>
+    </section>
+
+    <p id="field-error" class="field-error" role="alert" hidden></p>
+    <p id="field-notice" class="field-muted" role="status" aria-live="polite"></p>
+
+    <section class="field-toolbar" aria-label="Reading options">
+      <label class="field-check" for="field-large-text">
+        <input id="field-large-text" type="checkbox">
+        <span>Large text</span>
+      </label>
+      <span id="field-updated" class="field-muted small"></span>
+    </section>
+
+    <p id="field-disclaimer" class="field-disclaimer"></p>
+
+    <nav id="field-list" class="field-list" aria-label="Emergency cards and checklists"></nav>
+
+    <section id="field-detail" class="field-card field-detail" aria-live="polite" hidden>
+      <p id="field-kind" class="field-eyebrow"></p>
+      <h1 id="field-heading"></h1>
+      <p id="field-summary" class="field-muted"></p>
+      <pre id="field-text" class="field-text" tabindex="0"></pre>
+      <div class="field-actions">
+        <button id="field-read" class="primary" type="button">Read aloud</button>
+        <button id="field-stop" class="secondary" type="button">Stop</button>
+      </div>
+      <p id="field-speech-note" class="field-muted small" role="status" aria-live="polite"></p>
+    </section>
+
+    <p class="field-privacy">Served by OffGrid on your own network. Cards work as text without speech. No account, cloud service or telemetry.</p>
+  </main>
+
+  <script src="./field.js" defer></script>
+</body>
+</html>

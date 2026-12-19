@@ -26,6 +26,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -92,6 +93,23 @@ PREFERRED_MODEL_ORDER = ("0.5b", "3b", "7b", "12b", "14b", "35b", "80b")
 
 class EmbeddedRuntimeError(Exception):
     """The local model runtime could not be prepared or started."""
+
+
+class _ProvisionCancelled(BaseException):
+    """Internal control flow used to stop a background download safely.
+
+    ``downloads._progress`` swallows ordinary ``Exception`` values so a UI
+    callback cannot corrupt a transfer.  A BaseException subclass gets through
+    that guard and is caught only by the background job thread.
+    """
+
+
+def _utc_stamp(seconds: Optional[float] = None) -> str:
+    try:
+        value = time.time() if seconds is None else float(seconds)
+        return datetime.fromtimestamp(value, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except (OverflowError, OSError, TypeError, ValueError):
+        return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _boolean(value: Any) -> bool:
@@ -284,6 +302,11 @@ class EmbeddedRuntime:
         self._guard: Optional[ResourceGuard] = None
         self._guard_generation = 0
         self._guard_breach: Optional[Dict[str, Any]] = None
+        self._provision_lock = threading.Lock()
+        self._provision_job: Optional[Dict[str, Any]] = None
+        self._provision_thread: Optional[threading.Thread] = None
+        self._provision_cancel = threading.Event()
+        self._last_status_snapshot: Optional[Dict[str, Any]] = None
 
     def _check_link_ancestors(self, path: Path, stop: Path) -> None:
         linked = find_link_in_path(path, stop, include_stop=True)
@@ -1090,11 +1113,329 @@ class EmbeddedRuntime:
         return rows
 
     # ------------------------------------------------------------------
+    # background provisioning jobs
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _clean_job_error(exc: BaseException) -> str:
+        text = "".join(
+            ch if (ord(ch) >= 32 or ch in "\n\t") else " " for ch in str(exc or "")
+        ).strip()
+        return text[:400] or "provisioning failed"
+
+    def provision_status(self) -> Dict[str, Any]:
+        """Return a non-blocking snapshot of the current or last provision job."""
+        with self._provision_lock:
+            job = copy.deepcopy(self._provision_job) if self._provision_job else None
+            active = bool(job and job.get("state") == "running")
+        return {"ok": True, "active": active, "job": job}
+
+    def start_provision(
+        self, model_key: str, *, allow_download: bool = True
+    ) -> Dict[str, Any]:
+        """Start a background provision job after the same checks as provision."""
+        key = str(model_key or DEFAULT_MODEL_KEY).strip().lower()
+        if key not in MODELS:
+            raise EmbeddedRuntimeError(
+                f"unknown local model '{key}'; choose one of: {', '.join(self._catalog_keys())}"
+            )
+        if not allow_download:
+            raise EmbeddedRuntimeError(
+                "downloading the local model needs explicit permission; "
+                "call provision(model_key, allow_download=True) after the user agrees"
+            )
+        # Capture the pre-job status while the runtime lock is free so status()
+        # callers still get an honest snapshot during the download.
+        self.status()
+        with self._provision_lock:
+            current = self._provision_job
+            if current and current.get("state") == "running":
+                raise EmbeddedRuntimeError(
+                    "a model download is already running; wait for it to finish or cancel it first"
+                )
+            cancel_event = threading.Event()
+            stamp = _utc_stamp()
+            job: Dict[str, Any] = {
+                "model_key": key,
+                "state": "running",
+                "active": True,
+                "phase": "checking",
+                "message": "Checking limits and local files",
+                "received_bytes": 0,
+                "total_bytes": None,
+                "percent": None,
+                "started_at": stamp,
+                "updated_at": stamp,
+                "finished_at": "",
+                "error": "",
+                "result": None,
+            }
+            self._provision_job = job
+            self._provision_cancel = cancel_event
+            thread = threading.Thread(
+                target=self._run_provision_job,
+                args=(key, cancel_event),
+                name=f"offgrid-provision-{key}",
+                daemon=True,
+            )
+            self._provision_thread = thread
+            thread.start()
+        out = self.provision_status()
+        return {"ok": True, **out}
+
+    def _run_provision_job(self, key: str, cancel_event: threading.Event) -> None:
+        def update(**fields: Any) -> None:
+            with self._provision_lock:
+                if self._provision_job is not None:
+                    self._provision_job.update(fields)
+                    self._provision_job["updated_at"] = _utc_stamp()
+
+        def check_cancelled() -> None:
+            if cancel_event.is_set():
+                raise _ProvisionCancelled()
+
+        def on_progress(received: Any, total: Any) -> None:
+            check_cancelled()
+            try:
+                done = max(0, int(received))
+            except (TypeError, ValueError, OverflowError):
+                done = 0
+            try:
+                expected = int(total) if total is not None else None
+                if expected is not None and expected < 0:
+                    expected = None
+            except (TypeError, ValueError, OverflowError):
+                expected = None
+            percent = None
+            if expected is not None and expected > 0:
+                percent = max(0, min(100, int(round(done * 100.0 / expected))))
+            with self._provision_lock:
+                if self._provision_job is not None:
+                    self._provision_job.update(
+                        {
+                            "phase": "downloading",
+                            "message": "Downloading or resuming local files",
+                            "received_bytes": done,
+                            "total_bytes": expected,
+                            "percent": percent,
+                            "updated_at": _utc_stamp(),
+                        }
+                    )
+            check_cancelled()
+
+        def on_phase(phase: str, message: str) -> None:
+            check_cancelled()
+            fields: Dict[str, Any] = {
+                "phase": phase,
+                "message": message,
+            }
+            if phase in ("downloading_model", "downloading_runtime", "downloading"):
+                fields.update(
+                    {
+                        "received_bytes": 0,
+                        "total_bytes": None,
+                        "percent": None,
+                    }
+                )
+            update(**fields)
+            check_cancelled()
+
+        try:
+            update(
+                state="running",
+                active=True,
+                phase="checking",
+                message="Checking limits and local files",
+            )
+            check_cancelled()
+            result = self.provision(
+                key,
+                allow_download=True,
+                progress=on_progress,
+                _phase_callback=on_phase,
+            )
+            check_cancelled()
+            summary = {}
+            if isinstance(result, dict):
+                for field in (
+                    "state",
+                    "model_key",
+                    "model_found",
+                    "runtime_found",
+                    "needs_provision",
+                ):
+                    if field in result:
+                        summary[field] = result[field]
+            update(
+                state="success",
+                active=False,
+                phase="done",
+                message="Model files are ready",
+                percent=100,
+                finished_at=_utc_stamp(),
+                error="",
+                result=summary,
+            )
+        except _ProvisionCancelled:
+            update(
+                state="cancelled",
+                active=False,
+                phase="cancelled",
+                message="Download cancelled. Partial files can resume later.",
+                finished_at=_utc_stamp(),
+                error="download cancelled",
+            )
+        except BaseException as exc:  # noqa: BLE001 - the job thread must not die
+            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                pass
+            update(
+                state="failed",
+                active=False,
+                phase="failed",
+                message="The model could not be provisioned",
+                finished_at=_utc_stamp(),
+                error=self._clean_job_error(exc),
+            )
+        finally:
+            with self._provision_lock:
+                if self._provision_job is not None:
+                    self._provision_job["active"] = False
+                    self._provision_job["updated_at"] = _utc_stamp()
+                    if not self._provision_job.get("finished_at"):
+                        self._provision_job["finished_at"] = _utc_stamp()
+
+    def cancel_provision(self) -> Dict[str, Any]:
+        """Ask the active background provision job to stop at its next check."""
+        with self._provision_lock:
+            job = self._provision_job
+            active = bool(job and job.get("state") == "running")
+            if active:
+                self._provision_cancel.set()
+                job["message"] = "Cancelling the download..."
+                job["updated_at"] = _utc_stamp()
+            snapshot = copy.deepcopy(job) if job else None
+        return {
+            "ok": True,
+            "active": active,
+            "cancelling": active,
+            "job": snapshot,
+        }
+
+    def cleanup_partial_downloads(self) -> Dict[str, Any]:
+        """Remove only recognized partial downloads and stale runtime staging."""
+        if self.provision_status().get("active"):
+            raise EmbeddedRuntimeError(
+                "a model download is running; wait for it to finish or cancel it before cleanup"
+            )
+        removed: List[str] = []
+        skipped: List[str] = []
+        freed = 0
+        with self._lock:
+            if self.provision_status().get("active"):
+                raise EmbeddedRuntimeError(
+                    "a model download is running; wait for it to finish or cancel it before cleanup"
+                )
+            for directory, stop in (
+                (self.models_dir, self.app_root),
+                (self.private_models_dir, self.root),
+                (self.downloads_dir, self.app_root),
+            ):
+                try:
+                    self._check_link_ancestors(directory, stop)
+                except EmbeddedRuntimeError:
+                    skipped.append(f"{directory}: unsafe link in path")
+                    continue
+                if is_link_like(directory):
+                    skipped.append(f"{directory}: folder is a link or junction")
+                    continue
+                if not directory.is_dir():
+                    continue
+                try:
+                    children = sorted(directory.iterdir(), key=lambda item: item.name)
+                except OSError as exc:
+                    skipped.append(f"{directory}: {exc}")
+                    continue
+                for child in children:
+                    if not child.name.endswith(".part"):
+                        continue
+                    try:
+                        if is_link_like(child):
+                            skipped.append(f"{child}: link or junction")
+                            continue
+                        if not child.is_file():
+                            continue
+                        resolved = child.resolve()
+                        resolved.relative_to(directory.resolve())
+                        size = int(child.stat().st_size)
+                        child.unlink()
+                    except (OSError, ValueError) as exc:
+                        skipped.append(f"{child}: {exc}")
+                        continue
+                    removed.append(str(child))
+                    freed += size
+            runtime_parent = self.runtime_dir.parent
+            try:
+                self._check_link_ancestors(runtime_parent, self.app_root)
+                parent_ok = runtime_parent.is_dir() and not is_link_like(runtime_parent)
+            except EmbeddedRuntimeError:
+                skipped.append(f"{runtime_parent}: unsafe link in path")
+                parent_ok = False
+            if parent_ok:
+                for suffix in (".provision", ".old"):
+                    stale = self.runtime_dir.with_name(self.runtime_dir.name + suffix)
+                    try:
+                        if is_link_like(stale):
+                            skipped.append(f"{stale}: link or junction")
+                            continue
+                        if not stale.exists():
+                            continue
+                        if not stale.is_dir():
+                            skipped.append(f"{stale}: not a staging folder")
+                            continue
+                        stale.resolve().relative_to(runtime_parent.resolve())
+                        size = 0
+                        for item in stale.rglob("*"):
+                            if item.is_file() and not is_link_like(item):
+                                try:
+                                    size += int(item.stat().st_size)
+                                except OSError:
+                                    pass
+                        shutil.rmtree(stale)
+                    except (OSError, ValueError) as exc:
+                        skipped.append(f"{stale}: {exc}")
+                        continue
+                    removed.append(str(stale))
+                    freed += size
+        return {
+            "ok": True,
+            "removed_files": removed,
+            "freed_bytes": freed,
+            "skipped": skipped,
+        }
+
+    # ------------------------------------------------------------------
     # status
     # ------------------------------------------------------------------
     def status(self) -> Dict[str, Any]:
-        with self._lock:
+        # A background provision holds the runtime lock while it works.  Return
+        # the last honest snapshot with live job progress instead of waiting.
+        if not self._lock.acquire(blocking=False):
+            fallback = (
+                copy.deepcopy(self._last_status_snapshot)
+                if isinstance(self._last_status_snapshot, dict)
+                else {}
+            )
+            job = self.provision_status().get("job")
+            fallback["provision"] = copy.deepcopy(job)
+            fallback["provision_job"] = copy.deepcopy(job)
+            fallback.setdefault("state", "not_provisioned")
+            fallback.setdefault("runtime_found", False)
+            fallback.setdefault("model_found", False)
+            fallback.setdefault("models", self._model_catalog(self._limits()))
+            return fallback
+        try:
             return self._status_locked()
+        finally:
+            self._lock.release()
 
     def _status_locked(self) -> Dict[str, Any]:
         limits = self._limits_for_status()
@@ -1175,7 +1516,8 @@ class EmbeddedRuntime:
             "disk_limit_gb": limits.get("disk_limit_gb"),
             "vram_limit_gb": limits.get("vram_limit_gb"),
         }
-        return {
+        provision = self.provision_status()
+        out = {
             "state": state,
             "runtime_found": binary is not None,
             "runtime_integrity": integrity,
@@ -1202,7 +1544,11 @@ class EmbeddedRuntime:
             ),
             "log": str(self.log_path),
             "guard": self._guard_status_locked(),
+            "provision": copy.deepcopy(provision.get("job")),
+            "provision_job": copy.deepcopy(provision.get("job")),
         }
+        self._last_status_snapshot = copy.deepcopy(out)
+        return out
 
     def remove_model(self, key: str) -> Dict[str, Any]:
         """Remove one provisioned model file that is not running."""
@@ -1454,6 +1800,7 @@ class EmbeddedRuntime:
         model_key: str = DEFAULT_MODEL_KEY,
         allow_download: bool = False,
         progress: Optional[Callable[[int, Optional[int]], None]] = None,
+        _phase_callback: Optional[Callable[[str, str], None]] = None,
     ) -> Dict[str, Any]:
         """Download the pinned runtime and model after explicit permission.
 
@@ -1472,6 +1819,16 @@ class EmbeddedRuntime:
                 "call provision(model_key, allow_download=True) after the user agrees"
             )
         spec = MODELS[key]
+
+        def notify_phase(phase: str, message: str) -> None:
+            if not callable(_phase_callback):
+                return
+            try:
+                _phase_callback(phase, message)
+            except Exception:  # noqa: BLE001 - progress hints must not break setup
+                pass
+
+        notify_phase("checking", "Checking limits and local files")
         self._enforce_spec_fit(key, spec)
         with self._lock:
             filename = str(spec.get("file") or "")
@@ -1523,6 +1880,7 @@ class EmbeddedRuntime:
             ensure_private_dir(self.state_dir)
             self.models_dir.mkdir(parents=True, exist_ok=True)
             if not model_ok:
+                notify_phase("downloading_model", f"Downloading {filename}")
                 url = f"https://huggingface.co/{repo}/resolve/main/{filename}?download=true"
                 try:
                     self._call_downloader(url, destination, expected_model_sha, progress)
@@ -1534,6 +1892,7 @@ class EmbeddedRuntime:
                     ) from None
                 if is_link_like(destination) or not destination.is_file():
                     raise EmbeddedRuntimeError("the download did not produce a model file")
+                notify_phase("verifying_model", f"Verifying {filename}")
                 actual = _sha256_file(destination)
                 if actual != expected_model_sha:
                     try:
@@ -1571,6 +1930,7 @@ class EmbeddedRuntime:
                     except OSError:
                         runtime_ok = False
                 if not runtime_ok:
+                    notify_phase("downloading_runtime", f"Downloading {archive_name}")
                     try:
                         self._call_downloader(url, archive, runtime_sha, progress)
                     except Exception as exc:
@@ -1579,6 +1939,7 @@ class EmbeddedRuntime:
                         ) from None
                     if not archive.is_file():
                         raise EmbeddedRuntimeError("the runtime download produced no archive")
+                    notify_phase("verifying_runtime", f"Verifying {archive_name}")
                     actual = _sha256_file(archive)
                     if actual != runtime_sha:
                         try:
@@ -1589,6 +1950,7 @@ class EmbeddedRuntime:
                             "the downloaded llama.cpp runtime failed its SHA-256 check; "
                             "the bad archive was removed"
                         )
+                notify_phase("extracting_runtime", "Installing the local engine")
                 try:
                     self._extract_runtime(
                         archive,
@@ -1616,6 +1978,7 @@ class EmbeddedRuntime:
             self._selected_key = key
             self._last_error = ""
             if not _boolean(self._limits().get("on_demand_model", True)):
+                notify_phase("starting_model", "Starting the local model")
                 # The user explicitly turned on-demand loading off.  They
                 # already gave permission to install, so start the installed
                 # model now; if it cannot start, keep the install and report.
@@ -1623,6 +1986,7 @@ class EmbeddedRuntime:
                     return self.start()
                 except EmbeddedRuntimeError as exc:
                     self._last_error = str(exc)
+            notify_phase("finishing", "Saving the local model record")
             return self._status_locked()
 
     # ------------------------------------------------------------------

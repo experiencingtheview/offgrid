@@ -1,10 +1,15 @@
 /* Optional offline shell for OffGrid Home. API responses are never cached. */
-const CACHE = "offgrid-phone-v1";
+const CACHE = "offgrid-phone-v2";
 const ASSETS = [
   "/phone/",
   "/phone/phone.css",
   "/phone/phone.js",
   "/phone/manifest.webmanifest",
+  "/phone/field/",
+  "/phone/field/field.html",
+  "/phone/field/field.css",
+  "/phone/field/field.js",
+  "/phone/field/field-manifest.webmanifest",
   "/phone/icon.svg",
   "/phone/icon-192.png",
   "/phone/icon-512.png",
@@ -46,6 +51,10 @@ self.addEventListener("fetch", (event) => {
         }
         return response;
       })
-      .catch(() => caches.match(request).then((hit) => hit || caches.match("/phone/")))
+      .catch(() =>
+        caches.match(request).then((hit) =>
+          hit || caches.match(url.pathname.startsWith("/phone/field/") ? "/phone/field/" : "/phone/")
+        )
+      )
   );
 });

@@ -178,9 +178,16 @@ model disk use and removal, a last-backup reminder, USB field packs, and an
 optional trusted private-LAN peer that is off by default. Shareable view links
 and keyboard, screen-reader, and mobile improvements cover the whole page.
 All of this stays local; coding changes, restores, actions, and removals still
-need explicit confirmation. Automated tests use fakes for these features; run
+need explicit confirmation. New follow-up controls add Chat stop, retry, edit,
+and a memory meter; background model downloads with progress, cancel, and
+partial-file cleanup; a System readiness check; local trash and undo for notes,
+manuals, and chats; printable field packets; backup change tracking and verify;
+a local storage and privacy dashboard; in-page note drafts and conflict
+warnings; a read-only Coding Git view; and an installable `/phone/field/` Field
+page. Automated tests use fakes for these features; run
 `python3 scripts/control_followups_smoke.py` for an offline API smoke check,
-run `offgrid model-proof` on each real computer, and use the phone proof
+`node scripts/control_browser_check.mjs` with Edge or Chrome for a real-browser
+check, run `offgrid model-proof` on each real computer, and use the phone proof
 checklist on a real phone.
 
 ```console

@@ -13,6 +13,7 @@ helpers, and peer tokens, device tokens and key material are never returned.
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import os
 import re
@@ -444,6 +445,7 @@ class ControlLibrary:
             "text": text,
             "updated_at": _iso_mtime(target),
             "bytes": int(info.st_size),
+            "version": hashlib.sha256(raw.encode("utf-8")).hexdigest(),
         }
 
     def list_notes(self) -> List[Dict[str, Any]]:
@@ -500,12 +502,20 @@ class ControlLibrary:
         title: Optional[str] = None,
         text: Optional[str] = None,
         tags: Optional[Any] = None,
+        expected_version: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Edit a note, moving it to a new note id when the title changes."""
         relative, target = self._note_path(path)
         if not target.is_file():
             raise LibraryError(f"no such note: {relative}")
         current = self._note_from_file(relative, target)
+        if expected_version is not None:
+            if not isinstance(expected_version, str) or len(expected_version) > 128:
+                raise LibraryError("the note version is not valid")
+            if expected_version.strip() and expected_version.strip() != current["version"]:
+                raise LibraryError(
+                    "the note changed since it was opened; reload it before saving"
+                )
         if title is None:
             clean_title = current["title"]
         else:

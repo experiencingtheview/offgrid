@@ -1,0 +1,829 @@
+#!/usr/bin/env node
+/**
+ * Real-browser smoke check for the OffGrid Command Center.
+ *
+ * Uses only Node built-ins and an installed Chromium browser (Edge or Chrome).
+ * It starts a temporary loopback Command Center through the Python fixture,
+ * drives a headless browser through the Chrome DevTools Protocol, checks the
+ * main sections, onboarding, search, and a narrow phone viewport, and prints
+ * CONTROL_BROWSER_CHECK_OK on success.  No third-party packages are needed.
+ */
+
+import { spawn } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = resolve(SCRIPT_DIR, "..");
+const FIXTURE = join(SCRIPT_DIR, "control_browser_fixture.py");
+
+const sleep = (ms) => new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
+
+function fail(message, code = 1) {
+  console.error("CONTROL_BROWSER_CHECK_FAIL: " + message);
+  process.exit(code);
+}
+
+function parseArgs(argv) {
+  const out = { browser: "", headed: false, timeoutMs: 45000 };
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+    if (arg === "--browser") {
+      out.browser = String(argv[index + 1] || "");
+      index += 1;
+    } else if (arg.startsWith("--browser=")) {
+      out.browser = arg.slice("--browser=".length);
+    } else if (arg === "--headed") {
+      out.headed = true;
+    } else if (arg === "--timeout") {
+      out.timeoutMs = Math.max(5000, Number(argv[index + 1]) || out.timeoutMs);
+      index += 1;
+    } else if (arg === "--help" || arg === "-h") {
+      console.log(
+        "Usage: node scripts/control_browser_check.mjs [--browser PATH] [--headed] [--timeout MS]"
+      );
+      process.exit(0);
+    } else {
+      fail("unknown option: " + arg, 2);
+    }
+  }
+  return out;
+}
+
+function findBrowser(explicit) {
+  const candidates = [];
+  if (explicit) candidates.push(explicit);
+  if (process.env.OFFGRID_BROWSER) candidates.push(process.env.OFFGRID_BROWSER);
+  if (process.platform === "win32") {
+    const roots = [
+      process.env["PROGRAMFILES(X86)"],
+      process.env.PROGRAMFILES,
+      process.env.LOCALAPPDATA,
+    ].filter(Boolean);
+    for (const root of roots) {
+      candidates.push(join(root, "Microsoft", "Edge", "Application", "msedge.exe"));
+      candidates.push(join(root, "Google", "Chrome", "Application", "chrome.exe"));
+      candidates.push(join(root, "Chromium", "Application", "chrome.exe"));
+    }
+  } else if (process.platform === "darwin") {
+    candidates.push("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge");
+    candidates.push("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome");
+    candidates.push("/Applications/Chromium.app/Contents/MacOS/Chromium");
+  } else {
+    candidates.push(
+      "/usr/bin/google-chrome",
+      "/usr/bin/google-chrome-stable",
+      "/usr/bin/chromium",
+      "/usr/bin/chromium-browser",
+      "/usr/bin/microsoft-edge",
+      "/usr/bin/microsoft-edge-stable"
+    );
+  }
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    if (existsSync(candidate)) return candidate;
+  }
+  return "";
+}
+
+function waitForLine(stream, timeoutMs) {
+  return new Promise((resolveLine, rejectLine) => {
+    let buffer = "";
+    const timer = setTimeout(() => {
+      rejectLine(new Error("timed out waiting for the fixture port"));
+    }, timeoutMs);
+    const onData = (chunk) => {
+      buffer += chunk.toString("utf8");
+      const newline = buffer.indexOf("\n");
+      if (newline === -1) return;
+      clearTimeout(timer);
+      stream.off("data", onData);
+      resolveLine(buffer.slice(0, newline).trim());
+    };
+    stream.on("data", onData);
+    stream.once("error", (error) => {
+      clearTimeout(timer);
+      rejectLine(error);
+    });
+  });
+}
+
+async function waitForDevtoolsPort(profileDir, timeoutMs) {
+  const file = join(profileDir, "DevToolsActivePort");
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    try {
+      const text = readFileSync(file, "utf8").trim();
+      const first = text.split(/\r?\n/)[0];
+      const port = Number(first);
+      if (Number.isInteger(port) && port > 0) return port;
+    } catch {
+      /* the browser writes this file shortly after launch */
+    }
+    await sleep(100);
+  }
+  throw new Error("the browser did not open a DevTools port");
+}
+
+class CdpClient {
+  constructor(url) {
+    this.url = url;
+    this.ws = null;
+    this.nextId = 1;
+    this.pending = new Map();
+    this.pageErrors = [];
+  }
+
+  async connect(timeoutMs) {
+    await new Promise((resolveConnect, rejectConnect) => {
+      const ws = new WebSocket(this.url);
+      this.ws = ws;
+      const timer = setTimeout(() => {
+        rejectConnect(new Error("timed out connecting to the browser DevTools socket"));
+      }, timeoutMs);
+      ws.addEventListener("open", () => {
+        clearTimeout(timer);
+        resolveConnect();
+      });
+      ws.addEventListener("error", () => {
+        clearTimeout(timer);
+        rejectConnect(new Error("browser DevTools socket connection failed"));
+      });
+      ws.addEventListener("message", (event) => this.onMessage(event.data));
+      ws.addEventListener("close", () => {
+        for (const item of this.pending.values()) {
+          clearTimeout(item.timer);
+          item.reject(new Error("browser DevTools socket closed"));
+        }
+        this.pending.clear();
+      });
+    });
+  }
+
+  onMessage(raw) {
+    let message;
+    try {
+      const text = typeof raw === "string" ? raw : Buffer.from(raw).toString("utf8");
+      message = JSON.parse(text);
+    } catch {
+      return;
+    }
+    if (message.id) {
+      const item = this.pending.get(message.id);
+      if (!item) return;
+      this.pending.delete(message.id);
+      clearTimeout(item.timer);
+      if (message.error) {
+        item.reject(new Error(message.error.message || "CDP command failed"));
+      } else {
+        item.resolve(message.result || {});
+      }
+      return;
+    }
+    if (message.method === "Runtime.exceptionThrown") {
+      const details = (message.params && message.params.exceptionDetails) || {};
+      const description =
+        (details.exception && (details.exception.description || details.exception.value)) ||
+        details.text ||
+        "uncaught page exception";
+      this.pageErrors.push(String(description).slice(0, 500));
+    } else if (message.method === "Log.entryAdded") {
+      const entry = (message.params && message.params.entry) || {};
+      const url = String(entry.url || "");
+      if (entry.level === "error") {
+        // Browsers request /favicon.ico even when the page sets no icon.  A
+        // missing favicon is not a page failure, but report every other URL.
+        // The note conflict flow intentionally receives HTTP 409 and handles
+        // it in the page, so its network log line is expected.
+        const expectedConflict = /\/api\/library\/notes\/update/.test(url) && /\b409\b/.test(String(entry.text || ""));
+        if (!/\/favicon\.ico(?:[?#]|$)/.test(url) && !expectedConflict) {
+          const text = String(entry.text || "browser log error");
+          this.pageErrors.push((url ? text + " [" + url + "]" : text).slice(0, 500));
+        }
+      }
+    } else if (message.method === "Runtime.consoleAPICalled") {
+      const params = message.params || {};
+      if (params.type === "error") {
+        const text = (params.args || [])
+          .map((item) => item.value || item.description || "")
+          .join(" ")
+          .trim();
+        if (text) this.pageErrors.push(text.slice(0, 500));
+      }
+    }
+  }
+
+  send(method, params = {}, timeoutMs = 15000) {
+    return new Promise((resolveSend, rejectSend) => {
+      if (!this.ws || this.ws.readyState !== 1) {
+        rejectSend(new Error("browser DevTools socket is not open"));
+        return;
+      }
+      const id = this.nextId;
+      this.nextId += 1;
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        rejectSend(new Error("timed out during " + method));
+      }, timeoutMs);
+      this.pending.set(id, {
+        resolve: resolveSend,
+        reject: rejectSend,
+        timer,
+      });
+      this.ws.send(JSON.stringify({ id, method, params }));
+    });
+  }
+
+  close() {
+    try {
+      if (this.ws) this.ws.close();
+    } catch {
+      /* ignore */
+    }
+    this.ws = null;
+  }
+}
+
+async function evaluate(cdp, expression, awaitPromise = true) {
+  const result = await cdp.send("Runtime.evaluate", {
+    expression,
+    awaitPromise,
+    returnByValue: true,
+  });
+  if (result.exceptionDetails) {
+    const details = result.exceptionDetails;
+    const description =
+      (details.exception && (details.exception.description || details.exception.value)) ||
+      details.text ||
+      "page evaluation failed";
+    throw new Error(String(description).slice(0, 500));
+  }
+  return result.result ? result.result.value : undefined;
+}
+
+async function waitFor(cdp, expression, description, timeoutMs = 15000, intervalMs = 100) {
+  const started = Date.now();
+  let lastError = null;
+  while (Date.now() - started < timeoutMs) {
+    try {
+      const ok = await evaluate(cdp, expression);
+      if (ok) return;
+      lastError = null;
+    } catch (error) {
+      lastError = error;
+    }
+    await sleep(intervalMs);
+  }
+  throw new Error(
+    "timed out waiting for " +
+      description +
+      (lastError ? " (" + String(lastError.message || lastError) + ")" : "")
+  );
+}
+
+function onboardingScript() {
+  return `(async () => {
+    const current = await fetch('/api/onboarding', { credentials: 'same-origin' });
+    const data = await current.json();
+    if (data.first_run === false) return { skipped: true };
+    const measured = data.measured && typeof data.measured === 'object' ? data.measured : {};
+    const numberOr = (value, fallback) => {
+      const n = Number(value);
+      return Number.isFinite(n) && n > 0 ? n : fallback;
+    };
+    const ram = numberOr(measured.ram_gb, 0.5);
+    const disk = numberOr(measured.disk_free_gb, 0.5);
+    const ramLimit = Math.max(0.1, Math.min(0.5, ram * 0.5));
+    const diskLimit = Math.max(0.1, Math.min(0.5, disk * 0.5));
+    const modelLimit = Math.max(0.01, Math.min(0.1, diskLimit));
+    const preferences = {
+      goals: ['coding', 'homesteading'],
+      topics: [],
+      custom_topics: [],
+      order_mode: 'recommended',
+      experience: 'some',
+      session_minutes: 15,
+      style: 'hands-on',
+      local_context: 'browser smoke check'
+    };
+    const payload = {
+      limits: {
+        ram_limit_gb: ramLimit,
+        disk_limit_gb: diskLimit,
+        cpu_threads: Math.max(1, Math.min(1, Math.floor(numberOr(measured.cpu_count, 1)))),
+        vram_limit_gb: 0,
+        allow_gpu: false,
+        model_gb_max: modelLimit,
+        on_demand_model: true
+      },
+      preferences,
+      learning: { ...preferences },
+      confirm: true
+    };
+    const response = await fetch('/api/onboarding', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    let result = {};
+    try { result = await response.json(); } catch (ignored) {}
+    return { skipped: false, status: response.status, ok: result.ok === true, error: result.error || '' };
+  })()`;
+}
+
+async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
+  await cdp.send("Page.enable");
+  await cdp.send("Runtime.enable");
+  await cdp.send("Log.enable");
+  await cdp.send("Network.enable");
+  await cdp.send("Page.navigate", { url: appUrl });
+  await waitFor(
+    cdp,
+    "document.readyState === 'complete' && !!document.getElementById('app-shell')",
+    "the Command Center page to load",
+    timeoutMs
+  );
+  const title = await evaluate(cdp, "document.title");
+  if (title !== "OffGrid Command Center") {
+    throw new Error("unexpected page title: " + String(title));
+  }
+
+  const onboarding = await evaluate(cdp, onboardingScript());
+  if (!onboarding || onboarding.skipped !== true) {
+    if (!onboarding || onboarding.ok !== true) {
+      throw new Error("onboarding setup failed: " + JSON.stringify(onboarding || {}));
+    }
+    await cdp.send("Page.reload", { ignoreCache: true });
+    await waitFor(
+      cdp,
+      "document.readyState === 'complete' && !!document.getElementById('app-shell')",
+      "the Command Center page to reload after setup",
+      timeoutMs
+    );
+  }
+  await waitFor(
+    cdp,
+    "Boolean(document.getElementById('onboarding-overlay') && document.getElementById('onboarding-overlay').hidden)",
+    "the onboarding overlay to close",
+    timeoutMs
+  );
+  await waitFor(
+    cdp,
+    "Boolean(document.getElementById('model-pill') && !/checking/i.test(document.getElementById('model-pill').textContent || ''))",
+    "the model status to load",
+    timeoutMs
+  );
+
+  const views = ["home", "learn", "field", "hub", "security", "library", "coding", "system"];
+  for (const view of views) {
+    const clicked = await evaluate(
+      cdp,
+      `(() => {
+        const button = document.querySelector('.nav-button[data-view="${view}"]');
+        if (!button) return false;
+        button.click();
+        return true;
+      })()`
+    );
+    if (!clicked) throw new Error("navigation button missing for " + view);
+    await waitFor(
+      cdp,
+      `window.location.hash === '#${view}' && Boolean(document.querySelector('[data-view-panel="${view}"]') && !document.querySelector('[data-view-panel="${view}"]').hidden)`,
+      "the " + view + " view to open",
+      timeoutMs
+    );
+  }
+  await waitFor(
+    cdp,
+    "Boolean(document.getElementById('model-state-line') && !/checking/i.test(document.getElementById('model-state-line').textContent || '') && document.getElementById('model-housekeeping'))",
+    "the System model panel to load",
+    timeoutMs
+  );
+
+  const chatControls = await evaluate(
+    cdp,
+    "['home-chat-stop','home-chat-retry','home-chat-edit-last','chat-memory-progress','chat-memory-label'].every((id) => Boolean(document.getElementById(id)))"
+  );
+  if (!chatControls) throw new Error("Chat follow-up controls are missing");
+
+  await evaluate(
+    cdp,
+    "(() => { const button = document.getElementById('system-readiness-run'); if (button) button.click(); return Boolean(button); })()"
+  );
+  await waitFor(
+    cdp,
+    "document.querySelectorAll('#system-readiness-list .list-item').length > 0",
+    "the readiness self-check results",
+    timeoutMs
+  );
+  await evaluate(
+    cdp,
+    "(() => { const button = document.getElementById('privacy-refresh'); if (button) button.click(); return Boolean(button); })()"
+  );
+  await waitFor(
+    cdp,
+    "document.querySelectorAll('#privacy-areas .list-item').length > 0",
+    "the local storage report",
+    timeoutMs
+  );
+
+  const backupPath = String(workspaceRoot || ".").replace(/\\/g, "/") + "/browser-backup.ogcb";
+  const backupCreated = await evaluate(
+    cdp,
+    `(async () => {
+      const response = await fetch('/api/backup/create', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: ${JSON.stringify(backupPath)}, passphrase: 'browser check passphrase 123', overwrite: true })
+      });
+      const data = await response.json();
+      return response.ok && data.ok === true;
+    })()`
+  );
+  if (!backupCreated) throw new Error("browser backup verify setup failed");
+  await evaluate(
+    cdp,
+    `(() => {
+      document.getElementById('backup-path').value = ${JSON.stringify(backupPath)};
+      document.getElementById('backup-passphrase').value = 'browser check passphrase 123';
+      document.getElementById('backup-verify').click();
+      return true;
+    })()`
+  );
+  await waitFor(
+    cdp,
+    "Boolean(document.getElementById('backup-result') && !document.getElementById('backup-result').hidden && /backup verified/i.test(document.getElementById('backup-result').textContent || ''))",
+    "the backup verification result",
+    timeoutMs
+  );
+
+  await evaluate(
+    cdp,
+    `(() => {
+      const button = document.querySelector('.nav-button[data-view="coding"]');
+      if (button) button.click();
+      return Boolean(button);
+    })()`
+  );
+  await waitFor(
+    cdp,
+    "window.location.hash === '#coding' && Boolean(document.querySelector('[data-view-panel=\"coding\"]') && !document.querySelector('[data-view-panel=\"coding\"]').hidden)",
+    "the Coding view to open for the Git check",
+    timeoutMs
+  );
+  await waitFor(
+    cdp,
+    "Boolean(document.getElementById('coding-git-note') && (document.getElementById('coding-git-note').textContent || '').trim().length > 0 && !/could not/i.test(document.getElementById('coding-git-note').textContent || ''))",
+    "the read-only Git view",
+    timeoutMs
+  );
+
+  await evaluate(
+    cdp,
+    `(() => {
+      const button = document.querySelector('.nav-button[data-view="library"]');
+      if (button) button.click();
+      return Boolean(button);
+    })()`
+  );
+  await waitFor(
+    cdp,
+    "window.location.hash === '#library' && Boolean(document.querySelector('[data-view-panel=\"library\"]') && !document.querySelector('[data-view-panel=\"library\"]').hidden)",
+    "the Library view to open for the conflict check",
+    timeoutMs
+  );
+  const savedForConflict = await evaluate(
+    cdp,
+    `(async () => {
+      const response = await fetch('/api/library/save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'Browser conflict note', text: 'Original browser text.\\n', overwrite: true })
+      });
+      const data = await response.json();
+      window.__offgridCheckNote = data;
+      return response.ok && data.ok === true && Boolean(data.path);
+    })()`
+  );
+  if (!savedForConflict) throw new Error("browser conflict setup note was not saved");
+  await evaluate(
+    cdp,
+    "(() => { const button = document.getElementById('library-refresh'); if (button) button.click(); return Boolean(button); })()"
+  );
+  await waitFor(
+    cdp,
+    "(document.getElementById('library-notes').textContent || '').includes('Browser conflict note')",
+    "the conflict setup note to appear in Library",
+    timeoutMs
+  );
+  const clickedEdit = await evaluate(
+    cdp,
+    `(() => {
+      const rows = Array.from(document.querySelectorAll('#library-notes .list-item'));
+      const row = rows.find((item) => (item.textContent || '').includes('Browser conflict note'));
+      const button = row ? Array.from(row.querySelectorAll('button')).find((item) => (item.textContent || '').trim() === 'Edit') : null;
+      if (button) button.click();
+      return Boolean(button);
+    })()`
+  );
+  if (!clickedEdit) throw new Error("conflict setup note Edit button is missing");
+  await waitFor(
+    cdp,
+    "Boolean(document.getElementById('library-note-text') && String(document.getElementById('library-note-text').value || '').includes('Original browser text') && document.getElementById('library-note-cancel') && !document.getElementById('library-note-cancel').hidden)",
+    "the note editor to load the setup note",
+    timeoutMs
+  );
+  const mutatedElsewhere = await evaluate(
+    cdp,
+    `(async () => {
+      const note = window.__offgridCheckNote || {};
+      const readResponse = await fetch('/api/library/notes/read', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: note.path })
+      });
+      const read = await readResponse.json();
+      const version = (read.note && read.note.version) || read.version || '';
+      const response = await fetch('/api/library/notes/update', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: note.path, title: 'Browser conflict note', text: 'Server side edit.\\n', expected_version: version })
+      });
+      const data = await response.json();
+      return response.ok && data.ok === true;
+    })()`
+  );
+  if (!mutatedElsewhere) throw new Error("browser conflict setup update failed");
+  await evaluate(
+    cdp,
+    `(() => {
+      document.getElementById('library-note-title').value = 'Browser conflict edit';
+      const form = document.getElementById('library-note-form');
+      if (typeof form.requestSubmit === 'function') form.requestSubmit();
+      else form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      return true;
+    })()`
+  );
+  await waitFor(
+    cdp,
+    "Boolean(document.getElementById('library-note-conflict') && !document.getElementById('library-note-conflict').hidden && /changed since/i.test(document.getElementById('library-note-conflict').textContent || ''))",
+    "the note conflict warning",
+    timeoutMs
+  );
+  await evaluate(
+    cdp,
+    "(() => { const button = document.getElementById('library-note-cancel'); if (button) button.click(); return true; })()"
+  );
+
+  await evaluate(
+    cdp,
+    `(() => {
+      const button = document.querySelector('.nav-button[data-view="field"]');
+      if (button) button.click();
+      return Boolean(button);
+    })()`
+  );
+  await waitFor(
+    cdp,
+    "window.location.hash === '#field' && Boolean(document.querySelector('[data-view-panel=\"field\"]') && !document.querySelector('[data-view-panel=\"field\"]').hidden)",
+    "the Field view to open for the packet check",
+    timeoutMs
+  );
+  await evaluate(
+    cdp,
+    "(() => { const button = document.getElementById('field-packet-build'); if (button) button.click(); return Boolean(button); })()"
+  );
+  await waitFor(
+    cdp,
+    "Boolean(document.getElementById('field-packet-note') && /Packet ready/i.test(document.getElementById('field-packet-note').textContent || '') && document.getElementById('field-packet-print') && document.getElementById('field-packet-print').disabled === false)",
+    "the printable field packet",
+    timeoutMs
+  );
+
+  const searchOpened = await evaluate(
+    cdp,
+    `(() => {
+      const input = document.getElementById('global-search-input');
+      const form = document.getElementById('global-search-form');
+      if (!input || !form) return false;
+      input.value = 'water';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      if (typeof form.requestSubmit === 'function') form.requestSubmit();
+      else form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      return true;
+    })()`
+  );
+  if (!searchOpened) throw new Error("global search form is missing");
+  await waitFor(
+    cdp,
+    `(() => {
+      const box = document.getElementById('global-search-results');
+      return Boolean(box && !box.hidden && (box.textContent || '').trim().length > 0);
+    })()`,
+    "global search results",
+    timeoutMs
+  );
+  const searchError = await evaluate(
+    cdp,
+    `(() => {
+      const box = document.getElementById('global-search-results');
+      return box ? /could not|failed|unavailable/i.test(box.textContent || '') : true;
+    })()`
+  );
+  if (searchError) throw new Error("global search showed an error");
+  await evaluate(
+    cdp,
+    `(() => { const button = document.getElementById('global-search-close'); if (button) button.click(); return true; })()`
+  );
+
+  await cdp.send("Emulation.setDeviceMetricsOverride", {
+    width: 390,
+    height: 844,
+    deviceScaleFactor: 1,
+    mobile: true,
+  });
+  try {
+    for (const view of ["home", "system", "field"]) {
+      await evaluate(
+        cdp,
+        `(() => {
+          const button = document.querySelector('.nav-button[data-view="${view}"]');
+          if (button) button.click();
+          return Boolean(button);
+        })()`
+      );
+      await waitFor(
+        cdp,
+        `window.location.hash === '#${view}' && Boolean(document.querySelector('[data-view-panel="${view}"]') && !document.querySelector('[data-view-panel="${view}"]').hidden)`,
+        "the narrow " + view + " view to open",
+        timeoutMs
+      );
+      await sleep(250);
+      const overflow = await evaluate(
+        cdp,
+        "({ width: window.innerWidth, scrollWidth: document.documentElement.scrollWidth })"
+      );
+      if (!overflow || Number(overflow.scrollWidth) > Number(overflow.width) + 2) {
+        throw new Error(
+          "horizontal overflow on " +
+            view +
+            " at 390px: " +
+            JSON.stringify(overflow || {})
+        );
+      }
+    }
+  } finally {
+    await cdp.send("Emulation.clearDeviceMetricsOverride");
+  }
+
+  if (cdp.pageErrors.length) {
+    throw new Error("page errors: " + cdp.pageErrors.join(" | "));
+  }
+}
+
+async function main() {
+  const args = parseArgs(process.argv.slice(2));
+  if (typeof WebSocket !== "function" || typeof fetch !== "function") {
+    fail("Node 22 or newer is required for the built-in WebSocket client.", 2);
+  }
+  const browserPath = findBrowser(args.browser);
+  if (!browserPath) {
+    fail(
+      "no Chromium browser was found. Install Edge or Chrome, or set OFFGRID_BROWSER or --browser.",
+      2
+    );
+  }
+  const python = process.env.PYTHON || (process.platform === "win32" ? "python" : "python3");
+  const profileDir = mkdtempSync(join(tmpdir(), "offgrid-browser-profile-"));
+  const workspaceDir = mkdtempSync(join(tmpdir(), "offgrid-browser-workspace-"));
+  let fixture = null;
+  let browser = null;
+  let cdp = null;
+  let browserLog = "";
+  try {
+    fixture = spawn(python, ["-u", FIXTURE, workspaceDir], {
+      cwd: REPO_ROOT,
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    let fixtureErrors = "";
+    fixture.stderr.on("data", (chunk) => {
+      fixtureErrors += chunk.toString("utf8");
+      if (fixtureErrors.length > 4000) fixtureErrors = fixtureErrors.slice(-4000);
+    });
+    let fixtureExited = false;
+    fixture.once("exit", (code) => {
+      fixtureExited = true;
+      if (code !== null && code !== 0 && !fixtureErrors.trim()) {
+        fixtureErrors = "fixture exited with code " + code;
+      }
+    });
+    const portLine = await Promise.race([
+      waitForLine(fixture.stdout, 30000),
+      new Promise((_, reject) => {
+        const timer = setInterval(() => {
+          if (fixtureExited) {
+            clearInterval(timer);
+            reject(new Error("fixture stopped before printing its port: " + fixtureErrors.trim()));
+          }
+        }, 100);
+        setTimeout(() => clearInterval(timer), 31000);
+      }),
+    ]);
+    let info;
+    try {
+      info = JSON.parse(portLine);
+    } catch {
+      throw new Error("fixture printed an invalid port line: " + portLine.slice(0, 200));
+    }
+    if (!info || !Number.isInteger(info.port) || info.port <= 0) {
+      throw new Error("fixture did not report a valid port");
+    }
+
+    const browserArgs = [
+      "--no-first-run",
+      "--no-default-browser-check",
+      "--disable-extensions",
+      "--disable-background-networking",
+      "--disable-sync",
+      "--disable-gpu",
+      "--remote-debugging-port=0",
+      `--user-data-dir=${profileDir}`,
+      "about:blank",
+    ];
+    if (!args.headed) browserArgs.unshift("--headless=new");
+    browser = spawn(browserPath, browserArgs, {
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    browser.stderr.on("data", (chunk) => {
+      browserLog += chunk.toString("utf8");
+      if (browserLog.length > 4000) browserLog = browserLog.slice(-4000);
+    });
+    browser.once("error", (error) => {
+      browserLog += "\n" + String(error.message || error);
+    });
+
+    const devtoolsPort = await waitForDevtoolsPort(profileDir, args.timeoutMs);
+    const started = Date.now();
+    let target = null;
+    while (Date.now() - started < args.timeoutMs) {
+      try {
+        const response = await fetch(`http://127.0.0.1:${devtoolsPort}/json/list`);
+        const targets = await response.json();
+        target = (Array.isArray(targets) ? targets : []).find(
+          (item) => item && item.type === "page" && item.webSocketDebuggerUrl
+        );
+        if (target) break;
+      } catch {
+        /* DevTools HTTP endpoint may not be ready yet */
+      }
+      await sleep(100);
+    }
+    if (!target) throw new Error("the browser did not expose a page target");
+
+    cdp = new CdpClient(target.webSocketDebuggerUrl);
+    await cdp.connect(args.timeoutMs);
+    const appUrl = `http://127.0.0.1:${info.port}/`;
+    await runCheck(cdp, appUrl, args.timeoutMs, info.root);
+    console.log("CONTROL_BROWSER_CHECK_OK");
+  } catch (error) {
+    const detail = String((error && error.message) || error);
+    const extra = browserLog.trim() ? "\nBrowser output:\n" + browserLog.trim().slice(-1200) : "";
+    fail(detail + extra, 1);
+  } finally {
+    try {
+      if (cdp) cdp.close();
+    } catch {
+      /* ignore */
+    }
+    try {
+      if (browser && browser.exitCode === null) browser.kill();
+    } catch {
+      /* ignore */
+    }
+    try {
+      if (fixture) {
+        if (fixture.stdin) fixture.stdin.end();
+        if (fixture.exitCode === null) fixture.kill();
+      }
+    } catch {
+      /* ignore */
+    }
+    await sleep(150);
+    for (const folder of [profileDir, workspaceDir]) {
+      try {
+        rmSync(folder, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 });
+      } catch {
+        /* a still-closing browser can hold a file on Windows; best effort */
+      }
+    }
+  }
+}
+
+main().catch((error) => {
+  fail(String((error && error.message) || error), 1);
+});

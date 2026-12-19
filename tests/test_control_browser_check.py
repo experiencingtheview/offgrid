@@ -1,0 +1,94 @@
+"""Static and fixture checks for the real-browser Command Center check."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+import urllib.request
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = REPO_ROOT / "scripts" / "control_browser_check.mjs"
+FIXTURE = REPO_ROOT / "scripts" / "control_browser_fixture.py"
+
+
+class ControlBrowserCheckTests(unittest.TestCase):
+    def test_files_exist_and_have_markers(self) -> None:
+        self.assertTrue(SCRIPT.is_file())
+        self.assertTrue(FIXTURE.is_file())
+        script = SCRIPT.read_text(encoding="utf-8")
+        fixture = FIXTURE.read_text(encoding="utf-8")
+        self.assertIn("CONTROL_BROWSER_CHECK_OK", script)
+        self.assertIn("CONTROL_BROWSER_CHECK_FAIL", script)
+        self.assertIn("DevToolsActivePort", script)
+        self.assertIn("Emulation.setDeviceMetricsOverride", script)
+        self.assertIn("Runtime.exceptionThrown", script)
+        self.assertIn("WebSocket", script)
+        self.assertIn("make_server", fixture)
+        self.assertIn("127.0.0.1", fixture)
+        # No third-party Node packages or remote assets.
+        self.assertNotIn("from \"playwright", script)
+        self.assertNotIn("require(\"", script)
+        self.assertNotIn("https://", script)
+        self.assertNotIn("http://", script.replace("http://127.0.0.1", ""))
+
+    def test_node_syntax(self) -> None:
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node is not installed")
+        completed = subprocess.run(
+            [node, "--check", str(SCRIPT)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+
+    def test_fixture_starts_local_server_and_stops_on_stdin_close(self) -> None:
+        python = os.environ.get("PYTHON") or sys.executable
+        if not python:
+            self.skipTest("python executable is not available")
+        process = subprocess.Popen(
+            [python, "-u", str(FIXTURE)],
+            cwd=str(REPO_ROOT),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            self.assertIsNotNone(process.stdout)
+            line = process.stdout.readline().strip() if process.stdout else ""
+            self.assertTrue(line, "fixture printed no startup line")
+            info = json.loads(line)
+            port = int(info["port"])
+            self.assertGreater(port, 0)
+            self.assertTrue(Path(info["root"]).is_dir())
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=5) as response:
+                data = json.loads(response.read().decode("utf-8"))
+            self.assertEqual(data.get("status"), "ok")
+        finally:
+            try:
+                if process.stdin:
+                    process.stdin.close()
+            except OSError:
+                pass
+            try:
+                process.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+            if process.stdout:
+                process.stdout.close()
+            if process.stderr:
+                process.stderr.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

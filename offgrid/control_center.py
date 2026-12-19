@@ -31,11 +31,18 @@ from .coding_workbench import CodingWorkbench, CodingWorkbenchError
 from .command_backup import (
     BackupError,
     create_backup as create_command_backup,
+    diff_snapshots,
     inspect_backup as inspect_command_backup,
     preview_restore as preview_command_restore,
     restore_backup as restore_command_backup,
+    snapshot_state,
+    verify_backup,
 )
 from .config import Config, load_config
+from .control_git import GitViewError, build_git_view
+from .control_packets import PacketError, build_field_packet
+from .control_privacy import build_storage_report
+from .control_readiness import build_readiness_report
 from .control_sections import (
     CodingError,
     ControlCoding,
@@ -77,6 +84,8 @@ from .model_proof import (
     load_fit_card,
     run_model_proof,
 )
+from .control_trash import ControlTrash, TrashError
+from .model_status import model_status_from_runtime, normalize_model_status
 from .models import Completion, Message
 from .peer_model import ModelRouter, PeerModelError, RouterError
 from .path_safety import is_link_like
@@ -121,6 +130,9 @@ ALLOWED_POST_PATHS = frozenset(
         "/api/onboarding",
         "/api/system",
         "/api/model/provision",
+        "/api/model/provision/start",
+        "/api/model/provision/cancel",
+        "/api/model/provision/cleanup",
         "/api/model/start",
         "/api/model/stop",
         "/api/model/chat",
@@ -132,6 +144,10 @@ ALLOWED_POST_PATHS = frozenset(
         "/api/chat/threads/select",
         "/api/chat/threads/rename",
         "/api/chat/threads/delete",
+        "/api/chat/threads/replace",
+        "/api/trash/restore",
+        "/api/trash/delete",
+        "/api/trash/clear",
         "/api/search",
         "/api/system/field-pack/preview",
         "/api/system/field-pack/install",
@@ -185,11 +201,13 @@ ALLOWED_POST_PATHS = frozenset(
         "/api/coding/workbench/undo",
         "/api/coding/workbench/check",
         "/api/backup/create",
+        "/api/backup/verify",
         "/api/backup/inspect",
         "/api/backup/preview",
         "/api/backup/restore",
         "/api/field-mode/speech",
         "/api/field-mode/voice",
+        "/api/field-mode/packet",
         "/api/hub/pair",
         "/api/hub/revoke",
         "/api/hub/revoke-all",
@@ -203,10 +221,12 @@ ALLOWED_GET_PATHS = frozenset(
         "/api/onboarding",
         "/api/system",
         "/api/model",
+        "/api/model/provision/status",
         "/api/model/proof",
         "/api/model/peers",
         "/api/chat/history",
         "/api/chat/threads",
+        "/api/trash",
         "/api/search",
         "/api/learning",
         "/api/learning/progress",
@@ -216,8 +236,12 @@ ALLOWED_GET_PATHS = frozenset(
         "/api/library",
         "/api/library/manuals/read",
         "/api/coding",
+        "/api/coding/git",
         "/api/hub",
         "/api/field-mode",
+        "/api/system/readiness",
+        "/api/privacy",
+        "/api/backup/status",
     }
 )
 
@@ -907,6 +931,7 @@ class ControlCenterApp:
         self._last_chat_source: Optional[Dict[str, Any]] = None
         self._chat_history_lock = threading.Lock()
         self._chat_history_generation = 0
+        self._trash_instance: Optional[ControlTrash] = None
 
     # ------------------------------------------------------------------
     # helpers
@@ -928,6 +953,8 @@ class ControlCenterApp:
         if isinstance(exc, LibraryError):
             message = str(exc)
             lowered = message.lower()
+            if "changed since" in lowered or "changed while" in lowered:
+                return self._error(409, message)
             if (
                 "no such" in lowered
                 or "not found" in lowered
@@ -936,6 +963,14 @@ class ControlCenterApp:
             ):
                 return self._error(404, message)
             return self._error(400, message)
+        if isinstance(exc, (TrashError, PacketError)):
+            message = str(exc)
+            lowered = message.lower()
+            if "not found" in lowered or "no such" in lowered:
+                return self._error(404, message)
+            return self._error(400, message)
+        if isinstance(exc, GitViewError):
+            return self._error(400, exc)
         if isinstance(exc, ManualError):
             message = str(exc)
             lowered = message.lower()
@@ -1229,17 +1264,11 @@ class ControlCenterApp:
         }
 
     def _runtime_status(self) -> Dict[str, Any]:
+        """Return the one canonical model status used by every route."""
         status = self.runtime.status()
-        if not isinstance(status, dict):
+        if not isinstance(status, Mapping):
             status = {"state": "error", "message": "model status is unavailable", "models": []}
-        out = copy.deepcopy(status)
-        models = out.get("models")
-        if not isinstance(models, list):
-            catalog = out.get("catalog")
-            models = list(catalog) if isinstance(catalog, list) else []
-        out["models"] = models
-        out["catalog"] = copy.deepcopy(models)
-        out.setdefault("state", "unknown")
+        out = normalize_model_status(status)
         out.setdefault("ok", True)
         return out
 
@@ -1247,16 +1276,17 @@ class ControlCenterApp:
         try:
             return self._runtime_status()
         except Exception:  # noqa: BLE001 - dashboard must stay usable
-            return {
-                "state": "unavailable",
-                "message": "model status is unavailable right now",
-                "models": [],
-                "catalog": [],
-                "model_found": False,
-                "runtime_found": False,
-                "needs_provision": True,
-                "ok": True,
-            }
+            return normalize_model_status(
+                {
+                    "state": "unavailable",
+                    "message": "model status is unavailable right now",
+                    "models": [],
+                    "model_found": False,
+                    "runtime_found": False,
+                    "needs_provision": True,
+                    "ok": True,
+                }
+            )
 
     def _ensure_runtime(self, *, allow_injected: bool = False) -> Any:
         runtime = self.runtime
@@ -1682,22 +1712,57 @@ class ControlCenterApp:
             return {}
         if not isinstance(raw, Mapping):
             return {}
-        return {
+        meta: Dict[str, Any] = {
             "last_backup_at": str(raw.get("last_backup_at") or "")[:40],
             "last_backup_name": str(raw.get("last_backup_name") or "")[:160],
         }
+        saved_snapshot = raw.get("snapshot")
+        if isinstance(saved_snapshot, Mapping):
+            entries = saved_snapshot.get("entries")
+            if isinstance(entries, list):
+                safe_entries = [
+                    copy.deepcopy(item)
+                    for item in entries[:1000]
+                    if isinstance(item, Mapping)
+                ]
+                try:
+                    files_count = int(saved_snapshot.get("files") or 0)
+                    bytes_count = int(saved_snapshot.get("bytes") or 0)
+                except (TypeError, ValueError, OverflowError):
+                    files_count = len(safe_entries)
+                    bytes_count = 0
+                meta["snapshot"] = {
+                    "digest": str(saved_snapshot.get("digest") or "")[:64],
+                    "files": max(0, files_count),
+                    "bytes": max(0, bytes_count),
+                    "entries": safe_entries,
+                    "truncated": bool(saved_snapshot.get("truncated")) or len(entries) > 1000,
+                }
+        return meta
 
-    def _record_backup_meta(self, created: Path) -> None:
+    def _record_backup_meta(
+        self, created: Path, snapshot: Optional[Mapping[str, Any]] = None
+    ) -> None:
         path = self._backup_meta_path()
         try:
             for guard in (self.root / ".offgrid", path.parent):
                 if is_link_like(guard) or (guard.exists() and not guard.is_dir()):
                     return
             ensure_private_dir(path.parent)
-            payload = {
+            payload: Dict[str, Any] = {
                 "last_backup_at": self._chat_timestamp(),
                 "last_backup_name": str(created.name or "backup")[:160],
             }
+            if isinstance(snapshot, Mapping):
+                entries = snapshot.get("entries")
+                rows = entries if isinstance(entries, list) else []
+                payload["snapshot"] = {
+                    "digest": str(snapshot.get("digest") or "")[:64],
+                    "files": int(snapshot.get("files") or 0),
+                    "bytes": int(snapshot.get("bytes") or 0),
+                    "entries": copy.deepcopy(rows[:1000]),
+                    "truncated": len(rows) > 1000,
+                }
             write_private_text(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
             harden_file(path)
         except Exception:  # noqa: BLE001 - backup status is a convenience only
@@ -1754,6 +1819,7 @@ class ControlCenterApp:
             "profile": public,
             "first_run": bool(first_run),
             "housekeeping": self._system_housekeeping(),
+            "model": self._runtime_status_safe(),
         }
 
     def _global_search_payload(self, query: Optional[str]) -> Dict[str, Any]:
@@ -2023,6 +2089,8 @@ class ControlCenterApp:
                 return 200, self._system_payload(profile, first_run)
             if route == "/api/model":
                 return 200, self._runtime_status()
+            if route == "/api/model/provision/status":
+                return 200, self._model_provision_status_payload()
             if route == "/api/model/proof":
                 summary, card = self._fit_card_payload()
                 return 200, {"ok": True, "fit_card": summary, "card": card}
@@ -2032,6 +2100,12 @@ class ControlCenterApp:
                 return 200, self._chat_history_payload()
             if route == "/api/chat/threads":
                 return 200, self._chat_threads_payload()
+            if route == "/api/trash":
+                return 200, {
+                    "ok": True,
+                    "items": self._trash_store().list(),
+                    "count": self._trash_store().count(),
+                }
             if route == "/api/search":
                 return 200, self._global_search_payload(query)
             if route == "/api/learning":
@@ -2080,6 +2154,15 @@ class ControlCenterApp:
                     out["workbench_error"] = _safe_message(exc)
                 out["ok"] = True
                 return 200, out
+            if route == "/api/coding/git":
+                return 200, self._coding_git_payload(query)
+            if route == "/api/system/readiness":
+                report = build_readiness_report(self, clock=self.clock)
+                return 200, report
+            if route == "/api/privacy":
+                return 200, build_storage_report(self, clock=self.clock)
+            if route == "/api/backup/status":
+                return 200, self._backup_status_payload()
             if route == "/api/hub":
                 overview = self.hub.overview()
                 if not isinstance(overview, dict):
@@ -2277,6 +2360,9 @@ class ControlCenterApp:
             "/api/onboarding": self._post_onboarding,
             "/api/system": self._post_system,
             "/api/model/provision": self._post_model_provision,
+            "/api/model/provision/start": self._post_model_provision_start,
+            "/api/model/provision/cancel": self._post_model_provision_cancel,
+            "/api/model/provision/cleanup": self._post_model_provision_cleanup,
             "/api/model/start": self._post_model_start,
             "/api/model/stop": self._post_model_stop,
             "/api/model/chat": self._post_model_chat,
@@ -2288,6 +2374,10 @@ class ControlCenterApp:
             "/api/chat/threads/select": self._post_chat_threads_select,
             "/api/chat/threads/rename": self._post_chat_threads_rename,
             "/api/chat/threads/delete": self._post_chat_threads_delete,
+            "/api/chat/threads/replace": self._post_chat_threads_replace,
+            "/api/trash/restore": self._post_trash_restore,
+            "/api/trash/delete": self._post_trash_delete,
+            "/api/trash/clear": self._post_trash_clear,
             "/api/system/field-pack/preview": self._post_field_pack_preview,
             "/api/system/field-pack/install": self._post_field_pack_install,
             "/api/learning/profile": self._post_learning_profile,
@@ -2340,11 +2430,13 @@ class ControlCenterApp:
             "/api/coding/workbench/undo": self._post_coding_workbench_undo,
             "/api/coding/workbench/check": self._post_coding_workbench_check,
             "/api/backup/create": self._post_backup_create,
+            "/api/backup/verify": self._post_backup_verify,
             "/api/backup/inspect": self._post_backup_inspect,
             "/api/backup/preview": self._post_backup_preview,
             "/api/backup/restore": self._post_backup_restore,
             "/api/field-mode/speech": self._post_field_mode_speech,
             "/api/field-mode/voice": self._post_field_mode_voice,
+            "/api/field-mode/packet": self._post_field_mode_packet,
             "/api/hub/pair": self._post_hub_pair,
             "/api/hub/revoke": self._post_hub_revoke,
             "/api/hub/revoke-all": self._post_hub_revoke_all,
@@ -2548,17 +2640,91 @@ class ControlCenterApp:
         response["models"] = copy.deepcopy(response["runtime"].get("models") or [])
         return 200, response
 
+    def _post_model_provision_start(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"model_key", "allow_download"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown model field: " + ", ".join(unknown))
+        if body.get("allow_download") is not True:
+            raise RequestError(
+                "allow_download=true is required; nothing was downloaded or started"
+            )
+        model_key = body.get("model_key")
+        if not isinstance(model_key, str) or not model_key.strip() or len(model_key.strip()) > 64:
+            raise RequestError("a valid model_key is required")
+        starter = getattr(self.runtime, "start_provision", None)
+        if not callable(starter):
+            return self._error(503, "background model provisioning is not available yet")
+        try:
+            result = starter(model_key.strip().lower(), allow_download=True)
+        except EmbeddedRuntimeError as exc:
+            message = str(exc)
+            lowered = message.lower()
+            if "already" in lowered or "active" in lowered or "in progress" in lowered:
+                return self._error(409, message)
+            if any(token in lowered for token in ("permission", "unknown local model", "does not fit", "choose one")):
+                return self._error(400, message)
+            return self._error(503, message)
+        out = copy.deepcopy(result) if isinstance(result, Mapping) else {}
+        out.setdefault("ok", True)
+        out["runtime"] = self._runtime_status_safe()
+        return 200, out
+
+    def _post_model_provision_cancel(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        if body:
+            raise RequestError("the model provision cancel endpoint takes an empty object")
+        canceller = getattr(self.runtime, "cancel_provision", None)
+        if not callable(canceller):
+            return self._error(503, "background model provisioning is not available yet")
+        result = canceller()
+        out = copy.deepcopy(result) if isinstance(result, Mapping) else {}
+        out.setdefault("ok", True)
+        out["runtime"] = self._runtime_status_safe()
+        return 200, out
+
+    def _post_model_provision_cleanup(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        if body:
+            raise RequestError("the model provision cleanup endpoint takes an empty object")
+        cleaner = getattr(self.runtime, "cleanup_partial_downloads", None)
+        if not callable(cleaner):
+            return self._error(503, "partial download cleanup is not available yet")
+        try:
+            result = cleaner()
+        except EmbeddedRuntimeError as exc:
+            message = str(exc)
+            if "active" in message.lower() or "progress" in message.lower():
+                return self._error(409, message)
+            return self._error(503, message)
+        out = copy.deepcopy(result) if isinstance(result, Mapping) else {}
+        out.setdefault("ok", True)
+        out["runtime"] = self._runtime_status_safe()
+        return 200, out
+
+    def _model_provision_status_payload(self) -> Dict[str, Any]:
+        reader = getattr(self.runtime, "provision_status", None)
+        if not callable(reader):
+            return {
+                "ok": True,
+                "active": False,
+                "job": None,
+                "runtime": self._runtime_status_safe(),
+            }
+        try:
+            result = reader()
+        except Exception as exc:  # noqa: BLE001 - status polling stays safe
+            result = {"ok": False, "active": False, "job": None, "error": _safe_message(exc)}
+        out = copy.deepcopy(result) if isinstance(result, Mapping) else {}
+        out.setdefault("ok", True)
+        out.setdefault("active", False)
+        out.setdefault("job", None)
+        out["runtime"] = self._runtime_status_safe()
+        return out
+
     def _status_from_runtime_result(self, result: Any) -> Dict[str, Any]:
-        if isinstance(result, dict):
-            status = copy.deepcopy(result)
-            models = status.get("models")
-            if not isinstance(models, list):
-                catalog = status.get("catalog")
-                models = list(catalog) if isinstance(catalog, list) else []
-            status["models"] = models
-            status["catalog"] = copy.deepcopy(models)
-            status.setdefault("ok", True)
-            return status
+        if isinstance(result, Mapping):
+            out = normalize_model_status(result)
+            out.setdefault("ok", True)
+            return out
         return self._runtime_status_safe()
 
     def _messages_from_chat_body(self, body: Dict[str, Any]) -> List[Message]:
@@ -2845,6 +3011,33 @@ class ControlCenterApp:
             )
         return summaries
 
+    @staticmethod
+    def _chat_memory_from_state(state: Mapping[str, Any]) -> Dict[str, Any]:
+        active_id = str(state.get("active_id") or "")
+        thread = next(
+            (t for t in state.get("threads") or [] if isinstance(t, dict) and str(t.get("id")) == active_id),
+            {},
+        )
+        messages = thread.get("messages") if isinstance(thread, dict) else []
+        if not isinstance(messages, list):
+            messages = []
+        chars = sum(len(str(item.get("content") or "")) for item in messages if isinstance(item, Mapping))
+        max_messages = MAX_CHAT_HISTORY_MESSAGES
+        max_chars = MAX_CHAT_HISTORY_CHARS
+        message_percent = min(100, int(round((len(messages) / max_messages) * 100))) if max_messages else 0
+        char_percent = min(100, int(round((chars / max_chars) * 100))) if max_chars else 0
+        return {
+            "messages": len(messages),
+            "chars": chars,
+            "max_messages": max_messages,
+            "max_chars": max_chars,
+            "remaining_messages": max(0, max_messages - len(messages)),
+            "remaining_chars": max(0, max_chars - chars),
+            "message_percent": message_percent,
+            "char_percent": char_percent,
+            "percent": max(message_percent, char_percent),
+        }
+
     def _chat_history_payload_from_state(self, state: Mapping[str, Any]) -> Dict[str, Any]:
         active_id = str(state.get("active_id") or "")
         thread = next((t for t in state.get("threads") or [] if str(t.get("id")) == active_id), {})
@@ -2855,6 +3048,7 @@ class ControlCenterApp:
             "active_id": active_id,
             "thread_id": active_id,
             "threads": self._chat_threads_summary(state),
+            "memory": self._chat_memory_from_state(state),
         }
 
     def _chat_history_payload(self) -> Dict[str, Any]:
@@ -2934,6 +3128,7 @@ class ControlCenterApp:
             state.setdefault("threads", []).insert(0, thread)
             state["active_id"] = thread["id"]
             self._save_chat_state(state)
+            self._chat_history_generation += 1
             out = self._chat_history_payload_from_state(state)
         out["thread"] = self._chat_threads_summary(state)[0]
         return 200, out
@@ -2946,6 +3141,7 @@ class ControlCenterApp:
             thread = self._find_chat_thread(state, body.get("id"))
             state["active_id"] = thread["id"]
             self._save_chat_state(state)
+            self._chat_history_generation += 1
             out = self._chat_history_payload_from_state(state)
         return 200, out
 
@@ -2975,9 +3171,11 @@ class ControlCenterApp:
     def _post_chat_threads_delete(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
         if set(body) != {"id"}:
             raise RequestError("id is required")
+        snapshot: Optional[Dict[str, Any]] = None
         with self._chat_history_lock:
             state = self._chat_history_state()
             thread = self._find_chat_thread(state, body.get("id"))
+            snapshot = copy.deepcopy(thread)
             state["threads"] = [t for t in state.get("threads") or [] if t is not thread]
             if not state["threads"]:
                 fresh = self._new_chat_thread()
@@ -2986,8 +3184,220 @@ class ControlCenterApp:
             elif str(state.get("active_id") or "") == str(thread.get("id")):
                 state["active_id"] = state["threads"][0]["id"]
             self._save_chat_state(state)
+            self._chat_history_generation += 1
+            out = self._chat_history_payload_from_state(state)
+        if snapshot is not None:
+            message_count = len(snapshot.get("messages") or [])
+            trashed = self._trash_add_safe(
+                "chat",
+                str(snapshot.get("title") or "Saved chat"),
+                {"thread": snapshot},
+                original_path=str(snapshot.get("id") or ""),
+                detail=str(message_count) + " message" + ("" if message_count == 1 else "s") + " · deleted chat",
+            )
+            if trashed:
+                out["trash"] = trashed
+        return 200, out
+
+    def _post_chat_threads_replace(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"messages"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown chat replace field: " + ", ".join(unknown))
+        raw_messages = body.get("messages")
+        if not isinstance(raw_messages, list):
+            raise RequestError("messages must be a list")
+        if len(raw_messages) > MAX_CHAT_HISTORY_MESSAGES * 2:
+            raise RequestError("too many chat messages")
+        cleaned = self._clean_chat_history(raw_messages)
+        if raw_messages and not cleaned:
+            raise RequestError("messages must contain user or assistant text")
+        with self._chat_history_lock:
+            state = self._chat_history_state()
+            active_id = str(state.get("active_id") or "")
+            thread = next((t for t in state.get("threads") or [] if str(t.get("id")) == active_id), None)
+            if thread is None:
+                thread = self._new_chat_thread()
+                state.setdefault("threads", []).append(thread)
+                state["active_id"] = thread["id"]
+            thread["messages"] = cleaned
+            thread["updated_at"] = self._chat_timestamp()
+            first_user = next((m["content"] for m in cleaned if m.get("role") == "user"), "")
+            if thread.get("title") in ("", "New chat") and first_user:
+                thread["title"] = self._clean_chat_thread_title(first_user, "Saved chat")
+            self._save_chat_state(state)
+            # A replace also cancels an older reply that is still running, so
+            # its late save cannot overwrite the replaced thread later.
+            self._chat_history_generation += 1
             out = self._chat_history_payload_from_state(state)
         return 200, out
+
+    # -- local trash / undo ---------------------------------------------
+    def _trash_store(self) -> ControlTrash:
+        if self._trash_instance is None:
+            self._trash_instance = ControlTrash(self.root, clock=self.clock)
+        return self._trash_instance
+
+    def _trash_add_safe(
+        self,
+        kind: str,
+        title: str,
+        payload: Mapping[str, Any],
+        *,
+        original_path: str = "",
+        detail: str = "",
+    ) -> Optional[Dict[str, Any]]:
+        try:
+            return self._trash_store().add(
+                kind,
+                title,
+                payload,
+                original_path=original_path,
+                detail=detail,
+            )
+        except Exception:  # noqa: BLE001 - undo is best effort after a delete
+            return None
+
+    def _manual_text_snapshot(self, manual_id: str) -> Optional[Dict[str, Any]]:
+        reader = getattr(self.library, "read_manual", None)
+        if not callable(reader):
+            return None
+        title = manual_id
+        lister = getattr(self.library, "list_manuals", None)
+        if callable(lister):
+            try:
+                for item in lister() or []:
+                    if isinstance(item, Mapping) and str(item.get("id") or "") == manual_id:
+                        title = str(item.get("title") or item.get("source_name") or manual_id)
+                        break
+            except Exception:  # noqa: BLE001 - title lookup is optional
+                pass
+        parts: List[str] = []
+        used = 0
+        offset = 1
+        total_lines: Optional[int] = None
+        truncated = False
+        try:
+            while offset <= 10_000 and len(parts) < 200:
+                page = reader(manual_id, offset=offset, limit=2000)
+                if not isinstance(page, Mapping):
+                    break
+                if total_lines is None and page.get("total_lines") is not None:
+                    try:
+                        total_lines = int(page.get("total_lines") or 1)
+                    except (TypeError, ValueError):
+                        total_lines = None
+                chunk = str(page.get("text") or "")
+                if not chunk:
+                    break
+                remaining = 450_000 - used
+                if remaining <= 0:
+                    truncated = True
+                    break
+                if len(chunk) > remaining:
+                    parts.append(chunk[:remaining])
+                    truncated = True
+                    break
+                parts.append(chunk)
+                used += len(chunk)
+                lines = chunk.count("\n") + 1
+                offset += max(1, lines)
+                if total_lines is not None and offset > total_lines:
+                    break
+                if len(chunk) < 4000 and total_lines is None:
+                    break
+        except Exception:  # noqa: BLE001 - deletion still works without undo data
+            return None
+        text = "\n".join(parts).strip()
+        if not text:
+            return None
+        return {"id": manual_id, "title": title, "text": text, "truncated": truncated}
+
+    def _restore_trash_entry(self, entry: Mapping[str, Any]) -> Dict[str, Any]:
+        kind = str(entry.get("kind") or "")
+        payload = entry.get("payload") if isinstance(entry.get("payload"), Mapping) else {}
+        if kind == "chat":
+            thread = payload.get("thread") if isinstance(payload.get("thread"), Mapping) else None
+            if not isinstance(thread, Mapping) or not thread.get("id"):
+                raise RequestError("this chat trash item has no saved thread")
+            with self._chat_history_lock:
+                state = self._chat_history_state()
+                cleaned = self._clean_chat_thread(thread)
+                if cleaned is None:
+                    raise RequestError("the saved chat is not valid")
+                if any(str(item.get("id")) == str(cleaned["id"]) for item in state.get("threads") or []):
+                    raise RequestError("that saved chat already exists")
+                if len(state.get("threads") or []) >= MAX_CHAT_THREADS:
+                    raise RequestError("too many saved chats; delete one before restoring")
+                state.setdefault("threads", []).insert(0, cleaned)
+                state["active_id"] = cleaned["id"]
+                self._save_chat_state(state)
+                out = self._chat_history_payload_from_state(state)
+            return {"ok": True, "chat": out}
+        if kind == "note":
+            note = payload.get("note") if isinstance(payload.get("note"), Mapping) else {}
+            title = str(note.get("title") or entry.get("title") or "Restored note")
+            text = note.get("text")
+            if not isinstance(text, str):
+                raise RequestError("this note trash item has no saved text")
+            tags = note.get("tags") if isinstance(note.get("tags"), list) else []
+            saved = self.library.save_text(title, text, overwrite=False, tags=tags)
+            out = copy.deepcopy(saved) if isinstance(saved, Mapping) else {}
+            out["ok"] = True
+            return {"ok": True, "note": out}
+        if kind == "manual":
+            manual = payload.get("manual") if isinstance(payload.get("manual"), Mapping) else {}
+            title = str(manual.get("title") or entry.get("title") or "Restored manual")
+            text = manual.get("text")
+            if not isinstance(text, str) or not text.strip():
+                raise RequestError("this manual trash item has no saved text")
+            directory = self.root / ".offgrid" / "command-center"
+            ensure_private_dir(directory)
+            temp_path = directory / ("restore-" + uuid.uuid4().hex[:12] + ".txt")
+            try:
+                write_private_text(temp_path, text)
+                harden_file(temp_path)
+                saved = self.library.import_manual(str(temp_path), title=title)
+            finally:
+                try:
+                    temp_path.unlink()
+                except OSError:
+                    pass
+            out = copy.deepcopy(saved) if isinstance(saved, Mapping) else {}
+            out["ok"] = True
+            return {"ok": True, "manual": out}
+        raise RequestError("this trash item cannot be restored")
+
+    def _post_trash_restore(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        if set(body) != {"id"}:
+            raise RequestError("id is required")
+        entry_id = _required_text(body.get("id"), "id", 80)
+        entry = self._trash_store().get(entry_id)
+        if entry is None:
+            raise TrashError("trash item not found")
+        result = self._restore_trash_entry(entry)
+        self._trash_store().remove(entry_id)
+        out = copy.deepcopy(result) if isinstance(result, Mapping) else {}
+        out["ok"] = True
+        out["restored"] = entry_id
+        out["kind"] = str(entry.get("kind") or "")
+        return 200, out
+
+    def _post_trash_delete(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        if set(body) != {"id"}:
+            raise RequestError("id is required")
+        entry_id = _required_text(body.get("id"), "id", 80)
+        removed = self._trash_store().remove(entry_id)
+        return 200, {"ok": True, "removed": removed, "count": self._trash_store().count()}
+
+    def _post_trash_clear(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        unknown = sorted(set(body) - {"confirm"})
+        if unknown:
+            raise RequestError("unknown trash clear field: " + ", ".join(unknown))
+        if body.get("confirm") is not True:
+            raise RequestError("confirm=true is required to empty the trash")
+        cleared = self._trash_store().clear()
+        return 200, {"ok": True, "cleared": cleared, "count": 0}
 
     def _learning_recommendation(self) -> Dict[str, Any]:
         builder = getattr(self.learning, "next_game", None)
@@ -3062,6 +3472,11 @@ class ControlCenterApp:
         if isinstance(self._last_chat_source, Mapping):
             response["source"] = copy.deepcopy(self._last_chat_source)
         response["runtime"] = self._runtime_status_safe()
+        try:
+            with self._chat_history_lock:
+                response["memory"] = self._chat_memory_from_state(self._chat_history_state())
+        except Exception:  # noqa: BLE001 - chat still works without memory stats
+            pass
         personality = self._learning_personality()
         if personality:
             def _safe_count(key: str) -> int:
@@ -3926,7 +4341,7 @@ class ControlCenterApp:
         return 200, {**note, "ok": True, "note": note}
 
     def _post_library_note_update(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
-        allowed = {"path", "title", "text", "tags"}
+        allowed = {"path", "title", "text", "tags", "expected_version"}
         unknown = sorted(set(body) - allowed)
         if unknown:
             raise RequestError("unknown note update field: " + ", ".join(unknown))
@@ -3936,11 +4351,19 @@ class ControlCenterApp:
         updater = getattr(self.library, "update_note", None)
         if not callable(updater):
             return self._error(503, "note editing is not available yet")
+        expected_version = body.get("expected_version")
+        if expected_version is not None and not isinstance(expected_version, str):
+            raise RequestError("expected_version must be text")
         result = updater(
             path.strip(),
             title=body.get("title"),
             text=body.get("text"),
             tags=body.get("tags"),
+            **(
+                {"expected_version": expected_version}
+                if "expected_version" in body
+                else {}
+            ),
         )
         note = copy.deepcopy(result) if isinstance(result, dict) else {}
         note.pop("ok", None)
@@ -3957,9 +4380,33 @@ class ControlCenterApp:
         deleter = getattr(self.library, "delete_note", None)
         if not callable(deleter):
             return self._error(503, "note deletion is not available yet")
+        snapshot: Optional[Dict[str, Any]] = None
+        reader = getattr(self.library, "read_note", None)
+        if callable(reader):
+            try:
+                raw_note = reader(path.strip())
+                if isinstance(raw_note, Mapping):
+                    snapshot = {
+                        "title": str(raw_note.get("title") or ""),
+                        "text": str(raw_note.get("text") or ""),
+                        "tags": list(raw_note.get("tags") or []) if isinstance(raw_note.get("tags"), list) else [],
+                        "path": str(raw_note.get("path") or path.strip()),
+                    }
+            except Exception:  # noqa: BLE001 - deletion does not need undo data
+                snapshot = None
         result = deleter(path.strip(), confirm=True)
         out = copy.deepcopy(result) if isinstance(result, dict) else {}
         out["ok"] = True
+        if snapshot is not None and snapshot.get("text", "").strip():
+            trashed = self._trash_add_safe(
+                "note",
+                snapshot["title"] or "Saved note",
+                {"note": snapshot},
+                original_path=str(snapshot.get("path") or path.strip()),
+                detail="saved note · deleted note",
+            )
+            if trashed:
+                out["trash"] = trashed
         return 200, out
 
     def _post_library_manuals_import_batch(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
@@ -4320,10 +4767,21 @@ class ControlCenterApp:
         if set(body) != {"id"}:
             raise RequestError("id is required")
         manual_id = _required_text(body.get("id"), "id", 80)
+        snapshot = self._manual_text_snapshot(manual_id)
         result = self.library.remove_manual(manual_id)
         out = copy.deepcopy(result) if isinstance(result, dict) else {}
         out["ok"] = True
         out.setdefault("id", manual_id)
+        if snapshot is not None:
+            trashed = self._trash_add_safe(
+                "manual",
+                str(snapshot.get("title") or out.get("title") or manual_id),
+                {"manual": snapshot},
+                original_path=manual_id,
+                detail="imported manual" + (" · saved text is partial" if snapshot.get("truncated") else ""),
+            )
+            if trashed:
+                out["trash"] = trashed
         return 200, out
 
     # -- coding workbench ------------------------------------------------
@@ -4440,9 +4898,104 @@ class ControlCenterApp:
             "result": copy.deepcopy(result) if isinstance(result, dict) else {},
         }
 
+    # -- coding git view ------------------------------------------------
+    def _coding_git_payload(self, query: Optional[str]) -> Dict[str, Any]:
+        params = _single_query_params(query)
+        unknown = sorted(set(params) - {"path"})
+        if unknown:
+            raise RequestError("unknown git query parameter: " + ", ".join(unknown))
+        raw_path = params.get("path")
+        diff_path: Optional[str] = None
+        if raw_path is not None:
+            if not isinstance(raw_path, str):
+                raise RequestError("path must be text")
+            diff_path = raw_path.strip() or None
+        root = getattr(self.coding, "root", None)
+        root_path = Path(root).expanduser() if isinstance(root, (str, Path)) else self.root
+        result = build_git_view(root_path, diff_path=diff_path, limit=8)
+        out = copy.deepcopy(result) if isinstance(result, Mapping) else {}
+        out.setdefault("ok", True)
+        return out
+
     # -- backup and restore ---------------------------------------------
     def _backup_library_dir(self) -> str:
         return str(getattr(self.config, "library_dir", "") or "offgrid-library")
+
+    def _backup_snapshot(self) -> Dict[str, Any]:
+        return snapshot_state(self.root, library_dir=self._backup_library_dir())
+
+    def _backup_status_payload(self) -> Dict[str, Any]:
+        meta = self._backup_meta()
+        try:
+            current = self._backup_snapshot()
+            snapshot_error = ""
+        except Exception as exc:  # noqa: BLE001 - keep the status panel usable
+            current = {"ok": True, "digest": "", "files": 0, "bytes": 0, "entries": []}
+            snapshot_error = _safe_message(exc)
+        previous = meta.get("snapshot") if isinstance(meta.get("snapshot"), Mapping) else None
+        if not meta.get("last_backup_at"):
+            diff = {
+                "ok": True,
+                "known": False,
+                "changed": bool(current.get("files")),
+                "added": [],
+                "modified": [],
+                "removed": [],
+                "total_changes": 0,
+            }
+            status = "never"
+        elif snapshot_error:
+            diff = {
+                "ok": True,
+                "known": False,
+                "changed": False,
+                "added": [],
+                "modified": [],
+                "removed": [],
+                "total_changes": 0,
+            }
+            status = "unknown"
+        elif previous is None:
+            diff = diff_snapshots(previous, current)
+            diff["changed"] = False
+            diff["added"] = []
+            diff["modified"] = []
+            diff["removed"] = []
+            diff["total_changes"] = 0
+            status = "unknown"
+        else:
+            diff = diff_snapshots(previous, current)
+            if previous.get("digest") == current.get("digest"):
+                diff["changed"] = False
+                diff["added"] = []
+                diff["modified"] = []
+                diff["removed"] = []
+                diff["total_changes"] = 0
+                diff["known"] = True
+            elif not diff.get("changed"):
+                # The stored file list is capped.  If the digest differs but
+                # the capped lists match, the change is past the list cap and
+                # the backup is still stale.  Never report "current" here.
+                diff["changed"] = True
+                diff["known"] = False
+                diff["truncated"] = True
+            status = "changed" if diff.get("changed") else "current"
+        return {
+            "ok": True,
+            "status": status,
+            "last_backup_at": meta.get("last_backup_at") or "",
+            "last_backup_name": meta.get("last_backup_name") or "",
+            "snapshot_saved": bool(previous),
+            "snapshot_error": snapshot_error,
+            "current": {
+                "digest": str(current.get("digest") or ""),
+                "files": int(current.get("files") or 0),
+                "bytes": int(current.get("bytes") or 0),
+                "sections": copy.deepcopy(current.get("sections") or {}),
+            },
+            "diff": diff,
+            "changed": bool(diff.get("changed")),
+        }
 
     @staticmethod
     def _backup_passphrase(body: Dict[str, Any]) -> str:
@@ -4470,8 +5023,32 @@ class ControlCenterApp:
             size = Path(created).stat().st_size
         except OSError:
             size = 0
-        self._record_backup_meta(Path(created))
-        return 200, {"ok": True, "path": str(created), "bytes": int(size)}
+        try:
+            snapshot = self._backup_snapshot()
+        except Exception:  # noqa: BLE001 - backup status is a convenience only
+            snapshot = None
+        self._record_backup_meta(Path(created), snapshot)
+        out: Dict[str, Any] = {"ok": True, "path": str(created), "bytes": int(size)}
+        if snapshot is not None:
+            out["snapshot"] = {
+                "digest": str(snapshot.get("digest") or ""),
+                "files": int(snapshot.get("files") or 0),
+                "bytes": int(snapshot.get("bytes") or 0),
+            }
+        return 200, out
+
+    def _post_backup_verify(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"path", "passphrase"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown backup verify field: " + ", ".join(unknown))
+        path = _local_path(body.get("path"))
+        passphrase = self._backup_passphrase(body)
+        result = verify_backup(Path(path), passphrase)
+        return 200, {
+            "ok": True,
+            "verification": copy.deepcopy(result) if isinstance(result, Mapping) else result,
+        }
 
     def _post_backup_inspect(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
         allowed = {"path", "passphrase"}
@@ -4544,6 +5121,12 @@ class ControlCenterApp:
         }
 
     # -- field mode ------------------------------------------------------
+    def _post_field_mode_packet(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        result = build_field_packet(self, body, clock=self.clock)
+        out = copy.deepcopy(result) if isinstance(result, Mapping) else {}
+        out.setdefault("ok", True)
+        return 200, out
+
     def _post_field_mode_speech(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
         allowed = {"card_id", "checklist_id", "text"}
         unknown = sorted(set(body) - allowed)

@@ -145,6 +145,7 @@ EXCLUDED_SUFFIXES = (
     ".log",
     ".pid",
     ".tmp",
+    ".part",
     ".lock",
     ".pyc",
     ".pyo",
@@ -714,8 +715,9 @@ def _collect_library(
     total: List[int],
     *,
     skip_path: Optional[Path] = None,
+    library_dir: Optional[str] = None,
 ) -> None:
-    library_rel = _library_relative(root)
+    library_rel = _library_relative(root, library_dir)
     if library_rel is None:
         return
     library_base = root.joinpath(*library_rel.split("/"))
@@ -1008,6 +1010,169 @@ def inspect_backup(archive: Path, passphrase: str) -> Dict[str, Any]:
 
 # A clearer name for callers that list backup contents.
 list_backup = inspect_backup
+
+
+def _snapshot_entry_map(snapshot: Any) -> Optional[Dict[str, str]]:
+    """Return logical-name -> sha256 for a valid snapshot, else None."""
+    if not isinstance(snapshot, dict):
+        return None
+    entries = snapshot.get("entries")
+    if not isinstance(entries, list):
+        return None
+    mapping: Dict[str, str] = {}
+    for item in entries:
+        if not isinstance(item, dict):
+            return None
+        section = item.get("section")
+        rel = item.get("path")
+        digest = item.get("sha256")
+        if section not in SECTIONS or not isinstance(rel, str):
+            return None
+        if not isinstance(digest, str) or not HEX64.match(digest):
+            return None
+        name = f"{section}:{rel}"
+        if name in mapping:
+            return None
+        mapping[name] = digest
+    return mapping
+
+
+def snapshot_state(
+    root: Path, *, library_dir: Optional[str] = None
+) -> Dict[str, Any]:
+    """Hash the current backupable files without writing an archive."""
+    root_path = Path(root).expanduser()
+    if is_link_like(root_path):
+        raise BackupError(f"backup root is a symlink; choose the real folder: {root_path}")
+    if not root_path.is_dir():
+        raise BackupError(f"backup root is not a folder: {root_path}")
+    entries: Dict[str, bytes] = {}
+    total = [0]
+    _collect_state(root_path, entries, total)
+    _collect_guides(root_path, entries, total)
+    _collect_projects(root_path, entries, total)
+    _collect_library(root_path, entries, total, library_dir=library_dir)
+    manifest = _make_manifest(entries)
+    rows: List[Dict[str, Any]] = []
+    sections = {section: 0 for section in SECTIONS}
+    for item in manifest["files"]:
+        row = {
+            "section": item["section"],
+            "path": item["path"],
+            "size": int(item["size"]),
+            "sha256": item["sha256"],
+        }
+        rows.append(row)
+        sections[row["section"]] = sections.get(row["section"], 0) + 1
+    rows.sort(key=lambda item: (item["section"], item["path"]))
+    canonical = [
+        {
+            "section": item["section"],
+            "path": item["path"],
+            "sha256": item["sha256"],
+        }
+        for item in rows
+    ]
+    digest = _sha256(
+        json.dumps(
+            canonical,
+            ensure_ascii=True,
+            separators=(",", ":"),
+            sort_keys=True,
+        ).encode("utf-8")
+    )
+    return {
+        "ok": True,
+        "digest": digest,
+        "files": len(rows),
+        "bytes": sum(item["size"] for item in rows),
+        "sections": sections,
+        "entries": rows,
+    }
+
+
+def diff_snapshots(
+    previous: Optional[Dict[str, Any]], current: Optional[Dict[str, Any]]
+) -> Dict[str, Any]:
+    """Compare two snapshot_state results by section, path and hash."""
+    current_map = _snapshot_entry_map(current)
+    unknown = current_map is None
+    added: List[str] = []
+    modified: List[str] = []
+    removed: List[str] = []
+    if previous is None:
+        unknown = True
+        added = sorted(current_map or {})
+    else:
+        previous_map = _snapshot_entry_map(previous)
+        if previous_map is None or current_map is None:
+            unknown = True
+        else:
+            added = sorted(set(current_map) - set(previous_map))
+            removed = sorted(set(previous_map) - set(current_map))
+            modified = sorted(
+                name
+                for name in set(previous_map) & set(current_map)
+                if previous_map[name] != current_map[name]
+            )
+    total_changes = len(added) + len(modified) + len(removed)
+    return {
+        "ok": True,
+        "known": not unknown,
+        "changed": total_changes > 0,
+        "added": added,
+        "modified": modified,
+        "removed": removed,
+        "total_changes": total_changes,
+    }
+
+
+def verify_backup(archive: Path, passphrase: str) -> Dict[str, Any]:
+    """Fully verify a backup container, manifest, sizes and every file hash."""
+    _validate_passphrase(passphrase)
+    path = Path(archive).expanduser()
+    manifest, files = _decode_archive(path, passphrase)
+    raw_files = manifest.get("files")
+    if not isinstance(raw_files, list) or not raw_files:
+        raise BackupError("backup manifest has no files")
+    # _decode_archive already validates hashes; keep an explicit check so this
+    # public verification result never depends on a future decoder change.
+    seen = set()
+    for item in raw_files:
+        if not isinstance(item, dict):
+            raise BackupError("backup manifest has an invalid file entry")
+        section = item.get("section")
+        rel = item.get("path")
+        digest = item.get("sha256")
+        if section not in SECTIONS or not isinstance(rel, str):
+            raise BackupError("backup manifest has an invalid section or path")
+        key = (section, rel)
+        if key in seen:
+            raise BackupError(f"backup manifest lists a file twice: {section}:{rel}")
+        seen.add(key)
+        data = (files.get(section) or {}).get(rel)
+        if not isinstance(data, bytes):
+            raise BackupError(f"backup is missing a file: {section}:{rel}")
+        if len(data) != item.get("size") or _sha256(data) != digest:
+            raise BackupError(f"backup file failed its integrity check: {section}:{rel}")
+    manifest_bytes = json.dumps(
+        manifest, ensure_ascii=True, separators=(",", ":"), sort_keys=True
+    ).encode("utf-8")
+    total_bytes = sum(int(item.get("size") or 0) for item in raw_files)
+    return {
+        "ok": True,
+        "verified": True,
+        "files": len(raw_files),
+        "bytes": total_bytes,
+        "sections": {
+            section: len(files.get(section, {})) for section in SECTIONS
+        },
+        "created_at": str(manifest.get("created_at") or ""),
+        "schema": str(manifest.get("schema") or SCHEMA),
+        "format": int(manifest.get("format") or FORMAT_VERSION),
+        "manifest_digest": _sha256(manifest_bytes),
+        "message": "Backup verified: container, manifest, sizes and file hashes match.",
+    }
 
 
 def _check_destination_base(root: Path) -> None:

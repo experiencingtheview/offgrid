@@ -19,6 +19,7 @@ let printCalls = 0;
 let promptReply = null;
 let audioCreated = 0;
 let noteReadFails = false;
+let noteConflict = false;
 let fieldModeFails = false;
 const confirmMessages = [];
 
@@ -358,6 +359,14 @@ const codingWritePosts = [];
 const codingRenamePosts = [];
 const codingDeletePosts = [];
 const modelRemovePosts = [];
+const chatReplacePosts = [];
+const trashData = { ok: true, items: [], count: 0 };
+const trashRestorePosts = [];
+const readinessCalls = [];
+const privacyCalls = [];
+const fieldPacketPosts = [];
+const backupVerifyPosts = [];
+let gitCalls = 0;
 const libraryData = {
   ok: true,
   stats: { files: 2, searchable: 2, entries: 1 },
@@ -512,7 +521,39 @@ const fetch = async (url, options = {}) => {
     if (!savedThreads.length) savedThreads.push({ id: "thread-1", title: "New chat", message_count: 0, updated_at: "2026-02-01T00:00:00Z" });
     if (!savedThreads.some((thread) => thread.id === activeChatThreadId)) activeChatThreadId = savedThreads[0].id;
     savedChatHistory = [];
-    data = { ok: true, active_id: activeChatThreadId, threads: threadList(), messages: [] };
+    data = { ok: true, active_id: activeChatThreadId, threads: threadList(), messages: [], trash: { id: "trash-chat", kind: "chat" } };
+  } else if (url === "/api/chat/threads/replace") {
+    chatReplacePosts.push(body);
+    const messages = Array.isArray(body && body.messages) ? body.messages : [];
+    savedChatHistory = messages.slice();
+    const active = savedThreads.find((thread) => thread.id === activeChatThreadId);
+    if (active) active.message_count = messages.length;
+    data = { ok: true, active_id: activeChatThreadId, threads: threadList(), messages: messages.slice(), memory: {
+      messages: messages.length, chars: messages.reduce((sum, item) => sum + String(item.content || "").length, 0), max_messages: 20, max_chars: 4000, percent: Math.round(messages.length / 20 * 100),
+    } };
+  } else if (url === "/api/trash" && method === "GET") {
+    data = JSON.parse(JSON.stringify(trashData));
+  } else if (url === "/api/trash/restore") {
+    trashRestorePosts.push(body);
+    const restoredItem = (trashData.items || []).find((item) => item.id === String(body && body.id)) || {};
+    data = { ok: true, restored: String(body && body.id), kind: restoredItem.kind || "note" };
+  } else if (url === "/api/system/readiness") {
+    readinessCalls.push(true);
+    data = { ok: true, status: "ready", ready: true, counts: { pass: 1, warn: 0, fail: 0 }, checks: [{ id: "limits", label: "Working limits", status: "pass", detail: "Limits are saved." }] };
+  } else if (url === "/api/privacy") {
+    privacyCalls.push(true);
+    data = { ok: true, total_bytes: 2048, total_files: 2, areas: [{ key: "state", label: "Command Center state", path: ".offgrid/command-center", files: 2, bytes: 2048, note: "Small state" }], privacy: ["No telemetry."] };
+  } else if (url === "/api/field-mode/packet") {
+    fieldPacketPosts.push(body);
+    data = { ok: true, title: (body && body.title) || "OffGrid field packet", counts: { cards: 1, checklists: 0, notes: 0, manuals: 0, sections: 1 }, sections: [{ kind: "card", id: "water", title: "Water", text: "BOIL WATER FIRST" }], html: "<!doctype html><html><body><h1>Packet</h1></body></html>", markdown: "# Packet", text: "Packet" };
+  } else if (url === "/api/backup/status") {
+    data = { ok: true, status: "current", changed: false, last_backup_at: "2026-01-01T00:00:00Z", diff: { added: [], modified: [], removed: [], total_changes: 0 } };
+  } else if (url === "/api/backup/verify") {
+    backupVerifyPosts.push(body);
+    data = { ok: true, verification: { ok: true, verified: true, files: 2, bytes: 100, message: "Backup verified." } };
+  } else if (url.startsWith("/api/coding/git")) {
+    gitCalls += 1;
+    data = { ok: true, is_repo: true, branch: "main", clean: false, status: [{ path: "app.py", index: "M", working: " " }], commits: [{ hash: "abc1234", date: "2026-01-01", subject: "Initial commit" }], diff_stat: "1 file changed" };
   } else if (url.startsWith("/api/search?")) {
     searchCalls.push(url);
     data = { ok: true, groups: {
@@ -538,7 +579,11 @@ const fetch = async (url, options = {}) => {
     data = { ok: true, path: "notes/new.md", title: body && body.title };
   } else if (url === "/api/library/notes/update") {
     libraryNoteUpdates.push(body);
-    data = { ok: true, path: body && body.path, title: body && body.title };
+    if (noteConflict) {
+      data = { ok: false, error: "the note changed since it was opened; reload it before saving" };
+      return { ok: false, status: 409, headers: { get: () => "application/json" }, json: async () => data, text: async () => JSON.stringify(data) };
+    }
+    data = { ok: true, path: body && body.path, title: body && body.title, version: "v2" };
   } else if (url === "/api/library/notes/delete") {
     libraryNoteDeletes.push(body);
     data = { ok: true, path: body && body.path };
@@ -553,7 +598,7 @@ const fetch = async (url, options = {}) => {
         text: async () => JSON.stringify(data),
       };
     }
-    data = { ok: true, note: { path: body && body.path, title: "Water note", text: "Boil water before drinking." }, text: "Boil water before drinking." };
+    data = { ok: true, note: { path: body && body.path, title: "Water note", text: "Boil water before drinking.", version: "v1", tags: ["water", "tools"] }, text: "Boil water before drinking." };
   } else if (url === "/api/library/read") {
     data = { ok: true, path: body && body.path, text: "---\ntitle: Water note\n---\n\n# Water note\n\nBoil water before drinking.\n" };
   } else if (url === "/api/library/manuals/import-batch") {
@@ -932,6 +977,7 @@ assert.equal(chatPosts[0].messages[chatPosts[0].messages.length - 1].content, "H
 await trigger(clearButton, "click");
 assert.equal(chatClearCalls.length, 1);
 assert.match(document.getElementById("home-chat-error").textContent, /Wait for the current reply/);
+assert.equal(document.getElementById("home-chat-stop").hidden, false);
 assert.equal(document.getElementById("chat-messages").children.length, 1);
 await trigger(navLearn, "click");
 await trigger(document.getElementById("learn-delete"), "click");
@@ -946,6 +992,25 @@ assert.equal(document.getElementById("home-chat-error").textContent, "");
 assert.equal(document.getElementById("chat-messages").children.length, 2);
 assert.match(chatText(document.getElementById("chat-messages"))[1], /Held reply/);
 assert.equal(document.getElementById("home-chat-send").disabled, false);
+assert.equal(document.getElementById("home-chat-stop").hidden, true);
+assert.match(document.getElementById("chat-memory-label").textContent, /2 of 20 messages/);
+const retryBefore = chatPosts.length;
+await trigger(document.getElementById("home-chat-retry"), "click");
+await settle(10);
+assert.equal(chatPosts.length, retryBefore + 1);
+assert.equal(chatPosts[chatPosts.length - 1].save_history, false);
+assert.equal(chatPosts[chatPosts.length - 1].messages[chatPosts[chatPosts.length - 1].messages.length - 1].content, "Hello while busy");
+assert.equal(chatReplacePosts.length, 1);
+assert.equal(chatReplacePosts[0].messages[chatReplacePosts[0].messages.length - 1].content, "Held reply");
+promptReply = "Edited question";
+const editBefore = chatPosts.length;
+await trigger(document.getElementById("home-chat-edit-last"), "click");
+await settle(10);
+assert.equal(chatPosts.length, editBefore + 1);
+assert.equal(chatPosts[chatPosts.length - 1].messages[chatPosts[chatPosts.length - 1].messages.length - 1].content, "Edited question");
+assert.equal(chatReplacePosts.length, 2);
+promptReply = null;
+assert.equal(document.getElementById("home-chat-retry").disabled, false);
 
 await trigger(clearButton, "click");
 assert.equal(chatClearCalls.length, 2);
@@ -1001,6 +1066,23 @@ const printsBefore = printCalls;
 await trigger(document.getElementById("field-print"), "click");
 assert.equal(printCalls, printsBefore + 1);
 assert.ok(textOf(document.getElementById("field-print-area")).includes("FIRST AID"));
+document.getElementById("field-packet-title").value = "Field kit";
+await trigger(document.getElementById("field-packet-build"), "click");
+await settle(12);
+assert.equal(fieldPacketPosts.length, 1);
+assert.equal(fieldPacketPosts[0].title, "Field kit");
+assert.equal(fieldPacketPosts[0].cards.length, 4);
+assert.equal(fieldPacketPosts[0].checklists.length, 2);
+assert.equal(document.getElementById("field-packet-print").disabled, false);
+assert.equal(document.getElementById("field-packet-download").disabled, false);
+assert.ok(textOf(document.getElementById("field-print-area")).includes("BOIL WATER FIRST"));
+const packetPrints = printCalls;
+await trigger(document.getElementById("field-packet-print"), "click");
+assert.equal(printCalls, packetPrints + 1);
+const packetDownloads = downloads.length;
+await trigger(document.getElementById("field-packet-download"), "click");
+assert.ok(downloads.length > packetDownloads);
+assert.match(downloads[downloads.length - 1], /^Field-kit\.html$/);
 fieldModeFails = true;
 await trigger(document.getElementById("field-refresh"), "click");
 assert.equal(document.getElementById("field-voice-status").textContent, "Not available");
@@ -1066,10 +1148,46 @@ await trigger(noteForm, "submit", { target: noteForm });
 assert.equal(libraryNoteUpdates.length, 1);
 assert.equal(libraryNoteUpdates[0].title, "Water note edited");
 assert.deepEqual(libraryNoteUpdates[0].tags, ["water", "tools"]);
+assert.equal(libraryNoteUpdates[0].expected_version, "v1");
 const deleteNote = findButton(notesBox, "Delete");
 assert.ok(deleteNote);
 await trigger(deleteNote, "click");
 assert.equal(libraryNoteDeletes[0].path, "notes/water.md");
+const conflictEdit = findButton(notesBox, "Edit");
+assert.ok(conflictEdit);
+await trigger(conflictEdit, "click");
+noteConflict = true;
+document.getElementById("library-note-title").value = "Conflict edit";
+await trigger(noteForm, "submit", { target: noteForm });
+assert.equal(document.getElementById("library-note-conflict").hidden, false);
+assert.match(document.getElementById("library-note-conflict").textContent, /changed since you opened/i);
+assert.equal(document.getElementById("library-note-conflict-actions").hidden, false);
+noteConflict = false;
+await trigger(document.getElementById("library-note-cancel"), "click");
+assert.equal(document.getElementById("library-note-conflict").hidden, true);
+trashData.items = [{ id: "trash-note-1", kind: "note", title: "Water note", detail: "deleted note", deleted_at: "2026-01-01T00:00:00Z" }];
+trashData.count = 1;
+await trigger(document.getElementById("trash-refresh"), "click");
+await settle(8);
+assert.ok(textOf(document.getElementById("trash-list")).includes("Water note"));
+const restoreTrash = findButton(document.getElementById("trash-list"), "Restore");
+assert.ok(restoreTrash);
+await trigger(restoreTrash, "click");
+await settle(8);
+assert.equal(trashRestorePosts.length, 1);
+assert.equal(trashRestorePosts[0].id, "trash-note-1");
+trashData.items = [{ id: "trash-chat-1", kind: "chat", title: "Saved chat", detail: "1 message", deleted_at: "2026-01-01T00:00:00Z" }];
+savedChatHistory = [{ role: "user", content: "Restored chat question" }];
+await trigger(document.getElementById("trash-refresh"), "click");
+await settle(8);
+const restoreChat = findButton(document.getElementById("trash-list"), "Restore");
+assert.ok(restoreChat);
+await trigger(restoreChat, "click");
+await settle(10);
+assert.equal(trashRestorePosts.length, 2);
+assert.equal(trashRestorePosts[1].id, "trash-chat-1");
+assert.ok(textOf(document.getElementById("chat-messages")).includes("Restored chat question"));
+assert.match(document.getElementById("chat-memory-label").textContent, /1 of 20 messages/);
 const batchForm = document.getElementById("library-manual-batch-form");
 document.getElementById("library-manual-batch-paths").value = "C:\\manuals\\one.pdf\nC:\\manuals\\folder";
 await trigger(batchForm, "submit", { target: batchForm });
@@ -1080,6 +1198,10 @@ assert.ok(document.getElementById("library-manual-batch-note").textContent.inclu
 await trigger(navCoding, "click");
 await settle(25);
 assert.equal(window.location.hash, "#coding");
+assert.ok(gitCalls >= 1);
+assert.match(document.getElementById("coding-git-summary").textContent, /main/);
+assert.ok(textOf(document.getElementById("coding-git-status")).includes("app.py"));
+assert.ok(textOf(document.getElementById("coding-git-commits")).includes("Initial commit"));
 const fileBox = document.getElementById("coding-file-list");
 assert.equal(fileBox.children.length, 2);
 await trigger(fileBox.children[0], "click");
@@ -1110,6 +1232,20 @@ assert.match(downloads[downloads.length - 1], /^offgrid-workbench-/);
 await trigger(navSystem, "click");
 await settle(40);
 assert.equal(window.location.hash, "#system");
+assert.match(document.getElementById("backup-status-line").textContent, /Changes since last backup: none/);
+await trigger(document.getElementById("system-readiness-run"), "click");
+assert.equal(readinessCalls.length, 1);
+assert.ok(textOf(document.getElementById("system-readiness-list")).includes("Limits are saved."));
+assert.match(document.getElementById("system-readiness-note").textContent, /Ready/);
+await trigger(document.getElementById("privacy-refresh"), "click");
+assert.equal(privacyCalls.length, 1);
+assert.ok(textOf(document.getElementById("privacy-areas")).includes("Command Center state"));
+assert.ok(textOf(document.getElementById("privacy-notes")).includes("No telemetry."));
+document.getElementById("backup-path").value = "C:/backups/test.ogcb";
+document.getElementById("backup-passphrase").value = "test passphrase value";
+await trigger(document.getElementById("backup-verify"), "click");
+assert.equal(backupVerifyPosts.length, 1);
+assert.ok(textOf(document.getElementById("backup-result")).includes("Backup verified."));
 const housekeeping = document.getElementById("model-housekeeping");
 assert.ok(textOf(housekeeping).includes("Small model"));
 assert.ok(textOf(housekeeping).includes("500 MB"));
