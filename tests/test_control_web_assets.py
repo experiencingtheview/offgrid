@@ -490,6 +490,36 @@ class ChatHomeAndGameAssetTests(unittest.TestCase):
         ):
             self.assertIn(selector, self.css)
 
+    def test_next_game_practice_and_chat_history_are_wired(self):
+        for marker in (
+            'id="home-next-game-card"',
+            'id="home-next-game-title"',
+            'id="home-next-game-reason"',
+            'id="home-next-game-template"',
+            'id="home-next-game-games"',
+            'id="home-start-game"',
+            'id="home-practice-weak"',
+            'id="learn-practice-weak"',
+        ):
+            self.assertIn(marker, self.index)
+        for function_name in (
+            "renderHomeRecommendation",
+            "startRecommendedGame",
+            "practiceWeakGames",
+            "clearSavedChat",
+            "loadChatHistory",
+        ):
+            self.assertIn(f"const {function_name}", self.script)
+        for endpoint in ("/api/chat/history", "/api/chat/clear", "/api/learning/practice"):
+            self.assertIn(endpoint, self.script)
+        self.assertIn("opts.gameTemplate", self.script)
+        self.assertIn("correct_games", self.script)
+        self.assertIn("wrong_games", self.script)
+        for text in ('"Matched "', '"Sorted "', '"Steps chosen: "'):
+            self.assertIn(text, self.script)
+        for selector in (".next-game-box", ".next-game-meta", ".game-progress"):
+            self.assertIn(selector, self.css)
+
 
 if __name__ == "__main__":
     unittest.main()

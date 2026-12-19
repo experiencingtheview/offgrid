@@ -17,8 +17,10 @@ import json
 import math
 import re
 import socket
+import threading
 import time
 import urllib.parse
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
@@ -95,6 +97,9 @@ MAX_BODY = 1_000_000
 MAX_PROMPT_CHARS = 8_000
 MAX_MESSAGES = 30
 MAX_TEXT_CHARS = 8_000
+CHAT_HISTORY_FILENAME = "chat_history.json"
+MAX_CHAT_HISTORY_MESSAGES = 20
+MAX_CHAT_HISTORY_CHARS = 4_000
 WEB_CONTENT_TYPES = {
     ".html": "text/html; charset=utf-8",
     ".css": "text/css; charset=utf-8",
@@ -116,6 +121,7 @@ ALLOWED_POST_PATHS = frozenset(
         "/api/model/chat",
         "/api/model/proof",
         "/api/model/peer-settings",
+        "/api/chat/clear",
         "/api/system/field-pack/preview",
         "/api/system/field-pack/install",
         "/api/learning/profile",
@@ -123,6 +129,7 @@ ALLOWED_POST_PATHS = frozenset(
         "/api/learning/order",
         "/api/learning/project",
         "/api/learning/start",
+        "/api/learning/practice",
         "/api/learning/answer",
         "/api/learning/reset",
         "/api/learning/delete",
@@ -176,6 +183,7 @@ ALLOWED_GET_PATHS = frozenset(
         "/api/model",
         "/api/model/proof",
         "/api/model/peers",
+        "/api/chat/history",
         "/api/learning",
         "/api/learning/progress",
         "/api/learning/export",
@@ -873,6 +881,8 @@ class ControlCenterApp:
         self._heavy_job_pause_causes: List[str] = []
         self._security_actions_instance: Optional[Any] = None
         self._last_chat_source: Optional[Dict[str, Any]] = None
+        self._chat_history_lock = threading.Lock()
+        self._chat_history_generation = 0
 
     # ------------------------------------------------------------------
     # helpers
@@ -1406,18 +1416,23 @@ class ControlCenterApp:
         out["ok"] = True
         return out
 
+    def _attach_due_reviews(self, progress: Any) -> None:
+        if not isinstance(progress, dict):
+            return
+        try:
+            due = self.learning.due_reviews()
+        except Exception:  # noqa: BLE001 - due reviews are optional metadata
+            return
+        if isinstance(due, list):
+            progress["due_reviews"] = due
+            progress["due_count"] = len(due)
+
     def _learning_progress(self) -> Dict[str, Any]:
         progress = self.learning.progress()
         if not isinstance(progress, dict):
             progress = {}
         progress = copy.deepcopy(progress)
-        try:
-            due = self.learning.due_reviews()
-            if isinstance(due, list):
-                progress["due_reviews"] = due
-                progress["due_count"] = len(due)
-        except Exception:  # noqa: BLE001 - due reviews are optional metadata
-            pass
+        self._attach_due_reviews(progress)
         return progress
 
     def _public_profile(
@@ -1676,6 +1691,7 @@ class ControlCenterApp:
             personality = self.learning.personality()
         except Exception:  # noqa: BLE001
             personality = {}
+        recommendation = self._learning_recommendation()
         return {
             "ok": True,
             "profile": profile,
@@ -1699,6 +1715,7 @@ class ControlCenterApp:
             "personality": copy.deepcopy(personality)
             if isinstance(personality, dict)
             else {},
+            "recommendation": recommendation,
         }
 
     def _onboarding_payload(self) -> Dict[str, Any]:
@@ -1759,6 +1776,8 @@ class ControlCenterApp:
                 return 200, {"ok": True, "fit_card": summary, "card": card}
             if route == "/api/model/peers":
                 return 200, self._peer_status_payload()
+            if route == "/api/chat/history":
+                return 200, self._chat_history_payload()
             if route == "/api/learning":
                 return 200, self._learning_payload()
             if route == "/api/learning/progress":
@@ -1769,6 +1788,7 @@ class ControlCenterApp:
                 if not isinstance(data, dict):
                     data = {}
                 out = copy.deepcopy(data)
+                out["chat_history"] = self._chat_history_payload()["messages"]
                 out["ok"] = True
                 return 200, out
             if route == "/api/security":
@@ -1967,6 +1987,7 @@ class ControlCenterApp:
             "/api/model/chat": self._post_model_chat,
             "/api/model/proof": self._post_model_proof,
             "/api/model/peer-settings": self._post_model_peer_settings,
+            "/api/chat/clear": self._post_chat_clear,
             "/api/system/field-pack/preview": self._post_field_pack_preview,
             "/api/system/field-pack/install": self._post_field_pack_install,
             "/api/learning/profile": self._post_learning_profile,
@@ -1974,6 +1995,7 @@ class ControlCenterApp:
             "/api/learning/order": self._post_learning_order,
             "/api/learning/project": self._post_learning_project,
             "/api/learning/start": self._post_learning_start,
+            "/api/learning/practice": self._post_learning_practice,
             "/api/learning/answer": self._post_learning_answer,
             "/api/learning/reset": self._post_learning_reset,
             "/api/learning/delete": self._post_learning_delete,
@@ -2197,10 +2219,12 @@ class ControlCenterApp:
         return self._runtime_status_safe()
 
     def _messages_from_chat_body(self, body: Dict[str, Any]) -> List[Message]:
-        allowed = {"prompt", "messages"}
+        allowed = {"prompt", "messages", "save_history"}
         unknown = sorted(set(body) - allowed)
         if unknown:
             raise RequestError("unknown chat field: " + ", ".join(unknown))
+        if "save_history" in body and not isinstance(body.get("save_history"), bool):
+            raise RequestError("save_history must be true or false")
         raw_messages = body.get("messages")
         prompt = body.get("prompt")
         if raw_messages is not None:
@@ -2232,6 +2256,154 @@ class ControlCenterApp:
             return [Message(role="user", content=prompt.strip())]
         raise RequestError("a prompt or messages list is required")
 
+    # -- local chat history ---------------------------------------------
+    def _chat_history_path(self) -> Path:
+        return self.root / ".offgrid" / "command-center" / CHAT_HISTORY_FILENAME
+
+    def _chat_timestamp(self) -> str:
+        try:
+            seconds = float(self.clock())
+        except Exception:  # noqa: BLE001 - an odd clock must not break chat history
+            seconds = time.time()
+        try:
+            return datetime.fromtimestamp(seconds, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        except (OverflowError, OSError, ValueError):
+            return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def _chat_history_unsafe(self) -> bool:
+        path = self._chat_history_path()
+        for guard in (self.root / ".offgrid", path.parent):
+            try:
+                if is_link_like(guard):
+                    return True
+                if guard.exists() and not guard.is_dir():
+                    return True
+            except OSError:
+                return True
+        try:
+            if is_link_like(path) or path.is_dir():
+                return True
+        except OSError:
+            return True
+        return False
+
+    @staticmethod
+    def _clean_chat_history_message(raw: Any) -> Optional[Dict[str, str]]:
+        if not isinstance(raw, Mapping):
+            return None
+        role = str(raw.get("role") or "").strip().lower()
+        if role not in ("user", "assistant"):
+            return None
+        content = raw.get("content")
+        if not isinstance(content, str):
+            return None
+        text = "".join(ch if (ord(ch) >= 32 or ch in "\n\t") else " " for ch in content).strip()
+        if not text:
+            return None
+        try:
+            text = redact_secrets(text, MAX_CHAT_HISTORY_CHARS).strip()
+        except Exception:  # noqa: BLE001 - fall back to bounded plain text
+            text = re.sub(r"\s+", " ", text).strip()[:MAX_CHAT_HISTORY_CHARS]
+        if not text:
+            return None
+        raw_at = raw.get("at")
+        stamp = "".join(ch for ch in str(raw_at or "") if 32 <= ord(ch) < 127)[:40]
+        return {"role": role, "content": text, "at": stamp}
+
+    def _clean_chat_history(self, raw: Any) -> List[Dict[str, str]]:
+        entries = raw.get("messages") if isinstance(raw, Mapping) else raw
+        if not isinstance(entries, list):
+            return []
+        cleaned: List[Dict[str, str]] = []
+        for item in entries[-(MAX_CHAT_HISTORY_MESSAGES * 2) :]:
+            message = self._clean_chat_history_message(item)
+            if message:
+                if not message["at"]:
+                    message["at"] = self._chat_timestamp()
+                cleaned.append(message)
+        return cleaned[-MAX_CHAT_HISTORY_MESSAGES:]
+
+    def _load_chat_history(self) -> List[Dict[str, str]]:
+        if self._chat_history_unsafe():
+            return []
+        path = self._chat_history_path()
+        try:
+            if not path.is_file():
+                return []
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, UnicodeError):
+            return []
+        return self._clean_chat_history(raw)
+
+    def _save_chat_history(self, messages: Sequence[Mapping[str, Any]]) -> None:
+        if self._chat_history_unsafe():
+            raise RequestError("the chat history file must be a regular local file")
+        cleaned = self._clean_chat_history(list(messages))
+        path = self._chat_history_path()
+        write_private_text(
+            path,
+            json.dumps(cleaned, ensure_ascii=False, indent=2) + "\n",
+        )
+        harden_file(path)
+
+    def _append_chat_history(
+        self,
+        user_text: str,
+        assistant_text: str,
+        expected_generation: Optional[int] = None,
+    ) -> None:
+        stamp = self._chat_timestamp()
+        user = self._clean_chat_history_message({"role": "user", "content": user_text, "at": stamp})
+        assistant = self._clean_chat_history_message(
+            {"role": "assistant", "content": assistant_text, "at": stamp}
+        )
+        if not user or not assistant:
+            return
+        with self._chat_history_lock:
+            if (
+                expected_generation is not None
+                and expected_generation != self._chat_history_generation
+            ):
+                return
+            current = self._load_chat_history()
+            current.extend([user, assistant])
+            self._save_chat_history(current)
+
+    def _chat_history_payload(self) -> Dict[str, Any]:
+        with self._chat_history_lock:
+            messages = self._load_chat_history()
+        return {"ok": True, "messages": messages}
+
+    def _clear_chat_history(self) -> int:
+        with self._chat_history_lock:
+            if self._chat_history_unsafe():
+                raise RequestError("the chat history file must be a regular local file")
+            self._chat_history_generation += 1
+            current = self._load_chat_history()
+            path = self._chat_history_path()
+            try:
+                if path.is_file():
+                    path.unlink()
+            except OSError as exc:
+                raise RequestError("the chat history could not be cleared") from exc
+        return len(current)
+
+    def _post_chat_clear(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        unknown = sorted(set(body))
+        if unknown:
+            raise RequestError("unknown chat clear field: " + ", ".join(unknown))
+        return 200, {"ok": True, "cleared": self._clear_chat_history()}
+
+    def _learning_recommendation(self) -> Dict[str, Any]:
+        builder = getattr(self.learning, "next_game", None)
+        if not callable(builder):
+            return {}
+        try:
+            value = builder()
+        except Exception:  # noqa: BLE001 - recommendation is optional
+            return {}
+        return copy.deepcopy(value) if isinstance(value, dict) else {}
+
     def _learning_personality(self) -> Dict[str, Any]:
         try:
             value = self.learning.personality()
@@ -2259,6 +2431,8 @@ class ControlCenterApp:
         paused = self._check_heavy_job()
         if paused:
             return paused
+        with self._chat_history_lock:
+            history_generation = self._chat_history_generation
         provider: Any = None
         try:
             provider = self._prepare_chat_provider()
@@ -2271,6 +2445,21 @@ class ControlCenterApp:
                 message = "the local model could not answer"
             return self._error(503, message)
         text = _extract_reply_text(result).strip()
+        try:
+            last_user = next(
+                (
+                    item.content
+                    for item in reversed(messages)
+                    if isinstance(item, Message) and item.role == "user"
+                ),
+                "",
+            )
+            if body.get("save_history") is True and last_user and text:
+                self._append_chat_history(
+                    last_user, text, expected_generation=history_generation
+                )
+        except Exception:  # noqa: BLE001 - chat still works if history cannot be saved
+            pass
         routing = self._remember_chat_source(provider)
         response: Dict[str, Any] = {"ok": True, "content": text}
         if routing:
@@ -2280,6 +2469,12 @@ class ControlCenterApp:
         response["runtime"] = self._runtime_status_safe()
         personality = self._learning_personality()
         if personality:
+            def _safe_count(key: str) -> int:
+                try:
+                    return max(0, int(personality.get(key) or 0))
+                except (TypeError, ValueError):
+                    return 0
+
             response["personality"] = {
                 "name": personality.get("name") or "OffGrid Guide",
                 "voice": personality.get("voice") or "",
@@ -2287,6 +2482,8 @@ class ControlCenterApp:
                 "experience": personality.get("experience") or "beginner",
                 "preferred_games": list(personality.get("preferred_games") or []),
                 "traits": list(personality.get("traits") or []),
+                "correct_games": _safe_count("correct_games"),
+                "wrong_games": _safe_count("wrong_games"),
             }
         return 200, response
 
@@ -2579,20 +2776,32 @@ class ControlCenterApp:
         if provider is not None:
             self._remember_chat_source(provider)
         if isinstance(session, dict):
-            if isinstance(session.get("progress"), dict):
-                progress = session["progress"]
-                try:
-                    due = self.learning.due_reviews()
-                    if isinstance(due, list):
-                        progress["due_reviews"] = due
-                        progress["due_count"] = len(due)
-                except Exception:  # noqa: BLE001
-                    pass
+            self._attach_due_reviews(session.get("progress"))
             if ai_note:
                 session["ai_note"] = ai_note
                 note = str(session.get("generation_note") or "").strip()
                 session["generation_note"] = (note + " " if note else "") + ai_note
             out = {"ok": True, **session}
+            return 200, out
+        return 200, {"ok": True, "lesson": session}
+
+    def _post_learning_practice(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"limit"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown practice field: " + ", ".join(unknown))
+        limit = body.get("limit", 4)
+        if isinstance(limit, bool) or not isinstance(limit, int):
+            raise RequestError("limit must be a whole number between 2 and 6")
+        if limit < 2 or limit > 6:
+            raise RequestError("limit must be between 2 and 6")
+        starter = getattr(self.learning, "start_practice_session", None)
+        if not callable(starter):
+            return self._error(503, "practice games are not available yet")
+        session = starter(limit=limit)
+        if isinstance(session, dict):
+            out = {"ok": True, **copy.deepcopy(session)}
+            self._attach_due_reviews(out.get("progress"))
             return 200, out
         return 200, {"ok": True, "lesson": session}
 
@@ -2627,15 +2836,7 @@ class ControlCenterApp:
             return self._error(400, message)
         if isinstance(result, dict):
             result = copy.deepcopy(result)
-            progress = result.get("progress")
-            if isinstance(progress, dict):
-                try:
-                    due = self.learning.due_reviews()
-                    if isinstance(due, list):
-                        progress["due_reviews"] = due
-                        progress["due_count"] = len(due)
-                except Exception:  # noqa: BLE001
-                    pass
+            self._attach_due_reviews(result.get("progress"))
             out = {"ok": True, **result}
             return 200, out
         return 200, {"ok": True, "result": result}
@@ -2649,13 +2850,7 @@ class ControlCenterApp:
         progress = self.learning.reset_progress()
         if isinstance(progress, dict):
             progress = copy.deepcopy(progress)
-            try:
-                due = self.learning.due_reviews()
-                if isinstance(due, list):
-                    progress["due_reviews"] = due
-                    progress["due_count"] = len(due)
-            except Exception:  # noqa: BLE001
-                pass
+            self._attach_due_reviews(progress)
         return 200, {"ok": True, "progress": progress}
 
     def _post_learning_delete(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
@@ -2664,10 +2859,15 @@ class ControlCenterApp:
         unknown = sorted(set(body) - {"confirm"})
         if unknown:
             raise RequestError("unknown delete field: " + ", ".join(unknown))
+        if self._chat_history_unsafe():
+            raise RequestError("the chat history file must be a regular local file")
+        # Clear chat first so a failed unlink cannot leave deleted chat history behind.
+        chat_cleared = self._clear_chat_history()
         self.learning.delete_all(confirm=True)
         return 200, {
             "ok": True,
             "deleted": True,
+            "chat_history_cleared": chat_cleared,
             "profile": self.learning.profile(),
             "progress": self._learning_progress(),
         }

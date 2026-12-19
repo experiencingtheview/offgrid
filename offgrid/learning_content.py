@@ -90,6 +90,22 @@ GAME_TEMPLATES = (
         "games": ["sort", "build"],
         "experience": ["some", "confident"],
     },
+    {
+        "id": "review-remix",
+        "title": "Review remix",
+        "summary": "A quick mix of sorting and matching to refresh weak spots.",
+        "styles": ["mixed"],
+        "games": ["sort", "match"],
+        "experience": ["beginner", "some", "confident"],
+    },
+    {
+        "id": "mastery-forge",
+        "title": "Mastery forge",
+        "summary": "Build and sort harder sequences to prove a skill.",
+        "styles": ["mixed", "puzzle", "hands-on", "code"],
+        "games": ["build", "sort"],
+        "experience": ["some", "confident"],
+    },
 )
 
 GENERAL_SAFETY = (
@@ -1825,11 +1841,11 @@ def choose_game_template(
             elif template["id"] == "code-lab":
                 score -= 1.5
         elif experience == "confident":
-            if template["id"] in ("puzzle-path", "sort-sprint", "code-lab") and chosen_style in styles:
+            if template["id"] in ("puzzle-path", "sort-sprint", "code-lab", "mastery-forge") and chosen_style in styles:
                 score += 2.0
             elif template["id"] == "quick-match":
                 score -= 2.0
-        if level >= 4 and template["id"] in ("puzzle-path", "sort-sprint"):
+        if level >= 4 and template["id"] in ("puzzle-path", "sort-sprint", "mastery-forge"):
             score += 1.0
         # Least-played games come first so lessons keep some variety.
         played = 0.0

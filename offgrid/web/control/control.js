@@ -5,39 +5,39 @@
   const VIEW_META = {
     home: {
       title: "Chat",
-      subtitle: "Talk with your local OffGrid Guide. Your profile and games shape its voice."
+      subtitle: "Ask your local guide."
     },
     control: {
       title: "Control",
-      subtitle: "Local system overview and quick launch."
+      subtitle: "Local status and quick links."
     },
     learn: {
       title: "Learn",
-      subtitle: "Interactive missions that teach practical skills, chosen from your goals."
+      subtitle: "Short missions chosen from your goals."
     },
     field: {
       title: "Field",
-      subtitle: "Offline emergency cards, checklists, local read-aloud and field commands."
+      subtitle: "Emergency cards, checklists and read-aloud."
     },
     hub: {
       title: "Hub",
-      subtitle: "Local hub status, LAN peers, paired devices and guard events."
+      subtitle: "Peers, paired devices and guard events."
     },
     security: {
       title: "Security & Drones",
-      subtitle: "Local posture checks, incident notes and safe drone mission planning."
+      subtitle: "Checks, incident notes and drone planning."
     },
     library: {
       title: "Library",
-      subtitle: "Search offline references, read guides and save local notes."
+      subtitle: "Offline references, notes and manuals."
     },
     coding: {
       title: "Coding",
-      subtitle: "Workspace files and the local coding team."
+      subtitle: "Workspace files and local coding tasks."
     },
     system: {
       title: "System & Model",
-      subtitle: "Laptop limits and the embedded on-demand AI model."
+      subtitle: "Laptop limits and the embedded model."
     }
   };
 
@@ -74,6 +74,9 @@
     chatMessages: [],
     chatBusy: false,
     homePersonality: null,
+    recommendation: null,
+    practiceBusy: false,
+    startGameBusy: false,
     onboardingOrder: [],
     onboardingPopulated: false,
     loading: {},
@@ -561,7 +564,7 @@
     setText(
       "overview-learning-note",
       profile.preferences && Array.isArray(profile.preferences.goals) && profile.preferences.goals.length
-        ? "Goals: " + profile.preferences.goals.join(", ")
+        ? "Goals: " + profile.preferences.goals.map(goalLabel).join(", ")
         : "Interactive lessons built from your goals."
     );
     const securityOverall = security.overall || "check";
@@ -1777,23 +1780,30 @@
   const CHAT_SUGGESTIONS = [
     "What should I learn next?",
     "Explain my current project in simple steps.",
-    "Suggest a game that fits how I like to learn.",
-    "Help me make a safe plan for today."
+    "Suggest a game that fits how I like to learn."
   ];
+
+  const goalLabel = (goal) => {
+    const id = String(goal || "").trim();
+    return id.toLowerCase() === "offgrid_living" ? "off-grid living" : id.replace(/_/g, " ");
+  };
 
   const personalityStyleLabel = (style) => {
     const id = String(style || "mixed");
     return ({ mixed: "Mixed guide", story: "Story guide", puzzle: "Puzzle coach", "hands-on": "Hands-on coach", code: "Code mentor" })[id] || "OffGrid Guide";
   };
 
-  const renderHomeSuggestions = (plan) => {
+  const renderHomeSuggestions = (plan, recommendation) => {
     const box = byId("chat-suggestions");
     if (!box) return;
     clearNode(box);
     const prompts = CHAT_SUGGESTIONS.slice();
     const top = Array.isArray(plan) && plan.length ? plan[0] : null;
-    if (top && top.title) prompts.splice(1, 0, "Start a game lesson for " + String(top.title) + ".");
-    prompts.slice(0, 5).forEach((prompt) => {
+    const suggestionTopic = recommendation && recommendation.title ? recommendation : top;
+    if (suggestionTopic && suggestionTopic.title) {
+      prompts.splice(1, 0, "Start a game lesson for " + String(suggestionTopic.title) + ".");
+    }
+    prompts.slice(0, 3).forEach((prompt) => {
       box.appendChild(
         make("button", {
           type: "button",
@@ -1819,18 +1829,38 @@
     state.homePersonality = info;
     const style = String(info.style || "mixed");
     const experience = String(info.experience || "beginner");
-    const games = Array.isArray(info.preferred_games) ? info.preferred_games : [];
+    const correct = Number(info.correct_games || 0);
+    const missed = Number(info.wrong_games || 0);
     setText("chat-voice-chip", personalityStyleLabel(style));
-    setText(
-      "chat-personality-summary",
-      "Guide style: " + personalityStyleLabel(style) + " · " + experience + " path" +
-        (games.length ? " · favorite games: " + games.slice(0, 3).join(", ") : "")
-    );
+    let summary = personalityStyleLabel(style) + " · " + experience;
+    if (Number.isFinite(correct) && Number.isFinite(missed) && correct + missed > 0) {
+      summary += " · game results: " + correct + " correct, " + missed + " missed";
+    }
+    setText("chat-personality-summary", summary);
     const traits = Array.isArray(info.traits) ? info.traits : [];
     const detail = traits.length
       ? traits.join(". ") + "."
       : "Finish games and lessons to tailor the guide voice.";
     setText("chat-personality-detail", detail);
+  };
+
+  const renderHomeRecommendation = (recommendation) => {
+    const card = byId("home-next-game-card");
+    if (!card) return;
+    const rec = recommendation && typeof recommendation === "object" ? recommendation : null;
+    if (!rec || !rec.topic_id) {
+      state.recommendation = null;
+      card.hidden = true;
+      return;
+    }
+    state.recommendation = rec;
+    setText("home-next-game-title", String(rec.title || rec.topic_id || "Next game"));
+    setText("home-next-game-reason", String(rec.reason || "A short game lesson picked from your progress."));
+    const templateName = String(rec.template_title || rec.template_id || "").replace(/-/g, " ");
+    setText("home-next-game-template", templateName ? "Template: " + templateName : "");
+    const gameList = Array.isArray(rec.games) ? rec.games.map((game) => String(game)).filter(Boolean) : [];
+    setText("home-next-game-games", gameList.length ? "Games: " + gameList.join(", ") : "");
+    card.hidden = false;
   };
 
   const renderHomeChat = () => {
@@ -1877,13 +1907,14 @@
       const history = state.chatMessages.slice(-12).map((entry) => ({ role: entry.role, content: entry.content }));
       const data = await request("/api/model/chat", {
         method: "POST",
-        body: { messages: history },
+        body: { messages: history, save_history: true },
         timeout: 300000
       });
       const content = String((data && data.content) || "").trim() || "The local model returned an empty reply.";
       const source = chatSourceLabel((data && data.source) || (data && data.routing && data.routing.source));
       state.chatMessages.push({ role: "assistant", content, meta: source ? "Reply from " + source : "" });
       if (data && data.personality) renderHomePersonality(data.personality);
+      setError("home-chat-error", "");
       setText("home-chat-note", source ? "Reply from " + source + "." : "Reply from the local model.");
       renderHomeChat();
     } catch (error) {
@@ -1896,18 +1927,129 @@
     }
   };
 
+  const clearSavedChat = async () => {
+    if (state.chatBusy) {
+      setError("home-chat-error", "Wait for the current reply, then start a new chat.");
+      return;
+    }
+    state.chatMessages = [];
+    setError("home-chat-error", "");
+    setText("home-chat-note", "");
+    renderHomeChat();
+    try {
+      await request("/api/chat/clear", { method: "POST", body: {}, timeout: 30000 });
+    } catch (error) {
+      setText("home-chat-note", "Chat cleared here, but saved history could not be cleared.");
+    }
+  };
+
+  const loadChatHistory = async () => {
+    if (!state.chatMessages.length && !state.chatBusy) {
+      try {
+        const data = await request("/api/chat/history");
+        const raw = data && Array.isArray(data.messages) ? data.messages : [];
+        const saved = raw
+          .filter((entry) => entry && (entry.role === "user" || entry.role === "assistant") && String(entry.content || "").trim())
+          .slice(-20)
+          .map((entry) => ({
+            role: entry.role,
+            content: String(entry.content),
+            meta: entry.at ? formatTime(entry.at) : ""
+          }));
+        if (saved.length && !state.chatMessages.length && !state.chatBusy) {
+          state.chatMessages = saved;
+        }
+      } catch (ignored) {
+        /* The chat still works when saved history is not available. */
+      }
+    }
+    renderHomeChat();
+  };
+
+  const startRecommendedGame = async () => {
+    if (state.startGameBusy) return;
+    setError("lesson-error", "");
+    const rec = state.recommendation;
+    if (!rec || !rec.topic_id) {
+      toast("No next game yet. Pick a topic in Learn.", true);
+      return;
+    }
+    state.startGameBusy = true;
+    const startButton = byId("home-start-game");
+    setBusy(startButton, true, "Starting…", "Start game lesson");
+    try {
+      setActiveView("learn");
+      const templateSelect = byId("learn-game-template");
+      if (templateSelect && rec.template_id) {
+        const options = Array.from(templateSelect.options || []);
+        if (options.some((option) => String(option.value) === String(rec.template_id))) {
+          templateSelect.value = String(rec.template_id);
+        }
+      }
+      await startLesson(rec.topic_id, { gameTemplate: rec.template_id });
+      const errorNode = byId("lesson-error");
+      if (state.lesson && (!errorNode || errorNode.hidden)) loadLearning().catch(() => {});
+    } catch (error) {
+      const message = friendlyApiError(error, "The next game could not start.");
+      setError("lesson-error", message);
+      toast(message, true);
+    } finally {
+      state.startGameBusy = false;
+      setBusy(startButton, false, "Starting…", "Start game lesson");
+    }
+  };
+
+  const practiceWeakGames = async () => {
+    if (state.practiceBusy) return;
+    state.practiceBusy = true;
+    setError("lesson-error", "");
+    const homeButton = byId("home-practice-weak");
+    const learnButton = byId("learn-practice-weak");
+    setBusy(homeButton, true, "Building drill…", "Practice weak spots");
+    setBusy(learnButton, true, "Building drill…", "Practice weak games");
+    try {
+      const data = await request("/api/learning/practice", { method: "POST", body: {}, timeout: 300000 });
+      const session = extractSession(data);
+      if (!session) throw new Error("The practice drill returned no lesson.");
+      setActiveView("learn");
+      state.lesson = session.lesson;
+      state.stepIndex = 0;
+      state.advanceReady = null;
+      state.lessonComplete = false;
+      state.lastAnswer = null;
+      if (session.progress) updateLearnStats(progressFrom(session.progress));
+      renderLesson();
+      const card = document.querySelector(".lesson-card");
+      if (card && card.scrollIntoView) card.scrollIntoView({ behavior: "smooth", block: "start" });
+      loadLearning().catch(() => {});
+    } catch (error) {
+      const message = friendlyApiError(error, "The practice drill could not start.");
+      setError("lesson-error", message);
+      setActiveView("learn");
+      toast(message, true);
+    } finally {
+      state.practiceBusy = false;
+      setBusy(homeButton, false, "Building drill…", "Practice weak spots");
+      setBusy(learnButton, false, "Building drill…", "Practice weak games");
+    }
+  };
+
   const loadHome = async () => {
     setError("home-chat-error", "");
     let learning = null;
+    let recommendation = null;
     try {
       learning = await request("/api/learning");
       state.learning = learning || state.learning;
       if (learning && learning.personality) renderHomePersonality(learning.personality);
-      renderHomeSuggestions(learning && learning.plan ? learning.plan : []);
+      recommendation = learning && learning.recommendation ? learning.recommendation : null;
+      renderHomeRecommendation(recommendation);
+      renderHomeSuggestions(learning && learning.plan ? learning.plan : [], recommendation);
     } catch (ignored) {
+      renderHomeRecommendation(null);
       renderHomeSuggestions([]);
     }
-    renderHomeChat();
+    await loadChatHistory();
     try {
       const modelData = await request("/api/model");
       state.model = normalizeRuntime(modelData);
@@ -1921,19 +2063,22 @@
     const form = byId("home-chat-form");
     if (form) form.addEventListener("submit", sendHomeChat);
     const clear = byId("home-chat-clear");
-    if (clear) clear.addEventListener("click", () => {
-      state.chatMessages = [];
-      setError("home-chat-error", "");
-      setText("home-chat-note", "");
-      renderHomeChat();
-    });
+    if (clear) clear.addEventListener("click", clearSavedChat);
+    const startGame = byId("home-start-game");
+    if (startGame) startGame.addEventListener("click", startRecommendedGame);
+    const practiceHome = byId("home-practice-weak");
+    if (practiceHome) practiceHome.addEventListener("click", practiceWeakGames);
     const openLearn = byId("chat-open-learn");
     if (openLearn) openLearn.addEventListener("click", () => showView("learn"));
     const openGames = byId("chat-open-games");
     if (openGames) openGames.addEventListener("click", () => {
       showView("learn");
       const select = byId("learn-game-template");
-      if (select && select.focus) select.focus();
+      if (select) {
+        const holder = select.closest ? select.closest("details") : null;
+        if (holder) holder.open = true;
+        if (select.focus) select.focus();
+      }
     });
   };
 
@@ -1991,14 +2136,14 @@
         make("div", { className: "plan-top" }, [
           make("div", {}, [
             make("strong", { text: item.title || item.topic_id || "Topic" }),
-            make("div", { className: "plan-meta", text: [item.domain || "topic", "score " + (Number(item.score) || 0), "mastery " + Math.round(mastery * 100) + "%"].join(" · ") })
+            make("div", { className: "plan-meta", text: [item.domain || "topic", "mastery " + Math.round(mastery * 100) + "%"].join(" · ") })
           ]),
           make("span", { className: "badge " + (item.status === "review" || item.due ? "warn" : "info"), text: item.due ? "Review due" : (item.status || "ready") })
         ])
       );
       if (reasons.length) {
         const list = make("ul", { className: "reason-list" });
-        reasons.slice(0, 3).forEach((reason) => list.appendChild(make("li", { text: String(reason) })));
+        reasons.slice(0, 1).forEach((reason) => list.appendChild(make("li", { text: String(reason) })));
         itemNode.appendChild(list);
       }
       const track = make("div", { className: "mastery-track", "aria-hidden": "true" }, [
@@ -2158,7 +2303,7 @@
         ? prefs.custom_topics.map((item) => item.title || item).join(", ")
         : "";
     const summaryParts = [];
-    if (goals.length) summaryParts.push("Goals: " + goals.join(", "));
+    if (goals.length) summaryParts.push("Goals: " + goals.map(goalLabel).join(", "));
     if (selectedTopics.length) summaryParts.push("Starter topics: " + selectedTopics.length);
     if (custom) summaryParts.push("Your topics: " + custom);
     if (!summaryParts.length) summaryParts.push("Your path starts with safety and practical basics. Add topics any time.");
@@ -2169,8 +2314,8 @@
       const games = Array.isArray(info.personality.preferred_games) ? info.personality.preferred_games : [];
       setText(
         "learn-personality",
-        "Guide personality: " + personalityStyleLabel(info.personality.style) +
-          (games.length ? " · favorite games: " + games.slice(0, 3).join(", ") : "") +
+        personalityStyleLabel(info.personality.style) +
+          (games.length ? " · favorite: " + games.slice(0, 2).join(", ") : "") +
           (traits.length ? " · " + traits[0] : "")
       );
     }
@@ -2263,8 +2408,9 @@
     return steps;
   };
 
-  const startLesson = async (topicId) => {
+  const startLesson = async (topicId, options) => {
     setError("lesson-error", "");
+    const opts = options && typeof options === "object" ? options : {};
     const useAi = Boolean(byId("learn-use-ai") && byId("learn-use-ai").checked);
     const buttons = document.querySelectorAll("#learn-plan-list button");
     buttons.forEach((button) => { button.disabled = true; });
@@ -2273,7 +2419,8 @@
       const templateSelect = byId("learn-game-template");
       const startBody = { topic_id: topicId || null, use_ai: useAi };
       if (styleSelect && styleSelect.value) startBody.style = styleSelect.value;
-      if (templateSelect && templateSelect.value) startBody.game_template = templateSelect.value;
+      if (opts.gameTemplate) startBody.game_template = String(opts.gameTemplate);
+      else if (templateSelect && templateSelect.value) startBody.game_template = templateSelect.value;
       const data = await request("/api/learning/start", {
         method: "POST",
         body: startBody,
@@ -2285,13 +2432,16 @@
       state.stepIndex = 0;
       state.advanceReady = null;
       state.lessonComplete = false;
+      state.lastAnswer = null;
       if (session.progress) updateLearnStats(progressFrom(session.progress));
       renderLesson();
       const card = document.querySelector(".lesson-card");
       if (card && card.scrollIntoView) card.scrollIntoView({ behavior: "smooth", block: "start" });
     } catch (error) {
-      setError("lesson-error", friendlyApiError(error, "The lesson could not start."));
+      const message = friendlyApiError(error, "The lesson could not start.");
+      setError("lesson-error", message);
       showLessonEmpty();
+      toast(message, true);
     } finally {
       buttons.forEach((button) => { button.disabled = false; });
     }
@@ -2514,8 +2664,10 @@
       return;
     }
     const lefts = pairs.map((pair) => pair.left);
+    const matchedCount = lefts.filter((left) => Boolean(state.matchAssign[left])).length;
     const rightValues = shuffleGameItems(pairs.map((pair) => pair.right), String(checkpoint.prompt || "") + lefts.join("|"));
     container.appendChild(make("p", { className: "game-help", text: "Tap a clue on the left, then tap the answer that matches it on the right." }));
+    container.appendChild(make("p", { className: "game-progress", "aria-live": "polite", text: "Matched " + matchedCount + " of " + lefts.length }));
     const grid = make("div", { className: "match-grid" });
     const leftColumn = make("div", { className: "match-column" }, [make("h4", { text: "Clues" })]);
     lefts.forEach((left) => {
@@ -2591,7 +2743,9 @@
       container.appendChild(make("p", { className: "muted small", text: "This sorting game has no items yet." }));
       return;
     }
+    const sortedCount = options.filter((item) => Boolean(state.sortAssign[item])).length;
     container.appendChild(make("p", { className: "game-help", text: "Tap the best bucket for each item. Tap again to change your choice." }));
+    container.appendChild(make("p", { className: "game-progress", "aria-live": "polite", text: "Sorted " + sortedCount + " of " + options.length }));
     options.forEach((item) => {
       const selected = state.sortAssign[item] || "";
       const row = make("div", { className: "sort-row" }, [make("strong", { className: "sort-text", text: item })]);
@@ -2624,6 +2778,7 @@
     const options = Array.isArray(checkpoint.options) ? checkpoint.options.map((item) => String(item)) : [];
     const built = Array.isArray(state.buildCurrent) ? state.buildCurrent : [];
     container.appendChild(make("p", { className: "game-help", text: "Tap the right steps in order. Leave out risky shortcuts. Tap a chosen step to remove it." }));
+    container.appendChild(make("p", { className: "game-progress", "aria-live": "polite", text: "Steps chosen: " + built.length }));
     const sequence = make("div", { className: "build-sequence" });
     if (!built.length) {
       sequence.appendChild(make("p", { className: "empty-note", text: "Your build is empty. Pick the first safe step below." }));
@@ -2952,7 +3107,11 @@
   };
 
   const deleteLearning = async () => {
-    if (!window.confirm("Delete ALL learning data: profile, custom topics, progress and history? This cannot be undone.")) return;
+    if (state.chatBusy) {
+      setError("lesson-error", "Wait for the current chat reply, then delete learning data.");
+      return;
+    }
+    if (!window.confirm("Delete ALL learning data: profile, custom topics, progress, history and saved guide chat? This cannot be undone.")) return;
     if (!window.confirm("Are you sure? Choose OK to permanently delete local learning data.")) return;
     setError("lesson-error", "");
     try {
@@ -2960,6 +3119,8 @@
       state.lesson = null;
       state.lessonComplete = false;
       state.lastAnswer = null;
+      state.chatMessages = [];
+      renderHomeChat();
       setText("learn-data-note", "Learning data deleted.");
       showLessonEmpty();
       await loadLearning();
@@ -3047,6 +3208,8 @@
       const found = templates.find((tpl) => String(tpl.id) === String(projectTemplate.value));
       if (found) input.value = String(found.title || "");
     });
+    const practiceBtn = byId("learn-practice-weak");
+    if (practiceBtn) practiceBtn.addEventListener("click", practiceWeakGames);
     const refresh = byId("learn-refresh");
     if (refresh) refresh.addEventListener("click", () => loadLearning().catch((error) => toast(friendlyApiError(error, "Learning data could not load."), true)));
     const exportBtn = byId("learn-export");

@@ -1516,6 +1516,237 @@ class LibraryCodingHubRouteTests(TempAppCase):
         self.assertNotIn(pair_code, json.dumps(data))
 
 
+class ChatHistoryAndFollowupRouteTests(TempAppCase):
+    def _ready_chat(self) -> None:
+        status, data = _post(
+            self.app, "/api/model/provision", {"model_key": "0.5b", "allow_download": True}
+        )
+        self.assertEqual(status, 200, data)
+
+    def test_chat_history_saves_redacts_and_clears(self) -> None:
+        status, data = _get(self.app, "/api/chat/history")
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data, {"ok": True, "messages": []})
+        self._ready_chat()
+        # Model tests that do not opt in stay out of the saved Home chat history.
+        status, data = _post(self.app, "/api/model/chat", {"prompt": "system model test"})
+        self.assertEqual(status, 200, data)
+        status, data = _get(self.app, "/api/chat/history")
+        self.assertEqual(data["messages"], [])
+        status, data = _post(
+            self.app, "/api/model/chat", {"prompt": "bad flag", "save_history": "yes"}
+        )
+        self.assertEqual(status, 400, data)
+        status, data = _post(
+            self.app,
+            "/api/model/chat",
+            {"prompt": "hello sk-testsecret1234567890abcdef", "save_history": True},
+        )
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["content"], "local test reply")
+        self.assertIn("correct_games", data["personality"])
+        self.assertIn("wrong_games", data["personality"])
+        status, data = _post(
+            self.app,
+            "/api/model/chat",
+            {"messages": [{"role": "user", "content": "follow up"}], "save_history": True},
+        )
+        self.assertEqual(status, 200)
+        status, data = _get(self.app, "/api/chat/history")
+        self.assertEqual(status, 200, data)
+        messages = data["messages"]
+        self.assertEqual([item["role"] for item in messages], ["user", "assistant", "user", "assistant"])
+        self.assertNotIn("sk-testsecret", json.dumps(messages))
+        self.assertIn("[redacted]", messages[0]["content"])
+        self.assertEqual(messages[-1]["content"], "local test reply")
+        self.assertTrue(all(item["at"] for item in messages))
+        # Failed chat replies are not saved.
+        self.runtime.fail_start = True
+        status, data = _post(
+            self.app, "/api/model/chat", {"prompt": "will fail", "save_history": True}
+        )
+        self.assertEqual(status, 503)
+        self.assertFalse(data["ok"])
+        self.runtime.fail_start = False
+        status, data = _get(self.app, "/api/chat/history")
+        self.assertEqual(len(data["messages"]), 4)
+        status, data = _post(self.app, "/api/chat/clear", {})
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["cleared"], 4)
+        status, data = _get(self.app, "/api/chat/history")
+        self.assertEqual(data["messages"], [])
+        # A reply that started before the clear must not restore old history.
+        self.app._append_chat_history("late question", "late reply", expected_generation=0)
+        status, data = _get(self.app, "/api/chat/history")
+        self.assertEqual(data["messages"], [])
+        status, data = _post(self.app, "/api/chat/clear", {"confirm": True})
+        self.assertEqual(status, 400)
+        self.assertFalse(data["ok"])
+
+    def test_learning_export_and_delete_cover_saved_chat(self) -> None:
+        self._ready_chat()
+        status, data = _post(
+            self.app,
+            "/api/model/chat",
+            {"messages": [{"role": "user", "content": "save this chat"}], "save_history": True},
+        )
+        self.assertEqual(status, 200, data)
+        status, data = _get(self.app, "/api/learning/export")
+        self.assertEqual(status, 200, data)
+        self.assertEqual(len(data["chat_history"]), 2)
+        self.assertEqual(data["chat_history"][0]["content"], "save this chat")
+        status, data = _post(self.app, "/api/learning/delete", {"confirm": True})
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["chat_history_cleared"], 2)
+        status, data = _get(self.app, "/api/chat/history")
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["messages"], [])
+
+    def test_chat_history_is_bounded_and_tolerates_bad_files(self) -> None:
+        path = self.app.root / ".offgrid" / "command-center" / "chat_history.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        raw = [{"role": "system", "content": "hidden", "at": "x"}]
+        raw.extend(
+            {
+                "role": "user" if index % 2 == 0 else "assistant",
+                "content": f"m{index}",
+                "at": "2026-01-01T00:00:00Z",
+            }
+            for index in range(25)
+        )
+        path.write_text(json.dumps(raw), encoding="utf-8")
+        status, data = _get(self.app, "/api/chat/history")
+        self.assertEqual(status, 200, data)
+        messages = data["messages"]
+        self.assertEqual(len(messages), 20)
+        self.assertEqual(messages[0]["content"], "m5")
+        self.assertEqual(messages[-1]["content"], "m24")
+        self.assertTrue(all(item["role"] in ("user", "assistant") for item in messages))
+        self.assertNotIn("hidden", json.dumps(messages))
+        path.write_text("{broken json", encoding="utf-8")
+        status, data = _get(self.app, "/api/chat/history")
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["messages"], [])
+        for index in range(11):
+            self.app._append_chat_history(f"question {index}", f"reply {index}")
+        status, data = _get(self.app, "/api/chat/history")
+        self.assertEqual(len(data["messages"]), 20)
+        self.assertEqual(data["messages"][0]["content"], "question 1")
+        self.assertEqual(data["messages"][-1]["content"], "reply 10")
+
+    def test_unsafe_chat_history_path_blocks_clear_and_delete(self) -> None:
+        path = self.app.root / ".offgrid" / "command-center" / "chat_history.json"
+        path.mkdir(parents=True, exist_ok=True)
+        status, data = _get(self.app, "/api/chat/history")
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["messages"], [])
+        status, data = _post(self.app, "/api/chat/clear", {})
+        self.assertEqual(status, 400, data)
+        before = self.app.learning.export_data()
+        status, data = _post(self.app, "/api/learning/delete", {"confirm": True})
+        self.assertEqual(status, 400, data)
+        self.assertEqual(self.app.learning.export_data()["profile"], before["profile"])
+        # Chat still answers when saved history cannot be written.
+        self._ready_chat()
+        status, data = _post(
+            self.app, "/api/model/chat", {"prompt": "still works", "save_history": True}
+        )
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["content"], "local test reply")
+
+    def test_learning_payload_exposes_recommendation_and_tolerates_errors(self) -> None:
+        self.app.learning.next_game = lambda: {
+            "topic_id": "coding-first-steps",
+            "title": "Your first safe program",
+            "template_id": "quick-match",
+        }
+        status, data = _get(self.app, "/api/learning")
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["recommendation"]["topic_id"], "coding-first-steps")
+        self.assertEqual(data["recommendation"]["template_id"], "quick-match")
+
+        def broken() -> Any:
+            raise RuntimeError("recommendation failed")
+
+        self.app.learning.next_game = broken
+        status, data = _get(self.app, "/api/learning")
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["recommendation"], {})
+        self.app.learning.next_game = None
+        status, data = _get(self.app, "/api/learning")
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["recommendation"], {})
+
+    def test_real_learning_recommendation_and_practice_route(self) -> None:
+        status, data = _get(self.app, "/api/learning")
+        self.assertEqual(status, 200, data)
+        recommendation = data["recommendation"]
+        self.assertIsInstance(recommendation, dict)
+        self.assertTrue(recommendation["topic_id"])
+        self.assertTrue(recommendation["template_id"])
+        self.assertTrue(recommendation["reason"])
+        status, data = _post(self.app, "/api/learning/practice", {})
+        self.assertEqual(status, 200, data)
+        self.assertTrue(data["ok"])
+        self.assertTrue(data["practice"])
+        self.assertTrue(data["lesson_id"])
+        self.assertTrue(data["game_template"])
+        self.assertGreaterEqual(len(data["steps"]), 2)
+        types = {step["type"] for step in data["steps"]}
+        self.assertTrue(types & {"match", "sort", "build"})
+        self.assertIsInstance(data["progress"], dict)
+
+    def test_learning_practice_route_contract_and_validation(self) -> None:
+        calls: List[int] = []
+
+        def fake_practice(limit: int = 4) -> Dict[str, Any]:
+            calls.append(limit)
+            return {
+                "lesson_id": "lesson-practice",
+                "title": "Weak spot game drill",
+                "game_template": "review-remix",
+                "practice": True,
+                "steps": [{"type": "match", "prompt": "Match", "pairs": []}],
+                "final_challenge": {"type": "teach_back"},
+                "progress": {"xp": 0},
+            }
+
+        self.app.learning.start_practice_session = fake_practice
+        status, data = _post(self.app, "/api/learning/practice", {})
+        self.assertEqual(status, 200, data)
+        self.assertTrue(data["ok"])
+        self.assertEqual(calls, [4])
+        self.assertTrue(data["practice"])
+        self.assertEqual(data["lesson_id"], "lesson-practice")
+        status, data = _post(self.app, "/api/learning/practice", {"limit": 6})
+        self.assertEqual(status, 200, data)
+        self.assertEqual(calls[-1], 6)
+        for bad in (
+            {"limit": 1},
+            {"limit": 7},
+            {"limit": True},
+            {"limit": "4"},
+            {"limit": 4.0},
+            {"unknown": 1},
+        ):
+            with self.subTest(body=bad):
+                status, data = _post(self.app, "/api/learning/practice", bad)
+                self.assertEqual(status, 400, data)
+                self.assertFalse(data["ok"])
+
+        def failing(limit: int = 4) -> Dict[str, Any]:
+            raise LearningError("no topic is ready yet")
+
+        self.app.learning.start_practice_session = failing
+        status, data = _post(self.app, "/api/learning/practice", {})
+        self.assertEqual(status, 400, data)
+        self.assertIn("no topic is ready yet", data["error"])
+        self.app.learning.start_practice_session = None
+        status, data = _post(self.app, "/api/learning/practice", {})
+        self.assertEqual(status, 503, data)
+        self.assertFalse(data["ok"])
+
+
 class ChatAndGameTemplateRouteTests(TempAppCase):
     def test_learning_and_chat_use_adaptive_game_personality(self) -> None:
         status, data = _get(self.app, "/api/learning")

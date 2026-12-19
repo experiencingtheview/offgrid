@@ -144,6 +144,12 @@ const document = {
 const navField = makeElement("button");
 navField.className = "nav-button";
 navField.dataset.view = "field";
+const navHome = makeElement("button");
+navHome.className = "nav-button";
+navHome.dataset.view = "home";
+const navLearn = makeElement("button");
+navLearn.className = "nav-button";
+navLearn.dataset.view = "learn";
 
 const makeSelect = (id, values, selected) => {
   const select = makeElement("select", id);
@@ -229,6 +235,87 @@ const onboardingData = {
   learning: { topics: [] },
 };
 
+const learningData = {
+  ok: true,
+  profile: { goals: ["electrical"], style: "mixed", experience: "beginner", preferences: { session_minutes: 20 } },
+  progress: { xp: 20, level: 1, streak_days: 1, due_count: 0, topics: {} },
+  plan: [{ id: "electrical-safety", title: "Your first safe program", domain: "electrical", domain_name: "Electrical" }],
+  personality: {
+    style: "mixed",
+    experience: "beginner",
+    preferred_games: ["match"],
+    traits: ["Calm and clear"],
+    correct_games: 1,
+    wrong_games: 0,
+  },
+  recommendation: {
+    topic_id: "electrical-safety",
+    title: "Your first safe program",
+    reason: "Fits your goal: electrical.",
+    template_id: "review-remix",
+    template_title: "Review remix",
+    template_summary: "Refresh weak spots.",
+    games: ["sort", "match"],
+    minutes: 8,
+  },
+  game_templates: [{ id: "review-remix", title: "Review remix", summary: "Refresh weak spots." }],
+};
+let savedChatHistory = [
+  { role: "user", content: "Saved question", at: "2026-01-01T00:00:00Z" },
+  { role: "assistant", content: "Saved reply", at: "2026-01-01T01:00:00Z" },
+];
+const chatPosts = [];
+const chatClearCalls = [];
+const learningDeletePosts = [];
+const practicePosts = [];
+const startPosts = [];
+let chatHold = false;
+let chatReply = "local test reply";
+const chatReleases = [];
+const startedLesson = {
+  ok: true,
+  lesson_id: "lesson-start",
+  title: "Started game lesson",
+  game_template: "review-remix",
+  game_title: "Review remix",
+  source_kind: "offline-fallback",
+  domain: "electrical",
+  estimated_minutes: 6,
+  level: 1,
+  hook: "Start safe.",
+  story: "A short safe story.",
+  objectives: ["Check the power."],
+  safety: ["Keep water away."],
+  steps: [
+    { id: "step-1", type: "match", prompt: "Match the safe steps.", pairs: [{ left: "Check", right: "Power is off" }, { left: "Test", right: "Meter reads zero" }], xp: 10 },
+  ],
+  final_challenge: { id: "final", type: "teach_back", prompt: "Explain the safe check.", rubric: ["Clear"] },
+  reward: { xp: 30, badge: "Safe start" },
+  progress: { xp: 50, level: 1, streak_days: 1, due_count: 0, topics: {} },
+};
+const practiceLesson = {
+  ok: true,
+  lesson_id: "practice-test",
+  title: "Game drill: Your first safe program",
+  game_template: "practice-drill",
+  game_title: "Mixed game drill",
+  practice: true,
+  source_kind: "practice-drill",
+  domain: "electrical",
+  estimated_minutes: 6,
+  level: 1,
+  hook: "Warm up.",
+  story: "Quick games for safe habits.",
+  objectives: ["Match and sort."],
+  safety: ["Keep water away."],
+  steps: [
+    { id: "step-1", type: "match", prompt: "Match drill clues.", pairs: [{ left: "Check", right: "Power is off" }, { left: "Test", right: "Meter reads zero" }], xp: 10 },
+  ],
+  final_challenge: { id: "final", type: "teach_back", prompt: "Explain the safe check.", rubric: ["Clear"] },
+  reward: { xp: 40, badge: "Game drill" },
+  progress: { xp: 60, level: 1, streak_days: 1, due_count: 0, topics: {} },
+};
+
 const speechCalls = [];
 let speechHold = false;
 const speechReleases = [];
@@ -278,6 +365,37 @@ const fetch = async (url, options = {}) => {
       await new Promise((resolve) => speechReleases.push(resolve));
     }
     data = speechResponse;
+  } else if (url === "/api/learning") {
+    data = JSON.parse(JSON.stringify(learningData));
+  } else if (url === "/api/chat/history") {
+    data = { ok: true, messages: savedChatHistory.slice() };
+  } else if (url === "/api/chat/clear") {
+    chatClearCalls.push(body);
+    const cleared = savedChatHistory.length;
+    savedChatHistory = [];
+    data = { ok: true, cleared };
+  } else if (url === "/api/learning/start") {
+    startPosts.push(body);
+    data = JSON.parse(JSON.stringify(startedLesson));
+  } else if (url === "/api/learning/delete") {
+    learningDeletePosts.push(body);
+    const cleared = savedChatHistory.length;
+    savedChatHistory = [];
+    data = { ok: true, deleted: true, chat_history_cleared: cleared, profile: {}, progress: {} };
+  } else if (url === "/api/learning/practice") {
+    practicePosts.push(body);
+    data = JSON.parse(JSON.stringify(practiceLesson));
+  } else if (url === "/api/model/chat") {
+    chatPosts.push(body);
+    if (chatHold) {
+      await new Promise((resolve) => chatReleases.push(resolve));
+    }
+    data = {
+      ok: true,
+      content: chatReply,
+      source: "local test",
+      personality: { ...learningData.personality, correct_games: 2, wrong_games: 1 },
+    };
   }
   return {
     ok: true,
@@ -444,5 +562,88 @@ await settle(10);
 assert.equal(audioCreated, 0);
 assert.equal(document.getElementById("field-card-title").textContent, "Water");
 assert.equal(document.getElementById("field-speech-note").textContent, "Audio stopped.");
+
+// Home recommendation, saved chat, and weak-spot practice flows.
+await trigger(navHome, "click");
+const nextCard = document.getElementById("home-next-game-card");
+assert.equal(nextCard.hidden, false);
+assert.equal(document.getElementById("home-next-game-title").textContent, "Your first safe program");
+assert.equal(document.getElementById("home-next-game-reason").textContent, "Fits your goal: electrical.");
+assert.equal(document.getElementById("home-next-game-template").textContent, "Template: Review remix");
+assert.equal(document.getElementById("home-next-game-games").textContent, "Games: sort, match");
+assert.match(document.getElementById("chat-personality-summary").textContent, /game results: 1 correct, 0 missed/);
+const savedBox = document.getElementById("chat-messages");
+const chatText = (box) => box.children.map((node) => node.children.map((child) => child.textContent).join(" "));
+assert.equal(savedBox.children.length, 2);
+assert.match(chatText(savedBox)[0], /Saved question/);
+assert.match(chatText(savedBox)[1], /Saved reply/);
+assert.ok(savedBox.children[0].children.some((node) => node.className === "chat-meta" && node.textContent));
+
+const startButton = document.getElementById("home-start-game");
+await trigger(startButton, "click");
+assert.equal(startPosts.length, 1);
+assert.equal(startPosts[0].topic_id, "electrical-safety");
+assert.equal(startPosts[0].game_template, "review-remix");
+assert.equal(document.getElementById("lesson-title").textContent, "Started game lesson");
+assert.equal(document.getElementById("lesson-game").textContent, "Game: Review remix");
+assert.equal(document.getElementById("lesson-view").hidden, false);
+assert.equal(startButton.disabled, false);
+
+const practiceButton = document.getElementById("home-practice-weak");
+await trigger(practiceButton, "click");
+assert.equal(practicePosts.length, 1);
+assert.deepEqual(practicePosts[0], {});
+assert.equal(document.getElementById("lesson-title").textContent, "Game drill: Your first safe program");
+assert.equal(document.getElementById("lesson-game").textContent, "Game: Mixed game drill");
+assert.equal(document.getElementById("lesson-view").hidden, false);
+assert.equal(practiceButton.disabled, false);
+const progressLine = document.getElementById("lesson-input").children.find(
+  (node) => String(node.className || "").split(/\s+/).includes("game-progress")
+);
+assert.ok(progressLine);
+assert.equal(progressLine.textContent, "Matched 0 of 2");
+const learnPractice = document.getElementById("learn-practice-weak");
+await trigger(learnPractice, "click");
+assert.equal(practicePosts.length, 2);
+assert.equal(learnPractice.disabled, false);
+
+await trigger(navHome, "click");
+const clearButton = document.getElementById("home-chat-clear");
+await trigger(clearButton, "click");
+assert.equal(chatClearCalls.length, 1);
+assert.deepEqual(chatClearCalls[0], {});
+assert.equal(document.getElementById("chat-messages").children.length, 1);
+
+const homeChatInput = document.getElementById("home-chat-input");
+const homeChatForm = document.getElementById("home-chat-form");
+chatHold = true;
+chatReply = "Held reply";
+homeChatInput.value = "Hello while busy";
+const pendingSend = homeChatForm.dispatch("submit", { target: homeChatForm });
+await settle(6);
+assert.equal(chatPosts.length, 1);
+assert.equal(chatPosts[0].save_history, true);
+assert.equal(chatPosts[0].messages[chatPosts[0].messages.length - 1].content, "Hello while busy");
+await trigger(clearButton, "click");
+assert.equal(chatClearCalls.length, 1);
+assert.match(document.getElementById("home-chat-error").textContent, /Wait for the current reply/);
+assert.equal(document.getElementById("chat-messages").children.length, 1);
+await trigger(navLearn, "click");
+await trigger(document.getElementById("learn-delete"), "click");
+assert.equal(learningDeletePosts.length, 0);
+assert.match(document.getElementById("lesson-error").textContent, /Wait for the current chat reply/);
+await trigger(navHome, "click");
+chatHold = false;
+while (chatReleases.length) chatReleases.shift()();
+await pendingSend;
+await settle(6);
+assert.equal(document.getElementById("home-chat-error").textContent, "");
+assert.equal(document.getElementById("chat-messages").children.length, 2);
+assert.match(chatText(document.getElementById("chat-messages"))[1], /Held reply/);
+assert.equal(document.getElementById("home-chat-send").disabled, false);
+
+await trigger(clearButton, "click");
+assert.equal(chatClearCalls.length, 2);
+assert.equal(document.getElementById("chat-messages").children.length, 1);
 
 console.log("CONTROL_FIELD_COMMANDS_OK");

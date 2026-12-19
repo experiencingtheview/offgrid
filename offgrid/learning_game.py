@@ -58,6 +58,8 @@ LEVEL_XP = 100
 
 STEP_TYPES = set(content.STEP_TYPES)
 STYLES = set(content.STYLES)
+PRACTICE_GAME_TEMPLATE = "practice-drill"
+PRACTICE_GAME_TITLE = "Mixed game drill"
 ALLOWED_RIZ = set(content.RISK_LEVELS)
 GOAL_CHOICES = (
     "coding",
@@ -2723,6 +2725,417 @@ class LearningGame:
             "template_history": template_history,
         }
 
+    # -- adaptive recommendations and practice drills -------------------
+    @staticmethod
+    def _topic_for_record(
+        topic_id: str,
+        record: Optional[Dict[str, Any]],
+        custom: Sequence[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        topic = content.topic_by_id(topic_id, custom)
+        if isinstance(topic, dict):
+            return topic
+        record = record if isinstance(record, dict) else {}
+        return {
+            "id": topic_id,
+            "title": str(record.get("title") or topic_id),
+            "domain": str(record.get("domain") or "custom"),
+            "summary": str(record.get("summary") or ""),
+            "estimated_minutes": 12,
+            "safety": [],
+            "custom": True,
+        }
+
+    @staticmethod
+    def _weak_points_for_record(record: Dict[str, Any]) -> List[str]:
+        raw_weak = record.get("weak_points")
+        if not isinstance(raw_weak, list):
+            return []
+        weak_points: List[str] = []
+        for item in raw_weak:
+            if not isinstance(item, str):
+                continue
+            cleaned = re.sub(r"\s+", " ", item).strip()
+            if cleaned and cleaned[:140] not in weak_points:
+                weak_points.append(cleaned[:140])
+        return weak_points
+
+    def _weak_topic_candidates(
+        self, state: Dict[str, Any], custom: Sequence[Dict[str, Any]]
+    ) -> List[Dict[str, Any]]:
+        now = float(self.clock())
+        progress = state.get("progress") or {}
+        records = progress.get("topics") if isinstance(progress.get("topics"), dict) else {}
+        rows: List[Tuple[int, float, str, Dict[str, Any]]] = []
+        for ident, record in records.items():
+            if not isinstance(record, dict):
+                continue
+            weak_points = self._weak_points_for_record(record)
+            if not weak_points:
+                continue
+            try:
+                mastery = max(0.0, min(1.0, float(record.get("mastery") or 0.0)))
+            except (TypeError, ValueError):
+                mastery = 0.0
+            due_at = _parse_review_time(record.get("next_review"))
+            overdue = 0 if due_at is not None and due_at <= now else 1
+            rows.append(
+                (
+                    overdue,
+                    mastery,
+                    str(ident),
+                    {
+                        "topic_id": str(ident),
+                        "record": record,
+                        "topic": self._topic_for_record(str(ident), record, custom),
+                        "weak_point": weak_points[0],
+                        "weak_points": weak_points,
+                        "mastery": mastery,
+                        "overdue": overdue == 0,
+                    },
+                )
+            )
+        rows.sort(key=lambda item: (item[0], item[1], item[2]))
+        return [item[3] for item in rows]
+
+    def _due_topic_candidates(
+        self, state: Dict[str, Any], custom: Sequence[Dict[str, Any]]
+    ) -> List[Dict[str, Any]]:
+        now = float(self.clock())
+        progress = state.get("progress") or {}
+        records = progress.get("topics") if isinstance(progress.get("topics"), dict) else {}
+        rows: List[Tuple[float, str, Dict[str, Any]]] = []
+        for ident, record in records.items():
+            if not isinstance(record, dict):
+                continue
+            due_at = _parse_review_time(record.get("next_review"))
+            if due_at is None or due_at > now:
+                continue
+            topic = self._topic_for_record(str(ident), record, custom)
+            try:
+                mastery = max(0.0, min(1.0, float(record.get("mastery") or 0.0)))
+            except (TypeError, ValueError):
+                mastery = 0.0
+            rows.append(
+                (
+                    due_at,
+                    str(ident),
+                    {
+                        "topic_id": str(ident),
+                        "record": record,
+                        "topic": topic,
+                        "weak_points": self._weak_points_for_record(record),
+                        "mastery": mastery,
+                    },
+                )
+            )
+        rows.sort(key=lambda item: (item[0], item[1]))
+        return [item[2] for item in rows]
+
+    def _recommendation_profile(self, state: Dict[str, Any]) -> Dict[str, Any]:
+        profile = copy.deepcopy(state.get("profile") or {})
+        progress = state.get("progress") or {}
+        profile["game_stats"] = copy.deepcopy(progress.get("game_stats") or {})
+        template_history: Dict[str, int] = {}
+        for item in state.get("history") or []:
+            if not isinstance(item, dict):
+                continue
+            template_id = str(item.get("game_template") or item.get("template") or "").strip().lower()
+            if template_id:
+                template_history[template_id] = template_history.get(template_id, 0) + 1
+        active = state.get("active_lesson")
+        active_lesson = active.get("lesson") if isinstance(active, dict) else None
+        if isinstance(active_lesson, dict):
+            active_template = str(
+                active_lesson.get("game_template") or active_lesson.get("template") or ""
+            ).strip().lower()
+            if active_template:
+                template_history[active_template] = template_history.get(active_template, 0) + 3
+        profile["game_template_history"] = template_history
+        return profile
+
+    @staticmethod
+    def _recommended_minutes(topic: Dict[str, Any], profile: Dict[str, Any]) -> int:
+        try:
+            minutes = int(topic.get("estimated_minutes") or 12)
+        except (TypeError, ValueError):
+            minutes = 12
+        preferred_raw = profile.get("time_per_session") or profile.get("session_minutes")
+        try:
+            preferred = int(preferred_raw) if preferred_raw is not None else 0
+        except (TypeError, ValueError):
+            preferred = 0
+        if 5 <= preferred <= 60:
+            minutes = min(minutes, preferred)
+        return max(3, min(120, minutes))
+
+    @staticmethod
+    def _domain_name(domain: Any) -> str:
+        key = str(domain or "custom")
+        info = content.DOMAINS.get(key) or content.DOMAINS.get("custom") or {}
+        return str(info.get("name") or key.replace("_", " ").title())
+
+    def next_game(self) -> Dict[str, Any]:
+        """Recommend the next interactive game lesson from the learner's state."""
+        state = self.store.load()
+        profile = state.get("profile") or {}
+        custom = profile.get("custom_topics") or []
+        all_topics = content.all_topics(custom)
+        if not all_topics:
+            return {}
+        chosen: Optional[Dict[str, Any]] = None
+        reason = ""
+        weak_point = ""
+
+        weak_rows = self._weak_topic_candidates(state, custom)
+        if weak_rows:
+            row = weak_rows[0]
+            chosen = row["topic"]
+            weak_point = str(row["weak_point"])
+            reason = "Practice weak spot: " + weak_point
+
+        if chosen is None:
+            due_rows = self._due_topic_candidates(state, custom)
+            if due_rows:
+                row = due_rows[0]
+                chosen = row["topic"]
+                reason = f"Spaced review is due for {chosen.get('title') or row['topic_id']}."
+
+        if chosen is None:
+            plan = self._candidate_plan(copy.deepcopy(state), limit=1)
+            if plan:
+                row = plan[0]
+                plan_topic_id = str(row.get("topic_id") or "")
+                topics = (state.get("progress") or {}).get("topics")
+                plan_record = topics.get(plan_topic_id) if isinstance(topics, dict) else None
+                chosen = self._topic_for_record(plan_topic_id, plan_record, custom)
+                project = str(profile.get("project") or "").strip()
+                goals_raw = profile.get("goals")
+                goal = ""
+                if isinstance(goals_raw, str):
+                    goal = goals_raw.strip()
+                elif isinstance(goals_raw, (list, tuple)):
+                    goal = next((str(item).strip() for item in goals_raw if str(item or "").strip()), "")
+                if project:
+                    reason = f"Builds skills for your project: {project[:100]}."
+                elif goal:
+                    goal_label = "off-grid living" if goal.lower() == "offgrid_living" else goal
+                    reason = f"Fits your goal: {goal_label[:100]}."
+                else:
+                    reason = "Next in your learning path."
+
+        if chosen is None:
+            fallback = next(
+                (item for item in all_topics if str(item.get("id")) == str(content.STARTER_TOPICS[0].get("id"))),
+                all_topics[0],
+            )
+            chosen = copy.deepcopy(fallback)
+            reason = "Start with a core safety and practical skill."
+
+        topic_id = str(chosen.get("id") or "")
+        record = ((state.get("progress") or {}).get("topics") or {}).get(topic_id) or {}
+        try:
+            mastery = max(0.0, min(1.0, float(record.get("mastery") or 0.0))) if isinstance(record, dict) else 0.0
+        except (TypeError, ValueError):
+            mastery = 0.0
+        rec_profile = self._recommendation_profile(state)
+        style = str(profile.get("style") or "mixed").strip().lower()
+        if style not in STYLES:
+            style = "mixed"
+        template = content.choose_game_template(chosen, rec_profile, style, mastery)
+        topic_title = str(chosen.get("title") or topic_id or "Topic")
+        domain = str(chosen.get("domain") or "custom")
+        return {
+            "topic_id": topic_id,
+            "title": topic_title,
+            "domain": domain,
+            "domain_name": self._domain_name(domain),
+            "reason": reason,
+            "template_id": str(template.get("id") or ""),
+            "template_title": str(template.get("title") or ""),
+            "template_summary": str(template.get("summary") or ""),
+            "games": [str(game) for game in (template.get("games") or [])],
+            "minutes": self._recommended_minutes(chosen, profile),
+            "experience": content._experience_for(profile),
+            "weak_point": weak_point,
+        }
+
+    def _practice_targets(self, state: Dict[str, Any], custom: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        targets: List[Dict[str, Any]] = []
+        seen = set()
+
+        def add(topic: Any) -> None:
+            if not isinstance(topic, dict):
+                return
+            ident = str(topic.get("id") or "").strip()
+            if not ident or ident in seen:
+                return
+            seen.add(ident)
+            targets.append(topic)
+
+        for row in self._weak_topic_candidates(state, custom):
+            add(row["topic"])
+        for row in self._due_topic_candidates(state, custom):
+            add(row["topic"])
+        for row in self._candidate_plan(copy.deepcopy(state), limit=8):
+            ident = str(row.get("topic_id") or "")
+            record = ((state.get("progress") or {}).get("topics") or {}).get(ident) or {}
+            add(self._topic_for_record(ident, record, custom))
+        for topic in content.all_topics(custom):
+            add(topic)
+        return targets
+
+    def start_practice_session(self, limit: int = 4) -> Dict[str, Any]:
+        """Start a short saved drill of mixed interactive games for weak spots."""
+        if isinstance(limit, bool) or not isinstance(limit, int):
+            raise LearningError("limit must be a whole number")
+        if limit < 2 or limit > 6:
+            raise LearningError("limit must be between 2 and 6")
+        state = self.store.load()
+        profile = state["profile"]
+        progress = state["progress"]
+        custom = profile.get("custom_topics") or []
+        targets = self._practice_targets(state, custom)
+        if not targets:
+            raise LearningError("no topics are available; add a custom topic first")
+        primary_topic = targets[0]
+        primary_id = str(primary_topic.get("id") or "")
+        topics_by_id = {str(topic.get("id")): topic for topic in targets}
+        records = progress.get("topics") if isinstance(progress.get("topics"), dict) else {}
+
+        def mastery_for(topic_id: str) -> float:
+            record = records.get(topic_id) if isinstance(records, dict) else None
+            if isinstance(record, dict):
+                try:
+                    return max(0.0, min(1.0, float(record.get("mastery") or 0.0)))
+                except (TypeError, ValueError):
+                    return 0.0
+            return 0.0
+
+        stats = progress.get("game_stats") if isinstance(progress.get("game_stats"), dict) else {}
+        base_games = ["match", "sort", "build"]
+
+        def played_count(game: str) -> int:
+            row = stats.get(game) if isinstance(stats, dict) else None
+            if isinstance(row, dict):
+                try:
+                    return max(0, int(row.get("attempts") or row.get("correct") or 0))
+                except (TypeError, ValueError):
+                    return 0
+            if isinstance(row, (int, float)) and not isinstance(row, bool):
+                return max(0, int(row))
+            return 0
+
+        # Cycle the least-played game types first, then match, sort, build.
+        game_cycle = sorted(base_games, key=lambda game: (played_count(game), base_games.index(game)))
+        selected_topics: List[str] = []
+        step_topics: List[str] = []
+        steps: List[Dict[str, Any]] = []
+        used_combos = set()
+        for index in range(limit):
+            game_type = game_cycle[index % len(game_cycle)]
+            chosen_topic: Optional[Dict[str, Any]] = None
+            for topic in targets:
+                ident = str(topic.get("id") or "")
+                if (ident, game_type) not in used_combos:
+                    chosen_topic = topic
+                    break
+            if chosen_topic is None:
+                chosen_topic = primary_topic
+            topic_id = str(chosen_topic.get("id") or "")
+            used_combos.add((topic_id, game_type))
+            if topic_id not in selected_topics:
+                selected_topics.append(topic_id)
+            step_topics.append(topic_id)
+            step = content.make_game_step(game_type, chosen_topic, profile, mastery_for(topic_id))
+            step["id"] = f"step-{len(steps) + 1}"
+            steps.append(step)
+
+        primary_mastery = mastery_for(primary_id)
+        style = str(profile.get("style") or "mixed").strip().lower()
+        if style not in STYLES:
+            style = "mixed"
+        base = content.fallback_lesson(primary_topic, profile, primary_mastery, style)
+        target_titles = [
+            str(topics_by_id.get(ident, {}).get("title") or ident)
+            for ident in selected_topics[:3]
+        ]
+        topic_list = ", ".join(target_titles) or str(primary_topic.get("title") or "your skills")
+        final_challenge = {
+            "id": "final",
+            "type": "teach_back",
+            "prompt": "Teach it back: explain one safe idea you practiced in this game drill in your own words.",
+            "explanation": "Explaining the safe idea in your own words helps it stick for real work.",
+            "hint": "Write two or three short sentences. Any clear wording is fine.",
+            "rubric": list(TEACH_BACK_RUBRIC),
+            "xp": 0,
+        }
+        reward_xp = min(500, sum(int(step.get("xp") or 0) for step in steps) + 25)
+        raw_lesson = {
+            "title": ("Game drill: " + str(primary_topic.get("title") or "practice"))[:MAX_TITLE_CHARS],
+            "story": (
+                f"You are warming up with quick games on {topic_list}. "
+                "Each round trains a safe habit you can use at home."
+            ),
+            "hook": "Can you match, sort and build safe choices quickly?",
+            "objectives": [
+                f"Practice safe choices for {topic_list}.",
+                "Explain one safe check you will use before practice.",
+                "Notice which game type feels hard and try it again.",
+            ],
+            "safety": list(base.get("safety") or content.safety_guidance(primary_topic)),
+            "estimated_minutes": max(3, min(12, limit * 3)),
+            "level": int(base.get("level") or 1),
+            "steps": steps,
+            "final_challenge": final_challenge,
+            "field_task": copy.deepcopy(base.get("field_task") or content.field_task_for_topic(primary_topic)),
+            "sources": copy.deepcopy(base.get("sources") or content.curated_sources(primary_topic)),
+            "reward": {"xp": reward_xp, "badge": "Game drill"},
+            "principles": list(base.get("principles") or []),
+            "experience": content._experience_for(profile),
+        }
+        lesson = _validate_lesson(raw_lesson, primary_topic, source_kind="offline-bank")
+        lesson["source_kind"] = "practice-drill"
+        # A drill mixes several game types, so it uses its own truthful label.
+        lesson["template"] = PRACTICE_GAME_TEMPLATE
+        lesson["game_template"] = PRACTICE_GAME_TEMPLATE
+        lesson["game_title"] = PRACTICE_GAME_TITLE
+        lesson["game_types"] = list(dict.fromkeys(str(step.get("type")) for step in lesson["steps"]))
+        lesson["practice"] = True
+        lesson["target_topics"] = list(selected_topics)
+        lesson["step_topics"] = list(step_topics)
+        lesson_id = "practice-" + uuid.uuid4().hex[:12]
+        lesson["lesson_id"] = lesson_id
+        lesson["topic_id"] = primary_id
+        active = {
+            "lesson_id": lesson_id,
+            "topic_id": primary_id,
+            "style": style,
+            "started_at": _now_iso(self.clock),
+            "lesson": lesson,
+            "answers": {},
+            "completed": False,
+            "completed_at": "",
+            "xp_earned": 0,
+            "wrong_attempts": 0,
+            "missed_steps": [],
+        }
+        state["active_lesson"] = active
+        self.store.save(state)
+        out = copy.deepcopy(lesson)
+        out["lesson_id"] = lesson_id
+        out["progress"] = self._progress_snapshot(state)
+        out["personality"] = self.personality()
+        out["topic"] = {
+            "id": primary_id,
+            "title": primary_topic.get("title"),
+            "domain": primary_topic.get("domain"),
+            "risk": primary_topic.get("risk"),
+            "summary": primary_topic.get("summary"),
+            "safety": primary_topic.get("safety") or [],
+        }
+        return out
+
     def start_session(
         self,
         topic_id: Optional[str] = None,
@@ -3176,7 +3589,25 @@ class LearningGame:
                 progress["last_completed_date"] = today
             elif not progress.get("streak_days"):
                 progress["streak_days"] = 1
-            weak_points: List[str] = []
+            primary_topic_id = str(active["topic_id"])
+            raw_step_topics = lesson.get("step_topics") if lesson.get("practice") else None
+            step_topics = [
+                str(raw_step_topics[index])
+                if isinstance(raw_step_topics, list)
+                and index < len(raw_step_topics)
+                and str(raw_step_topics[index] or "").strip()
+                else primary_topic_id
+                for index in range(len(steps))
+            ]
+            answer_topics: Dict[str, str] = {}
+            ordered_topics: List[str] = [primary_topic_id]
+            for index in range(len(checkpoints)):
+                tid = step_topics[index] if index < len(step_topics) else primary_topic_id
+                answer_topics[str(index)] = tid
+                if tid not in ordered_topics:
+                    ordered_topics.append(tid)
+            weak_by_topic: Dict[str, List[str]] = {tid: [] for tid in ordered_topics}
+            wrong_by_topic: Dict[str, int] = {tid: 0 for tid in ordered_topics}
 
             def note_weak(raw_key: Any) -> None:
                 try:
@@ -3186,40 +3617,73 @@ class LearningGame:
                 if weak_index < 0 or weak_index >= len(checkpoints):
                     return
                 prompt_text = str(checkpoints[weak_index].get("prompt") or "").strip()
-                if prompt_text and prompt_text[:140] not in weak_points:
-                    weak_points.append(prompt_text[:140])
+                if not prompt_text:
+                    return
+                tid = answer_topics.get(str(weak_index), primary_topic_id)
+                bucket = weak_by_topic.setdefault(tid, [])
+                if prompt_text[:140] not in bucket:
+                    bucket.append(prompt_text[:140])
 
             for raw_key, item in (active.get("answers") or {}).items():
-                if isinstance(item, dict) and int(item.get("wrong") or 0) > 0:
-                    note_weak(raw_key)
+                if not isinstance(item, dict):
+                    continue
+                try:
+                    wrong = int(item.get("wrong") or 0)
+                except (TypeError, ValueError):
+                    wrong = 0
+                if wrong <= 0:
+                    continue
+                try:
+                    tid = answer_topics.get(str(int(raw_key)), primary_topic_id)
+                except (TypeError, ValueError):
+                    tid = primary_topic_id
+                wrong_by_topic[tid] = wrong_by_topic.get(tid, 0) + wrong
+                note_weak(raw_key)
             for raw_key in active.get("missed_steps") or []:
                 note_weak(raw_key)
+            weak_points: List[str] = []
+            for tid in ordered_topics:
+                for point in weak_by_topic.get(tid, []):
+                    if point not in weak_points:
+                        weak_points.append(point)
             weak_points = weak_points[:MAX_WEAK_POINTS]
-            topic_record = progress.setdefault("topics", {}).setdefault(active["topic_id"], {})
-            old_mastery = float(topic_record.get("mastery") or 0.0)
-            wrong_total = int(active.get("wrong_attempts") or 0)
-            gain = 0.25 if wrong_total == 0 else max(0.12, 0.25 - 0.02 * wrong_total)
-            new_mastery = min(1.0, round(old_mastery + gain * (1.0 - old_mastery) + 0.05, 3))
-            days = review_interval_days(new_mastery, wrong_total)
-            review_reason = (
-                f"Missed {wrong_total} attempt(s); review sooner."
-                if wrong_total
-                else "Strong recall; review later."
-            )
-            topic_record.update(
-                {
-                    "mastery": new_mastery,
-                    "attempts": int(topic_record.get("attempts") or 0) + 1,
-                    "completed": int(topic_record.get("completed") or 0) + 1,
-                    "wrong": int(topic_record.get("wrong") or 0) + wrong_total,
-                    "last_completed": now_stamp,
-                    "next_review": _now_iso(lambda: float(self.clock()) + days * 86400),
-                    "review_interval_days": days,
-                    "review_reason": review_reason,
-                    "weak_points": weak_points,
-                    "title": lesson.get("title") or active["topic_id"],
-                }
-            )
+            weak_by_topic = {
+                tid: bucket[:MAX_WEAK_POINTS] for tid, bucket in weak_by_topic.items()
+            }
+            custom_topics = state["profile"].get("custom_topics") or []
+            for tid in ordered_topics:
+                topic_record = progress.setdefault("topics", {}).setdefault(tid, {})
+                old_mastery = float(topic_record.get("mastery") or 0.0)
+                wrong_total = wrong_by_topic.get(tid, 0)
+                gain = 0.25 if wrong_total == 0 else max(0.12, 0.25 - 0.02 * wrong_total)
+                new_mastery = min(1.0, round(old_mastery + gain * (1.0 - old_mastery) + 0.05, 3))
+                days = review_interval_days(new_mastery, wrong_total)
+                review_reason = (
+                    f"Missed {wrong_total} attempt(s); review sooner."
+                    if wrong_total
+                    else "Strong recall; review later."
+                )
+                topic_info = content.topic_by_id(tid, custom_topics)
+                topic_title = (
+                    str((topic_info or {}).get("title") or "")
+                    or str(topic_record.get("title") or "")
+                    or (str(lesson.get("title") or "") if tid == primary_topic_id else "")
+                    or tid
+                )
+                topic_record.update(
+                    {
+                        "mastery": new_mastery,
+                        "attempts": int(topic_record.get("attempts") or 0) + 1,
+                        "completed": int(topic_record.get("completed") or 0) + 1,
+                        "wrong": int(topic_record.get("wrong") or 0) + wrong_total,
+                        "last_completed": now_stamp,
+                        "next_review": _now_iso(lambda: float(self.clock()) + days * 86400),
+                        "review_interval_days": days,
+                        "review_reason": review_reason,
+                        "weak_points": list(weak_by_topic.get(tid, [])),
+                        "title": topic_title,
+                    }
+                )
             badge = str((reward.get("badge") or "")).strip()[:80]
             badges = progress.setdefault("badges", [])
             if badge and badge not in badges and len(badges) < MAX_BADGES:

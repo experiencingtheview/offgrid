@@ -699,6 +699,264 @@ class LearningGameTests(unittest.TestCase):
             seen.append(session["game_template"])
         self.assertGreaterEqual(len(set(seen)), 2, seen)
 
+    def test_next_game_recommendation_schema_and_priority(self):
+        expected_keys = {
+            "topic_id",
+            "title",
+            "domain",
+            "domain_name",
+            "reason",
+            "template_id",
+            "template_title",
+            "template_summary",
+            "games",
+            "minutes",
+            "experience",
+            "weak_point",
+        }
+        fresh = self.game.next_game()
+        self.assertEqual(set(fresh), expected_keys)
+        self.assertIn(fresh["topic_id"], {row["topic_id"] for row in self.game.plan(limit=50)})
+        self.assertTrue(fresh["reason"])
+        self.assertEqual(fresh["weak_point"], "")
+        self.assertTrue(set(fresh["games"]) <= set(content.INTERACTIVE_GAME_TYPES))
+        self.assertGreaterEqual(len(fresh["games"]), 2)
+        self.assertIsInstance(fresh["minutes"], int)
+        self.assertGreaterEqual(fresh["minutes"], 3)
+        template_ids = {item["id"] for item in content.game_templates()}
+        self.assertIn(fresh["template_id"], template_ids)
+
+        self.game.save_profile({"goals": ["offgrid_living"]})
+        labeled = self.game.next_game()
+        self.assertIn("off-grid living", labeled["reason"])
+        self.assertNotIn("offgrid_living", labeled["reason"])
+
+        self.game.save_profile({"goals": ["coding"], "style": "code", "experience": "confident", "session_minutes": 9})
+        before = self.game.store.path.read_bytes()
+        coding = self.game.next_game()
+        self.assertEqual(self.game.store.path.read_bytes(), before)
+        self.assertEqual(set(coding), expected_keys)
+        self.assertEqual(coding["topic_id"], "coding-first-steps")
+        self.assertIn("coding", coding["reason"])
+        self.assertEqual(coding["minutes"], 9)
+        self.assertEqual(coding["experience"], "confident")
+        self.assertIn(coding["template_id"], template_ids)
+
+        self.game.save_profile({"goals": ["coding"], "project": "Build a rain barrel", "style": "hands-on"})
+        project = self.game.next_game()
+        self.assertIn("Build a rain barrel", project["reason"])
+        self.assertEqual(project["domain_name"], content.DOMAINS.get(project["domain"], {}).get("name") or project["domain_name"])
+
+        # Weak points beat due reviews and pick the lowest-mastery weak topic.
+        stored = self.game.store.load()
+        stored["progress"]["topics"].update(
+            {
+                "coding-first-steps": {
+                    "mastery": 0.3,
+                    "weak_points": ["check the loop stop rule"],
+                    "next_review": "2099-01-01T00:00:00Z",
+                },
+                "survival-priorities": {
+                    "mastery": 0.1,
+                    "weak_points": ["shelter before travel"],
+                    "next_review": "2099-01-01T00:00:00Z",
+                },
+                "energy-battery-basics": {
+                    "mastery": 0.8,
+                    "weak_points": [],
+                    "next_review": "2020-01-01T00:00:00Z",
+                },
+            }
+        )
+        self.game.store.save(stored)
+        weak = self.game.next_game()
+        self.assertEqual(weak["topic_id"], "survival-priorities")
+        self.assertEqual(weak["weak_point"], "shelter before travel")
+        self.assertIn("shelter before travel", weak["reason"])
+
+        # With no weak spots, a due review is recommended with a clear reason.
+        stored["progress"]["topics"].pop("coding-first-steps")
+        stored["progress"]["topics"].pop("survival-priorities")
+        self.game.store.save(stored)
+        due = self.game.next_game()
+        due_topic = content.topic_by_id("energy-battery-basics")
+        self.assertEqual(due["topic_id"], "energy-battery-basics")
+        self.assertEqual(due["weak_point"], "")
+        self.assertEqual(due["reason"], f"Spaced review is due for {due_topic['title']}.")
+
+    def test_next_game_handles_custom_topics_and_no_topics(self):
+        self.game.save_profile({"goals": ["other"]})
+        custom = self.game.add_custom_topic("Knot tying", "Practice safe basic knots")
+        from unittest import mock
+
+        with mock.patch.object(self.game, "_candidate_plan", return_value=[]):
+            fallback = self.game.next_game()
+            self.assertEqual(fallback["topic_id"], content.STARTER_TOPICS[0]["id"])
+        stored = self.game.store.load()
+        stored["progress"]["topics"][custom["id"]] = {
+            "mastery": 0.12,
+            "weak_points": ["leave a safe tail"],
+        }
+        self.game.store.save(stored)
+        rec = self.game.next_game()
+        self.assertEqual(rec["topic_id"], custom["id"])
+        self.assertEqual(rec["title"], "Knot tying")
+        self.assertEqual(rec["weak_point"], "leave a safe tail")
+        self.assertIn("leave a safe tail", rec["reason"])
+        with mock.patch.object(content, "all_topics", return_value=[]):
+            self.assertEqual(self.game.next_game(), {})
+
+    def test_practice_session_builds_valid_varied_game_drill(self):
+        self.game.save_profile({"goals": ["coding"], "style": "hands-on", "experience": "some"})
+        session = self.game.start_practice_session(limit=4)
+        self.assertTrue(session["practice"])
+        self.assertEqual(session["source_kind"], "practice-drill")
+        self.assertTrue(session["lesson_id"].startswith("practice-"))
+        self.assertIn("progress", session)
+        self.assertIn("personality", session)
+        self.assertIn("topic", session)
+        self.assertEqual(len(session["steps"]), 4)
+        types = [step["type"] for step in session["steps"]]
+        self.assertTrue(set(types) <= set(content.INTERACTIVE_GAME_TYPES))
+        self.assertGreaterEqual(len(set(types)), 2)
+        self.assertEqual(session["final_challenge"]["type"], "teach_back")
+        self.assertNotIn("teach_back", session["game_types"])
+        self.assertEqual(session["game_types"], list(dict.fromkeys(types)))
+        self.assertEqual(session["game_template"], "practice-drill")
+        self.assertEqual(session["template"], "practice-drill")
+        self.assertEqual(session["game_title"], "Mixed game drill")
+        self.assertTrue(session["safety"])
+        self.assertTrue(session["field_task"])
+        self.assertTrue(session["sources"])
+        self.assertGreater(session["reward"]["xp"], 0)
+        active = self.game.active_lesson()
+        self.assertEqual(active["lesson_id"], session["lesson_id"])
+        self.assertEqual(active["answers"], {})
+        self.assertFalse(active["completed"])
+        self.assertEqual(active["topic_id"], session["topic_id"])
+
+        for bad in (True, False, 1, 7, "4", 3.0, None):
+            with self.subTest(limit=bad):
+                with self.assertRaises(LearningError):
+                    self.game.start_practice_session(bad)
+        self.assertEqual(len(self.game.start_practice_session(2)["steps"]), 2)
+        self.assertEqual(len(self.game.start_practice_session(6)["steps"]), 6)
+
+    def test_practice_session_targets_custom_weak_topic_and_least_played_games(self):
+        self.game.save_profile({"goals": ["other"], "style": "story", "experience": "beginner"})
+        custom = self.game.add_custom_topic("Morse code practice", "Learn letters and send a short call sign")
+        stored = self.game.store.load()
+        stored["progress"]["topics"].update(
+            {
+                custom["id"]: {
+                    "mastery": 0.08,
+                    "weak_points": ["send letters slowly and clearly"],
+                },
+                "coding-first-steps": {
+                    "mastery": 0.2,
+                    "weak_points": ["check the input"],
+                },
+            }
+        )
+        stored["progress"]["game_stats"] = {
+            "match": {"attempts": 5, "correct": 4, "wrong": 1},
+            "sort": {"attempts": 0, "correct": 0, "wrong": 0},
+            "build": {"attempts": 1, "correct": 1, "wrong": 0},
+        }
+        self.game.store.save(stored)
+        session = self.game.start_practice_session(4)
+        self.assertEqual(session["topic_id"], custom["id"])
+        self.assertEqual(session["steps"][0]["type"], "sort")
+        self.assertEqual(session["steps"][1]["type"], "build")
+        self.assertEqual(session["steps"][2]["type"], "match")
+        prompts = " ".join(step["prompt"].lower() for step in session["steps"])
+        self.assertIn("morse code practice", prompts)
+        self.assertIn(custom["id"], session["target_topics"])
+
+    def test_practice_session_label_matches_steps_across_profiles(self):
+        template_ids = {item["id"] for item in content.game_templates()}
+        for style in ("mixed", "story", "puzzle", "hands-on", "code"):
+            for experience in ("beginner", "some", "confident"):
+                for limit in (2, 3, 4, 6):
+                    with self.subTest(style=style, experience=experience, limit=limit):
+                        game = LearningGame(Path(tempfile.mkdtemp()))
+                        game.save_profile(
+                            {"goals": ["coding"], "style": style, "experience": experience}
+                        )
+                        session = game.start_practice_session(limit)
+                        types = [step["type"] for step in session["steps"]]
+                        self.assertEqual(len(types), limit)
+                        self.assertTrue(set(types) <= set(content.INTERACTIVE_GAME_TYPES))
+                        self.assertEqual(session["game_template"], "practice-drill")
+                        self.assertNotIn(session["game_template"], template_ids)
+                        self.assertEqual(session["template"], "practice-drill")
+                        self.assertEqual(session["game_title"], "Mixed game drill")
+                        self.assertEqual(session["game_types"], list(dict.fromkeys(types)))
+                        self.assertNotIn("teach_back", session["game_types"])
+                        self.assertTrue(session["steps"])
+                        self.assertGreaterEqual(len(set(types)), 2)
+                        self.assertTrue(session["practice"])
+
+    def test_practice_session_completes_and_updates_progress(self):
+        self.game.save_profile({"goals": ["coding"], "style": "puzzle", "experience": "confident"})
+        stored = self.game.store.load()
+        stored["progress"]["topics"]["coding-first-steps"] = {
+            "mastery": 0.2,
+            "weak_points": ["check the loop stop rule"],
+        }
+        self.game.store.save(stored)
+        session = self.game.start_practice_session(3)
+        self.assertEqual(session["topic_id"], "coding-first-steps")
+        checkpoints = list(session["steps"]) + [session["final_challenge"]]
+        last: Dict[str, Any] = {}
+        for index, checkpoint in enumerate(checkpoints):
+            last = self.game.answer(session["lesson_id"], index, answer_for(checkpoint))
+            self.assertTrue(last["correct"], (index, checkpoint["type"], last))
+        self.assertTrue(last["completed"])
+        progress = self.game.progress()
+        self.assertGreater(progress["xp"], 0)
+        self.assertGreater(progress["topics"]["coding-first-steps"]["mastery"], 0.2)
+        for game_type in ("match", "sort", "build"):
+            self.assertGreaterEqual(progress["game_stats"][game_type]["attempts"], 1)
+            self.assertGreaterEqual(progress["game_stats"][game_type]["correct"], 1)
+        history = self.game.store.load()["history"]
+        self.assertEqual(history[-1]["source_kind"], "practice-drill")
+        self.assertEqual(history[-1]["game_template"], session["game_template"])
+        self.assertEqual(history[-1]["topic_id"], "coding-first-steps")
+        self.assertTrue(self.game.active_lesson()["completed"])
+        self.assertTrue(last["lesson"].get("practice"))
+
+    def test_practice_session_credits_each_target_topic(self):
+        self.game.save_profile({"goals": ["coding"], "style": "mixed", "experience": "beginner"})
+        stored = self.game.store.load()
+        stored["progress"]["topics"]["coding-first-steps"] = {
+            "mastery": 0.2,
+            "weak_points": ["check the loop stop rule"],
+        }
+        self.game.store.save(stored)
+        session = self.game.start_practice_session(4)
+        primary = session["topic_id"]
+        step_topics = session["step_topics"]
+        self.assertEqual(len(step_topics), len(session["steps"]))
+        secondary = next(tid for tid in step_topics if tid != primary)
+        secondary_index = step_topics.index(secondary)
+        first = self.game.answer(session["lesson_id"], secondary_index, "no")
+        self.assertFalse(first["correct"])
+        checkpoints = list(session["steps"]) + [session["final_challenge"]]
+        last: Dict[str, Any] = {}
+        for index, checkpoint in enumerate(checkpoints):
+            last = self.game.answer(session["lesson_id"], index, answer_for(checkpoint))
+        self.assertTrue(last["completed"])
+        topics = self.game.store.load()["progress"]["topics"]
+        self.assertGreater(topics[primary]["mastery"], 0.2)
+        self.assertGreater(topics[secondary]["mastery"], 0.0)
+        self.assertEqual(topics[primary]["wrong"], 0)
+        self.assertEqual(topics[secondary]["wrong"], 1)
+        weak_prompt = session["steps"][secondary_index]["prompt"][:140]
+        self.assertIn(weak_prompt, topics[secondary]["weak_points"])
+        self.assertNotIn(weak_prompt, topics[primary]["weak_points"])
+        self.assertEqual(self.game.next_game()["topic_id"], secondary)
+
 
 if __name__ == "__main__":
     unittest.main()

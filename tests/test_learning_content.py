@@ -339,7 +339,7 @@ class FallbackLessonTests(unittest.TestCase):
 
     def test_game_templates_cover_varied_styles_and_games(self):
         templates = content.game_templates()
-        self.assertGreaterEqual(len(templates), 5)
+        self.assertEqual(len(templates), 8)
         ids = {item["id"] for item in templates}
         self.assertEqual(len(ids), len(templates))
         for template in templates:
@@ -347,21 +347,75 @@ class FallbackLessonTests(unittest.TestCase):
             self.assertTrue(template["summary"])
             self.assertGreaterEqual(len(set(template["games"]) & set(content.INTERACTIVE_GAME_TYPES)), 2)
             self.assertTrue(set(template["games"]) <= set(content.INTERACTIVE_GAME_TYPES))
+        by_id = {item["id"]: item for item in templates}
+        self.assertEqual(by_id["review-remix"]["title"], "Review remix")
+        self.assertEqual(by_id["review-remix"]["games"], ["sort", "match"])
+        self.assertEqual(by_id["review-remix"]["styles"], ["mixed"])
+        self.assertEqual(by_id["review-remix"]["experience"], ["beginner", "some", "confident"])
+        self.assertEqual(by_id["mastery-forge"]["title"], "Mastery forge")
+        self.assertEqual(by_id["mastery-forge"]["games"], ["build", "sort"])
+        self.assertEqual(by_id["mastery-forge"]["styles"], ["mixed", "puzzle", "hands-on", "code"])
+        self.assertEqual(by_id["mastery-forge"]["experience"], ["some", "confident"])
+
+    def test_game_template_selection_keeps_defaults_and_reaches_new_templates(self):
         topic = topic_by_id("coding-first-steps")
-        picks = {
-            content.choose_game_template(topic, {"style": style, "experience": exp}, style, 0.0)["id"]
-            for style, exp in (
-                ("code", "confident"),
-                ("story", "beginner"),
-                ("hands-on", "some"),
-                ("puzzle", "confident"),
-            )
+        defaults = {
+            ("mixed", "beginner"): "quick-match",
+            ("code", "confident"): "code-lab",
+            ("story", "beginner"): "quick-match",
+            ("story", "confident"): "story-quest",
+            ("puzzle", "confident"): "puzzle-path",
+            ("hands-on", "some"): "field-mission",
         }
-        self.assertGreaterEqual(len(picks), 3)
-        self.assertTrue(picks <= ids)
+        for (style, experience), expected in defaults.items():
+            with self.subTest(style=style, experience=experience):
+                picked = content.choose_game_template(
+                    topic, {"style": style, "experience": experience}, style, 0.0
+                )["id"]
+                self.assertEqual(picked, expected)
+        others = {
+            item["id"]: 3
+            for item in content.game_templates()
+            if item["id"] not in ("review-remix", "mastery-forge")
+        }
+        review_profile = {
+            "style": "mixed",
+            "experience": "beginner",
+            "game_template_history": dict(others),
+        }
+        self.assertEqual(
+            content.choose_game_template(topic, review_profile, "mixed", 0.0)["id"],
+            "review-remix",
+        )
+        forge_profile = {
+            "style": "mixed",
+            "experience": "some",
+            "game_template_history": dict(others),
+        }
+        self.assertEqual(
+            content.choose_game_template(topic, forge_profile, "mixed", 0.0)["id"],
+            "review-remix",
+        )
+        self.assertEqual(
+            content.choose_game_template(topic, forge_profile, "mixed", 0.85)["id"],
+            "mastery-forge",
+        )
+        # New templates can also win through real least-played game history.
+        seen = []
+        history = {}
+        for _ in range(6):
+            profile = {
+                "style": "puzzle",
+                "experience": "confident",
+                "game_template_history": dict(history),
+            }
+            picked = content.choose_game_template(topic, profile, "puzzle", 0.85)["id"]
+            seen.append(picked)
+            history[picked] = history.get(picked, 0) + 1
+        self.assertIn("mastery-forge", seen)
 
     def test_fallback_lessons_replace_quiz_steps_with_template_games(self):
-        for topic in STARTER_TOPICS[:10]:
+        for topic in STARTER_TOPICS:
             for template in content.game_templates():
                 profile = {"style": "mixed", "experience": "beginner", "game_template": template["id"]}
                 lesson = fallback_lesson(topic, profile=profile, style="mixed")
@@ -373,6 +427,7 @@ class FallbackLessonTests(unittest.TestCase):
                 self.assertGreaterEqual(len(set(interactive)), 2, (topic["id"], template["id"], types))
                 for game in template["games"]:
                     self.assertIn(game, types, (topic["id"], template["id"]))
+                    self.assertIn(game, lesson["game_types"], (topic["id"], template["id"]))
                 self.assertIn("teach_back", types)
                 self.assertIn("reflection", types)
 
