@@ -20,7 +20,9 @@ class ControlUiFollowupTests(unittest.TestCase):
     def setUp(self) -> None:
         self.index = INDEX.read_text(encoding="utf-8")
         self.css = CSS.read_text(encoding="utf-8")
-        self.script = SCRIPT.read_text(encoding="utf-8")
+        names = re.findall(r'<script src="\./([^"]+\.js)" defer></script>', self.index)
+        self.assertTrue(names)
+        self.script = "\n".join((CONTROL_DIR / name).read_text(encoding="utf-8") for name in names)
 
     def test_html_ids_are_unique(self) -> None:
         ids = re.findall(r'\bid="([^"]+)"', self.index)
@@ -292,7 +294,7 @@ class ControlUiFollowupTests(unittest.TestCase):
             [
                 node,
                 str(root / "tests" / "control_field_commands.mjs"),
-                str(root / "offgrid" / "web" / "control" / "control.js"),
+                str(root / "offgrid" / "web" / "control"),
             ],
             capture_output=True,
             text=True,

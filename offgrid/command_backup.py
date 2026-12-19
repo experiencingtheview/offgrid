@@ -34,6 +34,7 @@ printed by this module.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import hmac
 import io
@@ -44,6 +45,7 @@ import re
 import struct
 import tarfile
 import tempfile
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -74,6 +76,7 @@ MAX_FILE_BYTES = 32 * 1024 * 1024
 MAX_TOTAL_BYTES = 128 * 1024 * 1024
 MAX_ARCHIVE_BYTES = 192 * 1024 * 1024
 MAX_FILES = 5000
+MAX_SNAPSHOT_ENTRIES = 1000
 MAX_MEMBER_NAME = 512
 MAX_MANIFEST_BYTES = 4 * 1024 * 1024
 
@@ -1012,6 +1015,63 @@ def inspect_backup(archive: Path, passphrase: str) -> Dict[str, Any]:
 list_backup = inspect_backup
 
 
+def snapshot_entry_page(
+    entries: Any, *, limit: int = MAX_SNAPSHOT_ENTRIES
+) -> Tuple[List[Dict[str, Any]], bool]:
+    """Copy at most ``limit`` snapshot entries and report if the list was capped.
+
+    A snapshot can describe more files than backup status metadata stores.  The
+    file count, byte count and digest still describe every file; only the
+    stored entry list is capped.  Use this helper wherever snapshot entries are
+    stored or read so the cap and the truncation flag stay together.
+    """
+    cap = limit
+    if isinstance(cap, bool) or not isinstance(cap, int) or cap < 1:
+        cap = MAX_SNAPSHOT_ENTRIES
+    if not isinstance(entries, list):
+        return [], False
+    copied: List[Dict[str, Any]] = []
+    for item in entries[:cap]:
+        if isinstance(item, Mapping):
+            copied.append(copy.deepcopy(dict(item)))
+    return copied, len(entries) > cap
+
+
+def snapshot_metadata(
+    snapshot: Any, *, limit: int = MAX_SNAPSHOT_ENTRIES
+) -> Dict[str, Any]:
+    """Normalize snapshot metadata for storage or comparison with one entry cap.
+
+    Bad or missing counts fall back safely.  A snapshot already marked as
+    truncated stays truncated after loading, even when only a short page was
+    saved.
+    """
+    if not isinstance(snapshot, Mapping):
+        return {}
+    entries, capped = snapshot_entry_page(snapshot.get("entries"), limit=limit)
+    raw_files = snapshot.get("files")
+    try:
+        if isinstance(raw_files, bool):
+            raise ValueError
+        files_count = int(raw_files or 0)
+    except (TypeError, ValueError, OverflowError):
+        files_count = len(entries)
+    raw_bytes = snapshot.get("bytes")
+    try:
+        if isinstance(raw_bytes, bool):
+            raise ValueError
+        bytes_count = int(raw_bytes or 0)
+    except (TypeError, ValueError, OverflowError):
+        bytes_count = 0
+    return {
+        "digest": str(snapshot.get("digest") or "")[:64],
+        "files": max(0, files_count),
+        "bytes": max(0, bytes_count),
+        "entries": entries,
+        "truncated": bool(snapshot.get("truncated")) or capped,
+    }
+
+
 def _snapshot_entry_map(snapshot: Any) -> Optional[Dict[str, str]]:
     """Return logical-name -> sha256 for a valid snapshot, else None."""
     if not isinstance(snapshot, dict):
@@ -1081,13 +1141,16 @@ def snapshot_state(
             sort_keys=True,
         ).encode("utf-8")
     )
+    entry_page, capped = snapshot_entry_page(rows)
     return {
         "ok": True,
         "digest": digest,
         "files": len(rows),
         "bytes": sum(item["size"] for item in rows),
         "sections": sections,
-        "entries": rows,
+        "entries": entry_page,
+        "entry_limit": MAX_SNAPSHOT_ENTRIES,
+        "truncated": capped,
     }
 
 
@@ -1116,14 +1179,43 @@ def diff_snapshots(
                 if previous_map[name] != current_map[name]
             )
     total_changes = len(added) + len(modified) + len(removed)
+    hidden_changes = False
+    if not unknown and total_changes == 0:
+        previous_truncated = isinstance(previous, Mapping) and bool(
+            previous.get("truncated")
+        )
+        current_truncated = isinstance(current, Mapping) and bool(
+            current.get("truncated")
+        )
+        if previous_truncated or current_truncated:
+            previous_digest = (
+                str(previous.get("digest") or "")
+                if isinstance(previous, Mapping)
+                else ""
+            )
+            current_digest = (
+                str(current.get("digest") or "")
+                if isinstance(current, Mapping)
+                else ""
+            )
+            if (
+                previous_digest
+                and current_digest
+                and previous_digest != current_digest
+            ):
+                # The visible entries match, but the full snapshot digest
+                # differs.  The change is past the shared entry cap.
+                unknown = True
+                hidden_changes = True
     return {
         "ok": True,
         "known": not unknown,
-        "changed": total_changes > 0,
+        "changed": total_changes > 0 or hidden_changes,
         "added": added,
         "modified": modified,
         "removed": removed,
         "total_changes": total_changes,
+        "truncated": hidden_changes,
     }
 
 
@@ -1316,10 +1408,13 @@ def preview_restore(
             "target": item["display"],
             "size": item["size"],
             "exists": bool(item["exists"]),
+            "action": "replace" if item["exists"] else "create",
         }
         for item in plan["targets"]
     ]
     conflicts = list(plan["conflicts"])
+    existing_files = [item["target"] for item in entries if item["exists"]]
+    new_files = [item["target"] for item in entries if not item["exists"]]
     return {
         "schema": manifest.get("schema", SCHEMA),
         "created_at": manifest.get("created_at", ""),
@@ -1330,6 +1425,11 @@ def preview_restore(
         "library": plan["library"] or "",
         "entries": entries,
         "conflicts": conflicts,
+        "existing_files": existing_files,
+        "new_files": new_files,
+        "existing_file_count": len(existing_files),
+        "new_file_count": len(new_files),
+        "mixed": bool(existing_files and new_files),
         "needs_replace": bool(conflicts),
         "can_restore": (not conflicts) or bool(replace),
     }

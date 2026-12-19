@@ -49,6 +49,7 @@ MIN_ASSETS = (
     "LICENSE",
     "pyproject.toml",
     "docs/CONTROL_CENTER.md",
+    "docs/PHONE_FIELD_CHECKLIST.md",
     "docs/MODEL_PROOF.md",
     "docs/FIELD_PACK.md",
     "docs/COMMAND_BACKUP.md",

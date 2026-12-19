@@ -91,6 +91,29 @@ jobs:
           TMP: ${{ runner.temp }}
         run: python scripts/run_tests_parallel.py --jobs 4
 
+  control_browser:
+    name: Command Center real-browser check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Select Chrome for the browser check
+        run: |
+          CHROME_BIN="$(command -v google-chrome || command -v google-chrome-stable || command -v chromium || command -v chromium-browser || true)"
+          test -n "$CHROME_BIN"
+          echo "OFFGRID_BROWSER=$CHROME_BIN" >> "$GITHUB_ENV"
+      - name: Run the Command Center browser check
+        run: node scripts/control_browser_check.mjs --browser "$OFFGRID_BROWSER"
+
   rv-hub:
     name: RV hub tests, browser auth and nginx TLS proxy
     runs-on: ubuntu-latest
@@ -197,6 +220,7 @@ jobs:
               "scripts/termux_backup.py", "scripts/termux_pair.py",
               "scripts/termux_selftest.py", "scripts/termux_real_check.sh",
               "docs/CONTROL_CENTER.md",
+              "docs/PHONE_FIELD_CHECKLIST.md",
               "docs/MODEL_PROOF.md", "docs/FIELD_PACK.md",
               "docs/COMMAND_BACKUP.md", "docs/SAFETY_EVAL.md",
               "docs/REAL_DEVICE_PROOF.md",

@@ -486,11 +486,134 @@ class EmbeddedRuntime:
         return candidate
 
     def _free_disk_gb(self) -> Optional[float]:
+        """Return free space in GB, using an injectable sampler when given.
+
+        ``disk_free_sampler`` is shared with the live resource guard and must
+        return GB (or ``None`` when unknown).  Provisioning uses the same
+        value so disk checks and the guard agree and tests can inject a fixed
+        free-space number without patching ``shutil``.
+        """
+        sampler = self._disk_free_sampler
+        if sampler is not None:
+            try:
+                value = float(sampler())
+            except Exception:
+                return None
+            if value != value or value in (float("inf"), float("-inf")):
+                return None
+            return max(0.0, value)
         try:
             usage = shutil.disk_usage(self._disk_anchor())
             return max(0.0, float(usage.free) / (1024 ** 3))
         except OSError:
             return None
+
+    @staticmethod
+    def _part_size(destination: Path) -> int:
+        """Return the size of a safe ``.part`` file next to *destination*."""
+        part = destination.with_name(destination.name + ".part")
+        try:
+            if is_link_like(part) or not part.is_file():
+                return 0
+            return max(0, int(part.stat().st_size))
+        except OSError:
+            return 0
+
+    def _provision_disk_plan(self, model_key: str) -> Dict[str, Any]:
+        """Estimate disk space for a model download without changing files.
+
+        The plan leaves out the SHA-256 checks done by ``provision``.  It
+        reports the space needed after any resumable ``.part`` file, the
+        reserved margin, the free space before and the expected free space
+        after a successful download.
+        """
+        key = str(model_key or DEFAULT_MODEL_KEY).strip().lower()
+        spec = MODELS.get(key) or {}
+        model_gb = _model_gb(spec) if spec else 0.0
+        filename = str(spec.get("file") or "")
+        model_download_gb = 0.0
+        model_partial_bytes = 0
+        model_present = False
+        if spec and filename:
+            destination = self.models_dir / filename
+            try:
+                model_present = destination.is_file() and not is_link_like(destination)
+            except OSError:
+                model_present = False
+            if not model_present:
+                model_partial_bytes = self._part_size(destination)
+                model_download_gb = max(
+                    0.0, model_gb - model_partial_bytes / (1024 ** 3)
+                )
+
+        try:
+            binary = self._runtime_binary()
+        except Exception:
+            binary = None
+        runtime_needs_install = binary is None
+        if binary is not None:
+            try:
+                integrity, _detail = self._quick_runtime_integrity(binary)
+            except Exception:
+                integrity = "invalid"
+            if integrity in ("invalid", "incomplete"):
+                runtime_needs_install = True
+
+        runtime_download_gb = 0.0
+        runtime_partial_bytes = 0
+        runtime_asset_known = False
+        if runtime_needs_install:
+            runtime_download_gb = RUNTIME_ARCHIVE_ESTIMATE_GB
+            archive_name = ""
+            try:
+                _url, archive_name, _sha = self._runtime_asset()
+            except Exception:
+                archive_name = ""
+            if archive_name:
+                runtime_asset_known = True
+                archive = self.downloads_dir / archive_name
+                try:
+                    archive_present = archive.is_file() and not is_link_like(archive)
+                except OSError:
+                    archive_present = False
+                if archive_present:
+                    runtime_download_gb = 0.0
+                else:
+                    runtime_partial_bytes = self._part_size(archive)
+                    runtime_download_gb = max(
+                        0.0,
+                        RUNTIME_ARCHIVE_ESTIMATE_GB
+                        - runtime_partial_bytes / (1024 ** 3),
+                    )
+
+        needed_gb = round(model_download_gb + runtime_download_gb, 3)
+        reserve_gb = DISK_RESERVE_GB
+        total_needed_gb = round(needed_gb + reserve_gb, 3)
+        free = self._free_disk_gb()
+        free_before = round(free, 3) if free is not None else None
+        free_after = round(free - needed_gb, 3) if free is not None else None
+        enough = None if free is None else bool(free + 1e-9 >= total_needed_gb)
+        resumed_bytes = model_partial_bytes + runtime_partial_bytes
+        return {
+            "model_key": key,
+            "model_gb": round(model_gb, 3),
+            "model_download_gb": round(model_download_gb, 3),
+            "runtime_gb": RUNTIME_ARCHIVE_ESTIMATE_GB if runtime_needs_install else 0.0,
+            "runtime_download_gb": round(runtime_download_gb, 3),
+            "runtime_asset_known": bool(runtime_asset_known),
+            "needed_gb": needed_gb,
+            "reserve_gb": reserve_gb,
+            "total_needed_gb": total_needed_gb,
+            "free_before_gb": free_before,
+            "free_after_gb": free_after,
+            "enough_space": enough,
+            "resume": bool(resumed_bytes > 0),
+            "resumed_bytes": int(resumed_bytes),
+            "model_partial_bytes": int(model_partial_bytes),
+            "runtime_partial_bytes": int(runtime_partial_bytes),
+            "model_present": bool(model_present),
+            "runtime_needs_install": bool(runtime_needs_install),
+        }
 
     # ------------------------------------------------------------------
     # live resource guard
@@ -599,6 +722,14 @@ class EmbeddedRuntime:
             self._selected_key = key
             return self._status_locked()
 
+    def _disk_space_error(self, required_gb: float, free_gb: float) -> str:
+        needed = round(required_gb + DISK_RESERVE_GB, 3)
+        return (
+            f"not enough free disk space: need {needed:g} GB "
+            f"({required_gb:g} GB plus {DISK_RESERVE_GB:g} GB reserve), "
+            f"but only {free_gb:g} GB is free"
+        )
+
     def _enforce_free_disk(self, required_gb: float) -> None:
         if required_gb <= 0:
             return
@@ -607,11 +738,7 @@ class EmbeddedRuntime:
             return
         needed = required_gb + DISK_RESERVE_GB
         if free + 1e-9 < needed:
-            raise EmbeddedRuntimeError(
-                f"not enough free disk space: need {needed:g} GB "
-                f"({required_gb:g} GB plus {DISK_RESERVE_GB:g} GB reserve), "
-                f"but only {free:g} GB is free"
-            )
+            raise EmbeddedRuntimeError(self._disk_space_error(required_gb, free))
 
     # ------------------------------------------------------------------
     # runtime/model integrity manifests
@@ -1122,12 +1249,41 @@ class EmbeddedRuntime:
         ).strip()
         return text[:400] or "provisioning failed"
 
+    def _provision_plan_key(self, preferred: str = "") -> str:
+        """Pick a catalog key for the read-only disk plan."""
+        for candidate in (
+            preferred,
+            self._selected_key,
+            self._detect_model_key(),
+            DEFAULT_MODEL_KEY,
+        ):
+            key = str(candidate or "").strip().lower()
+            if key in MODELS:
+                return key
+        keys = self._catalog_keys()
+        return keys[0] if keys else ""
+
     def provision_status(self) -> Dict[str, Any]:
         """Return a non-blocking snapshot of the current or last provision job."""
         with self._provision_lock:
             job = copy.deepcopy(self._provision_job) if self._provision_job else None
             active = bool(job and job.get("state") == "running")
-        return {"ok": True, "active": active, "job": job}
+        job_key = ""
+        if isinstance(job, dict):
+            job_key = str(job.get("model_key") or "").strip().lower()
+        plan_key = self._provision_plan_key(job_key)
+        plan: Optional[Dict[str, Any]] = None
+        if plan_key in MODELS:
+            try:
+                plan = self._provision_disk_plan(plan_key)
+            except Exception:
+                plan = None
+        return {
+            "ok": True,
+            "active": active,
+            "job": job,
+            "provision_disk": plan,
+        }
 
     def start_provision(
         self, model_key: str, *, allow_download: bool = True
@@ -1143,6 +1299,17 @@ class EmbeddedRuntime:
                 "downloading the local model needs explicit permission; "
                 "call provision(model_key, allow_download=True) after the user agrees"
             )
+        # Refuse an impossible download before a background thread starts.
+        # The same plan powers the read-only status so the page can warn
+        # before the user confirms a download.
+        try:
+            plan = self._provision_disk_plan(key)
+        except Exception:
+            plan = None
+        if plan is not None and plan.get("enough_space") is False:
+            required = float(plan.get("needed_gb") or 0.0)
+            free = float(plan.get("free_before_gb") or 0.0)
+            raise EmbeddedRuntimeError(self._disk_space_error(required, free))
         # Capture the pre-job status while the runtime lock is free so status()
         # callers still get an honest snapshot during the download.
         self.status()
@@ -1163,6 +1330,13 @@ class EmbeddedRuntime:
                 "received_bytes": 0,
                 "total_bytes": None,
                 "percent": None,
+                "speed_bps": None,
+                "eta_seconds": None,
+                "resuming": bool(plan.get("resume")) if plan else False,
+                "resumed_bytes": int(plan.get("resumed_bytes") or 0) if plan else 0,
+                "free_disk_before_gb": plan.get("free_before_gb") if plan else None,
+                "free_disk_after_gb": plan.get("free_after_gb") if plan else None,
+                "disk_needed_gb": plan.get("needed_gb") if plan else None,
                 "started_at": stamp,
                 "updated_at": stamp,
                 "finished_at": "",
@@ -1193,6 +1367,40 @@ class EmbeddedRuntime:
             if cancel_event.is_set():
                 raise _ProvisionCancelled()
 
+        speed_state: Dict[str, Any] = {
+            "time": None,
+            "bytes": None,
+            "speed": None,
+            "eta": None,
+        }
+
+        def clock_now() -> Optional[float]:
+            try:
+                value = float(self.clock())
+            except Exception:
+                return None
+            if value != value or value in (float("inf"), float("-inf")):
+                return None
+            return value
+
+        def on_download(kind: str, filename: str, resume_bytes: int) -> None:
+            check_cancelled()
+            try:
+                start_at = max(0, int(resume_bytes))
+            except (TypeError, ValueError, OverflowError):
+                start_at = 0
+            speed_state.update(
+                {"time": clock_now(), "bytes": start_at, "speed": None, "eta": None}
+            )
+            update(
+                resuming=bool(start_at > 0),
+                resumed_bytes=start_at,
+                received_bytes=start_at,
+                speed_bps=None,
+                eta_seconds=None,
+            )
+            check_cancelled()
+
         def on_progress(received: Any, total: Any) -> None:
             check_cancelled()
             try:
@@ -1205,21 +1413,62 @@ class EmbeddedRuntime:
                     expected = None
             except (TypeError, ValueError, OverflowError):
                 expected = None
+            now = clock_now()
+            prev_time = speed_state["time"]
+            prev_bytes = speed_state["bytes"]
+            speed = speed_state["speed"]
+            eta = speed_state["eta"]
+            if prev_bytes is None:
+                speed_state["time"] = now
+                speed_state["bytes"] = done
+            elif done < prev_bytes:
+                # The server ignored Range and the download restarted at zero.
+                speed = None
+                eta = None
+                speed_state.update(
+                    {"time": now, "bytes": done, "speed": None, "eta": None}
+                )
+            elif done > prev_bytes and prev_time is not None and now is not None and now > prev_time:
+                instant = (done - prev_bytes) / (now - prev_time)
+                if instant >= 0:
+                    if speed is None:
+                        speed = instant
+                    else:
+                        speed = speed * 0.6 + instant * 0.4
+                    if expected is not None and expected > done and speed > 0:
+                        eta = (expected - done) / speed
+                    elif expected is not None and done >= expected:
+                        eta = 0.0
+                    else:
+                        eta = None
+                    speed_state.update(
+                        {
+                            "time": now,
+                            "bytes": done,
+                            "speed": speed,
+                            "eta": eta,
+                        }
+                    )
             percent = None
             if expected is not None and expected > 0:
                 percent = max(0, min(100, int(round(done * 100.0 / expected))))
             with self._provision_lock:
                 if self._provision_job is not None:
-                    self._provision_job.update(
-                        {
-                            "phase": "downloading",
-                            "message": "Downloading or resuming local files",
-                            "received_bytes": done,
-                            "total_bytes": expected,
-                            "percent": percent,
-                            "updated_at": _utc_stamp(),
-                        }
-                    )
+                    fields: Dict[str, Any] = {
+                        "phase": "downloading",
+                        "message": "Downloading or resuming local files",
+                        "received_bytes": done,
+                        "total_bytes": expected,
+                        "percent": percent,
+                        "speed_bps": round(speed, 1) if speed is not None else None,
+                        "eta_seconds": round(eta, 1) if eta is not None else None,
+                        "updated_at": _utc_stamp(),
+                    }
+                    resumed = int(self._provision_job.get("resumed_bytes") or 0)
+                    if self._provision_job.get("resuming") and done < resumed:
+                        fields["resuming"] = False
+                        fields["resumed_bytes"] = 0
+                    self._provision_job.update(fields)
             check_cancelled()
 
         def on_phase(phase: str, message: str) -> None:
@@ -1234,6 +1483,8 @@ class EmbeddedRuntime:
                         "received_bytes": 0,
                         "total_bytes": None,
                         "percent": None,
+                        "speed_bps": None,
+                        "eta_seconds": None,
                     }
                 )
             update(**fields)
@@ -1252,6 +1503,7 @@ class EmbeddedRuntime:
                 allow_download=True,
                 progress=on_progress,
                 _phase_callback=on_phase,
+                _download_callback=on_download,
             )
             check_cancelled()
             summary = {}
@@ -1283,6 +1535,8 @@ class EmbeddedRuntime:
                 message="Download cancelled. Partial files can resume later.",
                 finished_at=_utc_stamp(),
                 error="download cancelled",
+                speed_bps=None,
+                eta_seconds=None,
             )
         except BaseException as exc:  # noqa: BLE001 - the job thread must not die
             if isinstance(exc, (KeyboardInterrupt, SystemExit)):
@@ -1294,6 +1548,8 @@ class EmbeddedRuntime:
                 message="The model could not be provisioned",
                 finished_at=_utc_stamp(),
                 error=self._clean_job_error(exc),
+                speed_bps=None,
+                eta_seconds=None,
             )
         finally:
             with self._provision_lock:
@@ -1431,6 +1687,12 @@ class EmbeddedRuntime:
             fallback.setdefault("runtime_found", False)
             fallback.setdefault("model_found", False)
             fallback.setdefault("models", self._model_catalog(self._limits()))
+            try:
+                plan_key = self._provision_plan_key(str(fallback.get("model_key") or ""))
+                if plan_key in MODELS:
+                    fallback["provision_disk"] = self._provision_disk_plan(plan_key)
+            except Exception:
+                pass
             return fallback
         try:
             return self._status_locked()
@@ -1517,6 +1779,13 @@ class EmbeddedRuntime:
             "vram_limit_gb": limits.get("vram_limit_gb"),
         }
         provision = self.provision_status()
+        disk_plan: Optional[Dict[str, Any]] = None
+        try:
+            plan_key = self._provision_plan_key(key)
+            if plan_key in MODELS:
+                disk_plan = self._provision_disk_plan(plan_key)
+        except Exception:
+            disk_plan = None
         out = {
             "state": state,
             "runtime_found": binary is not None,
@@ -1546,6 +1815,7 @@ class EmbeddedRuntime:
             "guard": self._guard_status_locked(),
             "provision": copy.deepcopy(provision.get("job")),
             "provision_job": copy.deepcopy(provision.get("job")),
+            "provision_disk": disk_plan,
         }
         self._last_status_snapshot = copy.deepcopy(out)
         return out
@@ -1801,6 +2071,7 @@ class EmbeddedRuntime:
         allow_download: bool = False,
         progress: Optional[Callable[[int, Optional[int]], None]] = None,
         _phase_callback: Optional[Callable[[str, str], None]] = None,
+        _download_callback: Optional[Callable[[str, str, int], None]] = None,
     ) -> Dict[str, Any]:
         """Download the pinned runtime and model after explicit permission.
 
@@ -1826,6 +2097,14 @@ class EmbeddedRuntime:
             try:
                 _phase_callback(phase, message)
             except Exception:  # noqa: BLE001 - progress hints must not break setup
+                pass
+
+        def notify_download(kind: str, filename: str, resume_bytes: int) -> None:
+            if not callable(_download_callback):
+                return
+            try:
+                _download_callback(kind, filename, int(resume_bytes))
+            except Exception:  # noqa: BLE001 - job hints must not break setup
                 pass
 
         notify_phase("checking", "Checking limits and local files")
@@ -1862,12 +2141,40 @@ class EmbeddedRuntime:
                     # archive (after its checksum passes) rather than reused.
                     runtime_needs_install = True
             model_gb = _model_gb(spec)
-            extra_disk_gb = 0.0 if model_ok else model_gb
+            model_partial_bytes = 0 if model_ok else self._part_size(destination)
+            model_download_gb = (
+                0.0
+                if model_ok
+                else max(0.0, model_gb - model_partial_bytes / (1024 ** 3))
+            )
+            runtime_download_gb = 0.0
             if runtime_needs_install:
-                extra_disk_gb += RUNTIME_ARCHIVE_ESTIMATE_GB
+                runtime_download_gb = RUNTIME_ARCHIVE_ESTIMATE_GB
+                runtime_archive_name = ""
+                try:
+                    _runtime_url, runtime_archive_name, _runtime_sha = self._runtime_asset()
+                except Exception:
+                    runtime_archive_name = ""
+                if runtime_archive_name:
+                    runtime_archive = self.downloads_dir / runtime_archive_name
+                    try:
+                        runtime_archive_present = runtime_archive.is_file() and not is_link_like(
+                            runtime_archive
+                        )
+                    except OSError:
+                        runtime_archive_present = False
+                    if runtime_archive_present:
+                        runtime_download_gb = 0.0
+                    else:
+                        runtime_download_gb = max(
+                            0.0,
+                            RUNTIME_ARCHIVE_ESTIMATE_GB
+                            - self._part_size(runtime_archive) / (1024 ** 3),
+                        )
+            extra_disk_gb = round(model_download_gb + runtime_download_gb, 3)
             reasons = self._check_fit_reasons(
                 required_ram_gb=_required_ram_gb(spec),
-                required_disk_gb=round(max(0.0, extra_disk_gb), 3),
+                required_disk_gb=extra_disk_gb,
                 required_vram_gb=_model_vram_gb(spec),
                 model_gb=model_gb,
             )
@@ -1881,6 +2188,7 @@ class EmbeddedRuntime:
             self.models_dir.mkdir(parents=True, exist_ok=True)
             if not model_ok:
                 notify_phase("downloading_model", f"Downloading {filename}")
+                notify_download("model", filename, model_partial_bytes)
                 url = f"https://huggingface.co/{repo}/resolve/main/{filename}?download=true"
                 try:
                     self._call_downloader(url, destination, expected_model_sha, progress)
@@ -1931,6 +2239,7 @@ class EmbeddedRuntime:
                         runtime_ok = False
                 if not runtime_ok:
                     notify_phase("downloading_runtime", f"Downloading {archive_name}")
+                    notify_download("runtime", archive_name, self._part_size(archive))
                     try:
                         self._call_downloader(url, archive, runtime_sha, progress)
                     except Exception as exc:

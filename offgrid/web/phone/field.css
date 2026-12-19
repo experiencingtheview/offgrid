@@ -87,6 +87,29 @@ button:focus-visible, a:focus-visible, input:focus-visible {
 }
 .install-card { border-color: rgba(255, 138, 61, 0.45); }
 .install-card p { margin: 4px 0 0; }
+.update-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border-color: rgba(134, 239, 172, 0.5);
+}
+.update-card p { margin: 4px 0 0; }
+.update-card button { padding: 0 14px; }
+.field-pair-status {
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--muted);
+  font-size: 12px;
+}
+.field-pair-status[data-state="passed"] { border-color: rgba(134, 239, 172, 0.45); color: var(--green); }
+.field-pair-status[data-state="failed"] { border-color: rgba(252, 165, 165, 0.45); color: var(--red); }
+.field-toolbar-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.field-test { padding: 0 12px; font-size: 12px; }
 .field-muted { color: var(--muted); }
 .small { font-size: 12px; }
 .field-error {
@@ -166,6 +189,8 @@ button:focus-visible, a:focus-visible, input:focus-visible {
   .field-title small { max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .field-top { gap: 7px; padding-left: 9px; padding-right: 9px; }
   .field-nav { padding: 0 9px; }
+  .field-toolbar { align-items: flex-start; flex-direction: column; }
+  .field-toolbar-actions { width: 100%; justify-content: space-between; }
 }
 @media (prefers-reduced-motion: reduce) {
   * { scroll-behavior: auto !important; }

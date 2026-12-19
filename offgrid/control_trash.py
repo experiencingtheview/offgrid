@@ -28,6 +28,11 @@ MAX_PAYLOAD_BYTES = 512 * 1024
 MAX_TITLE_CHARS = 160
 MAX_PATH_CHARS = 500
 MAX_DETAIL_CHARS = 300
+MAX_PREVIEW_CHARS = 240
+RETENTION_DAYS = 30
+RETENTION_SECONDS = RETENTION_DAYS * 24 * 60 * 60
+EXPIRING_SOON_DAYS = 7
+EXPIRING_SOON_SECONDS = EXPIRING_SOON_DAYS * 24 * 60 * 60
 ALLOWED_KINDS = frozenset({"note", "manual", "chat"})
 
 
@@ -71,8 +76,126 @@ def _clean_payload(payload: Any) -> tuple[Dict[str, Any], int]:
     return clean, size
 
 
-def _summary(entry: Mapping[str, Any]) -> Dict[str, Any]:
+def _parse_timestamp(value: Any) -> Optional[float]:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        parsed = datetime.fromisoformat(text)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.timestamp()
+    except (ValueError, OverflowError):
+        return None
+
+
+def _format_timestamp(seconds: float) -> str:
+    try:
+        return datetime.fromtimestamp(seconds, timezone.utc).strftime(
+            "%Y-%m-%dT%H:%M:%SZ"
+        )
+    except (OverflowError, OSError, ValueError):
+        return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _redact(value: Any, limit: int = MAX_PREVIEW_CHARS) -> str:
+    text = str(value or "")
+    try:
+        from .security_center import redact_secrets
+
+        return redact_secrets(text, limit)
+    except Exception:  # noqa: BLE001 - keep the preview bounded if redaction fails
+        collapsed = " ".join(text.split())
+        if len(collapsed) > limit:
+            return collapsed[: max(0, limit - 1)].rstrip() + "…"
+        return collapsed
+
+
+def _line_count(text: str) -> int:
+    if not text:
+        return 0
+    return len(text.splitlines())
+
+
+def _entry_preview(entry: Mapping[str, Any]) -> Dict[str, Any]:
+    """Build a bounded, secret-free preview without exposing the raw payload."""
+    kind = str(entry.get("kind") or "")
+    payload = entry.get("payload") if isinstance(entry.get("payload"), Mapping) else {}
+    text = ""
+    count = 0
+    unit = "characters"
+    flagged_truncated = False
+    if kind == "chat":
+        thread = payload.get("thread") if isinstance(payload.get("thread"), Mapping) else payload
+        messages = thread.get("messages") if isinstance(thread.get("messages"), list) else []
+        lines = []
+        total_chars = 0
+        for message in messages:
+            if not isinstance(message, Mapping):
+                continue
+            role = _redact(message.get("role") or "message", 20)
+            content = str(message.get("content") or "")
+            total_chars += len(content)
+            excerpt = _redact(content, 120)
+            if excerpt:
+                lines.append(f"{role}: {excerpt}")
+        count = len(messages)
+        unit = "messages"
+        text = " | ".join(lines)
+        chars_total = total_chars
+        line_total = 0
+        for message in messages:
+            if isinstance(message, Mapping):
+                line_total += _line_count(str(message.get("content") or ""))
+    else:
+        nested = None
+        if kind == "note" and isinstance(payload.get("note"), Mapping):
+            nested = payload.get("note")
+        elif kind == "manual" and isinstance(payload.get("manual"), Mapping):
+            nested = payload.get("manual")
+        source = nested if isinstance(nested, Mapping) else payload
+        text = str(
+            source.get("text")
+            if source.get("text") is not None
+            else payload.get("text")
+            or ""
+        )
+        chars_total = len(text)
+        line_total = _line_count(text)
+        count = line_total
+        unit = "lines"
+        if nested is not None:
+            flagged_truncated = bool(nested.get("truncated"))
+        text = " ".join(text.split())
+    excerpt = _redact(text, MAX_PREVIEW_CHARS)
+    truncated = (
+        flagged_truncated
+        or chars_total > MAX_PREVIEW_CHARS
+        or len(text) > len(excerpt)
+    )
     return {
+        "text": excerpt,
+        "chars": max(0, int(chars_total)),
+        "lines": max(0, int(line_total)),
+        "count": max(0, int(count)),
+        "unit": unit,
+        "truncated": bool(truncated),
+    }
+
+
+def _expiry_seconds(entry: Mapping[str, Any]) -> Optional[float]:
+    deleted = _parse_timestamp(entry.get("deleted_at"))
+    if deleted is None:
+        return None
+    return deleted + RETENTION_SECONDS
+
+
+def _summary(entry: Mapping[str, Any], now: Optional[float] = None) -> Dict[str, Any]:
+    current = time.time() if now is None else float(now)
+    expires = _expiry_seconds(entry)
+    summary = {
         "id": entry.get("id", ""),
         "kind": entry.get("kind", ""),
         "title": entry.get("title", ""),
@@ -80,7 +203,16 @@ def _summary(entry: Mapping[str, Any]) -> Dict[str, Any]:
         "detail": entry.get("detail", ""),
         "deleted_at": entry.get("deleted_at", ""),
         "size_bytes": int(entry.get("size_bytes") or 0),
+        "preview": _entry_preview(entry),
+        "retention_days": RETENTION_DAYS,
     }
+    if expires is not None:
+        summary["expires_at"] = _format_timestamp(expires)
+        summary["expiring_soon"] = 0 <= (expires - current) <= EXPIRING_SOON_SECONDS
+    else:
+        summary["expires_at"] = ""
+        summary["expiring_soon"] = False
+    return summary
 
 
 class ControlTrash:
@@ -116,17 +248,28 @@ class ControlTrash:
         if problem:
             raise TrashError(problem)
 
-    def _timestamp(self) -> str:
+    def _now_seconds(self) -> float:
         try:
             seconds = float(self._clock())
+            if seconds == seconds and seconds not in (float("inf"), float("-inf")):
+                return seconds
         except Exception:  # noqa: BLE001 - an odd clock must not break deletes
-            seconds = time.time()
-        try:
-            return datetime.fromtimestamp(seconds, timezone.utc).strftime(
-                "%Y-%m-%dT%H:%M:%SZ"
-            )
-        except (OverflowError, OSError, ValueError):
-            return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            pass
+        return time.time()
+
+    def _timestamp(self) -> str:
+        return _format_timestamp(self._now_seconds())
+
+    @staticmethod
+    def _is_expired(entry: Mapping[str, Any], now: float) -> bool:
+        expiry = _expiry_seconds(entry)
+        return expiry is not None and expiry <= now
+
+    def _purge_entries(
+        self, entries: List[Dict[str, Any]], now: float
+    ) -> tuple[List[Dict[str, Any]], int]:
+        active = [entry for entry in entries if not self._is_expired(entry, now)]
+        return active, len(entries) - len(active)
 
     def _normalise_entry(self, raw: Any) -> Optional[Dict[str, Any]]:
         if not isinstance(raw, Mapping):
@@ -198,13 +341,55 @@ class ControlTrash:
         harden_file(self.path)
 
     # -- public API ------------------------------------------------------
+    def purge_expired(self) -> int:
+        """Remove items older than the retention window and return the count."""
+        with self._lock:
+            self._check_safe()
+            entries = self._load_unlocked()
+            active, removed = self._purge_entries(entries, self._now_seconds())
+            if removed:
+                self._save_unlocked(active)
+            return removed
+
     def list(self) -> List[Dict[str, Any]]:
         with self._lock:
-            return [_summary(entry) for entry in self._load_unlocked()]
+            entries = self._load_unlocked()
+            if not entries:
+                return []
+            now = self._now_seconds()
+            active, removed = self._purge_entries(entries, now)
+            if removed:
+                try:
+                    self._save_unlocked(active)
+                except TrashError:
+                    # Listing stays read-only when the store cannot be written;
+                    # expired items are still hidden from callers.
+                    pass
+            return [_summary(entry, now) for entry in active]
 
     def count(self) -> int:
+        return len(self.list())
+
+    def preview(self, entry_id: str) -> Dict[str, Any]:
+        """Return the safe list summary (with preview and expiry) for one item."""
+        if not isinstance(entry_id, str):
+            raise TrashError("a trash id is required")
+        ident = entry_id.strip()
+        if not ident:
+            raise TrashError("a trash id is required")
         with self._lock:
-            return len(self._load_unlocked())
+            entries = self._load_unlocked()
+            now = self._now_seconds()
+            active, removed = self._purge_entries(entries, now)
+            if removed:
+                try:
+                    self._save_unlocked(active)
+                except TrashError:
+                    pass
+            for entry in active:
+                if entry["id"] == ident:
+                    return _summary(entry, now)
+        raise TrashError("trash item not found")
 
     def add(
         self,
@@ -228,7 +413,9 @@ class ControlTrash:
         clean_payload, size = _clean_payload(payload)
         with self._lock:
             self._check_safe()
+            now = self._now_seconds()
             entries = self._load_unlocked()
+            entries, _removed_expired = self._purge_entries(entries, now)
             existing = {str(item.get("id") or "") for item in entries}
             ident = "trash-" + uuid.uuid4().hex[:16]
             while ident in existing:
@@ -239,14 +426,14 @@ class ControlTrash:
                 "title": clean_title,
                 "original_path": clean_path,
                 "detail": clean_detail,
-                "deleted_at": self._timestamp(),
+                "deleted_at": _format_timestamp(now),
                 "size_bytes": size,
                 "payload": clean_payload,
             }
             entries.insert(0, entry)
             entries = entries[:MAX_ITEMS]
             self._save_unlocked(entries)
-            return _summary(entry)
+            return _summary(entry, now)
 
     def get(self, entry_id: str) -> Optional[Dict[str, Any]]:
         if not isinstance(entry_id, str):
@@ -255,7 +442,15 @@ class ControlTrash:
         if not ident:
             return None
         with self._lock:
-            for entry in self._load_unlocked():
+            entries = self._load_unlocked()
+            now = self._now_seconds()
+            active, removed = self._purge_entries(entries, now)
+            if removed:
+                try:
+                    self._save_unlocked(active)
+                except TrashError:
+                    pass
+            for entry in active:
                 if entry["id"] == ident:
                     return copy.deepcopy(entry)
         return None
@@ -267,11 +462,15 @@ class ControlTrash:
         with self._lock:
             self._check_safe()
             entries = self._load_unlocked()
+            active, removed_expired = self._purge_entries(entries, self._now_seconds())
+            entries = active
             index = next(
                 (i for i, item in enumerate(entries) if item.get("id") == ident),
                 None,
             )
             if index is None:
+                if removed_expired:
+                    self._save_unlocked(entries)
                 raise TrashError("trash item not found")
             entry = entries.pop(index)
             self._save_unlocked(entries)

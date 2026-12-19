@@ -10,7 +10,7 @@
  */
 
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -402,6 +402,12 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
     "the System model panel to load",
     timeoutMs
   );
+  await waitFor(
+    cdp,
+    "Boolean(document.getElementById('model-disk-line') && (document.getElementById('model-disk-line').textContent || '').trim().length > 0)",
+    "the model disk space plan line",
+    timeoutMs
+  );
 
   const chatControls = await evaluate(
     cdp,
@@ -430,19 +436,27 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
     timeoutMs
   );
 
+  const mixedMarker = join(workspaceRoot, ".offgrid", "command-center", "field-mode-browser.json");
+  mkdirSync(dirname(mixedMarker), { recursive: true });
+  writeFileSync(mixedMarker, JSON.stringify({ marker: "browser mixed restore check" }));
   const backupPath = String(workspaceRoot || ".").replace(/\\/g, "/") + "/browser-backup.ogcb";
-  const backupCreated = await evaluate(
-    cdp,
-    `(async () => {
-      const response = await fetch('/api/backup/create', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path: ${JSON.stringify(backupPath)}, passphrase: 'browser check passphrase 123', overwrite: true })
-      });
-      const data = await response.json();
-      return response.ok && data.ok === true;
-    })()`
-  );
+  let backupCreated = false;
+  try {
+    backupCreated = await evaluate(
+      cdp,
+      `(async () => {
+        const response = await fetch('/api/backup/create', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: ${JSON.stringify(backupPath)}, passphrase: 'browser check passphrase 123', overwrite: true })
+        });
+        const data = await response.json();
+        return response.ok && data.ok === true;
+      })()`
+    );
+  } finally {
+    rmSync(mixedMarker, { force: true });
+  }
   if (!backupCreated) throw new Error("browser backup verify setup failed");
   await evaluate(
     cdp,
@@ -600,6 +614,312 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
     cdp,
     "Boolean(document.getElementById('field-packet-note') && /Packet ready/i.test(document.getElementById('field-packet-note').textContent || '') && document.getElementById('field-packet-print') && document.getElementById('field-packet-print').disabled === false)",
     "the printable field packet",
+    timeoutMs
+  );
+  await waitFor(
+    cdp,
+    "Boolean(document.getElementById('field-packet-preview') && !document.getElementById('field-packet-preview').hidden && (document.getElementById('field-packet-preview').textContent || '').includes('Contents') && document.querySelectorAll('#field-packet-preview .contents-list .contents-item').length > 0)",
+    "the field packet preview contents",
+    timeoutMs
+  );
+  const packetPrintArea = await evaluate(
+    cdp,
+    "(document.getElementById('field-print-area').textContent || '')"
+  );
+  if (!String(packetPrintArea).includes("Contents")) {
+    throw new Error("field packet print area is missing the contents list");
+  }
+
+  const openView = async (view, description) => {
+    await evaluate(
+      cdp,
+      `(() => {
+        const button = document.querySelector('.nav-button[data-view="${view}"]');
+        if (button) button.click();
+        return Boolean(button);
+      })()`
+    );
+    await waitFor(
+      cdp,
+      `window.location.hash === '#${view}' && Boolean(document.querySelector('[data-view-panel="${view}"]') && !document.querySelector('[data-view-panel="${view}"]').hidden)`,
+      description || "the " + view + " view to open",
+      timeoutMs
+    );
+  };
+
+  // Mixed backup preview warning.
+  await openView("system", "the System view to open for backup preview");
+  await evaluate(
+    cdp,
+    `(() => {
+      document.getElementById('backup-path').value = ${JSON.stringify(backupPath)};
+      document.getElementById('backup-passphrase').value = 'browser check passphrase 123';
+      document.getElementById('backup-preview').click();
+      return true;
+    })()`
+  );
+  await waitFor(
+    cdp,
+    "Boolean(document.getElementById('backup-note') && /mixed restore/i.test(document.getElementById('backup-note').textContent || ''))",
+    "the mixed backup restore warning",
+    timeoutMs
+  );
+  await waitFor(
+    cdp,
+    "Boolean(document.getElementById('backup-result') && /mixed restore warning/i.test(document.getElementById('backup-result').textContent || ''))",
+    "the mixed restore preview result",
+    timeoutMs
+  );
+
+  // Privacy cleanup (expired trash) stays local and reports what it removed.
+  await evaluate(
+    cdp,
+    "(() => { window.confirm = () => true; const button = document.getElementById('privacy-cleanup-trash'); if (button) button.click(); return Boolean(button); })()"
+  );
+  await waitFor(
+    cdp,
+    "Boolean(document.getElementById('privacy-cleanup-note') && /expired trash item/i.test(document.getElementById('privacy-cleanup-note').textContent || ''))",
+    "the privacy cleanup result",
+    timeoutMs
+  );
+
+  // Chat: normal reply, Stop cancels the model request, memory meter updates.
+  await openView("home", "the Chat view to open for chat checks");
+  await evaluate(
+    cdp,
+    `(() => {
+      const input = document.getElementById('home-chat-input');
+      const form = document.getElementById('home-chat-form');
+      input.value = 'Hello browser fixture';
+      if (typeof form.requestSubmit === 'function') form.requestSubmit();
+      else form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      return true;
+    })()`
+  );
+  await waitFor(
+    cdp,
+    "Boolean((document.getElementById('chat-messages').textContent || '').includes('Browser fixture reply') && document.getElementById('home-chat-stop').hidden)",
+    "the local fixture chat reply",
+    timeoutMs
+  );
+  await waitFor(
+    cdp,
+    "Boolean(/of 20 messages/.test(document.getElementById('chat-memory-label').textContent || ''))",
+    "the chat memory meter to update",
+    timeoutMs
+  );
+  await evaluate(
+    cdp,
+    `(() => {
+      const input = document.getElementById('home-chat-input');
+      const form = document.getElementById('home-chat-form');
+      input.value = 'Cancel this reply please';
+      if (typeof form.requestSubmit === 'function') form.requestSubmit();
+      else form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      return true;
+    })()`
+  );
+  await waitFor(
+    cdp,
+    "Boolean(!document.getElementById('home-chat-stop').hidden)",
+    "the chat Stop button during a reply",
+    timeoutMs
+  );
+  await evaluate(
+    cdp,
+    "(() => { document.getElementById('home-chat-stop').click(); return true; })()"
+  );
+  await waitFor(
+    cdp,
+    "Boolean(/stopped|cancelled/i.test(document.getElementById('home-chat-note').textContent || '') && document.getElementById('home-chat-stop').hidden && document.getElementById('home-chat-send').disabled === false)",
+    "the cancelled chat reply state",
+    timeoutMs
+  );
+
+  // Library: disk-backed draft, note-edit undo, delete Undo toast, trash preview/expiry.
+  await openView("library", "the Library view to open for note checks");
+  const draftSaved = await evaluate(
+    cdp,
+    `(async () => {
+      const title = document.getElementById('library-note-title');
+      const text = document.getElementById('library-note-text');
+      title.value = 'Browser draft note';
+      text.value = 'Unsaved browser draft text';
+      text.dispatchEvent(new Event('input', { bubbles: true }));
+      for (let index = 0; index < 60; index += 1) {
+        if ((document.getElementById('library-note-draft-note').textContent || '').includes('Draft saved on disk')) break;
+        await new Promise((resolveWait) => setTimeout(resolveWait, 100));
+      }
+      const response = await fetch('/api/library/notes/drafts');
+      const data = await response.json();
+      const drafts = Array.isArray(data.drafts) ? data.drafts : [];
+      const found = drafts.find((item) => item && item.key === 'new');
+      return Boolean(found && (document.getElementById('library-note-draft-note').textContent || '').includes('Draft saved on disk'));
+    })()`
+  );
+  if (!draftSaved) throw new Error("the note draft was not saved on disk");
+  await evaluate(
+    cdp,
+    "(() => { const button = document.getElementById('library-note-discard-draft'); if (button) button.click(); return Boolean(button); })()"
+  );
+  await waitFor(
+    cdp,
+    "Boolean((document.getElementById('library-note-draft-note').textContent || '').includes('Draft discarded'))",
+    "the draft discard note",
+    timeoutMs
+  );
+  const undoSetup = await evaluate(
+    cdp,
+    `(async () => {
+      const response = await fetch('/api/library/save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'Browser undo note', text: 'First browser version.\\n', overwrite: true })
+      });
+      const data = await response.json();
+      window.__offgridUndoNote = data;
+      document.getElementById('library-refresh').click();
+      return response.ok && data.ok === true && Boolean(data.path);
+    })()`
+  );
+  if (!undoSetup) throw new Error("undo setup note was not saved");
+  await waitFor(
+    cdp,
+    "(document.getElementById('library-notes').textContent || '').includes('Browser undo note')",
+    "the undo setup note in Library",
+    timeoutMs
+  );
+  await evaluate(
+    cdp,
+    `(() => {
+      const rows = Array.from(document.querySelectorAll('#library-notes .list-item'));
+      const row = rows.find((item) => (item.textContent || '').includes('Browser undo note'));
+      const button = row ? Array.from(row.querySelectorAll('button')).find((item) => (item.textContent || '').trim() === 'Edit') : null;
+      if (button) button.click();
+      return Boolean(button);
+    })()`
+  );
+  await waitFor(
+    cdp,
+    "Boolean(String(document.getElementById('library-note-text').value || '').includes('First browser version'))",
+    "the undo setup note editor",
+    timeoutMs
+  );
+  await evaluate(
+    cdp,
+    `(() => {
+      document.getElementById('library-note-text').value = 'Second browser version.\\n';
+      const form = document.getElementById('library-note-form');
+      if (typeof form.requestSubmit === 'function') form.requestSubmit();
+      else form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      return true;
+    })()`
+  );
+  await waitFor(
+    cdp,
+    "Boolean(document.getElementById('library-note-undo') && !document.getElementById('library-note-undo').hidden)",
+    "the note Undo last edit button",
+    timeoutMs
+  );
+  await evaluate(
+    cdp,
+    "(() => { document.getElementById('library-note-undo').click(); return true; })()"
+  );
+  await waitFor(
+    cdp,
+    "Boolean((document.getElementById('library-note-note').textContent || '').includes('Undid the last edit'))",
+    "the note undo result",
+    timeoutMs
+  );
+  const undoneText = await evaluate(
+    cdp,
+    `(async () => {
+      const note = window.__offgridUndoNote || {};
+      const response = await fetch('/api/library/notes/read', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: note.path })
+      });
+      const data = await response.json();
+      return String((data.note && data.note.text) || data.text || '');
+    })()`
+  );
+  if (!String(undoneText).includes("First browser version")) {
+    throw new Error("note edit undo did not restore the earlier text");
+  }
+  const deleteForToast = await evaluate(
+    cdp,
+    `(async () => {
+      const rows = Array.from(document.querySelectorAll('#library-notes .list-item'));
+      const row = rows.find((item) => (item.textContent || '').includes('Browser undo note'));
+      const button = row ? Array.from(row.querySelectorAll('button')).find((item) => (item.textContent || '').trim() === 'Delete') : null;
+      if (button) button.click();
+      for (let index = 0; index < 60; index += 1) {
+        const toast = document.getElementById('toast');
+        const action = toast ? toast.querySelector('.toast-action') : null;
+        if (toast && !toast.hidden && action && (action.textContent || '').trim() === 'Undo' && (toast.textContent || '').includes('moved to the trash')) return true;
+        await new Promise((resolveWait) => setTimeout(resolveWait, 100));
+      }
+      return false;
+    })()`
+  );
+  if (!deleteForToast) throw new Error("the delete Undo toast did not appear");
+  await evaluate(
+    cdp,
+    "(() => { const button = document.querySelector('#toast .toast-action'); if (button) button.click(); return Boolean(button); })()"
+  );
+  await waitFor(
+    cdp,
+    "(document.getElementById('library-notes').textContent || '').includes('Browser undo note')",
+    "the note restored from the Undo toast",
+    timeoutMs
+  );
+  const deletedAgain = await evaluate(
+    cdp,
+    `(async () => {
+      const rows = Array.from(document.querySelectorAll('#library-notes .list-item'));
+      const row = rows.find((item) => (item.textContent || '').includes('Browser undo note'));
+      const button = row ? Array.from(row.querySelectorAll('button')).find((item) => (item.textContent || '').trim() === 'Delete') : null;
+      if (button) button.click();
+      for (let index = 0; index < 60; index += 1) {
+        const toast = document.getElementById('toast');
+        if (toast && !toast.hidden && (toast.textContent || '').includes('moved to the trash')) break;
+        await new Promise((resolveWait) => setTimeout(resolveWait, 100));
+      }
+      document.getElementById('trash-refresh').click();
+      for (let index = 0; index < 60; index += 1) {
+        const box = document.getElementById('trash-list');
+        if (box && (box.textContent || '').includes('Browser undo note') && (box.textContent || '').includes('expires')) break;
+        await new Promise((resolveWait) => setTimeout(resolveWait, 100));
+      }
+      const trashRows = Array.from(document.querySelectorAll('#trash-list .list-item'));
+      const trashRow = trashRows.find((item) => (item.textContent || '').includes('Browser undo note'));
+      const previewButton = trashRow ? Array.from(trashRow.querySelectorAll('button')).find((item) => (item.textContent || '').trim() === 'Preview') : null;
+      if (!trashRow || !previewButton || !(trashRow.textContent || '').includes('expires')) return false;
+      previewButton.click();
+      for (let index = 0; index < 60; index += 1) {
+        const preview = document.getElementById('trash-preview');
+        if (preview && !preview.hidden && (preview.textContent || '').includes('First browser version')) return true;
+        await new Promise((resolveWait) => setTimeout(resolveWait, 100));
+      }
+      return false;
+    })()`
+  );
+  if (!deletedAgain) throw new Error("the trash expiry or preview did not appear");
+  await evaluate(
+    cdp,
+    `(() => {
+      const trashRows = Array.from(document.querySelectorAll('#trash-list .list-item'));
+      const trashRow = trashRows.find((item) => (item.textContent || '').includes('Browser undo note'));
+      const restoreButton = trashRow ? Array.from(trashRow.querySelectorAll('button')).find((item) => (item.textContent || '').trim() === 'Restore') : null;
+      if (restoreButton) restoreButton.click();
+      return Boolean(restoreButton);
+    })()`
+  );
+  await waitFor(
+    cdp,
+    "!document.getElementById('trash-list').textContent || !(document.getElementById('trash-list').textContent || '').includes('Browser undo note')",
+    "the trashed note to restore",
     timeoutMs
   );
 

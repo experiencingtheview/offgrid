@@ -471,6 +471,7 @@ class RoutedProvider:
         tool_names: Sequence[str] = (),
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
+        cancel_event: Any = None,
         **kwargs: Any,
     ) -> Completion:
         # Allow call-time mode overrides only if a caller passes them, without
@@ -488,6 +489,7 @@ class RoutedProvider:
             tool_names=tool_names,
             temperature=temperature,
             max_tokens=max_tokens,
+            cancel_event=cancel_event,
         )
         return result.completion
 
@@ -654,6 +656,7 @@ class ModelRouter:
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
         timeout: Optional[float] = None,
+        cancel_event: Any = None,
     ) -> RouteResult:
         if not isinstance(messages, (list, tuple)) or not messages:
             raise ValueError("messages must be a non-empty list")
@@ -680,6 +683,7 @@ class ModelRouter:
                     tool_names=tool_names,
                     temperature=temperature,
                     max_tokens=max_tokens,
+                    cancel_event=cancel_event,
                 )
                 completion = _coerce_completion(raw, started)
                 endpoint = self._embedded_endpoint(target)
@@ -698,6 +702,8 @@ class ModelRouter:
                 return None, "", detail
 
         def try_peer() -> Tuple[Optional[Completion], Optional[Dict[str, Any]], str]:
+            if cancel_event is not None and cancel_event.is_set():
+                return None, None, "chat request was cancelled"
             if not peer_allowed:
                 attempts.append(
                     {

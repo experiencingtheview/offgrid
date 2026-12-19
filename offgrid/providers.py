@@ -7,6 +7,7 @@ explicitly opted in with --allow-remote.
 
 from __future__ import annotations
 
+import http.client
 import json
 import socket
 import threading
@@ -85,7 +86,15 @@ class LocalProvider:
             )
 
     # -- transport -------------------------------------------------------
-    def _request(self, path: str, payload: Optional[Dict[str, Any]] = None, timeout: Optional[int] = None):
+    def _request(
+        self,
+        path: str,
+        payload: Optional[Dict[str, Any]] = None,
+        timeout: Optional[int] = None,
+        cancel_event: Optional[threading.Event] = None,
+    ):
+        if cancel_event is not None:
+            return self._request_cancellable(path, payload, timeout, cancel_event)
         url = f"{self.endpoint}{path}"
         data = None
         headers = {"Content-Type": "application/json"}
@@ -120,6 +129,84 @@ class LocalProvider:
             return json.loads(body)
         except ValueError:
             raise ProviderError(f"{url} did not return JSON: {body[:300]}") from None
+
+    def _request_cancellable(
+        self,
+        path: str,
+        payload: Optional[Dict[str, Any]],
+        timeout: Optional[int],
+        cancel_event: threading.Event,
+    ):
+        """Send one request in a worker thread so cancel returns at once."""
+        url = f"{self.endpoint}{path}"
+        if cancel_event.is_set():
+            raise ProviderError("chat request was cancelled")
+        parsed = urllib.parse.urlsplit(url)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            raise ProviderError("model endpoints must be http:// or https:// URLs")
+        host = parsed.hostname
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        target = parsed.path or "/"
+        if parsed.query:
+            target += "?" + parsed.query
+        data = None
+        headers = {"Content-Type": "application/json"}
+        if self.config.api_key:
+            headers["Authorization"] = f"Bearer {self.config.api_key}"
+        if payload is not None:
+            data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        wait_seconds = timeout or self.config.request_timeout
+        connection_cls = (
+            http.client.HTTPSConnection
+            if parsed.scheme == "https"
+            else http.client.HTTPConnection
+        )
+        conn = connection_cls(host, port, timeout=wait_seconds)
+        result_box: Dict[str, Any] = {}
+
+        def run_request() -> None:
+            try:
+                conn.request("POST" if data is not None else "GET", target, body=data, headers=headers)
+                response = conn.getresponse()
+                raw = response.read(MAX_RESPONSE + 1)
+                if response.status >= 400:
+                    detail = raw[:800].decode("utf-8", errors="replace")
+                    raise ProviderError(
+                        f"HTTP {response.status} from {url}: {detail or response.reason}"
+                    )
+                if len(raw) > MAX_RESPONSE:
+                    raise ProviderError("model server response is too large")
+                try:
+                    result_box["data"] = json.loads(raw.decode("utf-8", errors="replace"))
+                except ValueError:
+                    raise ProviderError(f"{url} did not return JSON") from None
+            except BaseException as exc:  # noqa: BLE001 - returned to the caller
+                result_box["error"] = exc
+
+        worker = threading.Thread(target=run_request, name="offgrid-provider-request", daemon=True)
+        worker.start()
+        try:
+            while worker.is_alive():
+                if cancel_event.is_set():
+                    raise ProviderError("chat request was cancelled")
+                worker.join(0.05)
+            if cancel_event.is_set():
+                raise ProviderError("chat request was cancelled")
+            if "error" in result_box:
+                exc = result_box["error"]
+                if isinstance(exc, ProviderError):
+                    raise exc
+                if isinstance(exc, (socket.timeout, TimeoutError)):
+                    raise ProviderError(f"{url} timed out after {wait_seconds}s") from None
+                raise ProviderError(
+                    f"cannot reach {url} ({exc}). Is the model server running? Try `offgrid doctor`."
+                ) from None
+            return result_box.get("data")
+        finally:
+            try:
+                conn.close()
+            except OSError:
+                pass
 
     # -- discovery -------------------------------------------------------
     def models(self) -> List[str]:
@@ -162,6 +249,7 @@ class LocalProvider:
         tool_names: Sequence[str] = (),
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> Completion:
         self._ensure_model()
         payload: Dict[str, Any] = {
@@ -178,8 +266,12 @@ class LocalProvider:
 
         started = time.time()
         try:
-            data = self._request("/chat/completions", payload)
+            data = self._request(
+                "/chat/completions", payload, cancel_event=cancel_event
+            )
         except ProviderError as exc:
+            if cancel_event is not None and cancel_event.is_set():
+                raise ProviderError("chat request was cancelled") from None
             message = str(exc).lower()
             if tools and self.native_tools is None and (
                 "tool" in message or "function" in message or "400" in message or "422" in message
@@ -189,6 +281,7 @@ class LocalProvider:
                 data = self._request(
                     "/chat/completions",
                     {k: v for k, v in payload.items() if k not in ("tools", "tool_choice")},
+                    cancel_event=cancel_event,
                 )
             else:
                 raise
@@ -320,6 +413,7 @@ class LoadBalancedProvider:
         tool_names: Sequence[str] = (),
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> Completion:
         if not self.backends:
             raise ProviderError("no balanced endpoints are available")
@@ -337,8 +431,11 @@ class LoadBalancedProvider:
                     tool_names=tool_names,
                     temperature=temperature,
                     max_tokens=max_tokens,
+                    cancel_event=cancel_event,
                 )
             except ProviderError as exc:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise ProviderError("chat request was cancelled") from None
                 self.failures += 1
                 errors.append(f"{backend.endpoint}: {exc}")
                 continue

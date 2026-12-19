@@ -248,11 +248,35 @@ def run_smoke(client: SmokeClient, root: Path) -> None:
     note = updated_note.get("note") if isinstance(updated_note.get("note"), dict) else {}
     updated_path = str(note.get("path") or note_path)
     expect("Filter and boil water." in str(note.get("text") or note.get("preview") or ""), "note update failed")
+    expect(updated_note.get("undo_available") is True, "note update did not offer one-step undo")
+    undone = client.post(
+        "/api/library/notes/undo",
+        {"path": updated_path, "expected_version": str(updated_note.get("version") or "")},
+    )
+    undone_note = undone.get("note") if isinstance(undone.get("note"), dict) else {}
+    expect("Boil water before drinking." in str(undone_note.get("text") or ""), "note undo did not restore the previous text")
+    draft = client.post(
+        "/api/library/notes/drafts",
+        {"key": "new", "title": "Smoke draft", "text": "Unsaved smoke draft", "tags": ["smoke"]},
+    )
+    expect(draft.get("key") == "new", "note draft save did not return its key")
+    drafts = client.get("/api/library/notes/drafts")
+    expect(any(isinstance(item, dict) and item.get("key") == "new" for item in drafts.get("drafts", [])), "note draft is missing from the list")
+    fetched_draft = client.get("/api/library/notes/drafts?key=" + quote("new"))
+    expect(isinstance(fetched_draft.get("draft"), dict), "note draft fetch returned nothing")
+    client.post("/api/library/notes/drafts/delete", {"key": "new"})
+    drafts = client.get("/api/library/notes/drafts")
+    expect(not any(isinstance(item, dict) and item.get("key") == "new" for item in drafts.get("drafts", [])), "deleted note draft is still listed")
     deleted_note = client.post("/api/library/notes/delete", {"path": updated_path, "confirm": True})
     expect(isinstance(deleted_note.get("trash"), dict), "deleted note did not return a trash entry")
     trash = client.get("/api/trash")
+    expect(trash.get("retention_days") == 30, "trash retention days is missing")
     note_trash = [item for item in trash.get("items", []) if isinstance(item, dict) and item.get("kind") == "note"]
     expect(len(note_trash) >= 1, "deleted note is missing from the trash")
+    expect(bool(note_trash[0].get("expires_at")), "deleted note has no expiry time")
+    preview = client.get("/api/trash/preview?id=" + quote(str(note_trash[0]["id"])))
+    preview_item = preview.get("item") if isinstance(preview.get("item"), dict) else {}
+    expect(isinstance(preview_item.get("preview"), dict) and bool(preview_item.get("preview", {}).get("text")), "trash preview has no text")
     restored_note = client.post("/api/trash/restore", {"id": note_trash[0]["id"]})
     expect(restored_note.get("kind") == "note", "note restore failed")
     library = client.get("/api/library")
@@ -313,6 +337,11 @@ def run_smoke(client: SmokeClient, root: Path) -> None:
     privacy = client.get("/api/privacy")
     expect(isinstance(privacy.get("areas"), list), "privacy dashboard areas are missing")
     expect(isinstance(privacy.get("privacy"), list), "privacy notes are missing")
+    expect(isinstance(privacy.get("report_text"), str) and bool(privacy.get("report_text")), "privacy copy report text is missing")
+    cleanup = client.post("/api/privacy/cleanup", {"action": "old_trash", "confirm": True})
+    expect(isinstance(cleanup.get("old_trash"), dict), "privacy cleanup did not report expired trash")
+    cancel_idle = client.post("/api/model/chat/cancel", {"request_id": "smoke-cancel-not-active"})
+    expect(cancel_idle.get("ok") is True and cancel_idle.get("active") is False, "chat cancel should be a safe no-op when idle")
     provision = client.get("/api/model/provision/status")
     expect(provision.get("active") is False, "provision job status is not idle")
     git_view = client.get("/api/coding/git")

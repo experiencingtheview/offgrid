@@ -24,6 +24,12 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from .config import Config, load_config
+from .control_drafts import (
+    NEW_NOTE_DRAFT_KEY,
+    NoteDraftStore,
+    NoteStateError,
+    NoteUndoStore,
+)
 from .fleet import Fleet, FleetError
 from .guard_events import GuardEventError, GuardEventStore
 from .hub_access import HubAccessError, HubAccessStore
@@ -271,6 +277,8 @@ class ControlLibrary:
             raise LibraryError("the library folder must not be a link or junction")
         self.library_root = candidate
         self.library = Library(self.library_root)
+        self._note_undo = NoteUndoStore(self.root)
+        self._note_drafts = NoteDraftStore(self.root)
 
     def _collections(self) -> List[Dict[str, Any]]:
         return [
@@ -573,7 +581,190 @@ class ControlLibrary:
             except Exception:  # noqa: BLE001 - index refresh is best effort
                 pass
         updated = self._note_from_file(new_relative, new_target)
-        return {"ok": True, **updated}
+        undo_available = False
+        try:
+            self._note_undo.record(
+                new_relative,
+                {
+                    "path": relative,
+                    "title": current["title"],
+                    "text": current["text"],
+                    "tags": current["tags"],
+                    "version": current["version"],
+                },
+                updated_version=updated["version"],
+            )
+            undo_available = True
+        except (NoteStateError, OSError):
+            # An undo record is a convenience; a failed note save stays saved.
+            undo_available = False
+        return {"ok": True, **updated, "undo_available": undo_available}
+
+    def get_note_undo(self, path: str) -> Dict[str, Any]:
+        """Describe the last saved edit for a note, if one can be undone."""
+        relative, _target = self._note_path(path)
+        try:
+            entry = self._note_undo.get(relative)
+        except NoteStateError as exc:
+            raise LibraryError(str(exc)) from None
+        if not isinstance(entry, dict):
+            return {"ok": True, "available": False, "path": relative}
+        previous = entry.get("previous") or {}
+        previous_path = str(previous.get("path") or "")
+        conflict = False
+        if previous_path and previous_path != relative:
+            try:
+                _prev_relative, prev_target = self._note_path(previous_path)
+                conflict = bool(prev_target.exists() or is_link_like(prev_target))
+            except LibraryError:
+                conflict = True
+        return {
+            "ok": True,
+            "available": True,
+            "path": relative,
+            "previous_path": previous_path,
+            "previous_title": str(previous.get("title") or ""),
+            "previous_version": str(previous.get("version") or ""),
+            "current_version": str(entry.get("updated_version") or ""),
+            "saved_at": str(entry.get("saved_at") or ""),
+            "conflict": conflict,
+            "previous_preview": re.sub(
+                r"\s+", " ", str(previous.get("text") or "")
+            ).strip()[:MAX_NOTE_PREVIEW],
+        }
+
+    def undo_note_update(
+        self,
+        path: str,
+        expected_version: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Restore the note text from just before its last saved edit."""
+        relative, target = self._note_path(path)
+        if not target.is_file():
+            raise LibraryError(f"no such note: {relative}")
+        if expected_version is not None:
+            if not isinstance(expected_version, str) or len(expected_version) > 128:
+                raise LibraryError("the note version is not valid")
+        current = self._note_from_file(relative, target)
+        if (
+            expected_version is not None
+            and expected_version.strip()
+            and expected_version.strip() != current["version"]
+        ):
+            raise LibraryError(
+                "the note changed since it was opened; reload it before saving"
+            )
+        try:
+            entry = self._note_undo.get(relative)
+        except NoteStateError as exc:
+            raise LibraryError(str(exc)) from None
+        if not isinstance(entry, dict):
+            raise LibraryError("there is no saved edit to undo for this note")
+        if entry.get("updated_version") != current["version"]:
+            raise LibraryError(
+                "the note changed again since the last save; reload it before undoing"
+            )
+        previous = entry.get("previous") or {}
+        prev_relative, prev_target = self._note_path(previous.get("path"))
+        prev_title = str(previous.get("title") or "")
+        prev_text = str(previous.get("text") or "")
+        prev_tags = list(previous.get("tags") or [])
+        if prev_relative != relative and (
+            prev_target.exists() or is_link_like(prev_target)
+        ):
+            raise LibraryError(
+                f"a note named {prev_target.stem!r} already exists; "
+                "move it before undoing"
+            )
+        document = _note_document(prev_title, prev_text, prev_tags)
+        try:
+            self.library.save_text(
+                prev_relative,
+                document,
+                overwrite=(prev_relative == relative),
+            )
+        except FileExistsError:
+            raise LibraryError(
+                f"a note named {prev_target.stem!r} already exists; "
+                "move it before undoing"
+            ) from None
+        except (OSError, ValueError) as exc:
+            raise LibraryError(f"the note could not be restored: {exc}") from None
+        if prev_relative != relative:
+            try:
+                target.unlink()
+            except OSError as exc:
+                try:
+                    prev_target.unlink()
+                except OSError:
+                    pass
+                try:
+                    self.library.index()
+                except Exception:  # noqa: BLE001 - rollback index is best effort
+                    pass
+                raise LibraryError(
+                    f"the note could not be renamed: {exc}"
+                ) from None
+        try:
+            self.library.index()
+        except Exception:  # noqa: BLE001 - index refresh is best effort
+            pass
+        try:
+            self._note_undo.pop(relative)
+        except NoteStateError:
+            pass
+        restored = self._note_from_file(prev_relative, prev_target)
+        return {
+            "ok": True,
+            **restored,
+            "undone": True,
+            "restored_from": relative,
+        }
+
+    def _note_draft_key(self, key: Any) -> str:
+        """Validate a draft key: a note path or the new-note draft key."""
+        if isinstance(key, str) and key.strip() == NEW_NOTE_DRAFT_KEY:
+            return NEW_NOTE_DRAFT_KEY
+        relative, _target = self._note_path(key)
+        return relative
+
+    def list_note_drafts(self) -> List[Dict[str, Any]]:
+        """List saved note drafts as summaries, newest first."""
+        try:
+            return self._note_drafts.list()
+        except NoteStateError as exc:
+            raise LibraryError(str(exc)) from None
+
+    def get_note_draft(self, key: str) -> Optional[Dict[str, Any]]:
+        """Return one full saved note draft, or None when it is absent."""
+        clean = self._note_draft_key(key)
+        try:
+            return self._note_drafts.get(clean)
+        except NoteStateError as exc:
+            raise LibraryError(str(exc)) from None
+
+    def save_note_draft(
+        self,
+        key: str,
+        title: str = "",
+        text: str = "",
+        tags: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        """Save one bounded local draft for a note path or a new note."""
+        clean = self._note_draft_key(key)
+        try:
+            item = self._note_drafts.save(clean, title, text, tags)
+        except NoteStateError as exc:
+            raise LibraryError(str(exc)) from None
+        return {"ok": True, **item}
+
+    def delete_note_draft(self, key: str) -> Dict[str, Any]:
+        """Delete one saved note draft; absent drafts are not an error."""
+        clean = self._note_draft_key(key)
+        try:
+            return self._note_drafts.delete(clean)
+        except NoteStateError as exc:
+            raise LibraryError(str(exc)) from None
 
     def delete_note(self, path: str, confirm: bool = False) -> Dict[str, Any]:
         """Delete one private note after explicit confirmation."""

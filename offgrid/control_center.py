@@ -12,17 +12,14 @@ from __future__ import annotations
 import base64
 import copy
 import inspect
-import ipaddress
 import json
 import math
 import re
-import socket
 import threading
 import time
 import urllib.parse
 import uuid
 from datetime import datetime, timezone
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
@@ -35,10 +32,17 @@ from .command_backup import (
     inspect_backup as inspect_command_backup,
     preview_restore as preview_command_restore,
     restore_backup as restore_command_backup,
+    snapshot_metadata,
     snapshot_state,
     verify_backup,
 )
 from .config import Config, load_config
+from .control_cleanup import (
+    CleanupError,
+    cleanup_old_trash,
+    cleanup_partial_downloads,
+)
+from .control_drafts import NoteStateError
 from .control_git import GitViewError, build_git_view
 from .control_packets import PacketError, build_field_packet
 from .control_privacy import build_storage_report
@@ -84,8 +88,31 @@ from .model_proof import (
     load_fit_card,
     run_model_proof,
 )
-from .control_trash import ControlTrash, TrashError
-from .model_status import model_status_from_runtime, normalize_model_status
+from .control_http import (
+    ALLOWED_GET_PATHS,
+    ALLOWED_POST_PATHS,
+    API_PREFIX,
+    BACKUP_META_FILENAME,
+    CHAT_HISTORY_FILENAME,
+    CHAT_HISTORY_VERSION,
+    MAX_BODY,
+    MAX_CHAT_HISTORY_CHARS,
+    MAX_CHAT_HISTORY_MESSAGES,
+    MAX_CHAT_THREADS,
+    MAX_CHAT_THREAD_TITLE,
+    MAX_MESSAGES,
+    MAX_PROMPT_CHARS,
+    MAX_TEXT_CHARS,
+    WEB_CONTENT_TYPES,
+    WEB_DIR,
+    ControlCenterServer,
+    _loopback_host,
+    _reject_json_constant,
+    _safe_message,
+    make_server,
+)
+from .control_trash import ControlTrash, TrashError, RETENTION_DAYS as TRASH_RETENTION_DAYS
+from .model_status import normalize_model_status
 from .models import Completion, Message
 from .peer_model import ModelRouter, PeerModelError, RouterError
 from .path_safety import is_link_like
@@ -101,150 +128,6 @@ from .system_profile import (
     SystemProfileStore,
     onboarding_questions,
 )
-
-WEB_DIR = Path(__file__).resolve().parent / "web" / "control"
-MAX_BODY = 1_000_000
-MAX_PROMPT_CHARS = 8_000
-MAX_MESSAGES = 30
-MAX_TEXT_CHARS = 8_000
-CHAT_HISTORY_FILENAME = "chat_history.json"
-CHAT_HISTORY_VERSION = 2
-MAX_CHAT_HISTORY_MESSAGES = 20
-MAX_CHAT_HISTORY_CHARS = 4_000
-MAX_CHAT_THREADS = 30
-MAX_CHAT_THREAD_TITLE = 80
-BACKUP_META_FILENAME = "backup_meta.json"
-WEB_CONTENT_TYPES = {
-    ".html": "text/html; charset=utf-8",
-    ".css": "text/css; charset=utf-8",
-    ".js": "text/javascript; charset=utf-8",
-    ".mjs": "text/javascript; charset=utf-8",
-    ".json": "application/json; charset=utf-8",
-    ".svg": "image/svg+xml",
-    ".png": "image/png",
-    ".ico": "image/x-icon",
-}
-API_PREFIX = "/api/"
-ALLOWED_POST_PATHS = frozenset(
-    {
-        "/api/onboarding",
-        "/api/system",
-        "/api/model/provision",
-        "/api/model/provision/start",
-        "/api/model/provision/cancel",
-        "/api/model/provision/cleanup",
-        "/api/model/start",
-        "/api/model/stop",
-        "/api/model/chat",
-        "/api/model/proof",
-        "/api/model/peer-settings",
-        "/api/model/remove",
-        "/api/chat/clear",
-        "/api/chat/threads/new",
-        "/api/chat/threads/select",
-        "/api/chat/threads/rename",
-        "/api/chat/threads/delete",
-        "/api/chat/threads/replace",
-        "/api/trash/restore",
-        "/api/trash/delete",
-        "/api/trash/clear",
-        "/api/search",
-        "/api/system/field-pack/preview",
-        "/api/system/field-pack/install",
-        "/api/learning/profile",
-        "/api/learning/topics",
-        "/api/learning/order",
-        "/api/learning/project",
-        "/api/learning/start",
-        "/api/learning/practice",
-        "/api/learning/answer",
-        "/api/learning/topic/update",
-        "/api/learning/topic/archive",
-        "/api/learning/topic/delete",
-        "/api/learning/weak-spot/clear",
-        "/api/learning/review/postpone",
-        "/api/learning/reset",
-        "/api/learning/delete",
-        "/api/security/events",
-        "/api/security/ack",
-        "/api/security/actions/apply",
-        "/api/security/actions/undo",
-        "/api/security/safety-eval",
-        "/api/drones/add",
-        "/api/drones/update",
-        "/api/drones/remove",
-        "/api/drones/telemetry",
-        "/api/drones/telemetry/read",
-        "/api/drones/plan",
-        "/api/drones/preflight",
-        "/api/drones/execute",
-        "/api/library/import",
-        "/api/library/search",
-        "/api/library/read",
-        "/api/library/save",
-        "/api/library/manuals/search",
-        "/api/library/manuals/remove",
-        "/api/library/manuals/import-batch",
-        "/api/library/notes/read",
-        "/api/library/notes/update",
-        "/api/library/notes/delete",
-        "/api/coding/create",
-        "/api/coding/read",
-        "/api/coding/write",
-        "/api/coding/run",
-        "/api/coding/rename",
-        "/api/coding/delete",
-        "/api/coding/workbench/propose",
-        "/api/coding/workbench/hint",
-        "/api/coding/workbench/apply",
-        "/api/coding/workbench/reject",
-        "/api/coding/workbench/undo",
-        "/api/coding/workbench/check",
-        "/api/backup/create",
-        "/api/backup/verify",
-        "/api/backup/inspect",
-        "/api/backup/preview",
-        "/api/backup/restore",
-        "/api/field-mode/speech",
-        "/api/field-mode/voice",
-        "/api/field-mode/packet",
-        "/api/hub/pair",
-        "/api/hub/revoke",
-        "/api/hub/revoke-all",
-        "/api/hub/fleet-wake",
-    }
-)
-ALLOWED_GET_PATHS = frozenset(
-    {
-        "/health",
-        "/api/overview",
-        "/api/onboarding",
-        "/api/system",
-        "/api/model",
-        "/api/model/provision/status",
-        "/api/model/proof",
-        "/api/model/peers",
-        "/api/chat/history",
-        "/api/chat/threads",
-        "/api/trash",
-        "/api/search",
-        "/api/learning",
-        "/api/learning/progress",
-        "/api/learning/export",
-        "/api/security",
-        "/api/drones",
-        "/api/library",
-        "/api/library/manuals/read",
-        "/api/coding",
-        "/api/coding/git",
-        "/api/hub",
-        "/api/field-mode",
-        "/api/system/readiness",
-        "/api/privacy",
-        "/api/backup/status",
-    }
-)
-
 
 class RequestError(ValueError):
     """Invalid client input with a message that is safe to show."""
@@ -278,13 +161,6 @@ class _LocalCodingRunner:
         if not text:
             text = "The local model returned no text. Check the model server and try again."
         return {"content": text, "changed_files": [], "verify": {"command": "", "ok": None}}
-
-
-def _safe_message(value: Any, limit: int = 400) -> str:
-    text = str(value or "").strip()
-    text = redact_secrets(text, limit)
-    text = "".join(ch if (ord(ch) >= 32 or ch in "\n\t") else " " for ch in text)
-    return text[:limit] or "request failed"
 
 
 def _call_provider_chat(provider: Any, messages: Sequence[Message], **kwargs: Any) -> Any:
@@ -342,26 +218,6 @@ def _extract_reply_text(result: Any) -> str:
     return ""
 
 
-def _loopback_host(host: Any) -> str:
-    raw = str(host if host is not None else "").strip()
-    if not raw:
-        raise ValueError("host must be a loopback address")
-    if raw.lower() == "localhost":
-        return "127.0.0.1"
-    candidate = raw
-    if candidate.startswith("[") and candidate.endswith("]"):
-        candidate = candidate[1:-1]
-    try:
-        address = ipaddress.ip_address(candidate)
-    except ValueError:
-        raise ValueError("host must be a loopback address such as 127.0.0.1") from None
-    if not address.is_loopback:
-        raise ValueError("the Command Center only binds to a loopback address")
-    if address.version == 6:
-        return address.compressed
-    return address.compressed
-
-
 def _workspace_config(root: Path, config: Optional[Config]) -> Config:
     if config is not None:
         copied = copy.copy(config)
@@ -400,10 +256,6 @@ def _string_items(value: Any, field: str, *, limit: int = 500, split_text: bool 
             raise RequestError(f"{field} has too many items (maximum {limit})")
         out.append(text)
     return out
-
-
-def _reject_json_constant(_value: str) -> Any:
-    raise ValueError("non-standard JSON number")
 
 
 def _finite_number(value: Any, field: str) -> float:
@@ -931,6 +783,8 @@ class ControlCenterApp:
         self._last_chat_source: Optional[Dict[str, Any]] = None
         self._chat_history_lock = threading.Lock()
         self._chat_history_generation = 0
+        self._chat_cancel_lock = threading.Lock()
+        self._chat_cancel_events: Dict[str, threading.Event] = {}
         self._trash_instance: Optional[ControlTrash] = None
 
     # ------------------------------------------------------------------
@@ -968,6 +822,22 @@ class ControlCenterApp:
             lowered = message.lower()
             if "not found" in lowered or "no such" in lowered:
                 return self._error(404, message)
+            return self._error(400, message)
+        if isinstance(exc, CleanupError):
+            message = str(exc)
+            lowered = message.lower()
+            if "is running" in lowered or "before cleanup" in lowered:
+                return self._error(409, message)
+            if "not available" in lowered:
+                return self._error(503, message)
+            return self._error(400, message)
+        if isinstance(exc, NoteStateError):
+            message = str(exc)
+            lowered = message.lower()
+            if "not found" in lowered or "no such" in lowered:
+                return self._error(404, message)
+            if "changed since" in lowered or "changed again" in lowered:
+                return self._error(409, message)
             return self._error(400, message)
         if isinstance(exc, GitViewError):
             return self._error(400, exc)
@@ -1718,26 +1588,9 @@ class ControlCenterApp:
         }
         saved_snapshot = raw.get("snapshot")
         if isinstance(saved_snapshot, Mapping):
-            entries = saved_snapshot.get("entries")
-            if isinstance(entries, list):
-                safe_entries = [
-                    copy.deepcopy(item)
-                    for item in entries[:1000]
-                    if isinstance(item, Mapping)
-                ]
-                try:
-                    files_count = int(saved_snapshot.get("files") or 0)
-                    bytes_count = int(saved_snapshot.get("bytes") or 0)
-                except (TypeError, ValueError, OverflowError):
-                    files_count = len(safe_entries)
-                    bytes_count = 0
-                meta["snapshot"] = {
-                    "digest": str(saved_snapshot.get("digest") or "")[:64],
-                    "files": max(0, files_count),
-                    "bytes": max(0, bytes_count),
-                    "entries": safe_entries,
-                    "truncated": bool(saved_snapshot.get("truncated")) or len(entries) > 1000,
-                }
+            normalized = snapshot_metadata(saved_snapshot)
+            if normalized:
+                meta["snapshot"] = normalized
         return meta
 
     def _record_backup_meta(
@@ -1754,15 +1607,9 @@ class ControlCenterApp:
                 "last_backup_name": str(created.name or "backup")[:160],
             }
             if isinstance(snapshot, Mapping):
-                entries = snapshot.get("entries")
-                rows = entries if isinstance(entries, list) else []
-                payload["snapshot"] = {
-                    "digest": str(snapshot.get("digest") or "")[:64],
-                    "files": int(snapshot.get("files") or 0),
-                    "bytes": int(snapshot.get("bytes") or 0),
-                    "entries": copy.deepcopy(rows[:1000]),
-                    "truncated": len(rows) > 1000,
-                }
+                normalized = snapshot_metadata(snapshot)
+                if normalized:
+                    payload["snapshot"] = normalized
             write_private_text(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
             harden_file(path)
         except Exception:  # noqa: BLE001 - backup status is a convenience only
@@ -2101,11 +1948,19 @@ class ControlCenterApp:
             if route == "/api/chat/threads":
                 return 200, self._chat_threads_payload()
             if route == "/api/trash":
+                items = self._trash_store().list()
                 return 200, {
                     "ok": True,
-                    "items": self._trash_store().list(),
-                    "count": self._trash_store().count(),
+                    "items": items,
+                    "count": len(items),
+                    "retention_days": TRASH_RETENTION_DAYS,
                 }
+            if route == "/api/trash/preview":
+                return 200, self._trash_preview_payload(query)
+            if route == "/api/library/notes/drafts":
+                return 200, self._library_note_drafts_payload(query)
+            if route == "/api/library/notes/undo":
+                return 200, self._library_note_undo_payload(query)
             if route == "/api/search":
                 return 200, self._global_search_payload(query)
             if route == "/api/learning":
@@ -2366,6 +2221,7 @@ class ControlCenterApp:
             "/api/model/start": self._post_model_start,
             "/api/model/stop": self._post_model_stop,
             "/api/model/chat": self._post_model_chat,
+            "/api/model/chat/cancel": self._post_model_chat_cancel,
             "/api/model/proof": self._post_model_proof,
             "/api/model/peer-settings": self._post_model_peer_settings,
             "/api/model/remove": self._post_model_remove,
@@ -2378,6 +2234,7 @@ class ControlCenterApp:
             "/api/trash/restore": self._post_trash_restore,
             "/api/trash/delete": self._post_trash_delete,
             "/api/trash/clear": self._post_trash_clear,
+            "/api/privacy/cleanup": self._post_privacy_cleanup,
             "/api/system/field-pack/preview": self._post_field_pack_preview,
             "/api/system/field-pack/install": self._post_field_pack_install,
             "/api/learning/profile": self._post_learning_profile,
@@ -2417,6 +2274,9 @@ class ControlCenterApp:
             "/api/library/notes/read": self._post_library_note_read,
             "/api/library/notes/update": self._post_library_note_update,
             "/api/library/notes/delete": self._post_library_note_delete,
+            "/api/library/notes/undo": self._post_library_note_undo,
+            "/api/library/notes/drafts": self._post_library_note_draft_save,
+            "/api/library/notes/drafts/delete": self._post_library_note_draft_delete,
             "/api/coding/create": self._post_coding_create,
             "/api/coding/read": self._post_coding_read,
             "/api/coding/write": self._post_coding_write,
@@ -2584,7 +2444,13 @@ class ControlCenterApp:
             lowered = message.lower()
             if any(
                 token in lowered
-                for token in ("permission", "unknown local model", "does not fit", "choose one")
+                for token in (
+                    "permission",
+                    "unknown local model",
+                    "does not fit",
+                    "choose one",
+                    "free disk space",
+                )
             ):
                 return self._error(400, message)
             return self._error(503, message)
@@ -2662,7 +2528,16 @@ class ControlCenterApp:
             lowered = message.lower()
             if "already" in lowered or "active" in lowered or "in progress" in lowered:
                 return self._error(409, message)
-            if any(token in lowered for token in ("permission", "unknown local model", "does not fit", "choose one")):
+            if any(
+                token in lowered
+                for token in (
+                    "permission",
+                    "unknown local model",
+                    "does not fit",
+                    "choose one",
+                    "free disk space",
+                )
+            ):
                 return self._error(400, message)
             return self._error(503, message)
         out = copy.deepcopy(result) if isinstance(result, Mapping) else {}
@@ -2728,12 +2603,21 @@ class ControlCenterApp:
         return self._runtime_status_safe()
 
     def _messages_from_chat_body(self, body: Dict[str, Any]) -> List[Message]:
-        allowed = {"prompt", "messages", "save_history"}
+        allowed = {"prompt", "messages", "save_history", "request_id"}
         unknown = sorted(set(body) - allowed)
         if unknown:
             raise RequestError("unknown chat field: " + ", ".join(unknown))
         if "save_history" in body and not isinstance(body.get("save_history"), bool):
             raise RequestError("save_history must be true or false")
+        if "request_id" in body:
+            raw_id = body.get("request_id")
+            if (
+                not isinstance(raw_id, str)
+                or not raw_id.strip()
+                or len(raw_id.strip()) > 128
+                or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_id)
+            ):
+                raise RequestError("request_id must be short text without control characters")
         raw_messages = body.get("messages")
         prompt = body.get("prompt")
         if raw_messages is not None:
@@ -3368,6 +3252,79 @@ class ControlCenterApp:
             return {"ok": True, "manual": out}
         raise RequestError("this trash item cannot be restored")
 
+    @staticmethod
+    def _query_first(query: Any, key: str) -> str:
+        try:
+            parsed = urllib.parse.parse_qs(str(query or ""), keep_blank_values=True)
+        except ValueError:
+            return ""
+        values = parsed.get(key)
+        if not isinstance(values, list) or not values:
+            return ""
+        return str(values[0] or "").strip()
+
+    def _trash_preview_payload(self, query: Any) -> Dict[str, Any]:
+        entry_id = self._query_first(query, "id")
+        if not entry_id:
+            raise RequestError("id is required")
+        item = self._trash_store().preview(entry_id)
+        return {"ok": True, "item": copy.deepcopy(item)}
+
+    def _library_note_drafts_payload(self, query: Any) -> Dict[str, Any]:
+        lister = getattr(self.library, "list_note_drafts", None)
+        getter = getattr(self.library, "get_note_draft", None)
+        if not callable(lister) or not callable(getter):
+            return {"ok": True, "drafts": [], "draft": None}
+        key = self._query_first(query, "key")
+        if key:
+            draft = getter(key)
+            return {
+                "ok": True,
+                "key": key,
+                "draft": copy.deepcopy(draft) if isinstance(draft, dict) else None,
+            }
+        drafts = lister()
+        return {
+            "ok": True,
+            "drafts": copy.deepcopy(drafts) if isinstance(drafts, list) else [],
+        }
+
+    def _library_note_undo_payload(self, query: Any) -> Dict[str, Any]:
+        path = self._query_first(query, "path")
+        if not path:
+            raise RequestError("path is required")
+        reader = getattr(self.library, "get_note_undo", None)
+        if not callable(reader):
+            return {"ok": True, "available": False, "path": path}
+        result = reader(path)
+        out = copy.deepcopy(result) if isinstance(result, dict) else {}
+        out["ok"] = True
+        return out
+
+    def _post_privacy_cleanup(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"action", "confirm"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown privacy cleanup field: " + ", ".join(unknown))
+        action = body.get("action")
+        if not isinstance(action, str) or action not in (
+            "partial_downloads",
+            "old_trash",
+            "all",
+        ):
+            raise RequestError(
+                "action must be partial_downloads, old_trash or all"
+            )
+        confirm = body.get("confirm")
+        out: Dict[str, Any] = {"ok": True, "action": action}
+        if action in ("partial_downloads", "all"):
+            out["partial_downloads"] = cleanup_partial_downloads(
+                self, confirm=confirm
+            )
+        if action in ("old_trash", "all"):
+            out["old_trash"] = cleanup_old_trash(self, confirm=confirm)
+        return 200, out
+
     def _post_trash_restore(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
         if set(body) != {"id"}:
             raise RequestError("id is required")
@@ -3428,6 +3385,48 @@ class ControlCenterApp:
             )
         return Message(role="system", content=prompt)
 
+    @staticmethod
+    def _clean_chat_request_id(value: Any) -> str:
+        if not isinstance(value, str):
+            raise RequestError("request_id must be text")
+        clean = value.strip()
+        if (
+            not clean
+            or len(clean) > 128
+            or any(ord(ch) < 32 or ord(ch) == 127 for ch in clean)
+        ):
+            raise RequestError("request_id must be short text without control characters")
+        return clean
+
+    @staticmethod
+    def _chat_cancelled_response(request_id: str) -> Tuple[int, Dict[str, Any]]:
+        return 409, {
+            "ok": False,
+            "error": "chat request was cancelled",
+            "code": 409,
+            "cancelled": True,
+            "request_id": request_id,
+        }
+
+    def _post_model_chat_cancel(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"request_id", "id"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown chat cancel field: " + ", ".join(unknown))
+        request_id = self._clean_chat_request_id(
+            body.get("request_id") if body.get("request_id") is not None else body.get("id")
+        )
+        with self._chat_cancel_lock:
+            event = self._chat_cancel_events.get(request_id)
+            if event is not None:
+                event.set()
+        return 200, {
+            "ok": True,
+            "request_id": request_id,
+            "cancelled": event is not None,
+            "active": event is not None,
+        }
+
     def _post_model_chat(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
         messages = self._messages_from_chat_body(body)
         # Chat always speaks in the guide voice shaped by learning goals and games.
@@ -3438,17 +3437,63 @@ class ControlCenterApp:
             return paused
         with self._chat_history_lock:
             history_generation = self._chat_history_generation
+        raw_request_id = body.get("request_id")
+        request_id = (
+            self._clean_chat_request_id(raw_request_id)
+            if raw_request_id is not None
+            else "chat-" + uuid.uuid4().hex
+        )
+        cancel_event = threading.Event()
+        with self._chat_cancel_lock:
+            self._chat_cancel_events[request_id] = cancel_event
         provider: Any = None
         try:
-            provider = self._prepare_chat_provider()
-            result = _call_provider_chat(provider, messages, max_tokens=1024)
+            if cancel_event.is_set():
+                return self._chat_cancelled_response(request_id)
+            try:
+                provider = self._prepare_chat_provider()
+            except EmbeddedRuntimeError as exc:
+                return self._error(503, exc)
+            if cancel_event.is_set():
+                return self._chat_cancelled_response(request_id)
+            result_box: Dict[str, Any] = {}
+
+            def call_provider() -> None:
+                try:
+                    result_box["result"] = _call_provider_chat(
+                        provider, messages, max_tokens=1024, cancel_event=cancel_event
+                    )
+                except BaseException as exc:  # noqa: BLE001 - returned to the request thread
+                    result_box["error"] = exc
+
+            worker = threading.Thread(
+                target=call_provider,
+                name="offgrid-control-chat",
+                daemon=True,
+            )
+            worker.start()
+            while worker.is_alive():
+                if cancel_event.is_set():
+                    return self._chat_cancelled_response(request_id)
+                worker.join(0.05)
+            if cancel_event.is_set():
+                return self._chat_cancelled_response(request_id)
+            if "error" in result_box:
+                raise result_box["error"]
+            result = result_box.get("result")
         except EmbeddedRuntimeError as exc:
             return self._error(503, exc)
         except Exception as exc:  # noqa: BLE001 - provider errors stay actionable
+            if cancel_event.is_set() or "cancelled" in str(exc).lower():
+                return self._chat_cancelled_response(request_id)
             message = _safe_message(exc)
             if not message or message == "request failed":
                 message = "the local model could not answer"
             return self._error(503, message)
+        finally:
+            with self._chat_cancel_lock:
+                if self._chat_cancel_events.get(request_id) is cancel_event:
+                    self._chat_cancel_events.pop(request_id, None)
         text = _extract_reply_text(result).strip()
         try:
             last_user = next(
@@ -4409,6 +4454,69 @@ class ControlCenterApp:
                 out["trash"] = trashed
         return 200, out
 
+    def _post_library_note_undo(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"path", "expected_version"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown note undo field: " + ", ".join(unknown))
+        path = body.get("path")
+        if not isinstance(path, str) or not path.strip():
+            raise RequestError("a note path is required")
+        undoer = getattr(self.library, "undo_note_update", None)
+        if not callable(undoer):
+            return self._error(503, "note undo is not available yet")
+        expected_version = body.get("expected_version")
+        if expected_version is not None and not isinstance(expected_version, str):
+            raise RequestError("expected_version must be text")
+        result = undoer(
+            path.strip(),
+            **(
+                {"expected_version": expected_version}
+                if expected_version is not None
+                else {}
+            ),
+        )
+        note = copy.deepcopy(result) if isinstance(result, dict) else {}
+        note.pop("ok", None)
+        return 200, {**note, "ok": True, "note": note}
+
+    def _post_library_note_draft_save(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"key", "title", "text", "tags"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown note draft field: " + ", ".join(unknown))
+        key = body.get("key")
+        if not isinstance(key, str) or not key.strip():
+            raise RequestError("a note draft key is required")
+        title = body.get("title", "")
+        text = body.get("text", "")
+        if not isinstance(title, str) or not isinstance(text, str):
+            raise RequestError("draft title and text must be text")
+        tags = body.get("tags")
+        if tags is not None and not isinstance(tags, (str, list, tuple)):
+            raise RequestError("draft tags must be text or a list of tags")
+        saver = getattr(self.library, "save_note_draft", None)
+        if not callable(saver):
+            return self._error(503, "note drafts are not available yet")
+        result = saver(key.strip(), title=title, text=text, tags=tags)
+        out = copy.deepcopy(result) if isinstance(result, dict) else {}
+        out["ok"] = True
+        return 200, out
+
+    def _post_library_note_draft_delete(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        if set(body) != {"key"}:
+            raise RequestError("key is required")
+        key = body.get("key")
+        if not isinstance(key, str) or not key.strip():
+            raise RequestError("a note draft key is required")
+        deleter = getattr(self.library, "delete_note_draft", None)
+        if not callable(deleter):
+            return self._error(503, "note drafts are not available yet")
+        result = deleter(key.strip())
+        out = copy.deepcopy(result) if isinstance(result, dict) else {}
+        out["ok"] = True
+        return 200, out
+
     def _post_library_manuals_import_batch(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
         if set(body) != {"paths"}:
             raise RequestError("paths is required")
@@ -5277,430 +5385,3 @@ class ControlCenterApp:
         out = copy.deepcopy(result) if isinstance(result, dict) else {}
         out.setdefault("ok", True)
         return 200, out
-
-
-# ----------------------------------------------------------------------
-# HTTP server and handler
-# ----------------------------------------------------------------------
-
-
-class _ControlHandler(BaseHTTPRequestHandler):
-    protocol_version = "HTTP/1.1"
-    server_version = "OffGridCommandCenter/1.0"
-    sys_version = ""
-
-    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
-        return
-
-    @property
-    def app(self) -> ControlCenterApp:
-        return self.server.app  # type: ignore[attr-defined]
-
-    # -- response writing ----------------------------------------------
-    def _security_headers(self) -> None:
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Referrer-Policy", "no-referrer")
-        self.send_header("X-Frame-Options", "DENY")
-        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
-        self.send_header(
-            "Content-Security-Policy",
-            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-            "img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; "
-            "base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
-        )
-
-    def _send_bytes(
-        self,
-        code: int,
-        content_type: str,
-        body: bytes,
-        *,
-        cache: str = "no-store",
-        extra: Optional[Mapping[str, str]] = None,
-    ) -> None:
-        self.send_response(int(code))
-        if content_type:
-            self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", cache)
-        self._security_headers()
-        for key, value in (extra or {}).items():
-            self.send_header(key, str(value))
-        self.end_headers()
-        if body and self.command != "HEAD":
-            try:
-                self.wfile.write(body)
-            except (BrokenPipeError, ConnectionResetError, OSError):
-                self.close_connection = True
-
-    def _send_json(
-        self, code: int, payload: Mapping[str, Any], extra: Optional[Mapping[str, str]] = None
-    ) -> None:
-        try:
-            body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        except (TypeError, ValueError):
-            code = 500
-            body = b'{"ok":false,"error":"internal response error","code":500}'
-        self._send_bytes(
-            code,
-            "application/json; charset=utf-8",
-            body,
-            cache="no-store",
-            extra=extra,
-        )
-
-    def _send_error(
-        self, code: int, message: Any, extra: Optional[Mapping[str, str]] = None
-    ) -> None:
-        self._send_json(
-            code,
-            {"ok": False, "error": _safe_message(message), "code": int(code)},
-            extra=extra,
-        )
-
-    # -- methods --------------------------------------------------------
-    def _normalized_host_header(self) -> Optional[str]:
-        """Return a safe loopback Host value, or None when it is not allowed."""
-
-        values = self.headers.get_all("Host") if self.headers is not None else None
-        if not values or len(values) != 1:
-            return None
-        raw = str(values[0] or "").strip().lower()
-        if not raw or any(char in raw for char in " \t\r\n/\\@?#,;"):
-            return None
-        try:
-            server_port = int(getattr(self.server, "port", self.server.server_address[1]))
-        except Exception:  # noqa: BLE001
-            return None
-        if raw.startswith("["):
-            end = raw.find("]")
-            if end <= 1:
-                return None
-            host = raw[1:end]
-            rest = raw[end + 1 :]
-            if rest:
-                if not rest.startswith(":") or not rest[1:].isdigit():
-                    return None
-                port = int(rest[1:])
-                if port < 1 or port > 65535 or port != server_port:
-                    return None
-            try:
-                address = ipaddress.ip_address(host)
-            except ValueError:
-                return None
-            if address.version != 6 or not address.is_loopback:
-                return None
-            return raw
-        if raw.count(":") > 1:
-            return None
-        host, separator, port_text = raw.partition(":")
-        if not host:
-            return None
-        if separator:
-            if not port_text.isdigit():
-                return None
-            port = int(port_text)
-            if port < 1 or port > 65535 or port != server_port:
-                return None
-        if host == "localhost":
-            return raw
-        try:
-            address = ipaddress.ip_address(host)
-        except ValueError:
-            return None
-        if address.version != 4 or not address.is_loopback:
-            return None
-        return raw
-
-    def _host_allowed(self) -> bool:
-        if self._normalized_host_header() is None:
-            self.close_connection = True
-            self._send_error(403, "the Host header must use a loopback address")
-            return False
-        return True
-
-    def do_GET(self) -> None:  # noqa: N802
-        try:
-            if not self._host_allowed():
-                return
-            split = urllib.parse.urlsplit(self.path)
-            path = split.path or "/"
-            if path == "/health" or path.startswith(API_PREFIX):
-                code, payload = self.app.handle_get(path, split.query)
-                self._send_json(code, payload)
-                return
-            self._serve_static(path)
-        except Exception:  # noqa: BLE001 - never leak a stack trace
-            self._send_error(500, "The local Command Center could not complete this request.")
-
-    def do_HEAD(self) -> None:  # noqa: N802
-        self.do_GET()
-
-    def do_POST(self) -> None:  # noqa: N802
-        try:
-            if not self._host_allowed():
-                return
-            split = urllib.parse.urlsplit(self.path)
-            path = split.path or "/"
-            if not path.startswith(API_PREFIX):
-                self.close_connection = True
-                self._send_error(404, "not found")
-                return
-            if path not in ALLOWED_POST_PATHS:
-                self.close_connection = True
-                self._send_error(404, "not found")
-                return
-            if not self._same_origin():
-                return
-            body = self._read_json()
-            if body is None:
-                return
-            code, payload = self.app.handle_post(path, body)
-            self._send_json(code, payload)
-        except Exception:  # noqa: BLE001 - never leak a stack trace
-            self._send_error(500, "The local Command Center could not complete this request.")
-
-    def do_OPTIONS(self) -> None:  # noqa: N802
-        try:
-            if not self._host_allowed():
-                return
-            self._send_bytes(
-                204,
-                "",
-                b"",
-                cache="no-store",
-                extra={"Allow": "GET, HEAD, POST, OPTIONS"},
-            )
-        except Exception:  # noqa: BLE001
-            self._send_error(500, "The local Command Center could not complete this request.")
-
-    def do_PUT(self) -> None:  # noqa: N802
-        self._method_not_allowed()
-
-    def do_DELETE(self) -> None:  # noqa: N802
-        self._method_not_allowed()
-
-    def do_PATCH(self) -> None:  # noqa: N802
-        self._method_not_allowed()
-
-    def _method_not_allowed(self) -> None:
-        if not self._host_allowed():
-            return
-        self.close_connection = True
-        self._send_error(405, "method not allowed", {"Allow": "GET, HEAD, POST, OPTIONS"})
-
-    # -- static files ---------------------------------------------------
-    def _serve_static(self, path: str) -> None:
-        raw = urllib.parse.unquote(path or "/")
-        if "\x00" in raw or "\\" in raw:
-            self._send_error(404, "not found")
-            return
-        if raw in ("/", "/index.html"):
-            relative = "index.html"
-        else:
-            relative = raw.lstrip("/")
-            parts = relative.split("/")
-            if not relative or any(part in ("", ".", "..") or part.startswith(".") for part in parts):
-                self._send_error(404, "not found")
-                return
-        suffix = Path(relative).suffix.lower()
-        if suffix not in WEB_CONTENT_TYPES:
-            self._send_error(404, "not found")
-            return
-        try:
-            candidate = (WEB_DIR / relative).resolve()
-            candidate.relative_to(WEB_DIR.resolve())
-        except (OSError, ValueError, RuntimeError):
-            self._send_error(404, "not found")
-            return
-        if not candidate.is_file():
-            self._send_error(404, "not found")
-            return
-        try:
-            body = candidate.read_bytes()
-        except OSError:
-            self._send_error(404, "not found")
-            return
-        self._send_bytes(
-            200,
-            WEB_CONTENT_TYPES[suffix],
-            body,
-            cache="no-cache",
-        )
-
-    # -- request security and JSON parsing -----------------------------
-    def _same_origin(self) -> bool:
-        if not self._host_allowed():
-            return False
-        fetch_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
-        if fetch_site == "cross-site":
-            self.close_connection = True
-            self._send_error(403, "cross-site requests are not allowed")
-            return False
-        origins = self.headers.get_all("Origin") if self.headers is not None else None
-        if origins:
-            if len(origins) != 1:
-                self.close_connection = True
-                self._send_error(403, "cross-origin requests are not allowed")
-                return False
-            origin = str(origins[0] or "").strip()
-            try:
-                parsed = urllib.parse.urlsplit(origin)
-            except ValueError:
-                parsed = None
-            host = self._normalized_host_header()
-            if (
-                parsed is None
-                or host is None
-                or parsed.scheme.lower() != "http"
-                or not parsed.netloc
-                or parsed.netloc.lower() != host
-                or parsed.path not in ("", "/")
-                or parsed.query
-                or parsed.fragment
-                or parsed.username is not None
-                or parsed.password is not None
-            ):
-                self.close_connection = True
-                self._send_error(403, "cross-origin requests are not allowed")
-                return False
-        return True
-
-    def _read_json(self) -> Optional[Dict[str, Any]]:
-        content_type = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
-        if content_type != "application/json":
-            self.close_connection = True
-            self._send_error(415, "Content-Type must be application/json")
-            return None
-        if self.headers.get("Transfer-Encoding"):
-            self.close_connection = True
-            self._send_error(400, "Transfer-Encoding is not supported")
-            return None
-        encoding = (self.headers.get("Content-Encoding") or "").strip().lower()
-        if encoding not in ("", "identity"):
-            self.close_connection = True
-            self._send_error(415, "Content-Encoding is not supported")
-            return None
-        raw_length = self.headers.get("Content-Length")
-        if raw_length is None:
-            self.close_connection = True
-            self._send_error(400, "Content-Length is required")
-            return None
-        try:
-            length = int(str(raw_length).strip())
-        except (TypeError, ValueError):
-            self.close_connection = True
-            self._send_error(400, "invalid Content-Length")
-            return None
-        if length <= 0:
-            self.close_connection = True
-            self._send_error(400, "request body is required")
-            return None
-        if length > MAX_BODY:
-            self.close_connection = True
-            self._send_error(413, "request body is too large")
-            return None
-        try:
-            raw = self.rfile.read(length)
-        except OSError:
-            self._send_error(400, "request body could not be read")
-            return None
-        if len(raw) != length:
-            self._send_error(400, "request body was incomplete")
-            return None
-        try:
-            text = raw.decode("utf-8")
-        except UnicodeDecodeError:
-            self._send_error(400, "request body must be UTF-8 JSON")
-            return None
-        try:
-            body = json.loads(text, parse_constant=_reject_json_constant)
-        except ValueError:
-            self._send_error(400, "request body must be valid JSON")
-            return None
-        if not isinstance(body, dict):
-            self._send_error(400, "request body must be a JSON object")
-            return None
-        return body
-
-
-class ControlCenterServer(ThreadingHTTPServer):
-    """Loopback-only threaded HTTP server for the Command Center."""
-
-    allow_reuse_address = True
-    daemon_threads = True
-
-    def __init__(
-        self,
-        root: Path,
-        host: str = "127.0.0.1",
-        port: int = 0,
-        *,
-        config: Optional[Config] = None,
-        app: Optional[ControlCenterApp] = None,
-        **app_kwargs: Any,
-    ) -> None:
-        self.root = Path(root).expanduser()
-        self.host = _loopback_host(host)
-        if ":" in self.host:
-            self.address_family = socket.AF_INET6
-        if isinstance(port, bool):
-            raise ValueError("port must be a whole number")
-        try:
-            port_number = int(port)
-        except (TypeError, ValueError):
-            raise ValueError("port must be a whole number") from None
-        if port_number < 0 or port_number > 65535:
-            raise ValueError("port must be between 0 and 65535")
-        self.app = (
-            app
-            if app is not None
-            else ControlCenterApp(self.root, config=config, **app_kwargs)
-        )
-        self.httpd = self
-        super().__init__((self.host, port_number), _ControlHandler)
-
-    @property
-    def port(self) -> int:
-        return int(self.server_address[1])
-
-    @property
-    def url(self) -> str:
-        host = self.host
-        if ":" in host:
-            host = f"[{host}]"
-        return f"http://{host}:{self.port}/"
-
-    def stop(self) -> None:
-        try:
-            self.shutdown()
-        finally:
-            self.server_close()
-
-    def __enter__(self) -> "ControlCenterServer":
-        return self
-
-    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> bool:
-        self.stop()
-        return False
-
-
-def make_server(
-    root: Path,
-    host: str = "127.0.0.1",
-    port: int = 0,
-    config: Optional[Config] = None,
-    **kwargs: Any,
-) -> ControlCenterServer:
-    """Create a ready-to-serve loopback Command Center server."""
-
-    return ControlCenterServer(root, host=host, port=port, config=config, **kwargs)
-
-
-__all__ = [
-    "ControlCenterApp",
-    "ControlCenterServer",
-    "RequestError",
-    "make_server",
-    "WEB_DIR",
-]

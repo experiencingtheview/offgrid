@@ -34,19 +34,31 @@
     <section id="field-install-card" class="field-card install-card" hidden>
       <div>
         <strong>Keep this on your Home Screen</strong>
-        <p id="field-install-copy" class="field-muted">Install OffGrid Field for one-tap access to emergency cards.</p>
+        <p id="field-install-copy" class="field-muted">Install needs HTTPS or localhost. On an open LAN HTTP link, use Add to Home Screen instead.</p>
       </div>
+    </section>
+
+    <section id="field-update" class="field-card update-card" hidden>
+      <div>
+        <strong>New Field version ready</strong>
+        <p id="field-update-copy" class="field-muted">A newer Offline Field version is available. Refresh to update.</p>
+      </div>
+      <button id="field-update-refresh" class="primary" type="button">Refresh to update</button>
     </section>
 
     <p id="field-error" class="field-error" role="alert" hidden></p>
     <p id="field-notice" class="field-muted" role="status" aria-live="polite"></p>
+    <p id="field-pair-status" class="field-pair-status" role="status" aria-live="polite"></p>
 
     <section class="field-toolbar" aria-label="Reading options">
       <label class="field-check" for="field-large-text">
         <input id="field-large-text" type="checkbox">
         <span>Large text</span>
       </label>
-      <span id="field-updated" class="field-muted small"></span>
+      <div class="field-toolbar-actions">
+        <button id="field-test" class="field-test" type="button">Test pairing</button>
+        <span id="field-updated" class="field-muted small"></span>
+      </div>
     </section>
 
     <p id="field-disclaimer" class="field-disclaimer"></p>

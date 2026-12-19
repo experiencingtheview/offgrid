@@ -3,6 +3,7 @@
   "use strict";
 
   const FIELD_URL = "/phone/api/field";
+  const FIELD_ASSET_VERSION = "2026-12-19.1";
   const LARGE_TEXT_KEY = "offgrid-field-large-text";
   const list = document.getElementById("field-list");
   const detail = document.getElementById("field-detail");
@@ -23,6 +24,11 @@
   const installCard = document.getElementById("field-install-card");
   const installButton = document.getElementById("field-install");
   const installCopy = document.getElementById("field-install-copy");
+  const updateCard = document.getElementById("field-update");
+  const updateCopy = document.getElementById("field-update-copy");
+  const updateRefresh = document.getElementById("field-update-refresh");
+  const pairStatus = document.getElementById("field-pair-status");
+  const testButton = document.getElementById("field-test");
 
   const state = {
     cards: [],
@@ -30,7 +36,10 @@
     selectedKind: "",
     selectedId: "",
     loading: false,
-    deferredInstall: null
+    deferredInstall: null,
+    swRegistration: null,
+    hadController: false,
+    serverVersion: ""
   };
 
   const setText = (node, value) => {
@@ -46,6 +55,48 @@
 
   const showNotice = (message) => setText(noticeBox, message || "");
 
+  const setPairStatus = (message, passed) => {
+    if (!pairStatus) return;
+    setText(pairStatus, message || "");
+    if (message) pairStatus.dataset.state = passed ? "passed" : "failed";
+    else delete pairStatus.dataset.state;
+  };
+
+  const showUpdateNotice = (message) => {
+    if (!updateCard) return;
+    if (updateCopy && message) setText(updateCopy, message);
+    updateCard.hidden = false;
+  };
+
+  const checkServerVersion = (data) => {
+    const version = data && typeof data.asset_version === "string" ? data.asset_version : "";
+    if (!version) return;
+    state.serverVersion = version;
+    if (version !== FIELD_ASSET_VERSION) {
+      showUpdateNotice("A newer Field version (" + version + ") is ready. Refresh to update.");
+      if (connectionLine) setText(connectionLine, "Update ready");
+    }
+  };
+
+  const relayServiceWorkerVersion = () => {
+    if (!navigator.serviceWorker || !state.swRegistration) return;
+    const active = state.swRegistration.active;
+    if (!active) return;
+    try {
+      const channel = new MessageChannel();
+      channel.port1.onmessage = (event) => {
+        const data = event.data || {};
+        const version = typeof data.version === "string" ? data.version : "";
+        if (version && version !== FIELD_ASSET_VERSION) {
+          showUpdateNotice("The offline Field cache has a newer version (" + version + "). Refresh to update.");
+        }
+      };
+      active.postMessage({ type: "OFFGRID_FIELD_VERSION" }, [channel.port2]);
+    } catch (error) {
+      /* the page still works without the service worker version reply */
+    }
+  };
+
   const clearDetail = () => {
     state.selectedKind = "";
     state.selectedId = "";
@@ -60,7 +111,8 @@
   const pairingMessage = () => {
     if (connectionLine) connectionLine.textContent = "Not paired";
     clearDetail();
-    showError("This phone is not paired. Open OffGrid Studio on your computer, show the phone pairing code, and scan or open it again.");
+    setPairStatus("Pairing test failed: this phone is not paired.", false);
+    showError("This phone is not paired. On your computer, show the Field pairing code and scan it again. If you only have the Studio phone code, open the Field page from OffGrid Home after pairing.");
   };
 
   const speechAvailable = () =>
@@ -175,6 +227,12 @@
       setText(updated, when && !Number.isNaN(when.getTime()) ? "Updated " + when.toLocaleTimeString() : "");
     }
     renderList();
+    checkServerVersion(data);
+    setPairStatus(
+      "Pairing test passed: /phone/api/field loaded " + state.cards.length +
+        " cards and " + state.checklists.length + " checklists.",
+      true
+    );
     const keep = state.selectedId ? findItem(state.selectedKind, state.selectedId) : null;
     if (keep) selectItem(state.selectedKind, state.selectedId, false);
     else if (state.cards.length) selectItem("card", state.cards[0].id, false);
@@ -203,6 +261,7 @@
       try { data = await response.json(); } catch (error) { data = null; }
       if (!response.ok || !data || data.ok !== true) {
         const message = data && data.error && data.error.message ? String(data.error.message) : "Field guidance could not load.";
+        setPairStatus("Pairing test failed: /phone/api/field did not load.", false);
         showError(message);
         showNotice("");
         return;
@@ -210,12 +269,52 @@
       render(data);
       showNotice("Field guidance stays on this local network.");
     } catch (error) {
+      setPairStatus("Pairing test failed: the local phone hub did not answer.", false);
       showError("The local OffGrid phone hub did not answer. Check Wi-Fi and try Refresh.");
       showNotice("");
       if (connectionLine) connectionLine.textContent = "Offline";
     } finally {
       state.loading = false;
       if (refresh) refresh.disabled = false;
+    }
+  };
+
+  const testPairing = async () => {
+    if (testButton) testButton.disabled = true;
+    showNotice("Testing the phone pairing…");
+    try {
+      const response = await fetch(FIELD_URL + "?pair_test=1", {
+        method: "GET",
+        credentials: "same-origin",
+        cache: "no-store",
+        headers: { Accept: "application/json" }
+      });
+      if (response.status === 401) {
+        pairingMessage();
+        showNotice("");
+        return;
+      }
+      let data = null;
+      try { data = await response.json(); } catch (error) { data = null; }
+      if (!response.ok || !data || data.ok !== true) {
+        setPairStatus("Pairing test failed: /phone/api/field did not load.", false);
+        showNotice("Pairing test failed. Check Wi-Fi and try again.");
+        return;
+      }
+      const cardCount = Array.isArray(data.cards) ? data.cards.length : 0;
+      const checklistCount = Array.isArray(data.checklists) ? data.checklists.length : 0;
+      checkServerVersion(data);
+      setPairStatus(
+        "Pairing test passed: /phone/api/field loaded " + cardCount +
+          " cards and " + checklistCount + " checklists.",
+        true
+      );
+      showNotice("Pairing test passed. This phone can load the Field guidance.");
+    } catch (error) {
+      setPairStatus("Pairing test failed: the local phone hub did not answer.", false);
+      showNotice("Pairing test failed. Check Wi-Fi and try again.");
+    } finally {
+      if (testButton) testButton.disabled = false;
     }
   };
 
@@ -237,8 +336,8 @@
     if (installButton) installButton.hidden = false;
     if (installCopy) {
       installCopy.textContent = window.isSecureContext
-        ? "Install OffGrid Field for one-tap access to emergency cards and checklists."
-        : "Use your browser Share or menu to add this page to your Home Screen. The page still works over your local network.";
+        ? "Install needs HTTPS or localhost. On this secure page, use Install or your browser's Add to Home Screen."
+        : "Install needs HTTPS or localhost. On an open LAN HTTP link, use your browser's Share or menu to Add to Home Screen. The page still works over your local network.";
     }
   };
 
@@ -264,7 +363,7 @@
         return;
       }
       if (installCopy) {
-        installCopy.textContent = "iPhone/iPad: Share → Add to Home Screen. Android: browser menu → Add to Home screen or Install app. No account is needed.";
+        installCopy.textContent = "Install needs HTTPS or localhost. On an open LAN HTTP link, use Add to Home Screen: iPhone/iPad Share → Add to Home Screen; Android browser menu → Add to Home screen. No account is needed.";
       }
       if (installCard) {
         installCard.hidden = false;
@@ -278,6 +377,8 @@
   if (readButton) readButton.addEventListener("click", readAloud);
   if (stopButton) stopButton.addEventListener("click", () => stopSpeech("Audio stopped."));
   if (refresh) refresh.addEventListener("click", load);
+  if (testButton) testButton.addEventListener("click", testPairing);
+  if (updateRefresh) updateRefresh.addEventListener("click", () => window.location.reload());
   if (largeText) {
     largeText.addEventListener("change", () => {
       const enabled = Boolean(largeText.checked);
@@ -292,13 +393,48 @@
   }
 
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) load();
+    if (document.hidden) return;
+    load();
+    if (state.swRegistration) {
+      state.swRegistration.update().then(relayServiceWorkerVersion).catch(() => {});
+      relayServiceWorkerVersion();
+    }
   });
   window.addEventListener("online", load);
 
   if ("serviceWorker" in navigator && window.isSecureContext) {
+    state.hadController = Boolean(navigator.serviceWorker.controller);
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      if (state.hadController) {
+        showUpdateNotice("A newer Offline Field version is now ready. Refresh to update.");
+      }
+      state.hadController = true;
+      relayServiceWorkerVersion();
+    });
+    navigator.serviceWorker.addEventListener("message", (event) => {
+      const data = event.data || {};
+      if (data.type === "OFFGRID_FIELD_UPDATE" && data.version && data.version !== FIELD_ASSET_VERSION) {
+        showUpdateNotice("The offline Field cache has a newer version (" + data.version + "). Refresh to update.");
+      }
+    });
     window.addEventListener("load", () => {
-      navigator.serviceWorker.register("../service-worker.js", { scope: "../" }).catch(() => {
+      navigator.serviceWorker.register("../service-worker.js", { scope: "../" }).then((registration) => {
+        state.swRegistration = registration;
+        if (registration.waiting) {
+          showUpdateNotice("A newer Offline Field version is ready. Refresh to update.");
+        }
+        registration.addEventListener("updatefound", () => {
+          const installing = registration.installing;
+          if (!installing) return;
+          installing.addEventListener("statechange", () => {
+            if (installing.state === "installed" && navigator.serviceWorker.controller) {
+              showUpdateNotice("A newer Offline Field version is ready. Refresh to update.");
+            }
+          });
+        });
+        registration.update().then(relayServiceWorkerVersion).catch(() => {});
+        relayServiceWorkerVersion();
+      }).catch(() => {
         // The page still works without the optional offline shell.
       });
     });

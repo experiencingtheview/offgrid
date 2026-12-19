@@ -9,6 +9,14 @@
   <title>OffGrid Command Center</title>
   <link rel="stylesheet" href="./control.css">
   <script src="./control.js" defer></script>
+  <script src="./control-chat.js" defer></script>
+  <script src="./control-learn.js" defer></script>
+  <script src="./control-field.js" defer></script>
+  <script src="./control-hub.js" defer></script>
+  <script src="./control-security.js" defer></script>
+  <script src="./control-library.js" defer></script>
+  <script src="./control-coding.js" defer></script>
+  <script src="./control-init.js" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#view-root">Skip to main content</a>
@@ -497,6 +505,7 @@
               </div>
               <p id="field-packet-note" class="muted small" role="status" aria-live="polite"></p>
               <p id="field-packet-error" class="error" role="alert" hidden></p>
+              <div id="field-packet-preview" class="result-box field-packet-preview" aria-live="polite" hidden></div>
             </details>
             <div id="field-cards" class="field-card-grid" aria-live="polite"></div>
             <div id="field-card-detail" class="field-card-detail" hidden>
@@ -833,6 +842,10 @@
                     <div id="library-note-conflict-actions" class="button-row wrap" hidden>
                       <button id="library-note-reload" type="button" class="button small secondary">Reload latest note</button>
                     </div>
+                    <div class="button-row wrap">
+                      <button id="library-note-undo" type="button" class="button small secondary" hidden>Undo last edit</button>
+                    </div>
+                    <p id="library-note-undo-note" class="muted small" role="status" aria-live="polite"></p>
                   </form>
                 </details>
                 <details class="tool-section">
@@ -894,12 +907,13 @@
           <details class="card collapsible-card" id="trash-panel">
             <summary>Recently deleted <span id="trash-count" class="muted small"></span></summary>
             <div class="details-body">
-              <p class="muted small">Deleted notes, manuals and saved chats stay here for undo. Emptying the trash cannot be undone.</p>
+              <p id="trash-retention" class="muted small">Deleted notes, manuals and saved chats stay here for undo. Items older than 30 days are removed automatically. Emptying the trash cannot be undone.</p>
               <div class="button-row wrap">
                 <button id="trash-refresh" type="button" class="button small secondary">Refresh trash</button>
                 <button id="trash-clear" type="button" class="button small danger">Empty trash</button>
               </div>
               <div id="trash-list" class="list-stack" aria-live="polite"></div>
+              <div id="trash-preview" class="result-box" aria-live="polite" hidden></div>
               <p id="trash-note" class="muted small" role="status" aria-live="polite"></p>
               <p id="trash-error" class="error" role="alert" hidden></p>
             </div>
@@ -1096,6 +1110,7 @@
               <p id="model-message" class="muted small"></p>
               <p id="model-download-note" class="muted small" role="status" aria-live="polite"></p>
               <progress id="model-download-progress" class="inline-progress" max="1" aria-label="Model download in progress" hidden></progress>
+              <p id="model-disk-line" class="muted small" role="status" aria-live="polite"></p>
               <div class="button-row">
                 <button id="model-start" type="button" class="button primary">Start model</button>
                 <button id="model-stop" type="button" class="button secondary">Stop model</button>
@@ -1229,10 +1244,12 @@
                 <p class="muted small">Check setup, limits, model files, manuals, backup and power guard. This reads status only and never starts the model.</p>
                 <div class="button-row wrap">
                   <button id="system-readiness-run" type="button" class="button small primary">Run readiness check</button>
+                  <button id="system-readiness-copy-report" type="button" class="button small secondary">Copy report</button>
                 </div>
                 <p id="system-readiness-note" class="muted small" role="status" aria-live="polite"></p>
                 <p id="system-readiness-error" class="error" role="alert" hidden></p>
                 <div id="system-readiness-list" class="list-stack" aria-live="polite"></div>
+                <pre id="system-readiness-report" class="reader-box report-box" tabindex="0" hidden></pre>
               </div>
             </details>
 
@@ -1242,11 +1259,18 @@
                 <p class="muted small">See which local folders use disk space. This scan reads sizes only and follows no links.</p>
                 <div class="button-row wrap">
                   <button id="privacy-refresh" type="button" class="button small secondary">Refresh storage report</button>
+                  <button id="privacy-copy-report" type="button" class="button small secondary">Copy masked report</button>
                 </div>
                 <p id="privacy-summary" class="muted small" role="status" aria-live="polite"></p>
                 <p id="privacy-error" class="error" role="alert" hidden></p>
                 <div id="privacy-areas" class="list-stack" aria-live="polite"></div>
                 <ul id="privacy-notes" class="plain-list"></ul>
+                <div class="button-row wrap">
+                  <button id="privacy-cleanup-partials" type="button" class="button small secondary">Clean partial downloads</button>
+                  <button id="privacy-cleanup-trash" type="button" class="button small secondary">Remove expired trash</button>
+                </div>
+                <p id="privacy-cleanup-note" class="muted small" role="status" aria-live="polite"></p>
+                <pre id="privacy-report" class="reader-box report-box" tabindex="0" hidden></pre>
               </div>
             </details>
           </div>

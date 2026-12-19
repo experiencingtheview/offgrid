@@ -18,7 +18,9 @@ class ControlWebAssetTests(unittest.TestCase):
     def setUp(self):
         self.index = INDEX.read_text(encoding="utf-8")
         self.css = CSS.read_text(encoding="utf-8")
-        self.script = SCRIPT.read_text(encoding="utf-8")
+        names = re.findall(r'<script src="\./([^"]+\.js)" defer></script>', self.index)
+        self.assertTrue(names)
+        self.script = "\n".join((CONTROL_DIR / name).read_text(encoding="utf-8") for name in names)
 
     def test_assets_exist_and_index_loads_only_local_assets(self):
         self.assertTrue(INDEX.is_file())
@@ -453,7 +455,9 @@ class ChatHomeAndGameAssetTests(unittest.TestCase):
     def setUp(self):
         self.index = INDEX.read_text(encoding="utf-8")
         self.css = CSS.read_text(encoding="utf-8")
-        self.script = SCRIPT.read_text(encoding="utf-8")
+        names = re.findall(r'<script src="\./([^"]+\.js)" defer></script>', self.index)
+        self.assertTrue(names)
+        self.script = "\n".join((CONTROL_DIR / name).read_text(encoding="utf-8") for name in names)
 
     def test_hero_chat_home_page_is_default_and_wired(self):
         self.assertIn('data-view="home"', self.index)

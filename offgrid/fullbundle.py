@@ -47,6 +47,7 @@ INPUT_MANIFEST_SCHEMA = "offgrid.fullbundle-inputs/1"
 INPUT_ROLES = ("python", "llama")
 DOC_ASSETS = (
     "CONTROL_CENTER.md",
+    "PHONE_FIELD_CHECKLIST.md",
     "MODEL_PROOF.md",
     "FIELD_PACK.md",
     "COMMAND_BACKUP.md",

@@ -1,3 +1,30 @@
 # Shell launchers must stay LF so they run on Android, Linux and macOS.
 *.sh text eol=lf
 *.command text eol=lf
+
+# Normalize repository source and docs to LF for reproducible builds.
+* text=auto eol=lf
+*.py text eol=lf
+*.js text eol=lf
+*.mjs text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.toml text eol=lf
+*.css text eol=lf
+*.html text eol=lf
+
+# Windows-only launchers and scripts keep CRLF.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# Binary assets are never converted.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.zip binary
+*.gguf binary

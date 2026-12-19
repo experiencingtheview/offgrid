@@ -55,6 +55,121 @@ _SECRET_SUFFIXES = (
 )
 
 
+def _home_directories() -> List[str]:
+    """Return likely home folder strings for this machine, longest first."""
+    candidates: List[str] = []
+    for key in ("HOME", "USERPROFILE"):
+        value = str(os.environ.get(key) or "").strip()
+        if value:
+            candidates.append(value)
+    drive = str(os.environ.get("HOMEDRIVE") or "").strip()
+    tail = str(os.environ.get("HOMEPATH") or "").strip()
+    if drive or tail:
+        candidates.append(drive + tail)
+    try:
+        import pathlib
+
+        candidates.append(str(pathlib.Path.home()))
+    except Exception:  # noqa: BLE001 - home lookup can fail in odd environments
+        pass
+    cleaned: List[str] = []
+    for item in candidates:
+        value = item.rstrip("/\\")
+        if not value or value in ("/", "\\") or len(value) <= 3 and value.endswith(":"):
+            continue
+        if value not in cleaned:
+            cleaned.append(value)
+    cleaned.sort(key=len, reverse=True)
+    return cleaned
+
+
+def _replace_path_literal(text: str, needle: str, replacement: str) -> str:
+    value = needle.rstrip("/\\")
+    if not value:
+        return text
+    pattern = re.compile(
+        re.escape(value) + r"(?![A-Za-z0-9_-])", re.IGNORECASE
+    )
+    return pattern.sub(replacement, text)
+
+
+def mask_private_text(value: Any, *, root: Any = None) -> str:
+    """Hide home folders and user names in copied report text.
+
+    A workspace root (when known) becomes ``<workspace>`` and the current
+    home folder becomes ``~``.  Common Windows, Linux and macOS user-folder
+    forms are also masked even when they name another account.
+    """
+    text = str(value or "")
+    if not text:
+        return text
+    if isinstance(root, (str, Path)) and str(root).strip():
+        try:
+            root_path = Path(root).expanduser()
+            roots = {
+                str(root_path),
+                os.path.abspath(str(root_path)),
+            }
+            for candidate in sorted(roots, key=len, reverse=True):
+                trimmed = candidate.rstrip("/\\")
+                if not trimmed or trimmed in ("/", "\\") or (
+                    len(trimmed) <= 3 and trimmed.endswith(":")
+                ):
+                    continue
+                text = _replace_path_literal(text, candidate, "<workspace>")
+        except (OSError, ValueError):
+            pass
+    for home in _home_directories():
+        text = _replace_path_literal(text, home, "~")
+    text = re.sub(
+        r"(?i)(?<![A-Za-z0-9])[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s:\"'<>|]+",
+        "~",
+        text,
+    )
+    text = re.sub(
+        r"(?i)(?<![A-Za-z0-9_])/(?:home|Users)/[^/\s:\"'<>|]+",
+        "~",
+        text,
+    )
+    return text
+
+
+def privacy_report_text(report: Any) -> str:
+    """Render a masked plain-text privacy report for copying or support."""
+    value = report if isinstance(report, dict) else {}
+    lines = ["OffGrid local storage and privacy report"]
+    generated = str(value.get("generated_at") or "").strip()
+    if generated:
+        lines.append("Generated: " + generated)
+    lines.append(
+        f"Total: {int(value.get('total_bytes') or 0)} bytes in "
+        f"{int(value.get('total_files') or 0)} files"
+    )
+    for area in value.get("areas") or []:
+        if not isinstance(area, dict):
+            continue
+        label = str(area.get("label") or area.get("key") or "Folder")
+        path = area.get("report_path") or area.get("path") or ""
+        row = (
+            f"- {label}: {mask_private_text(path)} · "
+            f"{int(area.get('files') or 0)} files · {int(area.get('bytes') or 0)} bytes"
+        )
+        lines.append(row)
+        note = str(area.get("note") or "").strip()
+        if note:
+            lines.append("  " + mask_private_text(note))
+    notes = [
+        mask_private_text(line)
+        for line in (value.get("privacy") or [])
+        if str(line or "").strip()
+    ]
+    if notes:
+        lines.append("Privacy notes:")
+        for note in notes:
+            lines.append("- " + note)
+    return "\n".join(lines).strip() + "\n"
+
+
 def _timestamp(clock: Optional[Callable[[], float]]) -> str:
     try:
         seconds = float(clock()) if clock is not None else time.time()
@@ -299,15 +414,17 @@ def build_storage_report(
         note = str(spec.get("note") or "")
         if scan_note:
             note = (note + " " + scan_note).strip()
+        display_path = _display_path(target, root)
         row: Dict[str, Any] = {
             "key": str(spec["key"]),
             "label": str(spec["label"]),
             "kind": str(spec["kind"]),
-            "path": _display_path(target, root),
+            "path": display_path,
+            "report_path": mask_private_text(display_path, root=root),
             "exists": bool(exists),
             "bytes": max(0, int(size_bytes)),
             "files": max(0, int(files)),
-            "note": note,
+            "note": mask_private_text(note, root=root),
         }
         if area_truncated:
             row["truncated"] = True
@@ -315,14 +432,17 @@ def build_storage_report(
         total_bytes += row["bytes"]
         total_files += row["files"]
     privacy = [
-        "No cloud account, API key or telemetry is needed for the local Command Center.",
-        "The Command Center server listens on a loopback address on this computer only.",
-        "Saved chats, notes, manuals and learning progress stay in local folders.",
-        "Encrypted Command Center backups cover small state, notes, manuals and guides only.",
-        "Backups exclude models, runtimes, downloads, keys, tokens and logs.",
-        "Secret-looking files are left out of these totals; check the folders yourself before sharing a disk image.",
+        mask_private_text(line, root=root)
+        for line in (
+            "No cloud account, API key or telemetry is needed for the local Command Center.",
+            "The Command Center server listens on a loopback address on this computer only.",
+            "Saved chats, notes, manuals and learning progress stay in local folders.",
+            "Encrypted Command Center backups cover small state, notes, manuals and guides only.",
+            "Backups exclude models, runtimes, downloads, keys, tokens and logs.",
+            "Secret-looking files are left out of these totals; check the folders yourself before sharing a disk image.",
+        )
     ]
-    return {
+    report: Dict[str, Any] = {
         "ok": True,
         "generated_at": _timestamp(clock),
         "total_bytes": total_bytes,
@@ -332,4 +452,7 @@ def build_storage_report(
         "secret_files_excluded": scan.secret_files,
         "truncated": scan.truncated,
         "file_cap": MAX_FILES,
+        "private_paths_masked": True,
     }
+    report["report_text"] = privacy_report_text(report)
+    return report

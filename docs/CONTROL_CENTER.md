@@ -478,47 +478,81 @@ This release adds a set of local Command Center follow-ups:
 the last user message and ask again. Edited or retried threads are saved with
 `/api/chat/threads/replace`, and a memory meter shows saved messages and
 characters (`/api/chat/history` and chat replies include `memory`). Stop
-cancels the page request and saves the visible thread without a stopped reply,
-so a late reply cannot appear after reload. Retry and edit keep the saved
-thread until the new reply succeeds.
+cancels the page request and posts `/api/model/chat/cancel` for the active
+`request_id`, so the local provider stops waiting too. The visible thread is
+saved without a stopped reply, so a late reply cannot appear after reload.
+Retry and edit keep the saved thread until the new reply succeeds.
 - **Model download jobs.** `/api/model/provision/start`, `/api/model/provision/status`,
   `/api/model/provision/cancel`, and `/api/model/provision/cleanup` run and
   manage background downloads with progress, cancel, and partial-file cleanup.
+  A pre-download disk plan shows needed space, free space before and after, and
+  resume bytes. Jobs show speed, ETA (`eta_seconds`, `speed_bps`), and resumed
+  bytes, and stop with a `free disk space` message when the disk is too full.
 - **System readiness.** `/api/system/readiness` returns a read-only checklist
-  with pass, warning, and blocked items.
-- **Local trash and undo.** `/api/trash`, `/api/trash/restore`,
-  `/api/trash/delete`, and `/api/trash/clear` keep the last 25 deleted notes,
-  manuals, and saved chats in `.offgrid/command-center/trash.json`
-  (owner-only on POSIX). Manual restore rebuilds an imported manual from a
-  bounded saved text copy; notes and chats restore their saved content. Items
-  that are too large or not saved cannot be restored, and emptying the trash
-  cannot be undone.
+  with pass, warning, and blocked items, masked paths and report text, plus a
+  copy button in the page.
+- **Local trash and undo.** `/api/trash`, `/api/trash/preview`,
+  `/api/trash/restore`, `/api/trash/delete`, and `/api/trash/clear` keep up to
+  25 deleted notes, manuals, and saved chats for 30 days in
+  `.offgrid/command-center/trash.json` (owner-only on POSIX). Items show a text
+  preview, expiry time, and an early warning before they expire, and expired
+  items are removed automatically. Manual restore rebuilds an imported manual
+  from a bounded saved text copy; notes and chats restore their saved content.
+  Deleting a note, manual, or chat shows an Undo toast. Items that are too
+  large or not saved cannot be restored, and emptying the trash cannot be
+  undone.
 - **Printable field packets.** `/api/field-mode/packet` builds escaped HTML,
   Markdown, and text packets from selected local cards, checklists, notes, and
-  manual excerpts, with redaction and size limits.
+  manual excerpts, with redaction and size limits. Packets include a numbered
+  contents list with anchors, repeat the contents in the print area, and start
+  each printed section on a new page.
 - **Backup tracking and verification.** `/api/backup/status` compares the last
   recorded snapshot with current data, and `/api/backup/verify` checks a backup
-  file end to end without restoring it.
+  file end to end without restoring it. Snapshot and restore-preview lists are
+  capped with counts. Restore preview shows how many existing files would be
+  replaced and how many new files would be added, and shows a mixed restore
+  warning when both are present.
 - **Local storage and privacy dashboard.** `/api/privacy` reports bounded local
   folder sizes and privacy notes without following links or including
-  secret-looking files.
-- **Note drafts and conflict warnings.** Note edits keep an in-page draft and
-  include the note `version`; update requests with a stale `expected_version`
-  return HTTP 409 instead of overwriting newer text.
+  secret-looking files. Report paths are masked, the report can be copied as
+  plain text, and `/api/privacy/cleanup` can remove partial downloads or expired
+  trash after an explicit confirmation.
+- **Note drafts, undo, and conflict warnings.** Unsaved note drafts are saved on
+disk with `/api/library/notes/drafts` in
+`.offgrid/command-center/note-drafts.json`, so a reload does not lose them; the
+page offers Restore or Discard. Note edits include the note `version`, and
+update requests with a stale `expected_version` return HTTP 409 instead of
+overwriting newer text. Each successful update can be undone once with
+`/api/library/notes/undo` (saved in `.offgrid/command-center/note-undo.json`).
 - **Coding Git view.** `/api/coding/git` returns a bounded, redacted, read-only
   branch, status, commit, and optional diff view for the coding folder.
 - **Installable Field page.** The phone hub serves `/phone/field/` with a web
   app manifest and service worker cache update for one-tap home-screen access.
+  The computer serves a Field pairing page with a QR code, a Test pairing
+  button, and install and HTTPS notes. The Field page shows an update notice
+  when the cached version is behind the server. Follow
+  [PHONE_FIELD_CHECKLIST.md](PHONE_FIELD_CHECKLIST.md) on a real iPhone and
+  Android phone; automated checks cannot replace that manual test.
 - **Split helper modules and one model status source.** New backend helpers
   live in `offgrid/control_trash.py`, `offgrid/control_readiness.py`,
   `offgrid/control_privacy.py`, `offgrid/control_packets.py`,
-  `offgrid/control_git.py`, and `offgrid/model_status.py`. The router file
-  `offgrid/control_center.py` stays the shared integration layer.
-- **Real-browser check.** `node scripts/control_browser_check.mjs` (with
-  `scripts/control_browser_fixture.py`) uses an installed Chromium browser and
-  Node built-ins to check main views, onboarding, search, and a narrow viewport.
-  It needs Edge or Chrome on the test machine; it is not a replacement for
-  testing on your own phone.
+  `offgrid/control_git.py`, `offgrid/control_drafts.py`,
+  `offgrid/control_cleanup.py`, `offgrid/control_http.py`, and
+  `offgrid/model_status.py`. The HTTP server, handler, and route allow-lists
+  live in `offgrid/control_http.py`; `offgrid/control_center.py` stays the
+  shared application layer. The page loads small local scripts in order
+  (`control.js`, `control-chat.js`, `control-learn.js`, `control-field.js`, `control-hub.js`,
+  `control-security.js`, `control-library.js`, `control-coding.js`, and
+  `control-init.js`).
+- **Real-browser check and CI.** `node scripts/control_browser_check.mjs` (with
+  `scripts/control_browser_fixture.py` and its local fake chat provider) uses an
+  installed Chromium browser and Node built-ins to check main views, onboarding,
+  search, chat Stop, disk-backed note drafts, note undo, delete Undo, trash
+  preview and expiry, mixed backup preview, privacy cleanup, field packet
+  contents, and a narrow viewport. The `control_browser` job in
+  `.github/workflows/tests.yml` runs it with headless Chrome on Ubuntu. It needs
+  Edge or Chrome on the test machine; it is not a replacement for testing on
+  your own phone.
 
 ## CLI commands
 
@@ -574,8 +608,10 @@ python3 scripts/control_followups_smoke.py
 It creates a temporary workspace, starts a local loopback server without a
 model or network download, and prints `CONTROL_FOLLOWUPS_SMOKE_OK` on success.
 It needs only Python's standard library. Automated DOM checks run with
-`node tests/control_field_commands.mjs offgrid/web/control/control.js`; manually
-check view links, keyboard focus, print styles, and mobile layout in a browser.
+`node tests/control_field_commands.mjs offgrid/web/control` (the script reads
+all local control scripts in `index.html` order); the real-browser check runs
+with `node scripts/control_browser_check.mjs`. Manually check view links,
+keyboard focus, print styles, and mobile layout in a browser.
 
 ## Privacy and security
 
@@ -611,6 +647,9 @@ Everything is inside the chosen workspace or app folder:
 | `.offgrid/command-center/guard-events.jsonl` | bounded live resource guard events |
 | `.offgrid/command-center/peer-settings.json` | trusted LAN peer opt-in and mode |
 | `.offgrid/command-center/coding-workbench.json` | pending change, undo history, recent coding runs |
+| `.offgrid/command-center/trash.json` | deleted notes, manuals, and chats kept for 30 days |
+| `.offgrid/command-center/note-drafts.json` | disk-backed unsaved note drafts |
+| `.offgrid/command-center/note-undo.json` | one-step undo records for recent note edits |
 | `.offgrid/command-center/llama.log` | embedded engine log when it runs |
 | `.offgrid/command-center/models/` | private model storage when the app folder is read-only |
 | `.offgrid/command-center/runtime-root/` | private runtime storage when needed |
@@ -724,10 +763,14 @@ stores no keys, tokens, or personal notes in this repository.
 - Field mode cards are general emergency guidance, not medical or
   professional advice. Local speech works only when a local engine is
   installed, and the low-power pause depends on readings the OS provides.
-- Note drafts live only in the open page and are lost on reload; save the note
-  to keep it. Trash keeps at most 25 small items, manual restore uses a bounded
-  text snapshot, and emptying the trash cannot be undone. The storage dashboard
-  skips links and secret-looking names and is not a full disk audit.
+- Note drafts are stored locally on disk in `.offgrid/command-center/note-drafts.json`
+  (not encrypted), so they survive reloads on this computer. Save the note to
+  keep it as a real note. Note undo keeps one step per recent update. Trash
+  keeps at most 25 small items for 30 days, manual restore uses a bounded text
+  snapshot, and emptying the trash cannot be undone. The storage dashboard
+  skips links and secret-looking names, masks private paths in its report, and
+  is not a full disk audit. Cleanup removes only partial downloads and expired
+  trash.
 - The Git view is read-only and redacted but bounded; it does not replace Git
   review or test your changes. Field packets and phone Field install depend on
   selected local data and on what the browser and phone allow.
@@ -754,6 +797,8 @@ stores no keys, tokens, or personal notes in this repository.
 - Drone mission reports are local snapshots of plans and readings, not flight
   logs or proof of airworthiness. Live telemetry remains read-only and must
   come from a private-LAN or loopback bridge.
-- Phone hub checks on a real Android phone are manual. Linux automated tests
-  cover the POSIX shell paths, and Windows skips them. See
-  [REAL_DEVICE_PROOF.md](REAL_DEVICE_PROOF.md).
+- Phone hub checks on a real Android phone and the Field pairing, install,
+  offline reload, and update notice checks on a real iPhone and Android phone
+  are manual. Linux automated tests cover the POSIX shell paths, and Windows
+  skips them. See [REAL_DEVICE_PROOF.md](REAL_DEVICE_PROOF.md) and
+  [PHONE_FIELD_CHECKLIST.md](PHONE_FIELD_CHECKLIST.md).

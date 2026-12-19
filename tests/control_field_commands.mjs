@@ -1,10 +1,21 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 
-const source = process.argv[2]
-  ? readFileSync(process.argv[2], "utf8")
-  : readFileSync(new URL("../offgrid/web/control/control.js", import.meta.url), "utf8");
+const loadScripts = () => {
+  const arg = process.argv[2];
+  if (arg && !statSync(arg).isDirectory()) return readFileSync(arg, "utf8");
+  const dir = arg || fileURLToPath(new URL("../offgrid/web/control/", import.meta.url));
+  const indexPath = join(dir, "index.html");
+  const html = readFileSync(indexPath, "utf8");
+  const names = [...html.matchAll(/<script src="\.\/([^"]+\.js)" defer><\/script>/g)].map((match) => match[1]);
+  assert.ok(names.length > 0, "index.html must load local control scripts");
+  return names.map((name) => readFileSync(join(dirname(indexPath), name), "utf8")).join("\n;\n");
+};
+
+const source = loadScripts();
 
 const settle = async (count = 6) => {
   for (let index = 0; index < count; index += 1) {

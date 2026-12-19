@@ -1,5 +1,6 @@
 """Multiple model servers: round-robin calls with failover, no cloud surprises."""
 
+import threading
 import unittest
 
 from offgrid.config import Config
@@ -43,6 +44,13 @@ class LoadBalancedProviderTests(unittest.TestCase):
         self.first.stop()
         completion = self.provider.chat([Message("user", "hello")])
         self.assertEqual(completion.text, "answered by second")
+
+    def test_failover_with_cancel_event_still_reaches_the_next_endpoint(self):
+        self.first.stop()
+        cancel_event = threading.Event()
+        completion = self.provider.chat([Message("user", "hello")], cancel_event=cancel_event)
+        self.assertEqual(completion.text, "answered by second")
+        self.assertFalse(cancel_event.is_set())
         self.assertEqual(self.provider.routes, {self.second.url: 1})
         self.assertEqual(self.provider.failures, 1)
 

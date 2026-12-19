@@ -69,6 +69,16 @@ MAX_SESSIONS = 8
 MAX_BODY = 8192
 COOKIE_NAME = "offgrid_phone"
 SAFE_CONTROL_KINDS = ("light", "switch", "fan")
+FIELD_ASSET_VERSION = "2026-12-19.1"
+FIELD_CACHE_NAME = "offgrid-phone-v2"
+FIELD_INSTALL_NOTE = (
+    "Install needs HTTPS or localhost. On an open LAN HTTP link, "
+    "use Add to Home Screen instead."
+)
+FIELD_PAIRING_TEST = (
+    "After pairing, the Field page loads /phone/api/field and shows a "
+    "pairing test result."
+)
 DEFAULT_CSP = (
     "default-src 'self'; style-src 'self'; script-src 'self'; "
     "img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; "
@@ -92,6 +102,19 @@ class PhoneError(Exception):
     def __init__(self, message: str, status: int = 400) -> None:
         super().__init__(message)
         self.status = status
+
+
+def _is_loopback_client(address: Any) -> bool:
+    """Return True only for a loopback client address (desktop-only pages)."""
+    raw = str(address or "").split("%", 1)[0]
+    try:
+        ip = ipaddress.ip_address(raw)
+    except ValueError:
+        return False
+    mapped = getattr(ip, "ipv4_mapped", None)
+    if mapped is not None:
+        ip = mapped
+    return bool(ip.is_loopback)
 
 
 def _private_ipv4(value: str) -> Optional[ipaddress.IPv4Address]:
@@ -589,6 +612,8 @@ class PhoneGateway:
         self._ar_cache: Optional[Tuple[float, Dict[str, Any]]] = None
         self._pair_code = ""
         self._pair_expires = 0.0
+        self._field_pair_code = ""
+        self._field_pair_expires = 0.0
         self._attempts: List[float] = []
         configured = str(
             getattr(config, "phone_sessions_file", ".offgrid/phone-sessions.json")
@@ -670,6 +695,8 @@ class PhoneGateway:
             self._thread = None
             self._pair_code = ""
             self._pair_expires = 0.0
+            self._field_pair_code = ""
+            self._field_pair_expires = 0.0
             secure_server = self._secure_server
             secure_thread = self._secure_thread
             self._secure_server = None
@@ -715,6 +742,7 @@ class PhoneGateway:
     def summary(self) -> Dict[str, Any]:
         with self._lock:
             pairing = self._pairing_locked()
+            field_pairing = self._field_pairing_locked()
             return {
                 "available": True,
                 "running": self._server is not None,
@@ -731,6 +759,20 @@ class PhoneGateway:
                 "expires_in": int(max(0, self._pair_expires - time.time()))
                 if pairing
                 else 0,
+                "field": {
+                    "url": f"{self.url_base}/phone/field/" if self.address else "",
+                    "asset_version": FIELD_ASSET_VERSION,
+                    "cache_version": FIELD_ASSET_VERSION,
+                    "cache_name": FIELD_CACHE_NAME,
+                    "install_note": FIELD_INSTALL_NOTE,
+                    "pairing_test": FIELD_PAIRING_TEST,
+                    "pairing": field_pairing,
+                    "expires_in": int(
+                        max(0, self._field_pair_expires - time.time())
+                    )
+                    if field_pairing
+                    else 0,
+                },
             }
 
     # -- pairing ---------------------------------------------------------
@@ -751,6 +793,29 @@ class PhoneGateway:
             "expires_in": remaining,
             "address": self.address,
             "port": self.port,
+        }
+
+    def _field_pairing_locked(self) -> Optional[Dict[str, Any]]:
+        if not self._field_pair_code:
+            return None
+        remaining = int(self._field_pair_expires - time.time())
+        if remaining <= 0:
+            self._field_pair_code = ""
+            self._field_pair_expires = 0.0
+            return None
+        code = urllib.parse.quote(self._field_pair_code, safe="")
+        url = f"{self.url_base}/phone/pair/field?code={code}"
+        return {
+            "url": url,
+            "qr_svg": qr_svg(url),
+            "field_url": f"{self.url_base}/phone/field/",
+            "api_url": "/phone/api/field",
+            "expires_at": int(self._field_pair_expires),
+            "expires_in": remaining,
+            "address": self.address,
+            "port": self.port,
+            "install_note": FIELD_INSTALL_NOTE,
+            "pairing_test": FIELD_PAIRING_TEST,
         }
 
     def _secure_ticket_locked(self) -> str:
@@ -856,6 +921,46 @@ class PhoneGateway:
                 raise PhoneError("That pairing code is not valid.", 403)
             self._pair_code = ""
             self._pair_expires = 0.0
+        return self.sessions.create()
+
+    def pair_field(self) -> Dict[str, Any]:
+        """Create a one-time pairing link that opens the phone Field page."""
+        if not self._fixed_address:
+            self.address = detect_lan_address() or self.address
+        self.start()
+        with self._lock:
+            self._field_pair_code = secrets.token_urlsafe(18)
+            self._field_pair_expires = time.time() + PAIR_TTL
+            pairing = self._field_pairing_locked()
+            assert pairing is not None
+            return pairing
+
+    def claim_field(self, code: Any) -> str:
+        supplied = str(code or "").strip()
+        now = time.time()
+        with self._lock:
+            self._attempts = [value for value in self._attempts if now - value < 60]
+            if len(self._attempts) >= 20:
+                raise PhoneError("Too many pairing attempts. Wait a minute and try again.", 429)
+            self._attempts.append(now)
+            if not supplied:
+                raise PhoneError("This Field pairing link is missing its code.", 400)
+            if not self._field_pair_code:
+                raise PhoneError(
+                    "This Field pairing code was already used or replaced. Show a new code on the computer.",
+                    410,
+                )
+            if self._field_pair_expires <= now:
+                self._field_pair_code = ""
+                self._field_pair_expires = 0.0
+                raise PhoneError(
+                    "This Field pairing code has expired. Show a new code on the computer.",
+                    410,
+                )
+            if not hmac.compare_digest(supplied, self._field_pair_code):
+                raise PhoneError("That Field pairing code is not valid.", 403)
+            self._field_pair_code = ""
+            self._field_pair_expires = 0.0
         return self.sessions.create()
 
     # -- home state ------------------------------------------------------
@@ -1040,6 +1145,11 @@ class PhoneGateway:
             "cards": cards,
             "checklists": checklists,
             "disclaimer": CARD_DISCLAIMER,
+            "asset_version": FIELD_ASSET_VERSION,
+            "cache_version": FIELD_ASSET_VERSION,
+            "cache_name": FIELD_CACHE_NAME,
+            "install_note": FIELD_INSTALL_NOTE,
+            "pairing_test": FIELD_PAIRING_TEST,
             "updated_at": int(time.time()),
         }
 
@@ -1214,6 +1324,24 @@ class PhoneGateway:
         if path == "/phone":
             self._redirect(handler, "/phone/")
             return
+        if path in ("/phone/field-pair", "/phone/field-pair/"):
+            client = getattr(handler, "client_address", ("", 0))[0]
+            if not _is_loopback_client(client):
+                handler.close_connection = True
+                self._send_error(
+                    handler, 403, "Field pairing is shown on the computer only"
+                )
+                return
+            if path == "/phone/field-pair":
+                self._redirect(handler, "/phone/field-pair/")
+                return
+            try:
+                pairing = self.pair_field()
+            except PhoneError as exc:
+                self._send_error(handler, exc.status, str(exc))
+                return
+            self._send_field_pair_page(handler, pairing)
+            return
         if path == "/phone/secure":
             try:
                 token = self.claim_secure((query.get("code") or [""])[0])
@@ -1227,6 +1355,14 @@ class PhoneGateway:
             return
         if path == "/phone/field":
             self._redirect(handler, "/phone/field/")
+            return
+        if path == "/phone/pair/field":
+            try:
+                token = self.claim_field((query.get("code") or [""])[0])
+            except PhoneError as exc:
+                self._send_pair_error(handler, exc.status, str(exc))
+                return
+            self._redirect(handler, "/phone/field/?paired=1", cookie=token)
             return
         if path == "/phone/pair":
             try:
@@ -1266,6 +1402,21 @@ class PhoneGateway:
             self._send(handler, 200, "image/png", phone_icon_png(512), cache="public, max-age=86400")
             return
         if path.startswith("/phone/api/"):
+            if path == "/phone/api/field-pair":
+                client = getattr(handler, "client_address", ("", 0))[0]
+                if not _is_loopback_client(client):
+                    handler.close_connection = True
+                    self._send_error(
+                        handler, 403, "Field pairing is shown on the computer only"
+                    )
+                    return
+                try:
+                    pairing = self.pair_field()
+                except PhoneError as exc:
+                    self._send_error(handler, exc.status, str(exc))
+                    return
+                self._send_json(handler, 200, pairing)
+                return
             if not self._authorized(handler):
                 self._send_error(handler, 401, "pair this phone again from OffGrid Studio")
                 return
@@ -1433,6 +1584,54 @@ class PhoneGateway:
             csp=(
                 "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; "
                 "form-action 'self'; frame-ancestors 'none'"
+            ),
+        )
+
+    def _send_field_pair_page(
+        self, handler: BaseHTTPRequestHandler, pairing: Dict[str, Any]
+    ) -> None:
+        """Render the desktop-only Field pairing page with a fresh QR code."""
+        url = html.escape(str(pairing.get("url") or ""), quote=True)
+        field_url = html.escape(str(pairing.get("field_url") or ""), quote=True)
+        install_note = html.escape(FIELD_INSTALL_NOTE)
+        pairing_test = html.escape(FIELD_PAIRING_TEST)
+        minutes = max(1, int(pairing.get("expires_in") or 0) // 60)
+        qr = str(pairing.get("qr_svg") or "")
+        body = (
+            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+            "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+            "<title>Pair OffGrid Field · OffGrid</title></head>"
+            "<body style=\"font:16px/1.5 system-ui,sans-serif;max-width:40rem;"
+            "margin:6vh auto;padding:0 1.2rem;color:#e4e4e7;background:#101114\">"
+            "<h1>Pair OffGrid Field</h1>"
+            "<p>Show this page on your computer and scan the code with your phone "
+            "camera. The phone must be on the same local Wi-Fi or Ethernet network.</p>"
+            f"<div id=\"field-pair-qr\" style=\"display:inline-block;background:#fff;"
+            f"padding:12px;border-radius:14px;line-height:0\">{qr}</div>"
+            "<p>If the camera cannot scan the code, open this address on the phone:"
+            f"<br><code id=\"field-pair-url\" style=\"overflow-wrap:anywhere\">{url}</code></p>"
+            f"<p>This one-time code expires in about {minutes} minutes.</p>"
+            "<h2>Pairing test</h2>"
+            "<ol>"
+            "<li>Scan the code. The phone opens OffGrid Field and pairs automatically.</li>"
+            f"<li id=\"field-pair-test\">{pairing_test} A pass shows: "
+            "<b>Pairing test passed</b>.</li>"
+            "<li>If the test does not pass, return to this page for a new code and "
+            "check that both devices use the same local network.</li>"
+            "</ol>"
+            f"<p id=\"field-pair-install-note\">{install_note}</p>"
+            f"<p>Field page address: <code>{field_url}</code></p>"
+            "<p><a style=\"color:#ff8a3d\" href=\"/phone/\">Open OffGrid Home</a></p>"
+            "</body></html>"
+        ).encode("utf-8")
+        self._send(
+            handler,
+            200,
+            "text/html; charset=utf-8",
+            body,
+            csp=(
+                "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; "
+                "form-action 'none'; frame-ancestors 'none'"
             ),
         )
 

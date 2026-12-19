@@ -1,0 +1,967 @@
+/* OffGrid Command Center: field mode. */
+"use strict";
+
+  /* ---------------------------------------------------------------- */
+  /* Field mode                                                      */
+  /* ---------------------------------------------------------------- */
+
+  const fieldStopAudio = () => {
+    state.fieldAudioToken = Number(state.fieldAudioToken || 0) + 1;
+    state.fieldSpeechToken = Number(state.fieldSpeechToken || 0) + 1;
+    if (state.fieldAudio) {
+      try { state.fieldAudio.pause(); } catch (ignored) { /* audio may already be closed */ }
+      state.fieldAudio = null;
+    }
+    if (state.fieldAudioUrl) {
+      try { URL.revokeObjectURL(state.fieldAudioUrl); } catch (ignored) { /* ignore */ }
+      state.fieldAudioUrl = "";
+    }
+  };
+
+  const decodeAudioBytes = (encoded) => {
+    const binary = window.atob(String(encoded || ""));
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index += 1) {
+      bytes[index] = binary.charCodeAt(index);
+    }
+    return bytes;
+  };
+
+  const playFieldAudio = (base64, mime) => {
+    fieldStopAudio();
+    const token = Number(state.fieldAudioToken || 0);
+    const bytes = decodeAudioBytes(base64);
+    const blob = new Blob([bytes], { type: String(mime || "audio/wav") });
+    const url = URL.createObjectURL(blob);
+    state.fieldAudioUrl = url;
+    const audio = new Audio(url);
+    audio.playbackRate = Number(state.fieldAudioRate) || 1;
+    state.fieldAudio = audio;
+    const cleanup = () => {
+      if (state.fieldAudio === audio) state.fieldAudio = null;
+      if (state.fieldAudioUrl === url) {
+        try { URL.revokeObjectURL(url); } catch (ignored) { /* ignore */ }
+        state.fieldAudioUrl = "";
+      }
+    };
+    audio.addEventListener("ended", () => {
+      cleanup();
+      if (token === Number(state.fieldAudioToken || 0)) setText("field-speech-note", "Finished reading.");
+    });
+    audio.addEventListener("error", () => {
+      cleanup();
+      if (token === Number(state.fieldAudioToken || 0)) setText("field-speech-note", "The local audio could not play. The card text is shown above.");
+    });
+    const played = audio.play();
+    if (played && typeof played.catch === "function") {
+      played.catch(() => {
+        cleanup();
+        if (token === Number(state.fieldAudioToken || 0)) setText("field-speech-note", "Audio is ready, but the browser blocked automatic playback. Press Read aloud again.");
+      });
+    }
+  };
+
+  const playFieldAudioSegments = (segments) => {
+    const playable = (Array.isArray(segments) ? segments : []).filter((segment) => segment && segment.audio_base64);
+    if (!playable.length) {
+      setText("field-speech-note", "Local speech returned no audio. The text is shown above.");
+      return;
+    }
+    fieldStopAudio();
+    const token = Number(state.fieldAudioToken || 0);
+    const playAt = (index) => {
+      if (token !== Number(state.fieldAudioToken || 0)) return;
+      if (index >= playable.length) {
+        setText("field-speech-note", "Finished reading.");
+        return;
+      }
+      const segment = playable[index];
+      let bytes;
+      try {
+        bytes = decodeAudioBytes(String(segment.audio_base64 || ""));
+      } catch (error) {
+        if (token === Number(state.fieldAudioToken || 0)) setText("field-speech-note", "The local audio could not be decoded. The text is shown above.");
+        return;
+      }
+      const blob = new Blob([bytes], { type: String(segment.mime || "audio/wav") });
+      const url = URL.createObjectURL(blob);
+      state.fieldAudioUrl = url;
+      const audio = new Audio(url);
+      audio.playbackRate = Number(state.fieldAudioRate) || 1;
+      state.fieldAudio = audio;
+      let finished = false;
+      const cleanup = () => {
+        if (state.fieldAudio === audio) state.fieldAudio = null;
+        if (state.fieldAudioUrl === url) {
+          try { URL.revokeObjectURL(url); } catch (ignored) { /* ignore */ }
+          state.fieldAudioUrl = "";
+        }
+      };
+      const next = () => {
+        if (finished) return;
+        finished = true;
+        cleanup();
+        if (token === Number(state.fieldAudioToken || 0)) playAt(index + 1);
+      };
+      audio.addEventListener("ended", next);
+      audio.addEventListener("error", () => {
+        if (finished) return;
+        finished = true;
+        cleanup();
+        if (token === Number(state.fieldAudioToken || 0)) setText("field-speech-note", "The local audio could not play. The text is shown above.");
+      });
+      const played = audio.play();
+      if (played && typeof played.catch === "function") {
+        played.catch(() => {
+          if (finished) return;
+          finished = true;
+          cleanup();
+          if (token === Number(state.fieldAudioToken || 0)) setText("field-speech-note", "Audio is ready, but the browser blocked automatic playback. Press Read aloud again.");
+        });
+      }
+    };
+    playAt(0);
+  };
+
+  const fieldPowerText = (power) => {
+    if (!power || typeof power !== "object") return "";
+    const parts = [];
+    if (power.message) parts.push(String(power.message));
+    if (Array.isArray(power.reasons) && power.reasons.length) parts.push(power.reasons.map(String).join("; "));
+    if (!parts.length && power.reason) parts.push(String(power.reason));
+    if (power.battery_percent !== undefined && power.battery_percent !== null) parts.push("Battery " + formatNumber(power.battery_percent, 0) + "%");
+    if (power.temperature_c !== undefined && power.temperature_c !== null) parts.push("Temperature " + formatNumber(power.temperature_c, 0) + " C");
+    return parts.join(" · ");
+  };
+
+  const openFieldLink = (link) => {
+    if (!link || typeof link !== "object") return;
+    const section = String(link.section || "");
+    const target = String(link.target || "");
+    if (section === "learn") {
+      setActiveView("learn");
+      syncHash("learn", true);
+      focusViewTitle();
+      Promise.resolve(loadLearning()).catch(() => {}).then(() => {
+        if (target) startLesson(target);
+      });
+    } else if (section === "library") {
+      setActiveView("library");
+      syncHash("library", true);
+      focusViewTitle();
+      loadView("library").catch(() => {});
+    } else {
+      toast("Saved guide: " + (String(link.label || "Guide")) + (target ? " · " + target : ""), false);
+    }
+  };
+
+  const renderFieldChecklists = (info) => {
+    const container = byId("field-checklists");
+    const guidesBox = byId("field-guides");
+    const checklists = Array.isArray(info && info.checklists) ? info.checklists : [];
+    const guideMap = new Map();
+    if (container) {
+      clearNode(container);
+      if (!checklists.length) container.appendChild(make("p", { className: "empty-note", text: "No field checklists were returned." }));
+      checklists.forEach((item) => {
+        const links = Array.isArray(item.links) ? item.links : [];
+        const actions = [];
+        const checklistText = String(item.text || (Array.isArray(item.steps) ? item.steps.join(" ") : "")).trim();
+        const checklistId = String(item.id || "");
+        if (checklistText) {
+          actions.push(make("button", {
+            type: "button",
+            className: "button small secondary",
+            text: "Read steps",
+            on: { click: () => {
+              if (checklistId) {
+                openFieldChecklist(checklistId, true).catch((error) => {
+                  setError("field-error", friendlyApiError(error, "Local speech could not be prepared."));
+                });
+              } else {
+                setError("field-error", "");
+                setText("field-speech-note", "Preparing local speech…");
+                requestFieldSpeech({ text: checklistText }, true).catch((error) => {
+                  setError("field-error", friendlyApiError(error, "Local speech could not be prepared."));
+                });
+              }
+            } }
+          }));
+        }
+        links.forEach((link) => {
+          actions.push(make("button", {
+            type: "button",
+            className: "button small secondary",
+            text: String(link.label || "Open link"),
+            on: { click: () => openFieldLink(link) }
+          }));
+        });
+        const steps = Array.isArray(item.steps) ? item.steps : [];
+        const stepCount = steps.length || Number(item.step_count || 0);
+        const stopConditions = Array.isArray(item.stop_conditions) ? item.stop_conditions : [];
+        const stepList = steps.length
+          ? make("ol", { className: "field-checklist-steps" }, steps.map((step) => make("li", { text: String(step) })))
+          : null;
+        const stopNote = stopConditions.length
+          ? make("p", { className: "muted small", text: "Stop if: " + stopConditions.map(String).join(" ") })
+          : null;
+        container.appendChild(
+          make("div", {
+            id: checklistId ? "field-checklist-" + checklistId : undefined,
+            className: "list-item field-checklist-item",
+            dataset: { checklistId },
+            "aria-current": checklistId && state.fieldChecklistId === checklistId ? "true" : "false"
+          }, [
+            make("div", { className: "item-main" }, [
+              make("strong", { text: String(item.title || item.id || "Checklist") }),
+              make("span", { className: "item-detail", text: [String(item.summary || "").trim(), stepCount ? stepCount + " checks" : ""].filter(Boolean).join(" · ") }),
+              stepList,
+              stopNote
+            ]),
+            actions.length ? make("div", { className: "item-actions" }, actions) : null
+          ])
+        );
+        (Array.isArray(item.saved_guides) ? item.saved_guides : []).forEach((guide) => {
+          const key = String(guide.target || guide.label || "") + "|" + String(guide.label || "");
+          if (key && !guideMap.has(key)) guideMap.set(key, guide);
+        });
+      });
+    }
+    if (guidesBox) {
+      clearNode(guidesBox);
+      if (!guideMap.size) {
+        guidesBox.appendChild(make("p", { className: "empty-note", text: "No saved guides found in this workspace." }));
+      }
+      guideMap.forEach((guide) => {
+        guidesBox.appendChild(
+          make("div", { className: "list-item" }, [
+            make("div", { className: "item-main" }, [
+              make("strong", { text: String(guide.label || "Saved guide") }),
+              make("span", { className: "item-detail", text: String(guide.target || "") })
+            ])
+          ])
+        );
+      });
+    }
+  };
+
+  const fieldCardText = (card) => {
+    if (!card || typeof card !== "object") return "";
+    if (typeof card.text === "string" && card.text) return card.text;
+    const lines = [];
+    if (card.title) lines.push(String(card.title).toUpperCase(), "");
+    if (card.intro) lines.push(String(card.intro), "");
+    if (card.call_first) lines.push("CALL FIRST: " + String(card.call_first), "");
+    if (Array.isArray(card.steps) && card.steps.length) {
+      lines.push("Steps:");
+      card.steps.forEach((step, index) => lines.push(String(index + 1) + ". " + String(step)));
+      lines.push("");
+    }
+    if (Array.isArray(card.do_not) && card.do_not.length) {
+      lines.push("Do not:");
+      card.do_not.forEach((item) => lines.push("- " + String(item)));
+      lines.push("");
+    }
+    if (card.disclaimer) lines.push(String(card.disclaimer));
+    return lines.join("\n").trim();
+  };
+
+  const fieldChecklistText = (item) => {
+    if (!item || typeof item !== "object") return "";
+    if (typeof item.text === "string" && item.text) return item.text;
+    const lines = [];
+    if (item.title) lines.push(String(item.title).toUpperCase(), "");
+    if (item.summary) lines.push(String(item.summary), "");
+    if (Array.isArray(item.steps) && item.steps.length) {
+      lines.push("Checks:");
+      item.steps.forEach((step, index) => lines.push(String(index + 1) + ". " + String(step)));
+      lines.push("");
+    }
+    if (Array.isArray(item.stop_conditions) && item.stop_conditions.length) {
+      lines.push("Stop conditions:");
+      item.stop_conditions.forEach((entry) => lines.push("- " + String(entry)));
+    }
+    return lines.join("\n").trim();
+  };
+
+  const fieldSequence = () => {
+    const info = state.fieldMode || {};
+    const cards = Array.isArray(info.cards) ? info.cards : [];
+    const checklists = Array.isArray(info.checklists) ? info.checklists : [];
+    const items = [];
+    cards.forEach((card) => {
+      const id = String(card.id || "");
+      if (id) items.push({ kind: "card", id, title: String(card.title || id) });
+    });
+    checklists.forEach((item) => {
+      const id = String(item.id || "");
+      if (id) items.push({ kind: "checklist", id, title: String(item.title || id) });
+    });
+    return items;
+  };
+
+  const syncFieldSelectionControls = () => {
+    document.querySelectorAll(".field-card-button").forEach((button) => {
+      button.setAttribute("aria-pressed", !state.fieldChecklistId && button.dataset.cardId === state.fieldCardId ? "true" : "false");
+    });
+    document.querySelectorAll(".field-checklist-item").forEach((node) => {
+      const selected = Boolean(state.fieldChecklistId) && node.dataset.checklistId === state.fieldChecklistId;
+      node.setAttribute("aria-current", selected ? "true" : "false");
+      node.classList.toggle("field-item-selected", selected);
+    });
+  };
+
+  const showFieldDetail = (kind, item) => {
+    const detail = byId("field-card-detail");
+    if (!detail || !item) {
+      if (detail) detail.hidden = true;
+      return;
+    }
+    detail.hidden = false;
+    setText("field-card-title", String(item.title || item.id || (kind === "checklist" ? "Checklist" : "Emergency card")));
+    const intro = kind === "checklist"
+      ? ["Checklist", String(item.summary || "")].filter(Boolean).join(" · ")
+      : String(item.intro || "");
+    setText("field-card-intro", intro);
+    setText("field-card-text", kind === "checklist" ? fieldChecklistText(item) : fieldCardText(item));
+  };
+
+  const fieldPrintKey = (kind, id) => String(kind || "item") + ":" + String(id || "");
+
+  const fieldPrintEntries = (info) => {
+    const cards = Array.isArray(info && info.cards) ? info.cards : [];
+    const checklists = Array.isArray(info && info.checklists) ? info.checklists : [];
+    const entries = [];
+    cards.forEach((card) => {
+      const id = String(card.id || "");
+      if (id) entries.push({ kind: "card", id, title: String(card.title || id), text: fieldCardText(card) });
+    });
+    checklists.forEach((item) => {
+      const id = String(item.id || "");
+      if (id) entries.push({ kind: "checklist", id, title: String(item.title || id), text: fieldChecklistText(item) });
+    });
+    return entries;
+  };
+
+  const renderFieldPrintOptions = (info) => {
+    const box = byId("field-print-options");
+    if (!box) return;
+    clearNode(box);
+    const entries = fieldPrintEntries(info);
+    if (!entries.length) {
+      box.appendChild(make("p", { className: "empty-note", text: "No field cards or checklists to print." }));
+      return;
+    }
+    const updatePrintNote = () => {
+      const count = entries.filter((entry) => state.fieldPrintSelection[fieldPrintKey(entry.kind, entry.id)] !== false).length;
+      setText("field-print-note", count + " of " + entries.length + " items selected for printing.");
+    };
+    entries.forEach((entry) => {
+      const key = fieldPrintKey(entry.kind, entry.id);
+      const checked = state.fieldPrintSelection[key] !== false;
+      const boxInput = make("input", {
+        type: "checkbox",
+        checked,
+        dataset: { printKey: key },
+        on: {
+          change: (event) => {
+            const target = event && event.target ? event.target : boxInput;
+            state.fieldPrintSelection[key] = Boolean(target.checked);
+            renderFieldPrintArea();
+            updatePrintNote();
+          }
+        }
+      });
+      box.appendChild(make("label", { className: "check-line" }, [
+        boxInput,
+        make("span", { text: (entry.kind === "card" ? "Card: " : "Checklist: ") + entry.title })
+      ]));
+    });
+    updatePrintNote();
+  };
+
+  const renderFieldPrintArea = () => {
+    const area = byId("field-print-area");
+    if (!area) return false;
+    clearNode(area);
+    const info = state.fieldMode || {};
+    const entries = fieldPrintEntries(info);
+    const chosen = entries.filter((entry) => state.fieldPrintSelection[fieldPrintKey(entry.kind, entry.id)] !== false);
+    if (!chosen.length) return false;
+    chosen.forEach((entry) => {
+      area.appendChild(make("article", { className: "print-item" }, [
+        make("h2", { text: entry.title }),
+        make("pre", { text: entry.text })
+      ]));
+    });
+    const disclaimer = String(info.disclaimer || "Offline field guidance only. Call local emergency services first when needed.");
+    area.appendChild(make("p", { className: "print-note", text: disclaimer + " Local offline copy. Voice commands and speech need no cloud account." }));
+    return true;
+  };
+
+  const printSelectedField = () => {
+    if (!renderFieldPrintArea()) {
+      setText("field-print-note", "Choose at least one card or checklist to print.");
+      return;
+    }
+    if (typeof window.print === "function") {
+      try {
+        window.print();
+        return;
+      } catch (ignored) { /* fall through */ }
+    }
+    setText("field-print-note", "The print dialog is not available in this browser. The selected text is ready in the print area.");
+  };
+
+  const packetInputs = (root) => {
+    const found = [];
+    const walk = (node) => {
+      if (!node) return;
+      if (String(node.tagName || "").toUpperCase() === "INPUT") found.push(node);
+      const children = node.children || node.childNodes || [];
+      for (let index = 0; index < children.length; index += 1) walk(children[index]);
+    };
+    walk(root);
+    return found;
+  };
+
+  const renderFieldPacketOptions = (info, library) => {
+    const cardsBox = byId("field-packet-options");
+    const libraryBox = byId("field-packet-library-options");
+    if (cardsBox) {
+      clearNode(cardsBox);
+      const entries = fieldPrintEntries(info);
+      if (!entries.length) cardsBox.appendChild(make("p", { className: "empty-note", text: "No field cards or checklists are available." }));
+      entries.forEach((entry) => {
+        const label = (entry.kind === "card" ? "Card: " : "Checklist: ") + entry.title;
+        cardsBox.appendChild(make("label", { className: "check-line" }, [
+          make("input", { type: "checkbox", checked: true, dataset: { packetKind: entry.kind, packetId: entry.id } }),
+          make("span", { text: label })
+        ]));
+      });
+    }
+    if (libraryBox) {
+      clearNode(libraryBox);
+      const data = library && typeof library === "object" ? library : {};
+      const notes = Array.isArray(data.notes) ? data.notes : [];
+      const manuals = Array.isArray(data.manuals) ? data.manuals : [];
+      if (!notes.length && !manuals.length) {
+        libraryBox.appendChild(make("p", { className: "empty-note", text: "Open this panel to load saved notes and manuals." }));
+      }
+      notes.forEach((note) => {
+        const path = String(note.path || "");
+        if (!path) return;
+        libraryBox.appendChild(make("label", { className: "check-line" }, [
+          make("input", { type: "checkbox", dataset: { packetKind: "note", packetId: path } }),
+          make("span", { text: "Note: " + String(note.title || path) })
+        ]));
+      });
+      manuals.forEach((manual) => {
+        const id = String(manual.id || "");
+        if (!id) return;
+        libraryBox.appendChild(make("label", { className: "check-line" }, [
+          make("input", { type: "checkbox", dataset: { packetKind: "manual", packetId: id } }),
+          make("span", { text: "Manual: " + String(manual.title || id) })
+        ]));
+      });
+    }
+  };
+
+  const loadFieldPacketLibrary = async () => {
+    try {
+      const data = await request("/api/library", { timeout: 60000 });
+      state.fieldPacketLibrary = data && typeof data === "object" ? data : {};
+      renderFieldPacketOptions(state.fieldMode || {}, state.fieldPacketLibrary);
+      setError("field-packet-error", "");
+      setText("field-packet-note", "Choose items, then build the packet.");
+    } catch (error) {
+      setError("field-packet-error", friendlyApiError(error, "Saved notes and manuals could not load."));
+    }
+  };
+
+  const packetContentsItems = (packet, sections) => {
+    const contents = packet && packet.contents && typeof packet.contents === "object" ? packet.contents : null;
+    if (contents && Array.isArray(contents.items) && contents.items.length) return contents.items;
+    return sections.map((section) => ({
+      kind: String(section.kind || "item"),
+      label: { card: "Emergency card", checklist: "Field checklist", note: "Saved note", manual: "Manual excerpt" }[String(section.kind || "")] || "Field item",
+      title: String(section.title || "")
+    }));
+  };
+
+  const renderFieldPacketPreview = (packet) => {
+    const box = byId("field-packet-preview");
+    if (!box) return;
+    clearNode(box);
+    const sections = packet && Array.isArray(packet.sections) ? packet.sections : [];
+    if (!packet || !sections.length) {
+      box.hidden = true;
+      return;
+    }
+    box.hidden = false;
+    box.appendChild(make("strong", { text: String(packet.title || "OffGrid field packet") }));
+    const items = packetContentsItems(packet, sections);
+    const total = packet.contents && packet.contents.total !== undefined ? Number(packet.contents.total) : items.length;
+    box.appendChild(make("p", { className: "muted small", text: "Contents · " + String(Number.isFinite(total) ? total : items.length) + " item" + (Number(total) === 1 ? "" : "s") }));
+    if (items.length) {
+      const list = make("ol", { className: "contents-list" });
+      items.forEach((item, index) => {
+        const entry = item && typeof item === "object" ? item : { title: String(item || "") };
+        list.appendChild(make("li", { className: "contents-item" }, [
+          make("span", { className: "contents-kind", text: String(entry.label || entry.kind || "Field item") + ": " }),
+          make("a", { href: "#field-packet-item-" + (index + 1), text: String(entry.title || "Field item") })
+        ]));
+      });
+      box.appendChild(list);
+    }
+    box.appendChild(make("p", { className: "muted small", text: "Preview: each section starts on a new page when printed." }));
+    sections.forEach((section, index) => {
+      if (index > 0) box.appendChild(make("p", { className: "print-page-break", text: "Page break" }));
+      const kindLabel = { card: "Emergency card", checklist: "Field checklist", note: "Saved note", manual: "Manual excerpt" }[String(section.kind || "")] || "Field item";
+      const fullText = String(section.text || "");
+      const excerpt = shortText(fullText, 220);
+      box.appendChild(make("article", {
+        id: "field-packet-item-" + (index + 1),
+        className: "packet-section"
+      }, [
+        make("p", { className: "print-kind", text: kindLabel }),
+        make("strong", { text: String(section.title || "") }),
+        make("p", { className: "muted small", text: excerpt + (fullText.length > excerpt.length ? "…" : "") })
+      ]));
+    });
+  };
+
+  const renderFieldPacketPrintArea = (packet) => {
+    const area = byId("field-print-area");
+    if (!area || !packet) return false;
+    clearNode(area);
+    const sections = Array.isArray(packet.sections) ? packet.sections : [];
+    if (!sections.length) return false;
+    area.appendChild(make("h1", { text: String(packet.title || "OffGrid field packet") }));
+    const items = packetContentsItems(packet, sections);
+    if (items.length) {
+      area.appendChild(make("h2", { className: "print-contents-heading", text: "Contents" }));
+      const list = make("ol", { className: "print-contents" });
+      items.forEach((item) => {
+        const entry = item && typeof item === "object" ? item : { title: String(item || "") };
+        list.appendChild(make("li", { text: String(entry.title || "") + (entry.label ? " — " + String(entry.label) : "") }));
+      });
+      area.appendChild(list);
+    }
+    sections.forEach((section) => {
+      const kindLabel = { card: "Emergency card", checklist: "Field checklist", note: "Saved note", manual: "Manual excerpt" }[String(section.kind || "")] || "Field item";
+      area.appendChild(make("article", { className: "print-item" }, [
+        make("p", { className: "print-kind", text: kindLabel }),
+        make("h2", { text: String(section.title || "") }),
+        make("pre", { text: String(section.text || "") })
+      ]));
+    });
+    area.appendChild(make("p", { className: "print-note", text: "Generated locally from OffGrid data. Check official sources and local emergency services for important decisions." }));
+    return true;
+  };
+
+  const buildFieldPacket = async () => {
+    setError("field-packet-error", "");
+    setText("field-packet-note", "");
+    const cardsBox = byId("field-packet-options");
+    const libraryBox = byId("field-packet-library-options");
+    if (libraryBox && !state.fieldPacketLibrary) await loadFieldPacketLibrary();
+    const inputs = packetInputs(cardsBox).concat(packetInputs(libraryBox));
+    const cards = [];
+    const checklists = [];
+    const notePaths = [];
+    const manualIds = [];
+    inputs.forEach((input) => {
+      if (!input.checked) return;
+      const kind = String(input.dataset && input.dataset.packetKind || "");
+      const id = String(input.dataset && input.dataset.packetId || "");
+      if (!id) return;
+      if (kind === "card") cards.push(id);
+      else if (kind === "checklist") checklists.push(id);
+      else if (kind === "note") notePaths.push(id);
+      else if (kind === "manual") manualIds.push(id);
+    });
+    if (!cards.length && !checklists.length && !notePaths.length && !manualIds.length) {
+      setError("field-packet-error", "Choose at least one card, checklist, note or manual.");
+      return;
+    }
+    const manualLinesValue = Number(byId("field-packet-manual-lines") ? byId("field-packet-manual-lines").value : 25);
+    const manualLines = Number.isFinite(manualLinesValue) ? Math.max(1, Math.min(80, Math.round(manualLinesValue))) : 25;
+    const title = byId("field-packet-title") ? byId("field-packet-title").value.trim() : "";
+    const body = {
+      cards,
+      checklists,
+      note_paths: notePaths,
+      manual_ids: manualIds,
+      manual_lines: manualLines
+    };
+    if (title) body.title = title;
+    const button = byId("field-packet-build");
+    setBusy(button, true, "Building…", "Build packet");
+    setText("field-packet-note", "Building the local packet…");
+    try {
+      const data = await request("/api/field-mode/packet", { method: "POST", body, timeout: 60000 });
+      state.fieldPacket = data && typeof data === "object" ? data : null;
+      renderFieldPacketPreview(state.fieldPacket);
+      const rendered = renderFieldPacketPrintArea(state.fieldPacket);
+      const printBtn = byId("field-packet-print");
+      const downloadBtn = byId("field-packet-download");
+      if (printBtn) printBtn.disabled = !rendered;
+      if (downloadBtn) downloadBtn.disabled = !(state.fieldPacket && state.fieldPacket.html);
+      const counts = state.fieldPacket && state.fieldPacket.counts ? state.fieldPacket.counts : {};
+      setText("field-packet-note", "Packet ready: " + String(counts.sections || 0) + " section" + (Number(counts.sections) === 1 ? "" : "s") + " · " + String(counts.cards || 0) + " cards, " + String(counts.checklists || 0) + " checklists, " + String(counts.notes || 0) + " notes, " + String(counts.manuals || 0) + " manuals. Print or download it.");
+    } catch (error) {
+      state.fieldPacket = null;
+      renderFieldPacketPreview(null);
+      setText("field-packet-note", "");
+      setError("field-packet-error", friendlyApiError(error, "The field packet could not be built."));
+    } finally {
+      setBusy(button, false, "Building…", "Build packet");
+    }
+  };
+
+  const printFieldPacket = () => {
+    if (!state.fieldPacket || !renderFieldPacketPrintArea(state.fieldPacket)) {
+      setError("field-packet-error", "Build a packet before printing.");
+      return;
+    }
+    if (typeof window.print === "function") {
+      try {
+        window.print();
+        return;
+      } catch (ignored) { /* fall through */ }
+    }
+    setText("field-packet-note", "The print dialog is not available in this browser. The packet is ready in the print area.");
+  };
+
+  const downloadFieldPacket = () => {
+    const packet = state.fieldPacket;
+    if (!packet || !packet.html) {
+      setError("field-packet-error", "Build a packet before downloading.");
+      return;
+    }
+    const base = String(packet.title || "offgrid-field-packet").replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "offgrid-field-packet";
+    if (downloadTextFile(base + ".html", String(packet.html), "text/html")) {
+      setText("field-packet-note", "Field packet downloaded as " + base + ".html.");
+    }
+  };
+
+  const setFieldVoiceStatus = (speech) => {
+    const voice = byId("field-voice-status");
+    if (!voice) return;
+    voice.textContent = speech && typeof speech === "object" && speech.available ? "Local engine default" : "Not available";
+  };
+
+  const applyFieldAudioSettings = () => {
+    const view = byId("view-field");
+    if (view && view.classList) view.classList.toggle("field-large-text", Boolean(state.fieldLargeText));
+    const rate = byId("field-audio-rate");
+    if (rate) rate.value = String(Number(state.fieldAudioRate) || 1);
+    const large = byId("field-large-text");
+    if (large) large.checked = Boolean(state.fieldLargeText);
+    const info = state.fieldMode || {};
+    const speech = info.speech && typeof info.speech === "object" ? info.speech : {};
+    setFieldVoiceStatus(speech);
+  };
+
+  const renderFieldSelection = () => {
+    const info = state.fieldMode || {};
+    const cards = Array.isArray(info.cards) ? info.cards : [];
+    const checklists = Array.isArray(info.checklists) ? info.checklists : [];
+    if (state.fieldCardId) {
+      const card = cards.find((item) => String(item.id) === state.fieldCardId);
+      if (card) {
+        state.fieldChecklistId = "";
+        showFieldDetail("card", card);
+        return;
+      }
+      state.fieldCardId = "";
+    }
+    if (state.fieldChecklistId) {
+      const checklist = checklists.find((item) => String(item.id) === state.fieldChecklistId);
+      if (checklist) {
+        showFieldDetail("checklist", checklist);
+        return;
+      }
+      state.fieldChecklistId = "";
+    }
+    showFieldDetail("", null);
+  };
+
+  const renderFieldMode = (data) => {
+    const info = data || {};
+    state.fieldMode = info;
+    setText("field-disclaimer", String(info.disclaimer || "Offline field guidance only. Call local emergency services first when needed."));
+    const speech = info.speech && typeof info.speech === "object" ? info.speech : {};
+    setText(
+      "field-speech-status",
+      (speech.available
+        ? "Local speech is ready" + (speech.backend ? " (" + String(speech.backend) + ")" : "") + ". No cloud voice is used."
+        : "Local speech is not configured. Text still works; no cloud voice is used.") +
+        " Voice commands are typed; no microphone or cloud voice is used."
+    );
+    applyFieldAudioSettings();
+    const banner = byId("field-power-banner");
+    const power = info.power && typeof info.power === "object" ? info.power : {};
+    if (banner) {
+      banner.hidden = !power.heavy_jobs_paused;
+      if (power.heavy_jobs_paused) {
+        const detail = fieldPowerText(power);
+        banner.textContent = "Heavy model work is paused to protect this computer." + (detail ? " " + detail : "");
+      } else {
+        banner.textContent = "";
+      }
+    }
+    const cards = Array.isArray(info.cards) ? info.cards : [];
+    const grid = byId("field-cards");
+    if (grid) {
+      clearNode(grid);
+      if (!cards.length) grid.appendChild(make("p", { className: "empty-note", text: "No emergency cards were returned." }));
+      cards.forEach((card) => {
+        const id = String(card.id || "");
+        const stepCount = Array.isArray(card.steps) ? card.steps.length : Number(card.step_count || 0);
+        const warningCount = Array.isArray(card.do_not) ? card.do_not.length : Number(card.do_not_count || 0);
+        const button = make("button", {
+          type: "button",
+          className: "field-card-button",
+          "aria-pressed": !state.fieldChecklistId && state.fieldCardId === id ? "true" : "false",
+          dataset: { cardId: id },
+          on: { click: () => openFieldCard(id, false) }
+        }, [
+          make("strong", { text: String(card.title || id) }),
+          make("span", { text: String(card.intro || "") }),
+          make("span", { text: stepCount + " steps · " + warningCount + " warnings" })
+        ]);
+        grid.appendChild(button);
+      });
+    }
+    const checklists = Array.isArray(info.checklists) ? info.checklists : [];
+    if (state.fieldCardId && !cards.some((card) => String(card.id) === state.fieldCardId)) state.fieldCardId = "";
+    if (state.fieldChecklistId && !checklists.some((item) => String(item.id) === state.fieldChecklistId)) state.fieldChecklistId = "";
+    renderFieldChecklists(info);
+    renderFieldSelection();
+    syncFieldSelectionControls();
+    renderFieldPrintOptions(info);
+    renderFieldPrintArea();
+    renderFieldPacketOptions(info, state.fieldPacketLibrary || null);
+    state.fieldPacket = null;
+    renderFieldPacketPreview(null);
+    const packetPrint = byId("field-packet-print");
+    const packetDownload = byId("field-packet-download");
+    if (packetPrint) packetPrint.disabled = true;
+    if (packetDownload) packetDownload.disabled = true;
+  };
+
+  const loadFieldMode = async () => {
+    setError("field-error", "");
+    try {
+      const data = await request("/api/field-mode", { timeout: 30000 });
+      renderFieldMode(data);
+    } catch (error) {
+      setFieldVoiceStatus(null);
+      throw error;
+    }
+  };
+
+  const requestFieldSpeech = async (payload, autoPlay) => {
+    if (autoPlay) fieldStopAudio();
+    const audioToken = Number(state.fieldAudioToken || 0);
+    const speechToken = Number(state.fieldSpeechToken || 0);
+    const data = await request("/api/field-mode/speech", { method: "POST", body: payload, timeout: 120000 });
+    if (audioToken !== Number(state.fieldAudioToken || 0) || speechToken !== Number(state.fieldSpeechToken || 0)) {
+      return data;
+    }
+    const segments = Array.isArray(data.segments) ? data.segments.filter((segment) => segment && segment.audio_base64) : [];
+    if (data.ok && data.available && segments.length) {
+      if (autoPlay) {
+        setText("field-speech-note", "Playing with local speech…");
+        playFieldAudioSegments(segments);
+      } else {
+        setText("field-speech-note", "Local speech is ready.");
+      }
+    } else if (data.ok && data.available && data.audio_base64) {
+      if (autoPlay) {
+        setText("field-speech-note", "Playing with local speech…");
+        playFieldAudio(data.audio_base64, data.mime);
+      } else {
+        setText("field-speech-note", "Local speech is ready.");
+      }
+    } else {
+      fieldStopAudio();
+      setText(
+        "field-speech-note",
+        String(data.detail || data.reason || (data.available === false ? "Local speech is not available. The card text is shown above." : "Local speech returned no audio."))
+      );
+    }
+    return data;
+  };
+
+  const openFieldCard = async (cardId, speak) => {
+    const info = state.fieldMode || {};
+    const cards = Array.isArray(info.cards) ? info.cards : [];
+    const card = cards.find((item) => String(item.id) === String(cardId));
+    if (!card) {
+      setError("field-error", "That emergency card was not found.");
+      return;
+    }
+    state.fieldCardId = String(cardId);
+    state.fieldChecklistId = "";
+    showFieldDetail("card", card);
+    syncFieldSelectionControls();
+    setText("field-speech-note", speak ? "Preparing local speech…" : "");
+    setError("field-error", "");
+    if (!speak) return;
+    try {
+      await requestFieldSpeech({ card_id: state.fieldCardId }, true);
+    } catch (error) {
+      setError("field-error", friendlyApiError(error, "Local speech could not be prepared."));
+    }
+  };
+
+  const openFieldChecklist = async (checklistId, speak) => {
+    const info = state.fieldMode || {};
+    const checklists = Array.isArray(info.checklists) ? info.checklists : [];
+    const key = String(checklistId || "");
+    const item = checklists.find((entry) => String(entry.id) === key);
+    if (!item) {
+      setError("field-error", "That checklist was not found.");
+      return;
+    }
+    state.fieldChecklistId = key;
+    state.fieldCardId = "";
+    showFieldDetail("checklist", item);
+    syncFieldSelectionControls();
+    setText("field-speech-note", speak ? "Preparing local speech…" : "");
+    setError("field-error", "");
+    const row = byId("field-checklist-" + key);
+    if (row && typeof row.scrollIntoView === "function") {
+      try { row.scrollIntoView({ behavior: "smooth", block: "nearest" }); } catch (ignored) { /* ignore */ }
+    }
+    if (!speak) return;
+    try {
+      await requestFieldSpeech({ checklist_id: key }, true);
+    } catch (error) {
+      setError("field-error", friendlyApiError(error, "Local speech could not be prepared."));
+    }
+  };
+
+  const readCurrentFieldItem = async () => {
+    if (state.fieldChecklistId) {
+      await openFieldChecklist(state.fieldChecklistId, true);
+      return;
+    }
+    if (state.fieldCardId) {
+      await openFieldCard(state.fieldCardId, true);
+      return;
+    }
+    setError("field-error", "Choose an emergency card or checklist first.");
+  };
+
+  const handleFieldCommand = async (event) => {
+    event.preventDefault();
+    setError("field-error", "");
+    setText("field-command-note", "");
+    const input = byId("field-command-input");
+    const text = input ? input.value.trim() : "";
+    if (!text) {
+      setError("field-error", "Type a command first.");
+      return;
+    }
+    const form = byId("field-command-form");
+    const submit = form ? form.querySelector("button[type=submit]") : null;
+    setBusy(submit, true, "Running…", "Run command");
+    try {
+      const data = await request("/api/field-mode/voice", { method: "POST", body: { text }, timeout: 30000 });
+      const intent = String(data.intent || "unknown");
+      const target = String(data.target || "");
+      const sequence = fieldSequence();
+      const ids = sequence.filter((item) => item.kind === "card").map((item) => item.id);
+      const currentKey = state.fieldChecklistId
+        ? "checklist:" + state.fieldChecklistId
+        : state.fieldCardId ? "card:" + state.fieldCardId : "";
+      const currentIndex = sequence.findIndex((item) => item.kind + ":" + item.id === currentKey);
+      let note = "";
+      if (intent === "stop") {
+        fieldStopAudio();
+        note = "Audio stopped.";
+      } else if (intent === "next" || intent === "previous") {
+        if (!sequence.length) throw new Error("No field cards or checklists are loaded.");
+        let nextIndex = currentIndex;
+        if (intent === "next") nextIndex = currentIndex < 0 ? 0 : (currentIndex + 1) % sequence.length;
+        else nextIndex = currentIndex < 0 ? sequence.length - 1 : (currentIndex - 1 + sequence.length) % sequence.length;
+        const item = sequence[nextIndex];
+        if (item.kind === "card") await openFieldCard(item.id, true);
+        else await openFieldChecklist(item.id, true);
+        note = "Opened " + item.title + ".";
+      } else if (intent === "repeat") {
+        const item = currentIndex >= 0 ? sequence[currentIndex] : sequence[0];
+        if (!item) throw new Error("No field cards or checklists are loaded.");
+        if (item.kind === "card") await openFieldCard(item.id, true);
+        else await openFieldChecklist(item.id, true);
+        note = "Repeating " + (item.kind === "checklist" ? "the current checklist." : "the current emergency card.");
+      } else if (intent === "emergency") {
+        const id = ids.includes("first_aid") ? "first_aid" : ids[0];
+        if (id) {
+          await openFieldCard(id, true);
+          note = "Opened first aid. Choose water, fire or power if needed.";
+        }
+      } else if (ids.includes(target || intent)) {
+        await openFieldCard(target || intent, true);
+        note = "Opened " + String(intent).replace(/_/g, " ") + ".";
+      } else {
+        note = "Unknown command. Try next, previous, repeat, stop, emergency, first aid, water, fire or power.";
+      }
+      setText("field-command-note", note);
+      if (input && data.known) input.value = "";
+    } catch (error) {
+      setText("field-command-note", "");
+      setError("field-error", friendlyApiError(error, "The field command could not run."));
+    } finally {
+      setBusy(submit, false, "Running…", "Run command");
+    }
+  };
+
+  const bindField = () => {
+    const refresh = byId("field-refresh");
+    if (refresh) refresh.addEventListener("click", () => loadFieldMode().catch((error) => setError("field-error", friendlyApiError(error, "Field mode could not load."))));
+    const commandForm = byId("field-command-form");
+    if (commandForm) commandForm.addEventListener("submit", handleFieldCommand);
+    const readAloud = byId("field-read-aloud");
+    if (readAloud) readAloud.addEventListener("click", () => {
+      readCurrentFieldItem().catch((error) => setError("field-error", friendlyApiError(error, "Local speech could not be prepared.")));
+    });
+    const stopAudio = byId("field-stop-audio");
+    if (stopAudio) stopAudio.addEventListener("click", () => {
+      fieldStopAudio();
+      setText("field-speech-note", "Audio stopped.");
+    });
+    const rate = byId("field-audio-rate");
+    if (rate) rate.addEventListener("change", () => {
+      const value = Number(rate.value);
+      state.fieldAudioRate = Number.isFinite(value) && value > 0 ? value : 1;
+      if (state.fieldAudio) {
+        try { state.fieldAudio.playbackRate = state.fieldAudioRate; } catch (ignored) { /* ignore */ }
+      }
+      setText("field-speech-note", "Read-aloud speed set to " + formatNumber(state.fieldAudioRate, 1) + "×.");
+    });
+    const large = byId("field-large-text");
+    if (large) large.addEventListener("change", () => {
+      state.fieldLargeText = Boolean(large.checked);
+      applyFieldAudioSettings();
+      setText("field-speech-note", state.fieldLargeText ? "Large text is on." : "Large text is off.");
+    });
+    const printTop = byId("field-print");
+    if (printTop) printTop.addEventListener("click", printSelectedField);
+    const printBtn = byId("field-print-btn");
+    if (printBtn) printBtn.addEventListener("click", printSelectedField);
+    const packetPanel = byId("field-packet-panel");
+    if (packetPanel) packetPanel.addEventListener("toggle", () => {
+      if (!state.fieldPacketLibrary) loadFieldPacketLibrary();
+    });
+    const packetBuild = byId("field-packet-build");
+    if (packetBuild) packetBuild.addEventListener("click", buildFieldPacket);
+    const packetPrint = byId("field-packet-print");
+    if (packetPrint) packetPrint.addEventListener("click", printFieldPacket);
+    const packetDownload = byId("field-packet-download");
+    if (packetDownload) packetDownload.addEventListener("click", downloadFieldPacket);
+  };

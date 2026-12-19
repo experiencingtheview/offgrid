@@ -13,6 +13,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -20,6 +21,59 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from offgrid.control_center import ControlCenterApp, make_server  # noqa: E402
+from offgrid.embedded_runtime import EmbeddedRuntime, EmbeddedRuntimeError  # noqa: E402
+
+
+class BrowserFixtureRuntime:
+    """Read-only embedded runtime facade so chat stays local and offline."""
+
+    def __init__(self, root: Path, profiles: object, config: object) -> None:
+        self._real = EmbeddedRuntime(root, profile=profiles, config=config)
+
+    def status(self) -> dict:
+        return self._real.status()
+
+    def ensure_running(self) -> dict:
+        return self.status()
+
+    def start(self, wait_seconds: float = 1.0) -> dict:
+        return self.status()
+
+    def stop(self) -> dict:
+        return self.status()
+
+    def provision(self, *args: object, **kwargs: object) -> dict:
+        raise EmbeddedRuntimeError("The browser fixture does not download model files.")
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._real, name)
+
+
+class BrowserFixtureProvider:
+    """Deterministic fake model used by the browser check."""
+
+    last_result = {
+        "source": "browser-fixture",
+        "mode": "embedded",
+        "fallback": False,
+        "peer_enabled": False,
+    }
+
+    def chat(self, messages: object, max_tokens: int = 1024, cancel_event: object = None, **kwargs: object) -> dict:
+        last = ""
+        for item in reversed(list(messages or [])):
+            if getattr(item, "role", "") == "user":
+                last = str(getattr(item, "content", ""))
+                break
+        if "cancel this reply" in last.lower():
+            for _ in range(200):
+                if cancel_event is not None and cancel_event.is_set():
+                    raise RuntimeError("chat request was cancelled")
+                time.sleep(0.025)
+        return {
+            "content": "Browser fixture reply: " + last[:160],
+            "source": "browser-fixture",
+        }
 
 
 def main() -> int:
@@ -30,7 +84,8 @@ def main() -> int:
     else:
         owned = tempfile.TemporaryDirectory(prefix="offgrid-browser-fixture-")
         root = Path(owned.name)
-    app = ControlCenterApp(root)
+    app = ControlCenterApp(root, provider_factory=lambda: BrowserFixtureProvider())
+    app.runtime = BrowserFixtureRuntime(root, app.profiles, app.config)
     server = make_server(root, host="127.0.0.1", port=0, app=app)
     thread = threading.Thread(
         target=server.serve_forever,

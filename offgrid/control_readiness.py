@@ -11,6 +11,8 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Mapping, Optional
 
+from .control_privacy import mask_private_text
+
 try:
     from .model_status import normalize_model_status
 except Exception:  # pragma: no cover - fall back only when imported standalone
@@ -75,10 +77,10 @@ def _check(
         "id": ident,
         "label": label,
         "status": status,
-        "detail": detail,
+        "detail": mask_private_text(detail),
     }
     if action:
-        item["action"] = action
+        item["action"] = mask_private_text(action)
     return item
 
 
@@ -539,11 +541,50 @@ def build_readiness_report(
         status = "attention"
     else:
         status = "ready"
-    return {
+    report: Dict[str, Any] = {
         "ok": True,
         "generated_at": _iso_utc(now),
         "status": status,
         "ready": status == "ready",
         "counts": counts,
         "checks": checks,
+        "private_paths_masked": True,
     }
+    report["report_text"] = readiness_report_text(report)
+    return report
+
+
+def readiness_report_text(report: Any) -> str:
+    """Render a masked plain-text readiness report for copying or support."""
+    value = report if isinstance(report, Mapping) else {}
+    status = str(value.get("status") or "unknown")
+    labels = {
+        "ready": "Ready",
+        "attention": "Needs attention",
+        "blocked": "Blocked",
+    }
+    counts = value.get("counts") if isinstance(value.get("counts"), Mapping) else {}
+    lines = ["OffGrid Command Center readiness report"]
+    generated = str(value.get("generated_at") or "").strip()
+    if generated:
+        lines.append("Generated: " + generated)
+    lines.append(
+        f"Status: {labels.get(status, status)} "
+        f"({int(counts.get('pass') or 0)} ready, "
+        f"{int(counts.get('warn') or 0)} check, "
+        f"{int(counts.get('fail') or 0)} blocked)"
+    )
+    for check in value.get("checks") or []:
+        if not isinstance(check, Mapping):
+            continue
+        mark = {"pass": "PASS", "fail": "FAIL"}.get(
+            str(check.get("status") or "warn"), "CHECK"
+        )
+        label = mask_private_text(check.get("label") or check.get("id") or "Check")
+        detail = mask_private_text(check.get("detail") or "")
+        line = f"- [{mark}] {label}: {detail}"
+        action = mask_private_text(check.get("action") or "")
+        if action:
+            line += f" Next: {action}"
+        lines.append(line)
+    return mask_private_text("\n".join(lines)).strip() + "\n"

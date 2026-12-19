@@ -32,6 +32,13 @@ MAX_MANUALS = 3
 MAX_MANUAL_LINES = 80
 DEFAULT_MANUAL_LINES = 25
 MAX_TITLE_CHARS = 100
+MAX_CONTENTS = MAX_CARDS + MAX_CHECKLISTS + MAX_NOTES + MAX_MANUALS
+SECTION_LABELS = {
+    "card": "Emergency card",
+    "checklist": "Field checklist",
+    "note": "Saved note",
+    "manual": "Manual excerpt",
+}
 MAX_TEXT_PER_ITEM = 12_000
 MAX_ID_CHARS = 100
 MAX_PATH_CHARS = 500
@@ -280,19 +287,59 @@ def _collect_manuals(app: Any, raw: Any, manual_lines: int) -> List[Dict[str, st
     return sections
 
 
-def _render_html(title: str, generated_at: str, sections: Sequence[Mapping[str, str]]) -> str:
-    labels = {
-        "card": "Emergency card",
-        "checklist": "Field checklist",
-        "note": "Saved note",
-        "manual": "Manual excerpt",
-    }
+def _section_label(kind: Any) -> str:
+    return SECTION_LABELS.get(str(kind or ""), "Field item")
+
+
+def _build_contents(sections: Sequence[Mapping[str, str]]) -> List[Dict[str, str]]:
+    """Return a bounded, plain contents list for packet previews."""
+    items: List[Dict[str, str]] = []
+    for section in sections[:MAX_CONTENTS]:
+        kind = str(section.get("kind") or "")
+        items.append(
+            {
+                "kind": kind,
+                "label": _section_label(kind),
+                "title": _clean_title(
+                    section.get("title"), "title", MAX_TITLE_CHARS + 60, "Field item"
+                ),
+            }
+        )
+    return items
+
+
+def _render_html(
+    title: str,
+    generated_at: str,
+    sections: Sequence[Mapping[str, str]],
+    contents: Sequence[Mapping[str, str]],
+) -> str:
+    contents_parts: List[str] = []
+    for index, item in enumerate(contents, 1):
+        contents_parts.append(
+            "      <li>"
+            f"<a href=\"#item-{index}\">"
+            f"<span class=\"contents-kind\">{html.escape(str(item.get('label') or 'Field item'))}</span>"
+            f"<span class=\"contents-title\">{html.escape(str(item.get('title') or ''))}</span>"
+            "</a></li>"
+        )
+    contents_html = (
+        "    <nav class=\"contents\" aria-label=\"Contents\">\n"
+        "      <h2 class=\"contents-heading\">Contents</h2>\n"
+        f"      <p class=\"contents-total\">{len(sections)} section"
+        + ("" if len(sections) == 1 else "s")
+        + "</p>\n"
+        "      <ol class=\"contents-list\">\n"
+        + "\n".join(contents_parts)
+        + "\n      </ol>\n"
+        "    </nav>\n"
+    )
     body_parts: List[str] = []
     for index, section in enumerate(sections, 1):
         kind = str(section.get("kind") or "")
-        label = labels.get(kind, "Field item")
+        label = _section_label(kind)
         body_parts.append(
-            "    <section class=\"item\">\n"
+            f"    <section class=\"item\" id=\"item-{index}\">\n"
             f"      <p class=\"kind\">{index}. {html.escape(label)}</p>\n"
             f"      <h2>{html.escape(str(section.get('title') or ''))}</h2>\n"
             f"      <pre>{html.escape(str(section.get('text') or ''))}</pre>\n"
@@ -319,6 +366,15 @@ def _render_html(title: str, generated_at: str, sections: Sequence[Mapping[str, 
         "letter-spacing: 0.12em; text-transform: uppercase; }\n"
         "    h1 { margin: 0 0 6px; font-size: 24pt; line-height: 1.1; }\n"
         "    .meta { margin: 0; color: #444; font: 9pt/1.3 Arial, sans-serif; }\n"
+        "    .contents { border: 1px solid #777; margin: 0 0 18px; padding: 12px 14px; }\n"
+        "    .contents-heading { margin: 0 0 2px; font-size: 14pt; line-height: 1.2; }\n"
+        "    .contents-total { margin: 0 0 8px; color: #444; font: 9pt/1.3 Arial, sans-serif; }\n"
+        "    .contents-list { margin: 0; padding-left: 20px; }\n"
+        "    .contents-list li { margin: 0 0 4px; }\n"
+        "    .contents-list a { color: inherit; text-decoration: none; }\n"
+        "    .contents-kind { display: inline-block; margin-right: 8px; color: #333; "
+        "font: 700 8pt/1.2 Arial, sans-serif; letter-spacing: 0.06em; text-transform: uppercase; }\n"
+        "    .contents-title { font-weight: 700; }\n"
         "    .item { break-inside: avoid; page-break-inside: avoid; margin: 0 0 18px; }\n"
         "    .kind { margin: 0 0 2px; color: #333; font: 700 8.5pt/1.2 Arial, sans-serif; "
         "letter-spacing: 0.08em; text-transform: uppercase; }\n"
@@ -332,8 +388,12 @@ def _render_html(title: str, generated_at: str, sections: Sequence[Mapping[str, 
         "      @page { margin: 14mm; }\n"
         "      body { padding: 0; background: #fff; color: #000; font-size: 11pt; }\n"
         "      main { max-width: none; }\n"
-        "      .item { page-break-inside: avoid; break-inside: avoid; }\n"
-        "      .item + .item { page-break-before: auto; }\n"
+        "      header { break-after: avoid; page-break-after: avoid; }\n"
+        "      .contents { border-color: #000; }\n"
+        "      .contents a { color: #000; }\n"
+        "      .item { break-before: page; page-break-before: always; "
+        "break-inside: avoid; page-break-inside: avoid; }\n"
+        "      .item > h2 { break-after: avoid; page-break-after: avoid; }\n"
         "    }\n"
         "  </style>\n"
         "</head>\n"
@@ -344,6 +404,7 @@ def _render_html(title: str, generated_at: str, sections: Sequence[Mapping[str, 
         f"      <h1>{html.escape(title)}</h1>\n"
         f"      <p class=\"meta\">{meta}</p>\n"
         "    </header>\n"
+        + contents_html
         + "\n".join(body_parts)
         + "\n    <footer>\n"
         f"      <p>{html.escape(CARD_DISCLAIMER)}</p>\n"
@@ -356,13 +417,12 @@ def _render_html(title: str, generated_at: str, sections: Sequence[Mapping[str, 
     )
 
 
-def _render_markdown(title: str, generated_at: str, sections: Sequence[Mapping[str, str]]) -> str:
-    labels = {
-        "card": "Emergency card",
-        "checklist": "Field checklist",
-        "note": "Saved note",
-        "manual": "Manual excerpt",
-    }
+def _render_markdown(
+    title: str,
+    generated_at: str,
+    sections: Sequence[Mapping[str, str]],
+    contents: Sequence[Mapping[str, str]],
+) -> str:
     lines = [
         f"# {title}",
         "",
@@ -370,9 +430,16 @@ def _render_markdown(title: str, generated_at: str, sections: Sequence[Mapping[s
         + ("" if len(sections) == 1 else "s")
         + "_",
         "",
+        "## Contents",
+        "",
     ]
+    for number, item in enumerate(contents, 1):
+        lines.append(
+            f"{number}. {item.get('label') or 'Field item'}: {item.get('title') or ''}"
+        )
+    lines.append("")
     for section in sections:
-        label = labels.get(str(section.get("kind") or ""), "Field item")
+        label = _section_label(section.get("kind"))
         lines.append(f"## {label}: {section.get('title') or ''}")
         lines.append("")
         lines.append(str(section.get("text") or ""))
@@ -388,16 +455,27 @@ def _render_markdown(title: str, generated_at: str, sections: Sequence[Mapping[s
     return "\n".join(lines).strip() + "\n"
 
 
-def _render_text(title: str, generated_at: str, sections: Sequence[Mapping[str, str]]) -> str:
-    labels = {
-        "card": "EMERGENCY CARD",
-        "checklist": "FIELD CHECKLIST",
-        "note": "SAVED NOTE",
-        "manual": "MANUAL EXCERPT",
-    }
-    lines = [title, "=" * max(8, min(len(title), 72)), f"Generated locally: {generated_at}", ""]
+def _render_text(
+    title: str,
+    generated_at: str,
+    sections: Sequence[Mapping[str, str]],
+    contents: Sequence[Mapping[str, str]],
+) -> str:
+    lines = [
+        title,
+        "=" * max(8, min(len(title), 72)),
+        f"Generated locally: {generated_at}",
+        "",
+        "CONTENTS",
+        "-" * 8,
+    ]
+    for number, item in enumerate(contents, 1):
+        lines.append(
+            f"{number}. {item.get('label') or 'Field item'}: {item.get('title') or ''}"
+        )
+    lines.append("")
     for section in sections:
-        label = labels.get(str(section.get("kind") or ""), "FIELD ITEM")
+        label = _section_label(section.get("kind")).upper()
         heading = f"[{label}] {section.get('title') or ''}"
         lines.append(heading)
         lines.append("-" * max(8, min(len(heading), 72)))
@@ -472,13 +550,15 @@ def build_field_packet(
         "manuals": len(manuals),
         "sections": len(sections),
     }
+    contents = _build_contents(sections)
     return {
         "ok": True,
         "title": title,
         "generated_at": generated_at,
         "counts": counts,
+        "contents": {"total": len(sections), "items": contents},
         "sections": sections,
-        "html": _render_html(title, generated_at, sections),
-        "markdown": _render_markdown(title, generated_at, sections),
-        "text": _render_text(title, generated_at, sections),
+        "html": _render_html(title, generated_at, sections, contents),
+        "markdown": _render_markdown(title, generated_at, sections, contents),
+        "text": _render_text(title, generated_at, sections, contents),
     }

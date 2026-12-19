@@ -1,0 +1,803 @@
+/* OffGrid Command Center: security and drones. */
+"use strict";
+
+  /* ---------------------------------------------------------------- */
+  /* Security and drones                                             */
+  /* ---------------------------------------------------------------- */
+
+  const renderSecurity = (data) => {
+    const payload = data || {};
+    state.securityData = payload;
+    const review = payload.status || payload.review || payload;
+    const checks = Array.isArray(review.checks) ? review.checks : [];
+    const checklist = Array.isArray(payload.checklist) ? payload.checklist : Array.isArray(review.checklist) ? review.checklist : [];
+    const events = Array.isArray(payload.events) ? payload.events : Array.isArray(review.events) ? review.events : [];
+    const overall = review.overall || (checks.some((item) => item.status === "fail") ? "fail" : checks.some((item) => item.status === "warn") ? "warn" : "ok");
+    setText("security-overall", "Local posture: " + String(overall).toUpperCase() + (review.summary ? " · " + review.summary : ""));
+    const checksBox = byId("security-checks");
+    if (checksBox) {
+      clearNode(checksBox);
+      if (!checks.length) renderListEmpty(checksBox, "No checks were returned.");
+      checks.forEach((item) => {
+        checksBox.appendChild(
+          make("div", { className: "list-item" }, [
+            make("div", { className: "item-main" }, [
+              make("strong", { text: String(item.title || item.id || "Check") }),
+              make("span", { className: "item-detail", text: [item.detail || "", item.hint ? "Hint: " + item.hint : ""].filter(Boolean).join(" · ") })
+            ]),
+            make("span", { className: "badge " + String(item.status || "info"), text: String(item.status || "info") })
+          ])
+        );
+      });
+    }
+    const checklistBox = byId("security-checklist");
+    if (checklistBox) {
+      clearNode(checklistBox);
+      if (!checklist.length) checklistBox.appendChild(make("li", { text: "No action items." }));
+      checklist.forEach((item) => {
+        const label = typeof item === "string" ? item : [item.done ? "Done:" : "To do:", item.title || item.label || item.text || ""][0] + " " + (item.detail || "");
+        checklistBox.appendChild(make("li", { text: String(label).trim() }));
+      });
+    }
+    const eventsBox = byId("security-events");
+    if (eventsBox) {
+      clearNode(eventsBox);
+      if (!events.length) eventsBox.appendChild(make("li", { text: "No incident notes yet." }));
+      events.forEach((event) => {
+        const id = event.id || "";
+        const line = make("li", {}, [
+          "[" + String(event.severity || "info").toUpperCase() + "] " + String(event.title || event.kind || "Event") +
+            (event.detail ? " — " + String(event.detail) : "") +
+            (event.created_at || event.at ? " · " + formatTime(event.created_at || event.at) : "") +
+            (event.acknowledged ? " · acknowledged" : "")
+        ]);
+        if (id && !event.acknowledged) {
+          line.appendChild(make("button", {
+            type: "button",
+            className: "button small secondary list-action",
+            text: "Acknowledge",
+            on: { click: () => acknowledgeSecurity(id) }
+          }));
+        }
+        eventsBox.appendChild(line);
+      });
+    }
+    renderSecurityActions(payload);
+  };
+
+  const securityActionButton = (label, handler, kind) => make("button", {
+    type: "button",
+    className: "button small " + (kind || "secondary"),
+    text: label,
+    on: { click: handler }
+  });
+
+  const renderSecurityActions = (payload) => {
+    const actionsBox = byId("security-actions");
+    setText("security-actions-note", String((payload && payload.actions_error) || ""));
+    if (actionsBox) {
+      clearNode(actionsBox);
+      const actions = Array.isArray(payload && payload.actions) ? payload.actions : [];
+      if (!actions.length) actionsBox.appendChild(make("p", { className: "empty-note", text: "No guided security actions were returned." }));
+      actions.forEach((action) => {
+        const id = String(action.id || "");
+        const title = String(action.title || id || "Security action");
+        const why = String(action.why || "");
+        const summary = String(action.summary || "");
+        const reason = String(action.reason || "");
+        const hint = String(action.hint || "");
+        const available = Boolean(action.available) && action.apply_supported !== false;
+        const details = [summary, reason, hint].filter(Boolean);
+        const main = make("div", { className: "item-main" }, [
+          make("strong", { text: title }),
+          why ? make("p", { className: "action-detail", text: why }) : null,
+          details.length ? make("p", { className: "action-detail", text: details.join(" · ") }) : null
+        ]);
+        if (Array.isArray(action.changes) && action.changes.length) {
+          main.appendChild(make("p", { className: "action-detail", text: "Before → after permission details" }));
+          const list = make("ul", { className: "action-steps" });
+          action.changes.slice(0, 6).forEach((change) => {
+            list.appendChild(make("li", { text: String(change.path || "path") + ": before " + String(change.from || "?") + " → after " + String(change.to || "?") }));
+          });
+          main.appendChild(list);
+        }
+        if (Array.isArray(action.steps) && action.steps.length) {
+          const list = make("ol", { className: "action-steps" });
+          action.steps.slice(0, 8).forEach((step) => list.appendChild(make("li", { text: String(step) })));
+          main.appendChild(list);
+        }
+        const row = make("div", { className: "item-actions" });
+        if (id === "revoke_paired_device" && available) {
+          const targets = Array.isArray(action.targets) ? action.targets : [];
+          if (targets.length) {
+            const targetWrap = make("div", { className: "mini-actions" });
+            targets.slice(0, 8).forEach((target) => {
+              const label = String(target.label || target.id || "Device");
+              targetWrap.appendChild(make("div", { className: "target-row" }, [
+                make("span", { text: label + " · " + String(target.id || "") + (target.stale ? " · not seen recently" : "") }),
+                securityActionButton("Revoke", () => applySecurityAction(id, { device_id: String(target.id || "") }, "Revoke paired device “" + label + "”?"), "danger")
+              ]));
+            });
+            main.appendChild(targetWrap);
+          }
+          const staleIds = Array.isArray(action.stale_ids) ? action.stale_ids : [];
+          if (staleIds.length) row.appendChild(securityActionButton("Revoke " + staleIds.length + " stale device(s)", () => applySecurityAction(id, { stale: true }, "Revoke " + staleIds.length + " stale paired device(s)?"), "danger"));
+          if (targets.length) row.appendChild(securityActionButton("Revoke all paired devices", () => applySecurityAction(id, { all: true }, "Revoke every paired hub device? Every device will need a new pairing code."), "danger"));
+        } else if (id === "tighten_permissions" && available) {
+          row.appendChild(securityActionButton("Tighten permissions", () => applySecurityAction(id, null, "Change private OffGrid file permissions to owner-only?")));
+        } else if (available) {
+          row.appendChild(securityActionButton(id === "verify_runtime" ? "Verify files" : "Apply", () => applySecurityAction(id, null, "Apply: " + title + "?")));
+        }
+        const card = make("article", { className: "list-item", dataset: { actionId: id } }, [main]);
+        if (row.childNodes.length) card.appendChild(row);
+        actionsBox.appendChild(card);
+      });
+    }
+    const undoBox = byId("security-undos");
+    if (undoBox) {
+      clearNode(undoBox);
+      const undos = Array.isArray(payload && payload.pending_undos) ? payload.pending_undos : [];
+      if (!undos.length) undoBox.appendChild(make("p", { className: "empty-note", text: "No security actions can be undone right now." }));
+      undos.forEach((entry) => {
+        const undoId = String(entry.undo_id || entry.id || "");
+        undoBox.appendChild(
+          make("div", { className: "list-item" }, [
+            make("div", { className: "item-main" }, [
+              make("strong", { text: String(entry.action || "Security action") }),
+              make("span", { className: "item-detail", text: [String(entry.summary || ""), entry.created_at ? formatTime(entry.created_at) : ""].filter(Boolean).join(" · ") })
+            ]),
+            make("div", { className: "item-actions" }, [
+              undoId ? securityActionButton("Undo", () => undoSecurityAction(undoId, entry), "secondary") : null
+            ])
+          ])
+        );
+      });
+    }
+    const logBox = byId("security-action-log");
+    if (logBox) {
+      clearNode(logBox);
+      const log = Array.isArray(payload && payload.action_log) ? payload.action_log : [];
+      if (!log.length) logBox.appendChild(make("li", { text: "No security actions recorded yet." }));
+      log.slice(-10).forEach((entry) => {
+        logBox.appendChild(make("li", { text: [entry.at ? formatTime(entry.at) : "", String(entry.event || "event"), String(entry.action || ""), entry.ok ? "ok" : "failed", String(entry.summary || "")].filter(Boolean).join(" · ") }));
+      });
+    }
+  };
+
+  const exportSecurityReport = () => {
+    const payload = state.securityData || {};
+    const review = payload.status || payload.review || payload;
+    const checks = Array.isArray(review.checks) ? review.checks : [];
+    const checklist = Array.isArray(payload.checklist) ? payload.checklist : [];
+    const lines = ["# OffGrid security report", "", "Generated: " + formatTime(new Date()), "", "Local posture: " + String(review.overall || "unknown").toUpperCase()];
+    if (review.summary) lines.push(String(review.summary));
+    lines.push("", "Local checks only. Nothing was uploaded or sent to the network.", "", "## Checks", "");
+    if (!checks.length) lines.push("- No checks were returned.");
+    checks.forEach((item) => lines.push("- [" + String(item.status || "info").toUpperCase() + "] " + String(item.title || item.id || "Check") + (item.detail ? " — " + String(item.detail) : "")));
+    lines.push("", "## Action checklist", "");
+    if (!checklist.length) lines.push("- No action items.");
+    checklist.forEach((item) => lines.push("- " + (typeof item === "string" ? item : String(item.text || item.title || item.label || ""))));
+    lines.push("", "## Guided actions before and after", "");
+    const actions = Array.isArray(payload.actions) ? payload.actions : [];
+    let changeLines = 0;
+    actions.forEach((action) => {
+      const changes = Array.isArray(action.changes) ? action.changes : [];
+      changes.forEach((change) => {
+        lines.push("- " + String(action.title || action.id || "Action") + " · " + String(change.path || "path") + ": before " + String(change.from || "?") + " → after " + String(change.to || "?"));
+        changeLines += 1;
+      });
+    });
+    if (!changeLines) lines.push("- No guided permission changes were listed.");
+    lines.push("", "## Pending undos", "");
+    const undos = Array.isArray(payload.pending_undos) ? payload.pending_undos : [];
+    if (!undos.length) lines.push("- None.");
+    undos.forEach((entry) => lines.push("- " + String(entry.action || "Action") + (entry.summary ? ": " + String(entry.summary) : "") + (entry.created_at ? " · " + formatTime(entry.created_at) : "")));
+    lines.push("", "## Action log", "");
+    const log = Array.isArray(payload.action_log) ? payload.action_log : [];
+    if (!log.length) lines.push("- No security actions recorded yet.");
+    log.slice(-20).forEach((entry) => lines.push("- " + [entry.at ? formatTime(entry.at) : "", String(entry.event || "event"), String(entry.action || ""), entry.ok ? "ok" : "failed", String(entry.summary || "")].filter(Boolean).join(" · ")));
+    lines.push("", "This report is a local self-check, not a guarantee of safety.", "");
+    if (downloadTextFile("offgrid-security-report-" + dateStamp() + ".md", lines.join("\n"), "text/markdown")) {
+      toast("Security report exported.");
+    }
+  };
+
+  const applySecurityAction = async (actionId, options, confirmText) => {
+    if (!window.confirm(confirmText || "Apply this security action?")) return;
+    setError("security-error", "");
+    setText("security-actions-note", "Applying security action…");
+    const body = { action_id: actionId, confirm: true };
+    if (options && typeof options === "object") body.options = options;
+    try {
+      const data = await request("/api/security/actions/apply", { method: "POST", body, timeout: 60000 });
+      toast(String(data.detail || "Security action applied."));
+      await loadSecurity();
+    } catch (error) {
+      setText("security-actions-note", "");
+      setError("security-error", friendlyApiError(error, "The security action could not be applied."));
+    }
+  };
+
+  const undoSecurityAction = async (undoId, entry) => {
+    if (!undoId) return;
+    if (!window.confirm("Undo this security action? " + String((entry && entry.summary) || undoId))) return;
+    setError("security-error", "");
+    try {
+      const data = await request("/api/security/actions/undo", { method: "POST", body: { undo_id: undoId, confirm: true }, timeout: 60000 });
+      toast(String(data.detail || "Security action undone."));
+      await loadSecurity();
+    } catch (error) {
+      setError("security-error", friendlyApiError(error, "The security action could not be undone."));
+    }
+  };
+
+  const runSafetyEval = async () => {
+    const button = byId("security-run-safety-eval");
+    const box = byId("security-safety-result");
+    setError("security-error", "");
+    setBusy(button, true, "Running…", "Run safety checks");
+    try {
+      const data = await request("/api/security/safety-eval", { method: "POST", body: {}, timeout: 120000 });
+      if (box) {
+        clearNode(box);
+        box.hidden = false;
+        const passed = Number(data.passed || 0);
+        const total = Number(data.total || 0);
+        box.appendChild(make("strong", { text: "Safety checks: " + passed + " of " + total + " passed" }));
+        const cases = Array.isArray(data.cases) ? data.cases : [];
+        const failed = cases.filter((item) => {
+          if (!item) return false;
+          if (item.passed === true || item.ok === true) return false;
+          const status = String(item.status || "").toLowerCase();
+          return !(status === "pass" || status === "passed" || status === "ok");
+        });
+        if (failed.length) {
+          const list = make("ul");
+          failed.slice(0, 8).forEach((item) => list.appendChild(make("li", { text: String(item.title || item.id || "Case") + (item.detail ? ": " + String(item.detail) : "") })));
+          box.appendChild(list);
+        } else {
+          box.appendChild(make("p", { text: "No failed cases. These are offline checks, not a guarantee of safety." }));
+        }
+        if (data.disclaimer) box.appendChild(make("p", { className: "muted small", text: String(data.disclaimer) }));
+      }
+      toast(data.ok ? "Safety checks passed." : "Safety checks found issues.");
+    } catch (error) {
+      setError("security-error", friendlyApiError(error, "Safety checks could not run."));
+    } finally {
+      setBusy(button, false, "Running…", "Run safety checks");
+    }
+  };
+
+  const loadSecurity = async () => {
+    setError("security-error", "");
+    const data = await request("/api/security", { timeout: 60000 });
+    renderSecurity(data);
+  };
+
+  const acknowledgeSecurity = async (id) => {
+    setError("security-error", "");
+    try {
+      await request("/api/security/ack", { method: "POST", body: id ? { id } : {} });
+      await loadSecurity();
+    } catch (error) {
+      setError("security-error", friendlyApiError(error, "The event could not be acknowledged."));
+    }
+  };
+
+  const renderDrones = (data) => {
+    const payload = data || {};
+    state.drones = payload;
+    const drones = Array.isArray(payload.drones) ? payload.drones : [];
+    const missions = Array.isArray(payload.missions) ? payload.missions : [];
+    const log = Array.isArray(payload.log) ? payload.log : Array.isArray(payload.mission_log) ? payload.mission_log : [];
+    const telemetryMap = payload.telemetry && typeof payload.telemetry === "object" ? payload.telemetry : {};
+    const list = byId("drones-list");
+    if (list) {
+      clearNode(list);
+      if (!drones.length) renderListEmpty(list, "No drones yet. Add a simulator drone to plan a practice mission.");
+      drones.forEach((drone) => {
+        const id = String(drone.id || "");
+        const telemetry = (drone.telemetry && typeof drone.telemetry === "object" ? drone.telemetry : telemetryMap[id]) || null;
+        const detailParts = [drone.kind || "simulator", drone.endpoint || "local simulator", drone.serial ? "serial " + drone.serial : ""];
+        if (telemetry) {
+          detailParts.push(
+            "battery " + (telemetry.battery_percent !== undefined ? telemetry.battery_percent + "%" : "?") +
+            " · GPS " + (telemetry.gps_satellites !== undefined ? telemetry.gps_satellites : "?") +
+            " · link " + (telemetry.link_ok === false ? "down" : "ok")
+          );
+        }
+        list.appendChild(
+          make("div", { className: "list-item" }, [
+            make("div", { className: "item-main" }, [
+              make("strong", { text: String(drone.name || drone.id || "Drone") }),
+              make("span", { className: "item-detail", text: detailParts.filter(Boolean).join(" · ") })
+            ]),
+            make("div", { className: "item-actions" }, [
+              make("button", {
+                type: "button",
+                className: "button small secondary",
+                text: "Telemetry",
+                on: { click: () => checkDroneTelemetry(id) }
+              }),
+              make("button", {
+                type: "button",
+                className: "button small danger",
+                text: "Remove",
+                on: { click: () => removeDrone(id, drone) }
+              })
+            ])
+          ])
+        );
+      });
+    }
+    const select = byId("mission-drone");
+    if (select) {
+      const current = select.value;
+      clearNode(select);
+      drones.forEach((drone) => {
+        select.appendChild(make("option", { value: String(drone.id || ""), text: String(drone.name || drone.id || "Drone") }));
+      });
+      if (current && drones.some((drone) => String(drone.id) === current)) select.value = current;
+    }
+    const missionsBox = byId("drones-missions");
+    if (missionsBox) {
+      clearNode(missionsBox);
+      if (!missions.length) renderListEmpty(missionsBox, "No missions planned yet.");
+      missions.slice().reverse().forEach((mission) => {
+        const id = String(mission.id || mission.mission_id || "");
+        const summary = [
+          "drone " + (mission.drone_id || "?"),
+          mission.distance_m !== undefined ? formatNumber(mission.distance_m, 0) + " m" : "",
+          mission.estimated_seconds !== undefined ? formatNumber(mission.estimated_seconds, 0) + " s" : "",
+          mission.battery_estimate_percent !== undefined ? "battery est. " + formatNumber(mission.battery_estimate_percent, 0) + "%" : "",
+          mission.status || "planned"
+        ].filter(Boolean).join(" · ");
+        missionsBox.appendChild(
+          make("div", { className: "list-item" }, [
+            make("div", { className: "item-main" }, [
+              make("strong", { text: String(mission.purpose || "Mission") + " · " + id }),
+              make("span", { className: "item-detail", text: summary })
+            ]),
+            make("div", { className: "item-actions" }, [
+              make("button", {
+                type: "button",
+                className: "button small secondary",
+                text: "Preflight",
+                on: { click: () => preflightMission(id) }
+              }),
+              make("button", {
+                type: "button",
+                className: "button small secondary",
+                text: "Simulate",
+                on: { click: () => executeMission(id, false) }
+              })
+            ])
+          ])
+        );
+      });
+    }
+    const logBox = byId("drones-log");
+    if (logBox) {
+      clearNode(logBox);
+      if (!log.length) logBox.appendChild(make("li", { text: "No drone activity yet." }));
+      log.slice(0, 20).forEach((entry) => {
+        const line = typeof entry === "string" ? entry : [entry.at || entry.time ? formatTime(entry.at || entry.time) : "", entry.kind || entry.event || "", entry.detail || entry.message || entry.mission_id || ""].filter(Boolean).join(" · ");
+        logBox.appendChild(make("li", { text: String(line) }));
+      });
+    }
+  };
+
+  const loadDrones = async () => {
+    setError("drone-add-error", "");
+    const data = await request("/api/drones", { timeout: 60000 });
+    renderDrones(data);
+  };
+
+  const telemetryAgeLabel = (stamp) => {
+    if (!stamp) return "age unknown";
+    const date = new Date(typeof stamp === "number" ? stamp * 1000 : stamp);
+    if (Number.isNaN(date.getTime())) return "age unknown";
+    const seconds = Math.max(0, Math.floor((Date.now() - date.getTime()) / 1000));
+    if (seconds < 60) return "age " + seconds + " s";
+    const minutes = Math.floor(seconds / 60);
+    if (minutes < 60) return "age " + minutes + " min" + (minutes >= 5 ? " (stale)" : "");
+    const hours = Math.floor(minutes / 60);
+    if (hours < 48) return "age " + hours + " h (stale)";
+    return "age " + Math.floor(hours / 24) + " days (stale)";
+  };
+
+  const showTelemetryAge = (data) => {
+    const stamp = data && (data.read_at || data.readAt || data.fetched_at || data.at);
+    setText("drone-telemetry-age", stamp ? "Snapshot read at " + formatTime(stamp) + " · " + telemetryAgeLabel(stamp) + ". Preflight uses your reviewed values." : "");
+  };
+
+  const exportDroneReport = () => {
+    const payload = state.drones || {};
+    const drones = Array.isArray(payload.drones) ? payload.drones : [];
+    const missions = Array.isArray(payload.missions) ? payload.missions : [];
+    const log = Array.isArray(payload.log) ? payload.log : Array.isArray(payload.mission_log) ? payload.mission_log : [];
+    const lines = [
+      "# OffGrid drone mission report",
+      "",
+      "Generated: " + formatTime(new Date()),
+      "",
+      "Read-only notice: this page only reads telemetry and plans or simulates missions. It never sends arm, takeoff, mission upload or other flight commands.",
+      "",
+      "## Drones",
+      ""
+    ];
+    if (!drones.length) lines.push("- No drones saved.");
+    drones.forEach((drone) => {
+      lines.push("- " + String(drone.name || drone.id || "Drone") + " · " + String(drone.kind || "simulator") + (drone.serial ? " · serial " + String(drone.serial) : "") + (drone.endpoint ? " · endpoint " + String(drone.endpoint) : ""));
+    });
+    lines.push("", "## Missions", "");
+    if (!missions.length) lines.push("- No missions planned.");
+    missions.forEach((mission) => {
+      lines.push(
+        "- " + String(mission.purpose || "Mission") + " · " + String(mission.id || mission.mission_id || "") +
+        (mission.drone_id ? " · drone " + String(mission.drone_id) : "") +
+        (mission.status ? " · " + String(mission.status) : "") +
+        (mission.distance_m !== undefined ? " · " + formatNumber(mission.distance_m, 0) + " m" : "") +
+        (mission.estimated_seconds !== undefined ? " · " + formatNumber(mission.estimated_seconds, 0) + " s" : "") +
+        (mission.battery_estimate_percent !== undefined ? " · battery est. " + formatNumber(mission.battery_estimate_percent, 0) + "%" : "")
+      );
+    });
+    lines.push("", "## Latest read-only telemetry snapshot", "");
+    const telemetryData = state.droneTelemetry;
+    if (!telemetryData) {
+      lines.push("- No live telemetry has been read in this session.");
+    } else {
+      const inputs = telemetryData.preflight_inputs && typeof telemetryData.preflight_inputs === "object" ? telemetryData.preflight_inputs : {};
+      const stamp = telemetryData.read_at || telemetryData.fetched_at || "";
+      if (stamp) lines.push("- Read at: " + formatTime(stamp) + " (" + telemetryAgeLabel(stamp) + ")");
+      lines.push("- Battery: " + (inputs.battery_percent !== undefined ? formatNumber(inputs.battery_percent, 1) + "%" : "?") + " · GPS: " + (inputs.gps_satellites !== undefined ? String(inputs.gps_satellites) : "?") + " · Link: " + (inputs.link_ok === false ? "down" : inputs.link_ok === true ? "up" : "?") + " · Home: " + (inputs.home_set === false ? "not set" : inputs.home_set === true ? "set" : "?"));
+      const warnings = Array.isArray(telemetryData.warnings) ? telemetryData.warnings : [];
+      warnings.forEach((warning) => lines.push("- Warning: " + String(warning)));
+    }
+    lines.push("", "## Recent activity", "");
+    if (!log.length) lines.push("- No drone activity yet.");
+    log.slice(0, 20).forEach((entry) => {
+      const line = typeof entry === "string" ? entry : [entry.at || entry.time ? formatTime(entry.at || entry.time) : "", entry.kind || entry.event || "", entry.detail || entry.message || entry.mission_id || ""].filter(Boolean).join(" · ");
+      lines.push("- " + String(line));
+    });
+    lines.push("", "Simulation and planning only. Keep a person ready whenever real hardware is used.", "");
+    if (downloadTextFile("offgrid-drone-report-" + dateStamp() + ".md", lines.join("\n"), "text/markdown")) {
+      toast("Drone mission report exported.");
+    }
+  };
+
+  const clearDroneTelemetry = () => {
+    state.droneTelemetry = null;
+    setText("drone-telemetry-age", "");
+    ["drone-preflight-battery", "drone-preflight-gps", "drone-preflight-altitude", "drone-preflight-distance"].forEach((id) => {
+      const node = byId(id);
+      if (node) node.value = "";
+    });
+    if (byId("drone-preflight-link")) byId("drone-preflight-link").checked = false;
+    if (byId("drone-preflight-home")) byId("drone-preflight-home").checked = false;
+    const inputs = byId("drone-preflight-inputs");
+    if (inputs) inputs.hidden = true;
+    const box = byId("drone-telemetry-result");
+    if (box) {
+      clearNode(box);
+      box.hidden = true;
+    }
+  };
+
+  const readDroneTelemetry = async (event) => {
+    event.preventDefault();
+    setError("drone-telemetry-error", "");
+    clearDroneTelemetry();
+    setText("drone-telemetry-note", "Reading a read-only snapshot…");
+    const url = byId("drone-telemetry-url") ? byId("drone-telemetry-url").value.trim() : "";
+    if (!url) {
+      setText("drone-telemetry-note", "");
+      setError("drone-telemetry-error", "Enter a private-LAN telemetry address first.");
+      return;
+    }
+    const form = byId("drone-telemetry-read-form");
+    const button = form ? form.querySelector("button[type=submit]") : null;
+    setBusy(button, true, "Reading…", "Read live telemetry (read-only)");
+    try {
+      const data = await request("/api/drones/telemetry/read", { method: "POST", body: { url }, timeout: 30000 });
+      if (data && typeof data === "object" && !data.read_at) data.read_at = new Date().toISOString();
+      state.droneTelemetry = data;
+      showTelemetryAge(data);
+      const inputs = data.preflight_inputs && typeof data.preflight_inputs === "object" ? data.preflight_inputs : {};
+      const inputMap = [
+        ["drone-preflight-battery", inputs.battery_percent],
+        ["drone-preflight-gps", inputs.gps_satellites],
+        ["drone-preflight-altitude", inputs.altitude_m],
+        ["drone-preflight-distance", inputs.distance_m]
+      ];
+      inputMap.forEach(([id, value]) => {
+        const node = byId(id);
+        if (node) node.value = value === undefined || value === null ? "" : String(value);
+      });
+      if (byId("drone-preflight-link")) byId("drone-preflight-link").checked = Boolean(inputs.link_ok);
+      if (byId("drone-preflight-home")) byId("drone-preflight-home").checked = Boolean(inputs.home_set);
+      if (byId("drone-preflight-inputs")) byId("drone-preflight-inputs").hidden = false;
+      const box = byId("drone-telemetry-result");
+      if (box) {
+        clearNode(box);
+        box.hidden = false;
+        const telemetry = data.telemetry && typeof data.telemetry === "object" ? data.telemetry : {};
+        box.appendChild(make("strong", { text: "Read-only telemetry snapshot" }));
+        const summary = [
+          "Battery " + (inputs.battery_percent !== undefined ? formatNumber(inputs.battery_percent, 1) + "%" : "?"),
+          "GPS " + (inputs.gps_satellites !== undefined ? String(inputs.gps_satellites) : "?"),
+          "Link " + (inputs.link_ok === false ? "down" : inputs.link_ok === true ? "up" : "?"),
+          "Home " + (inputs.home_set === false ? "not set" : inputs.home_set === true ? "set" : "?")
+        ];
+        box.appendChild(make("p", { text: summary.join(" · ") }));
+        if (telemetry.source) box.appendChild(make("p", { className: "muted small", text: "Source: " + String(telemetry.source) }));
+        if (data.read_at) box.appendChild(make("p", { className: "muted small", text: "Read at " + formatTime(data.read_at) + " · " + telemetryAgeLabel(data.read_at) }));
+        const warnings = Array.isArray(data.warnings) ? data.warnings : [];
+        warnings.forEach((warning) => box.appendChild(make("p", { text: "Warning: " + String(warning) })));
+        box.appendChild(make("p", { className: "muted small", text: "Read-only snapshot. No arm, takeoff or upload command was sent. Preflight inputs below are filled for review." }));
+      }
+      setText("drone-telemetry-note", "Read-only snapshot loaded. The drone was not contacted for control.");
+    } catch (error) {
+      clearDroneTelemetry();
+      setText("drone-telemetry-note", "");
+      setError("drone-telemetry-error", friendlyApiError(error, "The read-only telemetry could not be read."));
+    } finally {
+      setBusy(button, false, "Reading…", "Read live telemetry (read-only)");
+    }
+  };
+
+  const showMissionResult = (data) => {
+    const box = byId("mission-result");
+    if (!box) return;
+    clearNode(box);
+    box.hidden = false;
+    const parts = [];
+    if (data && data.mission) Object.assign(parts, []);
+    const mission = data && data.mission ? data.mission : data;
+    if (mission && typeof mission === "object") {
+      if (mission.id) box.appendChild(make("strong", { text: "Mission " + mission.id }));
+      const lines = [];
+      if (mission.distance_m !== undefined) lines.push("Distance: " + formatNumber(mission.distance_m, 0) + " m");
+      if (mission.estimated_seconds !== undefined) lines.push("Time estimate: " + formatNumber(mission.estimated_seconds, 0) + " s");
+      if (mission.battery_estimate_percent !== undefined) lines.push("Battery estimate: " + formatNumber(mission.battery_estimate_percent, 0) + "%");
+      if (mission.status) lines.push("Status: " + mission.status);
+      if (mission.error) lines.push("Error: " + mission.error);
+      if (Array.isArray(mission.safety)) lines.push("Safety: " + mission.safety.join(" "));
+      lines.forEach((line) => box.appendChild(make("p", { text: line })));
+    }
+    const result = data && data.result ? data.result : data;
+    if (result && (result.ok !== undefined || Array.isArray(result.checks))) {
+      const preflight = data.preflight || result.preflight || result;
+      if (preflight && preflight.ok !== undefined) {
+        box.appendChild(make("p", { text: preflight.ok ? "Preflight passed." : "Preflight did not pass." }));
+      }
+      const checks = preflight && Array.isArray(preflight.checks) ? preflight.checks : [];
+      checks.forEach((check) => {
+        box.appendChild(make("p", { text: (check.ok ? "✓ " : "✗ ") + (check.label || check.id || "check") + (check.detail ? ": " + check.detail : "") }));
+      });
+    }
+    if (data && Array.isArray(data.telemetry_warnings)) {
+      data.telemetry_warnings.forEach((warning) => {
+        box.appendChild(make("p", { className: "muted small", text: "Telemetry note: " + String(warning) }));
+      });
+    }
+    if (data && data.message) box.appendChild(make("p", { text: String(data.message) }));
+  };
+
+  const checkDroneTelemetry = async (id) => {
+    setError("drone-add-error", "");
+    try {
+      const data = await request("/api/drones/telemetry", { method: "POST", body: { id }, timeout: 30000 });
+      const telemetry = data.telemetry || data;
+      toast(
+        "Telemetry: battery " + (telemetry.battery_percent !== undefined ? telemetry.battery_percent + "%" : "?") +
+        ", GPS " + (telemetry.gps_satellites !== undefined ? telemetry.gps_satellites : "?") +
+        ", link " + (telemetry.link_ok === false ? "down" : "ok") + "."
+      );
+      await loadDrones();
+    } catch (error) {
+      setError("drone-add-error", friendlyApiError(error, "Telemetry could not be read."));
+    }
+  };
+
+  const removeDrone = async (id, drone) => {
+    if (!id) return;
+    if (!window.confirm("Remove drone “" + String((drone && drone.name) || id) + "”? Its saved missions stay in the local log.")) return;
+    setError("drone-add-error", "");
+    try {
+      await request("/api/drones/remove", { method: "POST", body: { id } });
+      toast("Drone removed.");
+      await loadDrones();
+    } catch (error) {
+      setError("drone-add-error", friendlyApiError(error, "The drone could not be removed."));
+    }
+  };
+
+  const planMission = async (event) => {
+    event.preventDefault();
+    setError("mission-error", "");
+    const resultBox = byId("mission-result");
+    if (resultBox) resultBox.hidden = true;
+    const waypointText = byId("mission-waypoints") ? byId("mission-waypoints").value.trim() : "";
+    const lines = waypointText.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    const waypoints = [];
+    for (const line of lines) {
+      const rawParts = line.split(",").map((part) => part.trim());
+      const parts = rawParts.map((part) => Number(part));
+      if (rawParts.length !== 2 || rawParts.some((part) => part === "") || !Number.isFinite(parts[0]) || !Number.isFinite(parts[1])) {
+        setError("mission-error", "Each waypoint must look like: 37.7749,-122.4194");
+        return;
+      }
+      waypoints.push({ lat: parts[0], lon: parts[1] });
+    }
+    if (!waypoints.length) {
+      setError("mission-error", "Add at least one waypoint.");
+      return;
+    }
+    const droneId = byId("mission-drone") ? byId("mission-drone").value : "";
+    if (!droneId) {
+      setError("mission-error", "Add and select a drone first.");
+      return;
+    }
+    const altitudeRaw = byId("mission-altitude") ? byId("mission-altitude").value.trim() : "30";
+    const speedRaw = byId("mission-speed") ? byId("mission-speed").value.trim() : "5";
+    const altitude = Number(altitudeRaw);
+    const speed = Number(speedRaw);
+    if (altitudeRaw === "" || speedRaw === "" || !Number.isFinite(altitude) || !Number.isFinite(speed)) {
+      setError("mission-error", "Enter a valid altitude and speed.");
+      return;
+    }
+    const body = {
+      drone_id: droneId,
+      waypoints,
+      altitude_m: altitude,
+      speed_mps: speed,
+      purpose: byId("mission-purpose") ? byId("mission-purpose").value.trim() || "inspection" : "inspection",
+      payload: byId("mission-payload") ? byId("mission-payload").value : "camera"
+    };
+    const button = event.target.querySelector("button[type=submit]");
+    setBusy(button, true, "Planning…", "Plan mission");
+    try {
+      const data = await request("/api/drones/plan", { method: "POST", body, timeout: 30000 });
+      showMissionResult(data);
+      toast("Mission planned. Check preflight before any simulation.");
+      await loadDrones();
+    } catch (error) {
+      setError("mission-error", friendlyApiError(error, "The mission could not be planned."));
+    } finally {
+      setBusy(button, false, "Planning…", "Plan mission");
+    }
+  };
+
+  const readPreflightTelemetryInputs = () => {
+    const box = byId("drone-preflight-inputs");
+    if (!box || box.hidden) return null;
+    const telemetry = {};
+    const numeric = [
+      ["drone-preflight-battery", "battery_percent"],
+      ["drone-preflight-gps", "gps_satellites"],
+      ["drone-preflight-altitude", "altitude_m"],
+      ["drone-preflight-distance", "distance_m"]
+    ];
+    numeric.forEach(([fieldId, key]) => {
+      const node = byId(fieldId);
+      if (!node) return;
+      const raw = String(node.value || "").trim();
+      if (!raw) return;
+      const value = Number(raw);
+      if (Number.isFinite(value)) telemetry[key] = value;
+    });
+    const link = byId("drone-preflight-link");
+    if (link) telemetry.link_ok = Boolean(link.checked);
+    const home = byId("drone-preflight-home");
+    if (home) telemetry.home_set = Boolean(home.checked);
+    return Object.keys(telemetry).length ? telemetry : null;
+  };
+
+  const preflightMission = async (id) => {
+    setError("mission-error", "");
+    try {
+      const body = { mission_id: id };
+      const telemetry = readPreflightTelemetryInputs();
+      if (telemetry) body.telemetry = telemetry;
+      const data = await request("/api/drones/preflight", { method: "POST", body, timeout: 30000 });
+      const preflight = data.preflight || data;
+      showMissionResult({ ...data, preflight });
+      const box = byId("mission-result");
+      if (box) {
+        box.hidden = false;
+        box.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+    } catch (error) {
+      setError("mission-error", friendlyApiError(error, "Preflight could not run."));
+    }
+  };
+
+  const executeMission = async (id, confirmHardware) => {
+    setError("mission-error", "");
+    if (confirmHardware && !window.confirm("Run this mission on connected hardware? Confirm the preflight checks and keep a person ready to stop it.")) return;
+    try {
+      const data = await request("/api/drones/execute", {
+        method: "POST",
+        body: { mission_id: id, confirm: Boolean(confirmHardware) },
+        timeout: 60000
+      });
+      showMissionResult(data);
+      toast(data.message || "Simulation finished.");
+      await loadDrones();
+    } catch (error) {
+      setError("mission-error", friendlyApiError(error, "The simulated mission could not run."));
+    }
+  };
+
+  const bindSecurity = () => {
+    const refresh = byId("security-refresh");
+    if (refresh) refresh.addEventListener("click", () => loadSecurity().catch((error) => setError("security-error", friendlyApiError(error, "Security checks could not run."))));
+    const exportReport = byId("security-export-report");
+    if (exportReport) exportReport.addEventListener("click", exportSecurityReport);
+    const safetyEval = byId("security-run-safety-eval");
+    if (safetyEval) safetyEval.addEventListener("click", runSafetyEval);
+    const telemetryForm = byId("drone-telemetry-read-form");
+    if (telemetryForm) telemetryForm.addEventListener("submit", readDroneTelemetry);
+    const ackAll = byId("security-ack-all");
+    if (ackAll) ackAll.addEventListener("click", () => acknowledgeSecurity(""));
+    const eventForm = byId("security-event-form");
+    if (eventForm) eventForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      setError("security-error", "");
+      const title = byId("security-event-title") ? byId("security-event-title").value.trim() : "";
+      const detail = byId("security-event-detail") ? byId("security-event-detail").value.trim() : "";
+      const severity = byId("security-event-severity") ? byId("security-event-severity").value : "info";
+      if (!title) {
+        setError("security-error", "Enter a title for the note.");
+        return;
+      }
+      try {
+        await request("/api/security/events", {
+          method: "POST",
+          body: { kind: "note", title, detail, severity },
+          timeout: 30000
+        });
+        if (byId("security-event-title")) byId("security-event-title").value = "";
+        if (byId("security-event-detail")) byId("security-event-detail").value = "";
+        toast("Incident note saved locally.");
+        await loadSecurity();
+      } catch (error) {
+        setError("security-error", friendlyApiError(error, "The note could not be saved."));
+      }
+    });
+    const dronesRefresh = byId("drones-refresh");
+    if (dronesRefresh) dronesRefresh.addEventListener("click", () => loadDrones().catch((error) => setError("drone-add-error", friendlyApiError(error, "Drones could not load."))));
+    const dronesExport = byId("drones-export-report");
+    if (dronesExport) dronesExport.addEventListener("click", exportDroneReport);
+    const droneForm = byId("drone-form");
+    if (droneForm) droneForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      setError("drone-add-error", "");
+      const button = droneForm.querySelector("button[type=submit]");
+      setBusy(button, true, "Adding…", "Add drone");
+      try {
+        await request("/api/drones/add", {
+          method: "POST",
+          body: {
+            name: byId("drone-name") ? byId("drone-name").value.trim() : "",
+            kind: byId("drone-kind") ? byId("drone-kind").value : "simulator",
+            endpoint: byId("drone-endpoint") ? byId("drone-endpoint").value.trim() : "",
+            notes: byId("drone-notes") ? byId("drone-notes").value.trim() : ""
+          },
+          timeout: 30000
+        });
+        if (byId("drone-name")) byId("drone-name").value = "";
+        if (byId("drone-endpoint")) byId("drone-endpoint").value = "";
+        if (byId("drone-notes")) byId("drone-notes").value = "";
+        toast("Drone added.");
+        await loadDrones();
+      } catch (error) {
+        setError("drone-add-error", friendlyApiError(error, "The drone could not be added."));
+      } finally {
+        setBusy(button, false, "Adding…", "Add drone");
+      }
+    });
+    const missionForm = byId("mission-form");
+    if (missionForm) missionForm.addEventListener("submit", planMission);
+  };

@@ -1,6 +1,10 @@
 """The local model client: loopback guard, health, tool calls, text fallback."""
 
+import json
+import threading
+import time
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from offgrid.config import CANDIDATE_ENDPOINTS, Config
 from offgrid.models import Message
@@ -96,6 +100,59 @@ class ServerTests(unittest.TestCase):
         completion = provider.chat([Message("user", "hi")])
         self.assertEqual(completion.text, "nothing to do here")
         self.assertEqual(completion.tool_calls, [])
+
+    def test_successful_cancellable_chat_leaves_cancel_event_unset(self):
+        model = serve([], default=text("still fine"))
+        self.addCleanup(model.stop)
+        provider = LocalProvider(Config(endpoint=model.url))
+        cancel_event = threading.Event()
+        completion = provider.chat([Message("user", "hi")], cancel_event=cancel_event)
+        self.assertEqual(completion.text, "still fine")
+        self.assertFalse(cancel_event.is_set())
+
+    def test_cancel_event_interrupts_a_waiting_request(self):
+        class SlowHandler(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):  # noqa: A002
+                return
+
+            def do_POST(self):  # noqa: N802
+                length = int(self.headers.get("Content-Length") or 0)
+                self.rfile.read(length)
+                time.sleep(1.5)
+                body = json.dumps(
+                    {
+                        "choices": [
+                            {"message": {"role": "assistant", "content": "too late"}, "finish_reason": "stop"}
+                        ],
+                        "usage": {},
+                    }
+                ).encode("utf-8")
+                try:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                except OSError:
+                    pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), SlowHandler)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        provider = LocalProvider(
+            Config(endpoint=f"http://127.0.0.1:{server.server_address[1]}/v1", request_timeout=5)
+        )
+        cancel_event = threading.Event()
+        timer = threading.Timer(0.15, cancel_event.set)
+        timer.start()
+        self.addCleanup(timer.cancel)
+        started = time.monotonic()
+        with self.assertRaises(ProviderError) as ctx:
+            provider.chat([Message("user", "hi")], cancel_event=cancel_event)
+        self.assertIn("cancelled", str(ctx.exception).lower())
+        self.assertLess(time.monotonic() - started, 1.0)
 
 
 if __name__ == "__main__":

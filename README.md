@@ -178,17 +178,21 @@ model disk use and removal, a last-backup reminder, USB field packs, and an
 optional trusted private-LAN peer that is off by default. Shareable view links
 and keyboard, screen-reader, and mobile improvements cover the whole page.
 All of this stays local; coding changes, restores, actions, and removals still
-need explicit confirmation. New follow-up controls add Chat stop, retry, edit,
-and a memory meter; background model downloads with progress, cancel, and
-partial-file cleanup; a System readiness check; local trash and undo for notes,
-manuals, and chats; printable field packets; backup change tracking and verify;
-a local storage and privacy dashboard; in-page note drafts and conflict
-warnings; a read-only Coding Git view; and an installable `/phone/field/` Field
-page. Automated tests use fakes for these features; run
+need explicit confirmation. New follow-up controls add Chat stop with server-side
+cancel, retry, edit, and a memory meter; background model downloads with
+disk-space plans, speed, ETA, resume, progress, cancel, and partial-file
+cleanup; readiness and storage reports that can be copied with private paths
+masked; local cleanup of partial downloads and expired trash; local trash
+preview, 30-day expiry, and undo toasts for notes, manuals, and chats;
+printable field packets with contents lists and page breaks; backup change
+tracking, verification, capped previews, and mixed-restore warnings; disk-backed
+note drafts, one-step note undo, and conflict warnings; a read-only Coding Git
+view; and an installable `/phone/field/` Field page with a pairing QR test and
+update notice. Automated tests use fakes for these features; run
 `python3 scripts/control_followups_smoke.py` for an offline API smoke check,
 `node scripts/control_browser_check.mjs` with Edge or Chrome for a real-browser
-check, run `offgrid model-proof` on each real computer, and use the phone proof
-checklist on a real phone.
+check, run `offgrid model-proof` on each real computer, and follow
+`docs/PHONE_FIELD_CHECKLIST.md` on a real iPhone and Android phone.
 
 ```console
 offgrid model-proof [--model KEY] [--allow-download]
@@ -205,7 +209,8 @@ or an environment variable, never a normal argument. See
 [docs/COMMAND_BACKUP.md](docs/COMMAND_BACKUP.md),
 [docs/SAFETY_EVAL.md](docs/SAFETY_EVAL.md), and
 [docs/REAL_DEVICE_PROOF.md](docs/REAL_DEVICE_PROOF.md) for the phone hub
-real-device checklist.
+real-device checklist, and [docs/PHONE_FIELD_CHECKLIST.md](docs/PHONE_FIELD_CHECKLIST.md)
+for the real-phone Field page checklist.
 
 ```console
 offgrid command
