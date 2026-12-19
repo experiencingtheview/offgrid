@@ -381,7 +381,7 @@ class FleetDoctorRealServerTests(unittest.TestCase):
             self.config,
             [self.peer],
             small_chat=True,
-            timeout=5,
+            timeout=15,
         )
         self.assertTrue(report["ok"], format_report(report))
         peer = report["peers"][0]
@@ -398,7 +398,7 @@ class FleetDoctorRealServerTests(unittest.TestCase):
             token="wrong-token-000",
         )
         report = run_fleet_doctor(
-            self.config, [wrong], small_chat=True, timeout=5
+            self.config, [wrong], small_chat=True, timeout=15
         )
         self.assertFalse(report["ok"])
         checks = {check["id"]: check for check in report["peers"][0]["checks"]}

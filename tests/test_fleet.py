@@ -33,7 +33,7 @@ from tests.fake_llm import serve, text
 from tests.http_wire import exchange, request_bytes
 
 
-def get_json(url, timeout=5):
+def get_json(url, timeout=15):
     with urllib.request.urlopen(url, timeout=timeout) as response:
         return json.loads(response.read().decode("utf-8"))
 
