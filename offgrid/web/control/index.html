@@ -15,6 +15,7 @@
   <script src="./control-hub.js" defer></script>
   <script src="./control-security.js" defer></script>
   <script src="./control-library.js" defer></script>
+  <script src="./control-lock.js" defer></script>
   <script src="./control-coding.js" defer></script>
   <script src="./control-init.js" defer></script>
 </head>
@@ -458,6 +459,7 @@
               <button id="field-refresh" type="button" class="button small secondary">Refresh</button>
             </div>
             <p id="field-disclaimer" class="muted small"></p>
+            <p id="field-freshness" class="muted small" role="status" aria-live="polite"></p>
             <p id="field-speech-status" class="muted small" role="status" aria-live="polite"></p>
             <div class="field-toolbar no-print">
               <div>
@@ -482,6 +484,20 @@
                 <button id="field-print-btn" type="button" class="button small primary">Print selected</button>
               </div>
               <p id="field-print-note" class="muted small" role="status" aria-live="polite"></p>
+            </details>
+            <details class="tool-section no-print" id="field-kit-panel">
+              <summary>One-click Field kit</summary>
+              <p class="muted small">Pick every card and checklist, build a printable packet, make an encrypted backup when you enter a path and password, and create a phone pairing code.</p>
+              <label for="field-kit-backup-path">Backup file path <span class="muted">(optional, for example a .ocb file)</span></label>
+              <input id="field-kit-backup-path" type="text" maxlength="1000" autocomplete="off" placeholder="Full path for the encrypted field backup">
+              <label for="field-kit-backup-passphrase">Backup password <span class="muted">(optional, never saved)</span></label>
+              <input id="field-kit-backup-passphrase" type="password" maxlength="400" autocomplete="new-password" placeholder="Password for the field backup">
+              <div class="button-row wrap">
+                <button id="field-kit-build" type="button" class="button primary">Prepare field kit</button>
+              </div>
+              <p id="field-kit-note" class="muted small" role="status" aria-live="polite"></p>
+              <p id="field-kit-error" class="error" role="alert" hidden></p>
+              <div id="field-kit-result" class="result-box" aria-live="polite" hidden></div>
             </details>
             <details class="tool-section no-print" id="field-packet-panel">
               <summary>Build a printable field packet</summary>
@@ -1138,6 +1154,18 @@
                 </form>
                 <pre id="model-chat-reply" class="reader-box" hidden></pre>
               </details>
+              <details class="tool-section" id="model-health-panel">
+                <summary>Model health and repair</summary>
+                <p class="muted small">Check the local engine and model files. If one file is bad, OffGrid names it and repairs only that engine or model part.</p>
+                <div class="button-row wrap">
+                  <button id="model-health-check" type="button" class="button small secondary">Check model health</button>
+                  <button id="model-health-repair" type="button" class="button small danger" disabled>Repair bad file</button>
+                </div>
+                <label class="check-line"><input id="model-health-allow" type="checkbox"> Allow one verified download to repair the bad file</label>
+                <p id="model-health-note" class="muted small" role="status" aria-live="polite"></p>
+                <p id="model-health-error" class="error" role="alert" hidden></p>
+                <div id="model-health-result" class="list-stack" aria-live="polite"></div>
+              </details>
               <p id="model-error" class="error" role="alert" hidden></p>
             </section>
           </div>
@@ -1233,6 +1261,30 @@
                 <p id="backup-error" class="error" role="alert" hidden></p>
               </form>
               <pre id="backup-result" class="reader-box" tabindex="0" hidden></pre>
+              <details class="tool-section" id="backup-schedule-panel">
+                <summary>Backup reminder and rotation</summary>
+                <p id="backup-schedule-line" class="muted small" role="status" aria-live="polite"></p>
+                <form id="backup-schedule-form" class="stack-form">
+                  <label class="check-line"><input id="backup-schedule-enabled" type="checkbox"> Remind me when a backup is due</label>
+                  <label for="backup-schedule-folder">Backup folder</label>
+                  <input id="backup-schedule-folder" type="text" maxlength="1000" autocomplete="off" placeholder="Folder for scheduled backups">
+                  <label for="backup-schedule-interval">Days between reminders</label>
+                  <input id="backup-schedule-interval" type="number" min="1" max="365" value="7">
+                  <label for="backup-schedule-keep">Keep newest backups</label>
+                  <input id="backup-schedule-keep" type="number" min="1" max="50" value="3">
+                  <div class="button-row wrap">
+                    <button id="backup-schedule-save" type="button" class="button small secondary">Save reminder</button>
+                  </div>
+                  <label for="backup-schedule-passphrase">Backup password for Run due backup</label>
+                  <input id="backup-schedule-passphrase" type="password" maxlength="400" autocomplete="new-password" placeholder="The password is never saved">
+                  <div class="button-row wrap">
+                    <button id="backup-schedule-run" type="button" class="button small primary">Run due backup</button>
+                  </div>
+                </form>
+                <p id="backup-schedule-note" class="muted small" role="status" aria-live="polite"></p>
+                <p id="backup-schedule-error" class="error" role="alert" hidden></p>
+                <div id="backup-schedule-list" class="list-stack" aria-live="polite"></div>
+              </details>
               </div>
             </details>
           </div>
@@ -1245,8 +1297,10 @@
                 <div class="button-row wrap">
                   <button id="system-readiness-run" type="button" class="button small primary">Run readiness check</button>
                   <button id="system-readiness-copy-report" type="button" class="button small secondary">Copy report</button>
+                  <button id="system-support-bundle" type="button" class="button small secondary">Export masked support bundle</button>
                 </div>
                 <p id="system-readiness-note" class="muted small" role="status" aria-live="polite"></p>
+                <p id="system-support-bundle-note" class="muted small" role="status" aria-live="polite"></p>
                 <p id="system-readiness-error" class="error" role="alert" hidden></p>
                 <div id="system-readiness-list" class="list-stack" aria-live="polite"></div>
                 <pre id="system-readiness-report" class="reader-box report-box" tabindex="0" hidden></pre>
@@ -1271,11 +1325,50 @@
                 </div>
                 <p id="privacy-cleanup-note" class="muted small" role="status" aria-live="polite"></p>
                 <pre id="privacy-report" class="reader-box report-box" tabindex="0" hidden></pre>
+                <details class="tool-section" id="lock-panel">
+                  <summary>Private notes and chat lock</summary>
+                  <p class="muted small">Optional password lock for local notes and chats. It can lock after idle time or when this page closes.</p>
+                  <p class="muted small"><strong>There is no password recovery. If you forget this password, OffGrid cannot unlock your private notes and chats.</strong></p>
+                  <form id="lock-form" class="stack-form">
+                    <label for="lock-password">New or current password</label>
+                    <input id="lock-password" type="password" maxlength="400" autocomplete="new-password" placeholder="At least 8 characters">
+                    <label for="lock-confirm">Confirm password</label>
+                    <input id="lock-confirm" type="password" maxlength="400" autocomplete="new-password">
+                    <label for="lock-current">Current password <span class="muted">(when changing or turning off)</span></label>
+                    <input id="lock-current" type="password" maxlength="400" autocomplete="current-password">
+                    <label for="lock-idle">Lock after idle minutes (1 to 240)</label>
+                    <input id="lock-idle" type="number" min="1" max="240" value="15">
+                    <label class="check-line"><input id="lock-on-close" type="checkbox" checked> Lock when this page closes</label>
+                    <div class="button-row wrap">
+                      <button id="lock-enable" type="submit" class="button small primary">Set lock password</button>
+                      <button id="lock-now" type="button" class="button small secondary">Lock now</button>
+                      <button id="lock-disable" type="button" class="button small danger">Turn off lock</button>
+                    </div>
+                  </form>
+                  <p id="lock-status" class="muted small" role="status" aria-live="polite"></p>
+                  <p id="lock-error" class="error" role="alert" hidden></p>
+                </details>
               </div>
             </details>
           </div>
         </section>
       </main>
+    </div>
+  </div>
+
+  <div id="lock-overlay" class="modal-overlay" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="lock-overlay-title">
+      <h2 id="lock-overlay-title">Private notes and chats are locked</h2>
+      <p class="muted small">Enter your lock password to unlock notes and chats on this page.</p>
+      <p class="muted small"><strong>There is no password recovery. A forgotten password cannot be recovered.</strong></p>
+      <form id="lock-unlock-form" class="stack-form">
+        <label for="lock-unlock-password">Lock password</label>
+        <input id="lock-unlock-password" type="password" maxlength="400" autocomplete="current-password">
+        <div class="button-row">
+          <button type="submit" class="button primary">Unlock</button>
+        </div>
+      </form>
+      <p id="lock-unlock-error" class="error" role="alert" hidden></p>
     </div>
   </div>
 

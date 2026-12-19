@@ -474,6 +474,64 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
     timeoutMs
   );
 
+  // Model health panel names a file and enables repair only after it finds an issue.
+  await evaluate(
+    cdp,
+    "(() => { const button = document.getElementById('model-health-check'); if (button) button.click(); return Boolean(button); })()"
+  );
+  await waitFor(
+    cdp,
+    "Boolean((document.querySelectorAll('#model-health-result .list-item').length > 0 && !document.getElementById('model-health-repair').disabled) || /healthy/i.test(document.getElementById('model-health-note').textContent || ''))",
+    "the model health result",
+    timeoutMs
+  );
+
+  // Backup reminder saves, runs, and lists one scheduled backup.
+  const scheduledFolder = String(workspaceRoot || ".").replace(/\\/g, "/") + "/browser-scheduled";
+  await evaluate(
+    cdp,
+    `(() => {
+      document.getElementById('backup-schedule-enabled').checked = true;
+      document.getElementById('backup-schedule-folder').value = ${JSON.stringify(scheduledFolder)};
+      document.getElementById('backup-schedule-interval').value = '7';
+      document.getElementById('backup-schedule-keep').value = '2';
+      document.getElementById('backup-schedule-save').click();
+      return true;
+    })()`
+  );
+  await waitFor(
+    cdp,
+    "Boolean(/Backup reminder saved/i.test(document.getElementById('backup-schedule-note').textContent || ''))",
+    "the backup reminder save",
+    timeoutMs
+  );
+  await evaluate(
+    cdp,
+    `(() => {
+      document.getElementById('backup-schedule-passphrase').value = 'browser check passphrase 123';
+      document.getElementById('backup-schedule-run').click();
+      return true;
+    })()`
+  );
+  await waitFor(
+    cdp,
+    "Boolean(/Backup created/i.test(document.getElementById('backup-schedule-note').textContent || '') && document.querySelectorAll('#backup-schedule-list .list-item').length > 0)",
+    "the scheduled backup result",
+    timeoutMs
+  );
+
+  // Masked support bundle export works through the page button.
+  await evaluate(
+    cdp,
+    "(() => { const button = document.getElementById('system-support-bundle'); if (button) button.click(); return Boolean(button); })()"
+  );
+  await waitFor(
+    cdp,
+    "Boolean(/Masked support bundle exported/i.test(document.getElementById('system-support-bundle-note').textContent || ''))",
+    "the masked support bundle export",
+    timeoutMs
+  );
+
   await evaluate(
     cdp,
     `(() => {
@@ -629,6 +687,30 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
   if (!String(packetPrintArea).includes("Contents")) {
     throw new Error("field packet print area is missing the contents list");
   }
+  const freshnessLine = await evaluate(
+    cdp,
+    "(document.getElementById('field-freshness') ? document.getElementById('field-freshness').textContent : '')"
+  );
+  if (!/2026-12-01|reviewed/i.test(String(freshnessLine || ""))) {
+    throw new Error("field guidance freshness line is missing the reviewed date");
+  }
+  await evaluate(
+    cdp,
+    "(() => { const button = document.getElementById('field-kit-build'); if (button) button.click(); return Boolean(button); })()"
+  );
+  await waitFor(
+    cdp,
+    "Boolean(/Field kit ready/i.test(document.getElementById('field-kit-note').textContent || '') && (document.getElementById('field-kit-result').textContent || '').includes('Packet:') && document.getElementById('field-packet-print').disabled === false)",
+    "the one-click field kit result",
+    timeoutMs
+  );
+  const kitText = await evaluate(
+    cdp,
+    "(document.getElementById('field-kit-result').textContent || '')"
+  );
+  if (!/Backup: skipped/i.test(String(kitText)) || !/Phone pairing/i.test(String(kitText))) {
+    throw new Error("field kit result is missing backup or pairing status");
+  }
 
   const openView = async (view, description) => {
     await evaluate(
@@ -690,7 +772,7 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
     `(() => {
       const input = document.getElementById('home-chat-input');
       const form = document.getElementById('home-chat-form');
-      input.value = 'Hello browser fixture';
+      input.value = 'How do I make water safe to drink?';
       if (typeof form.requestSubmit === 'function') form.requestSubmit();
       else form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
       return true;
@@ -706,6 +788,28 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
     cdp,
     "Boolean(/of 20 messages/.test(document.getElementById('chat-memory-label').textContent || ''))",
     "the chat memory meter to update",
+    timeoutMs
+  );
+  await waitFor(
+    cdp,
+    "document.querySelectorAll('#chat-messages .chat-sources .source-link').length > 0",
+    "local chat source links",
+    timeoutMs
+  );
+  const savedAnswer = await evaluate(
+    cdp,
+    `(() => {
+      const nodes = Array.from(document.querySelectorAll('#chat-messages button'));
+      const button = nodes.find((item) => (item.textContent || '').includes('Save answer as note'));
+      if (button) button.click();
+      return Boolean(button);
+    })()`
+  );
+  if (!savedAnswer) throw new Error("the Save answer as note button is missing");
+  await waitFor(
+    cdp,
+    "Boolean(/Answer saved as note/i.test(document.getElementById('home-chat-note').textContent || ''))",
+    "the saved chat answer note",
     timeoutMs
   );
   await evaluate(
@@ -998,6 +1102,86 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
   } finally {
     await cdp.send("Emulation.clearDeviceMetricsOverride");
   }
+
+  // Private lock setup, lock, unlock, and turn off.
+  await evaluate(
+    cdp,
+    `(() => {
+      const button = document.querySelector('.nav-button[data-view="system"]');
+      if (button) button.click();
+      return Boolean(button);
+    })()`
+  );
+  await waitFor(
+    cdp,
+    "window.location.hash === '#system' && Boolean(document.querySelector('[data-view-panel=\"system\"]') && !document.querySelector('[data-view-panel=\"system\"]').hidden)",
+    "the System view for the private lock check",
+    timeoutMs
+  );
+  await waitFor(
+    cdp,
+    "Boolean((document.getElementById('lock-status').textContent || '').trim().length > 0)",
+    "the private lock status",
+    timeoutMs
+  );
+  await evaluate(
+    cdp,
+    `(() => {
+      window.confirm = () => true;
+      document.getElementById('lock-password').value = 'browser lock passphrase 123';
+      document.getElementById('lock-confirm').value = 'browser lock passphrase 123';
+      document.getElementById('lock-idle').value = '15';
+      document.getElementById('lock-on-close').checked = true;
+      document.getElementById('lock-enable').click();
+      return true;
+    })()`
+  );
+  await waitFor(
+    cdp,
+    "Boolean(/Private lock is set/i.test(document.getElementById('lock-status').textContent || ''))",
+    "the private lock setup",
+    timeoutMs
+  );
+  await evaluate(
+    cdp,
+    "(() => { document.getElementById('lock-now').click(); return true; })()"
+  );
+  await waitFor(
+    cdp,
+    "Boolean(!document.getElementById('lock-overlay').hidden && /locked/i.test(document.getElementById('lock-status').textContent || ''))",
+    "the lock overlay after locking",
+    timeoutMs
+  );
+  await evaluate(
+    cdp,
+    `(() => {
+      document.getElementById('lock-unlock-password').value = 'browser lock passphrase 123';
+      const form = document.getElementById('lock-unlock-form');
+      if (typeof form.requestSubmit === 'function') form.requestSubmit();
+      else form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      return true;
+    })()`
+  );
+  await waitFor(
+    cdp,
+    "Boolean(document.getElementById('lock-overlay').hidden && /Private lock is on/i.test(document.getElementById('lock-status').textContent || ''))",
+    "the private lock unlock",
+    timeoutMs
+  );
+  await evaluate(
+    cdp,
+    `(() => {
+      document.getElementById('lock-current').value = 'browser lock passphrase 123';
+      document.getElementById('lock-disable').click();
+      return true;
+    })()`
+  );
+  await waitFor(
+    cdp,
+    "Boolean(/lock is off/i.test(document.getElementById('lock-status').textContent || ''))",
+    "the private lock disable",
+    timeoutMs
+  );
 
   if (cdp.pageErrors.length) {
     throw new Error("page errors: " + cdp.pageErrors.join(" | "));

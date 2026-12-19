@@ -9,13 +9,14 @@ from __future__ import annotations
 
 import http.client
 import json
+import queue
 import socket
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Dict, List, Optional, Sequence, Union
+from typing import Any, Callable, Dict, List, Optional, Sequence, Union
 
 from .config import CANDIDATE_ENDPOINTS, Config
 from .models import Completion, Message, ToolCall
@@ -241,6 +242,181 @@ class LocalProvider:
             names = []
         self.model = names[0] if names else ""
 
+    def _request_streaming(
+        self,
+        path: str,
+        payload: Dict[str, Any],
+        timeout: Optional[int],
+        cancel_event: Optional[threading.Event],
+        stream_callback: Callable[[str], None],
+    ) -> Dict[str, Any]:
+        """Read OpenAI-compatible SSE chunks and pass text deltas to the caller."""
+        url = f"{self.endpoint}{path}"
+        if cancel_event is not None and cancel_event.is_set():
+            raise ProviderError("chat request was cancelled")
+        parsed = urllib.parse.urlsplit(url)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            raise ProviderError("model endpoints must be http:// or https:// URLs")
+        host = parsed.hostname
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        target = parsed.path or "/"
+        if parsed.query:
+            target += "?" + parsed.query
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
+        if self.config.api_key:
+            headers["Authorization"] = f"Bearer {self.config.api_key}"
+        wait_seconds = timeout or self.config.request_timeout
+        connection_cls = (
+            http.client.HTTPSConnection
+            if parsed.scheme == "https"
+            else http.client.HTTPConnection
+        )
+        conn = connection_cls(host, port, timeout=wait_seconds)
+        lines: "queue.Queue[Any]" = queue.Queue()
+
+        def read_response() -> None:
+            try:
+                conn.request("POST", target, body=data, headers=headers)
+                response = conn.getresponse()
+                if response.status >= 400:
+                    raw = response.read(4096)
+                    detail = raw[:800].decode("utf-8", errors="replace")
+                    lines.put(
+                        ProviderError(
+                            f"HTTP {response.status} from {url}: {detail or response.reason}"
+                        )
+                    )
+                    return
+                content_type = str(response.getheader("Content-Type") or "").lower()
+                if "text/event-stream" not in content_type:
+                    raw = response.read(MAX_RESPONSE + 1)
+                    if len(raw) > MAX_RESPONSE:
+                        lines.put(ProviderError("model server response is too large"))
+                        return
+                    lines.put(("raw", raw))
+                    return
+                total = 0
+                while True:
+                    raw_line = response.readline()
+                    if not raw_line:
+                        break
+                    total += len(raw_line)
+                    if total > MAX_RESPONSE:
+                        lines.put(ProviderError("model server response is too large"))
+                        return
+                    lines.put(("line", raw_line))
+                lines.put(("done", b""))
+            except BaseException as exc:  # noqa: BLE001 - passed to the main thread
+                lines.put(exc)
+
+        worker = threading.Thread(
+            target=read_response, name="offgrid-provider-stream", daemon=True
+        )
+        worker.start()
+        text_parts: List[str] = []
+        model = ""
+        finish_reason = "stop"
+        usage: Dict[str, Any] = {}
+        try:
+            while True:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise ProviderError("chat request was cancelled")
+                try:
+                    item = lines.get(timeout=0.05)
+                except queue.Empty:
+                    if not worker.is_alive():
+                        break
+                    continue
+                if item is None:
+                    break
+                if isinstance(item, BaseException):
+                    if isinstance(item, ProviderError):
+                        raise item
+                    if isinstance(item, (socket.timeout, TimeoutError)):
+                        raise ProviderError(f"{url} timed out after {wait_seconds}s")
+                    raise ProviderError(
+                        f"cannot reach {url} ({item}). Is the model server running? Try `offgrid doctor`."
+                    ) from None
+                kind, raw = item
+                if kind == "done":
+                    break
+                if kind == "raw":
+                    try:
+                        parsed_body = json.loads(raw.decode("utf-8", errors="replace"))
+                    except ValueError:
+                        raise ProviderError(f"{url} did not return JSON") from None
+                    choices = parsed_body.get("choices") if isinstance(parsed_body, dict) else []
+                    message = (choices[0] if choices and isinstance(choices[0], dict) else {}).get("message") or {}
+                    content = message.get("content") if isinstance(message, dict) else ""
+                    if isinstance(content, str) and content:
+                        text_parts.append(content)
+                        if cancel_event is not None and cancel_event.is_set():
+                            raise ProviderError("chat request was cancelled")
+                        stream_callback(content)
+                    return {
+                        "choices": [
+                            {
+                                "message": {"role": "assistant", "content": "".join(text_parts)},
+                                "finish_reason": str((choices[0] if choices else {}).get("finish_reason") or "stop"),
+                            }
+                        ],
+                        "model": str(parsed_body.get("model") or self.model or ""),
+                        "usage": parsed_body.get("usage") or {},
+                    }
+                line = raw.decode("utf-8", errors="replace").strip()
+                if not line or line.startswith(":"):
+                    continue
+                if not line.startswith("data:"):
+                    continue
+                payload_text = line[5:].strip()
+                if payload_text == "[DONE]":
+                    break
+                try:
+                    event = json.loads(payload_text)
+                except ValueError:
+                    continue
+                if not isinstance(event, dict):
+                    continue
+                if event.get("model"):
+                    model = str(event.get("model"))
+                if isinstance(event.get("usage"), dict):
+                    usage = event["usage"]
+                choices = event.get("choices")
+                if not isinstance(choices, list) or not choices:
+                    continue
+                choice = choices[0] if isinstance(choices[0], dict) else {}
+                if choice.get("finish_reason"):
+                    finish_reason = str(choice.get("finish_reason"))
+                delta = choice.get("delta") if isinstance(choice.get("delta"), dict) else {}
+                chunk = delta.get("content")
+                if not isinstance(chunk, str) or not chunk:
+                    message = choice.get("message") if isinstance(choice.get("message"), dict) else {}
+                    chunk = message.get("content") if isinstance(message, dict) else ""
+                if isinstance(chunk, str) and chunk:
+                    text_parts.append(chunk)
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise ProviderError("chat request was cancelled")
+                    stream_callback(chunk)
+        finally:
+            if cancel_event is not None and cancel_event.is_set():
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+        if cancel_event is not None and cancel_event.is_set():
+            raise ProviderError("chat request was cancelled")
+        return {
+            "choices": [
+                {
+                    "message": {"role": "assistant", "content": "".join(text_parts)},
+                    "finish_reason": finish_reason,
+                }
+            ],
+            "model": model or self.model or "",
+            "usage": usage,
+        }
+
     # -- chat ------------------------------------------------------------
     def chat(
         self,
@@ -250,6 +426,7 @@ class LocalProvider:
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
         cancel_event: Optional[threading.Event] = None,
+        stream_callback: Optional[Callable[[str], None]] = None,
     ) -> Completion:
         self._ensure_model()
         payload: Dict[str, Any] = {
@@ -265,6 +442,22 @@ class LocalProvider:
             payload["tool_choice"] = "auto"
 
         started = time.time()
+        use_stream = callable(stream_callback) and not tools
+        if use_stream:
+            payload["stream"] = True
+            streamed = self._request_streaming(
+                "/chat/completions",
+                payload,
+                None,
+                cancel_event,
+                stream_callback,
+            )
+            return self._parse(
+                streamed,
+                text_protocol=self.native_tools is False,
+                tool_names=tool_names,
+                started=started,
+            )
         try:
             data = self._request(
                 "/chat/completions", payload, cancel_event=cancel_event
@@ -414,6 +607,7 @@ class LoadBalancedProvider:
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
         cancel_event: Optional[threading.Event] = None,
+        stream_callback: Optional[Callable[[str], None]] = None,
     ) -> Completion:
         if not self.backends:
             raise ProviderError("no balanced endpoints are available")
@@ -432,6 +626,7 @@ class LoadBalancedProvider:
                     temperature=temperature,
                     max_tokens=max_tokens,
                     cancel_event=cancel_event,
+                    stream_callback=stream_callback,
                 )
             except ProviderError as exc:
                 if cancel_event is not None and cancel_event.is_set():

@@ -646,6 +646,89 @@
     }
   };
 
+  const renderFieldKitResult = (data) => {
+    const box = byId("field-kit-result");
+    if (!box) return;
+    clearNode(box);
+    const packet = data && data.packet ? data.packet : null;
+    if (!packet) {
+      box.hidden = true;
+      return;
+    }
+    box.hidden = false;
+    const counts = packet.counts && typeof packet.counts === "object" ? packet.counts : {};
+    box.appendChild(make("strong", { text: String(packet.title || "OffGrid field kit") }));
+    box.appendChild(make("p", { className: "muted small", text: "Packet: " + String(counts.sections || 0) + " section(s): " + String(counts.cards || 0) + " cards, " + String(counts.checklists || 0) + " checklists. Print or download it below." }));
+    const backup = data.backup && typeof data.backup === "object" ? data.backup : {};
+    let backupLine = "Backup: skipped.";
+    if (backup.ok) backupLine = "Backup: created at " + String(backup.path || "") + (backup.bytes ? " (" + formatBytes(backup.bytes) + ")" : "") + ".";
+    else if (backup.error) backupLine = "Backup: failed — " + String(backup.error);
+    box.appendChild(make("p", { className: "muted small", text: backupLine }));
+    const pairing = data.pairing && typeof data.pairing === "object" ? data.pairing : {};
+    if (pairing.code) {
+      const expiry = pairing.expires_at ? " Expires " + formatTime(pairing.expires_at) + "." : " Works once.";
+      box.appendChild(make("p", { className: "muted small", text: "Phone pairing code: " + String(pairing.code) + "." + expiry + " Enter it in the phone hub to pair." }));
+    } else if (pairing.error) {
+      box.appendChild(make("p", { className: "muted small", text: "Phone pairing: failed — " + String(pairing.error) }));
+    } else {
+      box.appendChild(make("p", { className: "muted small", text: "Phone pairing: skipped." }));
+    }
+    const warnings = Array.isArray(data.warnings) ? data.warnings : [];
+    warnings.forEach((warning) => {
+      box.appendChild(make("p", { className: "muted small", text: "Warning: " + String(warning) }));
+    });
+  };
+
+  const buildFieldKit = async () => {
+    setError("field-kit-error", "");
+    setText("field-kit-note", "");
+    const pathField = byId("field-kit-backup-path");
+    const passField = byId("field-kit-backup-passphrase");
+    const path = pathField ? String(pathField.value || "").trim() : "";
+    const passphrase = passField ? String(passField.value || "") : "";
+    if ((path && !passphrase) || (!path && passphrase)) {
+      setError("field-kit-error", "Enter both a backup file path and a backup password, or leave both empty.");
+      return;
+    }
+    const body = {};
+    if (path) {
+      body.backup_path = path;
+      body.backup_passphrase = passphrase;
+    }
+    const button = byId("field-kit-build");
+    setBusy(button, true, "Preparing…", "Prepare field kit");
+    setText("field-kit-note", "Building the packet, backup and pairing code…");
+    try {
+      const data = await request("/api/field-mode/kit", { method: "POST", body, timeout: 300000 });
+      const packet = data && data.packet ? data.packet : null;
+      state.fieldPacket = packet;
+      renderFieldPacketPreview(packet);
+      const rendered = renderFieldPacketPrintArea(packet);
+      const printBtn = byId("field-packet-print");
+      const downloadBtn = byId("field-packet-download");
+      if (printBtn) printBtn.disabled = !rendered;
+      if (downloadBtn) downloadBtn.disabled = !(packet && packet.html);
+      const counts = packet && packet.counts ? packet.counts : {};
+      if (packet) {
+        setText("field-packet-note", "Packet ready: " + String(counts.sections || 0) + " section" + (Number(counts.sections) === 1 ? "" : "s") + ". Print or download it.");
+      }
+      renderFieldKitResult(data);
+      const warnings = data && Array.isArray(data.warnings) ? data.warnings : [];;
+      setText("field-kit-note", warnings.length ? "Field kit ready with warnings. Review the details." : "Field kit ready: packet built, backup handled, and phone pairing code created (if available).");
+      if (passField) passField.value = "";
+      toast("Field kit ready.");
+    } catch (error) {
+      setText("field-kit-note", "");
+      state.fieldPacket = null;
+      renderFieldPacketPreview(null);
+      renderFieldKitResult(null);
+      setError("field-kit-error", friendlyApiError(error, "The field kit could not be prepared."));
+      setText("field-packet-note", "");
+    } finally {
+      setBusy(button, false, "Preparing…", "Prepare field kit");
+    }
+  };
+
   const setFieldVoiceStatus = (speech) => {
     const voice = byId("field-voice-status");
     if (!voice) return;
@@ -692,6 +775,18 @@
     const info = data || {};
     state.fieldMode = info;
     setText("field-disclaimer", String(info.disclaimer || "Offline field guidance only. Call local emergency services first when needed."));
+    const freshness = info.freshness && typeof info.freshness === "object" ? info.freshness : {};
+    const freshnessNode = byId("field-freshness");
+    if (freshnessNode) {
+      const reviewed = String(freshness.reviewed_at || "");
+      const age = Number(freshness.age_days);
+      let line = String(freshness.message || "");
+      if (!line && reviewed) line = "Field guidance was last reviewed on " + reviewed + (Number.isFinite(age) ? " (" + age + " days ago)." : ".");
+      if (freshness.stale) line += " This guidance is stale. Check local advice before use.";
+      freshnessNode.textContent = line;
+      freshnessNode.hidden = !line;
+      freshnessNode.className = freshness.stale ? "banner" : "muted small";
+    }
     const speech = info.speech && typeof info.speech === "object" ? info.speech : {};
     setText(
       "field-speech-status",
@@ -958,6 +1053,8 @@
     if (packetPanel) packetPanel.addEventListener("toggle", () => {
       if (!state.fieldPacketLibrary) loadFieldPacketLibrary();
     });
+    const kitBuild = byId("field-kit-build");
+    if (kitBuild) kitBuild.addEventListener("click", buildFieldKit);
     const packetBuild = byId("field-packet-build");
     if (packetBuild) packetBuild.addEventListener("click", buildFieldPacket);
     const packetPrint = byId("field-packet-print");

@@ -76,7 +76,12 @@ can start a new thread, select one, rename it, delete one thread after
 confirmation, or export the active thread as Markdown. **Clear chat** removes
 only the active thread's messages after confirmation. Older single-history
 files still load as one thread. Chat history stays on this computer and is
-never uploaded.
+never uploaded. Replies stream from the local model with `/api/model/chat/stream`
+and `/api/model/chat/stream?request_id=...`, so words appear while the model
+writes and **Stop reply** cancels the job. When your notes, manuals, or field
+cards match the question, the reply lists up to three local sources with short
+snippets; open a source or choose **Save answer as note**. Sources are shown
+only when they match, and the model prompt keeps the source block bounded.
 
 ### Learn: the interactive academy
 
@@ -367,6 +372,16 @@ text. If local speech playback is unavailable, the page says what failed and
 that the full text stays on screen. Voice commands are typed in Field mode;
 there is no microphone or cloud voice service.
 
+The page shows a field guidance freshness line from `/api/field-mode`: the
+curated cards and checklists were last reviewed on `2026-12-01`, and the page
+marks them **current**, **due soon**, or **stale** after 180 days and tells you
+to check local advice when they are stale. Printed packets and the Field kit
+include the review date and a stale warning. **One-click Field kit** prepares the
+printable packet from every card and checklist, makes an optional encrypted
+backup when you give a file path and password, and creates a phone pairing
+code in one step. The backup password is never saved. The packet stays local
+and can be printed or downloaded as HTML.
+
 The phone hub also serves an installable **OffGrid Field** page at
 `/phone/field/` (when phone access is running). It has a web app manifest,
 standalone display, icons, a large-text switch, local read-aloud, and an
@@ -470,10 +485,63 @@ container, manifest, sizes, and every file hash without restoring anything.
 Change tracking is a convenience, not a guarantee that files are safe, and it
 is limited by the snapshot entry cap. See [COMMAND_BACKUP.md](COMMAND_BACKUP.md).
 
+Before a restore replaces local files, OffGrid writes one encrypted safety
+backup under `.offgrid/command-center/backups/pre-restore-*.ocb`. If that
+safety backup fails, the restore stops and no local file is replaced. When the
+workspace has no backupable files, no safety backup is needed.
+
+The backup panel can also save a **backup reminder and rotation** schedule in
+`.offgrid/command-center/backup-schedule.json` (`/api/backup/schedule` and
+`/api/backup/schedule/run`). It stores the folder, interval, and keep count, and
+never stores the backup password; enter the password when you run a due backup.
+Rotation removes only older files named `offgrid-backup-*.ocb` in that folder.
+
+**Model health and repair.** `GET /api/model/health` checks the local engine
+and model files on demand and names a bad or missing file. The page runs this
+check only when you choose **Check model health**, not every time the System
+view opens. **Repair bad file**
+(`POST /api/model/repair`) needs the explicit **Allow one verified download**
+tick, removes only the named broken model file, and runs the normal verified
+provision path. It reuses healthy files and does not remove unrelated models.
+
+**Private lock for notes and chats.** Under Local storage and privacy you can
+set an optional password lock (`/api/lock/setup`, `/api/lock/unlock`,
+`/api/lock/lock`, `/api/lock/disable`, and `/api/lock/status`). It encrypts
+local notes, chat history, saved chat threads, drafts, undo state, trash, backup
+metadata, and the library note index at rest, cancels active chat replies when
+it locks, locks after the idle time you choose, can lock when the page closes,
+and requires your password again after the Command Center restarts. While
+locked, private routes return HTTP 423 until you unlock. There is **no
+password recovery**: if you forget the lock password, OffGrid cannot unlock
+those files. Search, export, and shared-chat writes stay blocked while locked.
+
+**Masked support bundle.** **Export masked support bundle**
+(`POST /api/support/bundle`) downloads one JSON file with model state, a quick
+model health summary, readiness, storage summary, backup schedule, field
+freshness, and lock status. The export does not hash the model file. Paths and
+secrets are masked, and note, chat, and manual text are not included. Review it
+before sharing.
+
 ## Follow-up reliability, privacy, and field tools
 
 This release adds a set of local Command Center follow-ups:
 
+- **Streaming chat, local sources, and saved answers.** `/api/model/chat/stream`
+  returns a job that the page polls, shows partial words, and cancels with the
+  existing Stop control. Matching notes, manuals, and field cards appear as
+  bounded local sources with open links and **Save answer as note**.
+- **Safety backup, schedule, and rotation.** Restore writes a pre-restore safety
+  backup first and aborts if it fails. Backup reminders and rotation keep only
+  `offgrid-backup-*.ocb` files and never store the password.
+- **Private lock.** Optional no-recovery password lock encrypts private notes
+  and chats at rest, with idle and page-close locking and HTTP 423 protection.
+- **Model health and repair.** `/api/model/health` names a bad engine or model
+  file, and `/api/model/repair` repairs only it after explicit download consent.
+- **Field freshness and one-click Field kit.** `/api/field-mode` reports review
+  age and stale warnings; `/api/field-mode/kit` builds a packet, optional
+  backup, and phone pairing code together.
+- **Masked support bundle.** `/api/support/bundle` exports masked status JSON
+  without note, chat, or manual text.
 - **Chat controls.** Stop a reply in the page, retry the last reply, or edit
 the last user message and ask again. Edited or retried threads are saved with
 `/api/chat/threads/replace`, and a memory meter shows saved messages and
@@ -542,7 +610,7 @@ overwriting newer text. Each successful update can be undone once with
   live in `offgrid/control_http.py`; `offgrid/control_center.py` stays the
   shared application layer. The page loads small local scripts in order
   (`control.js`, `control-chat.js`, `control-learn.js`, `control-field.js`, `control-hub.js`,
-  `control-security.js`, `control-library.js`, `control-coding.js`, and
+  `control-security.js`, `control-library.js`, `control-lock.js`, `control-coding.js`, and
   `control-init.js`).
 - **Real-browser check and CI.** `node scripts/control_browser_check.mjs` (with
   `scripts/control_browser_fixture.py` and its local fake chat provider) uses an

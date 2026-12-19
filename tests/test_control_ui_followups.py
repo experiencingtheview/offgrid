@@ -94,6 +94,36 @@ class ControlUiFollowupTests(unittest.TestCase):
             'id="backup-inspect"',
             'id="backup-preview"',
             'id="backup-result"',
+            'id="field-freshness"',
+            'id="field-kit-panel"',
+            'id="field-kit-build"',
+            'id="field-kit-backup-path"',
+            'id="field-kit-backup-passphrase"',
+            'id="field-kit-result"',
+            'id="model-health-check"',
+            'id="model-health-repair"',
+            'id="model-health-result"',
+            'id="backup-schedule-enabled"',
+            'id="backup-schedule-folder"',
+            'id="backup-schedule-interval"',
+            'id="backup-schedule-keep"',
+            'id="backup-schedule-save"',
+            'id="backup-schedule-run"',
+            'id="backup-schedule-list"',
+            'id="system-support-bundle"',
+            'id="lock-panel"',
+            'id="lock-form"',
+            'id="lock-password"',
+            'id="lock-confirm"',
+            'id="lock-current"',
+            'id="lock-idle"',
+            'id="lock-on-close"',
+            'id="lock-enable"',
+            'id="lock-now"',
+            'id="lock-disable"',
+            'id="lock-overlay"',
+            'id="lock-unlock-form"',
+            'id="lock-unlock-password"',
         )
         for marker in markers:
             with self.subTest(marker=marker):
@@ -128,6 +158,18 @@ class ControlUiFollowupTests(unittest.TestCase):
             "/api/field-mode",
             "/api/field-mode/speech",
             "/api/field-mode/voice",
+            "/api/field-mode/kit",
+            "/api/model/chat/stream",
+            "/api/model/health",
+            "/api/model/repair",
+            "/api/backup/schedule",
+            "/api/backup/schedule/run",
+            "/api/lock/status",
+            "/api/lock/setup",
+            "/api/lock/unlock",
+            "/api/lock/lock",
+            "/api/lock/disable",
+            "/api/support/bundle",
         )
         for endpoint in endpoints:
             with self.subTest(endpoint=endpoint):
@@ -240,9 +282,17 @@ class ControlUiFollowupTests(unittest.TestCase):
             "Preview restore",
             "Create backup",
             "Inspect backup",
+            "Model health and repair",
+            "Backup reminder and rotation",
+            "Export masked support bundle",
+            "Private notes and chat lock",
+            "There is no password recovery",
+            "One-click Field kit",
+            "Prepare field kit",
         ):
             with self.subTest(marker=marker):
                 self.assertIn(marker, self.index)
+        self.assertIn("Save answer as note", self.script)
         for marker in (
             "runModelProof",
             "previewFieldPack",
@@ -424,6 +474,21 @@ class ControlUiFollowupTests(unittest.TestCase):
             "renderModelHousekeeping",
             "removeModel",
             "renderBackupReminder",
+            "renderBackupSchedule",
+            "saveBackupSchedule",
+            "runScheduledBackup",
+            "renderModelHealth",
+            "repairModelHealth",
+            "exportSupportBundle",
+            "buildFieldKit",
+            "renderFieldKitResult",
+            "renderChatSources",
+            "openChatSource",
+            "saveChatAnswerAsNote",
+            "refreshLockStatus",
+            "renderLockStatus",
+            "showLockOverlay",
+            "lockOnPageHide",
         )
         for marker in script_markers:
             with self.subTest(script=marker):
@@ -464,6 +529,9 @@ class ControlUiFollowupTests(unittest.TestCase):
             ".diff-box",
             ".diff-add",
             ".diff-del",
+            ".chat-sources",
+            ".source-link",
+            ".chat-message.streaming",
             "@media print",
         ):
             with self.subTest(selector=selector):

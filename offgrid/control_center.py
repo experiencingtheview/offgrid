@@ -14,6 +14,7 @@ import copy
 import inspect
 import json
 import math
+import os
 import re
 import threading
 import time
@@ -37,6 +38,8 @@ from .command_backup import (
     verify_backup,
 )
 from .config import Config, load_config
+from .control_backup_schedule import BackupSchedule, ScheduleError
+from .control_citations import build_chat_sources, chat_source_context
 from .control_cleanup import (
     CleanupError,
     cleanup_old_trash,
@@ -44,9 +47,11 @@ from .control_cleanup import (
 )
 from .control_drafts import NoteStateError
 from .control_git import GitViewError, build_git_view
+from .control_lock import LockError, PrivateLock
 from .control_packets import PacketError, build_field_packet
 from .control_privacy import build_storage_report
 from .control_readiness import build_readiness_report
+from .control_support import build_support_bundle
 from .control_sections import (
     CodingError,
     ControlCoding,
@@ -73,6 +78,7 @@ from .field_mode import (
     checklist_speech_segments,
     emergency_cards,
     field_checklists,
+    field_content_freshness,
     field_mode_overview,
     heavy_job_decision,
     match_voice_command,
@@ -786,6 +792,15 @@ class ControlCenterApp:
         self._chat_cancel_lock = threading.Lock()
         self._chat_cancel_events: Dict[str, threading.Event] = {}
         self._trash_instance: Optional[ControlTrash] = None
+        self._backup_schedule_instance: Optional[BackupSchedule] = None
+        self.private_lock = PrivateLock(
+            self.root,
+            library_root=getattr(self.library, "library_root", None),
+            clock=self.clock,
+            on_lock=self._cancel_active_chat_jobs,
+        )
+        self._stream_jobs_lock = threading.Lock()
+        self._stream_jobs: Dict[str, Dict[str, Any]] = {}
 
     # ------------------------------------------------------------------
     # helpers
@@ -795,7 +810,7 @@ class ControlCenterApp:
         return int(code), {"ok": False, "error": _safe_message(message), "code": int(code)}
 
     def _map_exception(self, exc: BaseException) -> Tuple[int, Dict[str, Any]]:
-        if isinstance(exc, RequestError):
+        if isinstance(exc, (RequestError, ScheduleError, LockError)):
             return self._error(400, exc)
         if isinstance(exc, SystemProfileError):
             message = str(exc)
@@ -1303,6 +1318,10 @@ class ControlCenterApp:
         out = copy.deepcopy(overview) if isinstance(overview, dict) else {}
         out["ok"] = True
         out["power"] = self._power_decision()
+        try:
+            out["freshness"] = field_content_freshness(self.clock)
+        except Exception:  # noqa: BLE001 - overview freshness is optional metadata
+            pass
         # Full card and checklist text lets the page show help even when no
         # local speech engine is installed.  Speech is only for reading aloud.
         try:
@@ -1596,24 +1615,27 @@ class ControlCenterApp:
     def _record_backup_meta(
         self, created: Path, snapshot: Optional[Mapping[str, Any]] = None
     ) -> None:
-        path = self._backup_meta_path()
-        try:
-            for guard in (self.root / ".offgrid", path.parent):
-                if is_link_like(guard) or (guard.exists() and not guard.is_dir()):
-                    return
-            ensure_private_dir(path.parent)
-            payload: Dict[str, Any] = {
-                "last_backup_at": self._chat_timestamp(),
-                "last_backup_name": str(created.name or "backup")[:160],
-            }
-            if isinstance(snapshot, Mapping):
-                normalized = snapshot_metadata(snapshot)
-                if normalized:
-                    payload["snapshot"] = normalized
-            write_private_text(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
-            harden_file(path)
-        except Exception:  # noqa: BLE001 - backup status is a convenience only
-            pass
+        with self.private_lock.guard():
+            if self.private_lock.is_locked():
+                return
+            path = self._backup_meta_path()
+            try:
+                for guard in (self.root / ".offgrid", path.parent):
+                    if is_link_like(guard) or (guard.exists() and not guard.is_dir()):
+                        return
+                ensure_private_dir(path.parent)
+                payload: Dict[str, Any] = {
+                    "last_backup_at": self._chat_timestamp(),
+                    "last_backup_name": str(created.name or "backup")[:160],
+                }
+                if isinstance(snapshot, Mapping):
+                    normalized = snapshot_metadata(snapshot)
+                    if normalized:
+                        payload["snapshot"] = normalized
+                write_private_text(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+                harden_file(path)
+            except Exception:  # noqa: BLE001 - backup status is a convenience only
+                pass
 
     def _system_housekeeping(self) -> Dict[str, Any]:
         models: List[Dict[str, Any]] = []
@@ -1909,6 +1931,94 @@ class ControlCenterApp:
         }
 
     # ------------------------------------------------------------------
+    # request lock hook and shared helper owners
+    # ------------------------------------------------------------------
+    _LOCKED_GET_PATHS = frozenset(
+        {
+            "/api/chat/history",
+            "/api/chat/threads",
+            "/api/library",
+            "/api/library/manuals/read",
+            "/api/library/notes/drafts",
+            "/api/library/notes/undo",
+            "/api/trash",
+            "/api/trash/preview",
+            "/api/search",
+            "/api/learning/export",
+            "/api/model/chat/stream",
+            "/api/backup/status",
+        }
+    )
+    _LOCKED_POST_PATHS = frozenset(
+        {
+            "/api/model/chat",
+            "/api/model/chat/stream",
+            "/api/chat/clear",
+            "/api/chat/threads/new",
+            "/api/chat/threads/select",
+            "/api/chat/threads/rename",
+            "/api/chat/threads/delete",
+            "/api/chat/threads/replace",
+            "/api/trash/restore",
+            "/api/trash/delete",
+            "/api/trash/clear",
+            "/api/library/import",
+            "/api/library/search",
+            "/api/library/read",
+            "/api/library/save",
+            "/api/library/manuals/search",
+            "/api/library/manuals/remove",
+            "/api/library/manuals/import-batch",
+            "/api/library/notes/read",
+            "/api/library/notes/update",
+            "/api/library/notes/delete",
+            "/api/library/notes/undo",
+            "/api/library/notes/drafts",
+            "/api/library/notes/drafts/delete",
+            "/api/backup/restore",
+            "/api/learning/delete",
+        }
+    )
+
+    @staticmethod
+    def _locked_error() -> Tuple[int, Dict[str, Any]]:
+        return 423, {
+            "ok": False,
+            "error": "Private notes and chats are locked. Unlock with your password to continue.",
+            "code": 423,
+            "locked": True,
+        }
+
+    def _check_lock_gate(self, route: str, method: str) -> Optional[Tuple[int, Dict[str, Any]]]:
+        try:
+            self.private_lock.maybe_auto_lock()
+            # Status polls and lock actions must not count as user activity, or
+            # polling would keep resetting the idle timer.
+            if not (method == "GET" and route == "/api/lock/status"):
+                self.private_lock.touch()
+        except Exception:  # noqa: BLE001 - keep the app usable if the lock file is bad
+            pass
+        protected = (
+            route in self._LOCKED_GET_PATHS if method == "GET" else route in self._LOCKED_POST_PATHS
+        )
+        if protected and self.private_lock.is_locked():
+            return self._locked_error()
+        return None
+
+    def _cancel_active_chat_jobs(self) -> None:
+        with self._chat_cancel_lock:
+            for event in self._chat_cancel_events.values():
+                try:
+                    event.set()
+                except Exception:  # noqa: BLE001 - best effort channel wake
+                    pass
+
+    def _backup_schedule(self) -> BackupSchedule:
+        if self._backup_schedule_instance is None:
+            self._backup_schedule_instance = BackupSchedule(self.root, clock=self.clock)
+        return self._backup_schedule_instance
+
+    # ------------------------------------------------------------------
     # GET routing
     # ------------------------------------------------------------------
     def handle_get(self, path: str, query: Optional[str] = None) -> Tuple[int, Dict[str, Any]]:
@@ -1918,6 +2028,9 @@ class ControlCenterApp:
             query = split.query
         if route != "/health" and route not in ALLOWED_GET_PATHS:
             return self._error(404, "not found")
+        lock_denied = self._check_lock_gate(route, "GET")
+        if lock_denied is not None:
+            return lock_denied
         try:
             if route == "/health":
                 return 200, {
@@ -2018,6 +2131,18 @@ class ControlCenterApp:
                 return 200, build_storage_report(self, clock=self.clock)
             if route == "/api/backup/status":
                 return 200, self._backup_status_payload()
+            if route == "/api/backup/schedule":
+                return 200, self._backup_schedule().status()
+            if route == "/api/lock/status":
+                try:
+                    self.private_lock.maybe_auto_lock()
+                except Exception:  # noqa: BLE001 - status stays available
+                    pass
+                return 200, self.private_lock.status()
+            if route == "/api/model/health":
+                return 200, self._model_health_payload()
+            if route == "/api/model/chat/stream":
+                return self._get_model_chat_stream(query)
             if route == "/api/hub":
                 overview = self.hub.overview()
                 if not isinstance(overview, dict):
@@ -2210,6 +2335,9 @@ class ControlCenterApp:
             return self._error(404, "not found")
         if not isinstance(body, Mapping):
             return self._error(400, "request body must be a JSON object")
+        lock_denied = self._check_lock_gate(route, "POST")
+        if lock_denied is not None:
+            return lock_denied
         payload = dict(body)
         handler = {
             "/api/onboarding": self._post_onboarding,
@@ -2221,7 +2349,9 @@ class ControlCenterApp:
             "/api/model/start": self._post_model_start,
             "/api/model/stop": self._post_model_stop,
             "/api/model/chat": self._post_model_chat,
+            "/api/model/chat/stream": self._post_model_chat_stream,
             "/api/model/chat/cancel": self._post_model_chat_cancel,
+            "/api/model/repair": self._post_model_repair,
             "/api/model/proof": self._post_model_proof,
             "/api/model/peer-settings": self._post_model_peer_settings,
             "/api/model/remove": self._post_model_remove,
@@ -2294,15 +2424,30 @@ class ControlCenterApp:
             "/api/backup/inspect": self._post_backup_inspect,
             "/api/backup/preview": self._post_backup_preview,
             "/api/backup/restore": self._post_backup_restore,
+            "/api/backup/schedule": self._post_backup_schedule,
+            "/api/backup/schedule/run": self._post_backup_schedule_run,
+            "/api/lock/setup": self._post_lock_setup,
+            "/api/lock/unlock": self._post_lock_unlock,
+            "/api/lock/lock": self._post_lock_lock,
+            "/api/lock/disable": self._post_lock_disable,
+            "/api/support/bundle": self._post_support_bundle,
             "/api/field-mode/speech": self._post_field_mode_speech,
             "/api/field-mode/voice": self._post_field_mode_voice,
             "/api/field-mode/packet": self._post_field_mode_packet,
+            "/api/field-mode/kit": self._post_field_mode_kit,
             "/api/hub/pair": self._post_hub_pair,
             "/api/hub/revoke": self._post_hub_revoke,
             "/api/hub/revoke-all": self._post_hub_revoke_all,
             "/api/hub/fleet-wake": self._post_hub_wake,
         }[route]
+        protected = route in self._LOCKED_POST_PATHS
+        long_chat = route in ("/api/model/chat", "/api/model/chat/stream")
         try:
+            if protected and not long_chat:
+                with self.private_lock.guard():
+                    if self.private_lock.is_locked():
+                        return self._locked_error()
+                    return handler(payload)
             return handler(payload)
         except BaseException as exc:  # noqa: BLE001 - converted to safe JSON errors
             if isinstance(exc, (KeyboardInterrupt, SystemExit)):
@@ -2809,6 +2954,8 @@ class ControlCenterApp:
         return {"version": CHAT_HISTORY_VERSION, "active_id": active_id, "threads": threads}
 
     def _save_chat_state(self, state: Dict[str, Any]) -> None:
+        if self.private_lock.is_locked():
+            raise RequestError("private notes and chats are locked")
         if self._chat_history_unsafe():
             raise RequestError("the chat history file must be a regular local file")
         threads: List[Dict[str, Any]] = []
@@ -2859,24 +3006,27 @@ class ControlCenterApp:
         )
         if not user or not assistant:
             return
-        with self._chat_history_lock:
-            if (
-                expected_generation is not None
-                and expected_generation != self._chat_history_generation
-            ):
+        with self.private_lock.guard():
+            if self.private_lock.is_locked():
                 return
-            state = self._chat_history_state()
-            active_id = str(state.get("active_id") or "")
-            thread = next((t for t in state.get("threads") or [] if str(t.get("id")) == active_id), None)
-            if thread is None:
-                thread = self._new_chat_thread()
-                state["threads"].append(thread)
-                state["active_id"] = thread["id"]
-            thread["messages"] = self._clean_chat_history(list(thread.get("messages") or []) + [user, assistant])
-            thread["updated_at"] = stamp
-            if thread.get("title") in ("", "New chat"):
-                thread["title"] = self._clean_chat_thread_title(user["content"], "Saved chat")
-            self._save_chat_state(state)
+            with self._chat_history_lock:
+                if (
+                    expected_generation is not None
+                    and expected_generation != self._chat_history_generation
+                ):
+                    return
+                state = self._chat_history_state()
+                active_id = str(state.get("active_id") or "")
+                thread = next((t for t in state.get("threads") or [] if str(t.get("id")) == active_id), None)
+                if thread is None:
+                    thread = self._new_chat_thread()
+                    state["threads"].append(thread)
+                    state["active_id"] = thread["id"]
+                thread["messages"] = self._clean_chat_history(list(thread.get("messages") or []) + [user, assistant])
+                thread["updated_at"] = stamp
+                if thread.get("title") in ("", "New chat"):
+                    thread["title"] = self._clean_chat_thread_title(user["content"], "Saved chat")
+                self._save_chat_state(state)
 
     def _chat_threads_summary(self, state: Mapping[str, Any]) -> List[Dict[str, Any]]:
         summaries: List[Dict[str, Any]] = []
@@ -3427,11 +3577,240 @@ class ControlCenterApp:
             "active": event is not None,
         }
 
+    def _chat_sources_for(self, messages: Sequence[Message]) -> List[Dict[str, Any]]:
+        last_user = next(
+            (
+                item.content
+                for item in reversed(messages)
+                if isinstance(item, Message) and item.role == "user"
+            ),
+            "",
+        )
+        if not last_user:
+            return []
+        try:
+            return build_chat_sources(self, last_user)
+        except Exception:  # noqa: BLE001 - citations are optional
+            return []
+
+    def _stream_job_snapshot(self, request_id: str) -> Optional[Dict[str, Any]]:
+        with self._stream_jobs_lock:
+            job = self._stream_jobs.get(request_id)
+            if not isinstance(job, dict):
+                return None
+            snapshot = copy.deepcopy(job)
+        snapshot["ok"] = True
+        snapshot["request_id"] = request_id
+        snapshot.pop("updated_epoch", None)
+        return snapshot
+
+    def _post_model_chat_stream(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        messages = self._messages_from_chat_body(body)
+        if not any(isinstance(item, Message) and item.role == "system" for item in messages):
+            messages = [self._personality_system_message()] + messages
+        sources = self._chat_sources_for(messages)
+        if sources:
+            insert_at = 0
+            while insert_at < len(messages) and messages[insert_at].role == "system":
+                insert_at += 1
+            messages = (
+                list(messages[:insert_at])
+                + [Message(role="system", content=chat_source_context(sources))]
+                + list(messages[insert_at:])
+            )
+        paused = self._check_heavy_job()
+        if paused:
+            return paused
+        with self._chat_history_lock:
+            history_generation = self._chat_history_generation
+        raw_request_id = body.get("request_id")
+        request_id = (
+            self._clean_chat_request_id(raw_request_id)
+            if raw_request_id is not None
+            else "chat-" + uuid.uuid4().hex
+        )
+        cancel_event = threading.Event()
+        now = time.time()
+        job: Dict[str, Any] = {
+            "request_id": request_id,
+            "status": "running",
+            "done": False,
+            "cancelled": False,
+            "error": "",
+            "content": "",
+            "revision": 0,
+            "sources": copy.deepcopy(sources),
+            "created_at": self._chat_timestamp(),
+            "updated_at": self._chat_timestamp(),
+            "updated_epoch": now,
+        }
+        with self._stream_jobs_lock:
+            existing = self._stream_jobs.get(request_id)
+            if isinstance(existing, dict) and existing.get("status") == "running":
+                raise RequestError("request_id is already running")
+            completed = [
+                key
+                for key, item in self._stream_jobs.items()
+                if isinstance(item, dict) and item.get("done")
+            ]
+            if len(completed) > 30:
+                completed.sort(key=lambda key: float(self._stream_jobs[key].get("updated_epoch") or 0))
+                for key in completed[: len(completed) - 30]:
+                    self._stream_jobs.pop(key, None)
+            self._stream_jobs[request_id] = job
+        with self._chat_cancel_lock:
+            self._chat_cancel_events[request_id] = cancel_event
+
+        def update_job(**fields: Any) -> None:
+            with self._stream_jobs_lock:
+                job.update(fields)
+                job["updated_at"] = self._chat_timestamp()
+                job["updated_epoch"] = time.time()
+
+        def worker_run() -> None:
+            provider: Any = None
+            try:
+                if cancel_event.is_set():
+                    raise RuntimeError("chat request was cancelled")
+                try:
+                    provider = self._prepare_chat_provider()
+                except EmbeddedRuntimeError as exc:
+                    update_job(status="error", done=True, error=_safe_message(exc))
+                    return
+                if cancel_event.is_set():
+                    raise RuntimeError("chat request was cancelled")
+
+                def stream_callback(chunk: Any) -> None:
+                    if not isinstance(chunk, str) or not chunk:
+                        return
+                    with self._stream_jobs_lock:
+                        if cancel_event.is_set():
+                            raise RuntimeError("chat request was cancelled")
+                        job["content"] = str(job.get("content") or "") + chunk
+                        job["revision"] = int(job.get("revision") or 0) + 1
+                        job["updated_at"] = self._chat_timestamp()
+                        job["updated_epoch"] = time.time()
+
+                result = _call_provider_chat(
+                    provider,
+                    messages,
+                    max_tokens=1024,
+                    cancel_event=cancel_event,
+                    stream_callback=stream_callback,
+                )
+                if cancel_event.is_set():
+                    raise RuntimeError("chat request was cancelled")
+                text = _extract_reply_text(result).strip()
+                with self._stream_jobs_lock:
+                    partial = str(job.get("content") or "").strip()
+                final_text = text or partial
+                if final_text != partial:
+                    update_job(content=final_text)
+                last_user = next(
+                    (
+                        item.content
+                        for item in reversed(messages)
+                        if isinstance(item, Message) and item.role == "user"
+                    ),
+                    "",
+                )
+                try:
+                    if body.get("save_history") is True and last_user and final_text:
+                        self._append_chat_history(
+                            last_user, final_text, expected_generation=history_generation
+                        )
+                except Exception:  # noqa: BLE001 - chat still works if history cannot be saved
+                    pass
+                routing = self._remember_chat_source(provider)
+                fields: Dict[str, Any] = {
+                    "status": "done",
+                    "done": True,
+                    "content": final_text,
+                    "sources": copy.deepcopy(sources),
+                    "runtime": self._runtime_status_safe(),
+                }
+                if routing:
+                    fields["routing"] = routing
+                if isinstance(self._last_chat_source, Mapping):
+                    fields["source"] = copy.deepcopy(self._last_chat_source)
+                try:
+                    with self._chat_history_lock:
+                        fields["memory"] = self._chat_memory_from_state(self._chat_history_state())
+                except Exception:  # noqa: BLE001 - memory stats are optional
+                    pass
+                personality = self._learning_personality()
+                if personality:
+                    def _safe_count(key: str) -> int:
+                        try:
+                            return max(0, int(personality.get(key) or 0))
+                        except (TypeError, ValueError):
+                            return 0
+
+                    fields["personality"] = {
+                        "name": personality.get("name") or "OffGrid Guide",
+                        "voice": personality.get("voice") or "",
+                        "style": personality.get("style") or "mixed",
+                        "experience": personality.get("experience") or "beginner",
+                        "preferred_games": list(personality.get("preferred_games") or []),
+                        "traits": list(personality.get("traits") or []),
+                        "correct_games": _safe_count("correct_games"),
+                        "wrong_games": _safe_count("wrong_games"),
+                    }
+                update_job(**fields)
+            except BaseException as exc:  # noqa: BLE001 - job errors go to the poll response
+                if cancel_event.is_set() or "cancelled" in str(exc).lower():
+                    update_job(status="cancelled", done=True, cancelled=True, error="")
+                else:
+                    message = _safe_message(exc) or "the local model could not answer"
+                    update_job(status="error", done=True, error=message)
+            finally:
+                with self._chat_cancel_lock:
+                    if self._chat_cancel_events.get(request_id) is cancel_event:
+                        self._chat_cancel_events.pop(request_id, None)
+                with self._stream_jobs_lock:
+                    job["updated_at"] = self._chat_timestamp()
+                    job["updated_epoch"] = time.time()
+
+        worker = threading.Thread(
+            target=worker_run, name="offgrid-control-chat-stream", daemon=True
+        )
+        worker.start()
+        out = self._stream_job_snapshot(request_id) or {
+            "ok": True,
+            "request_id": request_id,
+            "status": "running",
+            "done": False,
+            "content": "",
+            "sources": copy.deepcopy(sources),
+        }
+        return 200, out
+
+    def _get_model_chat_stream(self, query: Optional[str]) -> Tuple[int, Dict[str, Any]]:
+        params = _single_query_params(query)
+        unknown = sorted(set(params) - {"request_id"})
+        if unknown:
+            raise RequestError("unknown chat stream query: " + ", ".join(unknown))
+        request_id = self._clean_chat_request_id(params.get("request_id"))
+        snapshot = self._stream_job_snapshot(request_id)
+        if snapshot is None:
+            return self._error(404, "no chat stream with that request id")
+        return 200, snapshot
+
     def _post_model_chat(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
         messages = self._messages_from_chat_body(body)
         # Chat always speaks in the guide voice shaped by learning goals and games.
         if not any(isinstance(item, Message) and item.role == "system" for item in messages):
             messages = [self._personality_system_message()] + messages
+        sources = self._chat_sources_for(messages)
+        if sources:
+            insert_at = 0
+            while insert_at < len(messages) and messages[insert_at].role == "system":
+                insert_at += 1
+            messages = (
+                list(messages[:insert_at])
+                + [Message(role="system", content=chat_source_context(sources))]
+                + list(messages[insert_at:])
+            )
         paused = self._check_heavy_job()
         if paused:
             return paused
@@ -3512,6 +3891,8 @@ class ControlCenterApp:
             pass
         routing = self._remember_chat_source(provider)
         response: Dict[str, Any] = {"ok": True, "content": text}
+        if sources:
+            response["sources"] = copy.deepcopy(sources)
         if routing:
             response["routing"] = routing
         if isinstance(self._last_chat_source, Mapping):
@@ -3541,6 +3922,70 @@ class ControlCenterApp:
                 "wrong_games": _safe_count("wrong_games"),
             }
         return 200, response
+
+    def _model_health_payload(self) -> Dict[str, Any]:
+        inspector = getattr(self.runtime, "inspect_health", None)
+        if not callable(inspector):
+            return {
+                "ok": True,
+                "healthy": None,
+                "supported": False,
+                "issues": [],
+                "message": "Model health inspection is not available for this runtime.",
+            }
+        try:
+            report = inspector()
+            out = copy.deepcopy(report) if isinstance(report, Mapping) else {}
+        except Exception as exc:  # noqa: BLE001 - keep the health panel usable
+            return {
+                "ok": False,
+                "healthy": False,
+                "error": _safe_message(exc) or "model health could not be checked",
+                "issues": [],
+            }
+        out.setdefault("ok", True)
+        out.setdefault("healthy", False)
+        out.setdefault("issues", [])
+        out["supported"] = True
+        out["repair_available"] = True
+        return out
+
+    def _post_model_repair(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"allow_download", "model_key"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown model repair field: " + ", ".join(unknown))
+        allow_download = body.get("allow_download", False)
+        if not isinstance(allow_download, bool):
+            raise RequestError("allow_download must be true or false")
+        if allow_download is not True:
+            raise RequestError(
+                "allow_download=true is required to repair the engine or model file"
+            )
+        raw_key = body.get("model_key")
+        model_key = ""
+        if raw_key is not None:
+            if not isinstance(raw_key, str) or len(raw_key.strip()) > 64:
+                raise RequestError("model_key must be short text")
+            model_key = raw_key.strip().lower()
+        repaired = getattr(self.runtime, "repair_health", None)
+        if not callable(repaired):
+            return self._error(503, "model repair is not available for this runtime")
+        paused = self._check_heavy_job()
+        if paused:
+            return paused
+        try:
+            result = repaired(model_key=model_key, allow_download=True)
+        except EmbeddedRuntimeError as exc:
+            message = _safe_message(exc)
+            lowered = message.lower()
+            if "permission" in lowered or "unknown local model" in lowered or "does not fit" in lowered:
+                return self._error(400, message)
+            return self._error(503, message)
+        out = copy.deepcopy(result) if isinstance(result, Mapping) else {}
+        out.setdefault("ok", True)
+        out["runtime"] = self._runtime_status_safe()
+        return 200, out
 
     def _post_model_proof(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
         allowed = {"allow_download", "model_key"}
@@ -5136,6 +5581,23 @@ class ControlCenterApp:
         except Exception:  # noqa: BLE001 - backup status is a convenience only
             snapshot = None
         self._record_backup_meta(Path(created), snapshot)
+        try:
+            schedule = self._backup_schedule()
+            schedule.note_backup(Path(created))
+            status = schedule.status()
+            folder_text = str(status.get("folder") or "")
+            if folder_text:
+                folder = Path(folder_text).expanduser()
+                try:
+                    same = os.path.normcase(str(Path(created).parent.resolve())) == os.path.normcase(
+                        str(folder.resolve())
+                    )
+                except OSError:
+                    same = False
+                if same:
+                    schedule.rotate()
+        except Exception:  # noqa: BLE001 - rotation is best effort
+            pass
         out: Dict[str, Any] = {"ok": True, "path": str(created), "bytes": int(size)}
         if snapshot is not None:
             out["snapshot"] = {
@@ -5205,6 +5667,34 @@ class ControlCenterApp:
             raise RequestError("replace must be true or false")
         if body.get("confirm") is not True:
             raise RequestError("confirm=true is required to restore a backup")
+        safety_backup = ""
+        try:
+            current_snapshot = self._backup_snapshot()
+        except Exception as exc:  # noqa: BLE001 - abort if we cannot check what to protect
+            return self._error(
+                409,
+                "Safety backup could not be checked; the backup was not restored: "
+                + _safe_message(exc),
+            )
+        if isinstance(current_snapshot, Mapping) and int(current_snapshot.get("files") or 0) > 0:
+            try:
+                safety_dir = self.root / ".offgrid" / "command-center" / "backups"
+                ensure_private_dir(safety_dir)
+                stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime(self.clock()))
+                safety_target = safety_dir / f"pre-restore-{stamp}.ocb"
+                suffix = 1
+                while safety_target.exists():
+                    safety_target = safety_dir / f"pre-restore-{stamp}-{suffix}.ocb"
+                    suffix += 1
+                created_safety = create_command_backup(
+                    self.root, safety_target, passphrase, overwrite=False
+                )
+                safety_backup = str(created_safety)
+            except Exception as exc:  # noqa: BLE001 - abort restore if safety backup fails
+                return self._error(
+                    409,
+                    "Safety backup failed; the backup was not restored: " + _safe_message(exc),
+                )
         result = restore_command_backup(
             Path(path),
             self.root,
@@ -5223,10 +5713,88 @@ class ControlCenterApp:
             self.learning.profile()
         except Exception:  # noqa: BLE001
             pass
-        return 200, {
+        response: Dict[str, Any] = {
             "ok": True,
             "restore": copy.deepcopy(result) if isinstance(result, dict) else result,
         }
+        if safety_backup:
+            response["safety_backup"] = safety_backup
+        return 200, response
+
+    def _post_backup_schedule(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"enabled", "folder", "interval_days", "keep_last"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown backup schedule field: " + ", ".join(unknown))
+        return 200, self._backup_schedule().configure(dict(body))
+
+    def _post_backup_schedule_run(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"passphrase"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown backup schedule run field: " + ", ".join(unknown))
+        passphrase = self._backup_passphrase(body)
+        result = self._backup_schedule().run(
+            passphrase,
+            lambda path, phrase, overwrite=False: create_command_backup(
+                self.root, path, phrase, overwrite=overwrite
+            ),
+        )
+        try:
+            created = Path(str(result.get("path") or ""))
+            snapshot = self._backup_snapshot()
+            self._record_backup_meta(created, snapshot)
+            result["snapshot"] = {
+                "digest": str(snapshot.get("digest") or ""),
+                "files": int(snapshot.get("files") or 0),
+                "bytes": int(snapshot.get("bytes") or 0),
+            }
+        except Exception:  # noqa: BLE001 - the backup itself already succeeded
+            pass
+        return 200, copy.deepcopy(result) if isinstance(result, Mapping) else {"ok": True}
+
+    # -- private lock and support bundle ---------------------------------
+    def _post_lock_setup(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {
+            "password",
+            "confirm_password",
+            "idle_minutes",
+            "lock_on_close",
+            "current_password",
+        }
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown lock setup field: " + ", ".join(unknown))
+        status = self.private_lock.setup(
+            body.get("password"),
+            confirm_password=body.get("confirm_password"),
+            idle_minutes=body.get("idle_minutes", 15),
+            lock_on_close=body.get("lock_on_close", True),
+            current_password=body.get("current_password", ""),
+        )
+        return 200, status
+
+    def _post_lock_unlock(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        if set(body) != {"password"}:
+            raise RequestError("password is required")
+        return 200, self.private_lock.unlock(body.get("password"))
+
+    def _post_lock_lock(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"password"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown lock field: " + ", ".join(unknown))
+        return 200, self.private_lock.lock(body.get("password", ""))
+
+    def _post_lock_disable(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        if set(body) != {"password"}:
+            raise RequestError("password is required")
+        return 200, self.private_lock.disable(body.get("password"))
+
+    def _post_support_bundle(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        if body:
+            raise RequestError("the support bundle endpoint takes an empty object")
+        return 200, build_support_bundle(self, clock=self.clock)
 
     # -- field mode ------------------------------------------------------
     def _post_field_mode_packet(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
@@ -5234,6 +5802,116 @@ class ControlCenterApp:
         out = copy.deepcopy(result) if isinstance(result, Mapping) else {}
         out.setdefault("ok", True)
         return 200, out
+
+    def _post_field_mode_kit(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {
+            "title",
+            "cards",
+            "checklists",
+            "note_paths",
+            "manual_ids",
+            "manual_lines",
+            "backup_path",
+            "backup_passphrase",
+            "overwrite",
+            "pair",
+            "pair_label",
+        }
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError(
+                "unknown field kit field: " + ", ".join(str(item) for item in unknown)
+            )
+        packet_body = {
+            key: body[key]
+            for key in (
+                "title",
+                "cards",
+                "checklists",
+                "note_paths",
+                "manual_ids",
+                "manual_lines",
+            )
+            if key in body
+        }
+        # Validate every optional field before the packet, backup, or pairing
+        # code changes anything on disk.
+        overwrite = body.get("overwrite", False)
+        if not isinstance(overwrite, bool):
+            raise RequestError("overwrite must be true or false")
+        raw_path = body.get("backup_path")
+        raw_passphrase = body.get("backup_passphrase")
+        if bool(raw_path) != bool(raw_passphrase):
+            raise RequestError(
+                "backup_path and backup_passphrase are required together"
+            )
+        backup_path = ""
+        backup_passphrase = ""
+        if raw_path and raw_passphrase:
+            backup_path = _local_path(raw_path, "backup_path")
+            backup_passphrase = self._backup_passphrase({"passphrase": raw_passphrase})
+        pair = body.get("pair", True)
+        if not isinstance(pair, bool):
+            raise RequestError("pair must be true or false")
+        pair_label = "Field phone"
+        if pair:
+            raw_label = body.get("pair_label", "Field phone")
+            if not isinstance(raw_label, str) or len(raw_label.strip()) > 80:
+                raise RequestError("pair_label must be short text")
+            pair_label = raw_label.strip() or "Field phone"
+        packet = build_field_packet(self, packet_body, clock=self.clock)
+        warnings: List[str] = []
+        backup: Dict[str, Any] = {"skipped": True, "reason": "No backup path or password was given."}
+        if backup_path and backup_passphrase:
+            try:
+                created = create_command_backup(
+                    self.root, Path(backup_path), backup_passphrase, overwrite=overwrite
+                )
+                try:
+                    size = Path(created).stat().st_size
+                except OSError:
+                    size = 0
+                backup = {"ok": True, "path": str(created), "bytes": int(size)}
+                try:
+                    snapshot = self._backup_snapshot()
+                    self._record_backup_meta(Path(created), snapshot)
+                    schedule = self._backup_schedule()
+                    schedule.note_backup(Path(created))
+                    status = schedule.status()
+                    folder_text = str(status.get("folder") or "")
+                    if folder_text:
+                        folder = Path(folder_text).expanduser()
+                        try:
+                            same = os.path.normcase(
+                                str(Path(created).parent.resolve())
+                            ) == os.path.normcase(str(folder.resolve()))
+                        except OSError:
+                            same = False
+                        if same:
+                            schedule.rotate()
+                except Exception:  # noqa: BLE001 - backup status is best effort
+                    pass
+            except Exception as exc:  # noqa: BLE001 - keep the packet ready
+                message = _safe_message(exc) or "the backup could not be created"
+                backup = {"ok": False, "error": message}
+                warnings.append("Backup failed: " + message)
+        pairing: Dict[str, Any] = {"skipped": True}
+        if pair:
+            try:
+                result = self.hub.create_pair_code(pair_label)
+                pairing = copy.deepcopy(result) if isinstance(result, Mapping) else {"ok": True}
+                pairing.setdefault("ok", True)
+            except Exception as exc:  # noqa: BLE001 - keep the packet ready
+                message = _safe_message(exc) or "a pairing code could not be created"
+                pairing = {"ok": False, "error": message}
+                warnings.append("Phone pairing failed: " + message)
+        return 200, {
+            "ok": True,
+            "packet": copy.deepcopy(packet),
+            "backup": backup,
+            "pairing": pairing,
+            "warnings": warnings,
+        }
 
     def _post_field_mode_speech(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
         allowed = {"card_id", "checklist_id", "text"}

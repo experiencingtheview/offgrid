@@ -192,7 +192,12 @@ update notice. Automated tests use fakes for these features; run
 `python3 scripts/control_followups_smoke.py` for an offline API smoke check,
 `node scripts/control_browser_check.mjs` with Edge or Chrome for a real-browser
 check, run `offgrid model-proof` on each real computer, and follow
-`docs/PHONE_FIELD_CHECKLIST.md` on a real iPhone and Android phone.
+`docs/PHONE_FIELD_CHECKLIST.md` on a real iPhone and Android phone. The latest
+follow-ups add streamed local chat replies with partial words and Stop, local
+source citations with Save answer as note, a pre-restore safety backup,
+backup reminder and rotation settings, an optional no-recovery private lock
+for notes and chats, field freshness warnings, a one-click Field kit, model
+health inspection and named-file repair, and a masked support bundle export.
 
 ```console
 offgrid model-proof [--model KEY] [--allow-download]

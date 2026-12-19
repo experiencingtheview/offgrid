@@ -219,6 +219,7 @@
         showBanner(friendlyApiError(error, "Refresh failed."), true);
       }
     });
+    bindLock();
     bindHome();
     bindOnboarding();
     bindSystem();
@@ -273,7 +274,7 @@
     const initial = viewFromHash();
     if (initial) state.activeView = initial;
     bindGlobal();
-    loadInitial();
+    refreshLockStatus().catch(() => {}).finally(() => loadInitial());
   };
 
   if (document.readyState === "loading") {

@@ -120,6 +120,10 @@
     securityData: null,
     systemHousekeeping: {},
     backupStatus: null,
+    backupSchedule: null,
+    modelHealth: null,
+    lock: null,
+    chatStopRequested: false,
     codingGit: null,
     modelJobTimer: null,
     lessonStartController: null,
@@ -330,6 +334,12 @@
       cleanup();
     }
     if (!response.ok) {
+      if (response.status === 423 && data && data.locked) {
+        try {
+          if (typeof refreshLockStatus === "function") refreshLockStatus().catch(() => {});
+          if (typeof showLockOverlay === "function") showLockOverlay();
+        } catch (ignored) { /* the lock overlay is optional here */ }
+      }
       const retryHeader = response.headers.get("Retry-After");
       let retry = Number(retryHeader);
       if (!Number.isFinite(retry)) retry = 0;
@@ -1596,6 +1606,9 @@
     } catch (ignored) {
       setText("backup-status-line", "Backup change tracking could not load.");
     }
+    loadBackupSchedule().catch(() => {});
+    if (state.modelHealth) renderModelHealth(state.modelHealth);
+    else setText("model-health-note", "Choose Check model health to inspect the local engine and model files.");
     const profile = data.profile || state.profile || {};
     const measured = data.measured || (profile && profile.measured) || state.measured || {};
     const limits = data.limits || profile.limits || defaultLimits(measured, [], profile);
@@ -2441,6 +2454,186 @@
     }
   };
 
+  const renderBackupSchedule = (data) => {
+    const info = data && typeof data === "object" ? data : {};
+    state.backupSchedule = info;
+    setText("backup-schedule-line", String(info.message || "Backup reminders are off."));
+    const enabled = byId("backup-schedule-enabled");
+    if (enabled) enabled.checked = Boolean(info.enabled);
+    const folder = byId("backup-schedule-folder");
+    if (folder) folder.value = String(info.folder || "");
+    const interval = byId("backup-schedule-interval");
+    if (interval) interval.value = String(info.interval_days || 7);
+    const keep = byId("backup-schedule-keep");
+    if (keep) keep.value = String(info.keep_last || 3);
+    const box = byId("backup-schedule-list");
+    if (box) {
+      clearNode(box);
+      const rows = Array.isArray(info.backups) ? info.backups : [];
+      if (!rows.length) {
+        box.appendChild(make("p", { className: "empty-note", text: String(info.password_note || "No scheduled backups are in this folder yet.") }));
+      } else {
+        rows.forEach((row) => {
+          const name = String(row.name || row.path || "Backup");
+          const detail = [formatBytes(row.bytes), row.modified_at ? formatTime(row.modified_at) : ""].filter(Boolean).join(" · ");
+          box.appendChild(make("div", { className: "list-item" }, [
+            make("div", { className: "item-main" }, [
+              make("strong", { text: name }),
+              make("span", { className: "item-detail", text: detail })
+            ])
+          ]));
+        });
+      }
+    }
+  };
+
+  const loadBackupSchedule = async () => {
+    try {
+      renderBackupSchedule(await request("/api/backup/schedule", { timeout: 30000 }));
+    } catch (error) {
+      setText("backup-schedule-line", "Backup reminder settings could not load.");
+      setError("backup-schedule-error", friendlyApiError(error, "Backup reminder settings could not load."));
+    }
+  };
+
+  const saveBackupSchedule = async () => {
+    setError("backup-schedule-error", "");
+    setText("backup-schedule-note", "");
+    const button = byId("backup-schedule-save");
+    const body = {
+      enabled: Boolean(byId("backup-schedule-enabled") && byId("backup-schedule-enabled").checked),
+      folder: String((byId("backup-schedule-folder") && byId("backup-schedule-folder").value) || "").trim(),
+      interval_days: Math.round(Number(byId("backup-schedule-interval") ? byId("backup-schedule-interval").value : 0)),
+      keep_last: Math.round(Number(byId("backup-schedule-keep") ? byId("backup-schedule-keep").value : 0))
+    };
+    setBusy(button, true, "Saving…", "Save reminder");
+    try {
+      const data = await request("/api/backup/schedule", { method: "POST", body, timeout: 30000 });
+      renderBackupSchedule(data);
+      setText("backup-schedule-note", "Backup reminder saved. The backup password is not stored.");
+      toast("Backup reminder saved.");
+    } catch (error) {
+      setError("backup-schedule-error", friendlyApiError(error, "The backup reminder could not be saved."));
+    } finally {
+      setBusy(button, false, "Saving…", "Save reminder");
+    }
+  };
+
+  const runScheduledBackup = async () => {
+    setError("backup-schedule-error", "");
+    setText("backup-schedule-note", "");
+    const field = byId("backup-schedule-passphrase");
+    const passphrase = field ? String(field.value || "") : "";
+    if (!passphrase) {
+      setError("backup-schedule-error", "Enter the backup password before running the backup.");
+      return;
+    }
+    const button = byId("backup-schedule-run");
+    setBusy(button, true, "Backing up…", "Run due backup");
+    try {
+      const data = await request("/api/backup/schedule/run", { method: "POST", body: { passphrase }, timeout: 300000 });
+      if (data && data.schedule) renderBackupSchedule(data.schedule);
+      else await loadBackupSchedule();
+      const rotation = data && data.rotation && typeof data.rotation === "object" ? data.rotation : {};
+      const removed = Array.isArray(rotation.removed) ? rotation.removed : [];
+      let note = "Backup created: " + String((data && data.path) || "") + ".";
+      if (removed.length) note += " Removed " + removed.length + " older backup(s).";
+      setText("backup-schedule-note", note);
+      if (field) field.value = "";
+      toast("Scheduled backup finished.");
+      loadSystem().catch(() => {});
+    } catch (error) {
+      setError("backup-schedule-error", friendlyApiError(error, "The scheduled backup could not be created."));
+    } finally {
+      setBusy(button, false, "Backing up…", "Run due backup");
+    }
+  };
+
+  const renderModelHealth = (data) => {
+    const info = data && typeof data === "object" ? data : {};
+    state.modelHealth = info;
+    const box = byId("model-health-result");
+    const repair = byId("model-health-repair");
+    const issues = Array.isArray(info.issues) ? info.issues : [];
+    if (box) {
+      clearNode(box);
+      issues.forEach((issue) => {
+        const item = issue && typeof issue === "object" ? issue : {};
+        const kind = String(item.kind || "file");
+        const file = String(item.file || "unknown file");
+        const reason = String(item.reason || item.message || "needs repair");
+        box.appendChild(make("div", { className: "list-item" }, [
+          make("div", { className: "item-main" }, [
+            make("strong", { text: kind + ": " + file }),
+            make("span", { className: "item-detail", text: reason })
+          ])
+        ]));
+      });
+    }
+    if (repair) repair.disabled = !(info.supported !== false && info.healthy === false && issues.length);
+    if (info.supported === false) setText("model-health-note", String(info.message || "Model health inspection is not available."));
+    else if (info.ok === false) setText("model-health-note", "");
+    else if (info.healthy) setText("model-health-note", "The local engine and model files look healthy.");
+    else setText("model-health-note", issues.length + " model file issue(s) found. Review the named file before repair.");
+  };
+
+  const loadModelHealth = async () => {
+    setError("model-health-error", "");
+    const button = byId("model-health-check");
+    setBusy(button, true, "Checking…", "Check model health");
+    try {
+      renderModelHealth(await request("/api/model/health", { timeout: 60000 }));
+    } catch (error) {
+      setError("model-health-error", friendlyApiError(error, "Model health could not be checked."));
+    } finally {
+      setBusy(button, false, "Checking…", "Check model health");
+    }
+  };
+
+  const repairModelHealth = async () => {
+    setError("model-health-error", "");
+    setText("model-health-note", "");
+    const allow = byId("model-health-allow");
+    if (!allow || !allow.checked) {
+      setError("model-health-error", "Tick “Allow one verified download” before repairing the bad file.");
+      return;
+    }
+    const button = byId("model-health-repair");
+    setBusy(button, true, "Repairing…", "Repair bad file");
+    try {
+      const data = await request("/api/model/repair", { method: "POST", body: { allow_download: true }, timeout: 300000 });
+      renderModelHealth(data);
+      if (data && data.healthy) setText("model-health-note", "The named local file was repaired. The engine and model look healthy.");
+      else setText("model-health-note", "Repair finished, but some issues remain. Check the list.");
+      if (allow) allow.checked = false;
+      loadSystem().catch(() => {});
+    } catch (error) {
+      setError("model-health-error", friendlyApiError(error, "The local model file could not be repaired."));
+    } finally {
+      setBusy(button, false, "Repairing…", "Repair bad file");
+    }
+  };
+
+  const exportSupportBundle = async () => {
+    setText("system-support-bundle-note", "Building the masked support bundle…");
+    const button = byId("system-support-bundle");
+    setBusy(button, true, "Building…", "Export masked support bundle");
+    try {
+      const data = await request("/api/support/bundle", { method: "POST", body: {}, timeout: 60000 });
+      const filename = String((data && data.filename) || ("offgrid-support-" + dateStamp() + ".json"));
+      const text = String((data && data.text) || JSON.stringify(data && data.bundle ? data.bundle : data, null, 2) + "\n");
+      if (!downloadTextFile(filename, text, "application/json")) {
+        throw new Error("The browser did not allow the support bundle download.");
+      }
+      setText("system-support-bundle-note", "Masked support bundle exported. Review it before sharing; notes, chats and manual text are not included.");
+      toast("Masked support bundle exported.");
+    } catch (error) {
+      setError("system-readiness-error", friendlyApiError(error, "The support bundle could not be exported."));
+    } finally {
+      setBusy(button, false, "Building…", "Export masked support bundle");
+    }
+  };
+
   const bindSystem = () => {
     const form = byId("system-form");
     if (form) form.addEventListener("submit", async (event) => {
@@ -2538,6 +2731,16 @@
     if (backupPreview) backupPreview.addEventListener("click", previewBackupRestore);
     const backupRestore = byId("backup-restore");
     if (backupRestore) backupRestore.addEventListener("click", restoreBackup);
+    const backupScheduleSave = byId("backup-schedule-save");
+    if (backupScheduleSave) backupScheduleSave.addEventListener("click", saveBackupSchedule);
+    const backupScheduleRun = byId("backup-schedule-run");
+    if (backupScheduleRun) backupScheduleRun.addEventListener("click", runScheduledBackup);
+    const healthCheck = byId("model-health-check");
+    if (healthCheck) healthCheck.addEventListener("click", loadModelHealth);
+    const healthRepair = byId("model-health-repair");
+    if (healthRepair) healthRepair.addEventListener("click", repairModelHealth);
+    const supportBundle = byId("system-support-bundle");
+    if (supportBundle) supportBundle.addEventListener("click", exportSupportBundle);
     const chatForm = byId("model-chat-form");
     if (chatForm) chatForm.addEventListener("submit", async (event) => {
       event.preventDefault();

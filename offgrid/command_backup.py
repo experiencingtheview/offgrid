@@ -488,29 +488,28 @@ def _seal_payload(
     return header + ciphertext + tag
 
 
-def _open_container(path: Path, passphrase: str) -> bytes:
+def encrypt_bytes(payload: bytes, passphrase: str) -> bytes:
+    """Encrypt and authenticate one small local blob (for the private lock)."""
+    if not isinstance(payload, (bytes, bytearray)):
+        raise BackupError("encrypted data must be bytes")
+    return _seal_payload(bytes(payload), passphrase)
+
+
+def decrypt_bytes(raw: bytes, passphrase: str) -> bytes:
+    """Decrypt and authenticate bytes made by :func:`encrypt_bytes`."""
+    if not isinstance(raw, (bytes, bytearray)):
+        raise BackupError("encrypted data must be bytes")
+    return _open_raw(bytes(raw), passphrase)
+
+
+def _open_raw(raw: bytes, passphrase: str) -> bytes:
     _validate_passphrase(passphrase)
-    source = Path(path).expanduser()
-    if is_link_like(source):
-        raise BackupError("the backup file is a symlink; choose the real file")
-    if not source.is_file():
-        raise BackupError(f"no such backup file: {source}")
-    try:
-        size = source.stat().st_size
-    except OSError as exc:
-        raise BackupError(f"could not read backup {source}: {exc}") from None
-    if size < HEADER_SIZE + TAG_LEN:
+    if len(raw) < HEADER_SIZE + TAG_LEN:
         raise BackupError("not an OffGrid Command Center backup, or it is truncated")
-    if size > MAX_ARCHIVE_BYTES:
+    if len(raw) > MAX_ARCHIVE_BYTES:
         raise BackupError(
             f"backup file is larger than {MAX_ARCHIVE_BYTES // (1024 * 1024)} MB"
         )
-    try:
-        raw = source.read_bytes()
-    except OSError as exc:
-        raise BackupError(f"could not read backup {source}: {exc}") from None
-    if len(raw) < HEADER_SIZE + TAG_LEN:
-        raise BackupError("not an OffGrid Command Center backup, or it is truncated")
     try:
         magic, version, kdf_id, cipher_id, mac_id, iterations, salt, nonce = _HEADER.unpack(
             raw[:HEADER_SIZE]
@@ -534,6 +533,30 @@ def _open_container(path: Path, passphrase: str) -> bytes:
     if not hmac.compare_digest(expected, tag):
         raise BackupError("wrong passphrase, or the backup was changed or damaged")
     return _chacha20_xor(encryption_key, nonce, ciphertext, counter=1)
+
+
+def _open_container(path: Path, passphrase: str) -> bytes:
+    _validate_passphrase(passphrase)
+    source = Path(path).expanduser()
+    if is_link_like(source):
+        raise BackupError("the backup file is a symlink; choose the real file")
+    if not source.is_file():
+        raise BackupError(f"no such backup file: {source}")
+    try:
+        size = source.stat().st_size
+    except OSError as exc:
+        raise BackupError(f"could not read backup {source}: {exc}") from None
+    if size < HEADER_SIZE + TAG_LEN:
+        raise BackupError("not an OffGrid Command Center backup, or it is truncated")
+    if size > MAX_ARCHIVE_BYTES:
+        raise BackupError(
+            f"backup file is larger than {MAX_ARCHIVE_BYTES // (1024 * 1024)} MB"
+        )
+    try:
+        raw = source.read_bytes()
+    except OSError as exc:
+        raise BackupError(f"could not read backup {source}: {exc}") from None
+    return _open_raw(raw, passphrase)
 
 
 # ---------------------------------------------------------------------------

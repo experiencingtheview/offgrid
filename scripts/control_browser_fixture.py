@@ -65,13 +65,30 @@ class BrowserFixtureProvider:
             if getattr(item, "role", "") == "user":
                 last = str(getattr(item, "content", ""))
                 break
+        stream_callback = kwargs.get("stream_callback")
         if "cancel this reply" in last.lower():
             for _ in range(200):
                 if cancel_event is not None and cancel_event.is_set():
                     raise RuntimeError("chat request was cancelled")
                 time.sleep(0.025)
+        reply = "Browser fixture reply: " + last[:160]
+        if callable(stream_callback):
+            words = reply.split(" ")
+            chunk = []
+            for word in words:
+                chunk.append(word)
+                if len(chunk) >= 2:
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise RuntimeError("chat request was cancelled")
+                    stream_callback(" ".join(chunk) + " ")
+                    chunk = []
+                    time.sleep(0.03)
+            if chunk:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise RuntimeError("chat request was cancelled")
+                stream_callback(" ".join(chunk))
         return {
-            "content": "Browser fixture reply: " + last[:160],
+            "content": reply,
             "source": "browser-fixture",
         }
 

@@ -434,6 +434,9 @@ const securityData = {
 const dronesData = { ok: true, drones: [{ id: "sim-1", name: "Scout", kind: "simulator" }], missions: [], log: [], telemetry: {} };
 let chatHold = false;
 let chatReply = "local test reply";
+let chatStreamStuck = false;
+let chatStreamPartial = "";
+const chatCancelPosts = [];
 const chatReleases = [];
 const startedLesson = {
   ok: true,
@@ -712,17 +715,45 @@ const fetch = async (url, options = {}) => {
   } else if (url === "/api/learning/practice") {
     practicePosts.push(body);
     data = JSON.parse(JSON.stringify(practiceLesson));
-  } else if (url === "/api/model/chat") {
+  } else if (url.startsWith("/api/model/chat/stream?request_id=")) {
+    const requestId = decodeURIComponent(url.split("request_id=")[1] || "");
+    data = {
+      ok: true,
+      request_id: requestId,
+      status: chatStreamStuck ? "running" : "done",
+      done: !chatStreamStuck,
+      content: chatStreamPartial,
+      sources: [],
+    };
+  } else if (url === "/api/model/chat/cancel") {
+    chatCancelPosts.push(body);
+    data = { ok: true, cancelled: true, active: true };
+  } else if (url === "/api/model/chat" || url === "/api/model/chat/stream") {
     chatPosts.push(body);
     if (chatHold) {
       await new Promise((resolve) => chatReleases.push(resolve));
     }
-    data = {
-      ok: true,
-      content: chatReply,
-      source: "local test",
-      personality: { ...learningData.personality, correct_games: 2, wrong_games: 1 },
-    };
+    if (chatStreamStuck) {
+      data = {
+        ok: true,
+        request_id: body.request_id || "test-stream",
+        status: "running",
+        done: false,
+        content: chatStreamPartial,
+        sources: [],
+      };
+    } else {
+      data = {
+        ok: true,
+        request_id: body.request_id || "test-stream",
+        status: "done",
+        done: true,
+        content: chatReply,
+        source: "local test",
+        sources: [],
+        personality: { ...learningData.personality, correct_games: 2, wrong_games: 1 },
+      };
+    }
   }
   return {
     ok: true,
@@ -989,7 +1020,7 @@ await trigger(clearButton, "click");
 assert.equal(chatClearCalls.length, 1);
 assert.match(document.getElementById("home-chat-error").textContent, /Wait for the current reply/);
 assert.equal(document.getElementById("home-chat-stop").hidden, false);
-assert.equal(document.getElementById("chat-messages").children.length, 1);
+assert.equal(document.getElementById("chat-messages").children.length, 2);
 await trigger(navLearn, "click");
 await trigger(document.getElementById("learn-delete"), "click");
 assert.equal(learningDeletePosts.length, 0);
@@ -1332,6 +1363,39 @@ await settle(260);
 assert.equal(window.location.hash, "#hub");
 assert.equal(searchPanel.hidden, true);
 assert.equal(searchCalls.length, 1);
+
+// A chat stream that never finishes must cancel and keep partial text as timed out.
+await trigger(navHome, "click");
+const timeoutInput = document.getElementById("home-chat-input");
+const timeoutForm = document.getElementById("home-chat-form");
+chatStreamStuck = true;
+chatStreamPartial = "Partial timeout answer";
+const timeoutPostsBefore = chatPosts.length;
+const timeoutCancelsBefore = chatCancelPosts.length;
+timeoutInput.value = "Timeout with partial";
+const partialSend = timeoutForm.dispatch("submit", { target: timeoutForm });
+await partialSend;
+await settle(15);
+assert.equal(chatPosts.length, timeoutPostsBefore + 1);
+assert.ok(chatCancelPosts.length > timeoutCancelsBefore);
+assert.match(document.getElementById("home-chat-note").textContent, /took too long/);
+assert.match(document.getElementById("home-chat-error").textContent, /did not finish in time/);
+const timeoutBox = document.getElementById("chat-messages");
+assert.match(chatText(timeoutBox)[timeoutBox.children.length - 1], /Partial timeout answer/);
+assert.match(chatText(timeoutBox)[timeoutBox.children.length - 1], /timed out/);
+assert.equal(document.getElementById("home-chat-send").disabled, false);
+chatStreamPartial = "";
+const noTextBefore = chatPosts.length;
+const noTextCancelsBefore = chatCancelPosts.length;
+timeoutInput.value = "Timeout without text";
+const emptySend = timeoutForm.dispatch("submit", { target: timeoutForm });
+await emptySend;
+await settle(15);
+assert.equal(chatPosts.length, noTextBefore + 1);
+assert.ok(chatCancelPosts.length > noTextCancelsBefore);
+const emptyBox = document.getElementById("chat-messages");
+assert.match(chatText(emptyBox)[emptyBox.children.length - 1], /Timeout without text/);
+chatStreamStuck = false;
 
 // Model proof and peers endpoints return plain objects; the system view stays usable.
 assert.ok(document.getElementById("model-housekeeping"));

@@ -10,6 +10,7 @@ an explicit ``confirm=True`` from the caller.
 from __future__ import annotations
 
 import os
+import shutil
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -40,6 +41,11 @@ def _workspace_paths(app_or_root: Any) -> Tuple[Path, Path, Any]:
         return root, root, None
     root = _path(getattr(app_or_root, "root", None)) or Path.cwd()
     runtime = getattr(app_or_root, "runtime", None)
+    if runtime is None:
+        for attr in ("models_dir", "private_models_dir", "downloads_dir", "runtime_dir"):
+            if getattr(app_or_root, attr, None) is not None:
+                runtime = app_or_root
+                break
     app_root = _path(getattr(runtime, "app_root", None)) if runtime is not None else None
     if app_root is None:
         app_root = _path(getattr(app_or_root, "app_root", None))
@@ -205,6 +211,48 @@ def cleanup_partial_downloads(
                 continue
             removed_files.append(shown)
             freed += size
+    # The shared cleanup also owns stale runtime staging folders created by
+    # an interrupted engine install.  Links and paths outside the runtime
+    # parent are never followed or removed.
+    _root_now, app_root_now, runtime_now = _workspace_paths(app_or_root)
+    runtime_dir = _path(getattr(runtime_now, "runtime_dir", None)) if runtime_now is not None else None
+    if runtime_dir is not None:
+        runtime_parent = runtime_dir.parent
+        try:
+            linked = find_link_in_path(runtime_parent, app_root_now, include_stop=True)
+        except OSError:
+            linked = runtime_parent
+        if linked is not None or is_link_like(runtime_parent):
+            skipped.append(f"{runtime_parent}: unsafe link in path")
+        elif runtime_parent.is_dir():
+            parent_resolved = runtime_parent.resolve()
+            for suffix in (".provision", ".old"):
+                stale = runtime_dir.with_name(runtime_dir.name + suffix)
+                try:
+                    if is_link_like(stale):
+                        skipped.append(f"{stale}: link or junction")
+                        continue
+                    if not stale.exists():
+                        continue
+                    if not stale.is_dir():
+                        skipped.append(f"{stale}: not a staging folder")
+                        continue
+                    stale.resolve().relative_to(parent_resolved)
+                    size = 0
+                    for item in stale.rglob("*"):
+                        if is_link_like(item):
+                            raise ValueError("link in staging folder")
+                        if item.is_file():
+                            try:
+                                size += int(item.stat().st_size)
+                            except OSError:
+                                pass
+                    shutil.rmtree(stale)
+                except (OSError, ValueError) as exc:
+                    skipped.append(f"{stale}: {exc}")
+                    continue
+                removed_files.append(str(stale))
+                freed += size
     return {
         "ok": True,
         "removed_files": removed_files,

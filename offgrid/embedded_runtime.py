@@ -1577,95 +1577,165 @@ class EmbeddedRuntime:
         }
 
     def cleanup_partial_downloads(self) -> Dict[str, Any]:
-        """Remove only recognized partial downloads and stale runtime staging."""
+        """Remove only recognized partial downloads and stale runtime staging.
+
+        This delegates to the shared cleanup owner so the model jobs route and
+        the privacy panel always remove the same bounded set of files.
+        """
+        from .control_cleanup import CleanupError, cleanup_partial_downloads
+
         if self.provision_status().get("active"):
             raise EmbeddedRuntimeError(
                 "a model download is running; wait for it to finish or cancel it before cleanup"
             )
-        removed: List[str] = []
-        skipped: List[str] = []
-        freed = 0
         with self._lock:
             if self.provision_status().get("active"):
                 raise EmbeddedRuntimeError(
                     "a model download is running; wait for it to finish or cancel it before cleanup"
                 )
-            for directory, stop in (
-                (self.models_dir, self.app_root),
-                (self.private_models_dir, self.root),
-                (self.downloads_dir, self.app_root),
-            ):
-                try:
-                    self._check_link_ancestors(directory, stop)
-                except EmbeddedRuntimeError:
-                    skipped.append(f"{directory}: unsafe link in path")
-                    continue
-                if is_link_like(directory):
-                    skipped.append(f"{directory}: folder is a link or junction")
-                    continue
-                if not directory.is_dir():
-                    continue
-                try:
-                    children = sorted(directory.iterdir(), key=lambda item: item.name)
-                except OSError as exc:
-                    skipped.append(f"{directory}: {exc}")
-                    continue
-                for child in children:
-                    if not child.name.endswith(".part"):
-                        continue
-                    try:
-                        if is_link_like(child):
-                            skipped.append(f"{child}: link or junction")
-                            continue
-                        if not child.is_file():
-                            continue
-                        resolved = child.resolve()
-                        resolved.relative_to(directory.resolve())
-                        size = int(child.stat().st_size)
-                        child.unlink()
-                    except (OSError, ValueError) as exc:
-                        skipped.append(f"{child}: {exc}")
-                        continue
-                    removed.append(str(child))
-                    freed += size
-            runtime_parent = self.runtime_dir.parent
             try:
-                self._check_link_ancestors(runtime_parent, self.app_root)
-                parent_ok = runtime_parent.is_dir() and not is_link_like(runtime_parent)
-            except EmbeddedRuntimeError:
-                skipped.append(f"{runtime_parent}: unsafe link in path")
-                parent_ok = False
-            if parent_ok:
-                for suffix in (".provision", ".old"):
-                    stale = self.runtime_dir.with_name(self.runtime_dir.name + suffix)
-                    try:
-                        if is_link_like(stale):
-                            skipped.append(f"{stale}: link or junction")
-                            continue
-                        if not stale.exists():
-                            continue
-                        if not stale.is_dir():
-                            skipped.append(f"{stale}: not a staging folder")
-                            continue
-                        stale.resolve().relative_to(runtime_parent.resolve())
-                        size = 0
-                        for item in stale.rglob("*"):
-                            if item.is_file() and not is_link_like(item):
-                                try:
-                                    size += int(item.stat().st_size)
-                                except OSError:
-                                    pass
-                        shutil.rmtree(stale)
-                    except (OSError, ValueError) as exc:
-                        skipped.append(f"{stale}: {exc}")
-                        continue
-                    removed.append(str(stale))
-                    freed += size
+                return cleanup_partial_downloads(self, confirm=True)
+            except CleanupError as exc:
+                raise EmbeddedRuntimeError(str(exc)) from None
+
+    # ------------------------------------------------------------------
+    # health inspection and repair
+    # ------------------------------------------------------------------
+    def _runtime_issue_file(self, exc: Exception, binary: Optional[Path]) -> str:
+        message = str(exc)
+        match = re.search(r"\(missing ([^)]+)\)", message)
+        if match:
+            return match.group(1).strip()
+        if "manifest" in message.lower():
+            return RUNTIME_FINGERPRINT_NAME
+        if binary is not None:
+            try:
+                return binary.resolve().relative_to(self.runtime_dir.resolve()).as_posix()
+            except (OSError, RuntimeError, ValueError):
+                return binary.name
+        return "runtime binary"
+
+    def _inspect_runtime_issue(self) -> Optional[Dict[str, Any]]:
+        binary = self._runtime_binary()
+        if binary is None:
+            return {
+                "kind": "runtime",
+                "file": "llama-server",
+                "reason": "the local AI runtime binary is missing",
+            }
+        try:
+            self._verify_runtime(binary)
+        except EmbeddedRuntimeError as exc:
+            return {
+                "kind": "runtime",
+                "file": self._runtime_issue_file(exc, binary),
+                "reason": str(exc),
+            }
+        return None
+
+    def _inspect_model_issue(self, model_key: str) -> Optional[Dict[str, Any]]:
+        key = str(model_key or "").strip().lower()
+        if not key:
+            key = self._selected_key or self._detect_model_key()
+        if key not in MODELS:
+            return {
+                "kind": "model",
+                "file": "model",
+                "model_key": key,
+                "reason": "no local model is installed or selected",
+            }
+        path = self._model_path(key)
+        if path is None or is_link_like(path) or not path.is_file():
+            filename = str((MODELS.get(key) or {}).get("file") or key)
+            return {
+                "kind": "model",
+                "file": filename,
+                "model_key": key,
+                "reason": "the local model file is missing",
+            }
+        try:
+            self._verify_model_file(path)
+        except EmbeddedRuntimeError as exc:
+            return {
+                "kind": "model",
+                "file": path.name,
+                "model_key": key,
+                "path": str(path),
+                "reason": str(exc),
+            }
+        return None
+
+    def inspect_health(self, model_key: str = "") -> Dict[str, Any]:
+        """Verify the engine and model and name any broken file."""
+        issues: List[Dict[str, Any]] = []
+        runtime_issue = self._inspect_runtime_issue()
+        if runtime_issue:
+            issues.append(runtime_issue)
+        key = str(model_key or "").strip().lower()
+        if not key:
+            key = self._selected_key or self._detect_model_key()
+        if key and key in MODELS:
+            model_issue = self._inspect_model_issue(key)
+            if model_issue:
+                issues.append(model_issue)
+        elif not issues:
+            model_issue = self._inspect_model_issue("")
+            if model_issue:
+                issues.append(model_issue)
         return {
             "ok": True,
-            "removed_files": removed,
-            "freed_bytes": freed,
-            "skipped": skipped,
+            "healthy": not issues,
+            "model_key": key,
+            "issues": issues,
+            "issue_count": len(issues),
+        }
+
+    def repair_health(self, model_key: str = "", allow_download: bool = False) -> Dict[str, Any]:
+        """Repair only the broken engine or model file after clear permission."""
+        report = self.inspect_health(model_key)
+        if report.get("healthy"):
+            return {**report, "repaired": False, "result": self.status()}
+        if allow_download is not True:
+            raise EmbeddedRuntimeError(
+                "repairing the local engine or model needs allow_download=true"
+            )
+        issues = [item for item in report.get("issues") or [] if isinstance(item, dict)]
+        key = str(report.get("model_key") or model_key or self._selected_key or self._detect_model_key() or "").strip().lower()
+        if key not in MODELS:
+            key = str(DEFAULT_MODEL_KEY or "").strip().lower()
+        if key not in MODELS:
+            keys = self._catalog_keys()
+            key = keys[0] if keys else DEFAULT_MODEL_KEY
+        # Remove only the named broken model file; the provisioning path then
+        # reuses every healthy file and replaces only the failed component.
+        for issue in issues:
+            if issue.get("kind") != "model":
+                continue
+            path = self._model_path(str(issue.get("model_key") or key))
+            if path is None:
+                continue
+            try:
+                if is_link_like(path) or not path.is_file():
+                    continue
+                self._check_link_ancestors(path.parent, self.app_root if path.parent == self.models_dir else self.root)
+                path.unlink()
+            except (OSError, EmbeddedRuntimeError) as exc:
+                raise EmbeddedRuntimeError(
+                    f"could not remove the broken model file {path.name}: {exc}"
+                ) from None
+        try:
+            result = self.provision(key, allow_download=True)
+        except EmbeddedRuntimeError:
+            raise
+        after = self.inspect_health(key)
+        return {
+            "ok": True,
+            "healthy": bool(after.get("healthy")),
+            "repaired": True,
+            "model_key": key,
+            "issues_fixed": issues,
+            "issues": after.get("issues") or [],
+            "result": result,
         }
 
     # ------------------------------------------------------------------

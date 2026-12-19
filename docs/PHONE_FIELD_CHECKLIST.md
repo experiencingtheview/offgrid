@@ -12,6 +12,17 @@ can check the files and routes, but they cannot replace a check on real phones.
    `http://127.0.0.1:<port>/phone/field-pair/` while the phone server runs.
 4. Keep the phone screen unlocked and the browser camera ready.
 
+## Field kit on the computer
+
+1. Open Field mode on the computer and find **One-click Field kit**.
+2. Choose **Prepare field kit**. Confirm that the page shows a packet, the
+   backup result, and a phone pairing code.
+3. Print the packet or download the HTML file and check that the contents list
+   and sections are readable.
+4. On the phone, enter the pairing code in the phone hub when it asks for one.
+5. If the laptop lock is on, confirm that private notes and chats lock after
+   the idle time and after you close the page. There is no password recovery.
+
 ## Install and pairing
 
 1. On the computer, show the Field pairing QR code.

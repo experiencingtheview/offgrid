@@ -21,6 +21,7 @@ from .field_mode import (
     checklist_plain_text,
     emergency_cards,
     field_checklists,
+    field_content_freshness,
     get_emergency_card,
 )
 from .security_center import redact_secrets
@@ -313,6 +314,7 @@ def _render_html(
     generated_at: str,
     sections: Sequence[Mapping[str, str]],
     contents: Sequence[Mapping[str, str]],
+    freshness_note: str = "",
 ) -> str:
     contents_parts: List[str] = []
     for index, item in enumerate(contents, 1):
@@ -403,7 +405,8 @@ def _render_html(
         "      <p class=\"eyebrow\">OffGrid field packet</p>\n"
         f"      <h1>{html.escape(title)}</h1>\n"
         f"      <p class=\"meta\">{meta}</p>\n"
-        "    </header>\n"
+        + (f"      <p class=\"meta freshness\">{html.escape(freshness_note)}</p>\n" if freshness_note else "")
+        + "    </header>\n"
         + contents_html
         + "\n".join(body_parts)
         + "\n    <footer>\n"
@@ -422,6 +425,7 @@ def _render_markdown(
     generated_at: str,
     sections: Sequence[Mapping[str, str]],
     contents: Sequence[Mapping[str, str]],
+    freshness_note: str = "",
 ) -> str:
     lines = [
         f"# {title}",
@@ -430,9 +434,13 @@ def _render_markdown(
         + ("" if len(sections) == 1 else "s")
         + "_",
         "",
+    ]
+    if freshness_note:
+        lines.extend([f"_{freshness_note}_", ""])
+    lines.extend([
         "## Contents",
         "",
-    ]
+    ])
     for number, item in enumerate(contents, 1):
         lines.append(
             f"{number}. {item.get('label') or 'Field item'}: {item.get('title') or ''}"
@@ -460,15 +468,20 @@ def _render_text(
     generated_at: str,
     sections: Sequence[Mapping[str, str]],
     contents: Sequence[Mapping[str, str]],
+    freshness_note: str = "",
 ) -> str:
     lines = [
         title,
         "=" * max(8, min(len(title), 72)),
         f"Generated locally: {generated_at}",
+    ]
+    if freshness_note:
+        lines.append(freshness_note)
+    lines.extend([
         "",
         "CONTENTS",
         "-" * 8,
-    ]
+    ])
     for number, item in enumerate(contents, 1):
         lines.append(
             f"{number}. {item.get('label') or 'Field item'}: {item.get('title') or ''}"
@@ -551,14 +564,19 @@ def build_field_packet(
         "sections": len(sections),
     }
     contents = _build_contents(sections)
+    freshness = field_content_freshness(clock)
+    freshness_note = str(freshness.get("message") or "").strip()
+    if freshness.get("stale"):
+        freshness_note = "STALE FIELD GUIDANCE. " + freshness_note
     return {
         "ok": True,
         "title": title,
         "generated_at": generated_at,
+        "freshness": freshness,
         "counts": counts,
         "contents": {"total": len(sections), "items": contents},
         "sections": sections,
-        "html": _render_html(title, generated_at, sections, contents),
-        "markdown": _render_markdown(title, generated_at, sections, contents),
-        "text": _render_text(title, generated_at, sections, contents),
+        "html": _render_html(title, generated_at, sections, contents, freshness_note),
+        "markdown": _render_markdown(title, generated_at, sections, contents, freshness_note),
+        "text": _render_text(title, generated_at, sections, contents, freshness_note),
     }

@@ -336,6 +336,93 @@
     }
   };
 
+  const openChatSource = async (source) => {
+    const item = source && typeof source === "object" ? source : {};
+    const action = String(item.action || item.kind || "");
+    setError("home-chat-error", "");
+    try {
+      if (action === "note" && item.path) {
+        setActiveView("library");
+        syncHash("library", true);
+        await loadLibrary();
+        if (typeof openLibraryNoteForEdit === "function") {
+          await openLibraryNoteForEdit({ path: String(item.path), title: String(item.title || "Saved note") });
+        }
+        return;
+      }
+      if (action === "manual" && item.id) {
+        setActiveView("library");
+        syncHash("library", true);
+        await loadLibrary();
+        if (typeof openManual === "function") {
+          await openManual(String(item.id), String(item.title || "Imported manual"));
+        }
+        return;
+      }
+      if (action === "field_card" || action === "field_checklist") {
+        if (action === "field_card") {
+          state.fieldCardId = String(item.card_id || item.id || "");
+          state.fieldChecklistId = "";
+        } else {
+          state.fieldChecklistId = String(item.checklist_id || item.id || "");
+          state.fieldCardId = "";
+        }
+        setActiveView("field");
+        syncHash("field", true);
+        await loadFieldMode();
+        return;
+      }
+    } catch (error) {
+      setError("home-chat-error", friendlyApiError(error, "That local source could not be opened."));
+    }
+  };
+
+  const saveChatAnswerAsNote = async (entry) => {
+    const answer = String((entry && entry.content) || "").trim();
+    if (!answer) return;
+    setError("home-chat-error", "");
+    const now = new Date();
+    const clock = String(now.getHours()).padStart(2, "0") + ":" + String(now.getMinutes()).padStart(2, "0") + ":" + String(now.getSeconds()).padStart(2, "0") + "." + String(now.getMilliseconds()).padStart(3, "0");
+    const title = "Chat answer " + dateStamp() + " " + clock;
+    const sources = Array.isArray(entry.sources) ? entry.sources : [];
+    const lines = [answer];
+    if (sources.length) {
+      lines.push("", "Local sources:");
+      sources.forEach((source, index) => {
+        lines.push("[" + (index + 1) + "] " + String(source.title || "Local source") + (source.locator ? " (" + String(source.locator) + ")" : ""));
+      });
+    }
+    try {
+      const saved = await request("/api/library/save", {
+        method: "POST",
+        body: { title, text: lines.join("\n"), tags: ["chat", "answer"] },
+        timeout: 30000
+      });
+      const savedPath = String((saved && saved.path) || "");
+      setText("home-chat-note", "Answer saved as note" + (savedPath ? " (" + savedPath + ")" : "") + ".");
+      toast("Answer saved as note.");
+    } catch (error) {
+      setError("home-chat-error", friendlyApiError(error, "The answer could not be saved as a note."));
+    }
+  };
+
+  const renderChatSources = (entry, node) => {
+    const sources = Array.isArray(entry.sources) ? entry.sources : [];
+    if (!sources.length) return;
+    const box = make("div", { className: "chat-sources" });
+    box.appendChild(make("strong", { text: "Local sources" }));
+    sources.forEach((source, index) => {
+      const label = "[" + (index + 1) + "] " + String(source.title || "Local source") + (source.locator ? " · " + String(source.locator) : "");
+      box.appendChild(make("button", {
+        type: "button",
+        className: "source-link",
+        text: label,
+        on: { click: () => openChatSource(source) }
+      }));
+    });
+    node.appendChild(box);
+  };
+
   const renderHomeChat = () => {
     const box = byId("chat-messages");
     if (!box) return;
@@ -348,11 +435,23 @@
       return;
     }
     state.chatMessages.forEach((entry) => {
-      const node = make("article", { className: "chat-message " + (entry.role === "user" ? "user" : "assistant") }, [
+      const node = make("article", { className: "chat-message " + (entry.role === "user" ? "user" : "assistant") + (entry.streaming ? " streaming" : "") }, [
         make("span", { className: "chat-role", text: entry.role === "user" ? "You" : "OffGrid Guide" })
       ]);
-      node.appendChild(make("p", { text: String(entry.content || "") }));
+      node.appendChild(make("p", { text: String(entry.content || (entry.streaming ? "Thinking…" : "")) }));
+      if (entry.streaming) node.appendChild(make("span", { className: "chat-meta", text: "Words appear as the local model writes them." }));
       if (entry.meta) node.appendChild(make("span", { className: "chat-meta", text: String(entry.meta) }));
+      renderChatSources(entry, node);
+      if (entry.role === "assistant" && !entry.streaming && String(entry.content || "").trim()) {
+        node.appendChild(make("div", { className: "button-row wrap" }, [
+          make("button", {
+            type: "button",
+            className: "button small secondary",
+            text: "Save answer as note",
+            on: { click: () => saveChatAnswerAsNote(entry) }
+          })
+        ]));
+      }
       box.appendChild(node);
     });
     if (box.scrollHeight !== undefined) box.scrollTop = box.scrollHeight;
@@ -399,78 +498,164 @@
 
   const newChatRequestId = () => "chat-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
 
+  const chatPollWait = (milliseconds) => new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    const timer = window.setTimeout(finish, milliseconds);
+    // A minimal test harness returns 0 from its timer stub. Resolve at once so
+    // stream polling never waits forever there.
+    if (!timer) finish();
+  });
+
+  const saveVisibleChatThread = async () => {
+    try {
+      const saved = await request("/api/chat/threads/replace", {
+        method: "POST",
+        body: { messages: state.chatMessages.slice(-40).map((entry) => ({ role: entry.role, content: entry.content })) },
+        timeout: 30000
+      });
+      if (saved && saved.memory) renderChatMemory(saved.memory);
+    } catch (ignored) { /* the page still shows the current turn */ }
+    await refreshChatThreads();
+  };
+
   const runChatReply = async (replaceHistory, restoreOnError) => {
     if (state.chatBusy) return;
     state.chatBusy = true;
+    state.chatStopRequested = false;
     const submit = byId("home-chat-send");
     const stop = byId("home-chat-stop");
     setChatBusyUi(true);
-    setText("home-chat-note", "Starting the embedded model only if needed…");
+    setText("home-chat-note", "Opening the local model stream…");
     const controller = new AbortController();
     state.chatAbort = controller;
     const requestId = newChatRequestId();
     state.chatRequestId = requestId;
     const history = state.chatMessages.slice(-12).map((entry) => ({ role: entry.role, content: entry.content }));
+    const placeholder = { role: "assistant", content: "", meta: "", streaming: true, sources: [] };
+    state.chatMessages.push(placeholder);
+    renderHomeChat();
+    renderChatMemory(null);
     try {
-      const data = await request("/api/model/chat", {
+      let job = await request("/api/model/chat/stream", {
         method: "POST",
         body: { messages: history, save_history: !replaceHistory, request_id: requestId },
-        timeout: 300000,
+        timeout: 60000,
         signal: controller.signal
       });
-      const content = String((data && data.content) || "").trim() || "The local model returned an empty reply.";
-      const source = chatSourceLabel((data && data.source) || (data && data.routing && data.routing.source));
-      state.chatMessages.push({ role: "assistant", content, meta: source ? "Reply from " + source : "" });
-      if (data && data.personality) renderHomePersonality(data.personality);
+      if (job && Array.isArray(job.sources)) placeholder.sources = job.sources;
+      if (job && String(job.content || "")) {
+        placeholder.content = String(job.content || "");
+        renderHomeChat();
+      }
+      let polls = 0;
+      let timedOut = false;
+      while (job && !job.done && job.status !== "cancelled" && !state.chatStopRequested) {
+        await chatPollWait(100);
+        if (state.chatStopRequested) break;
+        job = await request("/api/model/chat/stream?request_id=" + encodeURIComponent(requestId), { timeout: 30000 });
+        if (job && Array.isArray(job.sources)) placeholder.sources = job.sources;
+        const nextContent = String((job && job.content) || "");
+        if (nextContent !== String(placeholder.content || "")) {
+          placeholder.content = nextContent;
+          renderHomeChat();
+          if (nextContent) setText("home-chat-note", "Words are arriving from the local model…");
+        }
+        polls += 1;
+        if (polls > 3000) {
+          timedOut = true;
+          break;
+        }
+      }
+      if (state.chatStopRequested || timedOut || (job && job.status === "cancelled")) {
+        placeholder.streaming = false;
+        if (timedOut && !state.chatStopRequested) {
+          request("/api/model/chat/cancel", {
+            method: "POST",
+            body: { request_id: requestId },
+            timeout: 10000
+          }).catch(() => { /* the timeout is already shown */ });
+        }
+        const hasText = Boolean(String(placeholder.content || "").trim());
+        if (!hasText) {
+          const index = state.chatMessages.indexOf(placeholder);
+          if (index >= 0) state.chatMessages.splice(index, 1);
+        } else {
+          placeholder.meta = timedOut && !state.chatStopRequested ? "Reply timed out; partial text kept" : "Reply stopped early";
+        }
+        setText(
+          "home-chat-note",
+          timedOut && !state.chatStopRequested
+            ? "The local reply took too long. OffGrid cancelled the wait."
+            : "Reply stopped. The model request was cancelled."
+        );
+        setError(
+          "home-chat-error",
+          timedOut && !state.chatStopRequested ? "The local model did not finish in time." : ""
+        );
+        await saveVisibleChatThread();
+        renderHomeChat();
+        return;
+      }
+      if (!job) throw new Error("The local model returned no stream state.");
+      if (job.status === "error") throw new Error(String(job.error || "The local model could not answer."));
+      const content = String(job.content || "").trim() || "The local model returned an empty reply.";
+      placeholder.content = content;
+      placeholder.streaming = false;
+      placeholder.sources = Array.isArray(job.sources) ? job.sources : placeholder.sources;
+      const source = chatSourceLabel((job && job.source) || (job && job.routing && job.routing.source));
+      placeholder.meta = source ? "Reply from " + source : "";
+      if (job.personality) renderHomePersonality(job.personality);
       setError("home-chat-error", "");
       setText("home-chat-note", source ? "Reply from " + source + "." : "Reply from the local model.");
       renderHomeChat();
-      renderChatMemory(data && data.memory ? data.memory : null);
+      renderChatMemory(job.memory ? job.memory : null);
       if (replaceHistory) {
-        try {
-          const saved = await request("/api/chat/threads/replace", {
-            method: "POST",
-            body: { messages: state.chatMessages.slice(-40).map((entry) => ({ role: entry.role, content: entry.content })) },
-            timeout: 30000
-          });
-          if (saved && saved.memory) renderChatMemory(saved.memory);
-        } catch (ignored) { /* the reply is still visible in this page */ }
+        await saveVisibleChatThread();
+      } else {
+        await refreshChatThreads();
       }
-      await refreshChatThreads();
     } catch (error) {
       const wasCancelled = Boolean(
+        state.chatStopRequested ||
         (error && error.name === "AbortError") ||
         (error && error.data && error.data.cancelled) ||
         (error && /cancelled/i.test(String(error.message || "")))
       );
+      placeholder.streaming = false;
+      const index = state.chatMessages.indexOf(placeholder);
+      if (index >= 0) state.chatMessages.splice(index, 1);
       if (wasCancelled) {
+        if (String(placeholder.content || "").trim()) {
+          placeholder.meta = "Reply stopped early";
+          const keepAt = Math.min(index < 0 ? state.chatMessages.length : index, state.chatMessages.length);
+          state.chatMessages.splice(keepAt, 0, placeholder);
+        }
         setText("home-chat-note", "Reply stopped. The model request was cancelled.");
         setError("home-chat-error", "");
+        await saveVisibleChatThread();
       } else {
         setText("home-chat-note", "");
         setError("home-chat-error", friendlyApiError(error, "The local model could not answer. Check System & Model."));
-      }
-      if (restoreOnError) {
-        state.chatMessages = restoreOnError.slice();
-        renderChatMemory(null);
-      } else if (!replaceHistory) {
-        // Stop or failure on a normal send: replace the saved thread with the
-        // visible user message so a late server save cannot revive a stopped reply.
-        try {
-          const saved = await request("/api/chat/threads/replace", {
-            method: "POST",
-            body: { messages: state.chatMessages.slice(-40).map((entry) => ({ role: entry.role, content: entry.content })) },
-            timeout: 30000
-          });
-          if (saved && saved.memory) renderChatMemory(saved.memory);
-        } catch (ignored) { /* the page still shows the stopped turn */ }
-        await refreshChatThreads();
+        if (restoreOnError) {
+          state.chatMessages = restoreOnError.slice();
+          renderChatMemory(null);
+        } else if (!replaceHistory) {
+          // Replace the saved thread with the visible user message so a late
+          // server save cannot revive a failed or stopped reply.
+          await saveVisibleChatThread();
+        }
       }
       renderHomeChat();
     } finally {
       state.chatBusy = false;
       state.chatAbort = null;
       state.chatRequestId = "";
+      state.chatStopRequested = false;
       setChatBusyUi(false);
       if (stop) stop.hidden = true;
       if (submit) setBusy(submit, false, "Thinking…", "Send message");
@@ -496,18 +681,19 @@
   };
 
   const stopHomeChat = () => {
-    if (!state.chatBusy || !state.chatAbort) {
+    if (!state.chatBusy) {
       setText("home-chat-note", "No reply is running.");
       return;
     }
+    state.chatStopRequested = true;
     const requestId = String(state.chatRequestId || "");
-    try { state.chatAbort.abort(); } catch (ignored) { /* ignore */ }
+    try { if (state.chatAbort) state.chatAbort.abort(); } catch (ignored) { /* ignore */ }
     if (requestId) {
       request("/api/model/chat/cancel", {
         method: "POST",
         body: { request_id: requestId },
         timeout: 10000
-      }).catch(() => { /* the client abort already stopped the reply */ });
+      }).catch(() => { /* the stop flag already ended the stream */ });
     }
     setText("home-chat-note", "Stopping the local reply and cancelling the model request…");
     setError("home-chat-error", "");
