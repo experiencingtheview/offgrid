@@ -1528,10 +1528,7 @@ class SecurityActions:
             path = self._target_path(rel)
             if _is_symlink(path) or not path.is_dir():
                 continue
-            try:
-                self._set_mode(path, int(mode), rel)
-            except SecurityActionsError:
-                pass
+            self._set_mode(path, int(mode), rel)
 
     def undo(self, undo_id: str, confirm: Any = False) -> Dict[str, Any]:
         """Restore a previous snapshot only after an explicit ``confirm=True``."""
@@ -1548,8 +1545,10 @@ class SecurityActions:
                 raise SecurityActionsError("the undo snapshot has an unknown action")
             self._remove_snapshot(undo_id)
             summary = f"undid {action}: {result['detail']}"
-            self._append_audit("undone", action, True, summary, undo_id)
-            self._reapply_saved_directory_modes(snapshot)
+            try:
+                self._append_audit("undone", action, True, summary, undo_id)
+            finally:
+                self._reapply_saved_directory_modes(snapshot)
             return {
                 "ok": True,
                 "undo_id": undo_id,

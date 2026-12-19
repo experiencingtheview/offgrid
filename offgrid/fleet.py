@@ -40,7 +40,7 @@ import time
 import urllib.error
 import urllib.request
 from dataclasses import asdict, dataclass, field
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -1178,6 +1178,39 @@ class FleetProvider:
 # --------------------------------------------------------------------------
 # donating side
 # --------------------------------------------------------------------------
+class _FleetHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._handler_threads: List[threading.Thread] = []
+        self._handler_threads_lock = threading.Lock()
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        thread = threading.Thread(
+            target=self.process_request_thread,
+            args=(request, client_address),
+            daemon=True,
+        )
+        with self._handler_threads_lock:
+            self._handler_threads = [
+                item for item in self._handler_threads if item.is_alive()
+            ]
+            self._handler_threads.append(thread)
+        thread.start()
+
+    def server_close(self) -> None:
+        HTTPServer.server_close(self)
+        with self._handler_threads_lock:
+            threads = list(self._handler_threads)
+        deadline = time.monotonic() + 2.0
+        for thread in threads:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            thread.join(remaining)
+
+
 class FleetServer:
     """Expose this machine's model server to peers on the LAN, behind a token.
 
@@ -1203,7 +1236,7 @@ class FleetServer:
         self.name = name or socket.gethostname()
         self.capability = capability or probe(config.workspace or ".")
         self.allow_exec = bool(allow_exec)
-        self._httpd: Optional[ThreadingHTTPServer] = None
+        self._httpd: Optional[_FleetHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
         self._beacon: Optional[threading.Thread] = None
         self._beacon_stop = threading.Event()
@@ -1473,7 +1506,7 @@ class FleetServer:
         from . import immune
 
         immune.protect(Handler)
-        self._httpd = ThreadingHTTPServer((host, self.port), Handler)
+        self._httpd = _FleetHTTPServer((host, self.port), Handler)
         self._httpd.daemon_threads = True
         immune.attach(self._httpd, Path(self.config.workspace or "."), "fleet")
         self.port = self._httpd.server_address[1]

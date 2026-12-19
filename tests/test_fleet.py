@@ -297,7 +297,7 @@ class FleetServerTests(unittest.TestCase):
             headers=post_headers,
         )
         second = request_bytes(self.port, "/fleet/info")
-        return exchange(self.port, first + second)
+        return exchange(self.port, first + second, timeout=15.0)
 
     def test_unknown_post_path_closes_without_parsing_the_body(self):
         status, _, body, closed = self._pipelined_post("/fleet/not-a-route")

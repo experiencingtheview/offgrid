@@ -33,6 +33,7 @@ from offgrid import local_tts  # noqa: E402
 DEFAULT_PORT = 8100
 MAX_BODY_BYTES = 25 * 1024 * 1024
 MAX_TTS_BODY_BYTES = 64 * 1024
+MAX_DRAIN_BYTES = 256 * 1024
 SAMPLE_RATE = 16000
 MOCK_TEXT = "what is two plus two"
 MOCK_KEYWORD = "hey offgrid"
@@ -468,6 +469,24 @@ class VoiceHandler(BaseHTTPRequestHandler):
         self._send_cors()
         self.end_headers()
 
+    def _discard_body(self, length):
+        """Read a small rejected body so closing the socket stays graceful."""
+        remaining = min(max(int(length), 0), MAX_DRAIN_BYTES)
+        if remaining <= 0:
+            return
+        try:
+            self.connection.settimeout(1.0)
+        except OSError:
+            pass
+        while remaining > 0:
+            try:
+                chunk = self.rfile.read(min(65536, remaining))
+            except OSError:
+                break
+            if not chunk:
+                break
+            remaining -= len(chunk)
+
     def _read_body(self):
         try:
             length = int(self.headers.get("Content-Length", "0"))
@@ -478,6 +497,7 @@ class VoiceHandler(BaseHTTPRequestHandler):
             self._json(400, {"error": "empty request body"})
             return None
         if length > MAX_BODY_BYTES:
+            self._discard_body(length)
             self._json(413, {"error": "recording is too large"})
             return None
         return self.rfile.read(length)
@@ -565,6 +585,7 @@ class VoiceHandler(BaseHTTPRequestHandler):
                 self._json(400, {"error": "empty request body"})
                 return
             if length > MAX_TTS_BODY_BYTES:
+                self._discard_body(length)
                 self._json(413, {"error": "speech text request is too large"})
                 return
             raw = self.rfile.read(length)
