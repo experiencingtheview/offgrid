@@ -814,9 +814,9 @@
     if (activity.length) {
       renderMiniList(
         "overview-activity",
-        activity.slice(0, 5).map((item) => ({
+        activity.slice(0, 8).map((item) => ({
           title: item.title || item.kind || "Activity",
-          detail: item.detail || (item.at ? formatTime(item.at) : "") || ""
+          detail: [item.detail || "", item.at ? formatTime(item.at) : ""].filter(Boolean).join(" · ")
         })),
         "No local activity yet."
       );
@@ -2340,6 +2340,7 @@
       if (result.created_at) lines.push("Created: " + String(result.created_at));
       showBackupText(lines);
       setText("backup-note", "Backup verified: manifest, sizes and file hashes match. Nothing was restored.");
+      await loadBackupSchedule().catch(() => {});
     } catch (error) {
       setError("backup-error", friendlyApiError(error, "The backup could not be verified. Check the password and file."));
     } finally {
@@ -2364,6 +2365,7 @@
       state.systemHousekeeping = { ...(state.systemHousekeeping || {}), last_backup_at: new Date().toISOString(), last_backup_name: backupName };
       renderBackupReminder(state.systemHousekeeping);
       await loadBackupStatus();
+      await loadBackupSchedule().catch(() => {});
       toast("Backup created.");
     } catch (error) {
       setError("backup-error", friendlyApiError(error, "The backup could not be created."));
@@ -2458,7 +2460,9 @@
   const renderBackupSchedule = (data) => {
     const info = data && typeof data === "object" ? data : {};
     state.backupSchedule = info;
-    setText("backup-schedule-line", String(info.message || "Backup reminders are off."));
+    let scheduleLine = String(info.message || "Backup reminders are off.");
+    if (info.verification_warning) scheduleLine += " " + String(info.verification_warning);
+    setText("backup-schedule-line", scheduleLine);
     const enabled = byId("backup-schedule-enabled");
     if (enabled) enabled.checked = Boolean(info.enabled);
     const folder = byId("backup-schedule-folder");
@@ -2476,7 +2480,11 @@
       } else {
         rows.forEach((row) => {
           const name = String(row.name || row.path || "Backup");
-          const detail = [formatBytes(row.bytes), row.modified_at ? formatTime(row.modified_at) : ""].filter(Boolean).join(" · ");
+          const verifyAfter = Number(info.verify_after_days) || 30;
+          const verifyText = row.verified_at
+            ? "Verified " + formatTime(row.verified_at) + (row.verification_stale ? " (" + verifyAfter + " days or more; verify again)" : "")
+            : "Not verified yet";
+          const detail = [formatBytes(row.bytes), row.modified_at ? formatTime(row.modified_at) : "", verifyText].filter(Boolean).join(" · ");
           box.appendChild(make("div", { className: "list-item" }, [
             make("div", { className: "item-main" }, [
               make("strong", { text: name }),

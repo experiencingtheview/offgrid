@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from unittest import mock
 
 from offgrid import audit
 from offgrid.models import Completion
@@ -536,6 +537,67 @@ class SecurityAutofixTests(unittest.TestCase):
         self.assertEqual(report["steps"], [])
         self.assertIn("Remove notes.txt and rotate the key.", report["manual_steps"])
         self.assertTrue(report["remaining_issues"])
+
+    def test_history_keeps_bounded_summaries_and_ignores_bad_data(self) -> None:
+        provider = FakeProvider(
+            json.dumps(
+                {
+                    "summary": "Tighten and list steps.",
+                    "actions": ["tighten_permissions"],
+                    "manual_steps": ["Check the logs."],
+                }
+            )
+        )
+        runner = self._runner(provider)
+        first = runner.run(confirm=True, confirmed_actions=["tighten_permissions"])
+        second = runner.run(confirm=True, confirmed_actions=["tighten_permissions"])
+        self.assertEqual(second["status"], "clean")
+        runs = runner.history()
+        self.assertEqual([run["id"] for run in runs], [second["id"], first["id"]])
+        self.assertEqual(runs[1]["steps"][0]["action"], "tighten_permissions")
+        self.assertEqual(runs[1]["steps"][0]["undo_id"], "undo-perm")
+        self.assertEqual(runs[1]["undo_ids"], ["undo-perm"])
+        self.assertEqual(runs[0]["status"], "clean")
+        for _ in range(12):
+            runner.run(confirm=True, confirmed_actions=["tighten_permissions"])
+        bounded = runner.history(50)
+        self.assertEqual(len(bounded), 10)
+        self.assertEqual(bounded[0]["id"], runner.last_report()["id"])
+        self.assertNotIn("supersecretvalue123", json.dumps(bounded))
+        history_path = self.root / ".offgrid" / "command-center" / "security-autofix-history.json"
+        self.assertTrue(history_path.is_file())
+        payload = json.loads(history_path.read_text(encoding="utf-8"))
+        payload["runs"] = [{"id": ""}, "bad"] + payload["runs"]
+        history_path.write_text(json.dumps(payload), encoding="utf-8")
+        repaired = runner.history(2)
+        self.assertEqual(len(repaired), 2)
+        self.assertEqual(
+            [run["id"] for run in repaired], [bounded[0]["id"], bounded[1]["id"]]
+        )
+        history_path.write_text("not json", encoding="utf-8")
+        self.assertEqual(runner.history(), [])
+
+    def test_failed_report_save_does_not_add_history(self) -> None:
+        import offgrid.security_autofix as autofix_module
+
+        runner = self._runner()
+        real_write = autofix_module.write_private_json
+
+        def flaky_write(root, path, payload, **kwargs):
+            if Path(path).name == "security-autofix.json":
+                raise SecurityAutofixError("simulated report write failure")
+            return real_write(root, path, payload, **kwargs)
+
+        with mock.patch.object(
+            autofix_module, "write_private_json", side_effect=flaky_write
+        ):
+            report = runner.run(confirm=True)
+        self.assertFalse(report["stored"])
+        self.assertIn("simulated report write failure", report.get("storage_note", ""))
+        self.assertEqual(runner.history(), [])
+        state_dir = self.root / ".offgrid" / "command-center"
+        self.assertFalse((state_dir / "security-autofix.json").exists())
+        self.assertFalse((state_dir / "security-autofix-history.json").exists())
 
     def test_on_provider_records_source(self) -> None:
         seen: List[Any] = []

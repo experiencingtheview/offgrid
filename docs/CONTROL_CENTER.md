@@ -59,7 +59,9 @@ The home view shows the first-run state, the current system profile and
 limits, the embedded model state (including guard state and the latest fit
 card), a short learning summary with the active project, a resume card for the
 active lesson and its next checkpoint, the latest security summary, and the
-number of saved manuals. It is a starting point for the other sections.
+number of saved manuals. The **Local activity** card shows up to 8 combined
+entries, newest first, from security notes, backup creation, AI fix runs, the
+private lock, and field guidance reviews. It is a starting point for the other sections.
 
 Views have shareable local links such as `#chat`, `#learn`, `#field`,
 `#library`, `#coding`, `#system`, `#hub`, and `#security`, so a refresh or the
@@ -228,7 +230,11 @@ The audit log is `.offgrid/command-center/security-actions.jsonl` (bounded and
 redacted), and undo snapshots are under
 `.offgrid/command-center/security-undos/`. Each action preview lists its
 before and after details, and pending undo entries show what would be restored.
-You can export a dated security report as Markdown; it contains the
+Each undo entry has a **Discard copy** button. Discard deletes the saved undo
+copy after confirmation without restoring files or settings; for secret
+redaction this removes the plain-text secret copy. A damaged undo copy stays in
+the undo list with a **damaged** label and a **Discard copy** button only. You can export a dated
+security report as Markdown; it contains the
 overall result, checks, checklist, pending undos, and recent action log, with
 secret values redacted. These actions help with local housekeeping. They are
 not a full security product.
@@ -252,7 +258,11 @@ open network listeners, and damaged incident logs still need manual review.
 The report is included in encrypted Command Center backups; undo snapshots
 for workspace files stay local, keep the previous file text, and are not
 encrypted by the private lock or backed up. The confirmation names this copy
-before redaction runs.
+before redaction runs. The Security view also lists up to 10 **Past fix runs**
+with their actions and an **Undo** button when an undo copy still exists. The
+redacted run summaries are stored in
+`.offgrid/command-center/security-autofix-history.json`, included in backups,
+and added to the exported report.
 
 **Safety evaluation.** You can run the fixed offline safety suite from the
 Security view or with `offgrid safety-eval`. It checks unsafe lesson requests,
@@ -550,7 +560,12 @@ never stores the backup password; enter the password when you run a due backup.
 Each run verifies the new backup before it updates the schedule or rotates old
 files. If verification fails, the new file is removed and older backups stay.
 Rotation removes only older files named `offgrid-backup-*.ocb` in that folder.
-The schedule file is encrypted while the private lock is locked.
+The schedule also records when each backup in that folder passed verification,
+and the backup list shows the date or **Not verified yet**. The schedule line
+warns when the newest backup has no verification or its last verification is
+30 days old or more. A successful **Verify backup** on a file in the schedule
+folder updates that time. The schedule file is encrypted while the private lock
+is locked.
 
 **Model health and repair.** `GET /api/model/health` checks the local engine
 and model files on demand and names a bad or missing file. The page runs this
@@ -789,6 +804,7 @@ Everything is inside the chosen workspace or app folder:
 | `.offgrid/command-center/security-actions.jsonl` | redacted security action audit log |
 | `.offgrid/command-center/security-undos/` | private undo snapshots for security actions (may hold previous workspace file text; not backed up) |
 | `.offgrid/command-center/security-autofix.json` | last redacted AI security fix report and manual steps |
+| `.offgrid/command-center/security-autofix-history.json` | bounded redacted history of recent AI security fix runs |
 | `.offgrid/command-center/drones.json` | drone registry and planned missions |
 | `.offgrid/command-center/drone-log.jsonl` | bounded mission and simulation log |
 | `.offgrid/command-center/model-proof.json` | latest model proof and fit card |

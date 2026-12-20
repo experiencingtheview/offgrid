@@ -87,7 +87,7 @@ _SNAPSHOT_KEYS = frozenset(
     {"version", "undo_id", "action", "created_at", "summary", "entries", "digest"}
 )
 _ENTRY_KEYS = frozenset({"path", "kind", "existed", "mode", "content_b64"})
-_AUDIT_EVENTS = frozenset({"applied", "verified", "undone"})
+_AUDIT_EVENTS = frozenset({"applied", "verified", "undone", "discarded"})
 
 _ACTION_IDS = (
     "tighten_permissions",
@@ -1441,7 +1441,7 @@ class SecurityActions:
                 "generated_at": self._now(),
                 "platform": self._platform_label(),
                 "actions": actions,
-                "undos": self._pending_undos_locked(10),
+                "undos": self._pending_undos_locked(MAX_SNAPSHOTS),
                 "audit": self._audit_log_locked(20),
                 "disclaimer": (
                     "Guided local actions only. They do not prove a machine is secure "
@@ -1981,6 +1981,55 @@ class SecurityActions:
                 "restored": result["restored"],
             }
 
+    def discard(self, undo_id: str, confirm: Any = False) -> Dict[str, Any]:
+        """Delete a saved undo snapshot without restoring files or settings.
+
+        A damaged snapshot can also be removed by its valid id because discard
+        never restores workspace files or settings.
+        """
+        self._require_confirm(confirm, "discard a security undo copy")
+        with self._lock:
+            self._check_all_state_safe()
+            path = self._snapshot_path(undo_id)
+            if _is_symlink(path):
+                raise SecurityActionsError(
+                    "the undo snapshot is a symbolic link; refusing to use it"
+                )
+            if not path.exists() or not path.is_file():
+                raise SecurityActionsError(
+                    "no undo snapshot with that id was found; it may have been used already"
+                )
+            action = ""
+            try:
+                action = str(self._load_snapshot(undo_id)["action"])
+            except SecurityActionsError:
+                action = ""
+            try:
+                path.unlink()
+            except OSError as exc:
+                raise SecurityActionsError(
+                    f"the undo snapshot could not be discarded: {exc}"
+                ) from None
+            summary = (
+                f"discarded undo copy for {action}; workspace files were not changed"
+                if action
+                else "discarded damaged undo copy; workspace files were not changed"
+            )
+            try:
+                self._append_audit("discarded", action, True, summary, undo_id)
+            except SecurityActionsError as exc:
+                raise SecurityActionsError(
+                    "the undo copy was discarded, but the security audit log "
+                    f"could not be saved: {exc}"
+                ) from None
+            return {
+                "ok": True,
+                "undo_id": undo_id,
+                "action": action,
+                "detail": "Undo copy discarded. Workspace files and settings were not changed.",
+                "restored": [],
+            }
+
     def _pending_undos_locked(self, limit: int = 20) -> List[Dict[str, Any]]:
         try:
             count = max(1, min(int(limit), 100))
@@ -1999,11 +2048,20 @@ class SecurityActions:
             undo_id = child.name[:-5]
             if not _UNDO_ID_RE.fullmatch(undo_id):
                 continue
-            if _is_symlink(child):
+            if _is_symlink(child) or not child.is_file():
                 continue
             try:
                 snapshot = self._load_snapshot(undo_id)
             except SecurityActionsError:
+                rows.append(
+                    {
+                        "undo_id": undo_id,
+                        "action": "damaged",
+                        "created_at": "",
+                        "summary": "Damaged undo copy. Discard it to remove the saved copy.",
+                        "damaged": True,
+                    }
+                )
                 continue
             rows.append(
                 {

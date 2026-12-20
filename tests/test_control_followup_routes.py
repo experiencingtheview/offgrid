@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from offgrid.control_http import ALLOWED_GET_PATHS, ALLOWED_POST_PATHS
 from tests.test_control_followups import FollowupCase, _get, _post
@@ -137,10 +138,16 @@ class SecurityAutofixRouteTests(FollowupCase):
         self.assertEqual(status, 200, payload)
         self.assertEqual(payload["autofix"]["id"], data["id"])
         self.assertEqual(payload["autofix"]["status"], data["status"])
+        history = payload.get("autofix_history") or []
+        self.assertEqual(history[0]["id"], data["id"])
+        self.assertNotIn("testsecret123", json.dumps(history))
         report_path = self.root / ".offgrid/command-center/security-autofix.json"
         self.assertTrue(report_path.is_file())
         saved = json.loads(report_path.read_text(encoding="utf-8"))
         self.assertNotIn("testsecret123", json.dumps(saved))
+        history_path = self.root / ".offgrid/command-center/security-autofix-history.json"
+        self.assertTrue(history_path.is_file())
+        self.assertNotIn("testsecret123", history_path.read_text(encoding="utf-8"))
 
     def test_autofix_redacts_confirmed_workspace_secret(self) -> None:
         notes = self.root / "notes.txt"
@@ -170,12 +177,51 @@ class SecurityAutofixRouteTests(FollowupCase):
         self.assertIn("REDACTED", text)
         self.assertTrue(data["undo_ids"])
         self.assertNotIn("testsecret123", json.dumps(data))
+        undo_id = data["undo_ids"][0]
         status, payload = _get(self.app, "/api/security")
         self.assertEqual(status, 200, payload)
+        self.assertEqual(payload["autofix_history"][0]["id"], data["id"])
         texts = [item.get("detail", "") for item in payload["review"]["checks"]]
         self.assertFalse(any("secret or posture finding" in item for item in texts))
         report_path = self.root / ".offgrid/command-center/security-autofix.json"
         self.assertNotIn("testsecret123", report_path.read_text(encoding="utf-8"))
+
+        status, bad = _post(
+            self.app,
+            "/api/security/actions/discard",
+            {"undo_id": undo_id, "confirm": False},
+        )
+        self.assertEqual(status, 400, bad)
+        status, bad = _post(
+            self.app,
+            "/api/security/actions/discard",
+            {"undo_id": undo_id, "confirm": True, "extra": 1},
+        )
+        self.assertEqual(status, 400, bad)
+        status, discarded = _post(
+            self.app,
+            "/api/security/actions/discard",
+            {"undo_id": undo_id, "confirm": True},
+        )
+        self.assertEqual(status, 200, discarded)
+        self.assertTrue(discarded.get("ok"))
+        self.assertEqual(discarded.get("undo_id"), undo_id)
+        self.assertIn("not changed", str(discarded.get("detail", "")))
+        self.assertIn("REDACTED", notes.read_text(encoding="utf-8"))
+        self.assertNotIn("testsecret123", notes.read_text(encoding="utf-8"))
+        status, payload = _get(self.app, "/api/security")
+        self.assertEqual(status, 200, payload)
+        self.assertNotIn(
+            undo_id,
+            [item.get("undo_id") for item in payload.get("pending_undos") or []],
+        )
+        status, expanded = _post(
+            self.app, "/api/security/actions/undo", {"undo_id": undo_id, "confirm": True}
+        )
+        self.assertEqual(status, 400, expanded)
+        self.assertFalse(
+            (self.root / ".offgrid/command-center/security-undos" / f"{undo_id}.json").exists()
+        )
 
     def test_autofix_route_is_not_locked_and_handles_no_model(self) -> None:
         self.assertFalse(self.app._is_locked_route("/api/security/autofix", "POST"))
@@ -189,6 +235,138 @@ class SecurityAutofixRouteTests(FollowupCase):
         self.assertTrue(data["ai_note"])
         self.assertIn(data["status"], ("fixed", "manual", "partial"))
         self.assertIn("REDACTED", (self.root / "notes.txt").read_text(encoding="utf-8"))
+
+
+class ActivityTimelineTests(FollowupCase):
+    def test_local_activity_timeline_combines_backups_fixes_lock_and_field_review(self) -> None:
+        status, saved = _post(
+            self.app,
+            "/api/library/save",
+            {"title": "Activity note", "text": "Back up this note.", "tags": []},
+        )
+        self.assertEqual(status, 200, saved)
+        backup_path = Path(self.tmp.name) / "activity-backup.ocb"
+        status, created = _post(
+            self.app,
+            "/api/backup/create",
+            {"path": str(backup_path), "passphrase": "activity backup passphrase 123"},
+        )
+        self.assertEqual(status, 200, created)
+        notes = self.root / "notes.txt"
+        notes.write_text('api_key = "activitysecret123"\n', encoding="utf-8")
+        self.provider.reply = json.dumps(
+            {
+                "summary": "Redact the test key.",
+                "actions": ["redact_workspace_secrets"],
+                "manual_steps": ["Rotate the key."],
+            }
+        )
+        status, fixed = _post(
+            self.app,
+            "/api/security/autofix",
+            {"confirm": True, "actions": ["redact_workspace_secrets"]},
+        )
+        self.assertEqual(status, 200, fixed)
+        old_clock = self.app.clock
+        self.app.clock = lambda: 1_800_000_000.0
+        try:
+            status, reviewed = _post(
+                self.app,
+                "/api/field-mode/review",
+                {"reviewed_at": "2026-12-20", "confirm": True},
+            )
+        finally:
+            self.app.clock = old_clock
+        self.assertEqual(status, 200, reviewed)
+        password = "activity lock password 123"
+        status, lock = _post(
+            self.app,
+            "/api/lock/setup",
+            {
+                "password": password,
+                "confirm_password": password,
+                "idle_minutes": 15,
+                "lock_on_close": True,
+            },
+        )
+        self.assertEqual(status, 200, lock)
+        status, locked = _post(self.app, "/api/lock/lock", {})
+        self.assertEqual(status, 200, locked)
+        status, unlocked = _post(
+            self.app, "/api/lock/unlock", {"password": password}
+        )
+        self.assertEqual(status, 200, unlocked)
+
+        status, overview = _get(self.app, "/api/overview")
+        self.assertEqual(status, 200, overview)
+        activity = overview.get("activity") or []
+        kinds = {str(item.get("kind") or "") for item in activity if isinstance(item, dict)}
+        for kind in ("backup", "fix", "lock", "field"):
+            self.assertIn(kind, kinds, activity)
+        titles = " ".join(str(item.get("title") or "") for item in activity if isinstance(item, dict))
+        self.assertIn("Backup created", titles)
+        self.assertIn("AI security fix", titles)
+        self.assertIn("Private lock engaged", titles)
+        self.assertIn("Field guidance reviewed", titles)
+        self.assertNotIn("activitysecret123", json.dumps(overview))
+
+    def test_activity_timeline_is_newest_first_and_capped_with_mixed_times(self) -> None:
+        events = [
+            {
+                "id": f"evt-{index}",
+                "kind": "note",
+                "title": f"Security note {index}",
+                "detail": "d",
+                "at": (
+                    1_800_000_000.0 + index
+                    if index == 9
+                    else 1_700_000_000.0 + index
+                ),
+            }
+            for index in range(10)
+        ]
+        runs = [
+            {
+                "id": f"fix-{index}",
+                "ai_used": True,
+                "message": f"Fix {index}",
+                "finished_at": f"2027-01-{index + 1:02d}T12:00:00Z",
+            }
+            for index in range(4)
+        ]
+
+        class FakeAutofix:
+            def history(self, limit=10):
+                return runs[:limit]
+
+        with mock.patch.object(
+            self.app.security, "events", return_value=events
+        ), mock.patch.object(
+            self.app,
+            "_backup_meta",
+            return_value={
+                "last_backup_at": "2026-12-31T12:00:00Z",
+                "last_backup_name": "late.ocb",
+            },
+        ), mock.patch.object(
+            self.app, "_security_autofix", return_value=FakeAutofix()
+        ), mock.patch.object(
+            self.app.private_lock,
+            "status",
+            return_value={
+                "last_locked_at": "2026-12-30T12:00:00Z",
+                "last_lock_reason": "idle",
+            },
+        ), mock.patch(
+            "offgrid.control_center.saved_field_review", return_value="2026-12-29"
+        ):
+            activity = self.app._recent_activity()
+        self.assertEqual(len(activity), 8)
+        seconds = [self.app._activity_seconds(item.get("at")) for item in activity]
+        self.assertEqual(seconds, sorted(seconds, reverse=True))
+        self.assertEqual(activity[0]["title"], "Security note 9")
+        self.assertEqual(activity[1]["title"], "AI security fix")
+        self.assertEqual(activity[-1]["title"], "Field guidance reviewed")
 
 
 class PresetApiTests(FollowupCase):

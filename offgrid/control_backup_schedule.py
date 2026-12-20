@@ -18,34 +18,26 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 from .command_backup import verify_backup
 from .path_safety import is_link_like
 from .private import ensure_private_dir
-from .private_state import iso_stamp, read_private_json, write_private_json
+from .private_state import (
+    iso_stamp,
+    parse_iso_stamp,
+    read_private_json,
+    write_private_json,
+)
 
 SCHEDULE_FILENAME = "backup-schedule.json"
 DEFAULT_INTERVAL_DAYS = 7
 DEFAULT_KEEP_LAST = 3
 MAX_INTERVAL_DAYS = 365
 MAX_KEEP_LAST = 50
+VERIFY_STALE_DAYS = 30
+MAX_VERIFICATIONS = 40
 _NAME_RE = re.compile(r"^offgrid-backup-(\d{8}-\d{6})(?:-(\d+))?\.ocb$")
 _DATE_FORMAT = "%Y%m%d-%H%M%S"
 
 
 class ScheduleError(ValueError):
     """A backup schedule setting or run request was not valid."""
-
-
-def _parse_iso(value: Any) -> Optional[float]:
-    text = str(value or "").strip()
-    if not text:
-        return None
-    try:
-        if text.endswith("Z"):
-            text = text[:-1] + "+00:00"
-        parsed = datetime.fromisoformat(text)
-        if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=timezone.utc)
-        return parsed.timestamp()
-    except ValueError:
-        return None
 
 
 def _iso(seconds: float) -> str:
@@ -58,6 +50,28 @@ def _bounded_int(value: Any, label: str, minimum: int, maximum: int) -> int:
     if value < minimum or value > maximum:
         raise ScheduleError(f"{label} must be between {minimum} and {maximum}")
     return value
+
+
+def _safe_backup_name(name: Any) -> str:
+    if not isinstance(name, str) or len(name) > 200 or not _NAME_RE.fullmatch(name):
+        return ""
+    return name
+
+
+def _clean_verifications(raw: Any) -> Dict[str, str]:
+    if not isinstance(raw, Mapping):
+        return {}
+    rows: List[Tuple[float, str, str]] = []
+    for name, stamp in raw.items():
+        clean = _safe_backup_name(name)
+        if not clean or not isinstance(stamp, str):
+            continue
+        seconds = parse_iso_stamp(stamp)
+        if seconds is None:
+            continue
+        rows.append((seconds, clean, stamp[:40]))
+    rows.sort(key=lambda row: (row[0], row[1]), reverse=True)
+    return {name: stamp for _, name, stamp in rows[:MAX_VERIFICATIONS]}
 
 
 class BackupSchedule:
@@ -95,6 +109,7 @@ class BackupSchedule:
             "keep_last": max(1, min(MAX_KEEP_LAST, keep)),
             "last_backup_at": str(raw.get("last_backup_at") or "")[:40],
             "last_backup_path": str(raw.get("last_backup_path") or "")[:1000],
+            "verifications": _clean_verifications(raw.get("verifications")),
             "updated_at": str(raw.get("updated_at") or "")[:40],
         }
 
@@ -107,6 +122,7 @@ class BackupSchedule:
             "keep_last": int(config.get("keep_last") or DEFAULT_KEEP_LAST),
             "last_backup_at": str(config.get("last_backup_at") or "")[:40],
             "last_backup_path": str(config.get("last_backup_path") or "")[:1000],
+            "verifications": _clean_verifications(config.get("verifications")),
             "updated_at": str(config.get("updated_at") or "")[:40],
         }
         write_private_json(
@@ -173,12 +189,52 @@ class BackupSchedule:
     def status(self) -> Dict[str, Any]:
         config = self._read()
         folder_text = config.get("folder") or ""
-        folder = Path(folder_text) if folder_text else None
+        folder = Path(folder_text).expanduser() if folder_text else None
         backups = self._backups(folder) if folder is not None else []
+        now = self._now()
+        verifications = _clean_verifications(config.get("verifications"))
+        verification_keys: Dict[str, str] = {}
+        for key, value in verifications.items():
+            verification_keys.setdefault(os.path.normcase(key), value)
+        for row in backups:
+            name = str(row.get("name") or "")
+            stamp = verifications.get(name) or verification_keys.get(
+                os.path.normcase(name), ""
+            )
+            verified_seconds = parse_iso_stamp(stamp)
+            row["verified_at"] = stamp
+            row["verification_age_days"] = (
+                max(0, int((now - verified_seconds) // 86400))
+                if verified_seconds is not None
+                else None
+            )
+            row["verification_stale"] = bool(
+                not stamp
+                or (
+                    row["verification_age_days"] is not None
+                    and int(row["verification_age_days"]) >= VERIFY_STALE_DAYS
+                )
+            )
+        latest = backups[0] if backups else None
+        latest_verified = str(latest.get("verified_at") or "") if latest else ""
+        latest_age = latest.get("verification_age_days") if latest else None
+        verification_warning = ""
+        verification_stale = False
+        if latest is not None:
+            if not latest_verified:
+                verification_warning = (
+                    "The newest backup has not been verified yet. Verify a backup."
+                )
+                verification_stale = True
+            elif isinstance(latest_age, int) and latest_age >= VERIFY_STALE_DAYS:
+                verification_warning = (
+                    f"Last backup verification was {latest_age} days ago. "
+                    "Verify a backup again."
+                )
+                verification_stale = True
         interval = int(config.get("interval_days") or DEFAULT_INTERVAL_DAYS)
         last_at = str(config.get("last_backup_at") or "")
-        last_seconds = _parse_iso(last_at)
-        now = self._now()
+        last_seconds = parse_iso_stamp(last_at)
         due = False
         next_due_at = ""
         if config.get("enabled") and folder_text:
@@ -205,6 +261,12 @@ class BackupSchedule:
             "keep_last": int(config.get("keep_last") or DEFAULT_KEEP_LAST),
             "last_backup_at": last_at,
             "last_backup_name": Path(config.get("last_backup_path") or "").name,
+            "last_verified_at": latest_verified,
+            "last_verified_name": str(latest.get("name") or "") if latest_verified and latest else "",
+            "verification_age_days": latest_age,
+            "verification_stale": bool(latest is not None and verification_stale),
+            "verification_warning": verification_warning,
+            "verify_after_days": VERIFY_STALE_DAYS,
             "due": due,
             "next_due_at": next_due_at,
             "message": message,
@@ -255,6 +317,7 @@ class BackupSchedule:
             "keep_last": keep,
             "last_backup_at": current.get("last_backup_at", "") if same_folder else "",
             "last_backup_path": current.get("last_backup_path", "") if same_folder else "",
+            "verifications": current.get("verifications", {}) if same_folder else {},
             "updated_at": _iso(self._now()),
         }
         self._write(config)
@@ -265,7 +328,7 @@ class BackupSchedule:
         target = folder
         if target is None:
             raw = str(config.get("folder") or "")
-            target = Path(raw) if raw else None
+            target = Path(raw).expanduser() if raw else None
         keep = keep_last if keep_last is not None else int(config.get("keep_last") or DEFAULT_KEEP_LAST)
         if target is None:
             return {"removed": [], "freed_bytes": 0}
@@ -286,7 +349,7 @@ class BackupSchedule:
             freed += max(0, size)
         return {"removed": removed, "freed_bytes": freed}
 
-    def note_backup(self, created: Path) -> Dict[str, Any]:
+    def note_backup(self, created: Path, verified: bool = False) -> Dict[str, Any]:
         config = self._read()
         folder = config.get("folder") or ""
         if not folder:
@@ -300,9 +363,49 @@ class BackupSchedule:
             same = False
         if not same:
             return config
-        config["last_backup_at"] = _iso(self._now())
+        stamp = _iso(self._now())
+        config["last_backup_at"] = stamp
         config["last_backup_path"] = str(created)
-        config["updated_at"] = _iso(self._now())
+        if verified:
+            verifications = _clean_verifications(config.get("verifications"))
+            try:
+                resolved_created = created.resolve()
+            except OSError:
+                resolved_created = created
+            name = _safe_backup_name(resolved_created.name)
+            if name:
+                verifications[name] = stamp
+            config["verifications"] = verifications
+        config["updated_at"] = stamp
+        self._write(config)
+        return config
+
+    def note_verification(self, backup: Path) -> Dict[str, Any]:
+        """Record that a backup in the scheduled folder passed verification."""
+        backup = Path(backup).expanduser()
+        config = self._read()
+        folder = config.get("folder") or ""
+        if not folder:
+            return config
+        resolved = backup
+        try:
+            target = Path(folder).expanduser()
+            resolved = backup.resolve()
+            same = os.path.normcase(str(resolved.parent)) == os.path.normcase(
+                str(target.resolve())
+            )
+        except OSError:
+            same = False
+        if not same:
+            return config
+        name = _safe_backup_name(resolved.name)
+        if not name:
+            return config
+        stamp = _iso(self._now())
+        verifications = _clean_verifications(config.get("verifications"))
+        verifications[name] = stamp
+        config["verifications"] = verifications
+        config["updated_at"] = stamp
         self._write(config)
         return config
 
@@ -390,7 +493,7 @@ class BackupSchedule:
             }
         else:
             verification = {"ok": True, "verified": True}
-        self.note_backup(created)
+        self.note_backup(created, verified=True)
         rotation = self.rotate(folder, int(config.get("keep_last") or DEFAULT_KEEP_LAST))
         try:
             size = created.stat().st_size

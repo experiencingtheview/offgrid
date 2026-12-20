@@ -63,6 +63,7 @@
       });
     }
     renderSecurityAutofix(payload);
+    renderSecurityFixHistory(payload);
     renderSecurityActions(payload);
   };
 
@@ -151,6 +152,49 @@
     on: { click: handler }
   });
 
+  const renderSecurityFixHistory = (payload) => {
+    const wrap = byId("security-ai-fix-history-wrap");
+    const box = byId("security-ai-fix-history");
+    if (!wrap || !box) return;
+    clearNode(box);
+    const runs = Array.isArray(payload && payload.autofix_history) ? payload.autofix_history : [];
+    wrap.hidden = !runs.length;
+    if (!runs.length) return;
+    const pending = new Set(
+      (Array.isArray(payload && payload.pending_undos) ? payload.pending_undos : [])
+        .filter((item) => !(item && (item.damaged || item.action === "damaged")))
+        .map((item) => String((item && (item.undo_id || item.id)) || ""))
+        .filter(Boolean)
+    );
+    runs.slice(0, 10).forEach((run) => {
+      const entry = run && typeof run === "object" ? run : {};
+      const steps = Array.isArray(entry.steps) ? entry.steps : [];
+      const stepText = steps
+        .slice(0, 8)
+        .map((step) => (step.ok ? "OK " : "FAILED ") + String(step.title || step.action || "Action"))
+        .join(" · ");
+      const main = make("div", { className: "item-main" }, [
+        make("strong", {
+          text: [String(entry.message || entry.status || "Security fix run"), entry.finished_at ? formatTime(entry.finished_at) : ""].filter(Boolean).join(" · ")
+        }),
+        entry.summary ? make("span", { className: "item-detail", text: String(entry.summary) }) : null,
+        stepText ? make("span", { className: "item-detail", text: stepText }) : null
+      ]);
+      const actions = make("div", { className: "item-actions" });
+      steps.slice(0, 8).forEach((step) => {
+        const undoId = String(step.undo_id || "");
+        if (step.undoable && undoId && pending.has(undoId)) {
+          actions.appendChild(
+            securityActionButton("Undo", () => undoSecurityAction(undoId, { action: step.action, summary: step.title || step.action || "Security fix" }), "secondary")
+          );
+        }
+      });
+      const item = make("div", { className: "list-item" }, [main]);
+      if (actions.childNodes.length) item.appendChild(actions);
+      box.appendChild(item);
+    });
+  };
+
   const renderSecurityActions = (payload) => {
     const actionsBox = byId("security-actions");
     setText("security-actions-note", String((payload && payload.actions_error) || ""));
@@ -221,6 +265,7 @@
       if (!undos.length) undoBox.appendChild(make("p", { className: "empty-note", text: "No security actions can be undone right now." }));
       undos.forEach((entry) => {
         const undoId = String(entry.undo_id || entry.id || "");
+        const damaged = Boolean(entry.damaged) || String(entry.action || "") === "damaged";
         undoBox.appendChild(
           make("div", { className: "list-item" }, [
             make("div", { className: "item-main" }, [
@@ -228,7 +273,8 @@
               make("span", { className: "item-detail", text: [String(entry.summary || ""), entry.created_at ? formatTime(entry.created_at) : ""].filter(Boolean).join(" · ") })
             ]),
             make("div", { className: "item-actions" }, [
-              undoId ? securityActionButton("Undo", () => undoSecurityAction(undoId, entry), "secondary") : null
+              !damaged && undoId ? securityActionButton("Undo", () => undoSecurityAction(undoId, entry), "secondary") : null,
+              undoId ? securityActionButton("Discard copy", () => discardSecurityUndo(undoId, entry), "secondary") : null
             ])
           ])
         );
@@ -281,6 +327,14 @@
       const manualSteps = Array.isArray(autofix.manual_steps) ? autofix.manual_steps : [];
       manualSteps.forEach((step) => lines.push("- Next: " + String(step)));
     }
+    const history = Array.isArray(payload.autofix_history) ? payload.autofix_history : [];
+    lines.push("", "## Past AI security fix runs", "");
+    if (!history.length) lines.push("- No saved fix runs yet.");
+    history.slice(0, 10).forEach((run) => {
+      if (!run || typeof run !== "object") return;
+      lines.push("- " + [run.finished_at ? formatTime(run.finished_at) : "", String(run.message || run.status || "Security fix run"), run.summary ? String(run.summary) : ""].filter(Boolean).join(" · "));
+      (Array.isArray(run.steps) ? run.steps : []).forEach((step) => lines.push("  - " + (step.ok ? "OK" : "FAILED") + " " + String(step.title || step.action || "Action") + (step.undo_id ? " (undo id " + String(step.undo_id) + ")" : "")));
+    });
     lines.push("", "## Pending undos", "");
     const undos = Array.isArray(payload.pending_undos) ? payload.pending_undos : [];
     if (!undos.length) lines.push("- None.");
@@ -373,6 +427,20 @@
       await loadSecurity();
     } catch (error) {
       setError("security-error", friendlyApiError(error, "The security action could not be undone."));
+    }
+  };
+
+  const discardSecurityUndo = async (undoId, entry) => {
+    if (!undoId) return;
+    const summary = String((entry && entry.summary) || "");
+    if (!window.confirm("Discard this undo copy? The saved copy is deleted and cannot be restored. Workspace files and settings are not changed." + (summary ? " " + summary : ""))) return;
+    setError("security-error", "");
+    try {
+      const data = await request("/api/security/actions/discard", { method: "POST", body: { undo_id: undoId, confirm: true }, timeout: 60000 });
+      toast(String(data.detail || "Undo copy discarded."));
+      await loadSecurity();
+    } catch (error) {
+      setError("security-error", friendlyApiError(error, "The undo copy could not be discarded."));
     }
   };
 

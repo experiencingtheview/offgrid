@@ -10,7 +10,7 @@
  */
 
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -815,6 +815,39 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
     "the saved AI security fix note",
     timeoutMs
   );
+  await waitFor(
+    cdp,
+    "Boolean(document.getElementById('security-ai-fix-history-wrap') && !document.getElementById('security-ai-fix-history-wrap').hidden && /Local AI security fix/i.test(document.getElementById('security-ai-fix-history').textContent || ''))",
+    "the saved AI security fix history",
+    timeoutMs
+  );
+  await waitFor(
+    cdp,
+    "Boolean(document.getElementById('security-undos') && /Discard copy/.test(document.getElementById('security-undos').textContent || ''))",
+    "the undo copy discard button",
+    timeoutMs
+  );
+  await evaluate(
+    cdp,
+    "(() => { window.confirm = () => true; const box = document.getElementById('security-undos'); const button = Array.from(box.querySelectorAll('button')).find((item) => /Discard copy/.test(item.textContent || '')); if (button) button.click(); return Boolean(button); })()"
+  );
+  await waitFor(
+    cdp,
+    "Boolean(/No security actions can be undone/.test(document.getElementById('security-undos').textContent || ''))",
+    "the discarded undo copy",
+    timeoutMs
+  );
+  const noteAfterDiscard = readFileSync(securityNotePath, "utf8");
+  if (noteAfterDiscard.includes("browserchecksecret123") || !noteAfterDiscard.includes("REDACTED")) {
+    fail("discarding the undo copy changed the redacted workspace file");
+  }
+  const undoDir = join(workspaceRoot, ".offgrid", "command-center", "security-undos");
+  const leftover = existsSync(undoDir)
+    ? readdirSync(undoDir).filter((name) => name.endsWith(".json"))
+    : [];
+  if (leftover.length) {
+    fail("discarding the undo copy left a snapshot file on disk");
+  }
   rmSync(securityNotePath, { force: true });
 
   // Mixed backup preview warning.

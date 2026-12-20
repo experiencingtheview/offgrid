@@ -27,6 +27,22 @@ def iso_stamp(seconds: float) -> str:
         return datetime.now(timezone.utc).strftime(_ISO_FORMAT)
 
 
+def parse_iso_stamp(value: Any) -> Optional[float]:
+    """Parse an ISO timestamp into UTC seconds, or return None when invalid."""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        parsed = datetime.fromisoformat(text)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.timestamp()
+    except ValueError:
+        return None
+
+
 def utc_stamp(clock: Optional[Callable[[], float]] = None) -> str:
     """Return an ISO UTC timestamp from *clock*, ignoring invalid clock values."""
     try:
@@ -90,6 +106,7 @@ def write_private_json(
 
 __all__ = [
     "iso_stamp",
+    "parse_iso_stamp",
     "utc_stamp",
     "safe_state_path",
     "read_private_json",

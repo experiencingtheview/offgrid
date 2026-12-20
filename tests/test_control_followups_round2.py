@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import tempfile
 import threading
 import time
@@ -14,6 +15,7 @@ from unittest import mock
 
 from offgrid import embedded_runtime
 from offgrid.command_backup import BackupError, inspect_backup, snapshot_state
+from offgrid.control_backup_schedule import BackupSchedule
 from offgrid.control_center import ControlCenterApp
 from offgrid.control_http import ALLOWED_GET_PATHS, ALLOWED_POST_PATHS
 from offgrid.control_lock import LockError
@@ -351,6 +353,15 @@ class BackupSafetyAndScheduleTests(FollowupCase):
         first_path = Path(str(first.get("path")))
         self.assertTrue(first_path.is_file())
         self.assertNotIn(passphrase, json.dumps(first))
+        status, schedule_after_first = _get(self.app, "/api/backup/schedule")
+        self.assertEqual(status, 200, schedule_after_first)
+        self.assertTrue(schedule_after_first.get("last_verified_at"))
+        self.assertEqual(schedule_after_first.get("last_verified_name"), first_path.name)
+        self.assertEqual(schedule_after_first.get("verification_warning"), "")
+        self.assertFalse(schedule_after_first.get("verification_stale"))
+        first_row = (schedule_after_first.get("backups") or [])[0]
+        self.assertTrue(first_row.get("verified_at"))
+        self.assertFalse(first_row.get("verification_stale"))
 
         now[0] += 60
         with mock.patch(
@@ -377,6 +388,177 @@ class BackupSafetyAndScheduleTests(FollowupCase):
         self.assertEqual(status, 200, second)
         self.assertTrue((second.get("verification") or {}).get("verified"))
         self.assertEqual(len(list(folder.glob("offgrid-backup-*.ocb"))), 2)
+
+    def test_backup_verification_age_warns_and_manual_verify_updates_it(self) -> None:
+        now = [1_700_000_000.0]
+        self.app.clock = lambda: now[0]
+        self.app._backup_schedule_instance = None
+        folder = Path(self.tmp.name) / "verify-age"
+        status, data = _post(
+            self.app,
+            "/api/backup/schedule",
+            {"enabled": True, "folder": str(folder), "interval_days": 7, "keep_last": 3},
+        )
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data.get("verification_warning"), "")
+        status, saved = _post(
+            self.app,
+            "/api/library/save",
+            {"title": "Verification age note", "text": "Keep this backup verified", "tags": []},
+        )
+        self.assertEqual(status, 200, saved)
+        passphrase = "verification age passphrase 123"
+        status, first = _post(
+            self.app, "/api/backup/schedule/run", {"passphrase": passphrase}
+        )
+        self.assertEqual(status, 200, first)
+        backup_path = Path(str(first.get("path")))
+        status, schedule = _get(self.app, "/api/backup/schedule")
+        self.assertEqual(status, 200, schedule)
+        self.assertTrue(schedule.get("last_verified_at"))
+        self.assertEqual(schedule.get("verification_warning"), "")
+        self.assertEqual(schedule.get("verification_age_days"), 0)
+
+        state_file = self.root / ".offgrid" / "command-center" / "backup-schedule.json"
+        raw = json.loads(state_file.read_text(encoding="utf-8"))
+        old_stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now[0] - 40 * 86400))
+        raw["verifications"] = {backup_path.name: old_stamp}
+        state_file.write_text(json.dumps(raw), encoding="utf-8")
+        status, stale = _get(self.app, "/api/backup/schedule")
+        self.assertEqual(status, 200, stale)
+        self.assertTrue(stale.get("verification_stale"))
+        self.assertIn("40 days ago", str(stale.get("verification_warning", "")))
+        self.assertIn("Verify a backup again", str(stale.get("verification_warning", "")))
+        self.assertEqual(stale.get("verification_age_days"), 40)
+        self.assertTrue((stale.get("backups") or [])[0].get("verification_stale"))
+
+        status, verified = _post(
+            self.app,
+            "/api/backup/verify",
+            {"path": str(backup_path), "passphrase": passphrase},
+        )
+        self.assertEqual(status, 200, verified)
+        status, fresh = _get(self.app, "/api/backup/schedule")
+        self.assertEqual(status, 200, fresh)
+        self.assertFalse(fresh.get("verification_stale"))
+        self.assertEqual(fresh.get("verification_warning"), "")
+        self.assertNotEqual(fresh.get("last_verified_at"), old_stamp)
+        self.assertFalse((fresh.get("backups") or [])[0].get("verification_stale"))
+
+    def test_manual_verify_with_tilde_path_updates_schedule(self) -> None:
+        fake_home = Path(self.tmp.name) / "fake-home"
+        fake_home.mkdir()
+        self.app.clock = lambda: 1_700_000_000.0
+        self.app._backup_schedule_instance = None
+        with mock.patch.dict(
+            os.environ,
+            {"HOME": str(fake_home), "USERPROFILE": str(fake_home)},
+        ):
+            status, data = _post(
+                self.app,
+                "/api/backup/schedule",
+                {
+                    "enabled": True,
+                    "folder": "~/tilde-backups",
+                    "interval_days": 7,
+                    "keep_last": 3,
+                },
+            )
+            self.assertEqual(status, 200, data)
+            status, saved = _post(
+                self.app,
+                "/api/library/save",
+                {"title": "Tilde note", "text": "Back up with a tilde path", "tags": []},
+            )
+            self.assertEqual(status, 200, saved)
+            passphrase = "tilde backup passphrase 123"
+            status, first = _post(
+                self.app, "/api/backup/schedule/run", {"passphrase": passphrase}
+            )
+            self.assertEqual(status, 200, first)
+            backup_path = Path(str(first.get("path")))
+            self.assertEqual(backup_path.parent, fake_home / "tilde-backups")
+            state_file = (
+                self.root / ".offgrid" / "command-center" / "backup-schedule.json"
+            )
+            raw = json.loads(state_file.read_text(encoding="utf-8"))
+            raw["verifications"] = {}
+            state_file.write_text(json.dumps(raw), encoding="utf-8")
+            status, stale = _get(self.app, "/api/backup/schedule")
+            self.assertEqual(status, 200, stale)
+            self.assertTrue(stale.get("verification_stale"))
+            tilde_path = "~/tilde-backups/" + backup_path.name
+            status, verified = _post(
+                self.app,
+                "/api/backup/verify",
+                {"path": tilde_path, "passphrase": passphrase},
+            )
+            self.assertEqual(status, 200, verified)
+            status, fresh = _get(self.app, "/api/backup/schedule")
+            self.assertEqual(status, 200, fresh)
+            self.assertFalse(fresh.get("verification_stale"))
+            self.assertEqual(fresh.get("verification_warning"), "")
+            self.assertTrue((fresh.get("backups") or [])[0].get("verified_at"))
+
+    def test_verification_records_the_real_file_name_case(self) -> None:
+        folder = Path(self.tmp.name) / "case-backups"
+        folder.mkdir()
+        schedule = BackupSchedule(self.root, clock=lambda: 1_700_000_000.0)
+        schedule.configure(
+            {
+                "enabled": True,
+                "folder": str(folder),
+                "interval_days": 7,
+                "keep_last": 3,
+            }
+        )
+        real = folder / "offgrid-backup-20260101-000000.ocb"
+        real.write_bytes(b"backup")
+        alt = folder / "OFFGRID-BACKUP-20260101-000000.OCB"
+        real_resolve = Path.resolve
+
+        def fake_resolve(path, *args, **kwargs):
+            if str(path) == str(alt):
+                return real
+            return real_resolve(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "resolve", fake_resolve):
+            schedule.note_verification(alt)
+        stored = schedule._read().get("verifications") or {}
+        self.assertEqual(list(stored), [real.name])
+        status = schedule.status()
+        self.assertTrue((status.get("backups") or [])[0].get("verified_at"))
+        self.assertFalse(status.get("verification_stale"))
+        self.assertEqual(status.get("verification_warning"), "")
+
+    def test_verification_ignores_names_that_are_not_scheduled_backups(self) -> None:
+        folder = Path(self.tmp.name) / "name-backups"
+        folder.mkdir()
+        schedule = BackupSchedule(self.root, clock=lambda: 1_700_000_000.0)
+        schedule.configure(
+            {
+                "enabled": True,
+                "folder": str(folder),
+                "interval_days": 7,
+                "keep_last": 3,
+            }
+        )
+        real = folder / "offgrid-backup-20260101-000000.ocb"
+        real.write_bytes(b"backup")
+        schedule.note_verification(folder / "other-file.ocb")
+        self.assertEqual(schedule._read().get("verifications"), {})
+        state_file = self.root / ".offgrid" / "command-center" / "backup-schedule.json"
+        raw = json.loads(state_file.read_text(encoding="utf-8"))
+        stamp = "2023-11-14T22:13:20Z"
+        raw["verifications"] = {
+            "other-file.ocb": stamp,
+            "..": stamp,
+            real.name: stamp,
+        }
+        state_file.write_text(json.dumps(raw), encoding="utf-8")
+        self.assertEqual(schedule._read().get("verifications"), {real.name: stamp})
+        status = schedule.status()
+        self.assertEqual((status.get("backups") or [])[0].get("verified_at"), stamp)
 
     def test_schedule_rejects_invalid_settings_and_run_errors(self) -> None:
         status, data = _post(

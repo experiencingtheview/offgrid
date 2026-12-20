@@ -347,6 +347,8 @@ class ControlWebAssetTests(unittest.TestCase):
             'id="security-ai-fix-box"',
             'id="security-ai-fix-note"',
             'id="security-ai-fix-result"',
+            'id="security-ai-fix-history-wrap"',
+            'id="security-ai-fix-history"',
             'id="drone-telemetry-read-form"',
             'id="drone-telemetry-result"',
             'id="drone-preflight-inputs"',

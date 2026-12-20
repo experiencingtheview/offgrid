@@ -136,6 +136,7 @@ from .models import Completion, Message
 from .peer_model import ModelRouter, PeerModelError, RouterError
 from .path_safety import is_link_like
 from .private import ensure_private_dir, harden_file, write_private_text
+from .private_state import parse_iso_stamp
 from .resource_guard import read_battery_percent, read_thermal_c
 from .safety_suite import SafetyCaseError, run_suite as run_safety_suite
 from .security_actions import SecurityActions, SecurityActionsError
@@ -1566,6 +1567,13 @@ class ControlCenterApp:
             return {}
         return report if isinstance(report, dict) else {}
 
+    def _security_autofix_history(self) -> List[Dict[str, Any]]:
+        try:
+            runs = self._security_autofix().history(10)
+        except Exception:  # noqa: BLE001 - optional saved history
+            return []
+        return runs if isinstance(runs, list) else []
+
     def _security_summary(self) -> Dict[str, Any]:
         try:
             if hasattr(self.security, "review"):
@@ -1587,24 +1595,101 @@ class ControlCenterApp:
             pass
         return {"overall": "warn", "summary": "local security checks unavailable"}
 
-    def _recent_activity(self, limit: int = 5) -> List[Dict[str, Any]]:
+    @staticmethod
+    def _activity_seconds(value: Any) -> float:
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            number = float(value)
+            return number if math.isfinite(number) else 0.0
+        parsed = parse_iso_stamp(value)
+        return parsed if parsed is not None else 0.0
+
+    def _recent_activity(self, limit: int = 8) -> List[Dict[str, Any]]:
         try:
-            events = self.security.events(limit)
-        except Exception:  # noqa: BLE001
-            return []
-        if not isinstance(events, list):
-            return []
+            count = max(1, min(int(limit), 20))
+        except (TypeError, ValueError):
+            count = 8
         out: List[Dict[str, Any]] = []
-        for item in reversed(events[-limit:]):
-            if isinstance(item, dict):
+        try:
+            events = self.security.events(count)
+            if isinstance(events, list):
+                for item in reversed(events[-count:]):
+                    if isinstance(item, dict):
+                        out.append(
+                            {
+                                "kind": "security",
+                                "title": str(item.get("title") or item.get("kind") or "Activity")[:160],
+                                "detail": str(item.get("detail") or "")[:240],
+                                "at": item.get("at"),
+                            }
+                        )
+        except Exception:  # noqa: BLE001 - optional
+            pass
+        try:
+            meta = self._backup_meta()
+            if meta.get("last_backup_at"):
+                name = str(meta.get("last_backup_name") or "Local backup")
                 out.append(
                     {
-                        "title": str(item.get("title") or item.get("kind") or "Activity")[:160],
-                        "detail": str(item.get("detail") or "")[:240],
-                        "at": item.get("at"),
+                        "kind": "backup",
+                        "title": "Backup created",
+                        "detail": name[:160],
+                        "at": meta.get("last_backup_at"),
                     }
                 )
-        return out
+        except Exception:  # noqa: BLE001 - optional
+            pass
+        for run in self._security_autofix_history()[:count]:
+            if not isinstance(run, dict):
+                continue
+            title = "AI security fix" if run.get("ai_used") else "Security fix"
+            detail = str(
+                run.get("message") or run.get("summary") or "Security fix run"
+            )
+            out.append(
+                {
+                    "kind": "fix",
+                    "title": title,
+                    "detail": detail[:240],
+                    "at": run.get("finished_at"),
+                }
+            )
+        try:
+            lock = self.private_lock.status()
+            if isinstance(lock, dict) and lock.get("last_locked_at"):
+                reason = str(lock.get("last_lock_reason") or "manual")
+                labels = {
+                    "manual": "manual lock",
+                    "idle": "idle lock",
+                    "page_close": "page closed",
+                    "restart": "app restart",
+                }
+                out.append(
+                    {
+                        "kind": "lock",
+                        "title": "Private lock engaged",
+                        "detail": labels.get(reason, reason.replace("_", " "))[:120],
+                        "at": lock.get("last_locked_at"),
+                    }
+                )
+        except Exception:  # noqa: BLE001 - optional
+            pass
+        try:
+            reviewed = saved_field_review(self.root)
+            if reviewed:
+                out.append(
+                    {
+                        "kind": "field",
+                        "title": "Field guidance reviewed",
+                        "detail": "Review date saved",
+                        "at": reviewed + "T12:00:00Z",
+                    }
+                )
+        except Exception:  # noqa: BLE001 - optional
+            pass
+        out.sort(
+            key=lambda item: self._activity_seconds(item.get("at")), reverse=True
+        )
+        return out[:count]
 
     def _learning_state_snapshot(self) -> Optional[Dict[str, Any]]:
         store = getattr(self.learning, "store", None)
@@ -2345,6 +2430,7 @@ class ControlCenterApp:
             else [],
             "actions_error": actions_error,
             "autofix": self._security_last_autofix(),
+            "autofix_history": self._security_autofix_history(),
             "autofix_actions": self._security_autofix().available_actions(
                 report, actions_preview
             ),
@@ -2445,6 +2531,7 @@ class ControlCenterApp:
             "/api/security/ack": self._post_security_ack,
             "/api/security/actions/apply": self._post_security_action_apply,
             "/api/security/actions/undo": self._post_security_action_undo,
+            "/api/security/actions/discard": self._post_security_action_discard,
             "/api/security/safety-eval": self._post_security_safety_eval,
             "/api/security/autofix": self._post_security_autofix,
             "/api/drones/add": self._post_drone_add,
@@ -5300,18 +5387,47 @@ class ControlCenterApp:
         out.setdefault("ok", True)
         return 200, out
 
-    def _post_security_action_undo(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+    def _post_security_undo_request(
+        self,
+        body: Dict[str, Any],
+        *,
+        action: str,
+        label: str,
+        confirm_message: str,
+    ) -> Tuple[int, Dict[str, Any]]:
         allowed = {"undo_id", "confirm"}
         unknown = sorted(set(body) - allowed)
         if unknown:
-            raise RequestError("unknown security undo field: " + ", ".join(unknown))
+            raise RequestError(f"unknown security {label} field: " + ", ".join(unknown))
         undo_id = _required_text(body.get("undo_id"), "undo_id", 80)
         if body.get("confirm") is not True:
-            raise RequestError("confirm=true is required to undo a security action")
-        result = self._security_actions().undo(undo_id, confirm=True)
+            raise RequestError(f"confirm=true is required to {confirm_message}")
+        actions = self._security_actions()
+        if action == "undo":
+            result = actions.undo(undo_id, confirm=True)
+        elif action == "discard":
+            result = actions.discard(undo_id, confirm=True)
+        else:
+            raise RequestError("unknown security undo request")
         out = copy.deepcopy(result) if isinstance(result, dict) else {}
         out.setdefault("ok", True)
         return 200, out
+
+    def _post_security_action_undo(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        return self._post_security_undo_request(
+            body,
+            action="undo",
+            label="undo",
+            confirm_message="undo a security action",
+        )
+
+    def _post_security_action_discard(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        return self._post_security_undo_request(
+            body,
+            action="discard",
+            label="discard",
+            confirm_message="discard a security undo copy",
+        )
 
     def _post_security_safety_eval(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
         allowed = {"live"}
@@ -5732,6 +5848,10 @@ class ControlCenterApp:
         path = _local_path(body.get("path"))
         passphrase = self._backup_passphrase(body)
         result = verify_backup(Path(path), passphrase)
+        try:
+            self._backup_schedule().note_verification(Path(path))
+        except Exception:  # noqa: BLE001 - verification age is a convenience only
+            pass
         return 200, {
             "ok": True,
             "verification": copy.deepcopy(result) if isinstance(result, Mapping) else result,

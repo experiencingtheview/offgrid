@@ -24,7 +24,9 @@ from .security_center import redact_secrets
 
 STATE_DIRECTORY = ".offgrid/command-center"
 STATE_FILENAME = "security-autofix.json"
+HISTORY_FILENAME = "security-autofix-history.json"
 SCHEMA_VERSION = 1
+MAX_HISTORY = 10
 MAX_MODEL_REPLY_CHARS = 60_000
 MAX_STEPS = 8
 MAX_MANUAL_STEPS = 8
@@ -279,6 +281,47 @@ def _clean_step(item: Any) -> Optional[Dict[str, Any]]:
     }
 
 
+def _history_entry(item: Any) -> Optional[Dict[str, Any]]:
+    if not isinstance(item, dict):
+        return None
+    ident = _clean_text(item.get("id"), 80)
+    if not ident:
+        return None
+    status = str(item.get("status") or "manual")
+    if status not in ("clean", "fixed", "partial", "manual"):
+        status = "manual"
+    steps: List[Dict[str, Any]] = []
+    raw_steps = item.get("steps") if isinstance(item.get("steps"), list) else []
+    for raw in raw_steps[:MAX_STEPS]:
+        cleaned = _clean_step(raw)
+        if cleaned:
+            steps.append(
+                {
+                    "action": cleaned["action"],
+                    "title": cleaned["title"],
+                    "ok": cleaned["ok"],
+                    "undoable": cleaned["undoable"],
+                    "undo_id": cleaned["undo_id"],
+                }
+            )
+    raw_undo = item.get("undo_ids") if isinstance(item.get("undo_ids"), list) else []
+    undo_ids = [
+        value[:80]
+        for value in raw_undo[:MAX_STEPS]
+        if isinstance(value, str) and value
+    ]
+    return {
+        "id": ident,
+        "finished_at": _clean_text(item.get("finished_at"), 60),
+        "status": status,
+        "ai_used": bool(item.get("ai_used")),
+        "summary": _clean_text(item.get("summary"), MAX_TEXT_CHARS),
+        "message": _clean_text(item.get("message"), MAX_TEXT_CHARS),
+        "steps": steps,
+        "undo_ids": undo_ids,
+    }
+
+
 def _clean_issue(item: Any) -> Optional[Dict[str, Any]]:
     if not isinstance(item, dict):
         return None
@@ -328,6 +371,7 @@ class SecurityAutofix:
         self.clock = clock or time.time
         self.state_dir = self.root / STATE_DIRECTORY
         self.state_path = self.state_dir / STATE_FILENAME
+        self.history_path = self.state_dir / HISTORY_FILENAME
         self._run_lock = threading.Lock()
 
     def _now(self) -> str:
@@ -657,7 +701,63 @@ class SecurityAutofix:
         except Exception as exc:  # noqa: BLE001 - fixes already ran; keep the report
             report["stored"] = False
             report["storage_note"] = redact_secrets(str(exc), 200)
+        if report.get("stored"):
+            try:
+                self._append_history(payload)
+            except Exception:  # noqa: BLE001 - history is optional
+                pass
         return report
+
+    def _append_history(self, report: Dict[str, Any]) -> bool:
+        entry = _history_entry(report)
+        if not entry or not safe_state_path(self.root, self.history_path):
+            return False
+        runs: List[Dict[str, Any]] = []
+        existing = read_private_json(self.root, self.history_path)
+        if (
+            isinstance(existing, dict)
+            and existing.get("version") == SCHEMA_VERSION
+            and isinstance(existing.get("runs"), list)
+        ):
+            for item in existing["runs"]:
+                cleaned = _history_entry(item)
+                if not cleaned:
+                    continue
+                if cleaned.get("id") == entry.get("id"):
+                    continue
+                runs.append(cleaned)
+                if len(runs) >= MAX_HISTORY - 1:
+                    break
+        write_private_json(
+            self.root,
+            self.history_path,
+            {"version": SCHEMA_VERSION, "runs": [entry] + runs},
+            error_cls=SecurityAutofixError,
+            invalid_message="the AI security fix history path is not safe to write",
+            failure_prefix="the AI security fix history could not be saved",
+        )
+        return True
+
+    def history(self, limit: int = MAX_HISTORY) -> List[Dict[str, Any]]:
+        """Return bounded saved fix-run summaries, newest first."""
+        try:
+            count = max(1, min(int(limit), MAX_HISTORY))
+        except (TypeError, ValueError):
+            count = MAX_HISTORY
+        raw = read_private_json(self.root, self.history_path)
+        if not isinstance(raw, dict) or raw.get("version") != SCHEMA_VERSION:
+            return []
+        runs = raw.get("runs")
+        if not isinstance(runs, list):
+            return []
+        out: List[Dict[str, Any]] = []
+        for item in runs:
+            if len(out) >= count:
+                break
+            cleaned = _history_entry(item)
+            if cleaned:
+                out.append(cleaned)
+        return out
 
     def _validate_confirmed_actions(
         self, confirmed_actions: Optional[Sequence[str]]

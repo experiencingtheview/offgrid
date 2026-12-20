@@ -983,6 +983,104 @@ class SecurityActionsTests(unittest.TestCase):
         self.assertEqual(first.read_text(encoding="utf-8"), original_first)
         self.assertEqual(second.read_text(encoding="utf-8"), original_second)
 
+    def test_workspace_redaction_discard_undo_copy_without_restore(self):
+        notes = self.root / "notes.txt"
+        original = 'api_key = "supersecretvalue123"\n'
+        notes.write_text(original, encoding="utf-8")
+        actions = SecurityActions(self.root, clock=self.clock)
+        result = actions.apply("redact_workspace_secrets", confirm=True)
+        undo_id = result["undo_id"]
+        changed = notes.read_text(encoding="utf-8")
+        self.assertNotIn("supersecretvalue123", changed)
+        snapshot = actions.snapshots_dir / f"{undo_id}.json"
+        self.assertTrue(snapshot.is_file())
+
+        with self.assertRaises(SecurityActionsError):
+            actions.discard(undo_id, confirm=False)
+        self.assertTrue(snapshot.is_file())
+        with self.assertRaises(SecurityActionsError):
+            actions.discard("../outside-workspace", confirm=True)
+        discarded = actions.discard(undo_id, confirm=True)
+        self.assertTrue(discarded["ok"])
+        self.assertEqual(discarded["undo_id"], undo_id)
+        self.assertEqual(discarded["action"], "redact_workspace_secrets")
+        self.assertIn("not changed", discarded["detail"])
+        self.assertFalse(snapshot.exists())
+        self.assertEqual(notes.read_text(encoding="utf-8"), changed)
+        self.assertEqual(actions.pending_undos(), [])
+        audit_rows = actions.audit_log()
+        self.assertEqual(audit_rows[-1]["event"], "discarded")
+        self.assertEqual(audit_rows[-1]["action"], "redact_workspace_secrets")
+        self.assertEqual(audit_rows[-1]["undo_id"], undo_id)
+        self.assertNotIn("supersecretvalue123", json.dumps(audit_rows))
+        with self.assertRaises(SecurityActionsError):
+            actions.undo(undo_id, confirm=True)
+
+    def test_discard_reports_audit_failure_after_removing_copy(self):
+        notes = self.root / "notes.txt"
+        notes.write_text('api_key = "supersecretvalue123"\n', encoding="utf-8")
+        actions = SecurityActions(self.root, clock=self.clock)
+        result = actions.apply("redact_workspace_secrets", confirm=True)
+        undo_id = result["undo_id"]
+        snapshot = actions.snapshots_dir / f"{undo_id}.json"
+        with mock.patch.object(
+            actions,
+            "_append_audit",
+            side_effect=SecurityActionsError("simulated audit failure"),
+        ):
+            with self.assertRaises(SecurityActionsError) as caught:
+                actions.discard(undo_id, confirm=True)
+        self.assertIn("discarded", str(caught.exception))
+        self.assertIn("audit log", str(caught.exception))
+        self.assertFalse(snapshot.exists())
+        self.assertIn("REDACTED", notes.read_text(encoding="utf-8"))
+
+    def test_preview_lists_more_than_ten_pending_undos(self):
+        notes = self.root / "notes.txt"
+        actions = SecurityActions(self.root, clock=self.clock)
+        created = []
+        for index in range(12):
+            self.clock.advance(1)
+            notes.write_text(
+                f'api_key = "supersecretvalue{index:03d}"\n', encoding="utf-8"
+            )
+            result = actions.apply("redact_workspace_secrets", confirm=True)
+            created.append(result["undo_id"])
+        preview = actions.preview()
+        self.assertEqual(len(preview["undos"]), 12)
+        self.assertEqual(
+            sorted(item["undo_id"] for item in preview["undos"]),
+            sorted(created),
+        )
+
+    def test_damaged_undo_copy_can_be_discarded_by_id(self):
+        notes = self.root / "notes.txt"
+        notes.write_text('api_key = "supersecretvalue123"\n', encoding="utf-8")
+        actions = SecurityActions(self.root, clock=self.clock)
+        result = actions.apply("redact_workspace_secrets", confirm=True)
+        undo_id = result["undo_id"]
+        snapshot = actions.snapshots_dir / f"{undo_id}.json"
+        snapshot.write_text("not json", encoding="utf-8")
+        pending = actions.pending_undos()
+        self.assertEqual(len(pending), 1)
+        self.assertEqual(pending[0]["undo_id"], undo_id)
+        self.assertEqual(pending[0]["action"], "damaged")
+        self.assertTrue(pending[0]["damaged"])
+        self.assertIn("Damaged undo copy", pending[0]["summary"])
+        discarded = actions.discard(undo_id, confirm=True)
+        self.assertTrue(discarded["ok"])
+        self.assertEqual(discarded["undo_id"], undo_id)
+        self.assertEqual(discarded["action"], "")
+        self.assertFalse(snapshot.exists())
+        self.assertEqual(actions.pending_undos(), [])
+        self.assertIn("REDACTED", notes.read_text(encoding="utf-8"))
+        audit_rows = actions.audit_log()
+        self.assertEqual(audit_rows[-1]["event"], "discarded")
+        self.assertEqual(audit_rows[-1]["undo_id"], undo_id)
+        self.assertNotIn("supersecretvalue123", json.dumps(audit_rows))
+        with self.assertRaises(SecurityActionsError):
+            actions.discard(undo_id, confirm=True)
+
     # -- guidance and validation ----------------------------------------
     def test_guidance_and_rotation_actions_make_no_changes(self):
         actions = SecurityActions(

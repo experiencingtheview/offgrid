@@ -108,6 +108,7 @@ ALLOWED_STATE_FILES = frozenset(
         "security-actions.json",
         "security-actions.jsonl",
         "security-autofix.json",
+        "security-autofix-history.json",
         "coding-state.json",
         "coding-pending.json",
         "coding-undo.json",

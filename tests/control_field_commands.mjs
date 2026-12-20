@@ -398,6 +398,8 @@ const fieldPresetPosts = [];
 const fieldPresetDeletes = [];
 const fieldReviewPosts = [];
 const backupVerifyPosts = [];
+let backupVerified = false;
+let backupScheduleCalls = 0;
 let gitCalls = 0;
 const libraryData = {
   ok: true,
@@ -444,8 +446,39 @@ const systemData = {
   },
 };
 const securityAutofixPosts = [];
+const securityActionPosts = [];
 let securityAutofixStored = true;
 let securityAutofixCount = 0;
+const backupScheduleData = {
+  ok: true,
+  enabled: true,
+  folder: "/tmp/backups",
+  interval_days: 7,
+  keep_last: 2,
+  last_backup_at: "2026-01-01T00:00:00Z",
+  last_backup_name: "offgrid-backup-20260101-000000.ocb",
+  message: "Next backup is due 2026-01-08T00:00:00Z.",
+  verification_warning: "Last backup verification was 40 days ago. Verify a backup again.",
+  verify_after_days: 30,
+  verification_stale: true,
+  verification_age_days: 40,
+  last_verified_at: "2025-11-22T00:00:00Z",
+  last_verified_name: "offgrid-backup-20260101-000000.ocb",
+  backups: [
+    {
+      name: "offgrid-backup-20260101-000000.ocb",
+      bytes: 2048,
+      modified_at: "2026-01-01T00:00:00Z",
+      verified_at: "2025-11-22T00:00:00Z",
+      verification_age_days: 40,
+      verification_stale: true,
+    },
+  ],
+  backup_count: 1,
+  total_bytes: 2048,
+  password_note: "The backup password is never stored.",
+  updated_at: "2026-01-01T00:00:00Z",
+};
 const securityData = {
   ok: true,
   has_issues: true,
@@ -457,7 +490,19 @@ const securityData = {
     { id: "tighten_permissions", title: "Tighten permissions", summary: "Owner only", available: true, changes: [{ path: "state.json", from: "0644", to: "0600" }] },
     { id: "redact_workspace_secrets", title: "Redact workspace secrets", summary: "1 secret value in notes.txt", available: true, steps: ["notes.txt: redact 1 value(s) on line(s) 1"] },
   ],
-  pending_undos: [],
+  pending_undos: [{ undo_id: "undo-1", action: "redact_workspace_secrets", summary: "notes.txt", created_at: "2026-12-19T12:00:00Z" }],
+  autofix_history: [
+    {
+      id: "fix-previous",
+      status: "partial",
+      ai_used: true,
+      summary: "Earlier fix summary.",
+      message: "Earlier local AI security fix finished.",
+      finished_at: "2026-12-19T12:00:00Z",
+      steps: [{ action: "tighten_permissions", title: "tighten permissions", ok: true, detail: "owner only", undoable: true, undo_id: "undo-1" }],
+      undo_ids: ["undo-1"],
+    },
+  ],
   action_log: [],
 };
 const dronesData = { ok: true, drones: [{ id: "sim-1", name: "Scout", kind: "simulator" }], missions: [], log: [], telemetry: {} };
@@ -639,7 +684,21 @@ const fetch = async (url, options = {}) => {
     data = { ok: true, status: "current", changed: false, last_backup_at: "2026-01-01T00:00:00Z", diff: { added: [], modified: [], removed: [], total_changes: 0 } };
   } else if (url === "/api/backup/verify") {
     backupVerifyPosts.push(body);
+    backupVerified = true;
     data = { ok: true, verification: { ok: true, verified: true, files: 2, bytes: 100, message: "Backup verified." } };
+  } else if (url === "/api/backup/schedule" && method === "GET") {
+    backupScheduleCalls += 1;
+    data = JSON.parse(JSON.stringify(backupScheduleData));
+    if (backupVerified) {
+      data.verification_warning = "";
+      data.verification_stale = false;
+      data.verification_age_days = 0;
+      data.last_verified_at = "2026-12-20T12:00:00Z";
+      data.last_verified_name = data.backups[0].name;
+      data.backups[0].verified_at = "2026-12-20T12:00:00Z";
+      data.backups[0].verification_age_days = 0;
+      data.backups[0].verification_stale = false;
+    }
   } else if (url.startsWith("/api/coding/git")) {
     gitCalls += 1;
     data = { ok: true, is_repo: true, branch: "main", clean: false, status: [{ path: "app.py", index: "M", working: " " }], commits: [{ hash: "abc1234", date: "2026-01-01", subject: "Initial commit" }], diff_stat: "1 file changed" };
@@ -753,8 +812,22 @@ const fetch = async (url, options = {}) => {
       finished_at: "2026-12-20T12:00:00Z",
       stored,
     };
-    if (stored) securityData.autofix = report;
+    if (stored) {
+      securityData.autofix = report;
+      securityData.autofix_history = [report].concat(securityData.autofix_history || []).slice(0, 10);
+      securityData.pending_undos = [{ undo_id: "undo-1", action: "tighten_permissions", summary: "owner only", created_at: "2026-12-20T12:00:00Z" }];
+    }
     data = report;
+  } else if (url === "/api/security/actions/discard") {
+    securityActionPosts.push({ url, body });
+    const undoId = String((body && body.undo_id) || "");
+    securityData.pending_undos = (securityData.pending_undos || []).filter((item) => String((item && item.undo_id) || "") !== undoId);
+    data = { ok: true, undo_id: undoId, action: "redact_workspace_secrets", detail: "Undo copy discarded. Workspace files and settings were not changed." };
+  } else if (url === "/api/security/actions/undo") {
+    securityActionPosts.push({ url, body });
+    const undoId = String((body && body.undo_id) || "");
+    securityData.pending_undos = (securityData.pending_undos || []).filter((item) => String((item && item.undo_id) || "") !== undoId);
+    data = { ok: true, undo_id: undoId, detail: "Security action undone." };
   } else if (url === "/api/security") {
     data = JSON.parse(JSON.stringify(securityData));
   } else if (url === "/api/drones") {
@@ -767,7 +840,19 @@ const fetch = async (url, options = {}) => {
       data = onboardingData;
     }
   } else if (url === "/api/overview") {
-    data = { profile: {}, system: { measured: {} }, runtime: {}, learning: {}, security_summary: {} };
+    data = {
+      profile: {},
+      system: { measured: {} },
+      runtime: {},
+      learning: {},
+      security_summary: {},
+      activity: [
+        { kind: "field", title: "Field guidance reviewed", detail: "Review date saved", at: "2026-12-18T12:00:00Z" },
+        { kind: "backup", title: "Backup created", detail: "backup.offgrid", at: "2026-12-19T00:00:00Z" },
+        { kind: "lock", title: "Private lock engaged", detail: "manual lock", at: "2026-12-19T10:00:00Z" },
+        { kind: "fix", title: "AI security fix", detail: "Fixed one issue.", at: "2026-12-19T12:00:00Z" },
+      ],
+    };
   } else if (url === "/api/model") data = { state: "stopped", models: [] };
   else if (url === "/api/field-mode") {
     if (fieldModeFails) {
@@ -1082,6 +1167,11 @@ assert.equal(document.getElementById("field-speech-note").textContent, "Audio st
 await trigger(navHome, "click");
 const nextCard = document.getElementById("home-next-game-card");
 assert.equal(nextCard.hidden, false);
+const activityText = textOf(document.getElementById("overview-activity"));
+assert.ok(activityText.includes("Backup created"));
+assert.ok(activityText.includes("AI security fix"));
+assert.ok(activityText.includes("Private lock engaged"));
+assert.ok(activityText.includes("Field guidance reviewed"));
 assert.equal(document.getElementById("home-next-game-title").textContent, "Your first safe program");
 assert.equal(document.getElementById("home-next-game-reason").textContent, "Fits your goal: electrical.");
 assert.equal(document.getElementById("home-next-game-template").textContent, "Template: Review remix");
@@ -1548,11 +1638,22 @@ await trigger(document.getElementById("privacy-refresh"), "click");
 assert.equal(privacyCalls.length, 1);
 assert.ok(textOf(document.getElementById("privacy-areas")).includes("Command Center state"));
 assert.ok(textOf(document.getElementById("privacy-notes")).includes("No telemetry."));
+assert.ok(document.getElementById("backup-schedule-line").textContent.includes("40 days ago"));
+assert.ok(document.getElementById("backup-schedule-line").textContent.includes("Verify a backup again"));
+assert.ok(textOf(document.getElementById("backup-schedule-list")).includes("Verified"));
+assert.ok(textOf(document.getElementById("backup-schedule-list")).includes("30 days or more"));
+assert.ok(textOf(document.getElementById("backup-schedule-list")).includes("verify again"));
+const scheduleCallsBeforeVerify = backupScheduleCalls;
 document.getElementById("backup-path").value = "C:/backups/test.ogcb";
 document.getElementById("backup-passphrase").value = "test passphrase value";
 await trigger(document.getElementById("backup-verify"), "click");
 assert.equal(backupVerifyPosts.length, 1);
+assert.ok(backupScheduleCalls > scheduleCallsBeforeVerify);
 assert.ok(textOf(document.getElementById("backup-result")).includes("Backup verified."));
+assert.ok(!document.getElementById("backup-schedule-line").textContent.includes("40 days ago"));
+assert.ok(!document.getElementById("backup-schedule-line").textContent.includes("Verify a backup again"));
+assert.ok(textOf(document.getElementById("backup-schedule-list")).includes("Verified"));
+assert.ok(!textOf(document.getElementById("backup-schedule-list")).includes("verify again"));
 const housekeeping = document.getElementById("model-housekeeping");
 assert.ok(textOf(housekeeping).includes("Small model"));
 assert.ok(textOf(housekeeping).includes("500 MB"));
@@ -1583,6 +1684,37 @@ assert.equal(window.location.hash, "#security");
 assert.ok(textOf(document.getElementById("security-actions")).includes("Before → after permission details"));
 assert.ok(textOf(document.getElementById("security-actions")).includes("Redact secrets"));
 assert.ok(textOf(document.getElementById("security-actions")).includes("notes.txt: redact 1 value(s)"));
+const historyWrap = document.getElementById("security-ai-fix-history-wrap");
+assert.equal(historyWrap.hidden, false);
+assert.ok(textOf(document.getElementById("security-ai-fix-history")).includes("Earlier local AI security fix finished."));
+assert.ok(textOf(document.getElementById("security-ai-fix-history")).includes("OK tighten permissions"));
+assert.equal(buttonsIn(document.getElementById("security-ai-fix-history")).some((button) => textOf(button) === "Undo"), true);
+const undoBox = document.getElementById("security-undos");
+assert.ok(textOf(undoBox).includes("redact_workspace_secrets"));
+const discardButton = findButton(undoBox, "Discard copy");
+assert.ok(discardButton);
+await trigger(discardButton, "click");
+assert.equal(securityActionPosts.length, 1);
+assert.equal(securityActionPosts[0].url, "/api/security/actions/discard");
+assert.equal(securityActionPosts[0].body.undo_id, "undo-1");
+assert.equal(securityActionPosts[0].body.confirm, true);
+assert.ok(confirmMessages[confirmMessages.length - 1].includes("Discard this undo copy"));
+assert.ok(textOf(document.getElementById("security-undos")).includes("No security actions can be undone"));
+assert.equal(buttonsIn(document.getElementById("security-ai-fix-history")).some((button) => textOf(button) === "Undo"), false);
+securityData.pending_undos = [
+  { undo_id: "undo-damaged", action: "damaged", summary: "Damaged undo copy. Discard it to remove the saved copy.", created_at: "", damaged: true },
+];
+await trigger(document.getElementById("security-refresh"), "click");
+const damagedBox = document.getElementById("security-undos");
+assert.ok(textOf(damagedBox).includes("Damaged undo copy"));
+assert.equal(buttonsIn(damagedBox).some((button) => textOf(button) === "Undo"), false);
+const damagedDiscard = findButton(damagedBox, "Discard copy");
+assert.ok(damagedDiscard);
+await trigger(damagedDiscard, "click");
+assert.equal(securityActionPosts.length, 2);
+assert.equal(securityActionPosts[1].url, "/api/security/actions/discard");
+assert.equal(securityActionPosts[1].body.undo_id, "undo-damaged");
+assert.ok(textOf(document.getElementById("security-undos")).includes("No security actions can be undone"));
 const securityFixButton = document.getElementById("security-ai-fix");
 assert.equal(securityFixButton.hidden, false);
 assert.equal(securityFixButton.disabled, false);
@@ -1601,11 +1733,14 @@ assert.ok(textOf(document.getElementById("security-ai-fix-result")).includes("ti
 assert.ok(textOf(document.getElementById("security-ai-fix-result")).includes("Next steps"));
 assert.ok(textOf(document.getElementById("security-ai-fix-result")).includes("Review local warnings."));
 assert.ok(textOf(document.getElementById("security-ai-fix-note")).includes("Last run"));
+assert.ok(textOf(document.getElementById("security-ai-fix-history")).includes("Local AI security fix finished: 1 safe fix(es) applied; 1 issue(s) still need review."));
+assert.equal(buttonsIn(document.getElementById("security-ai-fix-history")).some((button) => textOf(button) === "Undo"), true);
 const securityDownloadsBefore = downloads.length;
 await trigger(document.getElementById("security-export-report"), "click");
 assert.ok(downloads.length > securityDownloadsBefore);
 assert.ok(downloadPayloads[downloadPayloads.length - 1].text.includes("Latest AI security fix run"));
 assert.ok(downloadPayloads[downloadPayloads.length - 1].text.includes("Review local warnings."));
+assert.ok(downloadPayloads[downloadPayloads.length - 1].text.includes("Past AI security fix runs"));
 assert.match(downloads[downloads.length - 1], /^offgrid-security-report-/);
 securityAutofixStored = false;
 await trigger(securityFixButton, "click");
