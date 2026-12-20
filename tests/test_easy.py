@@ -424,6 +424,120 @@ class TermuxEngineTests(unittest.TestCase):
         browser.assert_not_called()
 
 
+class RuntimeReplaceTests(unittest.TestCase):
+    def _controller(self, root):
+        app = root / "app"
+        app.mkdir(parents=True, exist_ok=True)
+        controller = EasyController(Config(), root / "work")
+        controller.app_root = app
+        return controller
+
+    def _install(self, controller, *, content=b"new engine", health=(True,)):
+        calls = {"count": 0}
+
+        def fake_download(url, destination, expected, label):
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(b"archive")
+
+        def fake_extract(archive, destination):
+            destination.mkdir(parents=True, exist_ok=True)
+            (destination / "llama-server").write_bytes(content)
+
+        def fake_health(binary):
+            index = calls["count"]
+            calls["count"] += 1
+            if len(health) == 1:
+                return health[0]
+            return health[index] if index < len(health) else health[-1]
+
+        with patch.dict(
+            os.environ, {"TERMUX_VERSION": "", "PREFIX": ""}, clear=False
+        ), patch("offgrid.easy.platform_key", return_value=("linux", "x64")), patch.object(
+            controller, "_download", side_effect=fake_download
+        ), patch("offgrid.easy.extract", side_effect=fake_extract), patch.object(
+            controller, "_runtime_health_ok", side_effect=fake_health
+        ):
+            return controller._ensure_runtime()
+
+    def _old_runtime(self, controller, content=b"old engine"):
+        runtime = controller.runtime_dir
+        runtime.mkdir(parents=True, exist_ok=True)
+        (runtime / "llama-server").write_bytes(content)
+        return runtime
+
+    def test_verified_engine_replaces_old_tree_and_removes_backup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            controller = self._controller(Path(tmp))
+            runtime = self._old_runtime(controller)
+            found = self._install(controller)
+            self.assertEqual(found, runtime / "llama-server")
+            self.assertEqual((runtime / "llama-server").read_bytes(), b"new engine")
+            with patch("offgrid.easy.platform_key", return_value=("linux", "x64")):
+                self.assertTrue(controller._runtime_fingerprint_ok(found))
+            self.assertFalse(runtime.with_name("llama.old").exists())
+            self.assertFalse(any(controller.downloads_dir.glob("*")))
+
+    def test_staging_startup_failure_keeps_old_engine_and_archive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            controller = self._controller(Path(tmp))
+            runtime = self._old_runtime(controller)
+            with self.assertRaisesRegex(EasyError, "startup check"):
+                self._install(controller, health=(False,))
+            self.assertEqual((runtime / "llama-server").read_bytes(), b"old engine")
+            self.assertFalse((runtime.parent / "llama-tmp").exists())
+            self.assertFalse(runtime.with_name("llama.old").exists())
+            self.assertTrue(any(controller.downloads_dir.glob("*")))
+
+    def test_final_startup_failure_restores_old_engine_and_keeps_failed_tree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            controller = self._controller(Path(tmp))
+            runtime = self._old_runtime(controller)
+            with self.assertRaisesRegex(EasyError, "previous engine was restored"):
+                self._install(controller, health=(True, False))
+            self.assertEqual((runtime / "llama-server").read_bytes(), b"old engine")
+            failed = runtime.with_name("llama.failed")
+            self.assertEqual((failed / "llama-server").read_bytes(), b"new engine")
+            self.assertFalse(runtime.with_name("llama.old").exists())
+            self.assertTrue(any(controller.downloads_dir.glob("*")))
+
+    def test_cleanup_failure_keeps_backup_and_archive_for_next_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            controller = self._controller(Path(tmp))
+            runtime = self._old_runtime(controller)
+            real_remove = controller._remove_runtime_tree
+
+            def fail_backup(path):
+                if Path(path).name == "llama.old":
+                    return False
+                return real_remove(path)
+
+            with patch.object(controller, "_remove_runtime_tree", side_effect=fail_backup):
+                found = self._install(controller)
+            self.assertTrue(controller._runtime_cleanup_pending)
+            self.assertEqual((runtime / "llama-server").read_bytes(), b"new engine")
+            self.assertTrue(runtime.with_name("llama.old").is_dir())
+            self.assertTrue(any(controller.downloads_dir.glob("*")))
+            with patch("offgrid.easy.platform_key", return_value=("linux", "x64")), patch.object(
+                controller, "_runtime_health_ok", return_value=True
+            ):
+                self.assertTrue(controller._cleanup_pending_runtime_backup())
+            self.assertFalse(controller._runtime_cleanup_pending)
+            self.assertFalse(runtime.with_name("llama.old").exists())
+            self.assertFalse(any(controller.downloads_dir.glob("*")))
+            self.assertEqual(found, runtime / "llama-server")
+
+    def test_interrupted_swap_backup_is_restored_before_replace(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            controller = self._controller(Path(tmp))
+            runtime = controller.runtime_dir
+            backup = runtime.with_name("llama.old")
+            backup.mkdir(parents=True)
+            (backup / "llama-server").write_bytes(b"recovered engine")
+            found = self._install(controller)
+            self.assertEqual((found).read_bytes(), b"new engine")
+            self.assertFalse(backup.exists())
+
+
 class DiskBackedModelTests(unittest.TestCase):
     def test_split_gguf_sizes_are_added_together(self):
         with tempfile.TemporaryDirectory() as tmp:

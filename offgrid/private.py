@@ -4,7 +4,10 @@ Session logs, memory, security history and connection baselines live under
 ``.offgrid``. On POSIX systems the directory is made ``0700`` and files are
 created or hardened to ``0600``. On Windows, state directories under
 ``.offgrid`` get an owner-only DACL through ``icacls`` where available, and
-child files inherit it. The chmod calls are best-effort on other systems.
+child files inherit it. The same owner-only rule can be applied to an existing
+private file or folder, and the previous owner and DACL can be saved and
+restored for a reversible security action. The chmod calls are best-effort on
+other systems.
 """
 
 from __future__ import annotations
@@ -18,7 +21,10 @@ import subprocess
 import tempfile
 import threading
 from pathlib import Path
-from typing import Optional, Set, Tuple
+from typing import Any, Dict, Mapping, Optional, Set, Tuple
+
+WINDOWS_ACL_SNAPSHOT_VERSION = 1
+_MAX_WINDOWS_SDDL_CHARS = 32 * 1024
 
 _SID_RE = re.compile(r"^S-\d+(?:-\d+)+$")
 _ACE_RE = re.compile(r"\(([^()]*)\)")
@@ -131,22 +137,35 @@ def _mark_windows_private(path: Path) -> None:
         _WINDOWS_HARDENED.add(key)
 
 
-def _harden_windows_state_dir(path: Path, *, verify_first: bool = False) -> bool:
-    """Best-effort owner-only DACL for one Windows state directory."""
+def _forget_windows_private(path: Path) -> None:
+    key = _windows_path_key(path)
+    if key is None:
+        return
+    with _WINDOWS_LOCK:
+        _WINDOWS_HARDENED.discard(key)
+
+
+def tighten_windows_acl(path: Path, *, verify_first: bool = True) -> bool:
+    """Give one existing private file or folder an owner-only Windows DACL.
+
+    The current account becomes the owner and keeps full control; inherited
+    and extra explicit ACEs are removed.  Symlinks, junctions and reparse
+    points are refused.  Returns True only when the result verifies as
+    owner-only with :func:`windows_acl_owner_only`.
+    """
     if os.name != "nt":
         return False
     path = Path(path)
     if _is_windows_link(path):
         return False
-    key = _windows_path_key(path)
-    if key is None:
+    try:
+        info = path.lstat()
+    except OSError:
         return False
-    with _WINDOWS_LOCK:
-        if key in _WINDOWS_HARDENED:
-            return True
+    if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
+        return False
     if verify_first and windows_acl_owner_only(path) is True:
-        with _WINDOWS_LOCK:
-            _WINDOWS_HARDENED.add(key)
+        _mark_windows_private(path)
         return True
     name, sid = _windows_identity()
     if not name:
@@ -164,14 +183,35 @@ def _harden_windows_state_dir(path: Path, *, verify_first: bool = False) -> bool
     reset = _run_windows_tool([icacls, str(path), "/reset"])
     if reset is None or reset.returncode != 0:
         return False
+    if stat.S_ISDIR(info.st_mode):
+        grant_spec = f"{name}:(OI)(CI)F"
+    else:
+        grant_spec = f"{name}:F"
     grant = _run_windows_tool(
-        [icacls, str(path), "/inheritance:r", "/grant:r", f"{name}:(OI)(CI)F"]
+        [icacls, str(path), "/inheritance:r", "/grant:r", grant_spec]
     )
     if grant is None or grant.returncode != 0:
         return False
-    with _WINDOWS_LOCK:
-        _WINDOWS_HARDENED.add(key)
+    if windows_acl_owner_only(path) is not True:
+        return False
+    _mark_windows_private(path)
     return True
+
+
+def _harden_windows_state_dir(path: Path, *, verify_first: bool = False) -> bool:
+    """Best-effort owner-only DACL for one Windows state directory."""
+    if os.name != "nt":
+        return False
+    path = Path(path)
+    if _is_windows_link(path):
+        return False
+    key = _windows_path_key(path)
+    if key is None:
+        return False
+    with _WINDOWS_LOCK:
+        if key in _WINDOWS_HARDENED:
+            return True
+    return tighten_windows_acl(path, verify_first=verify_first)
 
 
 def _ensure_windows_state_dir(path: Path, state_root: Path) -> Path:
@@ -346,6 +386,262 @@ def _windows_owner_sid(path: Path) -> Optional[str]:
             return ctypes.wstring_at(text_ptr) if text_ptr.value else None
         finally:
             kernel32.LocalFree(text_ptr)
+    finally:
+        if descriptor.value:
+            kernel32.LocalFree(descriptor)
+
+
+def _windows_security_libraries() -> Optional[Tuple[Any, Any, Any, Any]]:
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+    except (ImportError, AttributeError):
+        return None
+    try:
+        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        advapi32.GetNamedSecurityInfoW.argtypes = [
+            wintypes.LPCWSTR,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(ctypes.c_void_p),
+        ]
+        advapi32.GetNamedSecurityInfoW.restype = wintypes.DWORD
+        advapi32.ConvertSidToStringSidW.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(wintypes.LPWSTR),
+        ]
+        advapi32.ConvertSidToStringSidW.restype = wintypes.BOOL
+        advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW.argtypes = [
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.LPWSTR),
+            ctypes.POINTER(wintypes.ULONG),
+        ]
+        advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW.restype = wintypes.BOOL
+        advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
+            wintypes.LPCWSTR,
+            wintypes.DWORD,
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(wintypes.ULONG),
+        ]
+        advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.restype = wintypes.BOOL
+        advapi32.GetSecurityDescriptorOwner.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(wintypes.BOOL),
+        ]
+        advapi32.GetSecurityDescriptorOwner.restype = wintypes.BOOL
+        advapi32.GetSecurityDescriptorDacl.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(wintypes.BOOL),
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(wintypes.BOOL),
+        ]
+        advapi32.GetSecurityDescriptorDacl.restype = wintypes.BOOL
+        advapi32.GetSecurityDescriptorControl.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(wintypes.WORD),
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        advapi32.GetSecurityDescriptorControl.restype = wintypes.BOOL
+        advapi32.SetNamedSecurityInfoW.argtypes = [
+            wintypes.LPCWSTR,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+        ]
+        advapi32.SetNamedSecurityInfoW.restype = wintypes.DWORD
+        kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+        kernel32.LocalFree.restype = ctypes.c_void_p
+    except (AttributeError, OSError):
+        return None
+    return ctypes, wintypes, advapi32, kernel32
+
+
+def validate_windows_acl_snapshot(value: Any) -> Optional[Dict[str, str]]:
+    """Return a normalized owner/DACL snapshot, or None when malformed."""
+    if not isinstance(value, Mapping):
+        return None
+    if set(value) != {"version", "owner", "sddl"}:
+        return None
+    if value.get("version") != WINDOWS_ACL_SNAPSHOT_VERSION:
+        return None
+    owner = value.get("owner")
+    sddl = value.get("sddl")
+    if not isinstance(owner, str) or not _SID_RE.match(owner):
+        return None
+    if not isinstance(sddl, str) or not sddl.startswith("O:") or "D:" not in sddl:
+        return None
+    if len(sddl) > _MAX_WINDOWS_SDDL_CHARS:
+        return None
+    if any(ord(ch) < 32 or ord(ch) > 126 for ch in sddl):
+        return None
+    return {"version": WINDOWS_ACL_SNAPSHOT_VERSION, "owner": owner, "sddl": sddl}
+
+
+def windows_acl_snapshot(path: Path) -> Optional[Dict[str, Any]]:
+    """Return the current owner SID and DACL SDDL for a Windows path.
+
+    This is a read-only snapshot used to restore the exact previous ACL after
+    a reversible permission action.  It returns None for links, missing or
+    special paths, and when the security descriptor cannot be read.
+    """
+    if os.name != "nt":
+        return None
+    path = Path(path)
+    if _is_windows_link(path):
+        return None
+    try:
+        info = path.lstat()
+    except OSError:
+        return None
+    if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
+        return None
+    libraries = _windows_security_libraries()
+    if libraries is None:
+        return None
+    ctypes, wintypes, advapi32, kernel32 = libraries
+    info_flags = 0x00000001 | 0x00000004
+    descriptor = ctypes.c_void_p()
+    owner = ctypes.c_void_p()
+    group = ctypes.c_void_p()
+    dacl = ctypes.c_void_p()
+    sacl = ctypes.c_void_p()
+    try:
+        result = advapi32.GetNamedSecurityInfoW(
+            str(path),
+            1,
+            info_flags,
+            ctypes.byref(owner),
+            ctypes.byref(group),
+            ctypes.byref(dacl),
+            ctypes.byref(sacl),
+            ctypes.byref(descriptor),
+        )
+    except (OSError, ValueError):
+        return None
+    if result != 0:
+        return None
+    try:
+        if not descriptor.value or not owner.value:
+            return None
+        owner_text = wintypes.LPWSTR()
+        if not advapi32.ConvertSidToStringSidW(owner, ctypes.byref(owner_text)):
+            return None
+        try:
+            owner_sid = ctypes.wstring_at(owner_text.value) if owner_text.value else ""
+        finally:
+            kernel32.LocalFree(owner_text)
+        sddl_text = wintypes.LPWSTR()
+        size_needed = wintypes.ULONG()
+        if not advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            descriptor,
+            1,
+            info_flags,
+            ctypes.byref(sddl_text),
+            ctypes.byref(size_needed),
+        ):
+            return None
+        try:
+            sddl = ctypes.wstring_at(sddl_text.value) if sddl_text.value else ""
+        finally:
+            kernel32.LocalFree(sddl_text)
+        return validate_windows_acl_snapshot(
+            {
+                "version": WINDOWS_ACL_SNAPSHOT_VERSION,
+                "owner": owner_sid,
+                "sddl": sddl,
+            }
+        )
+    finally:
+        if descriptor.value:
+            kernel32.LocalFree(descriptor)
+
+
+def restore_windows_acl(path: Path, snapshot: Mapping[str, Any]) -> bool:
+    """Restore a saved owner and DACL on a Windows file or folder."""
+    if os.name != "nt":
+        return False
+    data = validate_windows_acl_snapshot(snapshot)
+    if data is None:
+        return False
+    path = Path(path)
+    if _is_windows_link(path):
+        return False
+    try:
+        info = path.lstat()
+    except OSError:
+        return False
+    if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
+        return False
+    libraries = _windows_security_libraries()
+    if libraries is None:
+        return False
+    ctypes, wintypes, advapi32, kernel32 = libraries
+    descriptor = ctypes.c_void_p()
+    if not advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        data["sddl"], 1, ctypes.byref(descriptor), None
+    ):
+        return False
+    try:
+        if not descriptor.value:
+            return False
+        owner = ctypes.c_void_p()
+        owner_defaulted = wintypes.BOOL()
+        if not advapi32.GetSecurityDescriptorOwner(
+            descriptor, ctypes.byref(owner), ctypes.byref(owner_defaulted)
+        ):
+            return False
+        present = wintypes.BOOL()
+        dacl = ctypes.c_void_p()
+        dacl_defaulted = wintypes.BOOL()
+        if not advapi32.GetSecurityDescriptorDacl(
+            descriptor, ctypes.byref(present), ctypes.byref(dacl), ctypes.byref(dacl_defaulted)
+        ):
+            return False
+        control = wintypes.WORD()
+        revision = wintypes.DWORD()
+        if not advapi32.GetSecurityDescriptorControl(
+            descriptor, ctypes.byref(control), ctypes.byref(revision)
+        ):
+            return False
+        protection = (
+            0x80000000 if (int(control.value) & 0x1000) else 0x20000000
+        )
+        dacl_arg = dacl if present.value else None
+        owner_arg = owner if owner.value else None
+        flags = 0x00000001 | 0x00000004 | protection
+        result = advapi32.SetNamedSecurityInfoW(
+            str(path), 1, flags, owner_arg, None, dacl_arg, None
+        )
+        if result != 0:
+            # A previous owner may be another account.  If this account already
+            # owns the path, restoring the DACL alone avoids needing restore
+            # privileges while still undoing every permission change.
+            current_owner = _windows_owner_sid(path)
+            if (
+                current_owner
+                and data["owner"]
+                and current_owner.strip().upper() == data["owner"].strip().upper()
+            ):
+                result = advapi32.SetNamedSecurityInfoW(
+                    str(path), 1, 0x00000004 | protection, None, None, dacl_arg, None
+                )
+        if result != 0:
+            return False
+        _forget_windows_private(path)
+        return True
     finally:
         if descriptor.value:
             kernel32.LocalFree(descriptor)

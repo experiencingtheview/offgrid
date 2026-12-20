@@ -33,6 +33,7 @@ from .command_backup import (
     inspect_backup as inspect_command_backup,
     preview_restore as preview_command_restore,
     restore_backup as restore_command_backup,
+    restore_drill as drill_command_backup,
     snapshot_metadata,
     snapshot_state,
     verify_backup,
@@ -2676,6 +2677,7 @@ class ControlCenterApp:
             "/api/coding/workbench/check": self._post_coding_workbench_check,
             "/api/backup/create": self._post_backup_create,
             "/api/backup/verify": self._post_backup_verify,
+            "/api/backup/drill": self._post_backup_drill,
             "/api/backup/inspect": self._post_backup_inspect,
             "/api/backup/preview": self._post_backup_preview,
             "/api/backup/restore": self._post_backup_restore,
@@ -6000,6 +6002,38 @@ class ControlCenterApp:
             "ok": True,
             "verification": copy.deepcopy(result) if isinstance(result, Mapping) else result,
         }
+
+    def _post_backup_drill(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"path", "passphrase", "keep"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown backup drill field: " + ", ".join(unknown))
+        path = _local_path(body.get("path"))
+        passphrase = self._backup_passphrase(body)
+        keep = body.get("keep", False)
+        if not isinstance(keep, bool):
+            raise RequestError("keep must be true or false")
+        report = drill_command_backup(
+            Path(path),
+            passphrase,
+            keep=keep,
+            workspace_root=self.root,
+            library_dir=self._backup_library_dir(),
+        )
+        passed = bool(isinstance(report, Mapping) and report.get("ok"))
+        self._activity_log_record(
+            "backup",
+            "Restore drill passed" if passed else "Restore drill failed",
+            Path(path).name or "Backup file",
+        )
+        payload = copy.deepcopy(report) if isinstance(report, Mapping) else report
+        if not passed:
+            return 400, {
+                "ok": False,
+                "error": "The backup did not pass the restore drill. Check the failed step and try again.",
+                "drill": payload,
+            }
+        return 200, {"ok": True, "drill": payload}
 
     def _post_backup_inspect(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
         allowed = {"path", "passphrase"}

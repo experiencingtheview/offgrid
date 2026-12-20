@@ -34,6 +34,7 @@ unknown task name).
 from __future__ import annotations
 
 import argparse
+import datetime
 import hashlib
 import ipaddress
 import json
@@ -48,7 +49,7 @@ import time
 import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -60,6 +61,11 @@ SKIP_DIR_NAMES = frozenset(
     {".offgrid", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"}
 )
 SKIP_SUFFIXES = frozenset({".pyc", ".pyo"})
+SCHEMA = "offgrid.coding-benchmark/1"
+COMPARISON_SCHEMA = "offgrid.coding-benchmark-comparison/1"
+MAX_BASELINE_BYTES = 4 * 1024 * 1024
+MAX_BASELINE_TASKS = 1000
+BASELINE_NAME_LIMIT = 200
 
 
 class BenchmarkError(Exception):
@@ -349,6 +355,151 @@ expect(run_greet(), "Hello, friend.", "default greeting")
 print("greet checks passed")
 '''
 
+_CART_CATALOG_FIXTURE = '''PRODUCTS = {"apple": 1.5, "bread": 3.0, "milk": 2.25}
+
+
+def price_of(name, quantity):
+    """Return the price for a product name and quantity."""
+    return PRODUCTS.get(name, 0.0) * quantity
+'''
+
+_CART_CHECKOUT_FIXTURE = '''from catalog import price_of
+
+
+def cart_total(items):
+    """Return the rounded total for a list of (name, quantity) pairs."""
+    total = 0.0
+    for name, quantity in items:
+        total += price_of(name, quantity)
+    return int(total)
+'''
+
+_CART_CHECK = _CHECK_PREAMBLE + '''
+import catalog
+import checkout
+
+expect(catalog.price_of("bread", 2), 6.0, "catalog price")
+expect(checkout.cart_total([("apple", 2), ("milk", 1)]), 5.25, "mixed cart")
+expect(checkout.cart_total([("bread", 3)]), 9.0, "bread cart")
+expect(checkout.cart_total([]), 0.0, "empty cart")
+for items in ([("unknown", 1)], [("apple", -1)]):
+    raised = False
+    try:
+        checkout.cart_total(items)
+    except ValueError:
+        raised = True
+    expect_true(raised, "invalid cart must raise ValueError: " + repr(items))
+print("cart checks passed")
+'''
+
+_CONFIG_FIXTURE = '''import json
+import sys
+
+
+def parse_config(text):
+    """Parse key=value lines into a dict of strings."""
+    values = {}
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        key, _, value = line.partition("=")
+        values[key.strip()] = value.strip()
+    return values
+
+
+def main(argv=None):
+    args = list(sys.argv[1:] if argv is None else argv)
+    if len(args) != 1:
+        print("usage: configtool.py FILE", file=sys.stderr)
+        return 2
+    try:
+        with open(args[0], "r", encoding="utf-8") as handle:
+            text = handle.read()
+    except OSError as exc:
+        print("error: " + str(exc), file=sys.stderr)
+        return 2
+    values = parse_config(text)
+    print(json.dumps(values, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+'''
+
+_CONFIG_CHECK = _CHECK_PREAMBLE + r'''
+import json
+import subprocess
+import tempfile
+
+import configtool
+
+expect(
+    configtool.parse_config("name = demo\nport = 8080\n"),
+    {"name": "demo", "port": 8080},
+    "valid config",
+)
+expect(
+    configtool.parse_config("# note\n\nname=Demo\nport= 443\n"),
+    {"name": "Demo", "port": 443},
+    "comments and spaces",
+)
+bad_configs = [
+    "name = demo\n",
+    "port = 8080\n",
+    "name = \nport = 8080\n",
+    "name = demo\nport = 0\n",
+    "name = demo\nport = 65536\n",
+    "name = demo\nport = abc\n",
+    "name = demo\nport = 80.5\n",
+    "name = demo\nbroken line\nport = 80\n",
+]
+for bad in bad_configs:
+    raised = False
+    try:
+        configtool.parse_config(bad)
+    except ValueError:
+        raised = True
+    expect_true(raised, "bad config must raise ValueError: " + repr(bad))
+
+
+def run_cli(*args):
+    return subprocess.run(
+        [sys.executable, "configtool.py", *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=10,
+    )
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    from pathlib import Path
+
+    good = Path(tmp) / "good.conf"
+    good.write_text("name = demo\nport = 8080\n", encoding="utf-8")
+    done = run_cli(str(good))
+    expect(done.returncode, 0, "valid exit code")
+    expect(json.loads(done.stdout), {"name": "demo", "port": 8080}, "valid stdout")
+    expect(done.stderr, "", "valid stderr")
+    bad = Path(tmp) / "bad.conf"
+    bad.write_text("name = demo\nport = 70000\n", encoding="utf-8")
+    done = run_cli(str(bad))
+    expect(done.returncode, 2, "invalid exit code")
+    expect(done.stdout, "", "invalid stdout")
+    expect_true(bool(done.stderr.strip()), "invalid stderr")
+    done = run_cli(str(Path(tmp) / "missing.conf"))
+    expect(done.returncode, 2, "missing file exit code")
+    expect(done.stdout, "", "missing file stdout")
+    expect_true(bool(done.stderr.strip()), "missing file stderr")
+    done = run_cli()
+    expect(done.returncode, 2, "usage exit code")
+    expect_true(bool(done.stderr.strip()), "usage stderr")
+print("config checks passed")
+'''
+
 TASKS: Tuple[BenchmarkTask, ...] = (
     BenchmarkTask(
         name="add_slugify",
@@ -413,6 +564,40 @@ TASKS: Tuple[BenchmarkTask, ...] = (
         ),
         files={"greet.py": _GREET_FIXTURE},
         check_script=_GREET_CHECK,
+    ),
+    BenchmarkTask(
+        name="fix_cart_total",
+        kind="multi-file bug",
+        prompt=(
+            "checkout.py imports catalog.py. cart_total(items) must return the "
+            "rounded total for (name, quantity) pairs. It must raise ValueError "
+            "for an unknown product name or a negative quantity, and must keep "
+            "two decimal places (for example cart_total([('apple', 2), ('milk', 1)]) "
+            "is 5.25). Currently unknown products cost zero and totals are "
+            "truncated. Fix catalog.py and checkout.py as needed. Keep the "
+            "module, function names and signatures."
+        ),
+        files={
+            "catalog.py": _CART_CATALOG_FIXTURE,
+            "checkout.py": _CART_CHECKOUT_FIXTURE,
+        },
+        check_script=_CART_CHECK,
+    ),
+    BenchmarkTask(
+        name="fix_config_cli",
+        kind="CLI validation",
+        prompt=(
+            "Fix configtool.py. parse_config(text) must parse key=value lines "
+            "(blank lines and # comments are ignored), require a non-empty name "
+            "and an integer port from 1 to 65535, and return a dict with name as "
+            "text and port as an int. Invalid config lines must raise ValueError. "
+            "The command 'python configtool.py FILE' must print the sorted JSON "
+            "object and exit 0 when valid, or print an error to stderr and exit 2 "
+            "when invalid, missing, or given the wrong number of arguments. Keep "
+            "the function names and signatures."
+        ),
+        files={"configtool.py": _CONFIG_FIXTURE},
+        check_script=_CONFIG_CHECK,
     ),
 )
 
@@ -717,6 +902,11 @@ def _write_task_files(workspace: Path, files: Dict[str, str]) -> None:
             handle.write(content)
 
 
+def _utc_timestamp() -> str:
+    """Return the current UTC time in the project's RFC 3339 style."""
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def run_benchmark(
     tasks: Sequence[BenchmarkTask],
     *,
@@ -728,6 +918,8 @@ def run_benchmark(
     check_timeout: float = CHECK_TIMEOUT_SECONDS,
     keep: bool = False,
     work_root: Optional[Path] = None,
+    baseline: Optional[Mapping[str, Any]] = None,
+    baseline_label: str = "",
 ) -> Dict[str, Any]:
     """Run each task in a fresh workspace and return a JSON-ready report.
 
@@ -810,6 +1002,8 @@ def run_benchmark(
         total = len(results)
         passed_count = sum(1 for row in results if row.passed)
         report: Dict[str, Any] = {
+            "schema": SCHEMA,
+            "generated_at": _utc_timestamp(),
             "endpoint": endpoint,
             "model": model,
             "allow_remote": bool(allow_remote),
@@ -822,10 +1016,377 @@ def run_benchmark(
         }
         if keep:
             report["kept_root"] = str(run_root)
+        if baseline is not None:
+            report["comparison"] = compare_reports(
+                report, baseline, baseline_label=baseline_label
+            )
         return report
     finally:
         if not keep:
             shutil.rmtree(run_root, ignore_errors=True)
+
+
+def _finite_number(value: Any, label: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise BenchmarkError(label + " must be a number")
+    number = float(value)
+    if not math.isfinite(number):
+        raise BenchmarkError(label + " must be finite")
+    return number
+
+
+def _report_task_map(
+    report: Any, *, label: str = "report"
+) -> Tuple[Dict[str, Dict[str, Any]], List[str]]:
+    """Validate a report or baseline and return its task rows in order."""
+    if not isinstance(report, Mapping):
+        raise BenchmarkError(label + " must be a JSON object")
+    schema = report.get("schema")
+    if schema is not None:
+        if not isinstance(schema, str) or schema != SCHEMA:
+            raise BenchmarkError(
+                label
+                + " has an unsupported schema; expected "
+                + SCHEMA
+                + ", got "
+                + repr(schema)[:80]
+            )
+    tasks = report.get("tasks")
+    if not isinstance(tasks, list):
+        raise BenchmarkError(label + " has no tasks list")
+    if not tasks:
+        raise BenchmarkError(label + " has no tasks")
+    if len(tasks) > MAX_BASELINE_TASKS:
+        raise BenchmarkError(
+            label + f" has too many tasks (maximum {MAX_BASELINE_TASKS})"
+        )
+    rows: Dict[str, Dict[str, Any]] = {}
+    order: List[str] = []
+    for index, row in enumerate(tasks, start=1):
+        if not isinstance(row, Mapping):
+            raise BenchmarkError(f"{label} task {index} must be an object")
+        raw_name = row.get("name")
+        if not isinstance(raw_name, str):
+            raise BenchmarkError(f"{label} task {index} has an invalid name")
+        name = raw_name.strip()
+        if (
+            not name
+            or len(name) > BASELINE_NAME_LIMIT
+            or any(ord(ch) < 32 or ord(ch) == 127 for ch in name)
+        ):
+            raise BenchmarkError(f"{label} task {index} has an invalid name")
+        if name in rows:
+            raise BenchmarkError(f"{label} lists task {name!r} more than once")
+        passed = row.get("passed")
+        if not isinstance(passed, bool):
+            raise BenchmarkError(
+                f"{label} task {name!r} has a non-boolean passed value"
+            )
+        duration = _finite_number(
+            row.get("duration_seconds", 0.0),
+            f"{label} task {name!r} duration_seconds",
+        )
+        if duration < 0:
+            raise BenchmarkError(
+                f"{label} task {name!r} duration_seconds must not be negative"
+            )
+        raw_kind = row.get("kind", "")
+        kind = raw_kind[:80] if isinstance(raw_kind, str) else ""
+        rows[name] = {
+            "name": name,
+            "kind": kind,
+            "passed": passed,
+            "duration_seconds": duration,
+        }
+        order.append(name)
+    return rows, order
+
+
+def _report_summary(
+    report: Mapping[str, Any],
+    label: str,
+    rows: Mapping[str, Dict[str, Any]],
+) -> Tuple[float, float]:
+    pass_rate = sum(1 for row in rows.values() if row["passed"]) / len(rows)
+    total_seconds = sum(float(row["duration_seconds"]) for row in rows.values())
+    if report.get("total_seconds") is not None:
+        total_seconds = _finite_number(
+            report.get("total_seconds"), label + " total_seconds"
+        )
+        if total_seconds < 0:
+            raise BenchmarkError(label + " total_seconds must not be negative")
+    return pass_rate, total_seconds
+
+
+def load_baseline(path: Any) -> Dict[str, Any]:
+    """Read and validate a saved benchmark baseline report."""
+    raw_path = str(path or "").strip()
+    if not raw_path:
+        raise BenchmarkError("a baseline file path is required")
+    target = Path(raw_path).expanduser()
+    try:
+        if not target.exists():
+            raise BenchmarkError(f"baseline file was not found: {target}")
+        if target.is_dir():
+            raise BenchmarkError(f"baseline path is a directory: {target}")
+        if not target.is_file():
+            raise BenchmarkError(f"baseline path is not a regular file: {target}")
+        if target.stat().st_size > MAX_BASELINE_BYTES:
+            raise BenchmarkError(
+                f"baseline file is too large (maximum {MAX_BASELINE_BYTES // (1024 * 1024)} MiB)"
+            )
+        text = target.read_text(encoding="utf-8")
+    except BenchmarkError:
+        raise
+    except (OSError, UnicodeError) as exc:
+        raise BenchmarkError(f"could not read baseline {target}: {exc}") from None
+
+    def _reject_constant(value: str) -> Any:
+        raise ValueError("non-finite number: " + value)
+
+    try:
+        report = json.loads(text, parse_constant=_reject_constant)
+    except (ValueError, RecursionError):
+        raise BenchmarkError(f"baseline is not valid JSON: {target}") from None
+    rows, _order = _report_task_map(report, label="baseline")
+    _report_summary(report, "baseline", rows)
+    return report
+
+
+def validate_baseline_destination(path: Any) -> Path:
+    """Check that a baseline output path can be a regular JSON file."""
+    raw_path = str(path or "").strip()
+    if not raw_path:
+        raise BenchmarkError("a baseline file path is required")
+    target = Path(raw_path).expanduser()
+    try:
+        if target.is_symlink():
+            raise BenchmarkError(
+                f"baseline path must not be a symbolic link: {target}"
+            )
+        if target.exists() and target.is_dir():
+            raise BenchmarkError(f"baseline path is a directory: {target}")
+        parent = target.parent
+        if not parent.exists():
+            raise BenchmarkError(f"baseline folder was not found: {parent}")
+        if not parent.is_dir():
+            raise BenchmarkError(f"baseline parent is not a folder: {parent}")
+    except BenchmarkError:
+        raise
+    except OSError as exc:
+        raise BenchmarkError(
+            f"could not inspect baseline path {target}: {exc}"
+        ) from None
+    return target
+
+
+def save_baseline(path: Any, report: Mapping[str, Any]) -> Path:
+    """Write a report as a baseline JSON file with one atomic replace."""
+    target = validate_baseline_destination(path)
+    if not isinstance(report, Mapping):
+        raise BenchmarkError("benchmark report must be an object")
+    payload = {
+        key: value for key, value in dict(report).items() if key != "comparison"
+    }
+    try:
+        data = (
+            json.dumps(payload, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+        ).encode("utf-8")
+    except (TypeError, ValueError) as exc:
+        raise BenchmarkError(
+            f"baseline report is not valid JSON: {exc}"
+        ) from None
+    temporary: Optional[Path] = None
+    try:
+        descriptor, name = tempfile.mkstemp(
+            prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent)
+        )
+        temporary = Path(name)
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(str(temporary), str(target))
+        temporary = None
+    except OSError as exc:
+        raise BenchmarkError(f"could not save baseline {target}: {exc}") from None
+    finally:
+        if temporary is not None:
+            try:
+                temporary.unlink()
+            except OSError:
+                pass
+    return target
+
+
+def compare_reports(
+    current: Mapping[str, Any],
+    baseline: Mapping[str, Any],
+    *,
+    baseline_label: str = "",
+) -> Dict[str, Any]:
+    """Compare a current benchmark report with a saved baseline report."""
+    current_rows, current_order = _report_task_map(
+        current, label="current report"
+    )
+    baseline_rows, baseline_order = _report_task_map(baseline, label="baseline")
+    current_rate, current_seconds = _report_summary(
+        current, "current report", current_rows
+    )
+    baseline_rate, baseline_seconds = _report_summary(
+        baseline, "baseline", baseline_rows
+    )
+    improved: List[str] = []
+    regressed: List[str] = []
+    same: List[str] = []
+    new: List[str] = []
+    missing: List[str] = []
+    missing_passed: List[str] = []
+    rows_out: List[Dict[str, Any]] = []
+
+    for name in current_order:
+        row = current_rows[name]
+        old = baseline_rows.get(name)
+        if old is None:
+            new.append(name)
+            rows_out.append(
+                {
+                    "name": name,
+                    "kind": row["kind"],
+                    "status": "new",
+                    "baseline_passed": None,
+                    "current_passed": row["passed"],
+                    "baseline_duration_seconds": None,
+                    "current_duration_seconds": round(row["duration_seconds"], 2),
+                    "duration_delta_seconds": None,
+                }
+            )
+            continue
+        if row["passed"] and not old["passed"]:
+            status = "improved"
+            improved.append(name)
+        elif old["passed"] and not row["passed"]:
+            status = "regressed"
+            regressed.append(name)
+        else:
+            status = "same"
+            same.append(name)
+        rows_out.append(
+            {
+                "name": name,
+                "kind": row["kind"] or old["kind"],
+                "status": status,
+                "baseline_passed": old["passed"],
+                "current_passed": row["passed"],
+                "baseline_duration_seconds": round(old["duration_seconds"], 2),
+                "current_duration_seconds": round(row["duration_seconds"], 2),
+                "duration_delta_seconds": round(
+                    row["duration_seconds"] - old["duration_seconds"], 2
+                ),
+            }
+        )
+
+    for name in baseline_order:
+        if name in current_rows:
+            continue
+        old = baseline_rows[name]
+        missing.append(name)
+        if old["passed"]:
+            missing_passed.append(name)
+        rows_out.append(
+            {
+                "name": name,
+                "kind": old["kind"],
+                "status": "missing",
+                "baseline_passed": old["passed"],
+                "current_passed": None,
+                "baseline_duration_seconds": round(old["duration_seconds"], 2),
+                "current_duration_seconds": None,
+                "duration_delta_seconds": None,
+            }
+        )
+
+    counts = {
+        "improved": len(improved),
+        "regressed": len(regressed),
+        "same": len(same),
+        "new": len(new),
+        "missing": len(missing),
+        "missing_passed": len(missing_passed),
+    }
+    baseline_schema = baseline.get("schema") if isinstance(baseline, Mapping) else None
+    return {
+        "schema": COMPARISON_SCHEMA,
+        "baseline": _bounded(baseline_label, 300) if baseline_label else "",
+        "baseline_schema": baseline_schema if isinstance(baseline_schema, str) else "legacy",
+        "current_pass_rate": round(current_rate, 4),
+        "baseline_pass_rate": round(baseline_rate, 4),
+        "pass_rate_delta": round(current_rate - baseline_rate, 4),
+        "current_total_seconds": round(current_seconds, 2),
+        "baseline_total_seconds": round(baseline_seconds, 2),
+        "total_seconds_delta": round(current_seconds - baseline_seconds, 2),
+        "improved": improved,
+        "regressed": regressed,
+        "new": new,
+        "missing": missing,
+        "missing_passed": missing_passed,
+        "same": same,
+        "counts": counts,
+        "tasks": rows_out,
+    }
+
+
+def _render_comparison(comparison: Mapping[str, Any]) -> List[str]:
+    label = str(comparison.get("baseline") or "")
+    lines: List[str] = ["", "comparison" + (" with " + label if label else "")]
+    current_rate = float(comparison.get("current_pass_rate", 0.0))
+    baseline_rate = float(comparison.get("baseline_pass_rate", 0.0))
+    delta_rate = float(comparison.get("pass_rate_delta", 0.0))
+    lines.append(
+        f"  pass rate: {baseline_rate * 100:.0f}% -> {current_rate * 100:.0f}% "
+        f"({delta_rate * 100:+.0f} percentage points)"
+    )
+    lines.append(
+        f"  total seconds: {float(comparison.get('baseline_total_seconds', 0.0)):.1f}s -> "
+        f"{float(comparison.get('current_total_seconds', 0.0)):.1f}s "
+        f"({float(comparison.get('total_seconds_delta', 0.0)):+.1f}s)"
+    )
+    for key, label in (
+        ("improved", "improved"),
+        ("regressed", "regressed"),
+        ("new", "new"),
+        ("missing", "missing"),
+    ):
+        names = [str(name) for name in (comparison.get(key) or [])]
+        if names:
+            shown = ", ".join(names[:20])
+            if len(names) > 20:
+                shown += f" ... (+{len(names) - 20} more)"
+            lines.append(f"  {label}: {shown}")
+        elif key in ("improved", "regressed"):
+            lines.append(f"  {label}: (none)")
+    missing_passed = [str(name) for name in (comparison.get("missing_passed") or [])]
+    if missing_passed:
+        shown = ", ".join(missing_passed[:20])
+        if len(missing_passed) > 20:
+            shown += f" ... (+{len(missing_passed) - 20} more)"
+        lines.append("  missing passed (coverage loss): " + shown)
+    changed = [
+        row
+        for row in (comparison.get("tasks") or [])
+        if isinstance(row, Mapping) and row.get("status") != "same"
+    ]
+    for row in changed[:20]:
+        old = row.get("baseline_passed")
+        new = row.get("current_passed")
+        old_text = "-" if old is None else ("PASS" if old else "FAIL")
+        new_text = "-" if new is None else ("PASS" if new else "FAIL")
+        lines.append(
+            f"  {row.get('name', '')}: {old_text} -> {new_text} ({row.get('status', '')})"
+        )
+    if len(changed) > 20:
+        lines.append(f"  ... {len(changed) - 20} more changed task(s)")
+    return lines
 
 
 def render_text(report: Dict[str, Any]) -> str:
@@ -869,6 +1430,9 @@ def render_text(report: Dict[str, Any]) -> str:
         f"pass rate: {passed}/{total} ({percent}%) "
         f"in {float(report.get('total_seconds', 0.0)):.1f}s"
     )
+    comparison = report.get("comparison")
+    if isinstance(comparison, Mapping):
+        lines.extend(_render_comparison(comparison))
     if report.get("kept_root"):
         lines.append("kept workspaces: " + str(report["kept_root"]))
     return "\n".join(lines)
@@ -882,6 +1446,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--endpoint http://127.0.0.1:8080/v1 --model qwen2.5-coder-7b\n"
         "  python3 scripts/offline_coding_benchmark.py "
         "--endpoint http://127.0.0.1:11434/v1 --tasks add_slugify,parse_port --json\n"
+        "  python3 scripts/offline_coding_benchmark.py --endpoint http://127.0.0.1:8080/v1 "
+        "--save-baseline baseline.json\n"
+        "  python3 scripts/offline_coding_benchmark.py --endpoint http://127.0.0.1:8080/v1 "
+        "--compare baseline.json --fail-on-regression\n"
     )
     parser = argparse.ArgumentParser(
         prog="offline_coding_benchmark.py",
@@ -938,6 +1506,27 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="keep the temporary task workspaces for inspection",
     )
+    parser.add_argument(
+        "--save-baseline",
+        default="",
+        metavar="PATH",
+        help="write this run report as a baseline JSON file",
+    )
+    parser.add_argument(
+        "--compare",
+        "--baseline",
+        dest="compare",
+        default="",
+        metavar="PATH",
+        help="compare this run with a saved baseline report",
+    )
+    parser.add_argument(
+        "--fail-on-regression",
+        action="store_true",
+        help=(
+            "with --compare, exit 1 when a baseline-passed task now fails or is missing"
+        ),
+    )
     return parser
 
 
@@ -975,6 +1564,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             else None
         )
         tasks = select_tasks(names)
+        baseline: Optional[Dict[str, Any]] = None
+        if args.compare:
+            baseline = load_baseline(args.compare)
+        if args.fail_on_regression and not args.compare:
+            raise BenchmarkError("--fail-on-regression requires --compare PATH")
+        if args.save_baseline:
+            validate_baseline_destination(args.save_baseline)
     except BenchmarkError as exc:
         print("benchmark error: " + str(exc), file=sys.stderr)
         return 2
@@ -985,12 +1581,28 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         allow_remote=args.allow_remote,
         timeout_seconds=args.timeout,
         keep=args.keep,
+        baseline=baseline,
+        baseline_label=args.compare if baseline is not None else "",
     )
+    saved: Optional[Path] = None
+    if args.save_baseline:
+        try:
+            saved = save_baseline(args.save_baseline, report)
+        except BenchmarkError as exc:
+            print("benchmark error: " + str(exc), file=sys.stderr)
+            return 2
     if args.json:
         print(json.dumps(report, indent=2))
     else:
         print(render_text(report))
-    return 0 if report["passed"] == report["total"] else 1
+        if saved is not None:
+            print("baseline saved: " + str(saved))
+    code = 0 if report["passed"] == report["total"] else 1
+    if args.fail_on_regression:
+        comparison = report.get("comparison") or {}
+        if comparison.get("regressed") or comparison.get("missing_passed"):
+            code = 1
+    return code
 
 
 if __name__ == "__main__":

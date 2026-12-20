@@ -14,17 +14,22 @@ from offgrid.private import (
     append_private_text,
     create_private_file,
     ensure_private_dir,
+    restore_windows_acl,
+    tighten_windows_acl,
+    validate_windows_acl_snapshot,
     windows_acl_owner_only,
+    windows_acl_snapshot,
     write_private_text,
 )
 from offgrid.session import SessionLog
 
 
-def _grant_everyone(path: Path) -> None:
+def _grant_everyone(path: Path, *, directory: bool = True) -> None:
     system_root = os.environ.get("SystemRoot") or os.environ.get("WINDIR") or r"C:\Windows"
     icacls = Path(system_root) / "System32" / "icacls.exe"
+    spec = "*S-1-1-0:(OI)(CI)F" if directory else "*S-1-1-0:F"
     subprocess.run(
-        [str(icacls), str(path), "/grant", "*S-1-1-0:(OI)(CI)F"],
+        [str(icacls), str(path), "/grant", spec],
         check=True,
         capture_output=True,
         timeout=15,
@@ -186,6 +191,57 @@ class WindowsPrivateAclTests(unittest.TestCase):
                 "offgrid.private._windows_identity", return_value=("user", None)
             ):
                 self.assertIsNone(windows_acl_owner_only(state))
+
+    def test_snapshot_tighten_restore_roundtrip_for_folder_and_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = root / ".offgrid"
+            command = state / "command-center"
+            command.mkdir(parents=True)
+            profile = command / "profile.json"
+            profile.write_text('{"ok": true}\n', encoding="utf-8")
+            _grant_everyone(state)
+            _grant_everyone(command)
+            _grant_everyone(profile, directory=False)
+            self.assertIs(windows_acl_owner_only(state), False)
+            self.assertIs(windows_acl_owner_only(profile), False)
+            before_state = windows_acl_snapshot(state)
+            before_profile = windows_acl_snapshot(profile)
+            self.assertIsNotNone(before_state)
+            self.assertIsNotNone(before_profile)
+            self.assertEqual(validate_windows_acl_snapshot(before_state), before_state)
+
+            self.assertIs(tighten_windows_acl(state), True)
+            self.assertIs(tighten_windows_acl(profile), True)
+            self.assertIs(windows_acl_owner_only(state), True)
+            self.assertIs(windows_acl_owner_only(profile), True)
+
+            self.assertIs(restore_windows_acl(state, before_state), True)
+            self.assertIs(restore_windows_acl(profile, before_profile), True)
+            self.assertIs(windows_acl_owner_only(state), False)
+            self.assertIs(windows_acl_owner_only(profile), False)
+            after_state = windows_acl_snapshot(state)
+            after_profile = windows_acl_snapshot(profile)
+            self.assertEqual(after_state, before_state)
+            self.assertEqual(after_profile, before_profile)
+
+    def test_snapshot_helpers_refuse_missing_links_and_bad_data(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            missing = root / "missing"
+            self.assertIsNone(windows_acl_snapshot(missing))
+            self.assertFalse(tighten_windows_acl(missing))
+            self.assertFalse(restore_windows_acl(missing, {"version": 1}))
+            state = root / ".offgrid"
+            state.mkdir()
+            link = root / "link"
+            try:
+                link.symlink_to(state, target_is_directory=True)
+            except (OSError, NotImplementedError):
+                return
+            self.assertIsNone(windows_acl_snapshot(link))
+            self.assertFalse(tighten_windows_acl(link))
+            self.assertIsNone(validate_windows_acl_snapshot({"version": 2}))
 
 
 if __name__ == "__main__":

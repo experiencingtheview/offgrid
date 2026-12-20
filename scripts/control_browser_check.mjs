@@ -291,6 +291,138 @@ async function settlePage(cdp) {
   );
 }
 
+async function pressKey(cdp, keyName) {
+  const keys = {
+    Tab: { key: "Tab", code: "Tab", virtualKeyCode: 9, text: null },
+    Enter: { key: "Enter", code: "Enter", virtualKeyCode: 13, text: "\r" },
+    Space: { key: " ", code: "Space", virtualKeyCode: 32, text: " " },
+  };
+  const info = keys[keyName];
+  if (!info) throw new Error("unsupported key for the browser check: " + keyName);
+  const down = {
+    type: info.text === null ? "rawKeyDown" : "keyDown",
+    key: info.key,
+    code: info.code,
+    windowsVirtualKeyCode: info.virtualKeyCode,
+    nativeVirtualKeyCode: info.virtualKeyCode,
+  };
+  if (info.text !== null) down.text = info.text;
+  await cdp.send("Input.dispatchKeyEvent", down);
+  await cdp.send("Input.dispatchKeyEvent", {
+    type: "keyUp",
+    key: info.key,
+    code: info.code,
+    windowsVirtualKeyCode: info.virtualKeyCode,
+    nativeVirtualKeyCode: info.virtualKeyCode,
+  });
+}
+
+async function collectContrastIssues(cdp, context, roots = [".sidebar", ".topbar", "[data-view-panel]:not([hidden])"]) {
+  const result = await evaluate(
+    cdp,
+    `(() => {
+      const parseColor = (text) => {
+        const value = String(text || "").trim().toLowerCase();
+        if (!value || value === "transparent") return { r: 0, g: 0, b: 0, a: 0 };
+        const match = value.match(/^rgba?\\(([^)]+)\\)$/);
+        if (!match) return null;
+        const parts = match[1].split(/[\\s,\\/]+/).filter(Boolean);
+        if (parts.length < 3) return null;
+        const r = parseFloat(parts[0]);
+        const g = parseFloat(parts[1]);
+        const b = parseFloat(parts[2]);
+        let a = 1;
+        if (parts.length > 3) {
+          const raw = String(parts[3]);
+          a = raw.endsWith("%") ? parseFloat(raw) / 100 : parseFloat(raw);
+        }
+        if (![r, g, b, a].every(Number.isFinite)) return null;
+        return { r: Math.min(255, Math.max(0, r)), g: Math.min(255, Math.max(0, g)), b: Math.min(255, Math.max(0, b)), a };
+      };
+      const linear = (channel) => {
+        const value = channel / 255;
+        return value <= 0.04045 ? value / 12.92 : Math.pow((value + 0.055) / 1.055, 2.4);
+      };
+      const luminance = (color) => 0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b);
+      const contrast = (first, second) => {
+        const one = luminance(first);
+        const two = luminance(second);
+        return (Math.max(one, two) + 0.05) / (Math.min(one, two) + 0.05);
+      };
+      const backgroundFor = (element) => {
+        let node = element;
+        while (node && node.nodeType === 1) {
+          const style = window.getComputedStyle(node);
+          if (style.backgroundImage && style.backgroundImage !== "none") return null;
+          if (style.opacity !== "" && parseFloat(style.opacity) < 0.999) return null;
+          const background = parseColor(style.backgroundColor);
+          if (!background) return null;
+          if (background.a >= 0.999) return background;
+          if (background.a > 0.001) return null;
+          node = node.parentElement;
+        }
+        return { r: 255, g: 255, b: 255, a: 1 };
+      };
+      const roots = ${JSON.stringify(roots)};
+      const seen = new Set();
+      const issues = [];
+      let checked = 0;
+      outer:
+      for (const selector of roots) {
+        const root = document.querySelector(selector);
+        if (!root) continue;
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        let node = walker.nextNode();
+        while (node) {
+          const text = String(node.nodeValue || "").replace(/\\s+/g, " ").trim();
+          const element = node.parentElement;
+          node = walker.nextNode();
+          if (!text || !element || seen.has(element)) continue;
+          const tag = element.tagName;
+          if (["SCRIPT", "STYLE", "NOSCRIPT", "OPTION", "SVG", "PATH"].includes(tag)) continue;
+          if (element.closest("[hidden], .sr-only, [aria-hidden='true']")) continue;
+          if (element.closest("button:disabled, input:disabled, select:disabled, textarea:disabled, [aria-disabled='true']")) continue;
+          const style = window.getComputedStyle(element);
+          const rect = element.getBoundingClientRect();
+          if (rect.width < 2 || rect.height < 2) continue;
+          if (style.display === "none" || style.visibility === "hidden" || parseFloat(style.opacity || "1") <= 0.01) continue;
+          const foreground = parseColor(style.color);
+          if (!foreground || foreground.a < 0.999) continue;
+          const background = backgroundFor(element);
+          if (!background) continue;
+          seen.add(element);
+          checked += 1;
+          const fontSize = parseFloat(style.fontSize) || 14;
+          const fontWeight = parseFloat(style.fontWeight) || 400;
+          const large = fontSize >= 24 || (fontSize >= 18.66 && fontWeight >= 700);
+          const required = large ? 3 : 4.5;
+          const actual = contrast(foreground, background);
+          if (actual + 0.01 < required) {
+            const label = tag.toLowerCase() + (element.id ? "#" + element.id : "") + (element.className && typeof element.className === "string" ? "." + element.className.trim().split(/\\s+/).slice(0, 2).join(".") : "");
+            issues.push({
+              context: ${JSON.stringify(context)},
+              element: label,
+              text: text.slice(0, 48),
+              foreground: style.color,
+              background: "rgb(" + Math.round(background.r) + ", " + Math.round(background.g) + ", " + Math.round(background.b) + ")",
+              ratio: Math.round(actual * 100) / 100,
+              required
+            });
+            if (issues.length >= 20) break outer;
+          }
+          if (checked >= 350) break outer;
+        }
+      }
+      return { checked, issues };
+    })()`
+  );
+  return {
+    checked: Number((result && result.checked) || 0),
+    issues: Array.isArray(result && result.issues) ? result.issues : [],
+    context,
+  };
+}
+
 function onboardingScript() {
   return `(async () => {
     const current = await fetch('/api/onboarding', { credentials: 'same-origin' });
@@ -487,6 +619,12 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
     "the model status to load",
     timeoutMs
   );
+  await cdp.send("Emulation.setDeviceMetricsOverride", {
+    width: 1280,
+    height: 900,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
 
   const accessibilityIssues = [];
   const seenAccessibility = new Set();
@@ -498,6 +636,20 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
       if (seenAccessibility.has(key)) continue;
       seenAccessibility.add(key);
       accessibilityIssues.push({ ...issue, context });
+    }
+  };
+  const contrastIssues = [];
+  const seenContrast = new Set();
+  let contrastChecked = 0;
+  const recordContrast = async (context) => {
+    await settlePage(cdp);
+    const result = await collectContrastIssues(cdp, context);
+    contrastChecked += result.checked;
+    for (const issue of result.issues) {
+      const key = [issue.context, issue.element, issue.text, issue.foreground, issue.background, issue.ratio].join("|");
+      if (seenContrast.has(key)) continue;
+      seenContrast.add(key);
+      contrastIssues.push(issue);
     }
   };
   const checkNoHorizontalOverflow = async (label) => {
@@ -533,7 +685,7 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
     }
   };
 
-  const views = ["home", "learn", "field", "hub", "security", "library", "coding", "system"];
+  const views = ["home", "control", "learn", "field", "hub", "security", "library", "coding", "system"];
   for (const view of views) {
     const clicked = await evaluate(
       cdp,
@@ -552,6 +704,19 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
       timeoutMs
     );
     await recordAccessibility("view " + view);
+    const focusAfterView = await evaluate(
+      cdp,
+      `(() => {
+        const active = document.activeElement;
+        const panel = document.querySelector('[data-view-panel="${view}"]');
+        const ok = Boolean(active && active !== document.body && active !== document.documentElement && panel && !panel.hidden && (active.id === "view-title" || panel.contains(active) || active.closest(".topbar") || active.closest(".sidebar")));
+        return { ok, id: active ? active.id : "", tag: active ? active.tagName : "" };
+      })()`
+    );
+    if (!focusAfterView || focusAfterView.ok !== true) {
+      throw new Error("focus was lost after opening the " + view + " view: " + JSON.stringify(focusAfterView || {}));
+    }
+    await recordContrast("view " + view);
   }
   await waitFor(
     cdp,
@@ -1592,6 +1757,13 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
     "the lock overlay after locking",
     timeoutMs
   );
+  const lockDialogFocus = await evaluate(
+    cdp,
+    "(() => { const overlay = document.getElementById('lock-overlay'); const dialog = overlay ? overlay.querySelector('[role=\"dialog\"]') : null; const active = document.activeElement; return { inOverlay: Boolean(overlay && active && overlay.contains(active)), role: dialog ? dialog.getAttribute('role') : '', modal: dialog ? dialog.getAttribute('aria-modal') : '', activeId: active ? active.id : '' }; })()"
+  );
+  if (!lockDialogFocus || lockDialogFocus.inOverlay !== true || lockDialogFocus.role !== "dialog" || lockDialogFocus.modal !== "true") {
+    throw new Error("the private lock dialog did not move focus inside: " + JSON.stringify(lockDialogFocus || {}));
+  }
   await evaluate(
     cdp,
     `(() => {
@@ -1608,6 +1780,13 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
     "the private lock unlock",
     timeoutMs
   );
+  const lockDialogClosed = await evaluate(
+    cdp,
+    "(() => { const overlay = document.getElementById('lock-overlay'); return { hidden: Boolean(overlay && overlay.hidden), focusInside: Boolean(overlay && document.activeElement && overlay.contains(document.activeElement)) }; })()"
+  );
+  if (!lockDialogClosed || lockDialogClosed.hidden !== true || lockDialogClosed.focusInside !== false) {
+    throw new Error("focus stayed inside the closed private lock dialog: " + JSON.stringify(lockDialogClosed || {}));
+  }
   await evaluate(
     cdp,
     `(() => {
@@ -1622,6 +1801,299 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
     "the private lock disable",
     timeoutMs
   );
+
+  // Keyboard-only use, reduced motion, and 200% zoom layout.
+  const checkKeyboardAccess = async () => {
+    const positiveTabindex = await evaluate(
+      cdp,
+      "(() => { const bad = []; for (const element of document.querySelectorAll('[tabindex]')) { const value = Number(element.getAttribute('tabindex')); if (Number.isFinite(value) && value > 0) bad.push(element.tagName.toLowerCase() + (element.id ? '#' + element.id : '') + '=' + value); } return bad; })()"
+    );
+    if (Array.isArray(positiveTabindex) && positiveTabindex.length) {
+      throw new Error("positive tabindex traps focus order: " + positiveTabindex.join(", "));
+    }
+    await openView("home", "the Chat view to open for keyboard checks");
+    await evaluate(
+      cdp,
+      "(() => { window.scrollTo(0, 0); if (document.activeElement && typeof document.activeElement.blur === 'function') document.activeElement.blur(); return true; })()"
+    );
+    const reached = new Set();
+    const focusFailures = [];
+    const failedLabels = new Set();
+    for (let step = 0; step < 90; step += 1) {
+      await pressKey(cdp, "Tab");
+      const focused = await evaluate(
+        cdp,
+        `(() => {
+          const element = document.activeElement;
+          if (!element || element === document.body || element === document.documentElement) return null;
+          const style = window.getComputedStyle(element);
+          const rect = element.getBoundingClientRect();
+          const tag = String(element.tagName || "").toLowerCase();
+          const inputType = String(element.type || "").toLowerCase();
+          const classes = typeof element.className === "string" ? element.className.trim().split(/\\s+/).filter(Boolean).slice(0, 2).join(".") : "";
+          const outlineVisible = style.outlineStyle !== "none" && parseFloat(style.outlineWidth || "0") >= 1;
+          const shadowVisible = Boolean(style.boxShadow && style.boxShadow !== "none");
+          const textLike = tag === "textarea" || tag === "select" || (tag === "input" && !["checkbox", "radio", "range", "color", "file", "button", "submit", "reset"].includes(inputType));
+          const borderVisible = textLike && style.borderColor === "rgb(132, 182, 230)";
+          const visible = rect.width > 0 && rect.height > 0 && rect.right > 0 && rect.left < window.innerWidth && rect.bottom > 0 && rect.top < window.innerHeight && style.visibility !== "hidden" && parseFloat(style.opacity || "1") > 0.01 && !element.closest("[hidden]");
+          return {
+            tag,
+            id: element.id || "",
+            classes,
+            label: tag + (element.id ? "#" + element.id : "") + (classes ? "." + classes : ""),
+            text: String(element.textContent || element.getAttribute("aria-label") || "").replace(/\\s+/g, " ").trim().slice(0, 40),
+            view: element.dataset ? String(element.dataset.view || "") : "",
+            inPanel: Boolean(element.closest("[data-view-panel]:not([hidden])")),
+            indicator: outlineVisible || shadowVisible || borderVisible,
+            visible,
+            outline: style.outlineStyle + " " + style.outlineWidth,
+            border: style.borderColor,
+            rect: Math.round(rect.left) + ".." + Math.round(rect.right)
+          };
+        })()`
+      );
+      if (!focused) continue;
+      if (focused.classes.split(".").includes("skip-link")) reached.add("skip-link");
+      if (focused.classes.split(".").includes("nav-button")) reached.add("nav-button");
+      if (focused.id === "global-search-input") reached.add("global-search-input");
+      if (focused.id === "refresh-view") reached.add("refresh-view");
+      if (focused.id === "home-chat-input") reached.add("home-chat-input");
+      if (focused.inPanel) reached.add("main-control");
+      if (!failedLabels.has(focused.label)) {
+        if (!focused.visible) {
+          failedLabels.add(focused.label);
+          focusFailures.push("hidden or offscreen focus on " + focused.label + " (" + focused.rect + ")");
+        } else if (!focused.indicator) {
+          failedLabels.add(focused.label);
+          focusFailures.push("no visible focus indicator on " + focused.label + " (outline " + focused.outline + ", border " + focused.border + ")");
+        }
+      }
+      if (["skip-link", "nav-button", "global-search-input", "refresh-view", "home-chat-input"].every((item) => reached.has(item))) break;
+    }
+    const missing = ["skip-link", "nav-button", "global-search-input", "refresh-view", "home-chat-input"].filter((item) => !reached.has(item));
+    if (missing.length) {
+      throw new Error("keyboard Tab order did not reach: " + missing.join(", ") + " (reached " + Array.from(reached).join(", ") + ")");
+    }
+    if (focusFailures.length) {
+      throw new Error("keyboard focus check failed: " + focusFailures.slice(0, 4).join("; "));
+    }
+
+    const focusViewButton = async (view) => {
+      const ok = await evaluate(
+        cdp,
+        `(() => { const button = document.querySelector('.nav-button[data-view="${view}"]'); if (!button) return false; button.focus(); return document.activeElement === button; })()`
+      );
+      if (!ok) throw new Error("could not focus the " + view + " nav button for keyboard activation");
+    };
+    const activeAfterSwitch = async () =>
+      evaluate(
+        cdp,
+        "(() => { const active = document.activeElement; const rect = active ? active.getBoundingClientRect() : null; return { ok: Boolean(active && active !== document.body && active !== document.documentElement && rect && rect.width > 0 && rect.height > 0 && window.getComputedStyle(active).visibility !== 'hidden'), id: active ? active.id : '', tag: active ? active.tagName : '' }; })()"
+      );
+    await focusViewButton("control");
+    await pressKey(cdp, "Enter");
+    await waitFor(
+      cdp,
+      "window.location.hash === '#control' && Boolean(document.querySelector('[data-view-panel=\"control\"]') && !document.querySelector('[data-view-panel=\"control\"]').hidden)",
+      "the Control view to open from the Enter key",
+      timeoutMs
+    );
+    const afterEnter = await activeAfterSwitch();
+    if (!afterEnter || afterEnter.ok !== true) {
+      throw new Error("focus was lost after Enter opened Control: " + JSON.stringify(afterEnter || {}));
+    }
+    await focusViewButton("home");
+    await pressKey(cdp, "Space");
+    await waitFor(
+      cdp,
+      "window.location.hash === '#home' && Boolean(document.querySelector('[data-view-panel=\"home\"]') && !document.querySelector('[data-view-panel=\"home\"]').hidden)",
+      "the Chat view to open from the Space key",
+      timeoutMs
+    );
+    const afterSpace = await activeAfterSwitch();
+    if (!afterSpace || afterSpace.ok !== true) {
+      throw new Error("focus was lost after Space opened Chat: " + JSON.stringify(afterSpace || {}));
+    }
+
+    await openView("field", "the Field view to open for keyboard checkbox checks");
+    await waitFor(
+      cdp,
+      "Boolean(document.getElementById('field-large-text') && !document.getElementById('field-large-text').closest('[hidden]') && document.getElementById('view-field') && !document.getElementById('view-field').hidden)",
+      "the Field large-text checkbox",
+      timeoutMs
+    );
+    const checkboxFocus = await evaluate(
+      cdp,
+      `(() => {
+        const box = document.getElementById('field-large-text');
+        if (!box) return { ok: false };
+        if (box.checked) box.click();
+        box.focus();
+        const style = window.getComputedStyle(box);
+        const outlineVisible = style.outlineStyle !== "none" && parseFloat(style.outlineWidth || "0") >= 1;
+        const shadowVisible = Boolean(style.boxShadow && style.boxShadow !== "none");
+        return { ok: document.activeElement === box, checked: box.checked, indicator: outlineVisible || shadowVisible, focusVisible: box.matches(":focus-visible"), outline: style.outlineStyle + " " + style.outlineWidth, shadow: style.boxShadow };
+      })()`
+    );
+    if (!checkboxFocus || checkboxFocus.ok !== true) {
+      throw new Error("could not focus the Field large-text checkbox: " + JSON.stringify(checkboxFocus || {}));
+    }
+    if (checkboxFocus.indicator !== true) {
+      throw new Error("the Field large-text checkbox has no visible focus indicator: " + JSON.stringify(checkboxFocus));
+    }
+    await pressKey(cdp, "Space");
+    await waitFor(
+      cdp,
+      "Boolean(document.getElementById('field-large-text').checked && document.getElementById('view-field').classList.contains('field-large-text'))",
+      "the Space key to turn on Field large text",
+      timeoutMs
+    );
+    await pressKey(cdp, "Space");
+    await waitFor(
+      cdp,
+      "Boolean(!document.getElementById('field-large-text').checked && !document.getElementById('view-field').classList.contains('field-large-text'))",
+      "the Space key to turn off Field large text",
+      timeoutMs
+    );
+  };
+
+  const checkReducedMotion = async () => {
+    await cdp.send("Emulation.setEmulatedMedia", {
+      features: [{ name: "prefers-reduced-motion", value: "reduce" }],
+    });
+    try {
+      await settlePage(cdp);
+      const matches = await evaluate(cdp, "window.matchMedia('(prefers-reduced-motion: reduce)').matches");
+      if (matches !== true) throw new Error("reduced-motion emulation did not apply");
+      const motionProbe = await evaluate(
+        cdp,
+        `(() => {
+          const probe = document.createElement("div");
+          probe.id = "__offgrid_motion_probe__";
+          probe.style.cssText = "position:fixed;left:0;top:0;width:10px;height:10px;transition:opacity 5s linear !important;";
+          document.body.appendChild(probe);
+          const style = window.getComputedStyle(probe);
+          const duration = parseFloat(String(style.transitionDuration || "0s").split(",")[0]) || 0;
+          probe.remove();
+          return { duration, detected: duration > 0.01 };
+        })()`
+      );
+      if (!motionProbe || motionProbe.detected !== true) {
+        throw new Error("the reduced-motion detector probe did not detect injected long motion: " + JSON.stringify(motionProbe || {}));
+      }
+      const motion = await evaluate(
+        cdp,
+        `(() => {
+          const bad = [];
+          let examined = 0;
+          const durations = (value) => String(value || "0s").split(",").map((part) => parseFloat(part) || 0);
+          const elements = Array.from(document.querySelectorAll("body *")).slice(0, 2500);
+          for (const element of elements) {
+            examined += 1;
+            const style = window.getComputedStyle(element);
+            const rect = element.getBoundingClientRect();
+            if (rect.width <= 0 || rect.height <= 0 || style.display === "none" || style.visibility === "hidden") continue;
+            const transitionOn = style.transitionProperty && style.transitionProperty !== "none" && durations(style.transitionDuration).some((value) => value > 0.01);
+            const animationOn = style.animationName && style.animationName !== "none" && durations(style.animationDuration).some((value) => value > 0.01);
+            if (transitionOn || animationOn) {
+              const label = element.tagName.toLowerCase() + (element.id ? "#" + element.id : "") + (typeof element.className === "string" && element.className ? "." + element.className.trim().split(/\\s+/).slice(0, 2).join(".") : "");
+              bad.push(label + (transitionOn ? " transition " + style.transitionDuration : " animation " + style.animationDuration));
+              if (bad.length >= 12) break;
+            }
+          }
+          const running = typeof document.getAnimations === "function" ? document.getAnimations().filter((item) => item.playState === "running" && item.effect && Number(item.effect.getTiming().duration || 0) > 20).length : 0;
+          return { bad, running, examined };
+        })()`
+      );
+      if (!motion || Number(motion.examined) < 1) {
+        throw new Error("the reduced-motion check did not inspect any elements");
+      }
+      if (motion && Array.isArray(motion.bad) && motion.bad.length) {
+        throw new Error("long motion remains under prefers-reduced-motion: " + motion.bad.join("; "));
+      }
+      if (motion && Number(motion.running) > 0) {
+        throw new Error("long animations are still running under prefers-reduced-motion: " + motion.running);
+      }
+      await openView("control", "the Control view under reduced motion");
+      await openView("home", "the Chat view under reduced motion");
+    } finally {
+      await cdp.send("Emulation.setEmulatedMedia", { features: [] });
+    }
+    const off = await evaluate(cdp, "window.matchMedia('(prefers-reduced-motion: reduce)').matches");
+    if (off === true) throw new Error("reduced-motion emulation was not cleared");
+  };
+
+  const checkZoomedLayout = async () => {
+    await cdp.send("Emulation.setDeviceMetricsOverride", {
+      width: 640,
+      height: 450,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    try {
+      const zoomedWidth = await evaluate(cdp, "window.innerWidth");
+      if (!(Number(zoomedWidth) >= 630 && Number(zoomedWidth) <= 650)) {
+        throw new Error("the 200% zoom viewport override did not apply: " + JSON.stringify({ width: zoomedWidth }));
+      }
+      for (const view of ["home", "control", "learn", "field", "hub", "security", "library", "coding", "system"]) {
+        await openView(view, "the " + view + " view at 200% zoom");
+        await settlePage(cdp);
+        await checkNoHorizontalOverflow(view + " at 200% zoom");
+        await assertVisibleInViewport(
+          ["#menu-toggle", "#global-search-input", "#refresh-view", "#view-title"],
+          "200% zoom"
+        );
+      }
+    } finally {
+      await cdp.send("Emulation.clearDeviceMetricsOverride");
+    }
+  };
+
+  await cdp.send("Emulation.setDeviceMetricsOverride", {
+    width: 1280,
+    height: 900,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  try {
+    await checkKeyboardAccess();
+    await checkReducedMotion();
+    await checkZoomedLayout();
+  } finally {
+    await cdp.send("Emulation.clearDeviceMetricsOverride");
+  }
+
+  // Prove the contrast scan still detects low-contrast text before trusting a clean run.
+  const contrastProbeSetup = await evaluate(
+    cdp,
+    `(() => {
+      const holder = document.createElement('div');
+      holder.id = '__offgrid_contrast_probe__';
+      holder.textContent = 'Contrast probe text';
+      holder.style.cssText = 'position:fixed;left:0;top:0;z-index:9999;padding:4px;color:#8a8a8a !important;background-color:#949494 !important;';
+      document.body.appendChild(holder);
+      return true;
+    })()`
+  );
+  let contrastProbeIssues = [];
+  try {
+    const probeResult = await collectContrastIssues(cdp, "contrast probe", ["#__offgrid_contrast_probe__"]);
+    contrastProbeIssues = probeResult.issues || [];
+  } finally {
+    await evaluate(
+      cdp,
+      "(() => { const probe = document.getElementById('__offgrid_contrast_probe__'); if (probe) probe.remove(); return true; })()"
+    );
+  }
+  if (
+    contrastProbeSetup !== true ||
+    !contrastProbeIssues.some((item) => item && String(item.element || "").includes("__offgrid_contrast_probe__"))
+  ) {
+    throw new Error("the contrast check probe did not detect low-contrast text: " + JSON.stringify(contrastProbeIssues));
+  }
+  if (contrastChecked === 0) {
+    throw new Error("the text contrast check scanned no visible text");
+  }
 
   // Prove the audit still detects missing names before trusting a clean run.
   await evaluate(
@@ -1638,23 +2110,53 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
       input.type = 'text';
       holder.appendChild(button);
       holder.appendChild(input);
+      const select = document.createElement('select');
+      select.id = '__offgrid_a11y_probe_select__';
+      select.appendChild(document.createElement('option'));
+      holder.appendChild(select);
+      const textarea = document.createElement('textarea');
+      textarea.id = '__offgrid_a11y_probe_textarea__';
+      holder.appendChild(textarea);
+      const linkButton = document.createElement('a');
+      linkButton.id = '__offgrid_a11y_probe_link_button__';
+      linkButton.setAttribute('role', 'button');
+      linkButton.href = '#';
+      holder.appendChild(linkButton);
+      const checkbox = document.createElement('input');
+      checkbox.id = '__offgrid_a11y_probe_checkbox__';
+      checkbox.type = 'checkbox';
+      holder.appendChild(checkbox);
+      const radio = document.createElement('input');
+      radio.id = '__offgrid_a11y_probe_radio__';
+      radio.type = 'radio';
+      holder.appendChild(radio);
+      const tab = document.createElement('div');
+      tab.id = '__offgrid_a11y_probe_tab__';
+      tab.setAttribute('role', 'tab');
+      tab.tabIndex = 0;
+      holder.appendChild(tab);
       document.body.appendChild(holder);
       return true;
     })()`
   );
+  const probeExpected = [
+    "__offgrid_a11y_probe_button__",
+    "__offgrid_a11y_probe_input__",
+    "__offgrid_a11y_probe_select__",
+    "__offgrid_a11y_probe_textarea__",
+    "__offgrid_a11y_probe_link_button__",
+    "__offgrid_a11y_probe_checkbox__",
+    "__offgrid_a11y_probe_radio__",
+    "__offgrid_a11y_probe_tab__",
+  ];
   let probeIssues = [];
   try {
     const probeStarted = Date.now();
-    while (Date.now() - probeStarted < 2000) {
+    while (Date.now() - probeStarted < 2500) {
       await settlePage(cdp);
       probeIssues = await collectAccessibilityIssues(cdp);
       const found = new Set((probeIssues || []).map((item) => item && item.id));
-      if (
-        found.has("__offgrid_a11y_probe_button__") &&
-        found.has("__offgrid_a11y_probe_input__")
-      ) {
-        break;
-      }
+      if (probeExpected.every((id) => found.has(id))) break;
     }
   } finally {
     await evaluate(
@@ -1663,8 +2165,15 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
     );
   }
   const probeIds = new Set((Array.isArray(probeIssues) ? probeIssues : []).map((item) => item && item.id));
-  if (!probeIds.has("__offgrid_a11y_probe_button__") || !probeIds.has("__offgrid_a11y_probe_input__")) {
-    throw new Error("the accessibility audit probe did not detect unlabeled controls: " + JSON.stringify(probeIssues));
+  const missingProbe = probeExpected.filter((id) => !probeIds.has(id));
+  if (missingProbe.length) {
+    throw new Error("the accessibility audit probe did not detect unlabeled controls: " + missingProbe.join(", ") + " — " + JSON.stringify(probeIssues));
+  }
+  if (contrastIssues.length) {
+    const sample = contrastIssues.slice(0, 8).map((item) => {
+      return item.context + ": " + item.element + ' "' + item.text + '" ratio ' + item.ratio + " < " + item.required + " (" + item.foreground + " on " + item.background + ")";
+    });
+    throw new Error("text contrast below WCAG AA (" + contrastIssues.length + "): " + sample.join("; "));
   }
   if (accessibilityIssues.length) {
     const sample = accessibilityIssues.slice(0, 8).map((item) => {

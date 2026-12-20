@@ -592,6 +592,26 @@ class HubAccessStore:
                 self._save_locked()
             return count
 
+    def revoke_all_access(self) -> Dict[str, int]:
+        """Revoke every device token and clear every pending pairing code.
+
+        Both changes are saved together under one lock, so a rotation cannot
+        leave old pairing codes behind after the device sessions are gone.
+        This local store does not own the Studio access key file; rotating
+        that server key still needs the hub phone command.
+        """
+        with self._lock:
+            self._sync_locked()
+            now = self._now()
+            changed = self._prune_locked(now)
+            devices = len(self._devices)
+            codes = len(self._codes)
+            self._devices.clear()
+            self._codes.clear()
+            if devices or codes or changed:
+                self._save_locked()
+            return {"devices": devices, "codes": codes}
+
     def device_count(self) -> int:
         with self._lock:
             self._sync_locked()

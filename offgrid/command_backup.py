@@ -42,6 +42,7 @@ import json
 import os
 import platform
 import re
+import shutil
 import struct
 import tarfile
 import tempfile
@@ -1624,3 +1625,345 @@ def restore_backup(
         "workspace": str(root),
         "library": plan["library"] or "",
     }
+
+
+def _path_is_within(child: Path, parent: Path) -> bool:
+    """True when *child* is equal to or under *parent* on this platform."""
+    try:
+        child_text = os.path.normcase(os.path.abspath(str(child)))
+        parent_text = os.path.normcase(os.path.abspath(str(parent)))
+        return os.path.commonpath([child_text, parent_text]) == parent_text
+    except (OSError, ValueError):
+        return False
+
+
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _restored_path_is_secret_like(relative: str) -> bool:
+    """Check a restored workspace path without relying on the backup plan."""
+    parts = relative.split("/")
+    if not parts:
+        return True
+    for index, part in enumerate(parts):
+        if index == 0 and part == ".offgrid":
+            continue
+        if part.startswith("."):
+            return True
+        if part.lower() in EXCLUDED_PROJECT_DIRS:
+            return True
+        if _secret_name(part):
+            return True
+        if index == len(parts) - 1 and _excluded_name(part):
+            return True
+    return False
+
+
+def restore_drill(
+    archive: Path,
+    passphrase: str,
+    *,
+    library_dir: Optional[str] = None,
+    keep: bool = False,
+    workspace_root: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Restore a backup into a fresh temporary folder and check the result.
+
+    The caller's real workspace is never touched.  The drill verifies the
+    container, restores through :func:`restore_backup` into a new temporary
+    folder, then checks every restored path, size and SHA-256 against the
+    manifest and looks for unexpected or secret-like files.  The temporary
+    folder is removed unless ``keep=True``.  When ``workspace_root`` is given,
+    the temporary folder must stay outside it.
+
+    Failures are reported as ``ok=False`` with a failed check and a short
+    error string; the passphrase and file contents are never put in the
+    report.  The function does not raise for a missing, damaged or wrong-
+    passphrase backup.
+    """
+    path = Path(archive).expanduser()
+
+    def _check(ok: bool = False, detail: str = "not run") -> Dict[str, Any]:
+        return {"ok": bool(ok), "detail": str(detail)}
+
+    checks: Dict[str, Dict[str, Any]] = {
+        "decrypt": _check(),
+        "manifest": _check(),
+        "restore": _check(),
+        "hashes": _check(),
+        "no_secrets": _check(),
+        "no_unexpected": _check(),
+        "cleanup": _check(),
+    }
+    errors: List[str] = []
+    report: Dict[str, Any] = {
+        "ok": False,
+        "archive": str(path),
+        "files": 0,
+        "bytes": 0,
+        "sections": {section: 0 for section in SECTIONS},
+        "checks": checks,
+        "errors": errors,
+        "kept": False,
+    }
+
+    def _fail(name: str, detail: str) -> None:
+        checks[name] = _check(False, detail)
+        if detail not in errors:
+            errors.append(detail)
+
+    # 1. Decrypt the container, then validate the manifest and every stored
+    # file hash before creating any temporary folder.
+    try:
+        payload = _open_container(path, passphrase)
+    except BackupError as exc:
+        message = str(exc) or "backup could not be opened"
+        _fail("decrypt", message)
+        checks["cleanup"] = _check(True, "no temporary folder was created")
+        report["ok"] = False
+        return report
+    checks["decrypt"] = _check(True, "Container, passphrase, and authentication tag are valid.")
+
+    try:
+        manifest, files_by_section = _decode_payload(payload)
+    except BackupError as exc:
+        message = str(exc) or "backup manifest could not be verified"
+        _fail("manifest", message)
+        checks["cleanup"] = _check(True, "no temporary folder was created")
+        report["ok"] = False
+        return report
+    manifest_bytes = json.dumps(
+        manifest, ensure_ascii=True, separators=(",", ":"), sort_keys=True
+    ).encode("utf-8")
+    report["schema"] = str(manifest.get("schema") or SCHEMA)
+    report["created_at"] = str(manifest.get("created_at") or "")
+    report["manifest_digest"] = _sha256(manifest_bytes)
+    report["files"] = len(manifest.get("files") or [])
+    report["bytes"] = sum(
+        int(item.get("size") or 0) for item in (manifest.get("files") or [])
+    )
+    report["sections"] = {
+        section: len(files_by_section.get(section, {})) for section in SECTIONS
+    }
+    checks["manifest"] = _check(
+        True,
+        f"Manifest, paths, sizes, and {report['files']} file hash(es) are valid.",
+    )
+
+    # 2. Choose a fresh temporary folder outside the real workspace.
+    workspace: Optional[Path] = None
+    if workspace_root is not None:
+        workspace = Path(workspace_root).expanduser()
+        try:
+            workspace_resolved = workspace.resolve()
+        except OSError:
+            workspace_resolved = Path(os.path.abspath(str(workspace)))
+        temp_base = Path(tempfile.gettempdir()).expanduser()
+        try:
+            temp_resolved = temp_base.resolve()
+        except OSError:
+            temp_resolved = Path(os.path.abspath(str(temp_base)))
+        if _path_is_within(temp_resolved, workspace_resolved):
+            _fail(
+                "cleanup",
+                "the system temporary folder is inside the workspace; set TMPDIR "
+                "or TEMP to another folder before running the drill",
+            )
+            report["ok"] = False
+            return report
+
+    drill_root: Optional[Path] = None
+    refused_inside_workspace = False
+    try:
+        try:
+            drill_root = Path(tempfile.mkdtemp(prefix="offgrid-restore-drill-"))
+        except OSError as exc:
+            _fail("cleanup", f"could not create a temporary folder: {exc}")
+            report["ok"] = False
+            return report
+        if workspace is not None and _path_is_within(drill_root, workspace):
+            refused_inside_workspace = True
+            _fail(
+                "cleanup",
+                "the temporary folder was created inside the workspace; choose "
+                "another temporary folder",
+            )
+            report["ok"] = False
+            return report
+
+        # 3. Restore through the normal verified restore path.
+        try:
+            summary = restore_backup(
+                path,
+                drill_root,
+                passphrase,
+                replace=False,
+                library_dir=library_dir,
+            )
+        except BackupError as exc:
+            _fail("restore", str(exc) or "backup restore failed")
+            summary = None
+        except OSError as exc:
+            _fail("restore", f"backup restore failed: {exc}")
+            summary = None
+        if summary is not None:
+            checks["restore"] = _check(
+                True,
+                f"Restored {summary.get('files', 0)} file(s) into a temporary workspace.",
+            )
+
+            # 4. Independently check the restored tree against the manifest.
+            library_rel = str(summary.get("library") or "") or None
+            expected: Dict[str, Dict[str, Any]] = {}
+            try:
+                for item in manifest.get("files") or []:
+                    section = str(item.get("section") or "")
+                    rel = str(item.get("path") or "")
+                    segments = _target_segments(section, rel, library_rel)
+                    target = drill_root.joinpath(*segments)
+                    key = os.path.normcase(os.path.abspath(str(target)))
+                    expected[key] = {
+                        "target": target,
+                        "display": "/".join(segments),
+                        "size": int(item.get("size") or 0),
+                        "sha256": str(item.get("sha256") or ""),
+                    }
+            except (BackupError, OSError, ValueError) as exc:
+                _fail("hashes", f"could not map restored paths: {exc}")
+                expected = {}
+
+            actual: Dict[str, str] = {}
+            links: List[str] = []
+            walk_errors: List[str] = []
+
+            def _walk_error(exc: OSError) -> None:
+                walk_errors.append(str(exc))
+
+            try:
+                for current, dirnames, filenames in os.walk(
+                    str(drill_root), followlinks=False, onerror=_walk_error
+                ):
+                    current_path = Path(current)
+                    dirnames[:] = sorted(dirnames)
+                    for name in dirnames:
+                        candidate = current_path / name
+                        if is_link_like(candidate):
+                            try:
+                                links.append(
+                                    candidate.relative_to(drill_root).as_posix()
+                                )
+                            except ValueError:
+                                links.append(name)
+                    for name in sorted(filenames):
+                        candidate = current_path / name
+                        try:
+                            display = candidate.relative_to(drill_root).as_posix()
+                        except ValueError:
+                            display = name
+                        if is_link_like(candidate) or not candidate.is_file():
+                            links.append(display)
+                            continue
+                        key = os.path.normcase(os.path.abspath(str(candidate)))
+                        actual[key] = display
+            except OSError as exc:
+                walk_errors.append(str(exc))
+
+            missing: List[str] = []
+            mismatched: List[str] = []
+            if expected:
+                for key, info in expected.items():
+                    display = info["display"]
+                    if key not in actual:
+                        missing.append(display)
+                        continue
+                    target = info["target"]
+                    try:
+                        if is_link_like(target) or not target.is_file():
+                            mismatched.append(display + " (not a regular file)")
+                            continue
+                        if target.stat().st_size != info["size"]:
+                            mismatched.append(display + " (size mismatch)")
+                            continue
+                        if _file_sha256(target) != info["sha256"]:
+                            mismatched.append(display + " (SHA-256 mismatch)")
+                    except OSError as exc:
+                        mismatched.append(f"{display} ({exc})")
+            hashes_ok = bool(expected) and not missing and not mismatched and not walk_errors
+            if hashes_ok:
+                checks["hashes"] = _check(
+                    True,
+                    f"All {len(expected)} restored file(s) match the manifest size and SHA-256.",
+                )
+            else:
+                details: List[str] = []
+                if not expected:
+                    details.append("no restored files were mapped")
+                if missing:
+                    details.append("missing: " + ", ".join(missing[:5]))
+                if mismatched:
+                    details.append("mismatched: " + ", ".join(mismatched[:5]))
+                if walk_errors:
+                    details.append("walk error: " + walk_errors[0])
+                _fail("hashes", "; ".join(details) or "restored file check failed")
+
+            extra = sorted(
+                actual[key] for key in actual if key not in expected
+            )
+            if not extra and not links and not walk_errors:
+                checks["no_unexpected"] = _check(
+                    True, "No unexpected files or links were restored."
+                )
+            else:
+                details = []
+                if extra:
+                    details.append("unexpected: " + ", ".join(extra[:5]))
+                if links:
+                    details.append("links or special files: " + ", ".join(links[:5]))
+                if walk_errors:
+                    details.append("walk error: " + walk_errors[0])
+                _fail("no_unexpected", "; ".join(details))
+
+            secret_like = sorted(
+                display
+                for display in list(actual.values()) + links
+                if _restored_path_is_secret_like(display)
+            )
+            if not secret_like:
+                checks["no_secrets"] = _check(
+                    True, "No excluded or secret-like paths were restored."
+                )
+            else:
+                _fail(
+                    "no_secrets",
+                    "secret-like or excluded paths were restored: "
+                    + ", ".join(secret_like[:5]),
+                )
+    finally:
+        if drill_root is not None:
+            if keep and not refused_inside_workspace:
+                report["kept"] = True
+                report["temp_dir"] = str(drill_root)
+                checks["cleanup"] = _check(
+                    True, "Temporary workspace kept at " + str(drill_root) + "."
+                )
+            else:
+                try:
+                    shutil.rmtree(drill_root)
+                except OSError as exc:
+                    _fail(
+                        "cleanup",
+                        f"temporary workspace was not fully removed at {drill_root}: {exc}",
+                    )
+                else:
+                    if not refused_inside_workspace:
+                        checks["cleanup"] = _check(
+                            True, "Temporary workspace removed."
+                        )
+
+    report["ok"] = all(item.get("ok") is True for item in checks.values())
+    return report

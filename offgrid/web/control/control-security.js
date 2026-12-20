@@ -250,6 +250,8 @@
           row.appendChild(securityActionButton("Tighten permissions", () => applySecurityAction(id, null, "Change private OffGrid file permissions to owner-only?")));
         } else if (id === "redact_workspace_secrets" && available) {
           row.appendChild(securityActionButton("Redact secrets", () => applySecurityAction(id, null, "Replace detected secret values in workspace files with a placeholder? Rotate any value that was already exposed. This keeps a private undo copy of the original file text under .offgrid/command-center/security-undos until undo or cleanup. Undo restores the files."), "danger"));
+        } else if (id === "rotate_hub_access_key" && available) {
+          row.appendChild(securityActionButton("Rotate hub access", () => applySecurityAction(id, null, "Rotate local hub access?\n\nThis signs out every paired hub device and clears every pending pairing code. Every device must pair again with a new code. It does not change the Studio access key file."), "danger"));
         } else if (available) {
           row.appendChild(securityActionButton(id === "verify_runtime" ? "Verify files" : "Apply", () => applySecurityAction(id, null, "Apply: " + title + "?")));
         }

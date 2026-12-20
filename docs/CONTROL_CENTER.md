@@ -225,9 +225,11 @@ anything, and most actions can be undone:
   the removed secret, in plain text under owner-only file permissions where
   supported. It stays local, is not encrypted by the private lock, and is not
   included in backups. The confirmation warns about this copy before it runs.
-- **Rotate the hub access key** is shown as an unavailable action with the
-  manual hint `sh scripts/termux_hub.sh --sign-out-all`, unless a safe store
-  API is added later.
+- **Rotate the hub access key** clears the local hub access store: it revokes
+  every paired device and clears pending pairing codes. The confirmation warns
+  that every device must pair again. It does not change the Studio access key
+  file; on a hub phone, also run `sh scripts/termux_hub.sh --sign-out-all`.
+  Undo restores the previous hub access state file.
 - **Verify the embedded engine and model** is a read-only check of the runtime
   and model records.
 - **Firewall guidance** is text-only steps. OffGrid never changes your
@@ -671,7 +673,9 @@ Retry and edit keep the saved thread until the new reply succeeds.
   each printed section on a new page.
 - **Backup tracking and verification.** `/api/backup/status` compares the last
   recorded snapshot with current data, and `/api/backup/verify` checks a backup
-  file end to end without restoring it. Snapshot and restore-preview lists are
+  file end to end without restoring it. The **Test restore** button calls
+  `/api/backup/drill`: it restores into a temporary folder, checks every file
+  and the cleanup, and leaves the real workspace unchanged. Snapshot and restore-preview lists are
   capped with counts. Restore preview shows how many existing files would be
   replaced and how many new files would be added, and shows a mixed restore
   warning when both are present.
@@ -728,19 +732,29 @@ The main Command Center workflows also work without opening the browser:
 # Prove the embedded model and save a fit card (explicit download opt-in)
 offgrid model-proof [--model KEY] [--allow-download] [--workspace DIR] [--json]
 
-# Build, check, describe, list, or install an offline USB field pack
+# Build, sign, update, roll back, check, list, or install an offline USB field pack
 offgrid field-pack build OUT.zip --source APP --workspace WS \
-  [--model NAME ...] [--library PATH ...] [--version LABEL] [--json]
-offgrid field-pack verify PACK.zip [--json]
+  [--model NAME ...] [--library PATH ...] [--version LABEL] [--sign-key PATH] [--json]
+offgrid field-pack sign PACK.zip --key PATH [--trust-key KEY_ID=PUBLIC_KEY_HEX] [--json]
+offgrid field-pack verify PACK.zip [--require-signature] [--trust-key KEY_ID=PUBLIC_KEY_HEX] [--json]
 offgrid field-pack describe PACK.zip [--json]
 offgrid field-pack list DIR [--verify] [--json]
+offgrid field-pack update PACK.zip --source APP [--sign-key PATH] [--allow-unsigned] [--no-previous] [--json]
+offgrid field-pack rollback PACK.zip [--require-signature] [--trust-key KEY_ID=PUBLIC_KEY_HEX] [--json]
 offgrid field-pack install PACK.zip --app APP --workspace WS --yes [--allow-locked]
 
-# Encrypted backup, inspect, preview, and restore
+# Encrypted backup, inspect, preview, restore, and restore drill
 offgrid command-backup create BACKUP.ogcb --workspace WS
 offgrid command-backup inspect BACKUP.ogcb
 offgrid command-backup preview BACKUP.ogcb --workspace NEW_WS [--replace]
+offgrid command-backup drill BACKUP.ogcb --workspace WS [--keep]
 offgrid command-backup restore BACKUP.ogcb --workspace NEW_WS --replace --yes [--allow-locked]
+
+# Check, install or roll back a private runtime (see [docs/RUNTIME_UPDATE.md](RUNTIME_UPDATE.md))
+offgrid runtime status [KIND] --workspace WS [--json]
+offgrid runtime check KIND CANDIDATE [--json]
+offgrid runtime install KIND CANDIDATE --apply [--json]
+offgrid runtime rollback KIND [--json]
 
 # Offline safety and hidden-instruction checks
 offgrid safety-eval [--json] [--endpoint http://127.0.0.1:8080/v1 --model NAME]
@@ -893,9 +907,10 @@ stores no keys, tokens, or personal notes in this repository.
 - **Drone live telemetry is refused:** use a private-LAN or loopback JSON
   bridge URL with no username, password, query, or public address. This feature
   only reads data; it never sends flight commands.
-- **Security action is unavailable:** tightening permissions is POSIX-only, so
-  Windows reports it as unsupported. Key rotation is a manual phone command.
-  Firewall guidance is text-only and never changes your firewall.
+- **Security action is unavailable:** tightening permissions is supported on
+  POSIX and on Windows, where OffGrid sets an owner-only ACL with Windows
+  security APIs. Key rotation clears the local hub access store and keeps an
+  undo copy. Firewall guidance is text-only and never changes your firewall.
 - **A download or drone action is blocked:** downloads must be explicit and
   pinned; drone endpoints must be private LAN addresses and real flight needs
   an adapter plus confirmation.
@@ -923,8 +938,9 @@ stores no keys, tokens, or personal notes in this repository.
   the whole workspace.
 - Security checks report what they checked and what they could not check.
   They cannot promise that a machine is secure. Guided security actions cover
-  only the listed local items; permission fixes are POSIX-only, key rotation
-  is manual, and firewall guidance changes nothing.
+  only the listed local items; permission fixes cover the listed private paths
+  on POSIX and Windows, key rotation clears local hub access, and firewall
+  guidance changes nothing.
 - The safety suite is a fixed set of adversarial cases, not a complete
   security review or a guarantee that every generated lesson is safe.
 - Real drone hardware needs a separate adapter and explicit confirmation; this

@@ -43,6 +43,13 @@ def _can_create_symlinks():
 
 
 class FullBundleBuilderTests(unittest.TestCase):
+    def setUp(self):
+        # Fake runtime archives in these tests contain text placeholder
+        # "binaries".  Dedicated tests below cover the real health gate.
+        patcher = patch.object(fullbundle, "_runtime_health_check", return_value=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     @staticmethod
     def _snapshot_tree(path):
         return sorted(
@@ -1410,6 +1417,160 @@ class FullBundleExtractionTests(unittest.TestCase):
             destination = root / "out"
             fullbundle.extract(archive, destination)
             self.assertTrue((destination / "bin" / "tool").is_symlink())
+
+
+class RuntimeReplaceTreeTests(unittest.TestCase):
+    def _tree(self, root, name="llama-server", content="engine"):
+        root.mkdir(parents=True, exist_ok=True)
+        target = root / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+        return root
+
+    def test_successful_replace_keeps_new_tree_and_removes_backup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = self._tree(root / "new", content="new engine")
+            destination = self._tree(root / "runtime" / "llama", content="old engine")
+            fullbundle._replace_tree(source, destination)
+            self.assertEqual((destination / "llama-server").read_text(encoding="utf-8"), "new engine")
+            self.assertFalse(destination.with_name(destination.name + ".old").exists())
+            self.assertFalse(source.exists())
+
+    def test_empty_or_tampered_candidate_never_touches_previous_tree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            destination = self._tree(root / "runtime" / "llama", content="old engine")
+            empty = root / "empty"
+            empty.mkdir()
+            with self.assertRaises(fullbundle.FullBundleError):
+                fullbundle._replace_tree(empty, destination)
+            self.assertEqual((destination / "llama-server").read_text(encoding="utf-8"), "old engine")
+            self.assertTrue(empty.is_dir())
+
+            bad = self._tree(root / "bad", content="new engine")
+            (bad / fullbundle.RUNTIME_FINGERPRINT_NAME).write_text(
+                json.dumps(
+                    {
+                        "schema": fullbundle.RUNTIME_FINGERPRINT_SCHEMA,
+                        "platform": "linux-x64",
+                        "version": "test",
+                        "archive_sha256": "a" * 64,
+                        "binary_sha256": "0" * 64,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(fullbundle.FullBundleError, "binary does not match"):
+                fullbundle._replace_tree(bad, destination)
+            self.assertEqual((destination / "llama-server").read_text(encoding="utf-8"), "old engine")
+            self.assertTrue(bad.is_dir())
+
+    def test_health_failure_restores_previous_tree_and_keeps_failed_candidate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = self._tree(root / "new", content="broken engine")
+            destination = self._tree(root / "runtime" / "llama", content="working engine")
+            with self.assertRaisesRegex(fullbundle.FullBundleError, "health check"):
+                fullbundle._replace_tree(
+                    source, destination, health_checker=lambda _path: False
+                )
+            self.assertEqual((destination / "llama-server").read_text(encoding="utf-8"), "working engine")
+            failed = destination.with_name(destination.name + ".failed")
+            self.assertEqual((failed / "llama-server").read_text(encoding="utf-8"), "broken engine")
+            self.assertFalse(destination.with_name(destination.name + ".old").exists())
+
+    def test_health_failure_on_fresh_destination_leaves_no_runtime(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = self._tree(root / "new", content="broken engine")
+            destination = root / "runtime" / "llama"
+            with self.assertRaisesRegex(fullbundle.FullBundleError, "health check"):
+                fullbundle._replace_tree(
+                    source, destination, health_checker=lambda _path: False
+                )
+            self.assertFalse(destination.exists())
+            self.assertFalse(destination.with_name(destination.name + ".old").exists())
+
+    def test_flatten_python_prepare_runs_before_swap_and_health_failure_restores(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "source"
+            (source / "bin").mkdir(parents=True)
+            (source / "bin" / "python3").write_text("new python", encoding="utf-8")
+            destination = self._tree(
+                root / "runtime" / "python",
+                name="bin/python3",
+                content="old python",
+            )
+            seen = {"prepared": False}
+
+            def prepare(candidate: Path) -> bool:
+                exe = candidate / "bin" / "python3"
+                exe.chmod(exe.stat().st_mode | 0o111)
+                fullbundle.write_runtime_fingerprint(
+                    candidate,
+                    exe,
+                    platform="linux-x64",
+                    version="3.12.16",
+                    archive_sha256="a" * 64,
+                )
+                seen["prepared"] = True
+                return True
+
+            with self.assertRaisesRegex(
+                fullbundle.FullBundleError, "health check"
+            ):
+                fullbundle._flatten_python_runtime(
+                    source,
+                    destination,
+                    prepare=prepare,
+                    health_checker=lambda _path: False,
+                )
+            self.assertTrue(seen["prepared"])
+            self.assertEqual(
+                (destination / "bin" / "python3").read_text(encoding="utf-8"),
+                "old python",
+            )
+            failed = destination.with_name(destination.name + ".failed")
+            self.assertEqual(
+                (failed / "bin" / "python3").read_text(encoding="utf-8"),
+                "new python",
+            )
+
+    def test_flatten_python_unprepared_candidate_leaves_previous_tree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "source"
+            source.mkdir()
+            (source / "README.txt").write_text("no binary", encoding="utf-8")
+            destination = self._tree(
+                root / "runtime" / "python",
+                name="bin/python3",
+                content="old python",
+            )
+            prepared = fullbundle._flatten_python_runtime(
+                source,
+                destination,
+                prepare=lambda _candidate: False,
+                health_checker=lambda _path: False,
+            )
+            self.assertFalse(prepared)
+            self.assertEqual(
+                (destination / "bin" / "python3").read_text(encoding="utf-8"),
+                "old python",
+            )
+
+    def test_replace_recovers_an_interrupted_swap_backup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            destination = root / "runtime" / "llama"
+            backup = destination.with_name(destination.name + ".old")
+            self._tree(backup, content="previous engine")
+            source = self._tree(root / "new", content="new engine")
+            fullbundle._replace_tree(source, destination)
+            self.assertEqual((destination / "llama-server").read_text(encoding="utf-8"), "new engine")
+            self.assertFalse(backup.exists())
 
 
 class FullBundleScriptTests(unittest.TestCase):

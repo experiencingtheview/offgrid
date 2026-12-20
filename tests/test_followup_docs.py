@@ -39,6 +39,7 @@ class FollowupDocsTests(unittest.TestCase):
             "COMMAND_BACKUP.md",
             "SAFETY_EVAL.md",
             "REAL_DEVICE_PROOF.md",
+            "RUNTIME_UPDATE.md",
         ):
             with self.subTest(doc=name):
                 self.assertTrue((REPO_ROOT / "docs" / name).is_file())
@@ -51,10 +52,15 @@ class FollowupDocsTests(unittest.TestCase):
             "offgrid model-proof",
             "offgrid field-pack build",
             "offgrid field-pack verify",
+            "offgrid field-pack sign",
+            "offgrid field-pack rollback",
             "offgrid field-pack install",
             "offgrid command-backup create",
             "offgrid command-backup inspect",
+            "offgrid command-backup drill",
             "offgrid command-backup restore",
+            "offgrid runtime status",
+            "offgrid runtime rollback",
             "offgrid safety-eval",
             "offgrid library import",
             "offgrid library manual-search",
@@ -92,7 +98,7 @@ class FollowupDocsTests(unittest.TestCase):
             "not a multi-agent team or a fleet peer",
             "Security actions",
             "tighten permissions",
-            "Windows reports it as unsupported",
+            "supported on POSIX and on Windows",
             "firewall guidance is text-only",
             "Safety evaluation",
             "fixed offline safety suite",

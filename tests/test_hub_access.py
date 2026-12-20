@@ -101,6 +101,19 @@ class HubAccessStoreTests(unittest.TestCase):
         claimed = self.store.claim_pairing_code(fresh["code"], "Tablet")
         self.assertTrue(self.store.validate_device_token(claimed["token"]))
 
+    def test_revoke_all_access_persists_pruned_expired_failures(self):
+        with self.assertRaises(HubAccessError):
+            self.store.claim_pairing_code(
+                "AAAA-AAAA-AAAA", "Tablet", caller="192.0.2.9"
+            )
+        before = json.loads(self.state_text())
+        self.assertTrue(before.get("failures"))
+        self.clock.advance(hub_access.FAILURE_WINDOW_SECONDS + 1)
+        result = self.store.revoke_all_access()
+        self.assertEqual(result, {"devices": 0, "codes": 0})
+        after = json.loads(self.state_text())
+        self.assertEqual(after.get("failures"), {})
+
     def test_pairing_code_lifetime_validation(self):
         for bad in (0, -1, float("inf"), float("nan"), "nope"):
             with self.assertRaises(HubAccessError):

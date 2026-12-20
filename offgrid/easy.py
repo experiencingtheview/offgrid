@@ -67,6 +67,7 @@ WEB_DIR = Path(__file__).resolve().parent / "web"
 STARTER_MODEL = "0.5b"
 DEFAULT_PORT = 8099
 ENGINE_FREE_BYTES = 1024 ** 3
+RUNTIME_HEALTH_TIMEOUT_SECONDS = 15.0
 MODEL_CONTEXT_DEFAULT = 8192
 MODEL_CONTEXT_DISK_BACKED = 2048
 DISK_BACKED_RAM_FRACTION = 0.75
@@ -293,6 +294,16 @@ class InstallLock:
             pass
 
 
+def install_lock_path(app_root: Path) -> Path:
+    """Return the shared setup and runtime lock path for *app_root*."""
+    path = Path(app_root) / INSTALL_LOCK_NAME
+    if _is_android_termux():
+        # /sdcard is a FUSE view; file locks may be unavailable there.
+        # Keep the lock beside Termux's private state instead.
+        path = Path.home() / ".offgrid" / INSTALL_LOCK_NAME
+    return path
+
+
 def _free_port(preferred: int) -> int:
     """Return a localhost port, preferring the friendly default."""
     for candidate in (preferred, 0):
@@ -401,6 +412,7 @@ class EasyController:
         self._model_file_bytes = 0
         self._model_context = MODEL_CONTEXT_DEFAULT
         self._disk_warning = ""
+        self._runtime_cleanup_pending = False
 
     # -- paths -----------------------------------------------------------
     def _find_app_root(self) -> Path:
@@ -430,12 +442,9 @@ class EasyController:
     @property
     def _install_file_lock(self) -> InstallLock:
         if self._install_lock_guard is None:
-            path = self.app_root / INSTALL_LOCK_NAME
-            if _is_android_termux():
-                # /sdcard is a FUSE view; file locks may be unavailable there.
-                # Keep the lock beside Termux's private state instead.
-                path = Path.home() / ".offgrid" / INSTALL_LOCK_NAME
-            self._install_lock_guard = InstallLock(path)
+            self._install_lock_guard = InstallLock(
+                install_lock_path(self.app_root)
+            )
         return self._install_lock_guard
 
     def _model_path(self) -> Optional[Path]:
@@ -464,14 +473,15 @@ class EasyController:
             pass
         return None
 
-    def _runtime_fingerprint_ok(self, binary: Path) -> bool:
-        """Check that *binary* belongs to the complete installed runtime."""
+    def _runtime_fingerprint_ok(
+        self, binary: Path, directory: Optional[Path] = None
+    ) -> bool:
+        """Check that *binary* belongs to the complete runtime in *directory*."""
         os_name, arch = platform_key()
+        root = Path(directory) if directory is not None else self.runtime_dir
         try:
             payload = json.loads(
-                (self.runtime_dir / RUNTIME_FINGERPRINT_NAME).read_text(
-                    encoding="utf-8"
-                )
+                (root / RUNTIME_FINGERPRINT_NAME).read_text(encoding="utf-8")
             )
         except (OSError, ValueError):
             return False
@@ -489,6 +499,65 @@ class EasyController:
             return payload.get("binary_sha256") == sha256_file(binary)
         except OSError:
             return False
+
+    def _runtime_health_ok(self, binary: Path) -> bool:
+        """Run a short, read-only engine startup check before committing it."""
+        command = [str(binary), "--version"]
+        kwargs: Dict[str, Any] = {
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
+            "stdin": subprocess.DEVNULL,
+            "timeout": RUNTIME_HEALTH_TIMEOUT_SECONDS,
+            "check": False,
+        }
+        if os.name == "nt":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        try:
+            completed = subprocess.run(command, **kwargs)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return False
+        return completed.returncode == 0
+
+    @staticmethod
+    def _remove_runtime_tree(path: Path) -> bool:
+        """Remove a runtime tree or link without following links; report success."""
+        path = Path(path)
+        if not path.exists() and not path.is_symlink():
+            return True
+        try:
+            if path.is_symlink() or path.is_file():
+                path.unlink()
+            else:
+                shutil.rmtree(path)
+        except OSError:
+            return False
+        return not path.exists() and not path.is_symlink()
+
+    def _cleanup_pending_runtime_backup(self) -> bool:
+        """Finish cleanup left by an update whose verified engine is in place."""
+        wanted = self.runtime_dir
+        backup = wanted.with_name(wanted.name + ".old")
+        if (
+            not wanted.is_dir()
+            or wanted.is_symlink()
+            or not backup.is_dir()
+            or backup.is_symlink()
+        ):
+            return False
+        binary = self._llama_binary()
+        if binary is None or not self._runtime_health_ok(binary):
+            return False
+        if not self._remove_runtime_tree(backup):
+            self._runtime_cleanup_pending = True
+            return False
+        self._runtime_cleanup_pending = False
+        resolved = PINNED_LLAMA.get(platform_key())
+        if resolved:
+            try:
+                (self.downloads_dir / resolved[1]).unlink()
+            except OSError:
+                pass
+        return True
 
     def _write_runtime_fingerprint(
         self, binary: Path, directory: Optional[Path] = None
@@ -890,6 +959,9 @@ class EasyController:
             self._install_lock.release()
 
     def _install_locked(self) -> None:
+        # Finish a backup cleanup that a previous successful update could not
+        # finish, but only when the current engine is present and healthy.
+        self._cleanup_pending_runtime_backup()
         with self._lock:
             model_key = self._selected_model
         choice = MODEL_CHOICES.get(model_key, MODEL_CHOICES[STARTER_MODEL])
@@ -952,6 +1024,12 @@ class EasyController:
                 "The AI engine for this computer has no pinned checksum, so OffGrid "
                 "will not install it. Install Ollama from ollama.com/download instead."
             )
+        wanted = self.runtime_dir
+        backup = wanted.with_name(wanted.name + ".old")
+        failed = wanted.with_name(wanted.name + ".failed")
+        if wanted.is_symlink() or backup.is_symlink() or failed.is_symlink():
+            raise EasyError("the AI engine folder must not be a symbolic link")
+        self._cleanup_pending_runtime_backup()
         archive = self.downloads_dir / name
         self._download(url, archive, sha256, "Downloading the local AI engine")
         staging = self.runtime_dir.parent / "llama-tmp"
@@ -986,14 +1064,42 @@ class EasyController:
         except OSError:
             pass
         # Write the fingerprint inside the staging tree, so installing the
-        # runtime and publishing its fingerprint are one directory move.
-        self._write_runtime_fingerprint(found, directory=staging)
-        wanted = self.runtime_dir
+        # runtime and publishing its fingerprint are one directory move.  The
+        # staged tree must pass fingerprint verification and its startup check
+        # before the current runtime is touched.
+        try:
+            self._write_runtime_fingerprint(found, directory=staging)
+        except Exception:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
+        if not self._runtime_fingerprint_ok(found, directory=staging):
+            shutil.rmtree(staging, ignore_errors=True)
+            raise EasyError(
+                "The downloaded AI engine did not pass its fingerprint check. "
+                "The verified archive was kept for another attempt."
+            )
+        if not self._runtime_health_ok(found):
+            shutil.rmtree(staging, ignore_errors=True)
+            raise EasyError(
+                "The downloaded AI engine failed its startup check. "
+                "The verified archive was kept for another attempt; if this "
+                "keeps happening, install Ollama from ollama.com/download."
+            )
         wanted.parent.mkdir(parents=True, exist_ok=True)
-        backup = wanted.with_name(wanted.name + ".old")
-        if backup.exists():
-            shutil.rmtree(backup, ignore_errors=True)
-        had_runtime = wanted.exists()
+        # Recover a previous interrupted swap instead of discarding the only
+        # working engine.
+        if not wanted.exists() and backup.is_dir() and not backup.is_symlink():
+            try:
+                os.replace(backup, wanted)
+            except OSError:
+                pass
+        had_runtime = wanted.is_dir() and not wanted.is_symlink()
+        if backup.exists() and not self._remove_runtime_tree(backup):
+            shutil.rmtree(staging, ignore_errors=True)
+            raise EasyError(
+                "The previous AI engine backup could not be cleaned up. "
+                "Close other programs using it and try again."
+            )
         try:
             if had_runtime:
                 os.replace(wanted, backup)
@@ -1010,14 +1116,35 @@ class EasyController:
                 "folder has enough free space, then try again; the verified "
                 "download will be reused."
             ) from exc
-        shutil.rmtree(backup, ignore_errors=True)
-        found = self._llama_binary()
-        if not found:
-            raise EasyError("the AI engine was installed but did not pass verification")
-        try:
-            archive.unlink()
-        except OSError:
-            pass
+        found = self._llama_binary() if wanted.is_dir() else None
+        if not found or not self._runtime_health_ok(found):
+            # Never drop the only good engine: set the failed candidate aside
+            # for diagnosis, then put the previous tree back in place.
+            if wanted.exists() or wanted.is_symlink():
+                if failed.exists() or failed.is_symlink():
+                    self._remove_runtime_tree(failed)
+                try:
+                    os.replace(wanted, failed)
+                except OSError:
+                    self._remove_runtime_tree(wanted)
+            if had_runtime and backup.is_dir() and not backup.is_symlink():
+                try:
+                    os.replace(backup, wanted)
+                except OSError:
+                    pass
+            self._runtime_cleanup_pending = False
+            raise EasyError(
+                "The AI engine was installed but failed its final check; "
+                "the previous engine was restored. The verified archive was "
+                "kept for another attempt."
+            )
+        cleanup_ok = self._remove_runtime_tree(backup) if backup.exists() else True
+        self._runtime_cleanup_pending = not cleanup_ok
+        if cleanup_ok:
+            try:
+                archive.unlink()
+            except OSError:
+                pass
         return found
 
     def _require_free_space(self, required: int, label: str = "starter model") -> None:

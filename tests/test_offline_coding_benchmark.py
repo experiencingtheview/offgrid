@@ -3,12 +3,14 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from tests.fake_llm import serve, text, tool, when
 
@@ -22,6 +24,7 @@ assert _SPEC.loader is not None
 _SPEC.loader.exec_module(bench)
 
 LOCAL_ENDPOINT = "http://127.0.0.1:1/v1"
+UTC_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 
 # Reference fixes live only in the tests. The task fixtures do not contain
 # them, so a solver must make the change itself.
@@ -88,6 +91,91 @@ if __name__ == "__main__":
     raise SystemExit(main())
 ''',
     },
+    "fix_cart_total": {
+        "catalog.py": '''PRODUCTS = {"apple": 1.5, "bread": 3.0, "milk": 2.25}
+
+
+def price_of(name, quantity):
+    """Return the price for a product name and quantity."""
+    if name not in PRODUCTS:
+        raise ValueError(f"unknown product: {name}")
+    if quantity < 0:
+        raise ValueError("quantity must not be negative")
+    return PRODUCTS[name] * quantity
+''',
+        "checkout.py": '''from catalog import price_of
+
+
+def cart_total(items):
+    """Return the rounded total for a list of (name, quantity) pairs."""
+    total = 0.0
+    for name, quantity in items:
+        total += price_of(name, quantity)
+    return round(total, 2)
+''',
+    },
+    "fix_config_cli": {
+        "configtool.py": '''import json
+import sys
+
+
+def parse_config(text):
+    """Parse key=value lines into a validated config dict."""
+    values = {}
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if "=" not in line:
+            raise ValueError("each line must be key=value")
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip()
+        if not key:
+            raise ValueError("key must not be empty")
+        values[key] = value
+    name = values.get("name", "").strip()
+    if not name:
+        raise ValueError("name is required")
+    raw_port = values.get("port", "")
+    if not raw_port:
+        raise ValueError("port is required")
+    try:
+        port = int(raw_port)
+    except ValueError:
+        raise ValueError("port must be an integer") from None
+    if not (1 <= port <= 65535):
+        raise ValueError("port must be between 1 and 65535")
+    result = dict(values)
+    result["name"] = name
+    result["port"] = port
+    return result
+
+
+def main(argv=None):
+    args = list(sys.argv[1:] if argv is None else argv)
+    if len(args) != 1:
+        print("usage: configtool.py FILE", file=sys.stderr)
+        return 2
+    try:
+        with open(args[0], "r", encoding="utf-8") as handle:
+            text = handle.read()
+    except OSError as exc:
+        print("error: " + str(exc), file=sys.stderr)
+        return 2
+    try:
+        values = parse_config(text)
+    except ValueError as exc:
+        print("error: " + str(exc), file=sys.stderr)
+        return 2
+    print(json.dumps(values, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+''',
+    },
 }
 
 
@@ -111,6 +199,45 @@ def apply_ref_solver(fixes):
 
 def noop_solver(task, workspace):
     return bench.SolverResult(returncode=0, stdout="", stderr="")
+
+
+def make_report(rows, *, total_seconds=None, schema=bench.SCHEMA, extra=None):
+    tasks = []
+    passed = 0
+    duration_total = 0.0
+    for row in rows:
+        name = row[0]
+        ok = bool(row[1])
+        seconds = float(row[2]) if len(row) > 2 else 1.0
+        tasks.append(
+            {
+                "name": name,
+                "kind": "test",
+                "passed": ok,
+                "duration_seconds": seconds,
+            }
+        )
+        if ok:
+            passed += 1
+        duration_total += seconds
+    report = {
+        "schema": schema,
+        "generated_at": "2026-01-01T00:00:00Z",
+        "endpoint": LOCAL_ENDPOINT,
+        "model": "fake",
+        "allow_remote": False,
+        "timeout_seconds": 60.0,
+        "tasks": tasks,
+        "passed": passed,
+        "total": len(tasks),
+        "pass_rate": (passed / len(tasks)) if tasks else 0.0,
+        "total_seconds": duration_total if total_seconds is None else total_seconds,
+    }
+    if schema is None:
+        report.pop("schema")
+    if extra:
+        report.update(extra)
+    return report
 
 
 class EndpointTests(unittest.TestCase):
@@ -162,11 +289,24 @@ class EndpointTests(unittest.TestCase):
 class TaskFixtureTests(unittest.TestCase):
     def test_task_names_are_unique_and_reference_fixes_match(self):
         names = [task.name for task in bench.TASKS]
-        self.assertGreaterEqual(len(names), 5)
+        self.assertEqual(len(names), 7)
         self.assertEqual(len(names), len(set(names)))
         self.assertEqual(set(REFERENCE_FIXES), set(names))
         kinds = {task.kind for task in bench.TASKS}
-        self.assertGreaterEqual(len(kinds), 5)
+        self.assertGreaterEqual(len(kinds), 6)
+
+    def test_new_tasks_cover_multiple_files_and_a_validated_cli(self):
+        by_name = {task.name: task for task in bench.TASKS}
+        cart = by_name["fix_cart_total"]
+        self.assertEqual(set(cart.files), {"catalog.py", "checkout.py"})
+        self.assertIn("import catalog", cart.check_script)
+        self.assertIn("import checkout", cart.check_script)
+        self.assertIn("ValueError", cart.check_script)
+        cli = by_name["fix_config_cli"]
+        self.assertEqual(set(cli.files), {"configtool.py"})
+        self.assertIn("subprocess.run", cli.check_script)
+        self.assertIn("returncode, 2", cli.check_script)
+        self.assertIn("raise ValueError", cli.prompt)
 
     def test_every_task_fails_without_a_fix(self):
         for task in bench.TASKS:
@@ -277,6 +417,178 @@ class ScoringTests(unittest.TestCase):
             [task.name for task in bench.select_tasks(None)],
             [task.name for task in bench.TASKS],
         )
+
+
+class BaselineTests(unittest.TestCase):
+    def test_report_has_schema_and_utc_timestamp(self):
+        report = bench.run_benchmark(
+            [bench.TASKS[0]],
+            endpoint=LOCAL_ENDPOINT,
+            solver=noop_solver,
+            check_timeout=15.0,
+        )
+        self.assertEqual(report["schema"], bench.SCHEMA)
+        self.assertRegex(report["generated_at"], UTC_RE)
+        self.assertNotIn("comparison", report)
+
+    def test_save_and_load_baseline_round_trip_and_atomic_write(self):
+        report = make_report(
+            [("add_slugify", True, 1.25), ("parse_port", False, 2.5)],
+            extra={"comparison": {"stub": True}},
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "baseline.json"
+            saved = bench.save_baseline(target, report)
+            self.assertEqual(saved, target)
+            self.assertEqual([path.name for path in Path(tmp).iterdir()], ["baseline.json"])
+            loaded = bench.load_baseline(target)
+            self.assertEqual(loaded["schema"], bench.SCHEMA)
+            self.assertEqual(loaded["tasks"][0]["name"], "add_slugify")
+            self.assertNotIn("comparison", loaded)
+            self.assertEqual(loaded["passed"], 1)
+            self.assertEqual(loaded["total"], 2)
+            raw = json.loads(target.read_text(encoding="utf-8"))
+            self.assertEqual(raw["schema"], bench.SCHEMA)
+            self.assertEqual(raw["tasks"][1]["duration_seconds"], 2.5)
+
+    def test_save_baseline_rejects_bad_paths_and_cleans_up_on_replace_failure(self):
+        report = make_report([("add_slugify", True, 1.0)])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with self.assertRaisesRegex(bench.BenchmarkError, "directory"):
+                bench.save_baseline(root, report)
+            missing = root / "missing-folder" / "baseline.json"
+            with self.assertRaisesRegex(bench.BenchmarkError, "folder was not found"):
+                bench.save_baseline(missing, report)
+            target = root / "baseline.json"
+            with mock.patch.object(bench.os, "replace", side_effect=OSError("disk full")):
+                with self.assertRaisesRegex(bench.BenchmarkError, "could not save baseline"):
+                    bench.save_baseline(target, report)
+            self.assertEqual(list(root.iterdir()), [])
+            self.assertFalse(target.exists())
+
+    def test_load_baseline_rejects_malformed_unsupported_and_large_files(self):
+        cases = [
+            ("not json", "not valid JSON"),
+            ("[]", "must be a JSON object"),
+            (json.dumps({"schema": "unknown/1", "tasks": []}), "unsupported schema"),
+            (json.dumps({"tasks": "nope"}), "no tasks list"),
+            (json.dumps({"tasks": []}), "has no tasks"),
+            (
+                json.dumps(
+                    {
+                        "tasks": [
+                            {"name": "a", "passed": True, "duration_seconds": 1},
+                            {"name": "a", "passed": False, "duration_seconds": 1},
+                        ]
+                    }
+                ),
+                "more than once",
+            ),
+            (
+                json.dumps(
+                    {"tasks": [{"name": "a", "passed": "yes", "duration_seconds": 1}]}
+                ),
+                "non-boolean",
+            ),
+            (
+                json.dumps(
+                    {"tasks": [{"name": "a", "passed": True, "duration_seconds": -1}]}
+                ),
+                "must not be negative",
+            ),
+            (
+                '{"tasks": [{"name": "a", "passed": true, "duration_seconds": NaN}]}',
+                "not valid JSON",
+            ),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with self.assertRaisesRegex(bench.BenchmarkError, "was not found"):
+                bench.load_baseline(root / "missing.json")
+            for index, (content, needle) in enumerate(cases):
+                path = root / f"bad-{index}.json"
+                path.write_text(content, encoding="utf-8")
+                with self.subTest(case=index):
+                    with self.assertRaisesRegex(bench.BenchmarkError, needle):
+                        bench.load_baseline(path)
+            large = root / "large.json"
+            large.write_bytes(b" " * (bench.MAX_BASELINE_BYTES + 1))
+            with self.assertRaisesRegex(bench.BenchmarkError, "too large"):
+                bench.load_baseline(large)
+
+    def test_compare_reports_handles_every_status_and_legacy_baselines(self):
+        baseline = make_report(
+            [
+                ("add_slugify", True, 1.0),
+                ("parse_port", False, 2.0),
+                ("shout_flag", True, 3.0),
+                ("fix_failing_test", True, 1.5),
+            ],
+            total_seconds=10.0,
+            schema=None,
+        )
+        current = make_report(
+            [
+                ("add_slugify", True, 0.5),
+                ("parse_port", True, 1.0),
+                ("fix_cart_total", False, 4.0),
+                ("fix_failing_test", False, 2.5),
+            ],
+            total_seconds=8.0,
+        )
+        comparison = bench.compare_reports(
+            current, baseline, baseline_label="old.json"
+        )
+        self.assertEqual(comparison["schema"], bench.COMPARISON_SCHEMA)
+        self.assertEqual(comparison["baseline"], "old.json")
+        self.assertEqual(comparison["baseline_schema"], "legacy")
+        self.assertEqual(comparison["same"], ["add_slugify"])
+        self.assertEqual(comparison["improved"], ["parse_port"])
+        self.assertEqual(comparison["regressed"], ["fix_failing_test"])
+        self.assertEqual(comparison["new"], ["fix_cart_total"])
+        self.assertEqual(comparison["missing"], ["shout_flag"])
+        self.assertEqual(comparison["missing_passed"], ["shout_flag"])
+        self.assertEqual(comparison["pass_rate_delta"], -0.25)
+        self.assertEqual(comparison["current_pass_rate"], 0.5)
+        self.assertEqual(comparison["baseline_pass_rate"], 0.75)
+        self.assertEqual(comparison["total_seconds_delta"], -2.0)
+        self.assertEqual(comparison["counts"]["regressed"], 1)
+        rows = {row["name"]: row for row in comparison["tasks"]}
+        self.assertEqual(rows["parse_port"]["status"], "improved")
+        self.assertEqual(rows["parse_port"]["duration_delta_seconds"], -1.0)
+        self.assertEqual(rows["shout_flag"]["status"], "missing")
+        self.assertIsNone(rows["shout_flag"]["current_passed"])
+        self.assertIsNone(rows["shout_flag"]["duration_delta_seconds"])
+        self.assertEqual(rows["fix_cart_total"]["status"], "new")
+        self.assertIsNone(rows["fix_cart_total"]["baseline_passed"])
+        self.assertIsNone(rows["fix_cart_total"]["duration_delta_seconds"])
+
+    def test_run_benchmark_includes_comparison_and_text_renders_changes(self):
+        baseline = make_report([("add_slugify", False, 1.0)])
+        report = bench.run_benchmark(
+            bench.select_tasks(["add_slugify"]),
+            endpoint=LOCAL_ENDPOINT,
+            solver=apply_ref_solver(
+                {"add_slugify": REFERENCE_FIXES["add_slugify"]}
+            ),
+            check_timeout=15.0,
+            baseline=baseline,
+            baseline_label="before.json",
+        )
+        self.assertIn("comparison", report)
+        self.assertEqual(report["comparison"]["improved"], ["add_slugify"])
+        self.assertEqual(report["comparison"]["regressed"], [])
+        rendered = bench.render_text(report)
+        self.assertIn("comparison with before.json", rendered)
+        self.assertIn("improved: add_slugify", rendered)
+        self.assertIn("add_slugify: FAIL -> PASS (improved)", rendered)
+        self.assertIn("percentage points", rendered)
+
+    def test_compare_rejects_invalid_current_report(self):
+        baseline = make_report([("add_slugify", True, 1.0)])
+        with self.assertRaisesRegex(bench.BenchmarkError, "current report"):
+            bench.compare_reports({"tasks": "bad"}, baseline)
 
 
 class ProcessAndCommandTests(unittest.TestCase):
@@ -401,7 +713,17 @@ class CommandLineTests(unittest.TestCase):
             timeout=30,
         )
         self.assertEqual(helped.returncode, 0, helped.stderr)
-        for text in ("--endpoint", "--allow-remote", "--tasks", "--list", "--json"):
+        for text in (
+            "--endpoint",
+            "--allow-remote",
+            "--tasks",
+            "--list",
+            "--json",
+            "--save-baseline",
+            "--compare",
+            "--baseline",
+            "--fail-on-regression",
+        ):
             self.assertIn(text, helped.stdout)
 
     def test_main_refuses_remote_and_missing_endpoints(self):
@@ -438,6 +760,228 @@ class CommandLineTests(unittest.TestCase):
             with contextlib.redirect_stderr(err):
                 code = bench.main(["--endpoint", LOCAL_ENDPOINT, "--timeout", bad])
             self.assertEqual(code, 2, bad)
+
+
+class BaselineCommandLineTests(unittest.TestCase):
+    def _run_main(self, argv, fixes):
+        solver = apply_ref_solver(fixes or {})
+        out = io.StringIO()
+        err = io.StringIO()
+        with mock.patch.object(bench, "make_offgrid_solver", return_value=solver):
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = bench.main(argv)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_save_compare_missing_improved_regressed_and_fail_flag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            baseline = root / "baseline.json"
+            code, out, err = self._run_main(
+                [
+                    "--endpoint",
+                    LOCAL_ENDPOINT,
+                    "--tasks",
+                    "add_slugify,parse_port",
+                    "--save-baseline",
+                    str(baseline),
+                    "--json",
+                ],
+                {
+                    "add_slugify": REFERENCE_FIXES["add_slugify"],
+                    "parse_port": REFERENCE_FIXES["parse_port"],
+                },
+            )
+            self.assertEqual(code, 0, err)
+            self.assertEqual(err, "")
+            report = json.loads(out)
+            self.assertEqual(report["schema"], bench.SCHEMA)
+            self.assertRegex(report["generated_at"], UTC_RE)
+            self.assertNotIn("comparison", report)
+            saved = json.loads(baseline.read_text(encoding="utf-8"))
+            self.assertEqual(saved["schema"], bench.SCHEMA)
+            self.assertEqual([path.name for path in root.iterdir()], ["baseline.json"])
+
+            # All selected tasks pass, but two baseline-passed tasks are not run.
+            code, out, err = self._run_main(
+                [
+                    "--endpoint",
+                    LOCAL_ENDPOINT,
+                    "--tasks",
+                    "fix_cart_total",
+                    "--compare",
+                    str(baseline),
+                    "--json",
+                ],
+                {"fix_cart_total": REFERENCE_FIXES["fix_cart_total"]},
+            )
+            self.assertEqual(code, 0, err)
+            report = json.loads(out)
+            comparison = report["comparison"]
+            self.assertEqual(comparison["new"], ["fix_cart_total"])
+            self.assertEqual(
+                comparison["missing_passed"], ["add_slugify", "parse_port"]
+            )
+            self.assertEqual(comparison["regressed"], [])
+            self.assertEqual(comparison["baseline"], str(baseline))
+
+            code, out, err = self._run_main(
+                [
+                    "--endpoint",
+                    LOCAL_ENDPOINT,
+                    "--tasks",
+                    "fix_cart_total",
+                    "--compare",
+                    str(baseline),
+                    "--fail-on-regression",
+                ],
+                {"fix_cart_total": REFERENCE_FIXES["fix_cart_total"]},
+            )
+            self.assertEqual(code, 1, err)
+            self.assertIn("comparison with " + str(baseline), out)
+            self.assertIn("missing passed (coverage loss)", out)
+
+            # A baseline-passed task now failing is a regression.
+            code, out, err = self._run_main(
+                [
+                    "--endpoint",
+                    LOCAL_ENDPOINT,
+                    "--tasks",
+                    "add_slugify",
+                    "--compare",
+                    str(baseline),
+                    "--json",
+                ],
+                {},
+            )
+            self.assertEqual(code, 1, err)
+            comparison = json.loads(out)["comparison"]
+            self.assertEqual(comparison["regressed"], ["add_slugify"])
+
+            # A baseline-failed task now passing is an improvement, exit 0.
+            failing_baseline = root / "failing-baseline.json"
+            code, _out, err = self._run_main(
+                [
+                    "--endpoint",
+                    LOCAL_ENDPOINT,
+                    "--tasks",
+                    "add_slugify,parse_port",
+                    "--save-baseline",
+                    str(failing_baseline),
+                ],
+                {"add_slugify": REFERENCE_FIXES["add_slugify"]},
+            )
+            self.assertEqual(code, 1, err)
+            self.assertTrue(failing_baseline.is_file())
+            code, out, err = self._run_main(
+                [
+                    "--endpoint",
+                    LOCAL_ENDPOINT,
+                    "--tasks",
+                    "add_slugify,parse_port",
+                    "--baseline",
+                    str(failing_baseline),
+                    "--fail-on-regression",
+                ],
+                {
+                    "add_slugify": REFERENCE_FIXES["add_slugify"],
+                    "parse_port": REFERENCE_FIXES["parse_port"],
+                },
+            )
+            self.assertEqual(code, 0, err)
+            self.assertIn("improved: parse_port", out)
+            self.assertIn("regressed: (none)", out)
+
+            # Text mode reports where the baseline was saved.
+            note_baseline = root / "note-baseline.json"
+            code, out, err = self._run_main(
+                [
+                    "--endpoint",
+                    LOCAL_ENDPOINT,
+                    "--tasks",
+                    "add_slugify",
+                    "--save-baseline",
+                    str(note_baseline),
+                ],
+                {"add_slugify": REFERENCE_FIXES["add_slugify"]},
+            )
+            self.assertEqual(code, 0, err)
+            self.assertIn("baseline saved: " + str(note_baseline), out)
+
+    def test_baseline_option_errors_exit_two_without_running_tasks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bad_json = root / "bad.json"
+            bad_json.write_text("{not json", encoding="utf-8")
+            cases = [
+                (
+                    ["--endpoint", LOCAL_ENDPOINT, "--compare", str(root / "missing.json")],
+                    "was not found",
+                ),
+                (
+                    ["--endpoint", LOCAL_ENDPOINT, "--compare", str(bad_json)],
+                    "not valid JSON",
+                ),
+                (
+                    ["--endpoint", LOCAL_ENDPOINT, "--fail-on-regression"],
+                    "requires --compare",
+                ),
+                (
+                    [
+                        "--endpoint",
+                        LOCAL_ENDPOINT,
+                        "--tasks",
+                        "add_slugify",
+                        "--save-baseline",
+                        str(root),
+                    ],
+                    "directory",
+                ),
+            ]
+            for argv, needle in cases:
+                with self.subTest(argv=argv):
+                    solver = mock.Mock(side_effect=AssertionError("solver must not run"))
+                    out = io.StringIO()
+                    err = io.StringIO()
+                    with mock.patch.object(
+                        bench, "make_offgrid_solver", return_value=solver
+                    ):
+                        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                            code = bench.main(argv)
+                    self.assertEqual(code, 2)
+                    self.assertEqual(out.getvalue(), "")
+                    self.assertIn("benchmark error:", err.getvalue())
+                    self.assertIn(needle, err.getvalue())
+                    self.assertNotIn("Traceback", err.getvalue())
+
+    def test_save_failure_after_run_exits_two_cleanly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "baseline.json"
+            solver = apply_ref_solver(
+                {"add_slugify": REFERENCE_FIXES["add_slugify"]}
+            )
+            out = io.StringIO()
+            err = io.StringIO()
+            with mock.patch.object(
+                bench, "make_offgrid_solver", return_value=solver
+            ), mock.patch.object(
+                bench, "save_baseline", side_effect=bench.BenchmarkError("disk full")
+            ):
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    code = bench.main(
+                        [
+                            "--endpoint",
+                            LOCAL_ENDPOINT,
+                            "--tasks",
+                            "add_slugify",
+                            "--save-baseline",
+                            str(target),
+                            "--json",
+                        ]
+                    )
+            self.assertEqual(code, 2)
+            self.assertEqual(out.getvalue(), "")
+            self.assertIn("benchmark error: disk full", err.getvalue())
+            self.assertFalse(target.exists())
 
 
 class RealSolverFlowTests(unittest.TestCase):

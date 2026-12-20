@@ -191,6 +191,74 @@ class BackupSafetyAndScheduleTests(FollowupCase):
         inspected = inspect_backup(safety_path, passphrase)
         self.assertTrue(inspected)
 
+    def test_backup_drill_route_checks_temp_restore_and_logs_result(self) -> None:
+        status, saved = _post(
+            self.app,
+            "/api/library/save",
+            {"title": "Drill note", "text": "Restore drill note body", "tags": []},
+        )
+        self.assertEqual(status, 200, saved)
+        backup_path = Path(self.tmp.name) / "drill-source.ocb"
+        passphrase = "drill route passphrase 123"
+        status, created = _post(
+            self.app,
+            "/api/backup/create",
+            {"path": str(backup_path), "passphrase": passphrase},
+        )
+        self.assertEqual(status, 200, created)
+        notes_before = (self.root / "offgrid-library" / "notes").exists()
+        status, data = _post(
+            self.app,
+            "/api/backup/drill",
+            {"path": str(backup_path), "passphrase": passphrase},
+        )
+        self.assertEqual(status, 200, data)
+        self.assertTrue(data.get("ok"), data)
+        drill = data.get("drill") or {}
+        self.assertTrue(drill.get("ok"), drill)
+        self.assertEqual(drill.get("kept"), False)
+        self.assertTrue((drill.get("checks") or {}).get("cleanup", {}).get("ok"))
+        self.assertEqual((self.root / "offgrid-library" / "notes").exists(), notes_before)
+        self.assertNotIn(passphrase, json.dumps(data))
+        titles = [
+            item.get("title") for item in self.app._activity_log().recent(10)
+        ]
+        self.assertIn("Restore drill passed", titles)
+
+    def test_backup_drill_failure_returns_error_and_logs_failure(self) -> None:
+        failed_report = {
+            "ok": False,
+            "files": 0,
+            "bytes": 0,
+            "checks": {
+                "decrypt": {"ok": False, "detail": "wrong passphrase or damaged file"}
+            },
+            "errors": ["wrong passphrase or damaged file"],
+            "kept": False,
+        }
+        dummy = Path(self.tmp.name) / "dummy.ocb"
+        dummy.write_bytes(b"not an encrypted backup")
+        passphrase = "failed drill passphrase 123"
+        with mock.patch(
+            "offgrid.control_center.drill_command_backup",
+            return_value=failed_report,
+        ) as drill:
+            status, data = _post(
+                self.app,
+                "/api/backup/drill",
+                {"path": str(dummy), "passphrase": passphrase},
+            )
+        self.assertEqual(status, 400, data)
+        drill.assert_called_once()
+        self.assertFalse(data.get("ok"))
+        self.assertIn("did not pass the restore drill", data.get("error", ""))
+        self.assertEqual(data.get("drill"), failed_report)
+        self.assertNotIn(passphrase, json.dumps(data))
+        titles = [
+            item.get("title") for item in self.app._activity_log().recent(10)
+        ]
+        self.assertIn("Restore drill failed", titles)
+
     def test_restore_aborts_when_snapshot_cannot_be_checked(self) -> None:
         backup_path = Path(self.tmp.name) / "source.ocb"
         backup_path.write_bytes(b"encrypted placeholder")
@@ -700,6 +768,7 @@ class LockTests(FollowupCase):
             ("/api/library/notes/read", {"path": saved["path"]}),
             ("/api/library/import", {"path": "notes/private-plan.md"}),
             ("/api/backup/verify", {"path": "x.ocb", "passphrase": "y"}),
+            ("/api/backup/drill", {"path": "x.ocb", "passphrase": "y"}),
             ("/api/backup/inspect", {"path": "x.ocb", "passphrase": "y"}),
             ("/api/backup/preview", {"path": "x.ocb", "passphrase": "y"}),
             ("/api/backup/restore", {"path": "x.ocb", "passphrase": "y", "confirm": True}),

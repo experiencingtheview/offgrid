@@ -3,21 +3,24 @@
 The Security Center reports local posture findings.  This module turns the
 safe, local ones into previewed actions:
 
-* tighten POSIX permission bits on known private OffGrid files and folders;
+* tighten POSIX permission bits or Windows owner-only ACLs on known private
+  OffGrid files and folders (Windows uses ``icacls`` and saves the previous
+  owner and DACL for undo);
 * revoke one paired hub device, stale devices, or all paired devices;
+* rotate local hub access by revoking every paired device and clearing every
+  pending pairing code in the local hub access store;
 * redact detected literal secrets in workspace text files (with undo);
 * verify the embedded engine and model files (read-only);
-* show key-rotation and firewall steps when OffGrid has no safe local action.
+* show firewall steps; OffGrid never changes firewall rules.
 
 Every state change needs an explicit ``confirm=True``.  Before a change the
 module writes a private undo snapshot under
 ``.offgrid/command-center/security-undos/``.  ``undo()`` restores the previous
-mode, previous hub access state file bytes and mode, or previous workspace
-file bytes.  An append-only,
-bounded and redacted audit log is kept in
-``.offgrid/command-center/security-actions.jsonl``.
+mode or Windows ACL, previous hub access state file bytes and mode, or
+previous workspace file bytes.  An append-only, bounded and redacted audit log
+is kept in ``.offgrid/command-center/security-actions.jsonl``.
 
-This module never scans the network, never runs firewall or system commands,
+This module never scans the network, never runs firewall or network commands,
 never downloads or starts the model, and never returns tokens or secrets.
 """
 
@@ -45,6 +48,11 @@ from .private import (
     append_private_text,
     ensure_private_dir,
     harden_file,
+    restore_windows_acl,
+    tighten_windows_acl,
+    validate_windows_acl_snapshot,
+    windows_acl_owner_only,
+    windows_acl_snapshot,
     write_private_text,
 )
 from .security_center import PRIVATE_FILES, redact_secrets
@@ -61,6 +69,7 @@ MAX_SNAPSHOTS = 20
 MAX_SNAPSHOT_CONTENT_BYTES = 2 * 1024 * 1024
 MAX_SNAPSHOT_FILE_BYTES = 4 * 1024 * 1024
 MAX_SNAPSHOT_ENTRIES = 24
+MAX_ACL_SNAPSHOT_BYTES = 64 * 1024
 MAX_WORKSPACE_REDACT_FILES = 4
 MAX_WORKSPACE_REDACT_RAW_BYTES = 1_400_000
 REDACT_PLACEHOLDER = "REDACTED"
@@ -80,8 +89,10 @@ _HUB_ALLOWED_PATHS = frozenset({_HUB_STATE_RELATIVE, _HUB_DIR_RELATIVE})
 _SNAPSHOT_ACTIONS = (
     "tighten_permissions",
     "revoke_paired_device",
+    "rotate_hub_access_key",
     "redact_workspace_secrets",
 )
+_HUB_SNAPSHOT_ACTIONS = ("revoke_paired_device", "rotate_hub_access_key")
 _UNDO_ID_RE = re.compile(r"^[0-9a-f]{16,32}$")
 _SNAPSHOT_KEYS = frozenset(
     {"version", "undo_id", "action", "created_at", "summary", "entries", "digest"}
@@ -175,6 +186,10 @@ class SecurityActions:
         os_name: Optional[str] = None,
         mode_reader: Optional[Callable[[Path], Any]] = None,
         mode_writer: Optional[Callable[[Path, int], Any]] = None,
+        windows_acl_reader: Optional[Callable[[Path], Any]] = None,
+        windows_acl_snapshotter: Optional[Callable[[Path], Any]] = None,
+        windows_acl_tightener: Optional[Callable[[Path], Any]] = None,
+        windows_acl_restorer: Optional[Callable[[Path, Any], Any]] = None,
         stale_after_seconds: Optional[float] = None,
     ) -> None:
         self.root = Path(root).expanduser()
@@ -186,6 +201,10 @@ class SecurityActions:
         self._os_name = os.name if os_name is None else str(os_name)
         self._mode_reader = mode_reader
         self._mode_writer = mode_writer
+        self._windows_acl_reader = windows_acl_reader
+        self._windows_acl_snapshotter = windows_acl_snapshotter
+        self._windows_acl_tightener = windows_acl_tightener
+        self._windows_acl_restorer = windows_acl_restorer
         stale = _safe_number(stale_after_seconds)
         if stale is None or stale <= 0:
             stale = float(STALE_PAIRING_SECONDS)
@@ -209,6 +228,9 @@ class SecurityActions:
 
     def _is_posix(self) -> bool:
         return self._os_name == "posix"
+
+    def _is_windows(self) -> bool:
+        return self._os_name == "nt"
 
     def _platform_label(self) -> str:
         if self._os_name == "posix":
@@ -647,10 +669,154 @@ class SecurityActions:
                 f"could not change permissions for {label or path.name}: {exc}"
             ) from None
 
+    def _windows_acl_state(self, path: Path, label: str = "") -> Optional[bool]:
+        reader = self._windows_acl_reader or windows_acl_owner_only
+        try:
+            value = reader(path)
+        except Exception as exc:  # noqa: BLE001 - report a safe message
+            raise SecurityActionsError(
+                f"could not read the Windows access control list for {label or path.name}: {exc}"
+            ) from None
+        if value is True:
+            return True
+        if value is False:
+            return False
+        return None
+
+    def _windows_acl_snapshot_for(
+        self, path: Path, label: str = ""
+    ) -> Dict[str, Any]:
+        snapshotter = self._windows_acl_snapshotter or windows_acl_snapshot
+        try:
+            raw = snapshotter(path)
+        except Exception as exc:  # noqa: BLE001 - report a safe message
+            raise SecurityActionsError(
+                f"could not read the Windows access control list for {label or path.name}: {exc}"
+            ) from None
+        snapshot = validate_windows_acl_snapshot(raw)
+        if snapshot is None:
+            raise SecurityActionsError(
+                "the Windows access control list for "
+                f"{label or path.name} could not be read safely"
+            )
+        return snapshot
+
+    def _windows_acl_apply(self, path: Path, label: str = "") -> None:
+        tightener = self._windows_acl_tightener or tighten_windows_acl
+        try:
+            result = tightener(path)
+        except Exception as exc:  # noqa: BLE001 - report a safe message
+            raise SecurityActionsError(
+                f"could not tighten the Windows access control list for {label or path.name}: {exc}"
+            ) from None
+        if result is not True:
+            raise SecurityActionsError(
+                f"the Windows access control list for {label or path.name} could not be tightened"
+            )
+
+    def _windows_acl_restore(
+        self, path: Path, snapshot: Mapping[str, Any], label: str = ""
+    ) -> None:
+        restorer = self._windows_acl_restorer or restore_windows_acl
+        try:
+            result = restorer(path, snapshot)
+        except Exception as exc:  # noqa: BLE001 - report a safe message
+            raise SecurityActionsError(
+                f"could not restore the Windows access control list for {label or path.name}: {exc}"
+            ) from None
+        if result is not True:
+            raise SecurityActionsError(
+                f"the Windows access control list for {label or path.name} could not be restored"
+            )
+
+    def _encode_windows_acl_snapshot(self, snapshot: Mapping[str, Any]) -> str:
+        payload = json.dumps(
+            dict(snapshot), sort_keys=True, separators=(",", ":"), ensure_ascii=True
+        ).encode("utf-8")
+        if len(payload) > MAX_ACL_SNAPSHOT_BYTES:
+            raise SecurityActionsError(
+                "the Windows access control list snapshot is too large to save"
+            )
+        return base64.b64encode(payload).decode("ascii")
+
+    def _decode_windows_acl_snapshot(self, content: Any) -> Dict[str, Any]:
+        if not isinstance(content, str):
+            raise SecurityActionsError(
+                "the undo snapshot has damaged access control list data"
+            )
+        if len(content) > (MAX_ACL_SNAPSHOT_BYTES * 4 // 3) + 16:
+            raise SecurityActionsError(
+                "the undo snapshot access control list data is too large"
+            )
+        try:
+            raw = base64.b64decode(content.encode("ascii"), validate=True)
+        except (ValueError, binascii.Error, UnicodeError):
+            raise SecurityActionsError(
+                "the undo snapshot has damaged access control list data"
+            ) from None
+        if len(raw) > MAX_ACL_SNAPSHOT_BYTES:
+            raise SecurityActionsError(
+                "the undo snapshot access control list data is too large"
+            )
+        try:
+            value = json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeError):
+            raise SecurityActionsError(
+                "the undo snapshot has damaged access control list data"
+            ) from None
+        snapshot = validate_windows_acl_snapshot(value)
+        if snapshot is None:
+            raise SecurityActionsError(
+                "the undo snapshot has damaged access control list data"
+            )
+        return snapshot
+
+    def _windows_permission_plan(self) -> Tuple[List[Dict[str, Any]], List[str]]:
+        plan: List[Dict[str, Any]] = []
+        blocked: List[str] = []
+        for relative in _PERMISSION_PATHS:
+            if not self._chain_safe(relative):
+                blocked.append(relative)
+                continue
+            path = self.root / relative
+            try:
+                info = path.lstat()
+            except OSError:
+                continue
+            if relative in _PRIVATE_DIR_SET:
+                if not stat.S_ISDIR(info.st_mode):
+                    continue
+                kind = "directory"
+            else:
+                if not stat.S_ISREG(info.st_mode):
+                    continue
+                kind = "file"
+            try:
+                state = self._windows_acl_state(path, relative)
+            except SecurityActionsError:
+                blocked.append(relative)
+                continue
+            if state is None:
+                blocked.append(relative)
+                continue
+            if state is True:
+                continue
+            plan.append(
+                {
+                    "path": relative,
+                    "kind": kind,
+                    "from_label": "shared access",
+                    "to_label": "owner only",
+                }
+            )
+        return plan, blocked
+
     def _permission_plan(self) -> Tuple[List[Dict[str, Any]], List[str]]:
         """Return internal change rows and blocked symbolic-link paths."""
         plan: List[Dict[str, Any]] = []
         blocked: List[str] = []
+        if self._is_windows():
+            return self._windows_permission_plan()
         if not self._is_posix():
             return plan, blocked
         for relative in _PERMISSION_PATHS:
@@ -703,36 +869,53 @@ class SecurityActions:
             "changes": [],
             "blocked": [],
         }
-        if not self._is_posix():
+        if not self._is_posix() and not self._is_windows():
             action["apply_supported"] = False
             action["reason"] = (
-                "Owner-only mode bits are not used on Windows. Use file properties "
-                "or access control lists to limit access to private OffGrid files."
+                "Owner-only permissions are not supported on this system."
             )
-            action["hint"] = (
-                "This action is not run on Windows and no system commands are used."
-            )
+            action["hint"] = "No system commands were used."
             action["summary"] = "Not available on this system."
             return action
         plan, blocked = self._permission_plan()
         action["blocked"] = list(blocked)
-        action["changes"] = [
-            {
-                "path": row["path"],
-                "kind": row["kind"],
-                "from": _format_mode(row["from_mode"]),
-                "to": _format_mode(row["to_mode"]),
-            }
-            for row in plan
-        ]
+        if self._is_windows():
+            action["changes"] = [
+                {
+                    "path": row["path"],
+                    "kind": row["kind"],
+                    "from": row["from_label"],
+                    "to": row["to_label"],
+                }
+                for row in plan
+            ]
+        else:
+            action["changes"] = [
+                {
+                    "path": row["path"],
+                    "kind": row["kind"],
+                    "from": _format_mode(row["from_mode"]),
+                    "to": _format_mode(row["to_mode"]),
+                }
+                for row in plan
+            ]
         if blocked:
-            action["reason"] = (
-                "A known private path is a symbolic link or cannot be read: "
-                + ", ".join(blocked[:8])
-            )
-            action["hint"] = (
-                "Move the symbolic link aside and let OffGrid keep state in the workspace."
-            )
+            if self._is_windows():
+                action["reason"] = (
+                    "A known private path is a symbolic link or its Windows access "
+                    "control list cannot be read: " + ", ".join(blocked[:8])
+                )
+                action["hint"] = (
+                    "Move the symbolic link aside, or repair the access control list, then run checks again."
+                )
+            else:
+                action["reason"] = (
+                    "A known private path is a symbolic link or cannot be read: "
+                    + ", ".join(blocked[:8])
+                )
+                action["hint"] = (
+                    "Move the symbolic link aside and let OffGrid keep state in the workspace."
+                )
             action["summary"] = "Blocked by an unsafe private path."
         elif not plan:
             action["reason"] = (
@@ -744,9 +927,112 @@ class SecurityActions:
             action["summary"] = (
                 f"{len(plan)} private path(s) would become owner-only."
             )
+            if self._is_windows():
+                action["hint"] = (
+                    "This uses icacls to remove inherited and extra access, saves the "
+                    "previous owner and access control list for undo, and keeps only your account."
+                )
         return action
 
+    def _apply_windows_permissions(self) -> Dict[str, Any]:
+        self._check_state_root()
+        plan, blocked = self._windows_permission_plan()
+        if blocked:
+            raise SecurityActionsError(
+                "refusing to change permissions while a private path is a symbolic link or its access control list cannot be read: "
+                + ", ".join(blocked[:8])
+            )
+        if not plan:
+            raise SecurityActionsError("no permission changes are needed")
+        snapshots: Dict[str, Dict[str, Any]] = {}
+        entries: List[Dict[str, Any]] = []
+        for row in plan:
+            path = self._target_path(row["path"])
+            if _is_symlink(path):
+                raise SecurityActionsError(
+                    f"{row['path']} is a symbolic link; nothing was changed"
+                )
+            snapshot = self._windows_acl_snapshot_for(path, row["path"])
+            snapshots[row["path"]] = snapshot
+            entries.append(
+                {
+                    "path": row["path"],
+                    "kind": row["kind"],
+                    "existed": True,
+                    "mode": None,
+                    "content_b64": self._encode_windows_acl_snapshot(snapshot),
+                }
+            )
+        undo_id = self._write_snapshot(
+            "tighten_permissions",
+            entries,
+            f"owner-only permissions for {len(plan)} private path(s)",
+        )
+        attempted: List[Dict[str, Any]] = []
+        changed: List[Dict[str, Any]] = []
+        try:
+            for row in plan:
+                path = self._target_path(row["path"])
+                if _is_symlink(path):
+                    raise SecurityActionsError(
+                        f"{row['path']} became a symbolic link; nothing more was changed"
+                    )
+                attempted.append(row)
+                self._windows_acl_apply(path, row["path"])
+                if self._windows_acl_state(path, row["path"]) is not True:
+                    raise SecurityActionsError(
+                        f"the Windows access control list for {row['path']} did not verify as owner-only"
+                    )
+                changed.append(
+                    {
+                        "path": row["path"],
+                        "kind": row["kind"],
+                        "from": row["from_label"],
+                        "to": row["to_label"],
+                    }
+                )
+        except Exception as exc:
+            rollback_failed: List[str] = []
+            for row in reversed(attempted):
+                try:
+                    self._windows_acl_restore(
+                        self._target_path(row["path"]),
+                        snapshots[row["path"]],
+                        row["path"],
+                    )
+                except SecurityActionsError:
+                    rollback_failed.append(row["path"])
+            if rollback_failed:
+                raise SecurityActionsError(
+                    "Windows permission tightening failed and could not restore every changed path ("
+                    + ", ".join(rollback_failed[:8])
+                    + f"). The undo snapshot {undo_id} was kept; use Undo to restore the access control lists."
+                ) from exc
+            self._remove_snapshot(undo_id)
+            detail = (
+                str(exc)
+                if isinstance(exc, SecurityActionsError)
+                else "Windows permission tightening failed"
+            )
+            raise SecurityActionsError(
+                "Windows permission tightening failed; the previous access "
+                f"control lists were restored: {detail}"
+            ) from exc
+        summary = f"tightened permissions on {len(changed)} private path(s)"
+        self._append_audit("applied", "tighten_permissions", True, summary, undo_id)
+        return {
+            "ok": True,
+            "action": "tighten_permissions",
+            "title": "Tighten private file permissions",
+            "detail": "Private OffGrid paths now have owner-only access control lists.",
+            "undoable": True,
+            "undo_id": undo_id,
+            "changed": changed,
+        }
+
     def _apply_permissions(self) -> Dict[str, Any]:
+        if self._is_windows():
+            return self._apply_windows_permissions()
         if not self._is_posix():
             raise SecurityActionsError(
                 "owner-only permission bits are not supported on this system; use file properties or access control lists"
@@ -827,8 +1113,8 @@ class SecurityActions:
         minutes = max(1, int(round(seconds / 60.0)))
         return f"{minutes} minute" + ("s" if minutes != 1 else "")
 
-    def _read_hub_devices_readonly(self) -> List[Dict[str, Any]]:
-        """Read active devices without creating, chmodding or pruning state."""
+    def _read_hub_state_readonly(self) -> Tuple[List[Dict[str, Any]], int]:
+        """Read active devices and pending code count without writing state."""
         relative = _HUB_STATE_RELATIVE
         path = self.root / relative
         if not self._chain_safe(relative):
@@ -836,7 +1122,7 @@ class SecurityActions:
                 "the hub access state path is a symbolic link or unsafe; move it aside first"
             )
         if not path.exists():
-            return []
+            return [], 0
         if _is_symlink(path) or not path.is_file():
             raise SecurityActionsError(
                 "the hub access state path is not a regular file"
@@ -862,10 +1148,22 @@ class SecurityActions:
             raise SecurityActionsError(
                 "the hub access state has an unexpected format; pair devices again or repair the file"
             )
+        now = self._now()
+        pending_codes = 0
+        codes_raw = payload.get("codes")
+        if isinstance(codes_raw, dict):
+            for item in codes_raw.values():
+                if pending_codes >= 64:
+                    break
+                if not isinstance(item, dict):
+                    continue
+                expires = _safe_number(item.get("expires_at"))
+                if expires is None or expires <= now:
+                    continue
+                pending_codes += 1
         devices_raw = payload.get("devices")
         if not isinstance(devices_raw, dict):
-            return []
-        now = self._now()
+            return [], pending_codes
         seen_ids = set()
         devices: List[Dict[str, Any]] = []
         for item in devices_raw.values():
@@ -901,7 +1199,66 @@ class SecurityActions:
                 }
             )
         devices.sort(key=lambda row: (row["created_at"], row["id"]))
-        return devices
+        return devices, pending_codes
+
+    def _read_hub_devices_readonly(self) -> List[Dict[str, Any]]:
+        """Read active devices without creating, chmodding or pruning state."""
+        return self._read_hub_state_readonly()[0]
+
+    def _preview_rotation(self) -> Dict[str, Any]:
+        action: Dict[str, Any] = {
+            "id": "rotate_hub_access_key",
+            "title": "Rotate local hub access",
+            "why": (
+                "A fresh hub access state signs out every device and clears pending "
+                "pairing codes after a device is lost, shared, or no longer trusted."
+            ),
+            "apply_supported": True,
+            "available": False,
+            "reason": "",
+            "hint": "",
+            "summary": "",
+            "device_count": 0,
+            "pending_code_count": 0,
+            "scope": "local hub access store",
+        }
+        try:
+            devices, pending_codes = self._read_hub_state_readonly()
+        except SecurityActionsError as exc:
+            action["reason"] = redact_secrets(str(exc), 300)
+            action["hint"] = (
+                "Move a symbolic link aside, or repair the hub access state file, "
+                "before rotating local hub access."
+            )
+            action["summary"] = "Hub access state could not be read safely."
+            return action
+        action["device_count"] = len(devices)
+        action["pending_code_count"] = pending_codes
+        if not devices and not pending_codes:
+            if (self.root / _HUB_STATE_RELATIVE).exists():
+                action["reason"] = (
+                    "No active paired devices or pending pairing codes were found."
+                )
+            else:
+                action["reason"] = (
+                    "No hub access state was found; there are no paired devices or "
+                    "pairing codes to clear."
+                )
+            action["hint"] = "Pair a device from the hub only when you need it."
+            action["summary"] = "No hub access to rotate."
+            return action
+        action["available"] = True
+        action["summary"] = (
+            f"{len(devices)} paired device(s) and {pending_codes} pending pairing "
+            "code(s) would be cleared."
+        )
+        action["hint"] = (
+            "Confirmation revokes every paired device and clears pending pairing "
+            "codes in the local hub access store. It does not change the Studio "
+            "access key file. On a hub phone, also run: "
+            "sh scripts/termux_hub.sh --sign-out-all."
+        )
+        return action
 
     def _preview_hub(self) -> Dict[str, Any]:
         action: Dict[str, Any] = {
@@ -1163,6 +1520,122 @@ class SecurityActions:
             "devices": revoked_devices,
         }
 
+    def _apply_rotation(self) -> Dict[str, Any]:
+        self._check_state_root()
+        current_devices, current_codes = self._read_hub_state_readonly()
+        if not current_devices and not current_codes:
+            return {
+                "ok": True,
+                "action": "rotate_hub_access_key",
+                "title": "Rotate local hub access",
+                "detail": "No paired devices or pending pairing codes were found; nothing was changed.",
+                "undoable": False,
+                "undo_id": "",
+                "changed": False,
+                "devices_revoked": 0,
+                "codes_cleared": 0,
+                "count": 0,
+            }
+        entries = self._hub_snapshot_entries()
+        summary_preview = (
+            f"revoke {len(current_devices)} paired hub device(s) and clear "
+            f"{current_codes} pending pairing code(s)"
+        )
+        undo_id = self._write_snapshot(
+            "rotate_hub_access_key", entries, summary_preview
+        )
+        mutated = False
+        revoked = 0
+        codes = 0
+        try:
+            store = self._new_hub_store()
+            reset = getattr(store, "revoke_all_access", None)
+            if callable(reset):
+                result = reset()
+                if not isinstance(result, dict):
+                    raise SecurityActionsError(
+                        "the hub access store returned an invalid rotation result"
+                    )
+                try:
+                    revoked = max(0, int(result.get("devices") or 0))
+                    codes = max(0, int(result.get("codes") or 0))
+                except (TypeError, ValueError):
+                    raise SecurityActionsError(
+                        "the hub access store returned an invalid rotation result"
+                    ) from None
+                mutated = bool(revoked or codes)
+            else:
+                revoked = max(0, int(store.revoke_all_devices() or 0))
+                mutated = bool(revoked)
+                codes = max(0, int(store.clear_pairing_codes() or 0))
+                mutated = mutated or bool(codes)
+            if not mutated:
+                self._remove_snapshot(undo_id)
+                return {
+                    "ok": True,
+                    "action": "rotate_hub_access_key",
+                    "title": "Rotate local hub access",
+                    "detail": "No paired devices or pending pairing codes were found; nothing was changed.",
+                    "undoable": False,
+                    "undo_id": "",
+                    "changed": False,
+                    "devices_revoked": 0,
+                    "codes_cleared": 0,
+                    "count": 0,
+                }
+        except SecurityActionsError:
+            if mutated:
+                raise SecurityActionsError(
+                    "hub access rotation stopped after some changes. The undo "
+                    f"snapshot {undo_id} was kept; use Undo to restore the previous "
+                    "hub access state."
+                ) from None
+            self._remove_snapshot(undo_id)
+            raise
+        except HubAccessError as exc:
+            if mutated:
+                raise SecurityActionsError(
+                    "hub access rotation stopped after some changes. The undo "
+                    f"snapshot {undo_id} was kept; use Undo to restore the previous "
+                    "hub access state."
+                ) from exc
+            self._remove_snapshot(undo_id)
+            raise SecurityActionsError(
+                "the hub access store refused the change: "
+                + redact_secrets(str(exc), 300)
+            ) from None
+        except Exception as exc:  # noqa: BLE001 - keep the failure clear
+            if mutated:
+                raise SecurityActionsError(
+                    "hub access rotation failed after some changes. The undo "
+                    f"snapshot {undo_id} was kept; use Undo to restore the previous "
+                    "hub access state."
+                ) from exc
+            self._remove_snapshot(undo_id)
+            raise
+        summary = (
+            f"rotated local hub access: revoked {revoked} paired device(s) and "
+            f"cleared {codes} pending pairing code(s)"
+        )
+        self._append_audit("applied", "rotate_hub_access_key", True, summary, undo_id)
+        return {
+            "ok": True,
+            "action": "rotate_hub_access_key",
+            "title": "Rotate local hub access",
+            "detail": (
+                summary
+                + ". Pair each device again with a new code. This did not change a "
+                "Studio access key file; on a hub phone run: "
+                "sh scripts/termux_hub.sh --sign-out-all."
+            ),
+            "undoable": True,
+            "undo_id": undo_id,
+            "changed": True,
+            "devices_revoked": revoked,
+            "codes_cleared": codes,
+            "count": revoked,
+        }
+
     # ------------------------------------------------------------------
     # Runtime verification (read-only)
     # ------------------------------------------------------------------
@@ -1378,25 +1851,7 @@ class SecurityActions:
         """
         with self._lock:
             self._check_all_state_safe()
-            rotate = {
-                "id": "rotate_hub_access_key",
-                "title": "Rotate the hub access key",
-                "why": (
-                    "A new key removes old access after a device is lost, shared, "
-                    "or no longer trusted."
-                ),
-                "apply_supported": False,
-                "available": False,
-                "reason": (
-                    "OffGrid has no safe key-rotation API for the hub access state "
-                    "store, so it will not touch key files."
-                ),
-                "hint": (
-                    "On the hub phone, run: sh scripts/termux_hub.sh --sign-out-all. "
-                    "Then pair each device again with a new code."
-                ),
-                "summary": "Not available from this local store; use the hub command.",
-            }
+            rotate = self._preview_rotation()
             verify = {
                 "id": "verify_runtime",
                 "title": "Verify the embedded engine and model",
@@ -1477,9 +1932,7 @@ class SecurityActions:
             if action == "verify_runtime":
                 return self._apply_verify_runtime()
             if action == "rotate_hub_access_key":
-                raise SecurityActionsError(
-                    "key rotation is not available from this local store. On the hub phone, run: sh scripts/termux_hub.sh --sign-out-all, then pair devices again."
-                )
+                return self._apply_rotation()
             raise SecurityActionsError(
                 "firewall guidance is text only; OffGrid does not change firewall rules"
             )
@@ -1496,7 +1949,7 @@ class SecurityActions:
             raise SecurityActionsError("the undo snapshot has an unknown action")
         if action == "tighten_permissions":
             allowed = ALLOWED_PRIVATE_PATHS
-        elif action == "revoke_paired_device":
+        elif action in _HUB_SNAPSHOT_ACTIONS:
             allowed = _HUB_ALLOWED_PATHS
         else:
             allowed = frozenset()
@@ -1538,8 +1991,15 @@ class SecurityActions:
                 expected_kind = "directory" if rel in _PRIVATE_DIR_SET else "file"
                 if kind != expected_kind:
                     raise SecurityActionsError("the undo snapshot has an invalid kind")
-                if not existed or mode is None or content is not None:
+                if not existed:
                     raise SecurityActionsError("the undo snapshot is incomplete")
+                if content is None:
+                    if mode is None:
+                        raise SecurityActionsError("the undo snapshot is incomplete")
+                else:
+                    if mode is not None:
+                        raise SecurityActionsError("the undo snapshot has an invalid mode")
+                    self._decode_windows_acl_snapshot(content)
             elif action == "redact_workspace_secrets":
                 if kind != "file" or not existed or content is None:
                     raise SecurityActionsError("the undo snapshot is incomplete")
@@ -1553,7 +2013,7 @@ class SecurityActions:
                     ) from None
                 if len(decoded) > audit.MAX_FILE_BYTES:
                     raise SecurityActionsError("the undo snapshot content is too large")
-            else:
+            elif action in _HUB_SNAPSHOT_ACTIONS:
                 if rel == _HUB_STATE_RELATIVE:
                     if kind != "file":
                         raise SecurityActionsError("the undo snapshot has an invalid kind")
@@ -1587,7 +2047,7 @@ class SecurityActions:
                     raise SecurityActionsError(
                         "the undo snapshot contains a path outside the allowed private paths"
                     )
-        if action == "revoke_paired_device":
+        if action in _HUB_SNAPSHOT_ACTIONS:
             files = [entry for entry in entries if entry["path"] == _HUB_STATE_RELATIVE]
             dirs = [entry for entry in entries if entry["path"] == _HUB_DIR_RELATIVE]
             if len(files) != 1 or len(dirs) > 1:
@@ -1759,7 +2219,68 @@ class SecurityActions:
             raise
         harden_file(path)
 
+    def _undo_windows_permissions(self, snapshot: Dict[str, Any]) -> Dict[str, Any]:
+        plans: List[Tuple[Dict[str, Any], Path, Dict[str, Any]]] = []
+        for entry in snapshot["entries"]:
+            rel = entry["path"]
+            data = self._decode_windows_acl_snapshot(entry.get("content_b64"))
+            path = self._target_path(rel)
+            if _is_symlink(path):
+                raise SecurityActionsError(
+                    f"{rel} is a symbolic link; refusing to restore its access control list"
+                )
+            if entry.get("kind") == "directory":
+                if not path.is_dir():
+                    raise SecurityActionsError(
+                        f"{rel} is no longer a folder; nothing was restored"
+                    )
+            else:
+                if not path.is_file():
+                    raise SecurityActionsError(
+                        f"{rel} is no longer a file; nothing was restored"
+                    )
+            plans.append((entry, path, data))
+        current: Dict[str, Dict[str, Any]] = {}
+        for entry, path, _data in plans:
+            current[entry["path"]] = self._windows_acl_snapshot_for(
+                path, entry["path"]
+            )
+        attempted: List[Tuple[Dict[str, Any], Path]] = []
+        try:
+            for entry, path, data in plans:
+                attempted.append((entry, path))
+                self._windows_acl_restore(path, data, entry["path"])
+        except Exception as exc:  # noqa: BLE001 - keep the failure clear
+            rollback_failed: List[str] = []
+            for entry, path in reversed(attempted):
+                try:
+                    self._windows_acl_restore(
+                        path, current[entry["path"]], entry["path"]
+                    )
+                except SecurityActionsError:
+                    rollback_failed.append(entry["path"])
+            if rollback_failed:
+                raise SecurityActionsError(
+                    "restoring the previous Windows access control lists failed and "
+                    "could not put back "
+                    + ", ".join(rollback_failed[:8])
+                    + "; the undo snapshot was kept. Use Undo again after fixing the path."
+                ) from exc
+            raise SecurityActionsError(
+                "restoring the previous Windows access control lists failed; the "
+                "current access control lists were kept and the undo snapshot was kept."
+            ) from exc
+        return {
+            "restored": [entry["path"] for entry, _, _ in plans],
+            "detail": "restored previous access control lists on "
+            + f"{len(plans)} private path(s)",
+        }
+
     def _undo_permissions(self, snapshot: Dict[str, Any]) -> Dict[str, Any]:
+        if any(
+            entry.get("content_b64") is not None for entry in snapshot["entries"]
+        ):
+            return self._undo_windows_permissions(snapshot)
         if not self._is_posix():
             raise SecurityActionsError(
                 "permission bit undo is not supported on this system; nothing was restored"
@@ -1938,6 +2459,25 @@ class SecurityActions:
         }
 
     def _reapply_saved_directory_modes(self, snapshot: Dict[str, Any]) -> None:
+        if snapshot.get("action") == "tighten_permissions" and any(
+            entry.get("content_b64") is not None for entry in snapshot["entries"]
+        ):
+            for entry in snapshot["entries"]:
+                if entry.get("kind") != "directory":
+                    continue
+                rel = entry.get("path")
+                content = entry.get("content_b64")
+                if not isinstance(rel, str) or content is None:
+                    continue
+                path = self._target_path(rel)
+                if _is_symlink(path) or not path.is_dir():
+                    continue
+                try:
+                    data = self._decode_windows_acl_snapshot(content)
+                    self._windows_acl_restore(path, data, rel)
+                except SecurityActionsError:
+                    pass
+            return
         if not self._is_posix():
             return
         for entry in snapshot["entries"]:
@@ -1961,7 +2501,7 @@ class SecurityActions:
             action = snapshot["action"]
             if action == "tighten_permissions":
                 result = self._undo_permissions(snapshot)
-            elif action == "revoke_paired_device":
+            elif action in _HUB_SNAPSHOT_ACTIONS:
                 result = self._undo_hub(snapshot)
             elif action == "redact_workspace_secrets":
                 result = self._undo_workspace_redaction(snapshot)

@@ -23,14 +23,15 @@ every task the benchmark:
 
 The report shows pass or fail, duration, changed files, bounded check output,
 and a total pass rate. A timed-out solver run counts as a failure, even if the
-files happen to pass the check.
+files happen to pass the check. Each JSON report has schema
+`offgrid.coding-benchmark/1` and a UTC `generated_at` timestamp.
 
 ## What it does not measure
 
 - It is **not** a safety evaluation. Use `offgrid safety-eval` for that.
 - It is **not** a model proof or a hardware fit test. Use `offgrid model-proof`
   and the resource guard for that.
-- Five small tasks are a small sample. Treat a single run as a signal, not a
+- Seven small tasks are a small sample. Treat a single run as a signal, not a
   final verdict.
 - The checks test behavior in plain Python files. They do not judge code style,
   security of the model's suggestions, speed, or large-repository work.
@@ -87,6 +88,16 @@ python3 scripts/offline_coding_benchmark.py \
   --endpoint http://127.0.0.1:8080/v1 --keep
 ```
 
+Save a baseline, then compare a later run with it:
+
+```console
+python3 scripts/offline_coding_benchmark.py \
+  --endpoint http://127.0.0.1:8080/v1 --save-baseline baseline.json
+python3 scripts/offline_coding_benchmark.py \
+  --endpoint http://127.0.0.1:8080/v1 \
+  --compare baseline.json --fail-on-regression
+```
+
 ### Options
 
 | Option | Meaning |
@@ -99,13 +110,19 @@ python3 scripts/offline_coding_benchmark.py \
 | `--json` | Print a machine-readable report on stdout. |
 | `--list` | List task names, kinds and prompts, then exit. |
 | `--keep` | Keep temporary workspaces and print their paths. |
+| `--save-baseline PATH` | Write this run report as a baseline JSON file after the run. The folder must exist and the file is replaced atomically. |
+| `--compare PATH` | Compare this run with a saved baseline report. `--baseline PATH` is an alias. |
+| `--fail-on-regression` | With `--compare`, exit 1 when a task that passed in the baseline now fails or is not run. |
 
 Exit codes:
 
-- `0`: every selected task passed;
-- `1`: at least one task failed (including a solver timeout);
+- `0`: every selected task passed and no regression check failed;
+- `1`: at least one task failed (including a solver timeout), or
+  `--fail-on-regression` found a baseline-passed task that failed or was not
+  run;
 - `2`: usage or configuration error, such as a missing endpoint, a refused
-  non-loopback endpoint, an unknown task name, or a bad timeout.
+  non-loopback endpoint, an unknown task name, a bad timeout, a missing or
+  malformed baseline, or a bad baseline output path.
 
 ### Example text output
 
@@ -125,9 +142,10 @@ FAIL  fix_failing_test       301.0s  files: pricing.py
 pass rate: 1/2 (50%) in 316.4s
 ```
 
-The JSON report has `endpoint`, `model`, `allow_remote`, `timeout_seconds`,
-`tasks`, `passed`, `total`, `pass_rate`, `total_seconds`, and, when `--keep`
-is used, `kept_root`. Each task row has `name`, `kind`, `passed`,
+The JSON report has `schema`, `generated_at`, `endpoint`, `model`,
+`allow_remote`, `timeout_seconds`, `tasks`, `passed`, `total`, `pass_rate`,
+`total_seconds`, and, when `--keep` is used, `kept_root`. When `--compare` is
+used, it also has `comparison`. Each task row has `name`, `kind`, `passed`,
 `duration_seconds`, `solver_exit_code`, `solver_timed_out`, `changed_files`,
 `check_exit_code`, `check_output`, optional `solver_error`, and optional
 `workspace`.
@@ -141,6 +159,8 @@ is used, `kept_root`. Each task row has `name`, `kind`, `passed`,
 | `fix_clamp_bug` | fix bug | Fix `clamp()` in `limits.py` while keeping its `ValueError`. |
 | `parse_port` | handle bad input | Make `parse_port()` in `netutil.py` return `None` for bad text or out-of-range values. |
 | `shout_flag` | add CLI flag | Add `--shout` to `greet.py` and keep the default output. |
+| `fix_cart_total` | multi-file bug | Fix `catalog.py` and `checkout.py` so `cart_total()` rounds correctly and rejects unknown products and negative quantities. |
+| `fix_config_cli` | CLI validation | Fix `configtool.py` so it validates `name` and `port`, prints sorted JSON, and uses exit code 2 for bad configuration or usage. |
 
 The starting files are small. The hidden checks live in the benchmark script
 and are copied outside the workspace at run time, so a model that edits tests
@@ -169,24 +189,54 @@ the harness tests live only in `tests/test_offline_coding_benchmark.py`.
   characters in the report. Changed files ignore `.offgrid` state and Python
   cache folders.
 
-## Comparing runs
+## Baselines and comparing runs
 
-Save the JSON output and compare the same fields across runs:
+Save a baseline and compare a later run with it:
 
 ```console
 python3 scripts/offline_coding_benchmark.py \
   --endpoint http://127.0.0.1:8080/v1 --model qwen2.5-coder-7b \
-  --json > before.json
+  --save-baseline before.json
 # change a prompt, tool, or orchestration setting, then run again:
 python3 scripts/offline_coding_benchmark.py \
   --endpoint http://127.0.0.1:8080/v1 --model qwen2.5-coder-7b \
-  --json > after.json
+  --compare before.json
 ```
+
+`--baseline PATH` is an alias for `--compare PATH`. `--save-baseline` writes
+the report with one atomic file replace, leaves no temporary file behind, and
+omits any `comparison` section from the saved baseline. The folder must already
+exist. The saved report has the same schema and task rows as normal JSON output.
+
+`--compare` reads the baseline before running any task. It rejects a missing,
+malformed, oversized, or unsupported baseline with exit code 2. Older reports
+that have `tasks` but no `schema` field are accepted as legacy baselines; a
+report with a different `schema` is refused.
+
+The comparison appears in text output and in the JSON `comparison` object
+(schema `offgrid.coding-benchmark-comparison/1`). For each compared task it
+reports one status:
+
+- `improved`: the task failed in the baseline and passes now;
+- `regressed`: the task passed in the baseline and fails now;
+- `same`: the pass/fail result did not change;
+- `new`: the task is not in the baseline;
+- `missing`: the task is in the baseline but was not run this time.
+
+The comparison also reports `pass_rate_delta` (the fraction difference; `-0.25`
+means 25 percentage points lower), `total_seconds_delta`, per-task
+duration deltas, and lists of task names for each status. `missing_passed` is
+the subset of missing tasks that passed in the baseline. Use `--tasks` to run a
+subset; the missing task lists show what was left out. `--fail-on-regression`
+makes the command exit 1 when any task regressed or when a baseline-passed task
+was not run, even if every selected task passed. Without that flag, missing
+tasks and new tasks do not change the normal exit code. New tasks that fail
+already fail the run through the normal exit code.
 
 For a fair comparison, use the same endpoint, model, quantization, OffGrid
 version and machine. Local models are sampled, so run each setup more than once
 when a result is close. Look at per-task results and changed files, not only the
-total pass rate. Small sample size means one task can move the score by 20
+total pass rate. Small sample size means one task can move the score by about 14
 points.
 
 ## Development checks
@@ -198,8 +248,23 @@ scripted fake model server:
 python3 -m unittest tests.test_offline_coding_benchmark -v
 ```
 
-Maintainers can import `TASKS`, `select_tasks`, `run_benchmark` and
-`render_text` from the script to build other checks. `run_benchmark` accepts a
-`solver` function `(task, workspace) -> SolverResult`; tests use this to apply
-reference fixes without a model. One test runs the real `offgrid run` command
-against a scripted fake OpenAI-compatible server.
+Maintainers can import `TASKS`, `select_tasks`, `run_benchmark`, `render_text`,
+`load_baseline`, `save_baseline` and `compare_reports` from the script to build
+other checks. `run_benchmark` accepts a `solver` function
+`(task, workspace) -> SolverResult`; tests use this to apply reference fixes
+without a model. One test runs the real `offgrid run` command against a
+scripted fake OpenAI-compatible server.
+
+## Limits
+
+- The seven tasks cover small Python functions, two-module fixes and one small
+  CLI. They do not measure large repositories, long tasks, UI work, language
+  breadth, safety, or style.
+- The benchmark uses a local model endpoint and does not start or download a
+  model. Results depend on the model, server settings, quantization, hardware
+  and sampling.
+- Baseline files are plain JSON and are local. They contain prompts only if a
+  future report adds them; current reports contain task names, kinds, check
+  output and file names. Review a baseline before sharing it.
+- A baseline is only a snapshot. It does not prove that a model or OffGrid
+  version is better; use repeated runs and the same setup.

@@ -1708,7 +1708,7 @@ an in-memory database through Node's built-in `node:sqlite`.
 
 The suite runs the entire pipeline — planner, coder, tester, reviewer, lead, archivist, verification and the fix loop — against the packaged scripted server (`offgrid/fake_llm.py`), including the no-native-tools fallback path, plus memory ranking, council privacy gates, library indexing and the honesty contract. No downloads, no keys, no GPU.
 
-More documentation: [CONTRIBUTING.md](CONTRIBUTING.md) for development and packaging checks, [SECURITY.md](SECURITY.md) for the threat model and reporting route, [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) for common failures, [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md) for a release audit, and [docs/ROADMAP.md](docs/ROADMAP.md) for the install-integrity and runtime-update roadmap.
+More documentation: [CONTRIBUTING.md](CONTRIBUTING.md) for development and packaging checks, [SECURITY.md](SECURITY.md) for the threat model and reporting route, [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) for common failures, [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md) for a release audit, [docs/RUNTIME_UPDATE.md](docs/RUNTIME_UPDATE.md) for runtime update and rollback, and [docs/ROADMAP.md](docs/ROADMAP.md) for the install-integrity and runtime-update roadmap.
 
 ### Adding a tool
 

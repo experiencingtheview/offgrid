@@ -2353,6 +2353,46 @@
     }
   };
 
+  const drillReportLines = (report) => {
+    const lines = ["Restore drill", "Result: " + (report.ok ? "passed" : "failed"), "Files: " + String(report.files !== undefined ? report.files : "?")];
+    const checks = report.checks && typeof report.checks === "object" ? report.checks : {};
+    for (const [name, check] of Object.entries(checks)) {
+      if (check && check.ok) lines.push(name + ": ok — " + String(check.detail || "ok"));
+      else lines.push(name + ": FAILED — " + String((check && check.detail) || "failed"));
+    }
+    if (report.kept && report.temp_dir) lines.push("Temporary copy kept at: " + String(report.temp_dir));
+    return lines;
+  };
+
+  const drillBackup = async () => {
+    setError("backup-error", "");
+    setText("backup-note", "");
+    const fields = requireBackupFields();
+    if (!fields) return;
+    const button = byId("backup-drill");
+    setBusy(button, true, "Checking restore…", "Test restore");
+    try {
+      const data = await request("/api/backup/drill", { method: "POST", body: { path: fields.path, passphrase: fields.passphrase, keep: false }, timeout: 300000 });
+      const report = data.drill && typeof data.drill === "object" ? data.drill : {};
+      showBackupText(drillReportLines(report));
+      if (report.ok) {
+        setText("backup-note", "Restore drill passed. The real workspace was not changed.");
+      } else {
+        setText("backup-note", "Restore drill failed. The real workspace was not changed. Check the failed step above.");
+        setError("backup-error", "The backup did not pass the restore drill.");
+      }
+    } catch (error) {
+      const report = error && error.data && error.data.drill && typeof error.data.drill === "object" ? error.data.drill : null;
+      if (report) {
+        showBackupText(drillReportLines(report));
+        setText("backup-note", "Restore drill failed. The real workspace was not changed. Check the failed step above.");
+      }
+      setError("backup-error", friendlyApiError(error, "The backup restore drill could not run. Check the password and file."));
+    } finally {
+      setBusy(button, false, "Checking restore…", "Test restore");
+    }
+  };
+
   const createBackup = async () => {
     setError("backup-error", "");
     setText("backup-note", "");
@@ -2788,6 +2828,8 @@
     if (backupInspect) backupInspect.addEventListener("click", inspectBackup);
     const backupVerify = byId("backup-verify");
     if (backupVerify) backupVerify.addEventListener("click", verifyBackup);
+    const backupDrill = byId("backup-drill");
+    if (backupDrill) backupDrill.addEventListener("click", drillBackup);
     const backupPreview = byId("backup-preview");
     if (backupPreview) backupPreview.addEventListener("click", previewBackupRestore);
     const backupRestore = byId("backup-restore");

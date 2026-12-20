@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import stat
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -11,7 +12,8 @@ from unittest import mock
 
 from offgrid import audit
 from offgrid.embedded_runtime import EmbeddedRuntimeError
-from offgrid.hub_access import HubAccessStore
+from offgrid.hub_access import HubAccessError, HubAccessStore
+from offgrid.private import windows_acl_owner_only, windows_acl_snapshot
 from offgrid.security_actions import (
     SecurityActions,
     SecurityActionsError,
@@ -48,6 +50,68 @@ class FakeModes:
     def writer(self, path, mode):
         self.calls.append((Path(path), mode))
         self.modes[Path(path)] = mode
+
+
+WINDOWS_SID = "S-1-5-21-1-2-3-1001"
+WINDOWS_OPEN_ACL = f"O:{WINDOWS_SID}D:(A;OICIID;FA;;;{WINDOWS_SID})(A;;FA;;;S-1-1-0)"
+WINDOWS_PRIVATE_ACL = f"O:{WINDOWS_SID}D:(A;OICI;FA;;;{WINDOWS_SID})"
+
+
+class FakeWindowsAcl:
+    """In-memory Windows owner/DACL table, safe on every test platform."""
+
+    def __init__(self, root):
+        self.root = Path(root)
+        self.status = {}
+        self.snapshots = {}
+        self.calls = []
+        self.fail_tighten = set()
+        self.fail_restore = set()
+
+    def set(self, relative, owner_only, *, sddl=None):
+        path = self.root / relative
+        self.status[path] = owner_only
+        if sddl is None:
+            sddl = WINDOWS_PRIVATE_ACL if owner_only else WINDOWS_OPEN_ACL
+        self.snapshots[path] = {
+            "version": 1,
+            "owner": WINDOWS_SID,
+            "sddl": sddl,
+        }
+
+    def reader(self, path):
+        path = Path(path)
+        self.calls.append(("read", path))
+        return self.status.get(path)
+
+    def snapshot(self, path):
+        path = Path(path)
+        self.calls.append(("snapshot", path))
+        value = self.snapshots.get(path)
+        return dict(value) if value is not None else None
+
+    def tighten(self, path):
+        path = Path(path)
+        self.calls.append(("tighten", path))
+        if path in self.fail_tighten:
+            return False
+        self.status[path] = True
+        self.snapshots[path] = {
+            "version": 1,
+            "owner": WINDOWS_SID,
+            "sddl": WINDOWS_PRIVATE_ACL,
+        }
+        return True
+
+    def restore(self, path, snapshot):
+        path = Path(path)
+        self.calls.append(("restore", path))
+        if path in self.fail_restore:
+            return False
+        saved = dict(snapshot)
+        self.snapshots[path] = saved
+        self.status[path] = "S-1-1-0" not in str(saved.get("sddl") or "")
+        return True
 
 
 class FakeRuntime:
@@ -159,6 +223,35 @@ class SecurityActionsTests(unittest.TestCase):
         )
         return actions, modes
 
+    def _windows_permission_fixture(self):
+        for relative in (".offgrid/command-center", ".offgrid/studio-tls"):
+            (self.root / relative).mkdir(parents=True, exist_ok=True)
+        (self.root / ".offgrid/command-center/profile.json").write_text(
+            '{"ok": true}\n', encoding="utf-8"
+        )
+        (self.root / ".offgrid/studio-tls/studio.key").write_text(
+            "private key placeholder", encoding="utf-8"
+        )
+        acl = FakeWindowsAcl(self.root)
+        for relative in (
+            ".offgrid",
+            ".offgrid/command-center",
+            ".offgrid/studio-tls",
+            ".offgrid/command-center/profile.json",
+            ".offgrid/studio-tls/studio.key",
+        ):
+            acl.set(relative, False)
+        actions = SecurityActions(
+            self.root,
+            clock=self.clock,
+            os_name="nt",
+            windows_acl_reader=acl.reader,
+            windows_acl_snapshotter=acl.snapshot,
+            windows_acl_tightener=acl.tighten,
+            windows_acl_restorer=acl.restore,
+        )
+        return actions, acl
+
     # -- preview ---------------------------------------------------------
     def test_preview_is_read_only_and_lists_guided_actions(self):
         for relative in (".offgrid/command-center", ".offgrid/studio-tls"):
@@ -243,9 +336,15 @@ class SecurityActionsTests(unittest.TestCase):
         self.assertEqual(hub["targets"][0]["label"], "Kitchen tablet")
         self.assertEqual(hub["stale_ids"], [])
         self.assertNotIn("a" * 64, json.dumps(preview))
-        self.assertFalse(by_id["rotate_hub_access_key"]["apply_supported"])
-        self.assertFalse(by_id["rotate_hub_access_key"]["available"])
-        self.assertIn("termux_hub.sh --sign-out-all", by_id["rotate_hub_access_key"]["hint"])
+        rotate = by_id["rotate_hub_access_key"]
+        self.assertTrue(rotate["apply_supported"])
+        self.assertTrue(rotate["available"])
+        self.assertEqual(rotate["device_count"], 1)
+        self.assertEqual(rotate["pending_code_count"], 0)
+        self.assertIn("1 paired device(s)", rotate["summary"])
+        self.assertIn("local hub access", rotate["hint"])
+        self.assertIn("does not change the Studio access key file", rotate["hint"])
+        self.assertIn("termux_hub.sh --sign-out-all", rotate["hint"])
         verify = by_id["verify_runtime"]
         self.assertTrue(verify["available"])
         self.assertTrue(verify["reads_only"])
@@ -337,25 +436,225 @@ class SecurityActionsTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(state.stat().st_mode), 0o755)
         self.assertEqual(stat.S_IMODE((self.root / ".offgrid").stat().st_mode), 0o755)
 
-    def test_windows_permission_action_reports_unsupported_without_changes(self):
-        (self.root / ".offgrid/command-center").mkdir(parents=True)
+    def test_windows_permission_preview_is_read_only_and_lists_acl_changes(self):
+        actions, acl = self._windows_permission_fixture()
+        before_status = dict(acl.status)
+        preview = actions.preview()
+        perms = next(
+            item for item in preview["actions"] if item["id"] == "tighten_permissions"
+        )
+        self.assertTrue(perms["apply_supported"])
+        self.assertTrue(perms["available"])
+        self.assertEqual(perms["blocked"], [])
+        changed = {row["path"] for row in perms["changes"]}
+        self.assertIn(".offgrid", changed)
+        self.assertIn(".offgrid/command-center", changed)
+        self.assertIn(".offgrid/command-center/profile.json", changed)
+        self.assertIn(".offgrid/studio-tls/studio.key", changed)
+        self.assertTrue(all(row["from"] == "shared access" for row in perms["changes"]))
+        self.assertTrue(all(row["to"] == "owner only" for row in perms["changes"]))
+        self.assertEqual(acl.status, before_status)
+        self.assertEqual([call for call in acl.calls if call[0] != "read"], [])
+        self.assertFalse(actions.snapshots_dir.exists())
+        self.assertFalse(actions.audit_path.exists())
+
+    def test_windows_permissions_apply_undo_with_fake_acl(self):
+        actions, acl = self._windows_permission_fixture()
+        before_status = dict(acl.status)
+        before_snapshots = {path: dict(value) for path, value in acl.snapshots.items()}
+        preview = actions.preview()
+        perms = next(
+            item for item in preview["actions"] if item["id"] == "tighten_permissions"
+        )
+        paths = [self.root / row["path"] for row in perms["changes"]]
+
+        with self.assertRaises(SecurityActionsError):
+            actions.apply("tighten_permissions", confirm=False)
+        self.assertEqual(acl.status, before_status)
+        self.assertEqual(self._snapshot_files(actions), [])
+        self.assertFalse(actions.audit_path.exists())
+
+        result = actions.apply("tighten_permissions", confirm=True)
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["undoable"])
+        self.assertTrue(result["changed"])
+        self.assertEqual(
+            {row["path"] for row in result["changed"]},
+            {row["path"] for row in perms["changes"]},
+        )
+        self.assertTrue(all(row["to"] == "owner only" for row in result["changed"]))
+        for path in paths:
+            self.assertIs(acl.status[path], True)
+        undo_id = result["undo_id"]
+        snapshot_files = self._snapshot_files(actions)
+        self.assertEqual(snapshot_files, [actions.snapshots_dir / f"{undo_id}.json"])
+        snapshot_text = snapshot_files[0].read_text(encoding="utf-8")
+        self.assertNotIn(WINDOWS_OPEN_ACL, snapshot_text)
+        self.assertEqual(
+            [row["action"] for row in actions.audit_log()], ["tighten_permissions"]
+        )
+        self.assertEqual(
+            actions.audit_log()[0]["event"], "applied"
+        )
+
+        undone = actions.undo(undo_id, confirm=True)
+        self.assertTrue(undone["ok"])
+        self.assertEqual(undone["action"], "tighten_permissions")
+        self.assertEqual(acl.status, before_status)
+        self.assertEqual(acl.snapshots, before_snapshots)
+        self.assertEqual(self._snapshot_files(actions), [])
+        self.assertEqual(actions.pending_undos(), [])
+        self.assertEqual(
+            [row["event"] for row in actions.audit_log()], ["applied", "undone"]
+        )
+
+    def test_windows_permissions_partial_failure_restores_and_cleans_snapshot(self):
+        actions, acl = self._windows_permission_fixture()
+        before_status = dict(acl.status)
+        before_snapshots = {path: dict(value) for path, value in acl.snapshots.items()}
+        preview = actions.preview()
+        perms = next(
+            item for item in preview["actions"] if item["id"] == "tighten_permissions"
+        )
+        plan_paths = [self.root / row["path"] for row in perms["changes"]]
+        self.assertGreaterEqual(len(plan_paths), 2)
+        first, failing = plan_paths[0], plan_paths[1]
+        acl.fail_tighten.add(failing)
+
+        with self.assertRaises(SecurityActionsError) as caught:
+            actions.apply("tighten_permissions", confirm=True)
+        self.assertIn("Windows permission tightening failed", str(caught.exception))
+        self.assertEqual(acl.status, before_status)
+        self.assertEqual(acl.snapshots, before_snapshots)
+        restore_calls = [path for name, path in acl.calls if name == "restore"]
+        self.assertIn(first, restore_calls)
+        self.assertEqual(self._snapshot_files(actions), [])
+        self.assertFalse(actions.audit_path.exists())
+
+    def test_windows_permissions_keep_snapshot_when_rollback_fails(self):
+        actions, acl = self._windows_permission_fixture()
+        preview = actions.preview()
+        perms = next(
+            item for item in preview["actions"] if item["id"] == "tighten_permissions"
+        )
+        plan_paths = [self.root / row["path"] for row in perms["changes"]]
+        self.assertGreaterEqual(len(plan_paths), 2)
+        acl.fail_tighten.add(plan_paths[1])
+        acl.fail_restore.add(plan_paths[0])
+        with self.assertRaises(SecurityActionsError) as caught:
+            actions.apply("tighten_permissions", confirm=True)
+        self.assertIn("could not restore every changed path", str(caught.exception))
+        self.assertIn("undo snapshot", str(caught.exception))
+        self.assertEqual(len(self._snapshot_files(actions)), 1)
+
+    def test_windows_permissions_block_unreadable_acl_and_noop_when_tight(self):
+        actions, acl = self._windows_permission_fixture()
         profile = self.root / ".offgrid/command-center/profile.json"
-        profile.write_text('{"ok": true}\n', encoding="utf-8")
-        actions = SecurityActions(self.root, clock=self.clock, os_name="nt")
+        acl.status[profile] = None
         preview = actions.preview()
         perms = next(
             item for item in preview["actions"] if item["id"] == "tighten_permissions"
         )
         self.assertFalse(perms["available"])
-        self.assertFalse(perms["apply_supported"])
-        self.assertIn("Windows", perms["reason"])
-        self.assertIn("mode bits", perms["reason"])
-        self.assertEqual(perms["changes"], [])
+        self.assertIn(".offgrid/command-center/profile.json", perms["blocked"])
+        self.assertIn("access control list cannot be read", perms["reason"])
         with self.assertRaises(SecurityActionsError) as caught:
             actions.apply("tighten_permissions", confirm=True)
-        self.assertIn("not supported", str(caught.exception))
-        self.assertFalse(actions.snapshots_dir.exists())
+        self.assertIn("cannot be read", str(caught.exception))
+        self.assertEqual(self._snapshot_files(actions), [])
         self.assertFalse(actions.audit_path.exists())
+
+        actions2, acl2 = self._windows_permission_fixture()
+        for path in list(acl2.status):
+            acl2.set(path.relative_to(self.root).as_posix(), True)
+        preview2 = actions2.preview()
+        perms2 = next(
+            item for item in preview2["actions"] if item["id"] == "tighten_permissions"
+        )
+        self.assertFalse(perms2["available"])
+        self.assertEqual(perms2["changes"], [])
+        self.assertIn("already owner-only", perms2["reason"])
+        with self.assertRaises(SecurityActionsError) as caught:
+            actions2.apply("tighten_permissions", confirm=True)
+        self.assertIn("no permission changes are needed", str(caught.exception))
+        self.assertEqual(
+            [call for call in acl2.calls if call[0] not in ("read",)], []
+        )
+
+    def test_windows_permissions_reject_tampered_acl_snapshot(self):
+        actions, _acl = self._windows_permission_fixture()
+        result = actions.apply("tighten_permissions", confirm=True)
+        undo_id = result["undo_id"]
+        snapshot_path = actions.snapshots_dir / f"{undo_id}.json"
+        data = json.loads(snapshot_path.read_text(encoding="utf-8"))
+        entries = [entry for entry in data["entries"] if entry["content_b64"]]
+        self.assertTrue(entries)
+        entries[0]["content_b64"] = "not-an-acl-blob"
+        body = {key: value for key, value in data.items() if key != "digest"}
+        data["digest"] = hashlib.sha256(
+            json.dumps(
+                body, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+            ).encode("utf-8")
+        ).hexdigest()
+        snapshot_path.write_text(json.dumps(data), encoding="utf-8")
+        with self.assertRaises(SecurityActionsError) as caught:
+            actions.undo(undo_id, confirm=True)
+        self.assertIn("damaged access control list data", str(caught.exception))
+        self.assertTrue(snapshot_path.exists())
+
+    @unittest.skipUnless(os.name == "nt", "real Windows ACLs only")
+    def test_windows_permissions_real_acl_apply_and_undo(self):
+        state = self.root / ".offgrid"
+        command = state / "command-center"
+        command.mkdir(parents=True)
+        profile = command / "profile.json"
+        profile.write_text('{"ok": true}\n', encoding="utf-8")
+        system_root = (
+            os.environ.get("SystemRoot") or os.environ.get("WINDIR") or r"C:\Windows"
+        )
+        icacls = Path(system_root) / "System32" / "icacls.exe"
+        for path, spec in (
+            (state, "*S-1-1-0:(OI)(CI)F"),
+            (command, "*S-1-1-0:(OI)(CI)F"),
+            (profile, "*S-1-1-0:F"),
+        ):
+            subprocess.run(
+                [str(icacls), str(path), "/grant", spec],
+                check=True,
+                capture_output=True,
+                timeout=15,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        self.assertIs(windows_acl_owner_only(state), False)
+        self.assertIs(windows_acl_owner_only(profile), False)
+        before_state = windows_acl_snapshot(state)
+        before_profile = windows_acl_snapshot(profile)
+        self.assertIsNotNone(before_state)
+        self.assertIsNotNone(before_profile)
+
+        actions = SecurityActions(self.root, clock=self.clock)
+        preview = actions.preview()
+        perms = next(
+            item for item in preview["actions"] if item["id"] == "tighten_permissions"
+        )
+        self.assertTrue(perms["apply_supported"])
+        self.assertTrue(perms["available"])
+        changed = {row["path"] for row in perms["changes"]}
+        self.assertIn(".offgrid", changed)
+        self.assertIn(".offgrid/command-center/profile.json", changed)
+
+        result = actions.apply("tighten_permissions", confirm=True)
+        self.assertTrue(result["ok"])
+        self.assertIs(windows_acl_owner_only(state), True)
+        self.assertIs(windows_acl_owner_only(command), True)
+        self.assertIs(windows_acl_owner_only(profile), True)
+
+        undone = actions.undo(result["undo_id"], confirm=True)
+        self.assertTrue(undone["ok"])
+        self.assertIs(windows_acl_owner_only(state), False)
+        self.assertIs(windows_acl_owner_only(profile), False)
+        self.assertEqual(windows_acl_snapshot(state), before_state)
+        self.assertEqual(windows_acl_snapshot(profile), before_profile)
 
     # -- hub revoke / undo -----------------------------------------------
     def test_revoke_one_device_and_undo_restores_hub_state(self):
@@ -495,6 +794,188 @@ class SecurityActionsTests(unittest.TestCase):
         self.assertEqual(self._snapshot_files(actions), [])
         self.assertFalse(actions.audit_path.exists())
 
+    def test_rotate_hub_access_key_preview_apply_undo_and_noop(self):
+        store = HubAccessStore(self.root, clock=self.clock)
+        token, _device = self._add_device(store, "Kitchen tablet")
+        code_meta = store.create_pairing_code("New phone")
+        pending_code = code_meta["code"]
+        actions = SecurityActions(
+            self.root,
+            clock=self.clock,
+            hub_store_factory=lambda root: HubAccessStore(root, clock=self.clock),
+        )
+        before_bytes = self._hub_bytes()
+        with mock.patch(
+            "offgrid.security_actions.HubAccessStore",
+            side_effect=AssertionError("preview must not open the hub store"),
+        ):
+            preview = actions.preview()
+        rotate = next(
+            item
+            for item in preview["actions"]
+            if item["id"] == "rotate_hub_access_key"
+        )
+        self.assertTrue(rotate["apply_supported"])
+        self.assertTrue(rotate["available"])
+        self.assertEqual(rotate["device_count"], 1)
+        self.assertEqual(rotate["pending_code_count"], 1)
+        self.assertIn("1 paired device(s) and 1 pending pairing code(s)", rotate["summary"])
+        self.assertIn("local hub access store", rotate["hint"])
+        self.assertIn("does not change the Studio access key file", rotate["hint"])
+        self.assertIn("termux_hub.sh --sign-out-all", rotate["hint"])
+        self.assertEqual(self._hub_bytes(), before_bytes)
+        self.assertNotIn(token, json.dumps(preview))
+        self.assertNotIn(pending_code, json.dumps(preview))
+
+        with self.assertRaises(SecurityActionsError):
+            actions.apply("rotate_hub_access_key", confirm=False)
+        with self.assertRaises(SecurityActionsError):
+            actions.apply("rotate_hub_access_key", confirm=1)
+        self.assertEqual(self._hub_bytes(), before_bytes)
+        self.assertEqual(self._snapshot_files(actions), [])
+        self.assertFalse(actions.audit_path.exists())
+
+        result = actions.apply("rotate_hub_access_key", confirm=True)
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["undoable"])
+        self.assertTrue(result["changed"])
+        self.assertEqual(result["devices_revoked"], 1)
+        self.assertEqual(result["codes_cleared"], 1)
+        self.assertEqual(result["count"], 1)
+        self.assertNotIn(token, json.dumps(result))
+        self.assertNotIn(pending_code, json.dumps(result))
+        after = HubAccessStore(self.root, clock=self.clock)
+        self.assertEqual(after.list_devices(), [])
+        self.assertIsNone(after.validate_device_token(token, touch=False))
+        with self.assertRaises(HubAccessError):
+            after.claim_pairing_code(pending_code, "New phone")
+        undo_id = result["undo_id"]
+        self.assertEqual(
+            self._snapshot_files(actions),
+            [actions.snapshots_dir / f"{undo_id}.json"],
+        )
+        pending = actions.pending_undos()
+        self.assertEqual([row["action"] for row in pending], ["rotate_hub_access_key"])
+        audit = actions.audit_log()
+        self.assertEqual([row["event"] for row in audit], ["applied"])
+        self.assertEqual(audit[0]["action"], "rotate_hub_access_key")
+        audit_text = actions.audit_path.read_text(encoding="utf-8")
+        self.assertNotIn(token, audit_text)
+        self.assertNotIn(pending_code, audit_text)
+
+        second = actions.apply("rotate_hub_access_key", confirm=True)
+        self.assertTrue(second["ok"])
+        self.assertFalse(second["changed"])
+        self.assertFalse(second["undoable"])
+        self.assertEqual(second["devices_revoked"], 0)
+        self.assertEqual(second["codes_cleared"], 0)
+        self.assertEqual(len(self._snapshot_files(actions)), 1)
+        self.assertEqual(len(actions.audit_log()), 1)
+
+        undone = actions.undo(undo_id, confirm=True)
+        self.assertTrue(undone["ok"])
+        self.assertEqual(undone["action"], "rotate_hub_access_key")
+        self.assertEqual(undone["restored"], [".offgrid/hub-access.json"])
+        restored = HubAccessStore(self.root, clock=self.clock)
+        self.assertIsNotNone(restored.validate_device_token(token, touch=False))
+        claimed = restored.claim_pairing_code(pending_code, "New phone")
+        self.assertTrue(claimed["token"])
+        self.assertEqual(self._snapshot_files(actions), [])
+        self.assertEqual(
+            [row["event"] for row in actions.audit_log()], ["applied", "undone"]
+        )
+
+    def test_rotate_hub_access_key_clears_pending_codes_without_devices(self):
+        store = HubAccessStore(self.root, clock=self.clock)
+        code_meta = store.create_pairing_code("New phone")
+        pending_code = code_meta["code"]
+        actions = SecurityActions(
+            self.root,
+            clock=self.clock,
+            hub_store_factory=lambda root: HubAccessStore(root, clock=self.clock),
+        )
+        preview = actions.preview()
+        rotate = next(
+            item
+            for item in preview["actions"]
+            if item["id"] == "rotate_hub_access_key"
+        )
+        self.assertTrue(rotate["available"])
+        self.assertEqual(rotate["device_count"], 0)
+        self.assertEqual(rotate["pending_code_count"], 1)
+        self.assertNotIn(pending_code, json.dumps(preview))
+
+        result = actions.apply("rotate_hub_access_key", confirm=True)
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["undoable"])
+        self.assertTrue(result["changed"])
+        self.assertEqual(result["devices_revoked"], 0)
+        self.assertEqual(result["codes_cleared"], 1)
+        self.assertEqual(result["count"], 0)
+        after = HubAccessStore(self.root, clock=self.clock)
+        with self.assertRaises(HubAccessError):
+            after.claim_pairing_code(pending_code, "New phone")
+        actions.undo(result["undo_id"], confirm=True)
+        restored = HubAccessStore(self.root, clock=self.clock)
+        claimed = restored.claim_pairing_code(pending_code, "New phone")
+        self.assertTrue(claimed["token"])
+
+    def test_rotate_hub_access_key_works_with_legacy_store_factory(self):
+        store = HubAccessStore(self.root, clock=self.clock)
+        self._add_device(store, "Kitchen tablet")
+        store.create_pairing_code("New phone")
+        calls = []
+
+        class LegacyStore:
+            def revoke_all_devices(self):
+                calls.append("revoke_all_devices")
+                return 1
+
+            def clear_pairing_codes(self):
+                calls.append("clear_pairing_codes")
+                return 1
+
+        actions = SecurityActions(
+            self.root,
+            clock=self.clock,
+            hub_store_factory=lambda root: LegacyStore(),
+        )
+        result = actions.apply("rotate_hub_access_key", confirm=True)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["devices_revoked"], 1)
+        self.assertEqual(result["codes_cleared"], 1)
+        self.assertEqual(calls, ["revoke_all_devices", "clear_pairing_codes"])
+        self.assertEqual(len(actions.pending_undos()), 1)
+
+    def test_rotation_keeps_snapshot_when_store_fails_after_change(self):
+        store = HubAccessStore(self.root, clock=self.clock)
+        self._add_device(store, "Kitchen tablet")
+        store.create_pairing_code("New phone")
+        before_bytes = self._hub_bytes()
+
+        class BrokenStore:
+            def revoke_all_devices(self):
+                return 1
+
+            def clear_pairing_codes(self):
+                raise HubAccessError("store failed", 500)
+
+        actions = SecurityActions(
+            self.root,
+            clock=self.clock,
+            hub_store_factory=lambda root: BrokenStore(),
+        )
+        with self.assertRaises(SecurityActionsError) as caught:
+            actions.apply("rotate_hub_access_key", confirm=True)
+        self.assertIn("undo snapshot", str(caught.exception))
+        self.assertEqual(self._hub_bytes(), before_bytes)
+        snapshots = self._snapshot_files(actions)
+        self.assertEqual(len(snapshots), 1)
+        undo_id = actions.pending_undos()[0]["undo_id"]
+        undone = actions.undo(undo_id, confirm=True)
+        self.assertTrue(undone["ok"])
+        self.assertEqual(self._snapshot_files(actions), [])
+
     # -- tamper / path escape --------------------------------------------
     def test_tampered_snapshot_and_path_escape_are_refused(self):
         actions, modes = self._permission_fixture()
@@ -594,17 +1075,19 @@ class SecurityActionsTests(unittest.TestCase):
 
         with mock.patch("offgrid.security_actions._is_symlink", side_effect=hub_link):
             preview = actions.preview()
-            item = next(
-                action
-                for action in preview["actions"]
-                if action["id"] == "revoke_paired_device"
-            )
+            by_id = {action["id"]: action for action in preview["actions"]}
+            item = by_id["revoke_paired_device"]
             self.assertFalse(item["available"])
             self.assertIn("symbolic link", item["reason"])
+            rotate = by_id["rotate_hub_access_key"]
+            self.assertFalse(rotate["available"])
+            self.assertIn("symbolic link", rotate["reason"])
             with self.assertRaises(SecurityActionsError):
                 actions.apply(
                     "revoke_paired_device", confirm=True, options={"all": True}
                 )
+            with self.assertRaises(SecurityActionsError):
+                actions.apply("rotate_hub_access_key", confirm=True)
         self.assertEqual(preview["audit"], [])
         self.assertEqual(preview["undos"], [])
         self.assertFalse(state_path.exists())
@@ -683,15 +1166,17 @@ class SecurityActionsTests(unittest.TestCase):
         self._symlink_or_skip(hub, outside)
         actions = SecurityActions(self.root, clock=self.clock)
         preview = actions.preview()
-        item = next(
-            action
-            for action in preview["actions"]
-            if action["id"] == "revoke_paired_device"
-        )
+        by_id = {action["id"]: action for action in preview["actions"]}
+        item = by_id["revoke_paired_device"]
         self.assertFalse(item["available"])
         self.assertIn("symbolic link", item["reason"])
+        rotate = by_id["rotate_hub_access_key"]
+        self.assertFalse(rotate["available"])
+        self.assertIn("symbolic link", rotate["reason"])
         with self.assertRaises(SecurityActionsError):
             actions.apply("revoke_paired_device", confirm=True, options={"all": True})
+        with self.assertRaises(SecurityActionsError):
+            actions.apply("rotate_hub_access_key", confirm=True)
         self.assertFalse((self.root / ".offgrid/command-center").exists())
         self.assertEqual(
             outside.read_text(encoding="utf-8"),
@@ -1090,15 +1575,27 @@ class SecurityActionsTests(unittest.TestCase):
         )
         preview = actions.preview()
         by_id = {item["id"]: item for item in preview["actions"]}
-        self.assertIn("termux_hub.sh --sign-out-all", by_id["rotate_hub_access_key"]["hint"])
+        rotate = by_id["rotate_hub_access_key"]
+        self.assertTrue(rotate["apply_supported"])
+        self.assertFalse(rotate["available"])
+        self.assertIn("No hub access state was found", rotate["reason"])
+        self.assertEqual(rotate["summary"], "No hub access to rotate.")
+        self.assertEqual(rotate["device_count"], 0)
+        self.assertEqual(rotate["pending_code_count"], 0)
         self.assertIn("firewall", by_id["firewall_guidance"]["summary"].lower())
         self.assertFalse(by_id["firewall_guidance"]["apply_supported"])
         with self.assertRaises(SecurityActionsError) as caught:
             actions.apply("firewall_guidance", confirm=True)
         self.assertIn("text only", str(caught.exception))
-        with self.assertRaises(SecurityActionsError) as caught:
-            actions.apply("rotate_hub_access_key", confirm=True)
-        self.assertIn("termux_hub.sh --sign-out-all", str(caught.exception))
+        with self.assertRaises(SecurityActionsError):
+            actions.apply("rotate_hub_access_key", confirm=False)
+        noop = actions.apply("rotate_hub_access_key", confirm=True)
+        self.assertTrue(noop["ok"])
+        self.assertFalse(noop["changed"])
+        self.assertFalse(noop["undoable"])
+        self.assertEqual(noop["devices_revoked"], 0)
+        self.assertEqual(noop["codes_cleared"], 0)
+        self.assertIn("nothing was changed", noop["detail"])
         self.assertFalse(actions.state_dir.exists())
         self.assertFalse(actions.audit_path.exists())
         self.assertFalse(actions.snapshots_dir.exists())
@@ -1144,15 +1641,18 @@ class SecurityActionsTests(unittest.TestCase):
         before = hub.read_bytes()
         actions = SecurityActions(self.root, clock=self.clock)
         preview = actions.preview()
-        item = next(
-            action
-            for action in preview["actions"]
-            if action["id"] == "revoke_paired_device"
-        )
+        by_id = {action["id"]: action for action in preview["actions"]}
+        item = by_id["revoke_paired_device"]
         self.assertFalse(item["available"])
         self.assertIn("could not be read", item["reason"])
+        rotate = by_id["rotate_hub_access_key"]
+        self.assertTrue(rotate["apply_supported"])
+        self.assertFalse(rotate["available"])
+        self.assertIn("could not be read", rotate["reason"])
         with self.assertRaises(SecurityActionsError):
             actions.apply("revoke_paired_device", confirm=True, options={"all": True})
+        with self.assertRaises(SecurityActionsError):
+            actions.apply("rotate_hub_access_key", confirm=True)
         self.assertEqual(hub.read_bytes(), before)
         self.assertFalse(actions.state_dir.exists())
         self.assertFalse(actions.audit_path.exists())

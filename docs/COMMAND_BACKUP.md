@@ -80,6 +80,7 @@ from offgrid.command_backup import (
     create_backup,
     inspect_backup,
     preview_restore,
+    restore_drill,
     restore_backup,
 )
 
@@ -97,11 +98,83 @@ result = restore_backup(backup, Path("D:/new-offgrid"), passphrase, replace=Fals
 
 `list_backup` is an alias for `inspect_backup`. `overwrite=True` lets
 `create_backup` replace an existing backup file. `library_dir` can be passed to
-`preview_restore` and `restore_backup` to choose a workspace-relative library
-folder.
+`preview_restore`, `restore_backup`, and `restore_drill` to choose a
+workspace-relative library folder.
 
-All functions raise `BackupError` with a short message on failure. Errors never
-include the passphrase.
+All functions except `restore_drill` raise `BackupError` with a short message on
+failure. Errors never include the passphrase. `restore_drill` returns a JSON-
+ready report with `ok=False` and failed checks instead of raising for a missing,
+damaged, or wrong-passphrase backup.
+
+## Restore drill
+
+A restore drill proves that a backup can be opened and restored. It is a
+practice run, not a real restore. Run it after you copy a backup to a USB stick
+or before you trust a backup for a move.
+
+```python
+report = restore_drill(backup, passphrase, workspace_root=Path("."))
+if report["ok"]:
+    print("restore drill passed")
+else:
+    print(report["errors"])
+```
+
+With the command:
+
+```console
+offgrid command-backup drill /media/USB/command.ogcb \
+  --workspace /path/to/workspace \
+  --passphrase-file /path/to/passphrase.txt \
+  --json
+```
+
+Add `--keep` to keep the temporary restored workspace for inspection. The
+command exits `1` when the drill fails and prints each failed check. In the
+Command Center, **Test restore** runs the same drill for the backup path and
+password in the Backup and move form. A failed drill returns HTTP `400` with
+`ok: false`, an error message, and the failed check list. It never changes the
+real workspace.
+
+`restore_drill` does these steps:
+
+1. opens the encrypted container with the passphrase and checks the
+authentication tag;
+2. checks the manifest, paths, sizes, and every stored file hash;
+3. creates a new temporary folder outside your real workspace;
+4. restores the backup into that temporary folder with `restore_backup`;
+5. walks the restored tree and checks every path, size, and SHA-256 against the
+manifest, and checks for missing, unexpected, link, or secret-like paths;
+6. removes the temporary folder before it returns.
+
+The report has these keys:
+
+- `ok`: true only when every check passed;
+- `archive`, `files`, `bytes`, `sections`, `schema`, `created_at`, and
+`manifest_digest`;
+- `checks`: a map of `decrypt`, `manifest`, `restore`, `hashes`, `no_secrets`,
+`no_unexpected`, and `cleanup`; each value has `ok` and `detail`;
+- `errors`: short failure strings, never the passphrase or file contents;
+- `kept` and `temp_dir`: `kept` is true only when the temporary workspace was
+kept with `keep=True`, and `temp_dir` is shown only then.
+
+Use `keep=True` to keep the temporary workspace for inspection. The caller must
+remove it after use. Pass `workspace_root` so the drill refuses to create its
+temporary folder inside the real workspace. Without `workspace_root`, the drill
+still writes only to a new folder under the system temporary directory.
+
+Limits:
+
+- A drill uses temporary disk space up to the restored size. The backup limits
+  still apply.
+- It checks this computer, this module, and this backup file. It does not prove
+  that another computer or editor will open the restored files.
+- It does not test the USB stick, a different passphrase, or encryption of the
+  disk. Copy the backup to a second place as well.
+- A failed cleanup leaves a temporary copy of the restored files. The report
+  names the folder in the `cleanup` detail and in `errors`; remove it yourself.
+- It never changes the real workspace, and it does not replace a real restore
+  check after you move to a new laptop.
 
 ## Locked workspace guard
 
@@ -110,7 +183,7 @@ If the workspace's Command Center private lock is locked,
 a clear error so encrypted private files are not copied or overwritten by
 surprise. Unlock the workspace in Command Center first. If you really need to
 run the command while files are encrypted, add `--allow-locked`. The read-only
-`inspect` and `preview` actions stay available.
+`inspect`, `preview`, and `drill` actions stay available.
 
 ## Move to another laptop
 

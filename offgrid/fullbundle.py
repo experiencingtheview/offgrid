@@ -18,10 +18,10 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import platform
 import re
 import shutil
 import stat
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -57,6 +57,7 @@ DOC_ASSETS = (
     "REAL_DEVICE_PROOF.md",
     "WALL_PHONE.md",
     "PHONE_RECOVERY.md",
+    "RUNTIME_UPDATE.md",
 )
 _CURRENT_STAGE = None
 
@@ -107,15 +108,33 @@ def write_python_tree_digest(target: Path, runtime: Path, *, platform: str) -> P
     return table
 
 
-def _flatten_python_runtime(source: Path, destination: Path) -> None:
-    """Dereference file links so the shipped digest matches exFAT-safe copies."""
+def _flatten_python_runtime(
+    source: Path,
+    destination: Path,
+    *,
+    prepare: Optional[Any] = None,
+    health_checker: Optional[Any] = None,
+) -> bool:
+    """Dereference file links so the shipped digest matches exFAT-safe copies.
+
+    ``prepare`` runs on the flattened candidate before the swap.  It returns
+    true when the candidate has its fingerprint and is ready for the health
+    check.  The previous tree stays in place until that check passes.
+    """
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(
         prefix="offgrid-flat-", dir=str(destination.parent)
     ) as temporary:
         flattened = Path(temporary) / destination.name
         shutil.copytree(source, flattened, symlinks=False)
-        _replace_tree(flattened, destination)
+        if prepare is not None and not bool(prepare(flattened)):
+            return False
+        _replace_tree(
+            flattened,
+            destination,
+            health_checker=health_checker,
+        )
+        return True
 
 
 MODELS: Dict[str, Dict[str, object]] = {
@@ -217,10 +236,7 @@ PYTHON_TRIPLES = {
 # helpers
 # --------------------------------------------------------------------------
 def platform_key() -> Tuple[str, str]:
-    system = platform.system().lower()
-    machine = platform.machine().lower()
-    os_name = {"linux": "linux", "darwin": "darwin", "windows": "windows"}.get(system, system)
-    arch = "arm64" if machine in ("arm64", "aarch64") else "x64"
+    os_name, _, arch = runtime_identity.host_platform_key().partition("-")
     return os_name, arch
 
 
@@ -517,32 +533,198 @@ def download(
         print(f"  downloaded: {destination.name}")
 
 
-def _replace_tree(source: Path, destination: Path) -> None:
-    """Move *source* into *destination*, restoring the previous tree on failure.
+def _remove_tree(path: Path) -> bool:
+    """Remove a runtime tree or link without following links; report success."""
+    path = Path(path)
+    if not path.exists() and not path.is_symlink():
+        return True
+    try:
+        if path.is_symlink() or path.is_file():
+            path.unlink()
+        else:
+            shutil.rmtree(path)
+    except OSError:
+        return False
+    return not path.exists() and not path.is_symlink()
 
-    Extraction happens in a staging directory.  Keeping one previous copy until
-    the staged tree is in place means an interrupted or disk-full extraction
-    does not leave a partially replaced runtime.
+
+def _verify_tree_candidate(root: Path) -> None:
+    """Check a staged runtime tree before it replaces a working tree."""
+    root = Path(root)
+    if root.is_symlink() or not root.is_dir():
+        raise FullBundleError(f"staged runtime is not a real folder: {root}")
+    try:
+        if not any(root.iterdir()):
+            raise FullBundleError(f"staged runtime folder is empty: {root}")
+    except OSError as exc:
+        raise FullBundleError(f"could not read staged runtime {root}: {exc}") from exc
+    fingerprint_path = root / RUNTIME_FINGERPRINT_NAME
+    if not fingerprint_path.exists():
+        return
+    if fingerprint_path.is_symlink() or not fingerprint_path.is_file():
+        raise FullBundleError("runtime fingerprint is not a regular file")
+    try:
+        payload = json.loads(fingerprint_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise FullBundleError(f"runtime fingerprint is not valid: {exc}") from exc
+    if not isinstance(payload, dict) or payload.get("schema") != RUNTIME_FINGERPRINT_SCHEMA:
+        raise FullBundleError("runtime fingerprint has an unsupported schema")
+    binary_sha = payload.get("binary_sha256")
+    if not isinstance(binary_sha, str) or not re.fullmatch(r"[0-9a-f]{64}", binary_sha):
+        raise FullBundleError("runtime fingerprint has no valid binary hash")
+    candidates = (
+        "llama-server.exe",
+        "llama-server",
+        "python.exe",
+        "bin/python3",
+        "bin/python",
+        "python3",
+    )
+    for name in candidates:
+        binary = root.joinpath(*name.split("/"))
+        if binary.is_file() and not binary.is_symlink():
+            try:
+                if sha256_file(binary) == binary_sha:
+                    return
+            except OSError:
+                continue
+    raise FullBundleError("staged runtime binary does not match its fingerprint")
+
+
+def _runtime_health_check(runtime_root: Path) -> bool:
+    """Run a short engine startup check before the new tree is committed."""
+    root = Path(runtime_root)
+    binary = None
+    for name in (
+        "llama-server.exe",
+        "llama-server",
+        "bin/python3",
+        "python.exe",
+        "python3",
+    ):
+        candidate = root.joinpath(*name.split("/"))
+        if candidate.is_file() and not candidate.is_symlink():
+            binary = candidate
+            break
+    if binary is None:
+        return False
+    kwargs: Dict[str, Any] = {
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "stdin": subprocess.DEVNULL,
+        "timeout": 15.0,
+        "check": False,
+    }
+    if os.name == "nt":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        completed = subprocess.run([str(binary), "--version"], **kwargs)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return False
+    return completed.returncode == 0
+
+
+def _replace_tree(
+    source: Path,
+    destination: Path,
+    *,
+    verifier: Optional[Any] = None,
+    health_checker: Optional[Any] = None,
+) -> None:
+    """Move *source* into *destination* after verification and health checks.
+
+    The previous tree stays at ``<destination>.old`` until the candidate is in
+    place, verified and (when requested) passes a short startup check.  A
+    failure restores the previous tree and never leaves neither tree.
     """
     source = Path(source)
     destination = Path(destination)
+    if destination.is_symlink():
+        raise FullBundleError("runtime destination must not be a symbolic link")
+    try:
+        if verifier is None:
+            _verify_tree_candidate(source)
+        else:
+            result = verifier(source)
+            if result is False:
+                raise FullBundleError("staged runtime failed verification")
+    except FullBundleError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - any verifier failure blocks the swap
+        raise FullBundleError(f"staged runtime failed verification: {exc}") from exc
     destination.parent.mkdir(parents=True, exist_ok=True)
     backup = destination.with_name(destination.name + ".old")
-    if backup.exists():
-        shutil.rmtree(backup, ignore_errors=True)
-    had_destination = destination.exists()
+    if backup.is_symlink():
+        raise FullBundleError("previous runtime backup must not be a symbolic link")
+    # Recover a previous interrupted swap instead of discarding the only tree.
+    if not destination.exists() and backup.is_dir():
+        try:
+            os.replace(backup, destination)
+        except OSError as exc:
+            raise FullBundleError(f"could not recover previous runtime: {exc}") from exc
+    if backup.exists() and not _remove_tree(backup):
+        raise FullBundleError(
+            f"previous runtime backup could not be cleaned up: {backup}"
+        )
+    had_destination = destination.is_dir() and not destination.is_symlink()
+    if destination.exists() and not had_destination:
+        raise FullBundleError(f"runtime destination is not a folder: {destination}")
     try:
         if had_destination:
             os.replace(destination, backup)
         os.replace(source, destination)
-    except OSError:
+    except OSError as exc:
+        restore_note = ""
         if had_destination and backup.exists() and not destination.exists():
             try:
                 os.replace(backup, destination)
-            except OSError:
-                pass
-        raise
-    shutil.rmtree(backup, ignore_errors=True)
+            except OSError as restore_exc:
+                restore_note = (
+                    f"; automatic restore failed: {restore_exc}; "
+                    f"previous runtime is at {backup}"
+                )
+        raise FullBundleError(
+            f"could not replace runtime folder {destination}: {exc}{restore_note}"
+        ) from exc
+    if health_checker is not None:
+        detail = ""
+        try:
+            healthy = bool(health_checker(destination))
+        except Exception as exc:  # noqa: BLE001 - any checker failure rolls back
+            healthy = False
+            detail = str(exc)
+        if not healthy:
+            failed = destination.with_name(destination.name + ".failed")
+            if destination.exists() or destination.is_symlink():
+                if failed.exists() or failed.is_symlink():
+                    _remove_tree(failed)
+                try:
+                    os.replace(destination, failed)
+                except OSError:
+                    _remove_tree(destination)
+            restored = False
+            restore_error = ""
+            if had_destination and backup.is_dir() and not backup.is_symlink():
+                try:
+                    os.replace(backup, destination)
+                    restored = True
+                except OSError as restore_exc:
+                    restore_error = str(restore_exc)
+            message = "the installed runtime failed its health check"
+            if detail:
+                message += ": " + detail[:200]
+            if had_destination:
+                if restored:
+                    message += "; the previous runtime was restored"
+                else:
+                    message += (
+                        "; automatic restore failed: "
+                        + restore_error
+                        + f"; previous runtime is at {backup}"
+                    )
+            raise FullBundleError(message)
+    if backup.exists() and not _remove_tree(backup):
+        print(f"  warning: previous runtime backup could not be removed: {backup}")
 
 
 def _kept_downloads_path(staged: Any) -> Path:
@@ -1556,7 +1738,14 @@ def _run_main(argv: Optional[List[str]] = None) -> int:
                     version=name or "bundle",
                     archive_sha256=expected,
                 )
-                _replace_tree(llama_tmp, llama_root)
+                # Pinned local test inputs are hash-verified fixtures and may
+                # not be runnable on this host; real downloads also get a
+                # short startup check before the previous engine is dropped.
+                _replace_tree(
+                    llama_tmp,
+                    llama_root,
+                    health_checker=None if llama_input is not None else _runtime_health_check,
+                )
                 plan.append("runtime/llama/      llama.cpp model server")
             else:
                 shutil.rmtree(llama_tmp, ignore_errors=True)
@@ -1588,25 +1777,42 @@ def _run_main(argv: Optional[List[str]] = None) -> int:
             # one tree form that is actually shipped.
             inner = python_tmp / "python"
             final = target / "runtime" / "python"
-            _flatten_python_runtime(
-                inner if inner.is_dir() else python_tmp, final
-            )
-            if python_tmp.exists():
-                shutil.rmtree(python_tmp, ignore_errors=True)
-            plan.append("runtime/python/     portable CPython, no install needed")
-            exe = final / ("python.exe" if os_name == "windows" else "bin/python3")
-            if exe.is_file():
+            platform_name = f"{os_name}-{arch}"
+            python_exe = "python.exe" if os_name == "windows" else "bin/python3"
+
+            def _prepare_python(candidate: Path) -> bool:
+                exe = candidate / python_exe
+                if not exe.is_file():
+                    return False
                 make_executable(exe)
                 write_runtime_fingerprint(
-                    final,
+                    candidate,
                     exe,
-                    platform=f"{os_name}-{arch}",
+                    platform=platform_name,
                     version=name or "portable-python",
                     archive_sha256=expected,
                 )
                 write_python_tree_digest(
-                    target, final, platform=f"{os_name}-{arch}"
+                    target, candidate, platform=platform_name
                 )
+                return True
+
+            prepared = _flatten_python_runtime(
+                inner if inner.is_dir() else python_tmp,
+                final,
+                prepare=_prepare_python,
+                health_checker=_runtime_health_check,
+            )
+            if python_tmp.exists():
+                shutil.rmtree(python_tmp, ignore_errors=True)
+            plan.append("runtime/python/     portable CPython, no install needed")
+            if not prepared:
+                print(
+                    "  portable python did not contain "
+                    + python_exe
+                    + "; system python3 will be used"
+                )
+                incomplete = True
         except Exception as exc:
             shutil.rmtree(target / "runtime" / "python-tmp", ignore_errors=True)
             print(f"  portable python download failed: {exc} (system python3 will be used)")

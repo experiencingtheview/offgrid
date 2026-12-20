@@ -105,6 +105,42 @@ class FollowupCliParserTests(unittest.TestCase):
             ["field-pack", "update", "pack.zip", "--source", "app", "--no-library"]
         )
         self.assertTrue(args.no_library)
+        args = cli.build_parser().parse_args(
+            [
+                "field-pack",
+                "sign",
+                "pack.zip",
+                "--key",
+                "field.key",
+                "--trust-key",
+                "KEY=" + "ab" * 32,
+                "--replace",
+            ]
+        )
+        self.assertEqual(args.action, "sign")
+        self.assertEqual(args.sign_key, "field.key")
+        self.assertEqual(args.trust_key, ["KEY=" + "ab" * 32])
+        self.assertTrue(args.replace)
+        args = cli.build_parser().parse_args(
+            [
+                "field-pack",
+                "update",
+                "pack.zip",
+                "--source",
+                "app",
+                "--sign-key",
+                "field.key",
+                "--allow-unsigned",
+                "--no-previous",
+                "--require-signature",
+            ]
+        )
+        self.assertEqual(args.sign_key, "field.key")
+        self.assertTrue(args.allow_unsigned)
+        self.assertTrue(args.no_previous)
+        self.assertTrue(args.require_signature)
+        args = cli.build_parser().parse_args(["field-pack", "rollback", "pack.zip"])
+        self.assertEqual(args.action, "rollback")
 
     def test_command_backup_has_no_passphrase_argument(self):
         parser = cli.build_parser()
@@ -136,6 +172,12 @@ class FollowupCliParserTests(unittest.TestCase):
             ["command-backup", "restore", "backup.ogcb", "--yes", "--allow-locked"]
         )
         self.assertTrue(args.allow_locked)
+        args = parser.parse_args(
+            ["command-backup", "drill", "backup.ogcb", "--keep"]
+        )
+        self.assertEqual(args.action, "drill")
+        self.assertTrue(args.keep)
+        self.assertFalse(args.yes)
 
     def test_library_manual_actions_and_flags(self):
         args = cli.build_parser().parse_args(
@@ -320,6 +362,90 @@ class FieldPackCliTests(unittest.TestCase):
         listed = json.loads(out)
         self.assertEqual(len(listed), 1)
         self.assertTrue(listed[0]["valid"])
+
+    def test_sign_verify_update_and_rollback_commands(self):
+        from offgrid import _ed25519, release
+
+        self._build()
+        seed = bytes(range(32))
+        public = _ed25519.public_key(seed)
+        key_id = release.key_id_for_public_key(public)
+        trust = key_id + "=" + public.hex()
+        key_file = self.root / "field-signing.key"
+        key_file.write_text(seed.hex() + "\n", encoding="ascii")
+        if os.name == "posix":
+            key_file.chmod(0o600)
+
+        code, out, err = _run(
+            [
+                "field-pack",
+                "sign",
+                str(self.pack),
+                "--key",
+                str(key_file),
+                "--trust-key",
+                trust,
+                "--json",
+            ]
+        )
+        self.assertEqual(code, 0, err)
+        signed = json.loads(out)
+        self.assertTrue(signed["signed"])
+        self.assertEqual(signed["signature_key_id"], key_id)
+
+        code, out, err = _run(
+            [
+                "field-pack",
+                "verify",
+                str(self.pack),
+                "--require-signature",
+                "--trust-key",
+                trust,
+                "--json",
+            ]
+        )
+        self.assertEqual(code, 0, err)
+        verified = json.loads(out)
+        self.assertTrue(verified["signature_verified"])
+
+        code, out, err = _run(
+            [
+                "field-pack",
+                "update",
+                str(self.pack),
+                "--source",
+                str(self.app),
+                "--version",
+                "field-test-2",
+                "--no-runtime",
+                "--no-models",
+                "--sign-key",
+                str(key_file),
+                "--trust-key",
+                trust,
+                "--json",
+            ]
+        )
+        self.assertEqual(code, 0, err)
+        updated = json.loads(out)
+        self.assertTrue(updated["signed"])
+        self.assertTrue(updated["previous"])
+
+        code, out, err = _run(
+            [
+                "field-pack",
+                "rollback",
+                str(self.pack),
+                "--require-signature",
+                "--trust-key",
+                trust,
+                "--json",
+            ]
+        )
+        self.assertEqual(code, 0, err)
+        rolled = json.loads(out)
+        self.assertEqual(rolled["version"], "field-test-1")
+        self.assertTrue(rolled["signature_verified"])
 
     def test_install_with_yes_preserves_state_and_writes_files(self):
         self._build()
@@ -866,6 +992,66 @@ class CommandBackupCliTests(unittest.TestCase):
         )
         self.assertEqual(code, 0, err)
         self.assertTrue((target / "offgrid-library" / "notes" / "water.md").is_file())
+
+    def test_drill_uses_keep_workspace_and_exits_one_on_failure(self):
+        report = {
+            "ok": True,
+            "files": 2,
+            "bytes": 20,
+            "checks": {"cleanup": {"ok": True, "detail": "Temporary workspace removed."}},
+            "kept": False,
+            "errors": [],
+        }
+        with mock.patch(
+            "offgrid.command_backup.restore_drill", return_value=report
+        ) as drill:
+            code, out, err = _run(
+                [
+                    "command-backup",
+                    "drill",
+                    str(self.backup),
+                    "--workspace",
+                    str(self.workspace),
+                    "--passphrase-file",
+                    str(self.passfile),
+                    "--keep",
+                    "--json",
+                ]
+            )
+        self.assertEqual(code, 0, err)
+        payload = json.loads(out)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["files"], 2)
+        args = drill.call_args.args
+        self.assertEqual(args[0], self.backup)
+        self.assertEqual(args[1], self.passphrase)
+        self.assertTrue(drill.call_args.kwargs["keep"])
+        self.assertEqual(drill.call_args.kwargs["workspace_root"], self.workspace)
+
+        failed = {
+            "ok": False,
+            "files": 2,
+            "bytes": 20,
+            "checks": {"hashes": {"ok": False, "detail": "SHA-256 mismatch"}},
+            "errors": ["SHA-256 mismatch"],
+            "kept": False,
+        }
+        with mock.patch("offgrid.command_backup.restore_drill", return_value=failed):
+            code, out, _err = _run(
+                [
+                    "command-backup",
+                    "drill",
+                    str(self.backup),
+                    "--workspace",
+                    str(self.workspace),
+                    "--passphrase-file",
+                    str(self.passfile),
+                    "--json",
+                ]
+            )
+        self.assertEqual(code, 1)
+        self.assertFalse(json.loads(out)["ok"])
+        self.assertIn("SHA-256 mismatch", out)
 
     def test_preview_passes_replace_and_shows_conflicts(self):
         plan = {

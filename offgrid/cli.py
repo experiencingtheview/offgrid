@@ -54,8 +54,9 @@ OffGrid - a free, offline, multi-agent coding team on your own machine.
   offgrid studio                                    the team in one local browser app
   offgrid command                                   local control terminal: limits, learning, hub, security, drones, library, coding
   offgrid model-proof [--model KEY] [--allow-download] [--json]  prove the embedded model works and save a fit card
-  offgrid field-pack [build|verify|describe|list|install|update]  build, check, update or install a USB field pack
-  offgrid command-backup [create|inspect|preview|restore]  encrypted Command Center backup and restore
+  offgrid field-pack [build|verify|describe|list|install|update|sign|rollback]  build, sign, update, roll back or install a USB field pack
+  offgrid command-backup [create|inspect|preview|restore|drill]  encrypted Command Center backup, restore and restore drill
+  offgrid runtime [status|check|rollback|install]  inspect, check, replace or roll back a private runtime
   offgrid safety-eval [--json] [--endpoint URL]     safety and hidden-instruction checks
   offgrid memory [list|search|insights|add|forget|review|reject|forgive|rejected] what it remembers
   offgrid library [list|search|verify|index|import|manuals|manual-search|manual-read|manual-remove]  offline library and local manuals
@@ -656,11 +657,20 @@ def build_parser() -> argparse.ArgumentParser:
 
     field_pack = subparsers.add_parser(
         "field-pack",
-        help="build, verify, describe, list, install or update an offline USB field pack",
+        help="build, verify, sign, update, roll back or install an offline USB field pack",
     )
     field_pack.add_argument(
         "action",
-        choices=["build", "verify", "describe", "list", "install", "update"],
+        choices=[
+            "build",
+            "verify",
+            "describe",
+            "list",
+            "install",
+            "update",
+            "sign",
+            "rollback",
+        ],
         help="field pack action",
     )
     field_pack.add_argument(
@@ -758,6 +768,41 @@ def build_parser() -> argparse.ArgumentParser:
         "--yes", action="store_true", help="install: do not ask before installing"
     )
     field_pack.add_argument(
+        "--sign-key",
+        "--key",
+        dest="sign_key",
+        default="",
+        metavar="PATH",
+        help="build/update/sign: Ed25519 signing key file (--key is an alias)",
+    )
+    field_pack.add_argument(
+        "--trust-key",
+        action="append",
+        default=[],
+        metavar="KEY_ID=PUBLIC_KEY_HEX",
+        help="verify/describe/update/sign/rollback: add a trusted public key (repeatable)",
+    )
+    field_pack.add_argument(
+        "--require-signature",
+        action="store_true",
+        help="verify/describe/update/rollback: refuse a pack without a valid signature",
+    )
+    field_pack.add_argument(
+        "--allow-unsigned",
+        action="store_true",
+        help="update: drop the signature when no signing key is given",
+    )
+    field_pack.add_argument(
+        "--no-previous",
+        action="store_true",
+        help="update: do not keep the previous generation for rollback",
+    )
+    field_pack.add_argument(
+        "--replace",
+        action="store_true",
+        help="sign: replace an existing signature",
+    )
+    field_pack.add_argument(
         "--allow-locked",
         action="store_true",
         help="build/install/update: allow reading or changing private files while the Command Center lock is locked",
@@ -769,11 +814,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     command_backup = subparsers.add_parser(
         "command-backup",
-        help="create, inspect, preview or restore an encrypted Command Center backup",
+        help="create, inspect, preview, restore or drill an encrypted Command Center backup",
     )
     command_backup.add_argument(
         "action",
-        choices=["create", "inspect", "preview", "restore"],
+        choices=["create", "inspect", "preview", "restore", "drill"],
         help="backup action",
     )
     command_backup.add_argument("path", nargs="?", default="", help="backup file path")
@@ -807,6 +852,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="preview/restore: allow replacing existing files",
     )
     command_backup.add_argument(
+        "--keep",
+        action="store_true",
+        help="drill: keep the temporary restored workspace for inspection",
+    )
+    command_backup.add_argument(
         "--yes",
         action="store_true",
         help="restore: confirm the restore without a prompt",
@@ -817,6 +867,58 @@ def build_parser() -> argparse.ArgumentParser:
         help="create/restore: allow reading or changing private files while the Command Center lock is locked",
     )
     command_backup.add_argument("--json", action="store_true", help="machine-readable output")
+
+    runtime = subparsers.add_parser(
+        "runtime",
+        help="inspect, check, replace or roll back the private Python or llama.cpp runtime",
+    )
+    runtime.add_argument(
+        "action",
+        nargs="?",
+        default="status",
+        choices=["status", "check", "rollback", "install"],
+        help="runtime action (default: status)",
+    )
+    runtime.add_argument(
+        "kind",
+        nargs="?",
+        default="",
+        help="runtime kind: python or llama",
+    )
+    runtime.add_argument(
+        "candidate",
+        nargs="?",
+        default="",
+        help="check/install: candidate runtime folder",
+    )
+    runtime.add_argument(
+        "--root",
+        default="",
+        metavar="DIR",
+        help="OffGrid app folder (default: find this app or the workspace)",
+    )
+    runtime.add_argument(
+        "--workspace",
+        default=".",
+        metavar="DIR",
+        help="workspace folder used to find the app (default: .)",
+    )
+    runtime.add_argument(
+        "--allow-downgrade",
+        action="store_true",
+        help="check/install: allow a candidate older than the current runtime",
+    )
+    runtime.add_argument(
+        "--allow-prerelease",
+        action="store_true",
+        help="check/install: allow a prerelease candidate",
+    )
+    runtime.add_argument(
+        "--apply",
+        action="store_true",
+        help="install: replace the runtime after the checks pass (default: dry run)",
+    )
+    runtime.add_argument("--json", action="store_true", help="machine-readable output")
 
     safety_eval = subparsers.add_parser(
         "safety-eval",
@@ -7213,6 +7315,28 @@ def _locked_cli_refusal(
     )
 
 
+def _parse_field_pack_trust_keys(raw_values: Any) -> Optional[Dict[str, str]]:
+    values = list(raw_values or [])
+    if not values:
+        return None
+    keys: Dict[str, str] = {}
+    for raw in values:
+        text = str(raw or "").strip()
+        if "=" not in text:
+            raise ValueError(
+                "--trust-key must look like KEY_ID=PUBLIC_KEY_HEX"
+            )
+        key_id, public_key = text.split("=", 1)
+        key_id = key_id.strip()
+        public_key = public_key.strip()
+        if not key_id or not public_key:
+            raise ValueError(
+                "--trust-key must look like KEY_ID=PUBLIC_KEY_HEX"
+            )
+        keys[key_id] = public_key
+    return keys or None
+
+
 def cmd_field_pack(args: argparse.Namespace) -> int:
     from .field_pack import (
         KEEP_UNCHANGED,
@@ -7221,6 +7345,8 @@ def cmd_field_pack(args: argparse.Namespace) -> int:
         describe_pack,
         install_pack,
         list_packs,
+        rollback_pack,
+        sign_pack,
         update_pack,
         verify_pack,
     )
@@ -7231,6 +7357,17 @@ def cmd_field_pack(args: argparse.Namespace) -> int:
     workspace_arg = str(getattr(args, "workspace", "") or "").strip()
     workspace_path = Path(workspace_arg).expanduser() if workspace_arg else None
     platform_value = str(getattr(args, "platform", "") or "").strip() or None
+    try:
+        trusted_keys = _parse_field_pack_trust_keys(
+            getattr(args, "trust_key", [])
+        )
+    except ValueError as exc:
+        return _followup_error(str(exc), as_json, 2)
+    signing_key = str(getattr(args, "sign_key", "") or "").strip() or None
+    require_signature = bool(getattr(args, "require_signature", False))
+    allow_unsigned = bool(getattr(args, "allow_unsigned", False))
+    keep_previous = not bool(getattr(args, "no_previous", False))
+    replace_signature = bool(getattr(args, "replace", False))
 
     if action == "build":
         if not raw_path:
@@ -7282,6 +7419,7 @@ def cmd_field_pack(args: argparse.Namespace) -> int:
                 library_files=library_files or None,
                 include_readme=not getattr(args, "no_readme", False),
                 force=bool(getattr(args, "force", False)),
+                signing_key=signing_key,
             )
         except (FieldPackError, OSError, ValueError) as exc:
             return _followup_error(str(exc), as_json, 1)
@@ -7358,6 +7496,11 @@ def cmd_field_pack(args: argparse.Namespace) -> int:
                 library_files=library_arg,
                 include_readme=not getattr(args, "no_readme", False),
                 dry_run=dry_run,
+                trusted_keys=trusted_keys,
+                require_signature=require_signature,
+                signing_key=signing_key,
+                allow_unsigned=allow_unsigned,
+                keep_previous=keep_previous,
             )
         except (FieldPackError, OSError, ValueError) as exc:
             return _followup_error(str(exc), as_json, 1)
@@ -7394,8 +7537,62 @@ def cmd_field_pack(args: argparse.Namespace) -> int:
         return _followup_error(f"usage: offgrid field-pack {action} PATH", as_json, 2)
 
     try:
+        if action == "sign":
+            if not signing_key:
+                return _followup_error(
+                    "sign needs --key PATH or --sign-key PATH", as_json, 2
+                )
+            report = sign_pack(
+                Path(raw_path).expanduser(),
+                signing_key,
+                trusted_keys=trusted_keys,
+                replace=replace_signature,
+            )
+            if as_json:
+                print(
+                    json.dumps(
+                        report.as_dict(),
+                        ensure_ascii=False,
+                        indent=2,
+                        sort_keys=True,
+                    )
+                )
+            else:
+                print(
+                    f"signed field pack: {report.path} · key {report.signature_key_id}"
+                )
+            return 0
+        if action == "rollback":
+            result = rollback_pack(
+                Path(raw_path).expanduser(),
+                trusted_keys=trusted_keys,
+                require_signature=require_signature,
+            )
+            if as_json:
+                print(
+                    json.dumps(
+                        result.as_dict(),
+                        ensure_ascii=False,
+                        indent=2,
+                        sort_keys=True,
+                    )
+                )
+            else:
+                print(
+                    f"rolled back field pack: {result.pack} · "
+                    f"version {result.version} · platform {result.platform}"
+                )
+                print(f"  restored from: {result.restored_from}")
+                if result.failed_copy:
+                    print(f"  failed copy kept at: {result.failed_copy}")
+            return 0
         if action == "verify":
-            report = verify_pack(Path(raw_path).expanduser(), platform=platform_value)
+            report = verify_pack(
+                Path(raw_path).expanduser(),
+                platform=platform_value,
+                trusted_keys=trusted_keys,
+                require_signature=require_signature,
+            )
             if as_json:
                 print(json.dumps(report.as_dict(), ensure_ascii=False, indent=2, sort_keys=True))
             else:
@@ -7403,10 +7600,18 @@ def cmd_field_pack(args: argparse.Namespace) -> int:
                     f"field pack OK: {report.version} · platform {report.platform} · "
                     f"{report.files} file(s) · {report.bytes} bytes"
                 )
+                if report.signed:
+                    print(
+                        f"  signature: verified with key {report.signature_key_id}"
+                    )
             return 0
         if action == "describe":
             description = describe_pack(
-                Path(raw_path).expanduser(), verify=True, platform=platform_value
+                Path(raw_path).expanduser(),
+                verify=True,
+                platform=platform_value,
+                trusted_keys=trusted_keys,
+                require_signature=require_signature,
             )
             if as_json:
                 print(json.dumps(description, ensure_ascii=False, indent=2, sort_keys=True))
@@ -7548,6 +7753,7 @@ def cmd_command_backup(args: argparse.Namespace) -> int:
         inspect_backup,
         preview_restore,
         restore_backup,
+        restore_drill,
     )
 
     action = str(getattr(args, "action", "") or "").lower()
@@ -7617,6 +7823,47 @@ def cmd_command_backup(args: argparse.Namespace) -> int:
                         + ", ".join(f"{name}={count}" for name, count in sorted(sections.items()))
                     )
             return 0
+        if action == "drill":
+            report = restore_drill(
+                backup_path,
+                passphrase,
+                keep=bool(getattr(args, "keep", False)),
+                workspace_root=workspace_path,
+            )
+            if as_json:
+                print(
+                    json.dumps(
+                        report,
+                        ensure_ascii=False,
+                        indent=2,
+                        sort_keys=True,
+                    )
+                )
+            else:
+                if report.get("ok"):
+                    print(f"restore drill passed: {backup_path}")
+                else:
+                    print(f"restore drill failed: {backup_path}")
+                print(
+                    f"  files: {report.get('files', 0)} · "
+                    f"bytes: {report.get('bytes', 0)}"
+                )
+                checks = report.get("checks") or {}
+                for name, check in checks.items():
+                    if not (isinstance(check, dict) and check.get("ok")):
+                        detail = (
+                            check.get("detail")
+                            if isinstance(check, dict)
+                            else check
+                        )
+                        print(f"  failed {name}: {detail}")
+                if report.get("kept") and report.get("temp_dir"):
+                    print(
+                        "  temporary copy kept at: "
+                        + str(report.get("temp_dir"))
+                        + " (remove it after inspection)"
+                    )
+            return 0 if report.get("ok") else 1
         if action == "preview":
             plan = preview_restore(
                 backup_path,
@@ -7664,6 +7911,215 @@ def cmd_command_backup(args: argparse.Namespace) -> int:
     return _followup_error(f"unknown backup action: {action}", as_json, 2)
 
 
+def _runtime_cli_server_busy(workspace: Path) -> bool:
+    """Return true when a local Studio, Control Center or model server answers."""
+    from urllib.parse import urlsplit
+
+    from .config import load_config
+    from .easy import _probe
+
+    endpoints: List[str] = []
+    try:
+        endpoints.extend(load_config(workspace).resolved_endpoints())
+    except Exception:  # noqa: BLE001 - a broken config must not hide a server
+        pass
+    endpoints.extend(
+        [
+            "http://127.0.0.1:8080/v1",
+            "http://127.0.0.1:8089/v1",
+            "http://127.0.0.1:8090/v1",
+            "http://127.0.0.1:8091/v1",
+            "http://127.0.0.1:8092/v1",
+        ]
+    )
+    seen = set()
+    for endpoint in endpoints:
+        if endpoint in seen:
+            continue
+        seen.add(endpoint)
+        try:
+            host = (urlsplit(endpoint).hostname or "").lower()
+        except ValueError:
+            continue
+        if host not in ("127.0.0.1", "localhost", "::1"):
+            continue
+        if _probe(endpoint, timeout=0.5)[0]:
+            return True
+    for port in (8098, 8099):
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=0.2):
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def cmd_runtime(args: argparse.Namespace) -> int:
+    from . import runtime_update
+
+    as_json = bool(getattr(args, "json", False))
+    action = str(getattr(args, "action", "status") or "status").lower()
+    kind = str(getattr(args, "kind", "") or "").strip().lower()
+    candidate_arg = str(getattr(args, "candidate", "") or "").strip()
+    root_arg = str(getattr(args, "root", "") or "").strip()
+    workspace_path = Path(str(getattr(args, "workspace", ".") or ".")).expanduser()
+    if not workspace_path.is_dir():
+        return _followup_error(
+            f"workspace does not exist: {workspace_path}", as_json, 2
+        )
+    root = Path(root_arg).expanduser() if root_arg else None
+    if kind and kind not in runtime_update.KINDS:
+        return _followup_error(
+            "runtime kind must be 'python' or 'llama'", as_json, 2
+        )
+    if action in ("check", "install") and (not kind or not candidate_arg):
+        return _followup_error(
+            f"usage: offgrid runtime {action} KIND CANDIDATE [--root DIR]",
+            as_json,
+            2,
+        )
+    if action == "rollback" and not kind:
+        return _followup_error(
+            "usage: offgrid runtime rollback KIND [--root DIR]", as_json, 2
+        )
+    candidate = Path(candidate_arg).expanduser() if candidate_arg else None
+    try:
+        if action == "status":
+            report = runtime_update.runtime_status(
+                root, workspace=workspace_path, kind=kind or None
+            )
+            if as_json:
+                print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True))
+            else:
+                print(f"runtime status: {report['root']}")
+                print(f"  platform: {report['platform']}")
+                print(f"  identity: {report.get('identity_id') or '(incomplete)'}")
+                for name, row in report["runtimes"].items():
+                    current = row.get("current") or {}
+                    print(f"  {name}: {current.get('summary') or 'unknown'}")
+                    previous = row.get("previous")
+                    if previous:
+                        state = (
+                            "rollback available"
+                            if row.get("rollback_available")
+                            else "rollback unavailable"
+                        )
+                        print(
+                            f"    previous: {previous.get('summary') or 'unknown'} "
+                            f"({state})"
+                        )
+                    failed = row.get("failed")
+                    if failed:
+                        print(f"    failed copy: {failed.get('summary') or 'unknown'}")
+                transaction = report.get("transaction") or {}
+                if transaction.get("journal_present"):
+                    print(
+                        "  warning: unresolved install transaction: "
+                        + str(
+                            transaction.get("status")
+                            or transaction.get("error")
+                            or "journal present"
+                        )
+                    )
+                pending_swaps = report.get("pending_swaps") or []
+                if pending_swaps:
+                    print(
+                        "  warning: interrupted runtime update pending recovery: "
+                        + ", ".join(pending_swaps)
+                    )
+            problem = bool(
+                (report.get("transaction") or {}).get("journal_present")
+                or (report.get("pending_swaps") or [])
+            )
+            for row in report["runtimes"].values():
+                current = row.get("current") or {}
+                if current.get("present") and not current.get("verified"):
+                    problem = True
+            return 1 if problem else 0
+        if action in ("check", "install"):
+            assert candidate is not None
+            plan = runtime_update.plan_runtime_update(
+                root,
+                kind,
+                candidate,
+                workspace=workspace_path,
+                allow_downgrade=bool(getattr(args, "allow_downgrade", False)),
+                allow_prerelease=bool(getattr(args, "allow_prerelease", False)),
+                server_checker=lambda _root: _runtime_cli_server_busy(workspace_path),
+            )
+            if action == "check" or not bool(getattr(args, "apply", False)):
+                if as_json:
+                    print(
+                        json.dumps(
+                            plan, ensure_ascii=False, indent=2, sort_keys=True
+                        )
+                    )
+                else:
+                    print(f"runtime {action}: {plan.get('decision')} for {kind}")
+                    print(f"  candidate: {plan.get('candidate')}")
+                    print(f"  {plan.get('reasons_summary')}")
+                    if action == "install" and plan.get("allowed") and not plan.get("noop"):
+                        print("  dry run: pass --apply to replace the runtime")
+                return 0 if plan.get("allowed") else 1
+            result = runtime_update.install_runtime_tree(
+                root,
+                kind,
+                candidate,
+                workspace=workspace_path,
+                allow_downgrade=bool(getattr(args, "allow_downgrade", False)),
+                allow_prerelease=bool(getattr(args, "allow_prerelease", False)),
+                server_checker=lambda _root: _runtime_cli_server_busy(workspace_path),
+            )
+            if as_json:
+                print(
+                    json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True)
+                )
+            elif result.get("noop"):
+                current = result.get("current") or {}
+                print(
+                    f"runtime install: {kind} is already "
+                    f"{current.get('summary') or 'installed'}"
+                )
+            else:
+                print(
+                    f"runtime install: {kind} {result.get('current_version') or ''} "
+                    f"installed (previous: {result.get('previous_version') or 'none'})"
+                )
+                if result.get("cleanup_warning"):
+                    print("  warning: " + str(result["cleanup_warning"]))
+            return 0
+        assert kind
+        result = runtime_update.rollback_runtime(
+            root,
+            kind,
+            workspace=workspace_path,
+            server_checker=lambda _root: _runtime_cli_server_busy(workspace_path),
+        )
+        if as_json:
+            print(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True))
+        else:
+            print(
+                f"runtime rollback: {kind} "
+                f"{result.get('restored_version') or ''} restored"
+            )
+            if result.get("failed_copy"):
+                print(f"  failed copy kept: {result['failed_copy']}")
+        return 0
+    except runtime_update.RuntimeUpdateError as exc:
+        if as_json:
+            payload: Dict[str, Any] = {
+                "ok": False,
+                "error": str(exc),
+                "code": exc.code,
+            }
+            if exc.report:
+                payload["report"] = exc.report
+            print(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True))
+        else:
+            print(f"OffGrid: {exc}", file=sys.stderr)
+        return 1
+
+
 def cmd_safety_eval(args: argparse.Namespace) -> int:
     from . import safety_suite
 
@@ -7700,6 +8156,7 @@ COMMANDS = {
     "model-proof": cmd_model_proof,
     "field-pack": cmd_field_pack,
     "command-backup": cmd_command_backup,
+    "runtime": cmd_runtime,
     "safety-eval": cmd_safety_eval,
     "config": cmd_config,
     "memory": cmd_memory,

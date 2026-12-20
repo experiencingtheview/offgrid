@@ -20,6 +20,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import platform
 import re
 import stat
 import uuid
@@ -42,6 +43,22 @@ CREATED_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 EXCLUDED_NAMES = {FINGERPRINT_NAME}
 EXCLUDED_DIRECTORIES = {"__pycache__"}
 EXCLUDED_SUFFIXES = (".pyc", ".pyo")
+
+
+def host_platform_key() -> str:
+    """Return the single platform key used for runtime identity checks."""
+    system = platform.system().lower()
+    machine = platform.machine().lower()
+    os_name = {"linux": "linux", "darwin": "darwin", "windows": "windows"}.get(
+        system, system
+    )
+    if machine in ("arm64", "aarch64"):
+        arch = "arm64"
+    elif machine in ("x86_64", "amd64", "x64"):
+        arch = "x64"
+    else:
+        arch = machine
+    return f"{os_name}-{arch}"
 
 
 class IdentityError(ValueError):

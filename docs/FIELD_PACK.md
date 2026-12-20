@@ -52,7 +52,17 @@ smaller pack. The output can be a `.zip` file or a folder. An existing output
 needs `--force` (or `force=True`).
 
 `build_pack` returns a `PackBuildResult` with `output`, `manifest`, `files`,
-`bytes`, and `zip`.
+`bytes`, `zip`, `signed`, and `signature_key_id`.
+
+Pass `signing_key=` (a 32-byte Ed25519 seed or a key file path) to build a
+signed pack. The key file holds exactly 64 hexadecimal characters; on POSIX it
+must not be readable by other users (`chmod 600`). With the command:
+
+```console
+offgrid field-pack build /media/USB/offgrid-field-pack.zip \
+  --source /path/to/offgrid-app \
+  --sign-key /path/to/field-signing.key
+```
 
 ### Manifest
 
@@ -90,10 +100,77 @@ Verification checks every file's size and SHA-256 and rejects:
 - a missing file or an extra file;
 - a symlink or special file in a zip or folder pack;
 - unsafe names or traversal paths;
-- a manifest with wrong totals or unknown fields.
+- a manifest with wrong totals or unknown fields;
+- a signature that is present but invalid, does not match the manifest, or
+  names a key that is not trusted.
 
 `verify_pack(path, platform=...)` also refuses a pack made for another
 platform. The default does not add a platform check.
+
+Each `PackReport` and `describe_pack` result includes `signed`,
+`signature_key_id`, `signature_verified`, and `signature_error`. An unsigned
+pack stays valid by default. Pass `require_signature=True` (or
+`--require-signature`) to refuse unsigned packs. A signature must always be
+valid and trusted when it is present; it is never silently ignored.
+
+## Sign and verify a pack
+
+Signing uses the existing Ed25519 code and the pinned public keys in
+`offgrid/release_keys.py`. No key is fetched from the network. The signature is
+a detached file named `field-pack.json.sig` in a folder pack or inside a zip
+pack. It is not listed in the manifest file list. It records the schema,
+algorithm, key ID, manifest SHA-256, and signature value, and it signs the
+exact canonical bytes of `field-pack.json` with a field-pack domain prefix.
+
+By default, the pinned OffGrid release keys are trusted. To trust a local
+key, pass a mapping of key ID to public key with `trusted_keys=`. The mapping
+adds or overrides entries and never removes the pinned keys. For the command,
+repeat `--trust-key KEY_ID=PUBLIC_KEY_HEX`; the public key is 64 hexadecimal
+characters. Keep the private seed out of the pack, the repository, and chat.
+
+```python
+from offgrid.field_pack import sign_pack, verify_pack, verify_pack_signature
+
+# Public key derived from an ephemeral test seed; use your own key.
+local_key_id = "ed25519-..."
+local_public_key = "..."
+trusted = {local_key_id: local_public_key}
+
+sign_pack(
+    "/media/USB/offgrid-field-pack.zip",
+    "/path/to/field-signing.key",       # 32-byte seed or 0600 key file
+    trusted_keys=trusted,
+    replace=False,
+)
+report = verify_pack(
+    "/media/USB/offgrid-field-pack.zip",
+    trusted_keys=trusted,
+    require_signature=True,
+)
+print(report.signed, report.signature_key_id, report.signature_verified)
+print(verify_pack_signature("/media/USB/offgrid-field-pack.zip", trusted_keys=trusted))
+```
+
+`sign_pack` verifies the whole pack before writing the signature. It refuses a
+pack that is already signed unless `replace=True` is given. It also refuses a
+manifest that is not canonical JSON; rebuild or update the pack first.
+`sign_pack` accepts the seed bytes or a key file path, and
+`key_id_for_signing_key` returns the matching key ID.
+
+```console
+offgrid field-pack sign /media/USB/offgrid-field-pack.zip \
+  --key /path/to/field-signing.key \
+  --trust-key KEY_ID=PUBLIC_KEY_HEX
+
+offgrid field-pack verify /media/USB/offgrid-field-pack.zip \
+  --require-signature \
+  --trust-key KEY_ID=PUBLIC_KEY_HEX
+```
+
+A signature proves that the manifest was signed by a trusted key. It does not
+prove that the pack is safe to run or that the signing key was kept secret. An
+unsigned pack still proves only that its files match the manifest written by
+its builder, not who built it.
 
 ## Install a pack
 
@@ -111,8 +188,12 @@ print(report.as_dict())
 ```console
 offgrid field-pack install /media/USB/offgrid-field-pack.zip \
   --app /path/to/target/offgrid-app \
-  --workspace /path/to/target/workspace
+  --workspace /path/to/target/workspace \
+  --require-signature
 ```
+
+Pass `trusted_keys=` or `--trust-key` to install a pack signed by a local key
+that is not in the pinned release key list.
 
 The installer:
 
@@ -190,6 +271,11 @@ it cannot be combined with `--library`.
 - `--no-runtime` keeps the existing engine files, and `--no-readme` keeps the
 existing `README.txt`. With `--no-runtime` and no model selection, `--source`
 can be an empty folder.
+- `--sign-key PATH` re-signs the new manifest with that key. A signed pack is
+refused when its manifest changes and no signing key is given, unless
+`--allow-unsigned` is passed to drop the signature.
+- `--no-previous` does not keep the previous generation after a successful
+update. By default one previous generation is kept for rollback.
 - `--dry-run` verifies the old pack and reports changed, reused, and removed
 files without writing anything. `--json` prints the same counts and file path
 lists as JSON.
@@ -209,6 +295,39 @@ and then atomically replaced. Reused files are still listed in the new manifest
 and checked by the final verify.
 
 An update lock beside the pack stops two updates from writing it at once.
+
+### Previous generation and rollback
+
+After a successful update, the previous pack is kept beside the current pack as
+`.<pack-name>.field-pack-previous` (a folder for folder packs, a file for zip
+packs). Only one previous generation is kept: a later update replaces it.
+`keep_previous=True` is the default; pass `keep_previous=False` or
+`--no-previous` to remove it. Folder packs store only the changed or removed
+old files, the old manifest, the old signature when present, and a small
+journal in the previous folder. Zip packs keep the whole old archive, so budget
+disk space for one extra zip. A folder pack's previous copy uses the same
+unchanged files still in the pack, so it does not copy large models again.
+
+```console
+offgrid field-pack update /media/USB/offgrid-field-pack.zip \
+  --source /path/to/new-offgrid-app \
+  --sign-key /path/to/field-signing.key
+
+offgrid field-pack rollback /media/USB/offgrid-field-pack.zip
+```
+
+`rollback_pack(pack_path, trusted_keys=..., require_signature=...)` checks the
+previous pack before it changes anything. It verifies every old file's size
+and SHA-256, the old manifest, and the old signature when the previous pack was
+signed. It refuses a missing, damaged, or untrusted previous generation and
+leaves the current pack unchanged. When the checks pass, it restores the pack
+and keeps the failed current pack beside the pack as
+`.<pack-name>.field-pack-failed` for diagnosis. Signed rollback restores the
+previous manifest and signature bytes exactly. A successful rollback removes
+the previous generation; the failed copy stays until the next rollback
+replaces it. If a process stops partway through an update or rollback, the
+next update or rollback recovers the pack state before it starts. A dry-run
+update still reports an interrupted folder update without writing.
 
 From Python:
 
@@ -231,7 +350,10 @@ the selection, `models=None` to include every `.gguf` from the source, or an
 empty list to remove that kind. `include_runtime=False` and
 `include_readme=False` keep the old engine and README. `update_pack` returns a
 `PackUpdateResult` with `changed`, `reused`, and `removed` pack paths plus
-`bytes_written` and `bytes_reused`.
+`bytes_written`, `bytes_reused`, `signed`, `signature_key_id`, and `previous`
+(the retained previous path when one was kept). `rollback_pack` returns a
+`PackRollbackResult` with the restored manifest, `restored_from`,
+`failed_copy`, and signature status.
 
 Update only changes the pack contents. It does not update the OffGrid Python
 code or built-in lessons on a target computer. Large zip packs still take
@@ -240,12 +362,20 @@ are copied without recompression.
 
 ## Limits
 
-- A pack is not signed by the OffGrid release key. Its manifest proves the
-  files match what the builder wrote; keep the USB stick under your control if
-  that matters.
+- Signing is optional. Without a signature, the manifest proves only that the
+  files match what the builder wrote, not who built them. A pack built here is
+  unsigned unless you pass a signing key. A local signing key is not trusted
+  until you pass its key ID and public key; only the pinned release keys are
+  trusted by default. Keep the USB stick under your control if that matters.
+- Signing does not protect against a lost signing key or a compromised build
+  machine. Verify the key ID and keep the private seed offline (`chmod 600`).
+- Rollback keeps one previous generation and one failed copy, so it needs disk
+  space for them. A folder pack keeps only changed and removed old files; a
+  zip pack keeps a full copy of the old archive. Rollback does not remove the
+  failed copy automatically.
 - A field pack updates the engine, models, and library files only. It does not
   update the OffGrid Python code or the built-in lessons.
 - Install one pack at a time. A second install waits with a clear error if the
-  install lock is active.
+  install lock is active. Updates and rollbacks share the update lock.
 - Large models make large packs. Packing and verifying hash every file, so
   expect it to take time.

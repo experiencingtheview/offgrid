@@ -2,6 +2,7 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import stat
 import struct
 import tarfile
@@ -21,6 +22,7 @@ from offgrid.command_backup import (
     inspect_backup,
     preview_restore,
     restore_backup,
+    restore_drill,
 )
 
 PASSWORD = "correct horse battery staple"
@@ -822,6 +824,286 @@ class FailureTests(unittest.TestCase):
         with self.assertRaises(BackupError):
             restore_backup(self.archive, dest2, PASSWORD, replace=True)
         self.assertFalse((self.base / "command-center").exists())
+
+
+class RestoreDrillTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self._tmp.name)
+        self.root = self.base / "source"
+        _make_source(self.root, self.base)
+        self.archive = self.base / "command-backup.ogcb"
+        create_backup(self.root, self.archive, PASSWORD)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _snapshot(self, root: Path):
+        rows = []
+        for current, dirnames, filenames in os.walk(str(root), followlinks=False):
+            dirnames.sort()
+            current_path = Path(current)
+            for name in sorted(filenames):
+                path = current_path / name
+                rel = path.relative_to(root).as_posix()
+                if path.is_symlink():
+                    rows.append((rel, "link", os.readlink(path)))
+                else:
+                    rows.append((rel, "file", path.read_bytes()))
+        return rows
+
+    def _record_drill_path(self):
+        original = tempfile.mkdtemp
+        created = []
+
+        def wrapped(*args, **kwargs):
+            result = original(*args, **kwargs)
+            created.append(Path(result))
+            return result
+
+        return created, mock.patch.object(
+            command_backup.tempfile, "mkdtemp", side_effect=wrapped
+        )
+
+    def test_success_cleans_temp_and_leaves_real_workspace_untouched(self):
+        before = self._snapshot(self.root)
+        created, patcher = self._record_drill_path()
+        with patcher:
+            report = restore_drill(
+                self.archive,
+                PASSWORD,
+                workspace_root=self.root,
+            )
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(report["files"], len(EXPECTED_FILES))
+        self.assertEqual(
+            report["sections"],
+            {"state": 7, "guides": 2, "projects": 2, "library": 2},
+        )
+        for name, item in report["checks"].items():
+            self.assertTrue(item["ok"], name)
+        self.assertFalse(report["kept"])
+        self.assertNotIn("temp_dir", report)
+        self.assertEqual(report["errors"], [])
+        self.assertEqual(len(created), 1)
+        self.assertFalse(created[0].exists())
+        self.assertEqual(self._snapshot(self.root), before)
+        text = json.dumps(report)
+        self.assertNotIn(PASSWORD, text)
+        for secret in (
+            PRIVATE_PROFILE,
+            PRIVATE_LEARNING,
+            PRIVATE_GUIDE,
+            PRIVATE_PROJECT,
+            PRIVATE_NOTE,
+            PRIVATE_MANUAL,
+            *PRIVATE_SECRETS,
+        ):
+            self.assertNotIn(secret, text)
+
+    def test_keep_preserves_temp_with_restored_files_and_exclusions(self):
+        before = self._snapshot(self.root)
+        report = restore_drill(self.archive, PASSWORD, keep=True)
+        self.assertTrue(report["ok"], report)
+        self.assertTrue(report["kept"])
+        self.assertIn("temp_dir", report)
+        temp_dir = Path(report["temp_dir"])
+        try:
+            self.assertTrue(temp_dir.is_dir())
+            for (section, rel), text in EXPECTED_FILES.items():
+                if section == "state":
+                    path = temp_dir / ".offgrid" / "command-center" / rel
+                elif section == "guides":
+                    path = temp_dir / ".offgrid" / "guides" / rel
+                elif section == "projects":
+                    path = temp_dir / "projects" / rel
+                else:
+                    path = temp_dir / "offgrid-library" / rel
+                self.assertEqual(path.read_text(encoding="utf-8"), text)
+            for absent in (
+                ".offgrid/hub-access.json",
+                ".offgrid/studio-key",
+                "projects/app/.env",
+                "projects/app/server.key",
+                "models",
+                "runtime",
+                "offgrid-library/collections",
+            ):
+                self.assertFalse((temp_dir / absent).exists(), absent)
+            self.assertTrue(report["checks"]["cleanup"]["ok"])
+        finally:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+        self.assertFalse(temp_dir.exists())
+        self.assertEqual(self._snapshot(self.root), before)
+
+    def test_wrong_passphrase_missing_and_damaged_archive_return_failure(self):
+        created, patcher = self._record_drill_path()
+        with patcher:
+            wrong = restore_drill(self.archive, "wrong passphrase!!")
+        self.assertFalse(wrong["ok"])
+        self.assertFalse(wrong["checks"]["decrypt"]["ok"])
+        self.assertTrue(wrong["errors"])
+        self.assertNotIn("temp_dir", wrong)
+        self.assertFalse(wrong["kept"])
+        self.assertTrue(wrong["checks"]["cleanup"]["ok"])
+        self.assertEqual(created, [])
+        self.assertNotIn("wrong passphrase!!", json.dumps(wrong))
+
+        missing = restore_drill(self.base / "missing.ogcb", PASSWORD)
+        self.assertFalse(missing["ok"])
+        self.assertFalse(missing["checks"]["decrypt"]["ok"])
+        self.assertTrue(missing["errors"])
+        self.assertEqual(created, [])
+
+        damaged = self.base / "damaged.ogcb"
+        raw = bytearray(self.archive.read_bytes())
+        raw[-1] ^= 0x01
+        damaged.write_bytes(bytes(raw))
+        corrupt = restore_drill(damaged, PASSWORD)
+        self.assertFalse(corrupt["ok"])
+        self.assertFalse(corrupt["checks"]["decrypt"]["ok"])
+        self.assertTrue(corrupt["errors"])
+        self.assertEqual(created, [])
+
+    def test_bad_manifest_fails_after_decrypt_without_creating_temp(self):
+        bad = self.base / "bad-manifest.ogcb"
+        _sealed_raw_archive(
+            bad,
+            [_member("state/profile.json", b"{}")],
+        )
+        created, patcher = self._record_drill_path()
+        with patcher:
+            report = restore_drill(bad, PASSWORD)
+        self.assertFalse(report["ok"])
+        self.assertTrue(report["checks"]["decrypt"]["ok"])
+        self.assertFalse(report["checks"]["manifest"]["ok"])
+        self.assertTrue(report["errors"])
+        self.assertEqual(created, [])
+        self.assertTrue(report["checks"]["cleanup"]["ok"])
+
+    def test_tampered_restored_file_fails_hash_check_and_cleans_up(self):
+        original = command_backup.restore_backup
+        created, patcher = self._record_drill_path()
+
+        def tampering(archive, destination_root, passphrase, **kwargs):
+            result = original(archive, destination_root, passphrase, **kwargs)
+            target = (
+                Path(destination_root)
+                / ".offgrid"
+                / "command-center"
+                / "profile.json"
+            )
+            target.write_bytes(b"X" * len(target.read_bytes()))
+            return result
+
+        with patcher, mock.patch.object(
+            command_backup, "restore_backup", side_effect=tampering
+        ):
+            report = restore_drill(self.archive, PASSWORD)
+        self.assertFalse(report["ok"])
+        self.assertTrue(report["checks"]["restore"]["ok"])
+        self.assertFalse(report["checks"]["hashes"]["ok"])
+        self.assertIn("SHA-256 mismatch", report["checks"]["hashes"]["detail"])
+        self.assertTrue(report["checks"]["cleanup"]["ok"])
+        self.assertEqual(len(created), 1)
+        self.assertFalse(created[0].exists())
+        self.assertNotIn(PASSWORD, json.dumps(report))
+
+    def test_secret_and_unexpected_restored_files_are_flagged(self):
+        original = command_backup.restore_backup
+
+        def adding(archive, destination_root, passphrase, **kwargs):
+            result = original(archive, destination_root, passphrase, **kwargs)
+            extra = Path(destination_root) / "projects" / "app" / "credentials.json"
+            extra.write_text('{"token": "SECRET"}\n', encoding="utf-8")
+            return result
+
+        with mock.patch.object(
+            command_backup, "restore_backup", side_effect=adding
+        ):
+            report = restore_drill(self.archive, PASSWORD)
+        self.assertFalse(report["ok"])
+        self.assertTrue(report["checks"]["hashes"]["ok"])
+        self.assertFalse(report["checks"]["no_unexpected"]["ok"])
+        self.assertFalse(report["checks"]["no_secrets"]["ok"])
+        self.assertIn("credentials.json", report["checks"]["no_secrets"]["detail"])
+        self.assertTrue(report["checks"]["cleanup"]["ok"])
+        self.assertNotIn("SECRET", json.dumps(report))
+
+    def test_restore_failure_returns_report_and_cleans_temp(self):
+        created, patcher = self._record_drill_path()
+        with patcher, mock.patch.object(
+            command_backup,
+            "restore_backup",
+            side_effect=BackupError("injected restore failure"),
+        ):
+            report = restore_drill(self.archive, PASSWORD)
+        self.assertFalse(report["ok"])
+        self.assertFalse(report["checks"]["restore"]["ok"])
+        self.assertIn("injected restore failure", report["errors"])
+        self.assertTrue(report["checks"]["cleanup"]["ok"])
+        self.assertEqual(len(created), 1)
+        self.assertFalse(created[0].exists())
+        self.assertNotIn("temp_dir", report)
+
+    def test_cleanup_failure_marks_report_failed_and_reports_path(self):
+        created, patcher = self._record_drill_path()
+        with patcher, mock.patch.object(
+            command_backup.shutil,
+            "rmtree",
+            side_effect=OSError("injected cleanup failure"),
+        ):
+            report = restore_drill(self.archive, PASSWORD)
+        try:
+            self.assertFalse(report["ok"])
+            self.assertFalse(report["checks"]["cleanup"]["ok"])
+            self.assertEqual(len(created), 1)
+            self.assertTrue(created[0].exists())
+            self.assertIn("injected cleanup failure", report["checks"]["cleanup"]["detail"])
+            self.assertIn(str(created[0]), report["checks"]["cleanup"]["detail"])
+            self.assertNotIn("temp_dir", report)
+        finally:
+            if created:
+                shutil.rmtree(created[0], ignore_errors=True)
+
+    def test_temporary_folder_inside_workspace_is_refused(self):
+        created, patcher = self._record_drill_path()
+        with patcher, mock.patch.object(
+            command_backup.tempfile,
+            "gettempdir",
+            return_value=str(self.root / "tmp"),
+        ):
+            report = restore_drill(
+                self.archive,
+                PASSWORD,
+                workspace_root=self.root,
+            )
+        self.assertFalse(report["ok"])
+        self.assertFalse(report["checks"]["cleanup"]["ok"])
+        self.assertIn("inside the workspace", " ".join(report["errors"]))
+        self.assertEqual(created, [])
+        self.assertNotIn("temp_dir", report)
+
+    def test_custom_library_folder_is_restored_and_checked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = base / "root"
+            _write(
+                root / ".offgrid" / "command-center" / "profile.json",
+                '{"ram": 4}\n',
+            )
+            _write(root / "custom-library" / "notes" / "n.md", "custom note\n")
+            archive = base / "custom.ogcb"
+            with mock.patch.dict(os.environ, {"OFFGRID_LIBRARY": "custom-library"}):
+                create_backup(root, archive, PASSWORD)
+                report = restore_drill(
+                    archive,
+                    PASSWORD,
+                    library_dir="custom-library",
+                )
+            self.assertTrue(report["ok"], report)
+            self.assertEqual(report["sections"]["library"], 1)
+            self.assertEqual(report["checks"]["hashes"]["ok"], True)
 
 
 if __name__ == "__main__":

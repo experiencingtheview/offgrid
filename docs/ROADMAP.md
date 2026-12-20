@@ -1,8 +1,9 @@
 # Roadmap: install integrity and runtime identity
 
 This roadmap covers portable installs, full USB bundles, first-run runtimes and
-updates. I0 and I1 are implemented. The remaining phases are planning only:
-each is complete only when it lands with its tests.
+updates. I0–I3 and R0–R2 are implemented, with R3 and R4 partly complete. The
+remaining work is listed in the phases below. See
+[docs/RUNTIME_UPDATE.md](RUNTIME_UPDATE.md) for the runtime command.
 
 The work is deliberately ordered. A runtime update is only reversible if the
 install layer can prove what is installed and restore a previous tree, so the
@@ -165,21 +166,23 @@ user sessions.
 
 ### Phases
 
-1. **R0 — identity library.**
-   Add canonical IDs, tree digest and v2 fingerprints for both runtimes;
-   expose current identity through `doctor`.
-2. **R1 — update planner.**
-   Implement `status`, `--check`, repair and compatibility decisions with dry
-   runs and stable exit codes. No mutation yet.
-3. **R2 — shared transactional replacement.**
-   Reuse the install journal and lock. Stage, fully verify and health-check the
-   candidate before moving the current runtime aside.
-4. **R3 — rollback and integration.**
-   Add `runtime rollback`, crash recovery at launch, and wire the shared
-   transaction into bootstrap, `easy` and full-bundle replacement.
-5. **R4 — proof and documentation.**
-   Add failure-injection, app/runtime-pair and Windows/macOS tests; document
-   update and rollback behavior.
+1. **R0 — identity library (implemented).**
+   Canonical IDs, tree digest and v2 fingerprints for both runtimes are in
+   `runtime_identity` and exposed through the runtime command.
+2. **R1 — update planner (implemented).**
+   `offgrid runtime status|check` reports identity, repair and compatibility
+   decisions with dry runs, active-server blocks and stable exit codes.
+3. **R2 — shared transactional replacement (implemented for the runtime command).**
+   The installer holds the easy setup lock and the install transaction lock,
+   stages, fully verifies and health-checks the candidate, and keeps one
+   previous runtime.
+4. **R3 — rollback and integration (partial).**
+   `runtime rollback`, interrupted-rename recovery, and easy/full-bundle Python
+   replacement checks are implemented. Bootstrap scripts and one combined
+   app/runtime rollback identity remain.
+5. **R4 — proof and documentation (partial).**
+   `docs/RUNTIME_UPDATE.md` and `tests/test_runtime_update.py` cover the command.
+   Failure injection on more platforms and an app/runtime-pair test remain.
 
 ### Rollback
 
@@ -205,12 +208,12 @@ user sessions.
 
 ## Phase dependencies
 
-- `I0` and `I1` are complete; I2 recovery capture and its CLI are implemented;
-  `I1` and `I2` also gate `R2` and `R3`.
-- `R0` can start after `I0`; `R1` needs the `I1` manifest/lock contract.
-- `R2` and `R3` must use the Workstream 1 transaction, not a second install path.
-- `R4` follows `R3`; `I4` can run alongside `R1`–`R3` once the runtime paths are
-  stable.
+- `I0–I3` and `R0–R2` are complete. `I2` recovery capture and its CLI are
+  implemented; `I1` and `I2` also gate `R2` and `R3`.
+- `R3` has rollback and recovery; bootstrap wiring and the combined app/runtime
+  identity remain.
+- `R4` has runtime-command tests and documentation; more platform failure
+  injection remains.
 
 ## Shared delivery rules
 

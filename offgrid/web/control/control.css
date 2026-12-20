@@ -191,7 +191,8 @@ input[type="text"], input[type="number"], input[type="search"], input[type="url"
   padding: 0.45rem 0.58rem; color: var(--text);
 }
 textarea { resize: vertical; min-height: 58px; }
-input:focus, select:focus, textarea:focus { border-color: var(--accent-3); outline: none; }
+input:focus, select:focus, textarea:focus { border-color: var(--accent-3); }
+input:focus:not(:focus-visible), select:focus:not(:focus-visible), textarea:focus:not(:focus-visible) { outline: none; }
 .check-line { display: flex; align-items: center; gap: 0.45rem; font-weight: 400; color: #c9d6e1; margin: 0.3rem 0; }
 .check-line input { width: auto; accent-color: var(--accent); }
 .stack-form { display: flex; flex-direction: column; gap: 0.1rem; }

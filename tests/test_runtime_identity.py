@@ -308,7 +308,8 @@ class IdentityTests(unittest.TestCase):
 
     def test_missing_runtimes_do_not_fail_the_app_report(self):
         with tempfile.TemporaryDirectory() as tmp:
-            report = identity.inspect_app(Path(tmp))
+            with patch.object(identity, "find_app_root", return_value=Path(tmp)):
+                report = identity.inspect_app(Path(tmp))
             self.assertEqual(report["identity_id"], "")
             self.assertFalse(report["runtimes"]["python"]["present"])
             self.assertFalse(report["runtimes"]["llama"]["present"])

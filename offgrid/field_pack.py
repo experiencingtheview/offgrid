@@ -7,10 +7,14 @@ offline library.  Built-in lessons ship in the OffGrid code and are not copied.
 A pack is either a directory or a zip file with a ``field-pack.json`` manifest.
 Every file is listed with its size and SHA-256.  Verification rejects missing,
 extra, changed, symlinked, or unsafe paths before an install touches the
-target.  Installation keeps ``.offgrid`` and other user state untouched, backs
+target.  A pack can also carry an optional detached Ed25519 signature in
+``field-pack.json.sig``; a signature that is present must verify against a
+trusted key (by default the pinned OffGrid release keys, plus caller-supplied
+keys).  Installation keeps ``.offgrid`` and other user state untouched, backs
 up replaced runtime, model, and library files, and puts the old version back
 when any step fails.  Updating an existing pack rebuilds only the requested
 parts, reuses unchanged files, and leaves the old pack unchanged on failure.
+Updates keep one previous generation for :func:`rollback_pack`.
 
 Nothing in this module uses the network, executes a packed file, or accepts
 secret-looking files.
@@ -31,18 +35,24 @@ import time
 import uuid
 import zipfile
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple, Union
 
-from . import __version__
+from . import __version__, _ed25519, release
 from .path_safety import is_link_like
 from .private import ensure_private_dir, harden_file
+from .release_keys import PINNED_PUBLIC_KEYS
 
 SCHEMA = "offgrid.field-pack/1"
 INSTALL_SCHEMA = "offgrid.field-pack-install/1"
 MANIFEST_NAME = "field-pack.json"
+SIGNATURE_NAME = "field-pack.json.sig"
+SIGNATURE_SCHEMA = "offgrid.field-pack-signature/1"
+SIGNATURE_ALGORITHM = "ed25519"
+SIGNATURE_DOMAIN = b"offgrid-field-pack-v1\n"
+MAX_SIGNATURE_BYTES = 4096
 README_NAME = "README.txt"
 DEFAULT_LIBRARY_DIR = "offgrid-library"
 RUNTIME_PREFIX = "runtime/llama/"
@@ -53,6 +63,8 @@ MAX_MANIFEST_BYTES = 4 * 1024 * 1024
 MAX_FILES = 10000
 BACKUP_KEEP = 3
 HASH_RE = re.compile(r"^[0-9a-f]{64}$")
+SIGNATURE_RE = re.compile(r"^[0-9a-f]{128}$")
+KEY_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 PLATFORM_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.+-]{0,40}$")
 CHUNK = 1024 * 1024
 # Sentinel for update_pack: keep the existing pack entries of that kind.
@@ -110,6 +122,8 @@ class PackBuildResult:
     files: int
     bytes: int
     zip: bool
+    signed: bool = False
+    signature_key_id: str = ""
 
     def as_dict(self) -> Dict[str, Any]:
         return {
@@ -120,6 +134,8 @@ class PackBuildResult:
             "bytes": self.bytes,
             "zip": self.zip,
             "runtime_version": self.manifest["runtime_version"],
+            "signed": self.signed,
+            "signature_key_id": self.signature_key_id,
         }
 
 
@@ -136,6 +152,9 @@ class PackUpdateResult:
     removed: Tuple[str, ...] = ()
     bytes_written: int = 0
     bytes_reused: int = 0
+    signed: bool = False
+    signature_key_id: str = ""
+    previous: str = ""
 
     def as_dict(self) -> Dict[str, Any]:
         return {
@@ -155,6 +174,9 @@ class PackUpdateResult:
             "bytes_written": self.bytes_written,
             "bytes_reused": self.bytes_reused,
             "runtime_version": self.manifest["runtime_version"],
+            "signed": self.signed,
+            "signature_key_id": self.signature_key_id,
+            "previous": self.previous,
         }
 
 
@@ -166,6 +188,10 @@ class PackReport:
     bytes: int
     platform: str
     version: str
+    signed: bool = False
+    signature_key_id: str = ""
+    signature_verified: bool = False
+    signature_error: str = ""
 
     def as_dict(self) -> Dict[str, Any]:
         return {
@@ -174,6 +200,47 @@ class PackReport:
             "platform": self.platform,
             "files": self.files,
             "bytes": self.bytes,
+            "signed": self.signed,
+            "signature_key_id": self.signature_key_id,
+            "signature_verified": self.signature_verified,
+            "signature_error": self.signature_error,
+        }
+
+
+@dataclass(frozen=True)
+class PackRollbackResult:
+    pack: Path
+    manifest: Dict[str, Any]
+    files: int
+    bytes: int
+    zip: bool
+    restored_from: str
+    failed_copy: str
+    signed: bool = False
+    signature_key_id: str = ""
+    signature_verified: bool = False
+
+    @property
+    def version(self) -> str:
+        return str(self.manifest["version"])
+
+    @property
+    def platform(self) -> str:
+        return str(self.manifest["platform"])
+
+    def as_dict(self) -> Dict[str, Any]:
+        return {
+            "pack": str(self.pack),
+            "version": self.manifest["version"],
+            "platform": self.manifest["platform"],
+            "files": self.files,
+            "bytes": self.bytes,
+            "zip": self.zip,
+            "restored_from": self.restored_from,
+            "failed_copy": self.failed_copy,
+            "signed": self.signed,
+            "signature_key_id": self.signature_key_id,
+            "signature_verified": self.signature_verified,
         }
 
 
@@ -542,6 +609,207 @@ def _parse_manifest_bytes(data: bytes) -> Dict[str, Any]:
         raise FieldPackError(f"{MANIFEST_NAME} must contain an object")
     _validate_manifest(decoded)
     return decoded
+
+
+# ---------------------------------------------------------------------------
+# Signing helpers
+# ---------------------------------------------------------------------------
+
+def _signing_seed(signing_key: Any) -> bytes:
+    if signing_key is None:
+        raise FieldPackError("a signing key is required")
+    if isinstance(signing_key, (bytes, bytearray)):
+        seed = bytes(signing_key)
+    elif isinstance(signing_key, (str, os.PathLike)):
+        try:
+            seed = release.read_signing_seed(Path(signing_key))
+        except release.ReleaseError as exc:
+            raise FieldPackError(f"could not read signing key: {exc}") from None
+    else:
+        raise FieldPackError(
+            "signing key must be a 32-byte Ed25519 seed or a key file path"
+        )
+    if len(seed) != 32:
+        raise FieldPackError("an Ed25519 signing key must be a 32-byte seed")
+    return seed
+
+
+def _key_material(seed: bytes) -> Tuple[str, str]:
+    try:
+        public = _ed25519.public_key(seed)
+    except ValueError as exc:
+        raise FieldPackError(f"invalid Ed25519 signing key: {exc}") from None
+    key_id = release.key_id_for_public_key(public)
+    return key_id, public.hex()
+
+
+def _trusted_public_keys(
+    trusted_keys: Optional[Mapping[str, Any]] = None,
+    *,
+    signing_seed: Optional[bytes] = None,
+) -> Dict[str, bytes]:
+    """Merge trusted public keys over the pinned release keys.
+
+    Passing ``trusted_keys`` only adds or overrides individual key IDs; it
+    never removes the pinned keys.  Supplying a signing seed for an operation
+    also trusts the matching public key for that operation's own verification.
+    """
+    sources: List[Mapping[str, Any]] = [PINNED_PUBLIC_KEYS]
+    if trusted_keys is not None:
+        if not isinstance(trusted_keys, Mapping):
+            raise FieldPackError(
+                "trusted_keys must be a mapping of key id to public key"
+            )
+        sources.append(trusted_keys)
+    keys: Dict[str, bytes] = {}
+    for source in sources:
+        for raw_id, raw_key in source.items():
+            key_id = str(raw_id)
+            if not KEY_ID_RE.fullmatch(key_id):
+                raise FieldPackError(f"invalid trusted key id: {key_id!r}")
+            try:
+                if isinstance(raw_key, (bytes, bytearray)) and len(raw_key) == 32:
+                    public = bytes(raw_key)
+                else:
+                    public = release.public_key_bytes(raw_key)
+            except release.ReleaseError as exc:
+                raise FieldPackError(
+                    f"invalid trusted key {key_id!r}: {exc}"
+                ) from None
+            if release.key_id_for_public_key(public) != key_id:
+                raise FieldPackError(
+                    f"trusted key id {key_id!r} does not match its public key"
+                )
+            keys[key_id] = public
+    if signing_seed is not None:
+        key_id, public_hex = _key_material(signing_seed)
+        keys[key_id] = bytes.fromhex(public_hex)
+    return keys
+
+
+def key_id_for_signing_key(signing_key: Any) -> str:
+    """Return the public key ID for a signing seed or key file."""
+    key_id, _public_hex = _key_material(_signing_seed(signing_key))
+    return key_id
+
+
+def _signature_bytes(seed: bytes, manifest_data: bytes) -> bytes:
+    key_id, _public_hex = _key_material(seed)
+    try:
+        signature = _ed25519.sign(seed, SIGNATURE_DOMAIN + manifest_data)
+    except (TypeError, ValueError) as exc:
+        raise FieldPackError(f"could not sign field pack: {exc}") from None
+    payload = {
+        "schema": SIGNATURE_SCHEMA,
+        "algorithm": SIGNATURE_ALGORITHM,
+        "key_id": key_id,
+        "manifest_sha256": hashlib.sha256(manifest_data).hexdigest(),
+        "signature": signature.hex(),
+    }
+    return (
+        json.dumps(payload, ensure_ascii=True, indent=2, sort_keys=True) + "\n"
+    ).encode("ascii")
+
+
+def _parse_signature_bytes(data: bytes) -> Dict[str, Any]:
+    if not data or len(data) > MAX_SIGNATURE_BYTES:
+        raise FieldPackError(
+            f"invalid field-pack signature: {SIGNATURE_NAME} is empty or too large"
+        )
+    try:
+        decoded = json.loads(data.decode("ascii"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise FieldPackError(f"invalid field-pack signature: {exc}") from None
+    if not isinstance(decoded, dict):
+        raise FieldPackError("invalid field-pack signature: expected an object")
+    expected = {
+        "schema",
+        "algorithm",
+        "key_id",
+        "manifest_sha256",
+        "signature",
+    }
+    if set(decoded) != expected:
+        raise FieldPackError(
+            "invalid field-pack signature: unknown or missing fields"
+        )
+    if decoded.get("schema") != SIGNATURE_SCHEMA:
+        raise FieldPackError(
+            f"invalid field-pack signature schema: {decoded.get('schema')!r}"
+        )
+    if decoded.get("algorithm") != SIGNATURE_ALGORITHM:
+        raise FieldPackError(
+            f"unsupported field-pack signature algorithm: {decoded.get('algorithm')!r}"
+        )
+    key_id = decoded.get("key_id")
+    if not isinstance(key_id, str) or not KEY_ID_RE.fullmatch(key_id):
+        raise FieldPackError("invalid field-pack signature: bad key_id")
+    digest = decoded.get("manifest_sha256")
+    if not isinstance(digest, str) or not HASH_RE.fullmatch(digest):
+        raise FieldPackError("invalid field-pack signature: bad manifest_sha256")
+    signature = decoded.get("signature")
+    if not isinstance(signature, str) or not SIGNATURE_RE.fullmatch(signature):
+        raise FieldPackError("invalid field-pack signature: bad signature value")
+    return decoded
+
+
+def _evaluate_signature(
+    manifest_data: bytes,
+    signature_data: Optional[bytes],
+    trusted_keys: Optional[Mapping[str, Any]] = None,
+) -> Dict[str, Any]:
+    status: Dict[str, Any] = {
+        "signed": False,
+        "key_id": "",
+        "verified": False,
+        "error": "",
+        "manifest_sha256": hashlib.sha256(manifest_data).hexdigest(),
+    }
+    if signature_data is None:
+        return status
+    status["signed"] = True
+    try:
+        payload = _parse_signature_bytes(signature_data)
+        status["key_id"] = str(payload["key_id"])
+        if payload["manifest_sha256"] != status["manifest_sha256"]:
+            raise FieldPackError(
+                "field-pack signature does not match the manifest"
+            )
+        keys = _trusted_public_keys(trusted_keys)
+        key_id = str(payload["key_id"])
+        if key_id not in keys:
+            raise FieldPackError(
+                f"field-pack signature key is not trusted: {key_id}"
+            )
+        try:
+            signature = bytes.fromhex(str(payload["signature"]))
+        except ValueError:
+            signature = b""
+        if not _ed25519.verify(
+            keys[key_id], SIGNATURE_DOMAIN + manifest_data, signature
+        ):
+            raise FieldPackError(
+                "field-pack signature mismatch; the manifest or signature was modified"
+            )
+        status["verified"] = True
+    except FieldPackError as exc:
+        status["error"] = str(exc)
+    return status
+
+
+def _check_signature_status(
+    status: Mapping[str, Any], *, require_signature: bool
+) -> None:
+    if status.get("error"):
+        raise FieldPackError(str(status["error"]))
+    if status.get("signed") and not status.get("verified"):
+        raise FieldPackError(
+            str(status.get("error") or "field-pack signature could not be verified")
+        )
+    if require_signature and not status.get("signed"):
+        raise FieldPackError(
+            "field pack is not signed (a signature is required)"
+        )
 
 
 def _make_manifest(
@@ -972,6 +1240,7 @@ def build_pack(
     include_readme: bool = True,
     readme: Optional[str] = None,
     force: bool = False,
+    signing_key: Any = None,
 ) -> PackBuildResult:
     """Build a verified field pack directory or zip.
 
@@ -979,6 +1248,8 @@ def build_pack(
     ``models``.  ``workspace`` (default ``source_root``) holds the library
     folder.  ``models`` defaults to every ``.gguf`` under ``models/``; pass an
     empty list plus ``include_runtime=False`` for a library-only pack.
+    ``signing_key`` is an optional 32-byte Ed25519 seed or a key file path;
+    when given, the pack gets a detached ``field-pack.json.sig`` signature.
     """
     source_root = Path(source_root).expanduser()
     if is_link_like(source_root):
@@ -1000,6 +1271,8 @@ def build_pack(
         raise FieldPackError("platform must look like linux-x64, windows-arm64, or any")
     created_value = _clean_text(created if created is not None else _now_iso(), "created", limit=40)
     runtime_version = _runtime_version(source_root)
+    signing_seed = _signing_seed(signing_key) if signing_key is not None else None
+    signature_key_id = _key_material(signing_seed)[0] if signing_seed is not None else ""
 
     plan = _build_plan(
         source_root,
@@ -1098,10 +1371,21 @@ def build_pack(
                     runtime_version=runtime_version,
                     files=written,
                 )
+                manifest_bytes = _manifest_bytes(manifest)
                 manifest_info = zipfile.ZipInfo(MANIFEST_NAME, date_time=zip_time)
                 manifest_info.compress_type = zipfile.ZIP_STORED
                 manifest_info.external_attr = (0o600 & 0xFFFF) << 16
-                archive.writestr(manifest_info, _manifest_bytes(manifest))
+                archive.writestr(manifest_info, manifest_bytes)
+                if signing_seed is not None:
+                    signature_info = zipfile.ZipInfo(
+                        SIGNATURE_NAME, date_time=zip_time
+                    )
+                    signature_info.compress_type = zipfile.ZIP_STORED
+                    signature_info.external_attr = (0o600 & 0xFFFF) << 16
+                    archive.writestr(
+                        signature_info,
+                        _signature_bytes(signing_seed, manifest_bytes),
+                    )
             _fsync_file(temporary)
             if output.exists() and force:
                 if output.is_dir():
@@ -1119,6 +1403,8 @@ def build_pack(
             files=manifest["totals"]["files"],
             bytes=manifest["totals"]["bytes"],
             zip=True,
+            signed=signing_seed is not None,
+            signature_key_id=signature_key_id,
         )
 
     temporary_dir = Path(
@@ -1173,7 +1459,13 @@ def build_pack(
             runtime_version=runtime_version,
             files=written,
         )
-        _atomic_write_bytes(temporary_dir / MANIFEST_NAME, _manifest_bytes(manifest))
+        manifest_bytes = _manifest_bytes(manifest)
+        _atomic_write_bytes(temporary_dir / MANIFEST_NAME, manifest_bytes)
+        if signing_seed is not None:
+            _atomic_write_bytes(
+                temporary_dir / SIGNATURE_NAME,
+                _signature_bytes(signing_seed, manifest_bytes),
+            )
         old_name = ""
         if output.exists() and force:
             old_path = output.parent / f".{output.name}.old.{uuid.uuid4().hex}"
@@ -1199,6 +1491,8 @@ def build_pack(
         files=manifest["totals"]["files"],
         bytes=manifest["totals"]["bytes"],
         zip=False,
+        signed=signing_seed is not None,
+        signature_key_id=signature_key_id,
     )
 
 
@@ -1249,6 +1543,7 @@ def _read_zip_member_hash(
     *,
     limit: Optional[int] = None,
     max_size: Optional[int] = None,
+    limit_label: str = MANIFEST_NAME,
 ) -> Tuple[bytes, str, int]:
     """Hash one zip member without loading large files into memory.
 
@@ -1266,7 +1561,7 @@ def _read_zip_member_hash(
                     break
                 size += len(chunk)
                 if limit is not None and size > limit:
-                    raise FieldPackError(f"{MANIFEST_NAME} is too large")
+                    raise FieldPackError(f"{limit_label} is too large")
                 if max_size is not None and size > max_size:
                     raise FieldPackError(f"zip member is larger than expected: {info.filename}")
                 digest.update(chunk)
@@ -1279,7 +1574,33 @@ def _read_zip_member_hash(
     return (b"".join(chunks) if chunks is not None else b""), digest.hexdigest(), size
 
 
-def _verify_zip(pack_path: Path, platform: Optional[str]) -> PackReport:
+def _pack_report(
+    pack_path: Path,
+    manifest: Mapping[str, Any],
+    status: Mapping[str, Any],
+) -> PackReport:
+    return PackReport(
+        path=pack_path,
+        manifest=dict(manifest),
+        files=manifest["totals"]["files"],
+        bytes=manifest["totals"]["bytes"],
+        platform=manifest["platform"],
+        version=manifest["version"],
+        signed=bool(status.get("signed")),
+        signature_key_id=str(status.get("key_id") or ""),
+        signature_verified=bool(status.get("verified")),
+        signature_error=str(status.get("error") or ""),
+    )
+
+
+def _verify_zip(
+    pack_path: Path,
+    platform: Optional[str],
+    *,
+    trusted_keys: Optional[Mapping[str, Any]] = None,
+    require_signature: bool = False,
+    ignore_signature: bool = False,
+) -> PackReport:
     try:
         archive = zipfile.ZipFile(pack_path)
     except (OSError, zipfile.BadZipFile) as exc:
@@ -1291,11 +1612,29 @@ def _verify_zip(pack_path: Path, platform: Optional[str]) -> PackReport:
             raise FieldPackError(f"{MANIFEST_NAME} is missing from the root of the zip pack")
         if manifest_info.file_size > MAX_MANIFEST_BYTES:
             raise FieldPackError(f"{MANIFEST_NAME} is too large")
-        data, _digest, _size = _read_zip_member_hash(archive, manifest_info, limit=MAX_MANIFEST_BYTES)
+        data, _digest, _size = _read_zip_member_hash(
+            archive, manifest_info, limit=MAX_MANIFEST_BYTES
+        )
         manifest = _parse_manifest_bytes(data)
+        signature_info = members.get(SIGNATURE_NAME)
+        signature_data: Optional[bytes] = None
+        if signature_info is not None:
+            if signature_info.file_size > MAX_SIGNATURE_BYTES:
+                raise FieldPackError(f"{SIGNATURE_NAME} is too large")
+            signature_data, _sig_digest, _sig_size = _read_zip_member_hash(
+                archive,
+                signature_info,
+                limit=MAX_SIGNATURE_BYTES,
+                limit_label=SIGNATURE_NAME,
+            )
+        if ignore_signature:
+            status = _evaluate_signature(data, None, None)
+        else:
+            status = _evaluate_signature(data, signature_data, trusted_keys)
+            _check_signature_status(status, require_signature=require_signature)
         expected = {entry["path"]: entry for entry in manifest["files"]}
-        expected_with_manifest = set(expected) | {MANIFEST_NAME}
-        extra_files = sorted(set(members) - expected_with_manifest)
+        allowed = set(expected) | {MANIFEST_NAME, SIGNATURE_NAME}
+        extra_files = sorted(set(members) - allowed)
         if extra_files:
             raise FieldPackError(f"unexpected file: {extra_files[0]}")
         missing = sorted(set(expected) - set(members))
@@ -1316,36 +1655,54 @@ def _verify_zip(pack_path: Path, platform: Optional[str]) -> PackReport:
                 raise FieldPackError(f"SHA-256 mismatch: {relative}")
         for directory in dirs:
             prefix = directory + "/"
-            if not any(path.startswith(prefix) for path in expected_with_manifest):
+            if not any(path.startswith(prefix) for path in allowed):
                 raise FieldPackError(f"unexpected folder: {directory}")
         if platform is not None and manifest["platform"] not in ("any", platform):
             raise FieldPackError(
                 f"this pack is for {manifest['platform']}, not {platform}"
             )
-        return PackReport(
-            path=pack_path,
-            manifest=manifest,
-            files=manifest["totals"]["files"],
-            bytes=manifest["totals"]["bytes"],
-            platform=manifest["platform"],
-            version=manifest["version"],
-        )
+        return _pack_report(pack_path, manifest, status)
 
 
-def _verify_directory(pack_path: Path, platform: Optional[str]) -> PackReport:
+def _verify_directory(
+    pack_path: Path,
+    platform: Optional[str],
+    *,
+    trusted_keys: Optional[Mapping[str, Any]] = None,
+    require_signature: bool = False,
+    ignore_signature: bool = False,
+) -> PackReport:
     manifest_path = pack_path / MANIFEST_NAME
     if is_link_like(manifest_path):
         raise FieldPackError(f"{MANIFEST_NAME} must not be a symbolic link")
     if not manifest_path.is_file():
         raise FieldPackError(f"{MANIFEST_NAME} is missing from the pack folder")
+    signature_path = pack_path / SIGNATURE_NAME
+    if is_link_like(signature_path):
+        raise FieldPackError(f"{SIGNATURE_NAME} must not be a symbolic link")
     try:
         if manifest_path.stat().st_size > MAX_MANIFEST_BYTES:
             raise FieldPackError(f"{MANIFEST_NAME} is too large")
-        manifest = _parse_manifest_bytes(manifest_path.read_bytes())
+        manifest_data = manifest_path.read_bytes()
+        manifest = _parse_manifest_bytes(manifest_data)
+        signature_data: Optional[bytes] = None
+        if signature_path.exists():
+            if not signature_path.is_file():
+                raise FieldPackError(f"{SIGNATURE_NAME} must be a regular file")
+            if signature_path.stat().st_size > MAX_SIGNATURE_BYTES:
+                raise FieldPackError(f"{SIGNATURE_NAME} is too large")
+            signature_data = signature_path.read_bytes()
+    except FieldPackError:
+        raise
     except OSError as exc:
         raise FieldPackError(f"could not read {MANIFEST_NAME}: {exc}") from exc
+    if ignore_signature:
+        status = _evaluate_signature(manifest_data, None, None)
+    else:
+        status = _evaluate_signature(manifest_data, signature_data, trusted_keys)
+        _check_signature_status(status, require_signature=require_signature)
     expected = {entry["path"]: entry for entry in manifest["files"]}
-    expected_with_manifest = set(expected) | {MANIFEST_NAME}
+    allowed = set(expected) | {MANIFEST_NAME, SIGNATURE_NAME}
     actual: Dict[str, Path] = {}
     for directory, dirnames, filenames in os.walk(pack_path, followlinks=False):
         current = Path(directory)
@@ -1367,7 +1724,7 @@ def _verify_directory(pack_path: Path, platform: Optional[str]) -> PackReport:
             if not stat.S_ISREG(mode):
                 raise FieldPackError(f"special files are not allowed in a pack: {relative}")
             actual[relative] = candidate
-    extra = sorted(set(actual) - expected_with_manifest)
+    extra = sorted(set(actual) - allowed)
     if extra:
         raise FieldPackError(f"unexpected file: {extra[0]}")
     missing = sorted(set(expected) - set(actual))
@@ -1387,46 +1744,78 @@ def _verify_directory(pack_path: Path, platform: Optional[str]) -> PackReport:
             raise FieldPackError(f"SHA-256 mismatch: {relative}")
     if platform is not None and manifest["platform"] not in ("any", platform):
         raise FieldPackError(f"this pack is for {manifest['platform']}, not {platform}")
-    return PackReport(
-        path=pack_path,
-        manifest=manifest,
-        files=manifest["totals"]["files"],
-        bytes=manifest["totals"]["bytes"],
-        platform=manifest["platform"],
-        version=manifest["version"],
-    )
+    return _pack_report(pack_path, manifest, status)
 
 
-def verify_pack(pack_path: Path, *, platform: Optional[str] = None) -> PackReport:
+def verify_pack(
+    pack_path: Path,
+    *,
+    platform: Optional[str] = None,
+    trusted_keys: Optional[Mapping[str, Any]] = None,
+    require_signature: bool = False,
+    _ignore_signature: bool = False,
+) -> PackReport:
     """Verify a pack fully and return its manifest report.
 
     Raises :class:`FieldPackError` when a file is missing, extra, changed, or
-    unsafe, or when the pack platform does not match *platform* (if given).
+    unsafe, when the platform does not match *platform* (if given), or when a
+    signature is present but invalid or signed by an untrusted key.  Unsigned
+    packs remain valid unless *require_signature* is true.  ``trusted_keys``
+    adds or overrides key IDs over the pinned release keys.
     """
     path = Path(pack_path).expanduser()
     if is_link_like(path):
         raise FieldPackError(f"pack path must not be a symbolic link: {path}")
+    if trusted_keys is not None:
+        _trusted_public_keys(trusted_keys)
     if path.is_dir():
-        return _verify_directory(path, platform)
+        return _verify_directory(
+            path,
+            platform,
+            trusted_keys=trusted_keys,
+            require_signature=require_signature,
+            ignore_signature=_ignore_signature,
+        )
     if not path.is_file():
         raise FieldPackError(f"field pack was not found: {path}")
-    return _verify_zip(path, platform)
+    return _verify_zip(
+        path,
+        platform,
+        trusted_keys=trusted_keys,
+        require_signature=require_signature,
+        ignore_signature=_ignore_signature,
+    )
 
 
-def _manifest_from_pack(pack_path: Path) -> Dict[str, Any]:
+def _read_manifest_bundle(pack_path: Path) -> Tuple[Dict[str, Any], bytes, Optional[bytes]]:
     path = Path(pack_path).expanduser()
     if is_link_like(path):
         raise FieldPackError(f"pack path must not be a symbolic link: {path}")
     if path.is_dir():
         manifest_path = path / MANIFEST_NAME
-        if is_link_like(manifest_path) or not manifest_path.is_file():
+        if is_link_like(manifest_path):
+            raise FieldPackError(f"{MANIFEST_NAME} must not be a symbolic link")
+        if not manifest_path.is_file():
             raise FieldPackError(f"{MANIFEST_NAME} is missing from the pack folder")
+        signature_path = path / SIGNATURE_NAME
+        if is_link_like(signature_path):
+            raise FieldPackError(f"{SIGNATURE_NAME} must not be a symbolic link")
         try:
             if manifest_path.stat().st_size > MAX_MANIFEST_BYTES:
                 raise FieldPackError(f"{MANIFEST_NAME} is too large")
-            return _parse_manifest_bytes(manifest_path.read_bytes())
+            data = manifest_path.read_bytes()
+            signature_data: Optional[bytes] = None
+            if signature_path.exists():
+                if not signature_path.is_file():
+                    raise FieldPackError(f"{SIGNATURE_NAME} must be a regular file")
+                if signature_path.stat().st_size > MAX_SIGNATURE_BYTES:
+                    raise FieldPackError(f"{SIGNATURE_NAME} is too large")
+                signature_data = signature_path.read_bytes()
+        except FieldPackError:
+            raise
         except OSError as exc:
             raise FieldPackError(f"could not read {MANIFEST_NAME}: {exc}") from exc
+        return _parse_manifest_bytes(data), data, signature_data
     if not path.is_file():
         raise FieldPackError(f"field pack was not found: {path}")
     try:
@@ -1437,21 +1826,175 @@ def _manifest_from_pack(pack_path: Path) -> Dict[str, Any]:
                 raise FieldPackError(f"{MANIFEST_NAME} is missing from the root of the zip pack")
             if info.file_size > MAX_MANIFEST_BYTES:
                 raise FieldPackError(f"{MANIFEST_NAME} is too large")
-            data, _digest, _size = _read_zip_member_hash(archive, info, limit=MAX_MANIFEST_BYTES)
-            return _parse_manifest_bytes(data)
+            data, _digest, _size = _read_zip_member_hash(
+                archive, info, limit=MAX_MANIFEST_BYTES
+            )
+            sig_info = members.get(SIGNATURE_NAME)
+            signature_data = None
+            if sig_info is not None:
+                if sig_info.file_size > MAX_SIGNATURE_BYTES:
+                    raise FieldPackError(f"{SIGNATURE_NAME} is too large")
+                signature_data, _sig_digest, _sig_size = _read_zip_member_hash(
+                    archive,
+                    sig_info,
+                    limit=MAX_SIGNATURE_BYTES,
+                    limit_label=SIGNATURE_NAME,
+                )
+            return _parse_manifest_bytes(data), data, signature_data
     except FieldPackError:
         raise
     except (OSError, zipfile.BadZipFile) as exc:
         raise FieldPackError(f"could not open field pack zip {path}: {exc}") from exc
 
 
-def describe_pack(pack_path: Path, *, verify: bool = True, platform: Optional[str] = None) -> Dict[str, Any]:
+def _manifest_from_pack(pack_path: Path) -> Dict[str, Any]:
+    manifest, _data, _signature = _read_manifest_bundle(pack_path)
+    return manifest
+
+
+def verify_pack_signature(
+    pack_path: Path,
+    *,
+    trusted_keys: Optional[Mapping[str, Any]] = None,
+    require_signature: bool = False,
+) -> Dict[str, Any]:
+    """Verify only the manifest signature and return its status."""
+    manifest, data, signature_data = _read_manifest_bundle(Path(pack_path))
+    if trusted_keys is not None:
+        _trusted_public_keys(trusted_keys)
+    status = _evaluate_signature(data, signature_data, trusted_keys)
+    _check_signature_status(status, require_signature=require_signature)
+    return {
+        "signed": bool(status["signed"]),
+        "key_id": str(status["key_id"]),
+        "verified": bool(status["verified"]),
+        "manifest_sha256": str(status["manifest_sha256"]),
+        "version": manifest["version"],
+        "platform": manifest["platform"],
+    }
+
+
+def _write_signature_to_pack(pack_path: Path, signature_data: bytes) -> None:
+    path = Path(pack_path)
+    if path.is_dir():
+        _atomic_write_bytes(path / SIGNATURE_NAME, signature_data)
+        return
+    manifest, _data, _old_signature = _read_manifest_bundle(path)
+    date_time = _zip_date_time(str(manifest.get("created") or ""))
+    stage: Optional[Path] = None
+    try:
+        descriptor, temporary_name = tempfile.mkstemp(
+            prefix=f".{path.name}.sign-", suffix=".tmp", dir=str(path.parent)
+        )
+        os.close(descriptor)
+        stage = Path(temporary_name)
+        harden_file(stage)
+        try:
+            with zipfile.ZipFile(path, "r") as old_archive, zipfile.ZipFile(
+                stage, "w", compression=zipfile.ZIP_STORED, allowZip64=True
+            ) as archive:
+                for info in old_archive.infolist():
+                    raw_name = info.orig_filename or info.filename
+                    if raw_name.rstrip("/") == SIGNATURE_NAME:
+                        continue
+                    if info.is_dir():
+                        continue
+                    relative = _safe_zip_rel(raw_name)
+                    new_info = zipfile.ZipInfo(relative, date_time=date_time)
+                    new_info.compress_type = zipfile.ZIP_STORED
+                    new_info.external_attr = info.external_attr
+                    force64 = info.file_size >= 0x80000000
+                    with old_archive.open(info) as reader, archive.open(
+                        new_info, "w", force_zip64=force64
+                    ) as target:
+                        shutil.copyfileobj(reader, target, CHUNK)
+                signature_info = zipfile.ZipInfo(SIGNATURE_NAME, date_time=date_time)
+                signature_info.compress_type = zipfile.ZIP_STORED
+                signature_info.external_attr = (0o600 & 0xFFFF) << 16
+                archive.writestr(signature_info, signature_data)
+        except FieldPackError:
+            raise
+        except (OSError, RuntimeError, zipfile.BadZipFile) as exc:
+            raise FieldPackError(f"could not write field pack signature: {exc}") from exc
+        _fsync_file(stage)
+        os.replace(stage, path)
+        stage = None
+    finally:
+        if stage is not None:
+            _remove_path(stage)
+
+
+def sign_pack(
+    pack_path: Path,
+    signing_key: Any,
+    *,
+    trusted_keys: Optional[Mapping[str, Any]] = None,
+    replace: bool = False,
+) -> PackReport:
+    """Sign an existing pack's manifest with an Ed25519 key.
+
+    ``signing_key`` is a 32-byte seed or a key file path.  The pack files and
+    manifest are verified before the detached signature is written.
+    """
+    path = Path(pack_path).expanduser()
+    if is_link_like(path):
+        raise FieldPackError(f"pack path must not be a symbolic link: {path}")
+    if not path.exists():
+        raise FieldPackError(f"field pack was not found: {path}")
+    seed = _signing_seed(signing_key)
+    manifest, manifest_data, old_signature = _read_manifest_bundle(path)
+    if old_signature is not None and not replace:
+        raise FieldPackError(
+            "field pack is already signed; pass replace=True to replace the signature"
+        )
+    if old_signature is None:
+        verify_pack(path, trusted_keys=trusted_keys)
+    else:
+        verify_pack(path, trusted_keys=trusted_keys, _ignore_signature=True)
+    canonical = _manifest_bytes(manifest)
+    if manifest_data != canonical:
+        raise FieldPackError(
+            f"{MANIFEST_NAME} is not canonical JSON; rebuild or update the pack before signing"
+        )
+    merged_trust = _trusted_public_keys(trusted_keys, signing_seed=seed)
+    _write_signature_to_pack(path, _signature_bytes(seed, canonical))
+    return verify_pack(path, trusted_keys=merged_trust, require_signature=True)
+
+
+def describe_pack(
+    pack_path: Path,
+    *,
+    verify: bool = True,
+    platform: Optional[str] = None,
+    trusted_keys: Optional[Mapping[str, Any]] = None,
+    require_signature: bool = False,
+) -> Dict[str, Any]:
     """Return a compact summary of one pack, verified by default."""
     if verify:
-        report = verify_pack(pack_path, platform=platform)
+        report = verify_pack(
+            pack_path,
+            platform=platform,
+            trusted_keys=trusted_keys,
+            require_signature=require_signature,
+        )
         manifest = report.manifest
+        status = {
+            "signed": report.signed,
+            "key_id": report.signature_key_id,
+            "verified": report.signature_verified,
+            "error": report.signature_error,
+        }
     else:
-        manifest = _manifest_from_pack(Path(pack_path).expanduser())
+        manifest, manifest_data, signature_data = _read_manifest_bundle(
+            Path(pack_path).expanduser()
+        )
+        if trusted_keys is not None:
+            _trusted_public_keys(trusted_keys)
+        status = _evaluate_signature(
+            manifest_data, signature_data, trusted_keys
+        )
+        if require_signature:
+            _check_signature_status(status, require_signature=True)
     files = manifest["files"]
     return {
         "path": str(Path(pack_path).expanduser()),
@@ -1469,12 +2012,22 @@ def describe_pack(pack_path: Path, *, verify: bool = True, platform: Optional[st
         "library_files": manifest["totals"]["library"],
         "has_runtime": manifest["totals"]["runtime"] > 0,
         "has_readme": any(entry["path"] == README_NAME for entry in files),
+        "signed": bool(status.get("signed")),
+        "signature_key_id": str(status.get("key_id") or ""),
+        "signature_verified": bool(status.get("verified")),
+        "signature_error": str(status.get("error") or ""),
         "models": [entry["path"][len(MODELS_PREFIX):] for entry in files if entry["kind"] == "model"],
         "library": [entry["path"][len(LIBRARY_PREFIX):] for entry in files if entry["kind"] == "library"],
     }
 
 
-def list_packs(folder: Path, *, verify: bool = False) -> List[Dict[str, Any]]:
+def list_packs(
+    folder: Path,
+    *,
+    verify: bool = False,
+    trusted_keys: Optional[Mapping[str, Any]] = None,
+    require_signature: bool = False,
+) -> List[Dict[str, Any]]:
     """List pack zips and pack folders directly inside *folder*.
 
     Invalid packs are included with ``valid: False`` and an ``error`` message
@@ -1497,7 +2050,14 @@ def list_packs(folder: Path, *, verify: bool = False) -> List[Dict[str, Any]]:
         if not candidate:
             continue
         try:
-            results.append(describe_pack(child, verify=verify))
+            results.append(
+                describe_pack(
+                    child,
+                    verify=verify,
+                    trusted_keys=trusted_keys,
+                    require_signature=require_signature,
+                )
+            )
         except FieldPackError as exc:
             results.append(
                 {
@@ -1896,13 +2456,17 @@ def install_pack(
     dry_run: bool = False,
     allow_platform_mismatch: bool = False,
     hook: Optional[Callable[[str], None]] = None,
+    trusted_keys: Optional[Mapping[str, Any]] = None,
+    require_signature: bool = False,
 ) -> InstallReport:
     """Verify and install one pack into *app_root* (and workspace library).
 
     ``.offgrid`` state and other workspace files are never edited.  Existing
     runtime, model, and library files are backed up before replacement.  On
     any failure the previous files are put back and the error is raised as
-    :class:`FieldPackError`.
+    :class:`FieldPackError`.  Signed packs are verified against the pinned
+    release keys plus *trusted_keys*; set *require_signature* to refuse
+    unsigned packs.
     """
     pack_path = Path(pack_path).expanduser()
     app_root = Path(app_root).expanduser()
@@ -1910,7 +2474,11 @@ def install_pack(
         workspace = Path(workspace).expanduser()
 
     platform_now = _platform_tag()
-    report = verify_pack(pack_path)
+    report = verify_pack(
+        pack_path,
+        trusted_keys=trusted_keys,
+        require_signature=require_signature,
+    )
     manifest = report.manifest
     if not allow_platform_mismatch and manifest["platform"] not in ("any", platform_now):
         raise FieldPackError(
@@ -2242,11 +2810,32 @@ def _update_backup_dir(pack_path: Path) -> Path:
     return pack_path.parent / f".{pack_path.name}.field-pack-update-backup"
 
 
+def _previous_path(pack_path: Path) -> Path:
+    """One retained previous generation (folder for folder packs, file for zips)."""
+    return pack_path.parent / f".{pack_path.name}.field-pack-previous"
+
+
+def _failed_path(pack_path: Path) -> Path:
+    """The packed copy of the failed current pack kept by rollback."""
+    return pack_path.parent / f".{pack_path.name}.field-pack-failed"
+
+
+def _zip_update_stage_path(pack_path: Path) -> Path:
+    return pack_path.parent / f".{pack_path.name}.field-pack-update-stage"
+
+
+def _rollback_stage_path(pack_path: Path) -> Path:
+    return pack_path.parent / f".{pack_path.name}.field-pack-rollback-stage"
+
+
 def _update_journal_bytes(
     pack_path: Path,
     state: str,
     new_paths: Sequence[str],
     backup_paths: Sequence[str],
+    *,
+    keep_previous: bool = False,
+    old_signed: bool = False,
 ) -> bytes:
     payload = {
         "schema": 1,
@@ -2254,6 +2843,8 @@ def _update_journal_bytes(
         "state": state,
         "new_paths": list(new_paths),
         "backup_paths": list(backup_paths),
+        "keep_previous": bool(keep_previous),
+        "old_signed": bool(old_signed),
     }
     return (json.dumps(payload, ensure_ascii=True, indent=2, sort_keys=True) + "\n").encode(
         "utf-8"
@@ -2367,11 +2958,14 @@ def _recover_directory_update(pack_path: Path) -> None:
     state = journal.get("state")
     if state == "committed":
         try:
-            _remove_committed_backup(backup)
+            if journal.get("keep_previous") is True:
+                _promote_directory_backup(pack_path, backup)
+            else:
+                _remove_committed_backup(backup)
         except OSError as exc:
             raise FieldPackError(
                 "the field pack update was committed, but its backup folder could not "
-                f"be removed: {backup}; {exc}"
+                f"be finalized: {backup}; {exc}"
             ) from None
         return
     if state != "prepared":
@@ -2399,6 +2993,29 @@ def _recover_directory_update(pack_path: Path) -> None:
     _remove_path(backup)
 
 
+def _promote_directory_backup(pack_path: Path, backup: Path) -> None:
+    previous = _previous_path(pack_path)
+    if previous.exists() or is_link_like(previous):
+        _remove_path(previous)
+        if previous.exists() or is_link_like(previous):
+            raise OSError(f"could not remove the old previous pack: {previous}")
+    try:
+        os.replace(backup, previous)
+    except OSError as exc:
+        raise OSError(
+            f"could not keep the previous pack at {previous}: {exc}"
+        ) from exc
+
+
+def _finalize_committed_directory_backup(
+    pack_path: Path, backup: Path, journal: Mapping[str, Any]
+) -> None:
+    if journal.get("keep_previous") is True:
+        _promote_directory_backup(pack_path, backup)
+    else:
+        _remove_committed_backup(backup)
+
+
 def _update_directory_pack(
     pack_path: Path,
     manifest: Mapping[str, Any],
@@ -2407,27 +3024,50 @@ def _update_directory_pack(
     removed: Sequence[str],
     old_by_path: Mapping[str, Mapping[str, Any]],
     hook: Callable[[str], None],
+    *,
+    old_has_signature: bool = False,
+    signature_bytes: Optional[bytes] = None,
+    keep_previous: bool = False,
+    trusted_keys: Optional[Mapping[str, Any]] = None,
+    require_signature: bool = False,
 ) -> None:
     """Update a folder pack in place without rewriting unchanged files.
 
     Files that stay the same are never touched, so this works on FAT/exFAT and
     other systems without hardlinks.  Replaced and removed files move into a
     private backup folder beside the pack.  A journal lets a later update roll
-    back if the process stops partway through.
+    back if the process stops partway through.  When *keep_previous* is true,
+    the committed backup becomes the single retained previous generation.
     """
     backup = _update_backup_dir(pack_path)
     if backup.exists() or is_link_like(backup):
         raise FieldPackError(f"an update backup already exists beside the pack: {backup}")
-    backup_set = set(removed) | {p for p in changed if p in old_by_path} | {MANIFEST_NAME}
+    backup_set = (
+        set(removed)
+        | {p for p in changed if p in old_by_path}
+        | {MANIFEST_NAME}
+    )
+    if old_has_signature:
+        backup_set.add(SIGNATURE_NAME)
     backup_paths = sorted(backup_set)
-    new_paths = sorted(set(changed) | {MANIFEST_NAME})
+    new_path_set = set(changed) | {MANIFEST_NAME}
+    if signature_bytes is not None:
+        new_path_set.add(SIGNATURE_NAME)
+    new_paths = sorted(new_path_set)
     ensure_private_dir(backup)
     files_dir = backup / "files"
     try:
         ensure_private_dir(files_dir)
         _atomic_write_bytes(
             backup / "journal.json",
-            _update_journal_bytes(pack_path, "prepared", new_paths, backup_paths),
+            _update_journal_bytes(
+                pack_path,
+                "prepared",
+                new_paths,
+                backup_paths,
+                keep_previous=keep_previous,
+                old_signed=old_has_signature,
+            ),
         )
     except BaseException:
         _remove_path(backup)
@@ -2437,7 +3077,10 @@ def _update_directory_pack(
         for relative in backup_paths:
             source = pack_path.joinpath(*PurePosixPath(relative).parts)
             if not source.exists() and not is_link_like(source):
-                if relative == MANIFEST_NAME or relative in old_by_path:
+                if (
+                    relative in (MANIFEST_NAME, SIGNATURE_NAME)
+                    or relative in old_by_path
+                ):
                     raise FieldPackError(f"old pack file is missing: {relative}")
                 continue
             if is_link_like(source) or not source.is_file():
@@ -2452,12 +3095,25 @@ def _update_directory_pack(
             _write_update_entry(item.get("source"), item.get("content"), destination, entry)
         _prune_empty_dirs(pack_path)
         _atomic_write_bytes(pack_path / MANIFEST_NAME, _manifest_bytes(manifest))
+        if signature_bytes is not None:
+            _atomic_write_bytes(pack_path / SIGNATURE_NAME, signature_bytes)
         hook("staged")
-        verify_pack(pack_path)
+        verify_pack(
+            pack_path,
+            trusted_keys=trusted_keys,
+            require_signature=bool(require_signature or signature_bytes is not None),
+        )
         hook("before_commit")
         _atomic_write_bytes(
             backup / "journal.json",
-            _update_journal_bytes(pack_path, "committed", new_paths, backup_paths),
+            _update_journal_bytes(
+                pack_path,
+                "committed",
+                new_paths,
+                backup_paths,
+                keep_previous=keep_previous,
+                old_signed=old_has_signature,
+            ),
         )
     except BaseException as exc:
         rollback_errors: List[str] = []
@@ -2485,13 +3141,489 @@ def _update_directory_pack(
             + str(exc)
         ) from exc
     try:
-        _remove_committed_backup(backup)
+        _finalize_committed_directory_backup(
+            pack_path, backup, {"keep_previous": bool(keep_previous)}
+        )
+        if not keep_previous:
+            previous = _previous_path(pack_path)
+            if previous.exists() or is_link_like(previous):
+                _remove_path(previous)
     except OSError as exc:
         raise FieldPackError(
             "field pack update was committed, but the backup folder could not be "
-            f"removed: {backup}; the pack is updated. Remove the backup folder "
-            f"before the next update ({exc})"
+            f"kept or removed: {backup}; the pack is updated. Remove the backup "
+            f"folder before the next update ({exc})"
         ) from exc
+
+
+def _clean_stale_stage(path: Path, *, expect_dir: bool) -> None:
+    if not path.exists() and not is_link_like(path):
+        return
+    if is_link_like(path):
+        _remove_path(path)
+        return
+    if expect_dir:
+        if not path.is_dir():
+            raise FieldPackError(f"update staging path is not a folder: {path}")
+        _remove_path(path)
+    else:
+        if not path.is_file():
+            raise FieldPackError(f"update staging path is not a file: {path}")
+        _remove_path(path)
+    if path.exists() or is_link_like(path):
+        raise FieldPackError(f"could not remove stale update staging path: {path}")
+
+
+def _remove_stale_failed(failed: Path) -> None:
+    if is_link_like(failed):
+        _remove_path(failed)
+    elif failed.exists():
+        _remove_path(failed)
+    if failed.exists() or is_link_like(failed):
+        raise FieldPackError(
+            f"could not remove the old failed pack copy: {failed}"
+        )
+
+
+def _recover_missing_pack_state(pack_path: Path) -> None:
+    """Finish or undo an interrupted commit/rollback that left no pack."""
+    previous = _previous_path(pack_path)
+    failed = _failed_path(pack_path)
+    rollback_stage = _rollback_stage_path(pack_path)
+    zip_stage = _zip_update_stage_path(pack_path)
+    if is_link_like(previous):
+        raise FieldPackError(
+            f"the previous pack path is a symbolic link: {previous}"
+        )
+    if is_link_like(failed):
+        raise FieldPackError(f"the failed pack path is a symbolic link: {failed}")
+    if (
+        rollback_stage.is_dir()
+        and not is_link_like(rollback_stage)
+        and failed.is_dir()
+        and not is_link_like(failed)
+    ):
+        # A folder rollback stopped after moving the current pack aside and
+        # before activating the verified rollback stage.
+        try:
+            os.replace(rollback_stage, pack_path)
+        except OSError as exc:
+            raise FieldPackError(
+                f"could not finish the interrupted rollback: {exc}"
+            ) from None
+        _remove_path(previous)
+        return
+    if previous.is_file():
+        # A zip update or rollback stopped after moving the pack aside.
+        try:
+            os.replace(previous, pack_path)
+        except OSError as exc:
+            raise FieldPackError(
+                f"could not restore the pack after an interrupted update: {exc}"
+            ) from None
+        if zip_stage.exists() or is_link_like(zip_stage):
+            _clean_stale_stage(zip_stage, expect_dir=False)
+        return
+    if previous.is_dir():
+        if failed.is_dir() and not is_link_like(failed):
+            try:
+                os.replace(failed, pack_path)
+            except OSError as exc:
+                raise FieldPackError(
+                    f"could not restore the failed pack after an interrupted rollback: {exc}"
+                ) from None
+            return
+        raise FieldPackError(
+            "the field pack is missing and only a partial previous generation remains; "
+            f"restore the folder from {failed} or the previous backup {previous}"
+        )
+    if failed.is_file() or failed.is_dir():
+        try:
+            os.replace(failed, pack_path)
+        except OSError as exc:
+            raise FieldPackError(
+                f"could not restore the pack after an interrupted rollback: {exc}"
+            ) from None
+
+
+def _recover_before_change(pack_path: Path) -> None:
+    """Recover interrupted update or rollback state before changing a pack."""
+    if is_link_like(pack_path):
+        raise FieldPackError(f"pack path must not be a symbolic link: {pack_path}")
+    if not pack_path.exists():
+        _recover_missing_pack_state(pack_path)
+    if not pack_path.exists():
+        return
+    if pack_path.is_dir():
+        rollback_stage = _rollback_stage_path(pack_path)
+        if rollback_stage.exists() or is_link_like(rollback_stage):
+            _clean_stale_stage(rollback_stage, expect_dir=True)
+        _recover_directory_update(pack_path)
+        return
+    if pack_path.is_file():
+        zip_stage = _zip_update_stage_path(pack_path)
+        if zip_stage.exists() or is_link_like(zip_stage):
+            _clean_stale_stage(zip_stage, expect_dir=False)
+        rollback_stage = _rollback_stage_path(pack_path)
+        if rollback_stage.exists() or is_link_like(rollback_stage):
+            if is_link_like(rollback_stage) or rollback_stage.is_file():
+                _remove_path(rollback_stage)
+            else:
+                raise FieldPackError(
+                    f"unexpected rollback staging folder beside a zip pack: {rollback_stage}"
+                )
+        return
+    raise FieldPackError(f"field pack must be a zip file or folder: {pack_path}")
+
+
+def _verify_previous_directory_generation(
+    pack_path: Path,
+    previous: Path,
+    *,
+    trusted_keys: Optional[Mapping[str, Any]] = None,
+    require_signature: bool = False,
+) -> Tuple[Dict[str, Any], bytes, Optional[bytes], Dict[str, Any]]:
+    """Verify a folder pack's retained previous generation without writing."""
+    if is_link_like(previous) or not previous.is_dir():
+        raise FieldPackError(
+            f"previous pack generation is not a folder: {previous}"
+        )
+    journal_path = previous / "journal.json"
+    if is_link_like(journal_path) or not journal_path.is_file():
+        raise FieldPackError(
+            f"previous pack generation has no valid journal: {previous}"
+        )
+    try:
+        journal = json.loads(journal_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeError) as exc:
+        raise FieldPackError(
+            f"could not read the previous pack journal: {exc}"
+        ) from None
+    if (
+        not isinstance(journal, dict)
+        or journal.get("schema") != 1
+        or journal.get("pack") != pack_path.name
+        or journal.get("state") != "committed"
+    ):
+        raise FieldPackError(
+            "the previous pack generation metadata is damaged or not committed"
+        )
+    files_dir = previous / "files"
+    if is_link_like(files_dir) or not files_dir.is_dir():
+        raise FieldPackError(
+            f"previous pack generation files are missing: {files_dir}"
+        )
+    manifest_path = files_dir / MANIFEST_NAME
+    if is_link_like(manifest_path) or not manifest_path.is_file():
+        raise FieldPackError(
+            f"previous pack generation has no {MANIFEST_NAME}"
+        )
+    try:
+        if manifest_path.stat().st_size > MAX_MANIFEST_BYTES:
+            raise FieldPackError(f"{MANIFEST_NAME} is too large")
+        manifest_data = manifest_path.read_bytes()
+    except OSError as exc:
+        raise FieldPackError(
+            f"could not read the previous pack manifest: {exc}"
+        ) from None
+    manifest = _parse_manifest_bytes(manifest_data)
+    old_signed_raw = journal.get("old_signed")
+    if old_signed_raw is not None and not isinstance(old_signed_raw, bool):
+        raise FieldPackError("the previous pack journal has an invalid old_signed field")
+    old_signed = (
+        bool(old_signed_raw) if old_signed_raw is not None else (files_dir / SIGNATURE_NAME).exists()
+    )
+    signature_path = files_dir / SIGNATURE_NAME
+    if is_link_like(signature_path):
+        raise FieldPackError(f"{SIGNATURE_NAME} in the previous pack must not be a symbolic link")
+    signature_data: Optional[bytes] = None
+    if old_signed:
+        if not signature_path.is_file():
+            raise FieldPackError(
+                "the previous signed pack generation is missing its signature"
+            )
+        try:
+            if signature_path.stat().st_size > MAX_SIGNATURE_BYTES:
+                raise FieldPackError(f"{SIGNATURE_NAME} is too large")
+            signature_data = signature_path.read_bytes()
+        except OSError as exc:
+            raise FieldPackError(
+                f"could not read the previous pack signature: {exc}"
+            ) from None
+    elif signature_path.exists():
+        raise FieldPackError(
+            "the previous pack backup has an unexpected signature file"
+        )
+    status = _evaluate_signature(manifest_data, signature_data, trusted_keys)
+    _check_signature_status(status, require_signature=require_signature)
+
+    expected = {entry["path"]: entry for entry in manifest["files"]}
+    allowed = set(expected) | {MANIFEST_NAME}
+    if old_signed:
+        allowed.add(SIGNATURE_NAME)
+    actual: Dict[str, Path] = {}
+    for directory, dirnames, filenames in os.walk(files_dir, followlinks=False):
+        current = Path(directory)
+        for name in list(dirnames):
+            candidate = current / name
+            if is_link_like(candidate):
+                raise FieldPackError(
+                    f"symbolic links are not allowed in the previous pack: "
+                    f"{candidate.relative_to(files_dir).as_posix()}"
+                )
+        for name in filenames:
+            candidate = current / name
+            relative = candidate.relative_to(files_dir).as_posix()
+            if is_link_like(candidate):
+                raise FieldPackError(
+                    f"symbolic links are not allowed in the previous pack: {relative}"
+                )
+            try:
+                mode = candidate.lstat().st_mode
+            except OSError as exc:
+                raise FieldPackError(
+                    f"could not inspect the previous pack file {relative}: {exc}"
+                ) from exc
+            if not stat.S_ISREG(mode):
+                raise FieldPackError(
+                    f"special files are not allowed in the previous pack: {relative}"
+                )
+            actual[relative] = candidate
+    extra = sorted(set(actual) - allowed)
+    if extra:
+        raise FieldPackError(
+            f"previous pack backup has an unexpected file: {extra[0]}"
+        )
+    if MANIFEST_NAME not in actual:
+        raise FieldPackError(f"previous pack generation has no {MANIFEST_NAME}")
+    for relative, entry in expected.items():
+        source = actual.get(relative)
+        if source is None:
+            source = pack_path
+            for part in PurePosixPath(relative).parts:
+                source = source / part
+                if is_link_like(source):
+                    raise FieldPackError(
+                        f"previous pack file path is a symbolic link: {relative}"
+                    )
+        if not source.is_file():
+            raise FieldPackError(
+                f"previous pack generation is incomplete: {relative}"
+            )
+        try:
+            size = source.stat().st_size
+        except OSError as exc:
+            raise FieldPackError(
+                f"could not read previous pack file {relative}: {exc}"
+            ) from exc
+        if size != int(entry["size"]) or _sha256_file(source) != entry["sha256"]:
+            raise FieldPackError(
+                f"previous pack generation is damaged: {relative}"
+            )
+    return manifest, manifest_data, signature_data, status
+
+
+def rollback_pack(
+    pack_path: Path,
+    *,
+    trusted_keys: Optional[Mapping[str, Any]] = None,
+    require_signature: bool = False,
+) -> PackRollbackResult:
+    """Restore the one retained previous generation of a field pack.
+
+    The previous generation is verified (files, manifest, and signature when
+    present) before anything changes.  The failed current pack is kept beside
+    the pack as ``.<name>.field-pack-failed`` for diagnosis.  Signed packs
+    restore their previous manifest and signature exactly.
+    """
+    pack_path = Path(pack_path).expanduser()
+    if is_link_like(pack_path):
+        raise FieldPackError(f"pack path must not be a symbolic link: {pack_path}")
+    if not pack_path.parent.is_dir():
+        raise FieldPackError(
+            f"field pack folder was not found: {pack_path.parent}"
+        )
+    lock_path = pack_path.parent / f".{pack_path.name}.field-pack-update.lock"
+    descriptor = _acquire_install_lock(lock_path, label="rollback")
+    try:
+        harden_file(lock_path)
+        _recover_before_change(pack_path)
+        if is_link_like(pack_path):
+            raise FieldPackError(
+                f"pack path must not be a symbolic link: {pack_path}"
+            )
+        if not pack_path.exists():
+            raise FieldPackError(f"field pack was not found: {pack_path}")
+        if not pack_path.is_dir() and not pack_path.is_file():
+            raise FieldPackError(
+                f"field pack must be a zip file or folder: {pack_path}"
+            )
+        is_zip = not pack_path.is_dir()
+        previous = _previous_path(pack_path)
+        if is_link_like(previous):
+            raise FieldPackError(
+                f"previous pack generation must not be a symbolic link: {previous}"
+            )
+        if not previous.exists():
+            raise FieldPackError(
+                "no previous field pack generation is available to roll back to"
+            )
+        failed = _failed_path(pack_path)
+        if is_zip:
+            if not previous.is_file():
+                raise FieldPackError(
+                    f"previous pack generation is not a zip file: {previous}"
+                )
+            report = verify_pack(
+                previous,
+                trusted_keys=trusted_keys,
+                require_signature=require_signature,
+            )
+            _remove_stale_failed(failed)
+            try:
+                os.replace(pack_path, failed)
+            except OSError as exc:
+                raise FieldPackError(
+                    f"could not quarantine the current pack: {exc}"
+                ) from exc
+            try:
+                os.replace(previous, pack_path)
+            except BaseException as exc:
+                if failed.exists() and not pack_path.exists():
+                    try:
+                        os.replace(failed, pack_path)
+                    except OSError:
+                        pass
+                if not pack_path.exists() and failed.exists():
+                    raise FieldPackError(
+                        "rollback failed and the current pack could not be restored; "
+                        f"kept at {failed}"
+                    ) from exc
+                raise FieldPackError(
+                    "rollback failed; the current pack was restored: " + str(exc)
+                ) from exc
+            return PackRollbackResult(
+                pack=pack_path,
+                manifest=report.manifest,
+                files=report.files,
+                bytes=report.bytes,
+                zip=True,
+                restored_from=str(previous),
+                failed_copy=str(failed),
+                signed=report.signed,
+                signature_key_id=report.signature_key_id,
+                signature_verified=report.signature_verified,
+            )
+
+        if not previous.is_dir():
+            raise FieldPackError(
+                f"previous pack generation is not a folder: {previous}"
+            )
+        manifest, manifest_data, signature_data, status = (
+            _verify_previous_directory_generation(
+                pack_path,
+                previous,
+                trusted_keys=trusted_keys,
+                require_signature=require_signature,
+            )
+        )
+        stage = _rollback_stage_path(pack_path)
+        if stage.exists() or is_link_like(stage):
+            raise FieldPackError(
+                f"rollback staging path already exists: {stage}"
+            )
+        ensure_private_dir(stage)
+        stage_ready = False
+        failed_created = False
+        try:
+            files_dir = previous / "files"
+            for entry in manifest["files"]:
+                relative = entry["path"]
+                backup_file = files_dir.joinpath(
+                    *PurePosixPath(relative).parts
+                )
+                if backup_file.is_file() and not is_link_like(backup_file):
+                    source = backup_file
+                else:
+                    source = pack_path.joinpath(
+                        *PurePosixPath(relative).parts
+                    )
+                if not source.is_file() or is_link_like(source):
+                    raise FieldPackError(
+                        f"previous pack file is missing or unsafe: {relative}"
+                    )
+                destination = stage.joinpath(*PurePosixPath(relative).parts)
+                ensure_private_dir(destination.parent)
+                try:
+                    os.link(source, destination)
+                except OSError:
+                    try:
+                        shutil.copyfile(source, destination)
+                    except OSError as exc:
+                        raise FieldPackError(
+                            f"could not restore previous pack file {relative}: {exc}"
+                        ) from None
+                mode = 0o700 if entry["executable"] else 0o600
+                try:
+                    os.chmod(destination, mode)
+                except OSError:
+                    pass
+                harden_file(destination, mode)
+            _atomic_write_bytes(stage / MANIFEST_NAME, manifest_data)
+            if signature_data is not None:
+                _atomic_write_bytes(stage / SIGNATURE_NAME, signature_data)
+            verify_pack(
+                stage,
+                trusted_keys=trusted_keys,
+                require_signature=bool(require_signature or status["signed"]),
+            )
+            stage_ready = True
+            _remove_stale_failed(failed)
+            os.replace(pack_path, failed)
+            failed_created = True
+            try:
+                os.replace(stage, pack_path)
+            except BaseException as exc:
+                if failed.exists() and not pack_path.exists():
+                    try:
+                        os.replace(failed, pack_path)
+                        failed_created = False
+                    except OSError as restore_exc:
+                        raise FieldPackError(
+                            "rollback failed and the current pack could not be restored; "
+                            f"kept at {failed}; verified rollback stage kept at {stage}: "
+                            f"{restore_exc}"
+                        ) from exc
+                raise FieldPackError(
+                    "rollback failed; the current pack was restored: " + str(exc)
+                ) from exc
+        except FieldPackError:
+            if not failed_created:
+                _remove_path(stage)
+            raise
+        except BaseException as exc:
+            if not failed_created:
+                _remove_path(stage)
+            raise FieldPackError(
+                "rollback failed; the current pack was restored: " + str(exc)
+            ) from exc
+        if not stage_ready:
+            _remove_path(stage)
+        _remove_path(previous)
+        return PackRollbackResult(
+            pack=pack_path,
+            manifest=manifest,
+            files=manifest["totals"]["files"],
+            bytes=manifest["totals"]["bytes"],
+            zip=False,
+            restored_from=str(previous),
+            failed_copy=str(failed),
+            signed=bool(status.get("signed")),
+            signature_key_id=str(status.get("key_id") or ""),
+            signature_verified=bool(status.get("verified")),
+        )
+    finally:
+        _release_install_lock(lock_path, descriptor)
 
 
 def _stage_update_zip(
@@ -2501,6 +3633,8 @@ def _stage_update_zip(
     write_items: Mapping[str, Mapping[str, Any]],
     reused: Sequence[str],
     zip_time: Tuple[int, int, int, int, int, int],
+    *,
+    signature_bytes: Optional[bytes] = None,
 ) -> None:
     reused_set = set(reused)
     try:
@@ -2558,10 +3692,18 @@ def _stage_update_zip(
                             raise FieldPackError(
                                 f"source file changed during update: {relative}"
                             )
+            manifest_bytes = _manifest_bytes(manifest)
             manifest_info = zipfile.ZipInfo(MANIFEST_NAME, date_time=zip_time)
             manifest_info.compress_type = zipfile.ZIP_STORED
             manifest_info.external_attr = (0o600 & 0xFFFF) << 16
-            archive.writestr(manifest_info, _manifest_bytes(manifest))
+            archive.writestr(manifest_info, manifest_bytes)
+            if signature_bytes is not None:
+                signature_info = zipfile.ZipInfo(
+                    SIGNATURE_NAME, date_time=zip_time
+                )
+                signature_info.compress_type = zipfile.ZIP_STORED
+                signature_info.external_attr = (0o600 & 0xFFFF) << 16
+                archive.writestr(signature_info, signature_bytes)
     except FieldPackError:
         raise
     except (OSError, zipfile.BadZipFile) as exc:
@@ -2584,6 +3726,11 @@ def update_pack(
     readme: Optional[str] = None,
     dry_run: bool = False,
     hook: Optional[Callable[[str], None]] = None,
+    trusted_keys: Optional[Mapping[str, Any]] = None,
+    require_signature: bool = False,
+    signing_key: Any = None,
+    allow_unsigned: bool = False,
+    keep_previous: bool = True,
 ) -> PackUpdateResult:
     """Refresh an existing verified field pack in place.
 
@@ -2600,8 +3747,14 @@ def update_pack(
     changed and removed files move to a private backup folder beside the pack,
     and a journal restores the old pack if the update stops partway through.
     A zip pack is rebuilt in a temporary file with the stored bytes, verified,
-    and swapped in with one atomic replace.  On any failure the existing pack
-    at *pack_path* stays unchanged.
+    and swapped in.  On any failure the existing pack at *pack_path* stays
+    unchanged.
+
+    By default one previous generation is retained beside the pack for
+    :func:`rollback_pack`; pass ``keep_previous=False`` to remove it.  A signed
+    pack is re-signed when *signing_key* is given.  Without a signing key, an
+    update that changes a signed manifest is refused unless *allow_unsigned* is
+    true, which drops the signature.
     """
     pack_path = Path(pack_path).expanduser()
     source_root = Path(source_root).expanduser()
@@ -2609,6 +3762,19 @@ def update_pack(
         workspace = Path(workspace).expanduser()
     if is_link_like(pack_path):
         raise FieldPackError(f"pack path must not be a symbolic link: {pack_path}")
+    if (
+        not pack_path.exists()
+        and not dry_run
+        and pack_path.parent.is_dir()
+        and not is_link_like(pack_path.parent)
+    ):
+        lock_path = pack_path.parent / f".{pack_path.name}.field-pack-update.lock"
+        descriptor = _acquire_install_lock(lock_path, label="update")
+        try:
+            harden_file(lock_path)
+            _recover_before_change(pack_path)
+        finally:
+            _release_install_lock(lock_path, descriptor)
     if not pack_path.exists():
         raise FieldPackError(f"field pack was not found: {pack_path}")
     if not pack_path.is_dir() and not pack_path.is_file():
@@ -2630,17 +3796,28 @@ def update_pack(
         raise FieldPackError("readme must not contain control characters")
     if readme is not None and len(readme.encode("utf-8")) > 256 * 1024:
         raise FieldPackError("readme is too long (maximum 256 KB)")
+    signing_seed = _signing_seed(signing_key) if signing_key is not None else None
+    operation_trusted = _trusted_public_keys(
+        trusted_keys, signing_seed=signing_seed
+    )
 
     def _execute() -> PackUpdateResult:
-        if not is_zip and not dry_run:
-            _recover_directory_update(pack_path)
+        if not dry_run:
+            _recover_before_change(pack_path)
         elif not is_zip and _update_backup_dir(pack_path).exists():
             raise FieldPackError(
                 "an interrupted update was found beside the pack; run the update "
                 "again without --dry-run to recover it"
             )
-        report = verify_pack(pack_path)
+        report = verify_pack(
+            pack_path,
+            trusted_keys=operation_trusted,
+            require_signature=require_signature,
+        )
         old_manifest = report.manifest
+        _bundle_manifest, old_manifest_bytes, old_signature_bytes = (
+            _read_manifest_bundle(pack_path)
+        )
         runtime_version = (
             _runtime_version(source_root)
             if include_runtime
@@ -2833,6 +4010,31 @@ def update_pack(
         removed = sorted(set(old_by_path) - set(manifest_by_path))
         bytes_written = sum(int(manifest_by_path[p]["size"]) for p in changed)
         bytes_reused = sum(int(manifest_by_path[p]["size"]) for p in reused)
+        manifest_data = _manifest_bytes(manifest)
+        signing_key_id = (
+            _key_material(signing_seed)[0] if signing_seed is not None else ""
+        )
+        if signing_seed is not None:
+            new_signature_bytes: Optional[bytes] = _signature_bytes(
+                signing_seed, manifest_data
+            )
+            result_signed = True
+        elif report.signed:
+            if manifest_data == old_manifest_bytes and old_signature_bytes is not None:
+                new_signature_bytes = old_signature_bytes
+                result_signed = True
+                signing_key_id = report.signature_key_id
+            elif allow_unsigned:
+                new_signature_bytes = None
+                result_signed = False
+            else:
+                raise FieldPackError(
+                    "this field pack is signed; pass a signing key to re-sign the "
+                    "update, or allow_unsigned=True to drop the signature"
+                )
+        else:
+            new_signature_bytes = None
+            result_signed = False
         result = PackUpdateResult(
             pack=pack_path,
             manifest=manifest,
@@ -2845,6 +4047,8 @@ def update_pack(
             removed=tuple(removed),
             bytes_written=bytes_written,
             bytes_reused=bytes_reused,
+            signed=result_signed,
+            signature_key_id=signing_key_id,
         )
         if dry_run:
             return result
@@ -2852,25 +4056,60 @@ def update_pack(
         hook_fn = hook or (lambda _stage: None)
         if is_zip:
             zip_time = _zip_date_time(created_value)
-            stage: Optional[Path] = None
+            stage = _zip_update_stage_path(pack_path)
+            stage_created: Optional[Path] = None
             try:
-                descriptor, temporary_name = tempfile.mkstemp(
-                    prefix=f".{pack_path.name}.update-",
-                    suffix=".tmp",
-                    dir=str(pack_path.parent),
-                )
+                if stage.exists() or is_link_like(stage):
+                    _clean_stale_stage(stage, expect_dir=False)
+                flags = os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+                if hasattr(os, "O_BINARY"):
+                    flags |= os.O_BINARY
+                descriptor = os.open(str(stage), flags, 0o600)
                 os.close(descriptor)
-                stage = Path(temporary_name)
+                stage_created = stage
                 harden_file(stage)
                 _stage_update_zip(
-                    pack_path, stage, manifest, write_items, reused, zip_time
+                    pack_path,
+                    stage,
+                    manifest,
+                    write_items,
+                    reused,
+                    zip_time,
+                    signature_bytes=new_signature_bytes,
                 )
                 _fsync_file(stage)
-                verify_pack(stage)
+                verify_pack(
+                    stage,
+                    trusted_keys=operation_trusted,
+                    require_signature=bool(require_signature or result_signed),
+                )
                 hook_fn("staged")
                 hook_fn("before_commit")
-                os.replace(stage, pack_path)
-                stage = None
+                previous = _previous_path(pack_path)
+                if keep_previous:
+                    if previous.exists() or is_link_like(previous):
+                        _remove_path(previous)
+                        if previous.exists() or is_link_like(previous):
+                            raise FieldPackError(
+                                f"could not remove the old previous pack: {previous}"
+                            )
+                    os.replace(pack_path, previous)
+                    try:
+                        os.replace(stage, pack_path)
+                    except BaseException:
+                        if previous.exists() and not pack_path.exists():
+                            try:
+                                os.replace(previous, pack_path)
+                            except OSError:
+                                pass
+                        raise
+                    stage_created = None
+                    result = replace(result, previous=str(previous))
+                else:
+                    os.replace(stage, pack_path)
+                    stage_created = None
+                    if previous.exists() or is_link_like(previous):
+                        _remove_path(previous)
                 return result
             except BaseException as exc:
                 raise FieldPackError(
@@ -2878,8 +4117,8 @@ def update_pack(
                     + str(exc)
                 ) from exc
             finally:
-                if stage is not None:
-                    _remove_path(stage)
+                if stage_created is not None:
+                    _remove_path(stage_created)
         _update_directory_pack(
             pack_path,
             manifest,
@@ -2888,8 +4127,19 @@ def update_pack(
             removed,
             old_by_path,
             hook_fn,
+            old_has_signature=bool(old_signature_bytes is not None),
+            signature_bytes=new_signature_bytes,
+            keep_previous=keep_previous,
+            trusted_keys=operation_trusted,
+            require_signature=require_signature,
         )
-        return result
+        previous_kept = _previous_path(pack_path)
+        return replace(
+            result,
+            previous=str(previous_kept)
+            if keep_previous and previous_kept.exists() and not is_link_like(previous_kept)
+            else "",
+        )
 
     if dry_run:
         return _execute()
