@@ -54,7 +54,7 @@ OffGrid - a free, offline, multi-agent coding team on your own machine.
   offgrid studio                                    the team in one local browser app
   offgrid command                                   local control terminal: limits, learning, hub, security, drones, library, coding
   offgrid model-proof [--model KEY] [--allow-download] [--json]  prove the embedded model works and save a fit card
-  offgrid field-pack [build|verify|describe|list|install]  build, check or install a USB field pack
+  offgrid field-pack [build|verify|describe|list|install|update]  build, check, update or install a USB field pack
   offgrid command-backup [create|inspect|preview|restore]  encrypted Command Center backup and restore
   offgrid safety-eval [--json] [--endpoint URL]     safety and hidden-instruction checks
   offgrid memory [list|search|insights|add|forget|review|reject|forgive|rejected] what it remembers
@@ -656,58 +656,65 @@ def build_parser() -> argparse.ArgumentParser:
 
     field_pack = subparsers.add_parser(
         "field-pack",
-        help="build, verify, describe, list or install an offline USB field pack",
+        help="build, verify, describe, list, install or update an offline USB field pack",
     )
     field_pack.add_argument(
         "action",
-        choices=["build", "verify", "describe", "list", "install"],
+        choices=["build", "verify", "describe", "list", "install", "update"],
         help="field pack action",
     )
     field_pack.add_argument(
         "path",
         nargs="?",
         default="",
-        help="pack zip/folder, folder to list, or output path for build",
+        help="pack zip/folder (verify/describe/install/update), folder to list, or output path for build",
     )
     field_pack.add_argument(
         "--source",
         default="",
         metavar="DIR",
-        help="build: OffGrid app folder with runtime/ and models/ (default: workspace or .)",
+        help="build/update: OffGrid app folder with runtime/ and models/ (required for update; build defaults to workspace or .)",
     )
     field_pack.add_argument(
         "--workspace",
         default="",
         metavar="DIR",
-        help="workspace folder with the library (build) or target workspace (install)",
+        help="workspace folder with the library (build/update) or target workspace (install)",
     )
-    field_pack.add_argument("--version", default="", help="build: version label for the pack")
+    field_pack.add_argument("--version", default="", help="build/update: version label for the pack")
     field_pack.add_argument(
         "--platform",
         default="",
-        help="build/verify: platform tag such as windows-x64, linux-x64 or any",
+        help="build/verify/update: platform tag such as windows-x64, linux-x64 or any (update keeps the old platform unless given)",
     )
     field_pack.add_argument(
         "--model",
         action="append",
         default=[],
         metavar="NAME",
-        help="build: model .gguf name or key to include (repeatable)",
+        help="build/update: model .gguf name or key to include (repeatable; update replaces the model set)",
     )
     field_pack.add_argument(
         "--all-models",
         action="store_true",
-        help="build: include every .gguf in models/ (default when --model is omitted)",
+        help="build/update: include every .gguf in models/ (build default when --model is omitted)",
     )
     field_pack.add_argument(
-        "--no-models", action="store_true", help="build: include no model files"
+        "--no-models",
+        action="store_true",
+        help="build: include no model files; update: remove model files from the pack",
     )
     field_pack.add_argument(
         "--library",
         action="append",
         default=[],
         metavar="PATH",
-        help="build: library-relative file or folder to include (repeatable)",
+        help="build/update: library-relative file or folder to include (repeatable; update replaces the library selection)",
+    )
+    field_pack.add_argument(
+        "--no-library",
+        action="store_true",
+        help="update: remove library files from the pack (cannot be combined with --library)",
     )
     field_pack.add_argument(
         "--library-dir", default="", help="library folder name (default: offgrid-library)"
@@ -715,10 +722,12 @@ def build_parser() -> argparse.ArgumentParser:
     field_pack.add_argument(
         "--no-runtime",
         action="store_true",
-        help="build: leave out the llama.cpp engine files",
+        help="build: leave out the llama.cpp engine files; update: keep the existing engine files",
     )
     field_pack.add_argument(
-        "--no-readme", action="store_true", help="build: leave out README.txt"
+        "--no-readme",
+        action="store_true",
+        help="build: leave out README.txt; update: keep the existing README.txt",
     )
     field_pack.add_argument(
         "--force", action="store_true", help="build: replace an existing output"
@@ -738,7 +747,7 @@ def build_parser() -> argparse.ArgumentParser:
     field_pack.add_argument(
         "--dry-run",
         action="store_true",
-        help="install: verify and show what would change without writing",
+        help="install/update: verify and show what would change without writing",
     )
     field_pack.add_argument(
         "--allow-platform-mismatch",
@@ -751,7 +760,7 @@ def build_parser() -> argparse.ArgumentParser:
     field_pack.add_argument(
         "--allow-locked",
         action="store_true",
-        help="build/install: allow reading or changing private files while the Command Center lock is locked",
+        help="build/install/update: allow reading or changing private files while the Command Center lock is locked",
     )
     field_pack.add_argument(
         "--verify", action="store_true", help="list: verify every pack fully"
@@ -7206,11 +7215,13 @@ def _locked_cli_refusal(
 
 def cmd_field_pack(args: argparse.Namespace) -> int:
     from .field_pack import (
+        KEEP_UNCHANGED,
         FieldPackError,
         build_pack,
         describe_pack,
         install_pack,
         list_packs,
+        update_pack,
         verify_pack,
     )
 
@@ -7250,6 +7261,13 @@ def cmd_field_pack(args: argparse.Namespace) -> int:
             models = selected_models
         else:
             models = None
+        if getattr(args, "no_library", False):
+            return _followup_error(
+                "--no-library is only for update; build leaves out the library "
+                "unless --library is given",
+                as_json,
+                2,
+            )
         library_files = list(getattr(args, "library", []) or [])
         try:
             result = build_pack(
@@ -7275,6 +7293,101 @@ def cmd_field_pack(args: argparse.Namespace) -> int:
                 f"  version {result.manifest.get('version', '')} · platform {result.manifest.get('platform', '')} · "
                 f"{result.files} file(s) · {result.bytes} bytes"
             )
+        return 0
+
+    if action == "update":
+        if not raw_path:
+            return _followup_error(
+                "usage: offgrid field-pack update PACK --source APP [--version LABEL] [--dry-run] [--no-library]",
+                as_json,
+                2,
+            )
+        source_arg = str(getattr(args, "source", "") or "").strip()
+        if not source_arg:
+            return _followup_error(
+                "update needs --source APP for the new runtime or model files",
+                as_json,
+                2,
+            )
+        if getattr(args, "no_models", False) and getattr(args, "all_models", False):
+            return _followup_error(
+                "--all-models and --no-models cannot be combined", as_json, 2
+            )
+        source_root = Path(source_arg).expanduser()
+        update_workspace = workspace_path or source_root
+        dry_run = bool(getattr(args, "dry_run", False))
+        if not dry_run:
+            locked_error = _locked_cli_refusal(
+                "field-pack update",
+                update_workspace,
+                as_json,
+                bool(getattr(args, "allow_locked", False)),
+            )
+            if locked_error is not None:
+                return locked_error
+        selected_models = list(getattr(args, "model", []) or [])
+        if getattr(args, "no_models", False):
+            models: Any = []
+        elif selected_models:
+            models = selected_models
+        elif getattr(args, "all_models", False):
+            models = None
+        else:
+            models = KEEP_UNCHANGED
+        selected_library = list(getattr(args, "library", []) or [])
+        if getattr(args, "no_library", False) and selected_library:
+            return _followup_error(
+                "--no-library and --library cannot be combined", as_json, 2
+            )
+        if getattr(args, "no_library", False):
+            library_arg: Any = []
+        elif selected_library:
+            library_arg = selected_library
+        else:
+            library_arg = KEEP_UNCHANGED
+        try:
+            result = update_pack(
+                Path(raw_path).expanduser(),
+                source_root,
+                version=(str(getattr(args, "version", "") or "").strip() or None),
+                platform=platform_value,
+                workspace=workspace_path,
+                library_dir=(str(getattr(args, "library_dir", "") or "").strip() or None),
+                include_runtime=not getattr(args, "no_runtime", False),
+                models=models,
+                library_files=library_arg,
+                include_readme=not getattr(args, "no_readme", False),
+                dry_run=dry_run,
+            )
+        except (FieldPackError, OSError, ValueError) as exc:
+            return _followup_error(str(exc), as_json, 1)
+        if as_json:
+            print(json.dumps(result.as_dict(), ensure_ascii=False, indent=2, sort_keys=True))
+        else:
+            if result.dry_run:
+                print(f"dry run: would update field pack: {result.pack}")
+            else:
+                print(f"updated field pack: {result.pack}")
+            print(
+                f"  version {result.manifest.get('version', '')} · platform {result.manifest.get('platform', '')} · "
+                f"{result.files} file(s) · {result.bytes} bytes"
+            )
+            print(
+                f"  changed {len(result.changed)} file(s) ({result.bytes_written} bytes) · "
+                f"reused {len(result.reused)} file(s) ({result.bytes_reused} bytes) · "
+                f"removed {len(result.removed)} file(s)"
+            )
+            if result.dry_run:
+                for label, paths in (
+                    ("change", result.changed),
+                    ("remove", result.removed),
+                ):
+                    for path_text in paths[:12]:
+                        print(f"  {label}: {path_text}")
+                    if len(paths) > 12:
+                        print(
+                            f"  ... {len(paths) - 12} more {label} file(s)"
+                        )
         return 0
 
     if not raw_path:

@@ -7,6 +7,7 @@ import json
 import os
 import tempfile
 import unittest
+import zipfile
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
@@ -79,6 +80,31 @@ class FollowupCliParserTests(unittest.TestCase):
             ["field-pack", "install", "out.zip", "--allow-locked"]
         )
         self.assertTrue(args.allow_locked)
+        args = cli.build_parser().parse_args(
+            [
+                "field-pack",
+                "update",
+                "pack.zip",
+                "--source",
+                "app",
+                "--version",
+                "field-2",
+                "--dry-run",
+                "--no-runtime",
+                "--library",
+                "notes/a.md",
+            ]
+        )
+        self.assertEqual(args.action, "update")
+        self.assertEqual(args.source, "app")
+        self.assertEqual(args.version, "field-2")
+        self.assertTrue(args.dry_run)
+        self.assertTrue(args.no_runtime)
+        self.assertEqual(args.library, ["notes/a.md"])
+        args = cli.build_parser().parse_args(
+            ["field-pack", "update", "pack.zip", "--source", "app", "--no-library"]
+        )
+        self.assertTrue(args.no_library)
 
     def test_command_backup_has_no_passphrase_argument(self):
         parser = cli.build_parser()
@@ -474,6 +500,231 @@ class FieldPackCliTests(unittest.TestCase):
         code, out, _err = _run(["field-pack", "build", "--json"])
         self.assertEqual(code, 2)
         self.assertIn("usage", json.loads(out)["error"])
+
+    def test_update_reuses_models_and_supports_dry_run(self):
+        self._build()
+        (self.app / "runtime" / "llama" / "llama-server").write_bytes(
+            b"new engine\n"
+        )
+        (self.app / "models" / "tiny.gguf").write_bytes(b"changed model")
+        code, out, err = _run(
+            [
+                "field-pack",
+                "update",
+                str(self.pack),
+                "--source",
+                str(self.app),
+                "--version",
+                "field-test-2",
+                "--json",
+            ]
+        )
+        self.assertEqual(code, 0, err)
+        payload = json.loads(out)
+        self.assertFalse(payload["dry_run"])
+        self.assertEqual(payload["version"], "field-test-2")
+        self.assertEqual(payload["files"], 4)
+        self.assertGreaterEqual(payload["changed"], 1)
+        self.assertGreaterEqual(payload["reused"], 2)
+        self.assertEqual(payload["removed"], 0)
+        with zipfile.ZipFile(self.pack) as archive:
+            self.assertEqual(
+                archive.read("runtime/llama/llama-server"), b"new engine\n"
+            )
+            # No model flags: the old packed model stays even though the
+            # source model changed.
+            self.assertEqual(
+                archive.read("models/tiny.gguf"), b"GGUF tiny model"
+            )
+
+        (self.app / "runtime" / "llama" / "llama-server").write_bytes(
+            b"engine v3\n"
+        )
+        before = self.pack.read_bytes()
+        code, out, err = _run(
+            [
+                "field-pack",
+                "update",
+                str(self.pack),
+                "--source",
+                str(self.app),
+                "--dry-run",
+                "--json",
+            ]
+        )
+        self.assertEqual(code, 0, err)
+        preview = json.loads(out)
+        self.assertTrue(preview["dry_run"])
+        self.assertGreaterEqual(preview["changed"], 1)
+        self.assertGreaterEqual(preview["reused"], 1)
+        self.assertEqual(self.pack.read_bytes(), before)
+
+    def test_update_no_library_removes_library_and_rejects_mix(self):
+        self._build()
+        before = self.pack.read_bytes()
+        code, out, err = _run(
+            [
+                "field-pack",
+                "update",
+                str(self.pack),
+                "--source",
+                str(self.app),
+                "--no-library",
+                "--dry-run",
+                "--json",
+            ]
+        )
+        self.assertEqual(code, 0, err)
+        preview = json.loads(out)
+        self.assertTrue(preview["dry_run"])
+        self.assertIn("library/notes/water.md", preview["removed_paths"])
+        self.assertEqual(self.pack.read_bytes(), before)
+        code, out, err = _run(
+            [
+                "field-pack",
+                "update",
+                str(self.pack),
+                "--source",
+                str(self.app),
+                "--no-library",
+                "--json",
+            ]
+        )
+        self.assertEqual(code, 0, err)
+        payload = json.loads(out)
+        self.assertEqual(payload["removed"], 1)
+        self.assertIn("library/notes/water.md", payload["removed_paths"])
+        with zipfile.ZipFile(self.pack) as archive:
+            self.assertFalse(
+                any(name.startswith("library/") for name in archive.namelist())
+            )
+        code, out, _err = _run(
+            [
+                "field-pack",
+                "update",
+                str(self.pack),
+                "--source",
+                str(self.app),
+                "--no-library",
+                "--library",
+                "notes/water.md",
+                "--json",
+            ]
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("cannot be combined", json.loads(out)["error"])
+
+    def test_no_library_updates_folder_pack_and_build_rejects_flag(self):
+        folder = self.usb / "folder-pack"
+        code, out, err = _run(
+            [
+                "field-pack",
+                "build",
+                str(folder),
+                "--source",
+                str(self.app),
+                "--workspace",
+                str(self.workspace),
+                "--library",
+                "notes/water.md",
+                "--json",
+            ]
+        )
+        self.assertEqual(code, 0, err)
+        self.assertTrue((folder / "library" / "notes" / "water.md").is_file())
+        code, out, err = _run(
+            [
+                "field-pack",
+                "update",
+                str(folder),
+                "--source",
+                str(self.app),
+                "--no-library",
+                "--json",
+            ]
+        )
+        self.assertEqual(code, 0, err)
+        payload = json.loads(out)
+        self.assertEqual(payload["removed"], 1)
+        self.assertFalse((folder / "library" / "notes" / "water.md").exists())
+        self.assertTrue((folder / "models" / "tiny.gguf").is_file())
+        code, _out, err = _run(["field-pack", "verify", str(folder), "--json"])
+        self.assertEqual(code, 0, err)
+
+        out_pack = self.usb / "no-library-build.zip"
+        code, out, _err = _run(
+            [
+                "field-pack",
+                "build",
+                str(out_pack),
+                "--source",
+                str(self.app),
+                "--workspace",
+                str(self.workspace),
+                "--no-library",
+                "--json",
+            ]
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("only for update", json.loads(out)["error"])
+        self.assertFalse(out_pack.exists())
+
+    def test_update_requires_pack_and_source(self):
+        code, out, _err = _run(["field-pack", "update", "--json"])
+        self.assertEqual(code, 2)
+        self.assertIn("usage", json.loads(out)["error"])
+        code, out, _err = _run(
+            ["field-pack", "update", str(self.pack), "--json"]
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("--source", json.loads(out)["error"])
+        code, out, _err = _run(
+            [
+                "field-pack",
+                "update",
+                str(self.pack),
+                "--source",
+                str(self.app),
+                "--all-models",
+                "--no-models",
+                "--json",
+            ]
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("cannot be combined", json.loads(out)["error"])
+
+    def test_update_refuses_locked_workspace_unless_allowed(self):
+        self._build()
+        lock_path = self.workspace / ".offgrid" / "command-center" / "private-lock.json"
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        lock_path.write_text(
+            json.dumps({"enabled": True, "locked": True}), encoding="utf-8"
+        )
+        argv = [
+            "field-pack",
+            "update",
+            str(self.pack),
+            "--source",
+            str(self.app),
+            "--workspace",
+            str(self.workspace),
+            "--version",
+            "field-test-locked",
+            "--json",
+        ]
+        code, out, _err = _run(argv)
+        self.assertEqual(code, 1)
+        self.assertIn("locked", json.loads(out)["error"].lower())
+        self.assertIn("--allow-locked", json.loads(out)["error"])
+        code, out, err = _run(argv[:-1] + ["--dry-run", "--json"])
+        self.assertEqual(code, 0, err)
+        self.assertTrue(json.loads(out)["dry_run"])
+        code, out, err = _run(argv[:-1] + ["--allow-locked", "--json"])
+        self.assertEqual(code, 0, err)
+        self.assertFalse(json.loads(out)["dry_run"])
+        code, out, err = _run(["field-pack", "verify", str(self.pack), "--json"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["version"], "field-test-locked")
 
 
 class CommandBackupCliTests(unittest.TestCase):

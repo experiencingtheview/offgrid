@@ -32,8 +32,11 @@ OffGrid is designed around these boundaries:
   irreversible ones.
 - **Local state is private.** On POSIX, `.offgrid` is set to `0700` and session
   logs, memory, security history, runtime immune evidence, the continuity kit,
-  baselines, and the sync token are set to `0600`. Windows uses the account's
-  ACLs; the POSIX chmod calls are best-effort there.
+  baselines, and the sync token are set to `0600`. On Windows, `.offgrid` state
+  folders get an owner-only DACL through `icacls` where the filesystem supports
+  ACLs, and child files inherit it; the Command Center security check verifies
+  the ACL or reports that it could not be verified. Filesystems without ACLs,
+  such as FAT or exFAT, cannot enforce this.
 - **Studio sessions are explicit.** A keyed Studio asks for its access key on a
   local sign-in page; the CLI can read that key from a private file. The key is
   never put in a URL. The browser receives a separate random HttpOnly, SameSite

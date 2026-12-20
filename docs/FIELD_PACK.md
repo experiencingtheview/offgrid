@@ -95,7 +95,7 @@ Verification checks every file's size and SHA-256 and rejects:
 `verify_pack(path, platform=...)` also refuses a pack made for another
 platform. The default does not add a platform check.
 
-## Install or update
+## Install a pack
 
 ```python
 from offgrid.field_pack import install_pack
@@ -149,11 +149,94 @@ written; other files in the library folder stay as they are.
 ### Locked workspace guard
 
 If the workspace's Command Center private lock is locked, `offgrid field-pack
-build` and `offgrid field-pack install` stop with a clear error before reading
-or writing private files. This check reads `private-lock.json` only and never
-marks an unlocked session as locked. Unlock the workspace in Command Center
-first. If you really need to build or install while files are encrypted, add
-`--allow-locked`; `--dry-run` remains read-only and does not need the flag.
+build`, `offgrid field-pack install`, and `offgrid field-pack update` stop with
+a clear error before reading or writing private files. This check reads
+`private-lock.json` only and never marks an unlocked session as locked. Unlock
+the workspace in Command Center first. If you really need to build, install,
+or update while files are encrypted, add `--allow-locked`; `--dry-run` remains
+read-only and does not need the flag.
+
+## Update an existing pack
+
+Use `update` to refresh a pack in place from a new app or workspace folder.
+The existing pack is verified first. Large unchanged files, such as models,
+are reused from the old pack instead of being copied from the new source.
+
+```console
+offgrid field-pack update /media/USB/offgrid-field-pack.zip \
+  --source /path/to/new-offgrid-app \
+  --version field-2026-2
+```
+
+By default, update:
+
+1. rebuilds `runtime/llama/` from the new `--source` app folder;
+2. rebuilds `README.txt` from the new metadata and contents;
+3. keeps the existing model entries unchanged, without reading the source
+   models;
+4. keeps the existing library entries unchanged;
+5. keeps the old platform unless `--platform` is given;
+6. uses this app version for `--version` when no label is given.
+
+Options change one part at a time:
+
+- `--model NAME` selects new models from the source, `--all-models` includes
+every `.gguf` there, and `--no-models` removes model files from the pack.
+Selected models replace the old model set.
+- `--library PATH` replaces the pack library with the selected files or folders
+from the workspace. Use `--workspace` and `--library-dir` to choose the
+library folder. Use `--no-library` to remove all library files from the pack;
+it cannot be combined with `--library`.
+- `--no-runtime` keeps the existing engine files, and `--no-readme` keeps the
+existing `README.txt`. With `--no-runtime` and no model selection, `--source`
+can be an empty folder.
+- `--dry-run` verifies the old pack and reports changed, reused, and removed
+files without writing anything. `--json` prints the same counts and file path
+lists as JSON.
+
+Update reuses any entry whose path, size, SHA-256, and executable flag match
+the new plan. For a folder pack, unchanged files stay in place untouched, so
+models are not copied or rewritten even on FAT or exFAT drives without
+hardlinks. Replaced and removed files move into a private backup folder beside
+the pack, new files are written in place, and the new manifest is written last
+and verified. On any failure, the old files are moved back and the backup
+folder is removed, so the previous pack stays unchanged. If the process stops
+partway through, the next update finds the journal beside the pack and
+restores the old pack before it starts; a dry run reports the interrupted
+state without writing. For a zip pack, a new
+archive is staged with stored bytes copied without recompressing, verified,
+and then atomically replaced. Reused files are still listed in the new manifest
+and checked by the final verify.
+
+An update lock beside the pack stops two updates from writing it at once.
+
+From Python:
+
+```python
+from pathlib import Path
+from offgrid.field_pack import update_pack
+
+result = update_pack(
+    Path("/media/USB/offgrid-field-pack.zip"),
+    Path("/path/to/new-offgrid-app"),
+    version="field-2026-2",
+    workspace=Path("/path/to/workspace"),
+)
+print(result.as_dict())
+print("reused:", result.reused)
+```
+
+Omit `models` or `library_files` to keep those entries. Pass a list to replace
+the selection, `models=None` to include every `.gguf` from the source, or an
+empty list to remove that kind. `include_runtime=False` and
+`include_readme=False` keep the old engine and README. `update_pack` returns a
+`PackUpdateResult` with `changed`, `reused`, and `removed` pack paths plus
+`bytes_written` and `bytes_reused`.
+
+Update only changes the pack contents. It does not update the OffGrid Python
+code or built-in lessons on a target computer. Large zip packs still take
+time to verify and rewrite the archive container, even when stored model bytes
+are copied without recompression.
 
 ## Limits
 

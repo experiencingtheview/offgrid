@@ -9,9 +9,10 @@ Those are separate decisions for the maintainer.
 - [ ] Update `CHANGELOG.md` and the test count/commands in `README.md`.
 - [ ] `python3 -m unittest discover -s tests -t .` passes on Python 3.9, 3.10
   and 3.12.
-- [ ] The wheel is built twice with the exact tools in
-  `requirements/build.txt`, deterministically repacked, byte-identical, and
-  installed offline in a clean virtual environment.
+- [ ] Use Python 3.10 or newer for the build tools (`requirements/build.txt`
+  pins `setuptools` 84.1.0, which needs it). The wheel is built twice with
+  those tools, deterministically repacked, byte-identical, and installed
+  offline in a clean virtual environment.
 - [ ] The full-bundle reproducibility gate uses `fullbundle-inputs.json` and
   the tiny checked-in fixtures; it must not query GitHub latest releases or
   download real runtimes or model weights in CI.
@@ -24,7 +25,7 @@ Those are separate decisions for the maintainer.
 
 ## Clean install and bundle
 
-Use a fresh virtual environment and a separate output directory:
+Use Python 3.10 or newer and a separate output directory:
 
 ```console
 python3 -m pip install -r requirements/build.txt

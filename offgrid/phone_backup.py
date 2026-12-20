@@ -727,8 +727,7 @@ def _safe_target(base: Path, rel: str, *, make_parents: bool) -> Path:
             raise BackupError(f"restore destination is not a folder: {base}")
         if not base.exists():
             try:
-                base.mkdir(mode=0o700, parents=True)
-                harden_file(base, 0o700)
+                ensure_private_dir(base)
             except OSError as exc:
                 raise BackupError(f"could not create restore folder {base}: {exc}") from None
     current = base
@@ -740,8 +739,7 @@ def _safe_target(base: Path, rel: str, *, make_parents: bool) -> Path:
             raise BackupError(f"restore target parent is not a folder: {current}")
         if not current.exists() and make_parents:
             try:
-                current.mkdir(mode=0o700)
-                harden_file(current, 0o700)
+                ensure_private_dir(current)
             except OSError as exc:
                 raise BackupError(f"could not create folder {current}: {exc}") from None
     target = current / parts[-1]

@@ -15,6 +15,23 @@ class FollowupDocsTests(unittest.TestCase):
         self.readme_flat = " ".join(self.readme.split())
         self.changelog_flat = " ".join(self.changelog.split())
 
+    def test_field_pack_update_is_documented(self):
+        doc = " ".join(
+            (REPO_ROOT / "docs" / "FIELD_PACK.md")
+            .read_text(encoding="utf-8")
+            .split()
+        )
+        for phrase in (
+            "offgrid field-pack update",
+            "update_pack",
+            "--dry-run",
+            "--no-library",
+            "previous pack",
+            "hardlink",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, doc)
+
     def test_new_guides_exist_and_are_linked(self):
         for name in (
             "MODEL_PROOF.md",

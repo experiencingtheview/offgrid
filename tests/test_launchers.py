@@ -2521,7 +2521,7 @@ printf '{"percentage": %s, "status": "DISCHARGING", "plugged": "UNPLUGGED", "tem
         package_start = workflow.index("  package:")
         package_end = workflow.index("\n  portable_easy_bootstrap:", package_start)
         package = workflow[package_start:package_end]
-        self.assertIn("actions/upload-artifact@v4", package)
+        self.assertIn("actions/upload-artifact@", package)
         self.assertIn("name: offgrid-portable-zip", package)
         self.assertIn("path: /tmp/offgrid-portable.zip", package)
         self.assertIn("Verify the install manifest", package)
@@ -2534,7 +2534,7 @@ printf '{"percentage": %s, "status": "DISCHARGING", "plugged": "UNPLUGGED", "tem
         )
         self.assertLess(
             package.index("from offgrid.install_manifest import verify_zip"),
-            package.index("actions/upload-artifact@v4"),
+            package.index("actions/upload-artifact@"),
         )
 
         start = workflow.index("portable_easy_bootstrap:")
@@ -2545,7 +2545,7 @@ printf '{"percentage": %s, "status": "DISCHARGING", "plugged": "UNPLUGGED", "tem
         self.assertIn("launcher: linux", job)
         self.assertIn("launcher: macos", job)
         self.assertIn("launcher: windows", job)
-        self.assertIn("actions/download-artifact@v4", job)
+        self.assertIn("actions/download-artifact@", job)
         self.assertIn("name: offgrid-portable-zip", job)
         self.assertIn("tests/portable_zip_smoke.sh", job)
         self.assertIn("tests/portable_zip_smoke.ps1", job)

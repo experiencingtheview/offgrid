@@ -193,7 +193,7 @@ The **Security** view gathers local, read-only checks and a prioritized
 checklist:
 
 - workspace secret audit findings (secret values are redacted);
-- private file permission checks for Command Center and hub state;
+- private file permission checks for Command Center and hub state (POSIX mode bits and Windows ACLs);
 - local listening ports and wildcard or public binds;
 - runtime-defence state when available;
 - local model files and an offline/backup reminder.
@@ -210,7 +210,9 @@ anything, and most actions can be undone:
 
 - **Tighten permissions** on known private state files and folders. This uses
   owner-only POSIX modes and saves the old mode for undo. On Windows the
-  action reports that it is not supported instead of running system commands.
+  action reports that it is not supported instead of running system commands;
+  the permission check still verifies the `.offgrid` ACL, which OffGrid hardens
+  when it creates or uses the state folder.
 - **Revoke a paired device** or stale/all paired devices through the hub
   access store. The previous hub state file (bytes and mode) is saved privately
   so undo can restore it. The page never shows tokens or pair codes.

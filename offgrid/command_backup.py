@@ -1565,10 +1565,9 @@ def restore_backup(
             if item.exists():
                 continue
             try:
-                item.mkdir(mode=0o700)
+                ensure_private_dir(item)
             except OSError as exc:
                 raise BackupError(f"could not create restore folder {item}: {exc}") from None
-            harden_file(item, 0o700)
             created_dirs.append(item)
 
     try:

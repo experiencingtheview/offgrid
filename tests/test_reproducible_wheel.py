@@ -64,13 +64,13 @@ class PinnedToolTests(unittest.TestCase):
             pins,
             {
                 "build": "1.4.4",
-                "setuptools": "80.9.0",
+                "setuptools": "84.1.0",
                 "wheel": "0.48.0",
             },
         )
         self.assertEqual(REQUIREMENTS.read_text(encoding="utf-8").strip().splitlines()[-3:], [
             "build==1.4.4",
-            "setuptools==80.9.0",
+            "setuptools==84.1.0",
             "wheel==0.48.0",
         ])
 

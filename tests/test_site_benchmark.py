@@ -88,7 +88,7 @@ class SiteDownloadBenchmarkTests(unittest.TestCase):
         self.assertIn("name: Portable download CPU benchmark", job)
         self.assertIn("node scripts/benchmark_release_download.mjs", job)
         self.assertIn("offgrid-portable-download-benchmark.json", job)
-        self.assertIn("actions/upload-artifact@v4", job)
+        self.assertIn("actions/upload-artifact@", job)
         self.assertIn("offgrid-portable-download-benchmark", job)
         self.assertIn("if: always()", job)
         self.assertIn("if-no-files-found: error", job)

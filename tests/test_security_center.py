@@ -3,12 +3,14 @@
 import json
 import os
 import stat
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from offgrid import netmap
+from offgrid.private import ensure_private_dir, windows_acl_owner_only
 from offgrid.security_center import (
     SecurityCenter,
     SecurityCenterError,
@@ -16,6 +18,18 @@ from offgrid.security_center import (
 )
 
 SECRET = "sk-abcdefghijklmnopqrstuvwxyz123456"
+
+
+def _grant_everyone(path: Path) -> None:
+    system_root = os.environ.get("SystemRoot") or os.environ.get("WINDIR") or r"C:\Windows"
+    icacls = Path(system_root) / "System32" / "icacls.exe"
+    subprocess.run(
+        [str(icacls), str(path), "/grant", "*S-1-1-0:(OI)(CI)F"],
+        check=True,
+        capture_output=True,
+        timeout=15,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
 
 
 class FakeClock:
@@ -160,6 +174,57 @@ class SecurityCenterTests(unittest.TestCase):
         self.assertEqual(item["status"], "pass")
         self.assertIn("1 local GGUF", item["detail"])
 
+    @unittest.skipUnless(os.name == "nt", "Windows ACLs")
+    def test_windows_private_permissions_report_loose_and_hardened(self):
+        state = self.root / ".offgrid"
+        command = state / "command-center"
+        command.mkdir(parents=True)
+        profile = command / "profile.json"
+        profile.write_text("{}\n", encoding="utf-8")
+        _grant_everyone(state)
+        _grant_everyone(command)
+        report = self.center.review(run_network=False)
+        item = next(
+            check for check in report["checks"] if check["id"] == "private_permissions"
+        )
+        self.assertEqual(item["status"], "warn")
+        self.assertIn(".offgrid", item["detail"])
+        self.assertNotIn("S-1-", json.dumps(item))
+        username = os.environ.get("USERNAME", "")
+        if username:
+            self.assertNotIn(username.lower(), item["detail"].lower())
+
+        ensure_private_dir(command)
+        report = self.center.review(run_network=False)
+        item = next(
+            check for check in report["checks"] if check["id"] == "private_permissions"
+        )
+        self.assertEqual(item["status"], "pass", item)
+        self.assertIn("Windows permissions allow only your account", item["detail"])
+
+    @unittest.skipUnless(os.name == "nt", "Windows ACLs")
+    def test_windows_private_permissions_unverified_is_warned(self):
+        state = self.root / ".offgrid" / "command-center"
+        ensure_private_dir(state)
+        with mock.patch(
+            "offgrid.security_center.windows_acl_owner_only", return_value=None
+        ):
+            report = self.center.review(run_network=False)
+        item = next(
+            check for check in report["checks"] if check["id"] == "private_permissions"
+        )
+        self.assertEqual(item["status"], "warn")
+        self.assertIn("could not be verified", item["detail"])
+
+    @unittest.skipUnless(os.name == "nt", "Windows ACLs")
+    def test_windows_private_permissions_without_state_passes(self):
+        report = self.center.review(run_network=False)
+        item = next(
+            check for check in report["checks"] if check["id"] == "private_permissions"
+        )
+        self.assertEqual(item["status"], "pass")
+        self.assertIn("no private state files are present", item["detail"])
+
     @unittest.skipUnless(os.name == "posix", "POSIX permission bits")
     def test_private_permissions_report_loose_file_and_fixed_file(self):
         state = self.root / ".offgrid" / "command-center"
@@ -208,6 +273,9 @@ class SecurityCenterTests(unittest.TestCase):
             path = self.root / ".offgrid" / "command-center" / "security-events.json"
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
             self.assertEqual(stat.S_IMODE(path.parent.stat().st_mode), 0o700)
+        elif os.name == "nt":
+            path = self.root / ".offgrid" / "command-center" / "security-events.json"
+            self.assertIs(windows_acl_owner_only(path), True)
 
     def test_event_validation(self):
         with self.assertRaises(SecurityCenterError):

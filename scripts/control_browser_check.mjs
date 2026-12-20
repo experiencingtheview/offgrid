@@ -5,7 +5,8 @@
  * Uses only Node built-ins and an installed Chromium browser (Edge or Chrome).
  * It starts a temporary loopback Command Center through the Python fixture,
  * drives a headless browser through the Chrome DevTools Protocol, checks the
- * main sections, onboarding, search, and a narrow phone viewport, and prints
+ * main sections, onboarding, search, a narrow phone viewport, accessible
+ * control names, and Field large-text layout, and prints
  * CONTROL_BROWSER_CHECK_OK on success.  No third-party packages are needed.
  */
 
@@ -283,6 +284,13 @@ async function waitFor(cdp, expression, description, timeoutMs = 15000, interval
   );
 }
 
+async function settlePage(cdp) {
+  await evaluate(
+    cdp,
+    "new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 50))))"
+  );
+}
+
 function onboardingScript() {
   return `(async () => {
     const current = await fetch('/api/onboarding', { credentials: 'same-origin' });
@@ -334,11 +342,114 @@ function onboardingScript() {
   })()`;
 }
 
+// Interactive roles whose controls need an accessible name.  Chromium's
+// accessibility tree supplies the computed name from text, labels, ARIA
+// attributes, titles, and alt text, and marks hidden controls as ignored.
+const INTERACTIVE_AX_ROLES = new Set([
+  "button",
+  "checkbox",
+  "combobox",
+  "link",
+  "listbox",
+  "menuitem",
+  "menuitemcheckbox",
+  "menuitemradio",
+  "popupbutton",
+  "radio",
+  "searchbox",
+  "slider",
+  "spinbutton",
+  "switch",
+  "tab",
+  "textbox",
+  "togglebutton",
+  "treeitem",
+]);
+
+async function describeAxNode(cdp, backendNodeId, role) {
+  const fallback = {
+    tag: String(role || "control").toLowerCase(),
+    id: "",
+    classes: "",
+    type: "",
+    hint: "",
+    role: String(role || ""),
+  };
+  if (!backendNodeId) return fallback;
+  try {
+    const described = await cdp.send("DOM.describeNode", { backendNodeId });
+    const node = (described && described.node) || {};
+    const tag = String(node.nodeName || role || "control").toLowerCase();
+    const attributes = {};
+    const raw = Array.isArray(node.attributes) ? node.attributes : [];
+    for (let index = 0; index + 1 < raw.length; index += 2) {
+      attributes[String(raw[index]).toLowerCase()] = String(raw[index + 1] ?? "");
+    }
+    const classes = String(attributes.class || "")
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .join(".");
+    let hint = String(
+      attributes["aria-label"] || attributes.placeholder || attributes.title || attributes.value || ""
+    )
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 40);
+    if (!hint) {
+      try {
+        const html = await cdp.send("DOM.getOuterHTML", { backendNodeId });
+        hint = String((html && html.outerHTML) || "")
+          .replace(/<[^>]*>/g, " ")
+          .replace(/\s+/g, " ")
+          .trim()
+          .slice(0, 40);
+      } catch {
+        /* the hint is optional */
+      }
+    }
+    return {
+      tag,
+      id: attributes.id || "",
+      classes,
+      type: attributes.type || "",
+      hint,
+      role: String(role || ""),
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+async function collectAccessibilityIssues(cdp) {
+  const tree = await cdp.send("Accessibility.getFullAXTree");
+  const nodes = Array.isArray(tree && tree.nodes) ? tree.nodes : [];
+  const issues = [];
+  const seen = new Set();
+  for (const node of nodes) {
+    if (!node || node.ignored === true) continue;
+    const role = String((node.role && node.role.value) || "").trim().toLowerCase();
+    if (!INTERACTIVE_AX_ROLES.has(role)) continue;
+    const name = String((node.name && node.name.value) || "").trim();
+    if (name) continue;
+    const details = await describeAxNode(cdp, node.backendDOMNodeId, role);
+    const key = [details.tag, details.id, details.classes, details.type, details.hint].join("|");
+    if (seen.has(key)) continue;
+    seen.add(key);
+    issues.push(details);
+    if (issues.length >= 20) break;
+  }
+  return issues;
+}
+
 async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
   await cdp.send("Page.enable");
   await cdp.send("Runtime.enable");
   await cdp.send("Log.enable");
   await cdp.send("Network.enable");
+  await cdp.send("DOM.enable");
+  await cdp.send("Accessibility.enable");
   await cdp.send("Page.navigate", { url: appUrl });
   await waitFor(
     cdp,
@@ -377,6 +488,51 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
     timeoutMs
   );
 
+  const accessibilityIssues = [];
+  const seenAccessibility = new Set();
+  const recordAccessibility = async (context) => {
+    await settlePage(cdp);
+    const issues = await collectAccessibilityIssues(cdp);
+    for (const issue of issues) {
+      const key = [context, issue.tag, issue.id, issue.classes, issue.type, issue.hint].join("|");
+      if (seenAccessibility.has(key)) continue;
+      seenAccessibility.add(key);
+      accessibilityIssues.push({ ...issue, context });
+    }
+  };
+  const checkNoHorizontalOverflow = async (label) => {
+    const overflow = await evaluate(
+      cdp,
+      "(() => { const doc = document.documentElement; const body = document.body; return { width: window.innerWidth, scrollWidth: Math.max(doc ? doc.scrollWidth : 0, body ? body.scrollWidth : 0) }; })()"
+    );
+    if (!overflow || Number(overflow.scrollWidth) > Number(overflow.width) + 2) {
+      throw new Error("horizontal overflow on " + label + ": " + JSON.stringify(overflow || {}));
+    }
+  };
+  const assertVisibleInViewport = async (selectors, label) => {
+    const missing = await evaluate(
+      cdp,
+      `(() => {
+        const missing = [];
+        for (const selector of ${JSON.stringify(selectors)}) {
+          const el = document.querySelector(selector);
+          if (!el) { missing.push(selector + " (missing)"); continue; }
+          const rect = el.getBoundingClientRect();
+          const style = window.getComputedStyle(el);
+          const visible = rect.width > 0 && rect.height > 0 && style.display !== "none" && style.visibility !== "hidden" && !el.closest("[hidden]");
+          const inside = rect.left >= -2 && rect.right <= window.innerWidth + 2;
+          if (!visible || !inside || Boolean(el.disabled)) {
+            missing.push(selector + " (" + Math.round(rect.left) + ".." + Math.round(rect.right) + " of " + window.innerWidth + (el.disabled ? ", disabled" : "") + ")");
+          }
+        }
+        return missing;
+      })()`
+    );
+    if (Array.isArray(missing) && missing.length) {
+      throw new Error("key controls are not usable on " + label + ": " + missing.join(", "));
+    }
+  };
+
   const views = ["home", "learn", "field", "hub", "security", "library", "coding", "system"];
   for (const view of views) {
     const clicked = await evaluate(
@@ -395,6 +551,7 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
       "the " + view + " view to open",
       timeoutMs
     );
+    await recordAccessibility("view " + view);
   }
   await waitFor(
     cdp,
@@ -697,6 +854,7 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
     "the saved field packet presets",
     timeoutMs
   );
+  await recordAccessibility("field packet panel");
   await evaluate(
     cdp,
     "(() => { const input = document.getElementById('field-preset-name'); const button = document.getElementById('field-preset-save'); if (!input || !button) return false; input.value = 'Browser preset'; button.click(); return true; })()"
@@ -721,6 +879,7 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
     "the loaded field packet preset",
     timeoutMs
   );
+  await recordAccessibility("field packet options");
   await evaluate(
     cdp,
     "(() => { window.confirm = () => true; const button = document.getElementById('field-preset-delete'); if (!button) return false; button.click(); return true; })()"
@@ -749,6 +908,7 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
     "the confirmed field guidance review date",
     timeoutMs
   );
+  await recordAccessibility("field review panel");
   await evaluate(
     cdp,
     "(() => { const button = document.getElementById('field-kit-build'); if (button) button.click(); return Boolean(button); })()"
@@ -783,6 +943,62 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
       timeoutMs
     );
   };
+
+  // Large-text mode: use the real Field checkbox, then check content grows
+  // and key actions stay inside the viewport at desktop width.
+  await openView("field", "the Field view to open for the large-text check");
+  const cardShown = await evaluate(
+    cdp,
+    `(() => {
+      const button = document.querySelector('#field-cards .field-card-button');
+      if (button) button.click();
+      return Boolean(button);
+    })()`
+  );
+  if (!cardShown) throw new Error("the Field view has no emergency card button");
+  await waitFor(
+    cdp,
+    "Boolean(document.getElementById('field-card-detail') && !document.getElementById('field-card-detail').hidden && (document.getElementById('field-card-text').textContent || '').trim().length > 0)",
+    "the Field card detail",
+    timeoutMs
+  );
+  const largeTextTurnOn = await evaluate(
+    cdp,
+    `(() => {
+      const box = document.getElementById('field-large-text');
+      const view = document.getElementById('view-field');
+      const text = document.getElementById('field-card-text');
+      if (!box || !view) return { ok: false, reason: 'missing controls' };
+      const before = text ? parseFloat(window.getComputedStyle(text).fontSize || '0') : 0;
+      if (!box.checked) box.click();
+      const after = text ? parseFloat(window.getComputedStyle(text).fontSize || '0') : 0;
+      return {
+        ok: true,
+        checked: box.checked,
+        applied: view.classList.contains('field-large-text'),
+        before,
+        after
+      };
+    })()`
+  );
+  if (!largeTextTurnOn || largeTextTurnOn.ok !== true || largeTextTurnOn.checked !== true || !largeTextTurnOn.applied) {
+    throw new Error("the Field large-text checkbox did not turn on large text: " + JSON.stringify(largeTextTurnOn || {}));
+  }
+  if (!(Number(largeTextTurnOn.after) > Number(largeTextTurnOn.before))) {
+    throw new Error("the Field large-text mode did not enlarge the card text: " + JSON.stringify(largeTextTurnOn));
+  }
+  await waitFor(
+    cdp,
+    "Boolean(document.getElementById('field-large-text').checked && document.getElementById('view-field').classList.contains('field-large-text') && /Large text is on/i.test(document.getElementById('field-speech-note').textContent || ''))",
+    "the Field large-text note",
+    timeoutMs
+  );
+  await checkNoHorizontalOverflow("Field with large text at desktop width");
+  await assertVisibleInViewport(
+    ["#field-large-text", "#field-print", "#field-refresh", "#field-cards .field-card-button"],
+    "Field with large text at desktop width"
+  );
+  await recordAccessibility("field with large text");
 
   // Security AI fix: a workspace secret finding shows the button and the
   // fixture local model returns a bounded manual plan.
@@ -827,12 +1043,14 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
     "the saved AI security fix history",
     timeoutMs
   );
+  await recordAccessibility("security AI fix history");
   await waitFor(
     cdp,
     "Boolean(document.getElementById('security-undos') && /Discard copy/.test(document.getElementById('security-undos').textContent || ''))",
     "the undo copy discard button",
     timeoutMs
   );
+  await recordAccessibility("security undo copy");
   let undoDiscardButtons = Number(
     await evaluate(
       cdp,
@@ -912,6 +1130,7 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
     "the backup schedule panel to open from the overview warning",
     timeoutMs
   );
+  await recordAccessibility("backup schedule panel");
   await waitFor(
     cdp,
     "Boolean(Array.from(document.querySelectorAll('#backup-schedule-list button')).some((button) => (button.textContent || '').trim() === 'Verify'))",
@@ -1014,6 +1233,7 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
     "local chat source links",
     timeoutMs
   );
+  await recordAccessibility("chat messages");
   const savedAnswer = await evaluate(
     cdp,
     `(() => {
@@ -1111,6 +1331,7 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
     "the undo setup note in Library",
     timeoutMs
   );
+  await recordAccessibility("library notes");
   await evaluate(
     cdp,
     `(() => {
@@ -1288,38 +1509,37 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
     mobile: true,
   });
   try {
-    for (const view of ["home", "system", "field"]) {
-      await evaluate(
-        cdp,
-        `(() => {
-          const button = document.querySelector('.nav-button[data-view="${view}"]');
-          if (button) button.click();
-          return Boolean(button);
-        })()`
-      );
-      await waitFor(
-        cdp,
-        `window.location.hash === '#${view}' && Boolean(document.querySelector('[data-view-panel="${view}"]') && !document.querySelector('[data-view-panel="${view}"]').hidden)`,
-        "the narrow " + view + " view to open",
-        timeoutMs
-      );
+    for (const view of ["home", "control", "learn", "field", "hub", "security", "library", "coding", "system"]) {
+      await openView(view, "the narrow " + view + " view to open");
       await sleep(250);
-      const overflow = await evaluate(
-        cdp,
-        "({ width: window.innerWidth, scrollWidth: document.documentElement.scrollWidth })"
-      );
-      if (!overflow || Number(overflow.scrollWidth) > Number(overflow.width) + 2) {
-        throw new Error(
-          "horizontal overflow on " +
-            view +
-            " at 390px: " +
-            JSON.stringify(overflow || {})
+      await checkNoHorizontalOverflow(view + " at 390px");
+      await recordAccessibility("narrow " + view);
+      if (view === "field") {
+        const largeStillOn = await evaluate(
+          cdp,
+          "Boolean(document.getElementById('field-large-text') && document.getElementById('field-large-text').checked && document.getElementById('view-field').classList.contains('field-large-text'))"
+        );
+        if (!largeStillOn) throw new Error("Field large-text mode was lost at phone width");
+        await assertVisibleInViewport(
+          ["#field-large-text", "#field-print", "#field-refresh", "#field-cards .field-card-button"],
+          "Field with large text at 390px"
         );
       }
     }
   } finally {
     await cdp.send("Emulation.clearDeviceMetricsOverride");
   }
+  await openView("field", "the Field view to turn off large text");
+  await evaluate(
+    cdp,
+    "(() => { const box = document.getElementById('field-large-text'); if (box && box.checked) box.click(); return Boolean(box); })()"
+  );
+  await waitFor(
+    cdp,
+    "Boolean(document.getElementById('field-large-text') && !document.getElementById('field-large-text').checked && !document.getElementById('view-field').classList.contains('field-large-text') && /Large text is off/i.test(document.getElementById('field-speech-note').textContent || ''))",
+    "the Field large-text mode to turn off",
+    timeoutMs
+  );
 
   // Private lock setup, lock, unlock, and turn off.
   await evaluate(
@@ -1403,6 +1623,62 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
     timeoutMs
   );
 
+  // Prove the audit still detects missing names before trusting a clean run.
+  await evaluate(
+    cdp,
+    `(() => {
+      const holder = document.createElement('div');
+      holder.id = '__offgrid_a11y_probe__';
+      holder.style.cssText = 'position:fixed;left:0;top:0;width:120px;height:44px;z-index:9999';
+      const button = document.createElement('button');
+      button.id = '__offgrid_a11y_probe_button__';
+      button.type = 'button';
+      const input = document.createElement('input');
+      input.id = '__offgrid_a11y_probe_input__';
+      input.type = 'text';
+      holder.appendChild(button);
+      holder.appendChild(input);
+      document.body.appendChild(holder);
+      return true;
+    })()`
+  );
+  let probeIssues = [];
+  try {
+    const probeStarted = Date.now();
+    while (Date.now() - probeStarted < 2000) {
+      await settlePage(cdp);
+      probeIssues = await collectAccessibilityIssues(cdp);
+      const found = new Set((probeIssues || []).map((item) => item && item.id));
+      if (
+        found.has("__offgrid_a11y_probe_button__") &&
+        found.has("__offgrid_a11y_probe_input__")
+      ) {
+        break;
+      }
+    }
+  } finally {
+    await evaluate(
+      cdp,
+      "(() => { const holder = document.getElementById('__offgrid_a11y_probe__'); if (holder) holder.remove(); return true; })()"
+    );
+  }
+  const probeIds = new Set((Array.isArray(probeIssues) ? probeIssues : []).map((item) => item && item.id));
+  if (!probeIds.has("__offgrid_a11y_probe_button__") || !probeIds.has("__offgrid_a11y_probe_input__")) {
+    throw new Error("the accessibility audit probe did not detect unlabeled controls: " + JSON.stringify(probeIssues));
+  }
+  if (accessibilityIssues.length) {
+    const sample = accessibilityIssues.slice(0, 8).map((item) => {
+      const element =
+        item.tag +
+        (item.id ? "#" + item.id : "") +
+        (item.classes ? "." + item.classes : "") +
+        (item.type ? "[type=" + item.type + "]" : "");
+      return item.context + ": " + element + (item.hint ? ' ("' + item.hint + '")' : "");
+    });
+    throw new Error(
+      "visible controls without an accessible name (" + accessibilityIssues.length + "): " + sample.join("; ")
+    );
+  }
   if (cdp.pageErrors.length) {
     throw new Error("page errors: " + cdp.pageErrors.join(" | "));
   }

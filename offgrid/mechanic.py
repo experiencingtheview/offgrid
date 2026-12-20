@@ -28,6 +28,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from .private import ensure_private_dir
+
 REGISTRY_VERSION = 1
 REGISTRY_PATH = ".offgrid/mechanic.json"
 MAX_EQUIPMENT = 200
@@ -2222,7 +2224,7 @@ class Mechanic:
         return {"version": REGISTRY_VERSION, "equipment": rows}
 
     def _write(self, data: Dict[str, Any]) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        ensure_private_dir(self.path.parent)
         payload = json.dumps(
             {"version": REGISTRY_VERSION, "equipment": data["equipment"]},
             indent=2,

@@ -316,7 +316,7 @@ class RequiredCheckDriftTests(unittest.TestCase):
         )
         self.assertIn(step, test_job)
         self.assertLess(
-            test_job.index("uses: actions/setup-node@v4"),
+            test_job.index("uses: actions/setup-node@"),
             test_job.index(step),
             "the renderer test must run after the pinned Node setup",
         )

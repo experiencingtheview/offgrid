@@ -23,11 +23,16 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from . import audit, immune, netmap
 from .path_safety import is_link_like
-from .private import ensure_private_dir, harden_file, write_private_text
+from .private import (
+    ensure_private_dir,
+    harden_file,
+    windows_acl_owner_only,
+    write_private_text,
+)
 
 STATE_DIRECTORY = ".offgrid/command-center"
 EVENTS_FILE = "security-events.json"
@@ -420,7 +425,9 @@ class SecurityCenter:
                 "use a real folder for private local state",
             )
         loose: List[str] = []
+        unverified: List[str] = []
         present = 0
+        windows_targets: List[Tuple[str, Path]] = []
         for relative in PRIVATE_FILES:
             path = self.root / relative
             if _is_symlink(path):
@@ -435,7 +442,15 @@ class SecurityCenter:
             present += 1
             if os.name == "posix" and info.st_mode & 0o077:
                 loose.append(relative)
+            elif os.name == "nt":
+                windows_targets.append((relative, path))
         state = self.root / ".offgrid" / "command-center"
+        state_root = self.root / ".offgrid"
+        if os.name == "nt" and (state_root.exists() or _is_symlink(state_root)):
+            if _is_symlink(state_root):
+                loose.append(".offgrid (symbolic link)")
+            elif state_root.is_dir():
+                windows_targets.insert(0, (".offgrid", state_root))
         if state.exists():
             if _is_symlink(state):
                 loose.append(".offgrid/command-center (symbolic link)")
@@ -443,13 +458,53 @@ class SecurityCenter:
                 mode = stat.S_IMODE(state.stat().st_mode)
                 if mode & 0o077:
                     loose.append(".offgrid/command-center")
+            elif os.name == "nt" and state.is_dir():
+                windows_targets.insert(
+                    1 if windows_targets else 0,
+                    (".offgrid/command-center", state),
+                )
+        if os.name == "nt" and not loose:
+            for relative, path in windows_targets:
+                verdict = windows_acl_owner_only(path)
+                if verdict is True:
+                    continue
+                if verdict is False:
+                    loose.append(relative)
+                else:
+                    unverified.append(relative)
         if loose:
+            if os.name == "posix":
+                hint = "run chmod 700 on private folders and chmod 600 on private files"
+            elif os.name == "nt":
+                hint = "use icacls to allow only your Windows account on .offgrid"
+            else:
+                hint = "keep private folders and files accessible only to your account"
             return _check(
                 "private_permissions",
                 "Private state permissions",
                 "warn",
                 "other local users can read or change: " + ", ".join(loose[:8]),
-                "run chmod 700 on private folders and chmod 600 on private files",
+                hint,
+            )
+        if unverified:
+            return _check(
+                "private_permissions",
+                "Private state permissions",
+                "warn",
+                "Windows permissions could not be verified for: "
+                + ", ".join(unverified[:8]),
+                "open the folder properties or use icacls to check that only your account has access",
+            )
+        if os.name == "nt":
+            if not windows_targets and present == 0:
+                detail = "no private state files are present"
+            else:
+                detail = f"{present} private file(s) checked; Windows permissions allow only your account"
+            return _check(
+                "private_permissions",
+                "Private state permissions",
+                "pass",
+                detail,
             )
         if os.name != "posix":
             return _check(

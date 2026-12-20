@@ -29,6 +29,16 @@ class ControlBrowserCheckTests(unittest.TestCase):
         self.assertIn("Emulation.setDeviceMetricsOverride", script)
         self.assertIn("Runtime.exceptionThrown", script)
         self.assertIn("WebSocket", script)
+        # Chromium accessibility-tree names, phone-width overflow for every
+        # view, and the real Field large-text control are part of the check.
+        self.assertIn("Accessibility.getFullAXTree", script)
+        self.assertIn("DOM.describeNode", script)
+        self.assertIn("without an accessible name", script)
+        self.assertIn("__offgrid_a11y_probe_button__", script)
+        self.assertIn("__offgrid_a11y_probe_input__", script)
+        self.assertIn("field-large-text", script)
+        self.assertIn("checkNoHorizontalOverflow", script)
+        self.assertIn("assertVisibleInViewport", script)
         self.assertIn("make_server", fixture)
         self.assertIn("127.0.0.1", fixture)
         # No third-party Node packages or remote assets.

@@ -8,6 +8,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 from offgrid import field_pack
 from offgrid.field_pack import (
@@ -16,6 +17,7 @@ from offgrid.field_pack import (
     describe_pack,
     install_pack,
     list_packs,
+    update_pack,
     verify_pack,
 )
 
@@ -845,6 +847,554 @@ class FieldPackInstallTests(unittest.TestCase):
         with self.assertRaisesRegex(FieldPackError, "symbolic link"):
             install_pack(pack, self.target_app, workspace=self.target_ws)
         self.assertEqual(_tree_snapshot(self.target_app), before)
+
+
+class FieldPackUpdateTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.app, self.workspace = make_source(self.root / "source")
+
+    def _build(self, output, *, version="field-2"):
+        return build_pack(
+            self.app,
+            output,
+            workspace=self.workspace,
+            version=version,
+            platform="any",
+            created="2026-01-02T03:04:05Z",
+            models=["model-a.gguf", "model-b.gguf"],
+            library_files=["notes/water.md", "guides/fire.md"],
+        )
+
+    @staticmethod
+    def _hardlinks_supported(folder):
+        if not hasattr(os, "link"):
+            return False
+        probe = folder / ".link-probe"
+        probe.mkdir(exist_ok=True)
+        first = probe / "one"
+        second = probe / "two"
+        first.write_bytes(b"probe")
+        try:
+            if second.exists():
+                second.unlink()
+            os.link(first, second)
+            return os.stat(first).st_ino == os.stat(second).st_ino
+        except OSError:
+            return False
+        finally:
+            for path in (second, first):
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
+            try:
+                probe.rmdir()
+            except OSError:
+                pass
+
+    def test_update_directory_reuses_model_and_replaces_runtime(self):
+        pack = self.root / "pack-dir"
+        self._build(pack)
+        old_model_inode = os.stat(pack / "models" / "model-a.gguf").st_ino
+        old_ggml_inode = os.stat(pack / "runtime" / "llama" / "ggml.dll").st_ino
+        old_library = (pack / "library" / "notes" / "water.md").read_bytes()
+        hardlinks = self._hardlinks_supported(self.root)
+        # Change the engine.  The source models are changed or removed on
+        # purpose: update without model flags must not read them.
+        _write(self.app / "runtime" / "llama" / "llama-server", b"engine v3")
+        _write(self.app / "models" / "model-a.gguf", b"MODEL-A-V3")
+        (self.app / "models" / "model-b.gguf").unlink()
+
+        result = update_pack(
+            pack,
+            self.app,
+            version="field-3",
+            created="2026-02-03T04:05:06Z",
+        )
+
+        self.assertFalse(result.dry_run)
+        self.assertFalse(result.zip)
+        self.assertEqual(result.manifest["version"], "field-3")
+        self.assertEqual(result.manifest["created"], "2026-02-03T04:05:06Z")
+        self.assertEqual(result.manifest["platform"], "any")
+        self.assertIn("runtime/llama/llama-server", result.changed)
+        self.assertIn("README.txt", result.changed)
+        self.assertIn("models/model-a.gguf", result.reused)
+        self.assertIn("models/model-b.gguf", result.reused)
+        self.assertIn("library/notes/water.md", result.reused)
+        self.assertIn("runtime/llama/ggml.dll", result.reused)
+        self.assertEqual(result.removed, ())
+        self.assertGreater(result.bytes_reused, 0)
+        self.assertGreater(result.bytes_written, 0)
+        self.assertEqual(
+            (pack / "runtime" / "llama" / "llama-server").read_bytes(), b"engine v3"
+        )
+        self.assertEqual(
+            (pack / "models" / "model-a.gguf").read_bytes(), b"MODEL-A-V2"
+        )
+        self.assertEqual(
+            (pack / "models" / "model-b.gguf").read_bytes(), b"MODEL-B-V2"
+        )
+        self.assertEqual(
+            (pack / "library" / "notes" / "water.md").read_bytes(), old_library
+        )
+        if hardlinks:
+            self.assertEqual(
+                os.stat(pack / "models" / "model-a.gguf").st_ino, old_model_inode
+            )
+            self.assertEqual(
+                os.stat(pack / "runtime" / "llama" / "ggml.dll").st_ino,
+                old_ggml_inode,
+            )
+
+        report = verify_pack(pack)
+        self.assertEqual(report.version, "field-3")
+        files = {entry["path"]: entry for entry in report.manifest["files"]}
+        self.assertEqual(files["models/model-a.gguf"]["size"], len(b"MODEL-A-V2"))
+        self.assertEqual(files["models/model-b.gguf"]["size"], len(b"MODEL-B-V2"))
+        self.assertEqual(report.manifest["runtime_version"], "b9001")
+        readme = (pack / "README.txt").read_text(encoding="utf-8")
+        self.assertIn("Version: field-3", readme)
+        self.assertIn("model-a.gguf", readme)
+        leftovers = [
+            item.name
+            for item in self.root.iterdir()
+            if ".update-" in item.name or item.name.endswith(".field-pack-update.lock")
+        ]
+        self.assertEqual(leftovers, [])
+
+    def test_update_directory_reuses_models_without_hardlinks_or_copies(self):
+        pack = self.root / "usb-pack"
+        self._build(pack)
+        model = pack / "models" / "model-a.gguf"
+        before = model.stat()
+        _write(self.app / "runtime" / "llama" / "llama-server", b"engine v4")
+        with mock.patch.object(
+            field_pack.os, "link", side_effect=OSError("no hardlinks on this drive")
+        ):
+            with mock.patch.object(
+                field_pack.shutil,
+                "copyfile",
+                side_effect=AssertionError("reused model was copied"),
+            ):
+                result = update_pack(
+                    pack,
+                    self.app,
+                    version="field-4",
+                    created="2026-02-04T05:06:07Z",
+                )
+        self.assertIn("models/model-a.gguf", result.reused)
+        self.assertIn("runtime/llama/llama-server", result.changed)
+        after = model.stat()
+        self.assertEqual(
+            (after.st_ino, after.st_size, after.st_mtime_ns),
+            (before.st_ino, before.st_size, before.st_mtime_ns),
+        )
+        self.assertEqual(model.read_bytes(), b"MODEL-A-V2")
+        self.assertEqual(
+            (pack / "runtime" / "llama" / "llama-server").read_bytes(),
+            b"engine v4",
+        )
+        self.assertEqual(verify_pack(pack).version, "field-4")
+
+    def test_update_recovers_interrupted_directory_update(self):
+        pack = self.root / "crash-pack"
+        self._build(pack)
+        _write(self.app / "runtime" / "llama" / "llama-server", b"engine crash")
+        planned = update_pack(
+            pack,
+            self.app,
+            version="field-crash",
+            created="2026-05-06T07:08:09Z",
+            dry_run=True,
+        )
+        backup = field_pack._update_backup_dir(pack)
+        files_dir = backup / "files"
+        (files_dir / "runtime" / "llama").mkdir(parents=True)
+        shutil.move(
+            str(pack / "runtime" / "llama" / "llama-server"),
+            str(files_dir / "runtime" / "llama" / "llama-server"),
+        )
+        shutil.move(
+            str(pack / "field-pack.json"), str(files_dir / "field-pack.json")
+        )
+        (pack / "runtime" / "llama" / "llama-server").write_bytes(b"partial engine")
+        new_file = pack / "library" / "guides" / "new.md"
+        new_file.parent.mkdir(parents=True, exist_ok=True)
+        new_file.write_bytes(b"new file from the interrupted update")
+        (pack / "field-pack.json").write_bytes(
+            field_pack._manifest_bytes(planned.manifest)
+        )
+        (backup / "journal.json").write_text(
+            json.dumps(
+                {
+                    "schema": 1,
+                    "pack": pack.name,
+                    "state": "prepared",
+                    "new_paths": [
+                        "library/guides/new.md",
+                        "runtime/llama/llama-server",
+                        "field-pack.json",
+                    ],
+                    "backup_paths": ["runtime/llama/llama-server", "field-pack.json"],
+                }
+            ),
+            encoding="utf-8",
+        )
+        with self.assertRaises(FieldPackError):
+            verify_pack(pack)
+        with self.assertRaisesRegex(FieldPackError, "interrupted update"):
+            update_pack(pack, self.app, dry_run=True)
+        result = update_pack(
+            pack,
+            self.app,
+            version="field-recovered",
+            created="2026-05-07T08:09:10Z",
+        )
+        self.assertIn("runtime/llama/llama-server", result.changed)
+        self.assertIn("models/model-a.gguf", result.reused)
+        self.assertFalse(backup.exists())
+        self.assertFalse((pack / "library" / "guides" / "new.md").exists())
+        self.assertTrue((pack / "library" / "guides" / "fire.md").is_file())
+        report = verify_pack(pack)
+        self.assertEqual(report.version, "field-recovered")
+        self.assertEqual(
+            (pack / "runtime" / "llama" / "llama-server").read_bytes(),
+            b"engine crash",
+        )
+
+    def test_update_cleans_committed_backup_after_interruption(self):
+        pack = self.root / "done-pack"
+        self._build(pack)
+        backup = field_pack._update_backup_dir(pack)
+        files_dir = backup / "files"
+        files_dir.mkdir(parents=True)
+        (files_dir / "field-pack.json").write_bytes(b"old manifest copy")
+        (backup / "journal.json").write_text(
+            json.dumps(
+                {
+                    "schema": 1,
+                    "pack": pack.name,
+                    "state": "committed",
+                    "new_paths": [],
+                    "backup_paths": [],
+                }
+            ),
+            encoding="utf-8",
+        )
+        result = update_pack(
+            pack,
+            self.app,
+            version="field-committed",
+            created="2026-05-08T09:10:11Z",
+        )
+        self.assertFalse(backup.exists())
+        self.assertEqual(result.manifest["version"], "field-committed")
+        self.assertEqual(verify_pack(pack).version, "field-committed")
+
+    def test_update_cleanup_failure_keeps_committed_backup(self):
+        if os.name == "posix" and hasattr(os, "geteuid") and os.geteuid() == 0:
+            self.skipTest("root can remove folders from a read-only parent")
+        pack = self.root / "cleanup-pack"
+        self._build(pack)
+        backup = field_pack._update_backup_dir(pack)
+        opened = []
+        locked_files = None
+
+        def block_cleanup(stage):
+            nonlocal locked_files
+            if stage != "before_commit" or locked_files is not None:
+                return
+            if os.name == "nt":
+                opened.append(open(backup / "files" / "field-pack.json", "rb"))
+            else:
+                locked_files = backup / "files"
+                os.chmod(locked_files, 0o500)
+
+        try:
+            with self.assertRaisesRegex(FieldPackError, "was committed"):
+                update_pack(
+                    pack,
+                    self.app,
+                    version="field-cleanup",
+                    created="2026-05-11T11:12:13Z",
+                    hook=block_cleanup,
+                )
+            self.assertTrue(backup.is_dir())
+            journal = json.loads(
+                (backup / "journal.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(journal["state"], "committed")
+        finally:
+            for handle in opened:
+                handle.close()
+            if locked_files is not None and locked_files.exists():
+                os.chmod(locked_files, 0o700)
+        self.assertEqual(verify_pack(pack).version, "field-cleanup")
+        result = update_pack(
+            pack,
+            self.app,
+            version="field-cleanup-next",
+            created="2026-05-12T11:12:13Z",
+        )
+        self.assertFalse(backup.exists())
+        self.assertEqual(result.manifest["version"], "field-cleanup-next")
+        self.assertEqual(verify_pack(pack).version, "field-cleanup-next")
+
+    def test_update_refuses_unknown_files_in_journal_less_backup(self):
+        pack = self.root / "odd-backup-pack"
+        self._build(pack)
+        backup = field_pack._update_backup_dir(pack)
+        (backup / "files").mkdir(parents=True)
+        sentinel = backup / "notes.txt"
+        sentinel.write_text("keep me\n", encoding="utf-8")
+        with self.assertRaisesRegex(FieldPackError, "no journal"):
+            update_pack(pack, self.app)
+        self.assertEqual(sentinel.read_text(encoding="utf-8"), "keep me\n")
+        verify_pack(pack)
+        sentinel.unlink()
+        (backup / "journal.json.crash.tmp").write_text("{}", encoding="utf-8")
+        result = update_pack(
+            pack,
+            self.app,
+            version="field-no-journal",
+            created="2026-05-13T12:13:14Z",
+        )
+        self.assertFalse(backup.exists())
+        self.assertEqual(result.manifest["version"], "field-no-journal")
+        self.assertEqual(verify_pack(pack).version, "field-no-journal")
+
+    def test_update_zip_reuses_models_and_rebuilds_runtime(self):
+        pack = self.root / "pack.zip"
+        self._build(pack)
+        with zipfile.ZipFile(pack) as archive:
+            old_readme = archive.read("README.txt")
+            old_model = archive.read("models/model-a.gguf")
+            old_library = archive.read("library/notes/water.md")
+        _write(self.app / "runtime" / "llama" / "llama-server", b"engine v3")
+        _write(self.app / "models" / "model-a.gguf", b"MODEL-A-V3")
+
+        result = update_pack(
+            pack,
+            self.app,
+            version="field-3",
+            created="2026-02-03T04:05:06Z",
+        )
+
+        self.assertTrue(result.zip)
+        self.assertIn("models/model-a.gguf", result.reused)
+        self.assertIn("library/notes/water.md", result.reused)
+        self.assertIn("runtime/llama/ggml.dll", result.reused)
+        self.assertIn("runtime/llama/llama-server", result.changed)
+        self.assertIn("README.txt", result.changed)
+        report = verify_pack(pack)
+        self.assertEqual(report.version, "field-3")
+        with zipfile.ZipFile(pack) as archive:
+            self.assertEqual(archive.read("models/model-a.gguf"), old_model)
+            self.assertEqual(archive.read("library/notes/water.md"), old_library)
+            self.assertEqual(
+                archive.read("runtime/llama/llama-server"), b"engine v3"
+            )
+            self.assertNotEqual(archive.read("README.txt"), old_readme)
+            for info in archive.infolist():
+                self.assertEqual(info.compress_type, zipfile.ZIP_STORED)
+        leftovers = [
+            item.name
+            for item in self.root.iterdir()
+            if ".update-" in item.name
+            or item.name.endswith(".old")
+            or item.name.endswith(".field-pack-update.lock")
+        ]
+        self.assertEqual(leftovers, [])
+
+    def test_update_model_and_library_selection_reuses_matches_and_removes_old(self):
+        pack = self.root / "select.zip"
+        self._build(pack)
+        _write(self.app / "runtime" / "llama" / "llama-server", b"engine v3")
+        _write(self.app / "models" / "model-b.gguf", b"MODEL-B-V3")
+        _write(self.workspace / "offgrid-library" / "guides" / "fire.md", b"# Fire v3\n")
+
+        result = update_pack(
+            pack,
+            self.app,
+            version="field-3",
+            created="2026-02-03T04:05:06Z",
+            workspace=self.workspace,
+            models=["model-a.gguf", "model-b.gguf"],
+            library_files=["guides/fire.md"],
+        )
+
+        self.assertIn("models/model-a.gguf", result.reused)
+        self.assertIn("models/model-b.gguf", result.changed)
+        self.assertIn("library/guides/fire.md", result.changed)
+        self.assertIn("library/notes/water.md", result.removed)
+        self.assertIn("runtime/llama/llama-server", result.changed)
+        report = verify_pack(pack)
+        models = [
+            entry["path"]
+            for entry in report.manifest["files"]
+            if entry["kind"] == "model"
+        ]
+        library = [
+            entry["path"]
+            for entry in report.manifest["files"]
+            if entry["kind"] == "library"
+        ]
+        self.assertEqual(models, ["models/model-a.gguf", "models/model-b.gguf"])
+        self.assertEqual(library, ["library/guides/fire.md"])
+        with zipfile.ZipFile(pack) as archive:
+            self.assertEqual(archive.read("models/model-b.gguf"), b"MODEL-B-V3")
+            self.assertEqual(archive.read("library/guides/fire.md"), b"# Fire v3\n")
+            self.assertNotIn("library/notes/water.md", archive.namelist())
+
+        result = update_pack(
+            pack,
+            self.app,
+            version="field-4",
+            created="2026-02-04T05:06:07Z",
+            models=[],
+        )
+        self.assertIn("models/model-a.gguf", result.removed)
+        self.assertIn("models/model-b.gguf", result.removed)
+        report = verify_pack(pack)
+        self.assertEqual(report.manifest["totals"]["models"], 0)
+        self.assertEqual(report.manifest["totals"]["library"], 1)
+
+    def test_update_dry_run_and_failures_leave_pack_unchanged(self):
+        for name, expect_zip in (("dry-dir", False), ("dry.zip", True)):
+            with self.subTest(dry_run=name):
+                pack = self.root / name
+                self._build(pack)
+                before_tree = _tree_snapshot(pack) if pack.is_dir() else None
+                before_bytes = None if pack.is_dir() else pack.read_bytes()
+                _write(
+                    self.app / "runtime" / "llama" / "llama-server",
+                    ("engine " + name).encode("utf-8"),
+                )
+                dry = update_pack(
+                    pack,
+                    self.app,
+                    version="field-4",
+                    created="2026-03-04T05:06:07Z",
+                    dry_run=True,
+                )
+                self.assertTrue(dry.dry_run)
+                self.assertEqual(dry.zip, expect_zip)
+                self.assertIn("runtime/llama/llama-server", dry.changed)
+                self.assertIn("models/model-a.gguf", dry.reused)
+                if pack.is_dir():
+                    self.assertEqual(_tree_snapshot(pack), before_tree)
+                else:
+                    self.assertEqual(pack.read_bytes(), before_bytes)
+                leftovers = [
+                    item.name
+                    for item in self.root.iterdir()
+                    if ".update-" in item.name
+                    or item.name.endswith(".field-pack-update.lock")
+                ]
+                self.assertEqual(leftovers, [])
+
+        for name, expect_zip in (("fail-dir", False), ("fail.zip", True)):
+            for stage in ("staged", "before_commit"):
+                with self.subTest(pack=name, stage=stage):
+                    pack = self.root / name
+                    if not pack.exists():
+                        self._build(pack)
+                    before_tree = _tree_snapshot(pack) if pack.is_dir() else None
+                    before_bytes = None if pack.is_dir() else pack.read_bytes()
+                    _write(
+                        self.app / "runtime" / "llama" / "ggml.dll",
+                        b"library " + stage.encode("ascii"),
+                    )
+
+                    def fail_at(current, wanted=stage):
+                        if current == wanted:
+                            raise RuntimeError("injected update failure at " + current)
+
+                    with self.assertRaisesRegex(
+                        FieldPackError, "previous pack was left unchanged"
+                    ):
+                        update_pack(
+                            pack,
+                            self.app,
+                            version="field-5",
+                            created="2026-03-05T06:07:08Z",
+                            hook=fail_at,
+                        )
+                    if pack.is_dir():
+                        self.assertEqual(_tree_snapshot(pack), before_tree)
+                    else:
+                        self.assertEqual(pack.read_bytes(), before_bytes)
+                    leftovers = [
+                        item.name
+                        for item in self.root.iterdir()
+                        if ".update-" in item.name
+                        or item.name.endswith(".field-pack-update.lock")
+                    ]
+                    self.assertEqual(leftovers, [])
+
+        pack = self.root / "missing-runtime.zip"
+        self._build(pack)
+        before = pack.read_bytes()
+        shutil.rmtree(self.app / "runtime")
+        with self.assertRaisesRegex(FieldPackError, "runtime"):
+            update_pack(pack, self.app, version="field-6")
+        self.assertEqual(pack.read_bytes(), before)
+
+    def test_update_can_keep_runtime_readme_and_all_entries(self):
+        pack = self.root / "keep.zip"
+        self._build(pack)
+        old_report = verify_pack(pack)
+        empty = self.root / "empty-app"
+        empty.mkdir()
+        result = update_pack(
+            pack,
+            empty,
+            version="field-7",
+            created="2026-04-05T06:07:08Z",
+            include_runtime=False,
+            include_readme=False,
+        )
+        self.assertEqual(result.changed, ())
+        self.assertEqual(result.removed, ())
+        self.assertEqual(
+            set(result.reused),
+            {entry["path"] for entry in old_report.manifest["files"]},
+        )
+        self.assertEqual(result.bytes_written, 0)
+        self.assertEqual(result.manifest["runtime_version"], "b9001")
+        self.assertEqual(result.manifest["files"], old_report.manifest["files"])
+        report = verify_pack(pack)
+        self.assertEqual(report.version, "field-7")
+        self.assertEqual(report.files, old_report.files)
+        with zipfile.ZipFile(pack) as archive:
+            self.assertEqual(
+                archive.read("runtime/llama/llama-server"), b"engine v2"
+            )
+            self.assertIn(b"Version: field-2", archive.read("README.txt"))
+
+    def test_update_refuses_tampered_old_pack_without_changes(self):
+        good = self.root / "good.zip"
+        self._build(good)
+        tampered = self.root / "tampered.zip"
+        rewrite_zip(
+            good,
+            tampered,
+            replace={"models/model-a.gguf": b"MODEL-X-V2"},
+        )
+        before = tampered.read_bytes()
+        with self.assertRaisesRegex(FieldPackError, "SHA-256 mismatch"):
+            update_pack(tampered, self.app, version="field-3")
+        self.assertEqual(tampered.read_bytes(), before)
+        self.assertFalse(
+            any(
+                item.name.endswith(".field-pack-update.lock")
+                for item in self.root.iterdir()
+            )
+        )
 
 
 if __name__ == "__main__":

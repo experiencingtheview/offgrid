@@ -877,6 +877,7 @@ class Manuals:
         work_dir = ""
         try:
             work_dir = tempfile.mkdtemp(prefix="pdf-", dir=str(self.tmp_dir))
+            ensure_private_dir(Path(work_dir))
             input_path = Path(work_dir) / "input.pdf"
             output_path = Path(work_dir) / "output.txt"
             input_path.write_bytes(data)

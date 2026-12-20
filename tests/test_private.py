@@ -1,17 +1,54 @@
 import os
 import stat
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from offgrid.memory import MemoryStore
 from offgrid.private import (
+    _sddl_from_save_text,
+    _windows_identity,
+    _windows_owner_sid,
     append_private_text,
     create_private_file,
     ensure_private_dir,
+    windows_acl_owner_only,
     write_private_text,
 )
 from offgrid.session import SessionLog
+
+
+def _grant_everyone(path: Path) -> None:
+    system_root = os.environ.get("SystemRoot") or os.environ.get("WINDIR") or r"C:\Windows"
+    icacls = Path(system_root) / "System32" / "icacls.exe"
+    subprocess.run(
+        [str(icacls), str(path), "/grant", "*S-1-1-0:(OI)(CI)F"],
+        check=True,
+        capture_output=True,
+        timeout=15,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+
+
+class WindowsSaveTextTests(unittest.TestCase):
+    def test_drive_letter_path_line_is_not_mistaken_for_sddl(self):
+        text = (
+            "D:\\offgrid\\.offgrid\r\n"
+            "D:PAI(A;OICI;FA;;;S-1-5-21-1-2-3-1001)\r\n"
+        )
+        self.assertEqual(
+            _sddl_from_save_text(text),
+            "D:PAI(A;OICI;FA;;;S-1-5-21-1-2-3-1001)",
+        )
+
+    def test_no_access_control_and_missing_dacl(self):
+        self.assertEqual(
+            _sddl_from_save_text("C:\\state\r\nD:NO_ACCESS_CONTROL\r\n"),
+            "D:NO_ACCESS_CONTROL",
+        )
+        self.assertIsNone(_sddl_from_save_text("C:\\state\r\n"))
 
 
 @unittest.skipUnless(os.name == "posix", "POSIX permissions only")
@@ -79,6 +116,76 @@ class PrivatePermissionTests(unittest.TestCase):
             session.event("test", {"ok": True})
             self.assertEqual(stat.S_IMODE(session.path.stat().st_mode), 0o600)
             self.assertEqual(stat.S_IMODE(session.path.parent.stat().st_mode), 0o700)
+
+
+@unittest.skipUnless(os.name == "nt", "Windows ACLs only")
+class WindowsPrivateAclTests(unittest.TestCase):
+    def test_new_state_directories_and_children_are_owner_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = root / ".offgrid"
+            leaf = state / "command-center" / "security-undos"
+            ensure_private_dir(leaf)
+            for path in (state, state / "command-center", leaf):
+                self.assertIs(windows_acl_owner_only(path), True, path)
+            note = state / "note.txt"
+            write_private_text(note, "private\n")
+            self.assertIs(windows_acl_owner_only(note), True)
+            child = leaf / "child"
+            ensure_private_dir(child)
+            self.assertIs(windows_acl_owner_only(child), True)
+            child_file = child / "undo.json"
+            child_file.write_text("{}", encoding="utf-8")
+            self.assertIs(windows_acl_owner_only(child_file), True)
+
+    def test_existing_loose_state_directory_is_detected_and_hardened(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = root / ".offgrid"
+            command = state / "command-center"
+            command.mkdir(parents=True)
+            profile = command / "profile.json"
+            profile.write_text("{}\n", encoding="utf-8")
+            _grant_everyone(state)
+            _grant_everyone(command)
+            self.assertIs(windows_acl_owner_only(state), False)
+            self.assertIs(windows_acl_owner_only(command), False)
+            self.assertIs(windows_acl_owner_only(profile), False)
+            ensure_private_dir(command)
+            self.assertIs(windows_acl_owner_only(state), True)
+            self.assertIs(windows_acl_owner_only(command), True)
+            self.assertIs(windows_acl_owner_only(profile), True)
+
+    def test_unrelated_output_directory_is_not_changed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exports = Path(tmp) / "exports"
+            exports.mkdir()
+            _grant_everyone(exports)
+            ensure_private_dir(exports)
+            self.assertIs(windows_acl_owner_only(exports), False)
+
+    def test_other_owner_is_not_reported_private(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / ".offgrid"
+            ensure_private_dir(state)
+            _name, sid = _windows_identity()
+            self.assertEqual(_windows_owner_sid(state), sid)
+            with mock.patch(
+                "offgrid.private._windows_owner_sid",
+                return_value="S-1-5-21-0-0-0-9999",
+            ):
+                self.assertIs(windows_acl_owner_only(state), False)
+            with mock.patch("offgrid.private._windows_owner_sid", return_value=None):
+                self.assertIsNone(windows_acl_owner_only(state))
+
+    def test_unavailable_identity_reports_unknown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / ".offgrid"
+            state.mkdir()
+            with mock.patch(
+                "offgrid.private._windows_identity", return_value=("user", None)
+            ):
+                self.assertIsNone(windows_acl_owner_only(state))
 
 
 if __name__ == "__main__":

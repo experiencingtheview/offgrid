@@ -420,7 +420,7 @@ class PostDeployWorkflowTests(unittest.TestCase):
             "--require-validator",
             "--output site-health.json",
             "https://site-936361bbc8d4492da54f8727d27c6b06.freebuff.page",
-            "actions/upload-artifact@v4",
+            "actions/upload-artifact@",
             "if: always()",
             "if-no-files-found: error",
         ):

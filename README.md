@@ -198,10 +198,13 @@ source citations with Save answer as note, a pre-restore safety backup,
 backup reminder and rotation settings, an optional no-recovery private lock
 for notes and chats, field freshness warnings, a one-click Field kit, model
 health inspection and named-file repair, and a masked support bundle export.
+Newer additions add field pack updates that reuse verified models, a Windows
+owner-only ACL check for `.offgrid` state, accessible-name and phone-width
+checks in the real-browser check, and an offline coding benchmark.
 
 ```console
 offgrid model-proof [--model KEY] [--allow-download]
-offgrid field-pack build|verify|describe|list|install ...
+offgrid field-pack build|verify|describe|list|install|update ...
 offgrid command-backup create|inspect|preview|restore ...
 offgrid safety-eval [--json]
 offgrid library import FILE [--title NAME]
@@ -215,7 +218,9 @@ or an environment variable, never a normal argument. See
 [docs/SAFETY_EVAL.md](docs/SAFETY_EVAL.md), and
 [docs/REAL_DEVICE_PROOF.md](docs/REAL_DEVICE_PROOF.md) for the phone hub
 real-device checklist, and [docs/PHONE_FIELD_CHECKLIST.md](docs/PHONE_FIELD_CHECKLIST.md)
-for the real-phone Field page checklist.
+for the real-phone Field page checklist. To measure task quality with a real
+local model, run `python3 scripts/offline_coding_benchmark.py --endpoint
+http://127.0.0.1:8080/v1`; see [docs/CODING_BENCHMARK.md](docs/CODING_BENCHMARK.md).
 
 ```console
 offgrid command

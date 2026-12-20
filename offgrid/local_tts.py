@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from .path_safety import is_link_like
+from .private import ensure_private_dir, write_private_text
 from .voice import clean_for_speech
 
 MAX_TTS_INPUT_CHARS = 8000
@@ -870,7 +871,11 @@ def install_model(
         raise LocalTTSError("the local speech model folder is a link or junction; remove it")
     if root.exists() and not root.is_dir():
         raise LocalTTSError("the local speech model path is not a folder")
-    root.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    parent = root.parent
+    if any(part.name == ".offgrid" for part in (parent, *parent.parents)):
+        ensure_private_dir(parent)
+    else:
+        parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     pin = normalize_sha256(model.archive_sha256)
     lexicon_pin = normalize_sha256(model.lexicon_sha256)
     with tempfile.TemporaryDirectory(prefix="offgrid-tts-install-") as tmp:
@@ -915,6 +920,7 @@ def install_model(
             tempfile.mkdtemp(prefix=".%s.install-" % root.name, dir=str(root.parent))
         )
         try:
+            ensure_private_dir(staging)
             try:
                 os.chmod(staging, 0o700)
             except OSError:
@@ -950,8 +956,6 @@ def install_model(
                             os.chmod(os.path.join(folder, name), 0o600)
                         except OSError:
                             pass
-            from .private import write_private_text
-
             write_private_text(
                 staging / "model.json",
                 json.dumps(

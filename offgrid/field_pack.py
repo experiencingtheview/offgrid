@@ -9,7 +9,8 @@ Every file is listed with its size and SHA-256.  Verification rejects missing,
 extra, changed, symlinked, or unsafe paths before an install touches the
 target.  Installation keeps ``.offgrid`` and other user state untouched, backs
 up replaced runtime, model, and library files, and puts the old version back
-when any step fails.
+when any step fails.  Updating an existing pack rebuilds only the requested
+parts, reuses unchanged files, and leaves the old pack unchanged on failure.
 
 Nothing in this module uses the network, executes a packed file, or accepts
 secret-looking files.
@@ -54,6 +55,8 @@ BACKUP_KEEP = 3
 HASH_RE = re.compile(r"^[0-9a-f]{64}$")
 PLATFORM_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.+-]{0,40}$")
 CHUNK = 1024 * 1024
+# Sentinel for update_pack: keep the existing pack entries of that kind.
+KEEP_UNCHANGED = object()
 
 EXCLUDED_PATTERNS = [
     ".offgrid/**",
@@ -116,6 +119,41 @@ class PackBuildResult:
             "files": self.files,
             "bytes": self.bytes,
             "zip": self.zip,
+            "runtime_version": self.manifest["runtime_version"],
+        }
+
+
+@dataclass(frozen=True)
+class PackUpdateResult:
+    pack: Path
+    manifest: Dict[str, Any]
+    files: int
+    bytes: int
+    zip: bool
+    dry_run: bool = False
+    changed: Tuple[str, ...] = ()
+    reused: Tuple[str, ...] = ()
+    removed: Tuple[str, ...] = ()
+    bytes_written: int = 0
+    bytes_reused: int = 0
+
+    def as_dict(self) -> Dict[str, Any]:
+        return {
+            "pack": str(self.pack),
+            "version": self.manifest["version"],
+            "platform": self.manifest["platform"],
+            "files": self.files,
+            "bytes": self.bytes,
+            "zip": self.zip,
+            "dry_run": self.dry_run,
+            "changed": len(self.changed),
+            "reused": len(self.reused),
+            "removed": len(self.removed),
+            "changed_paths": list(self.changed),
+            "reused_paths": list(self.reused),
+            "removed_paths": list(self.removed),
+            "bytes_written": self.bytes_written,
+            "bytes_reused": self.bytes_reused,
             "runtime_version": self.manifest["runtime_version"],
         }
 
@@ -680,6 +718,8 @@ def _default_readme(
                 except OSError:
                     size = 0
                 lines.append(f"  - {item['path']} ({_human_size(size)})")
+            elif item.get("size") is not None:
+                lines.append(f"  - {item['path']} ({_human_size(int(item['size']))})")
             else:
                 lines.append(f"  - {item['path']}")
     else:
@@ -1514,6 +1554,37 @@ def _remove_path(path: Path) -> None:
         pass
 
 
+def _remove_committed_backup(backup: Path) -> None:
+    """Remove a committed update backup, deleting the journal last.
+
+    If a file cannot be removed, the committed journal stays in place so the
+    next update can retry cleanup instead of seeing an unknown folder.
+    """
+    journal = backup / "journal.json"
+    try:
+        entries = list(backup.iterdir())
+    except OSError as exc:
+        raise OSError(f"could not read the backup folder: {exc}") from None
+    for entry in entries:
+        if entry == journal:
+            continue
+        _remove_path(entry)
+    if any(
+        entry != journal and (entry.exists() or is_link_like(entry))
+        for entry in entries
+    ):
+        raise OSError("some backup files could not be removed")
+    if journal.exists() or is_link_like(journal):
+        _remove_path(journal)
+    if journal.exists() or is_link_like(journal):
+        raise OSError("the committed update journal could not be removed")
+    if backup.exists() or is_link_like(backup):
+        try:
+            backup.rmdir()
+        except OSError as exc:
+            raise OSError(f"the backup folder could not be removed: {exc}") from None
+
+
 def _harden_tree(path: Path) -> None:
     if os.name != "posix" or not path.exists() or is_link_like(path):
         return
@@ -1614,14 +1685,14 @@ def _install_file(staged: Path, target: Path) -> None:
     harden_file(target, 0o700 if mode & 0o111 else 0o600)
 
 
-def _acquire_install_lock(lock_path: Path) -> int:
+def _acquire_install_lock(lock_path: Path, *, label: str = "install") -> int:
     flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
     if hasattr(os, "O_BINARY"):
         flags |= os.O_BINARY
     try:
         descriptor = os.open(str(lock_path), flags, 0o600)
     except OSError:
-        raise FieldPackError("another field-pack install is already running") from None
+        raise FieldPackError(f"another field-pack {label} is already running") from None
     try:
         if os.name == "nt":
             import msvcrt
@@ -1659,7 +1730,7 @@ def _acquire_install_lock(lock_path: Path) -> int:
             os.close(descriptor)
         except OSError:
             pass
-        raise FieldPackError("another field-pack install is already running") from None
+        raise FieldPackError(f"another field-pack {label} is already running") from None
     return descriptor
 
 
@@ -2112,3 +2183,720 @@ def install_pack(
                 backup_root_dir.rmdir()
         except OSError:
             pass
+
+
+# ---------------------------------------------------------------------------
+# Update a pack in place
+# ---------------------------------------------------------------------------
+
+def _hash_source_entry(path: Path, label: str) -> Tuple[int, str]:
+    try:
+        size = path.stat().st_size
+        digest = _sha256_file(path)
+    except OSError as exc:
+        raise FieldPackError(f"could not read {label}: {exc}") from None
+    return size, digest
+
+
+def _write_update_entry(
+    source: Optional[Path],
+    content: Optional[bytes],
+    destination: Path,
+    entry: Mapping[str, Any],
+) -> None:
+    """Write one changed source/content entry and check it against the plan."""
+    ensure_private_dir(destination.parent)
+    digest = hashlib.sha256()
+    size = 0
+    try:
+        with destination.open("wb") as target:
+            if source is not None:
+                with Path(source).open("rb") as reader:
+                    for chunk in iter(lambda: reader.read(CHUNK), b""):
+                        digest.update(chunk)
+                        target.write(chunk)
+                        size += len(chunk)
+            elif content is not None:
+                digest.update(content)
+                target.write(content)
+                size = len(content)
+            else:
+                raise FieldPackError(f"pack item {entry['path']!r} has no content")
+            target.flush()
+            os.fsync(target.fileno())
+        mode = 0o700 if entry["executable"] else 0o600
+        try:
+            os.chmod(destination, mode)
+        except OSError:
+            pass
+        harden_file(destination, mode)
+    except FieldPackError:
+        raise
+    except OSError as exc:
+        raise FieldPackError(f"could not write {entry['path']}: {exc}") from None
+    if size != int(entry["size"]) or digest.hexdigest() != entry["sha256"]:
+        raise FieldPackError(f"source file changed during update: {entry['path']}")
+
+
+def _update_backup_dir(pack_path: Path) -> Path:
+    return pack_path.parent / f".{pack_path.name}.field-pack-update-backup"
+
+
+def _update_journal_bytes(
+    pack_path: Path,
+    state: str,
+    new_paths: Sequence[str],
+    backup_paths: Sequence[str],
+) -> bytes:
+    payload = {
+        "schema": 1,
+        "pack": pack_path.name,
+        "state": state,
+        "new_paths": list(new_paths),
+        "backup_paths": list(backup_paths),
+    }
+    return (json.dumps(payload, ensure_ascii=True, indent=2, sort_keys=True) + "\n").encode(
+        "utf-8"
+    )
+
+
+def _prune_empty_dirs(root: Path) -> None:
+    if not root.is_dir() or is_link_like(root):
+        return
+    for directory, _dirnames, _filenames in os.walk(root, topdown=False, followlinks=False):
+        current = Path(directory)
+        if current == root or is_link_like(current):
+            continue
+        try:
+            current.rmdir()
+        except OSError:
+            pass
+
+
+def _clean_manifest_temps(pack_path: Path) -> None:
+    for leftover in pack_path.glob(MANIFEST_NAME + ".*.tmp"):
+        if leftover.is_file() and not is_link_like(leftover):
+            try:
+                leftover.unlink()
+            except OSError:
+                pass
+
+
+def _journal_path_list(journal: Mapping[str, Any], key: str) -> List[str]:
+    raw = journal.get(key)
+    if not isinstance(raw, list) or not all(isinstance(item, str) for item in raw):
+        raise FieldPackError(f"the interrupted update journal has invalid {key}")
+    return [_relative_path(item, f"journal {key}") for item in raw]
+
+
+def _restore_update_backup(pack_path: Path, backup: Path, files_dir: Path) -> None:
+    if not files_dir.is_dir():
+        return
+    for source in sorted(files_dir.rglob("*")):
+        if not source.is_file() or is_link_like(source):
+            continue
+        relative = source.relative_to(files_dir).as_posix()
+        target = pack_path.joinpath(*PurePosixPath(relative).parts)
+        ensure_private_dir(target.parent)
+        if target.exists() or is_link_like(target):
+            _remove_path(target)
+        _move_path(source, target)
+    _clean_manifest_temps(pack_path)
+
+
+def _discard_journal_less_backup(backup: Path) -> None:
+    """Remove a backup folder left before its journal was written.
+
+    A crash before the journal exists leaves only an empty ``files`` folder
+    and possibly a journal temp file.  Refuse anything else, so a folder that
+    happens to share the backup name is not deleted.
+    """
+    for entry in backup.iterdir():
+        if is_link_like(entry):
+            break
+        if entry.name == "files" and entry.is_dir():
+            try:
+                if next(entry.iterdir(), None) is None:
+                    continue
+            except OSError:
+                pass
+            break
+        if (
+            entry.name.startswith("journal.json.")
+            and entry.name.endswith(".tmp")
+            and entry.is_file()
+        ):
+            continue
+        break
+    else:
+        _remove_path(backup)
+        if backup.exists() or is_link_like(backup):
+            raise FieldPackError(
+                f"could not remove the abandoned update backup folder: {backup}"
+            )
+        return
+    raise FieldPackError(
+        "the update backup folder has no journal and holds unknown data: "
+        f"{backup}; move it away before the update"
+    )
+
+
+def _recover_directory_update(pack_path: Path) -> None:
+    """Roll back an interrupted folder-pack update, or clean a finished one."""
+    backup = _update_backup_dir(pack_path)
+    if not backup.exists() and not is_link_like(backup):
+        return
+    if is_link_like(backup) or not backup.is_dir():
+        raise FieldPackError(f"field pack update backup is not a folder: {backup}")
+    journal_path = backup / "journal.json"
+    if not journal_path.exists():
+        _discard_journal_less_backup(backup)
+        return
+    try:
+        journal = json.loads(journal_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeError) as exc:
+        raise FieldPackError(
+            f"could not read the interrupted update journal at {journal_path}: {exc}"
+        ) from None
+    if (
+        not isinstance(journal, dict)
+        or journal.get("schema") != 1
+        or journal.get("pack") != pack_path.name
+    ):
+        raise FieldPackError("the interrupted update journal does not match this pack")
+    state = journal.get("state")
+    if state == "committed":
+        try:
+            _remove_committed_backup(backup)
+        except OSError as exc:
+            raise FieldPackError(
+                "the field pack update was committed, but its backup folder could not "
+                f"be removed: {backup}; {exc}"
+            ) from None
+        return
+    if state != "prepared":
+        raise FieldPackError("the interrupted update journal has an unknown state")
+    new_paths = _journal_path_list(journal, "new_paths")
+    backup_paths = _journal_path_list(journal, "backup_paths")
+    files_dir = backup / "files"
+    try:
+        _restore_update_backup(pack_path, backup, files_dir)
+        backup_set = set(backup_paths)
+        for relative in new_paths:
+            if relative in backup_set:
+                continue
+            target = pack_path.joinpath(*PurePosixPath(relative).parts)
+            if is_link_like(target) or target.is_file():
+                target.unlink()
+    except FieldPackError:
+        raise
+    except OSError as exc:
+        raise FieldPackError(
+            f"could not recover the interrupted update; backup kept at {backup}: {exc}"
+        ) from None
+    _clean_manifest_temps(pack_path)
+    _prune_empty_dirs(pack_path)
+    _remove_path(backup)
+
+
+def _update_directory_pack(
+    pack_path: Path,
+    manifest: Mapping[str, Any],
+    write_items: Mapping[str, Mapping[str, Any]],
+    changed: Sequence[str],
+    removed: Sequence[str],
+    old_by_path: Mapping[str, Mapping[str, Any]],
+    hook: Callable[[str], None],
+) -> None:
+    """Update a folder pack in place without rewriting unchanged files.
+
+    Files that stay the same are never touched, so this works on FAT/exFAT and
+    other systems without hardlinks.  Replaced and removed files move into a
+    private backup folder beside the pack.  A journal lets a later update roll
+    back if the process stops partway through.
+    """
+    backup = _update_backup_dir(pack_path)
+    if backup.exists() or is_link_like(backup):
+        raise FieldPackError(f"an update backup already exists beside the pack: {backup}")
+    backup_set = set(removed) | {p for p in changed if p in old_by_path} | {MANIFEST_NAME}
+    backup_paths = sorted(backup_set)
+    new_paths = sorted(set(changed) | {MANIFEST_NAME})
+    ensure_private_dir(backup)
+    files_dir = backup / "files"
+    try:
+        ensure_private_dir(files_dir)
+        _atomic_write_bytes(
+            backup / "journal.json",
+            _update_journal_bytes(pack_path, "prepared", new_paths, backup_paths),
+        )
+    except BaseException:
+        _remove_path(backup)
+        raise
+    manifest_by_path = {entry["path"]: entry for entry in manifest["files"]}
+    try:
+        for relative in backup_paths:
+            source = pack_path.joinpath(*PurePosixPath(relative).parts)
+            if not source.exists() and not is_link_like(source):
+                if relative == MANIFEST_NAME or relative in old_by_path:
+                    raise FieldPackError(f"old pack file is missing: {relative}")
+                continue
+            if is_link_like(source) or not source.is_file():
+                raise FieldPackError(f"old pack file is unsafe: {relative}")
+            destination = files_dir.joinpath(*PurePosixPath(relative).parts)
+            ensure_private_dir(destination.parent)
+            _move_path(source, destination)
+        for relative in changed:
+            item = write_items[relative]
+            entry = manifest_by_path[relative]
+            destination = pack_path.joinpath(*PurePosixPath(relative).parts)
+            _write_update_entry(item.get("source"), item.get("content"), destination, entry)
+        _prune_empty_dirs(pack_path)
+        _atomic_write_bytes(pack_path / MANIFEST_NAME, _manifest_bytes(manifest))
+        hook("staged")
+        verify_pack(pack_path)
+        hook("before_commit")
+        _atomic_write_bytes(
+            backup / "journal.json",
+            _update_journal_bytes(pack_path, "committed", new_paths, backup_paths),
+        )
+    except BaseException as exc:
+        rollback_errors: List[str] = []
+        try:
+            _restore_update_backup(pack_path, backup, files_dir)
+            for relative in new_paths:
+                if relative in backup_set:
+                    continue
+                target = pack_path.joinpath(*PurePosixPath(relative).parts)
+                if is_link_like(target) or target.is_file():
+                    target.unlink()
+            _clean_manifest_temps(pack_path)
+            _prune_empty_dirs(pack_path)
+        except BaseException as rollback_exc:
+            rollback_errors.append(str(rollback_exc))
+        if rollback_errors:
+            raise FieldPackError(
+                "field pack update failed and rollback was incomplete: "
+                + "; ".join(rollback_errors)
+                + f" (backup kept at {backup})"
+            ) from exc
+        _remove_path(backup)
+        raise FieldPackError(
+            "field pack update failed; the previous pack was left unchanged: "
+            + str(exc)
+        ) from exc
+    try:
+        _remove_committed_backup(backup)
+    except OSError as exc:
+        raise FieldPackError(
+            "field pack update was committed, but the backup folder could not be "
+            f"removed: {backup}; the pack is updated. Remove the backup folder "
+            f"before the next update ({exc})"
+        ) from exc
+
+
+def _stage_update_zip(
+    pack_path: Path,
+    temporary: Path,
+    manifest: Mapping[str, Any],
+    write_items: Mapping[str, Mapping[str, Any]],
+    reused: Sequence[str],
+    zip_time: Tuple[int, int, int, int, int, int],
+) -> None:
+    reused_set = set(reused)
+    try:
+        with zipfile.ZipFile(pack_path, "r") as old_archive, zipfile.ZipFile(
+            temporary, "w", compression=zipfile.ZIP_STORED, allowZip64=True
+        ) as archive:
+            for entry in manifest["files"]:
+                relative = entry["path"]
+                executable = bool(entry["executable"])
+                info = zipfile.ZipInfo(relative, date_time=zip_time)
+                info.compress_type = zipfile.ZIP_STORED
+                info.external_attr = ((0o700 if executable else 0o600) & 0xFFFF) << 16
+                force64 = int(entry["size"]) >= 0x80000000
+                with archive.open(info, "w", force_zip64=force64) as target:
+                    if relative in reused_set:
+                        try:
+                            old_info = old_archive.getinfo(relative)
+                        except KeyError:
+                            raise FieldPackError(
+                                f"old pack file is missing: {relative}"
+                            ) from None
+                        try:
+                            with old_archive.open(old_info) as reader:
+                                shutil.copyfileobj(reader, target, CHUNK)
+                        except (OSError, RuntimeError, zipfile.BadZipFile) as exc:
+                            raise FieldPackError(
+                                f"could not reuse {relative}: {exc}"
+                            ) from None
+                    else:
+                        item = write_items.get(relative)
+                        if item is None:
+                            raise FieldPackError(f"pack item {relative!r} has no content")
+                        source = item.get("source")
+                        content = item.get("content")
+                        digest = hashlib.sha256()
+                        size = 0
+                        if source is not None:
+                            try:
+                                with Path(source).open("rb") as reader:
+                                    for chunk in iter(lambda: reader.read(CHUNK), b""):
+                                        digest.update(chunk)
+                                        target.write(chunk)
+                                        size += len(chunk)
+                            except OSError as exc:
+                                raise FieldPackError(
+                                    f"could not read {relative}: {exc}"
+                                ) from None
+                        elif content is not None:
+                            digest.update(content)
+                            target.write(content)
+                            size = len(content)
+                        else:
+                            raise FieldPackError(f"pack item {relative!r} has no content")
+                        if size != int(entry["size"]) or digest.hexdigest() != entry["sha256"]:
+                            raise FieldPackError(
+                                f"source file changed during update: {relative}"
+                            )
+            manifest_info = zipfile.ZipInfo(MANIFEST_NAME, date_time=zip_time)
+            manifest_info.compress_type = zipfile.ZIP_STORED
+            manifest_info.external_attr = (0o600 & 0xFFFF) << 16
+            archive.writestr(manifest_info, _manifest_bytes(manifest))
+    except FieldPackError:
+        raise
+    except (OSError, zipfile.BadZipFile) as exc:
+        raise FieldPackError(f"could not write updated field pack zip: {exc}") from exc
+
+
+def update_pack(
+    pack_path: Path,
+    source_root: Path,
+    *,
+    version: Optional[str] = None,
+    platform: Optional[str] = None,
+    created: Optional[str] = None,
+    workspace: Optional[Path] = None,
+    library_dir: Optional[str] = None,
+    include_runtime: bool = True,
+    models: Any = KEEP_UNCHANGED,
+    library_files: Any = KEEP_UNCHANGED,
+    include_readme: bool = True,
+    readme: Optional[str] = None,
+    dry_run: bool = False,
+    hook: Optional[Callable[[str], None]] = None,
+) -> PackUpdateResult:
+    """Refresh an existing verified field pack in place.
+
+    By default the runtime and README are rebuilt from *source_root*; existing
+    model and library entries stay in the pack unchanged.  Pass ``models`` or
+    ``library_files`` to replace that part (``models=None`` includes every
+    ``.gguf`` from the source, an empty list removes that kind), or
+    ``include_runtime=False`` / ``include_readme=False`` to keep the old
+    entries.  ``version`` defaults to this app version and ``platform`` keeps
+    the old pack platform.
+
+    Unchanged files (same path, size, SHA-256, and executable flag) are reused.
+    A folder pack is updated in place: unchanged files stay where they are,
+    changed and removed files move to a private backup folder beside the pack,
+    and a journal restores the old pack if the update stops partway through.
+    A zip pack is rebuilt in a temporary file with the stored bytes, verified,
+    and swapped in with one atomic replace.  On any failure the existing pack
+    at *pack_path* stays unchanged.
+    """
+    pack_path = Path(pack_path).expanduser()
+    source_root = Path(source_root).expanduser()
+    if workspace is not None:
+        workspace = Path(workspace).expanduser()
+    if is_link_like(pack_path):
+        raise FieldPackError(f"pack path must not be a symbolic link: {pack_path}")
+    if not pack_path.exists():
+        raise FieldPackError(f"field pack was not found: {pack_path}")
+    if not pack_path.is_dir() and not pack_path.is_file():
+        raise FieldPackError(f"field pack must be a zip file or folder: {pack_path}")
+    is_zip = not pack_path.is_dir()
+    if is_link_like(source_root):
+        raise FieldPackError(f"source folder must not be a symbolic link: {source_root}")
+    if not source_root.is_dir():
+        raise FieldPackError(f"source folder was not found: {source_root}")
+    if library_dir is not None:
+        library_dir = _clean_text(library_dir, "library_dir", limit=120)
+        if Path(library_dir).is_absolute() or ".." in PurePosixPath(
+            library_dir.replace("\\", "/")
+        ).parts:
+            raise FieldPackError("library_dir must be a relative folder name")
+    if readme is not None and not isinstance(readme, str):
+        raise FieldPackError("readme must be text")
+    if readme is not None and any(ord(ch) < 32 and ch not in "\n\r\t" for ch in readme):
+        raise FieldPackError("readme must not contain control characters")
+    if readme is not None and len(readme.encode("utf-8")) > 256 * 1024:
+        raise FieldPackError("readme is too long (maximum 256 KB)")
+
+    def _execute() -> PackUpdateResult:
+        if not is_zip and not dry_run:
+            _recover_directory_update(pack_path)
+        elif not is_zip and _update_backup_dir(pack_path).exists():
+            raise FieldPackError(
+                "an interrupted update was found beside the pack; run the update "
+                "again without --dry-run to recover it"
+            )
+        report = verify_pack(pack_path)
+        old_manifest = report.manifest
+        runtime_version = (
+            _runtime_version(source_root)
+            if include_runtime
+            else old_manifest["runtime_version"]
+        )
+        version_value = _clean_text(
+            version if version is not None else __version__, "version", limit=120
+        )
+        platform_value = _clean_text(
+            platform if platform is not None else old_manifest["platform"],
+            "platform",
+            limit=60,
+        )
+        if platform_value != "any" and not PLATFORM_RE.fullmatch(platform_value):
+            raise FieldPackError("platform must look like linux-x64, windows-arm64, or any")
+        created_value = _clean_text(
+            created if created is not None else _now_iso(), "created", limit=40
+        )
+
+        old_files: List[Dict[str, Any]] = list(old_manifest["files"])
+        old_by_path = {entry["path"]: entry for entry in old_files}
+        old_by_kind: Dict[str, List[Dict[str, Any]]] = {
+            "runtime": [],
+            "model": [],
+            "library": [],
+            "document": [],
+        }
+        for entry in old_files:
+            old_by_kind.setdefault(entry["kind"], []).append(entry)
+
+        models_replaced = models is not KEEP_UNCHANGED
+        if not models_replaced:
+            models_for_plan: Any = []
+        elif models is None:
+            models_for_plan = None
+        else:
+            models_for_plan = _as_items(models, "models")
+        library_replaced = library_files is not KEEP_UNCHANGED
+        library_for_plan: List[Any] = (
+            _as_items(library_files, "library_files") if library_replaced else []
+        )
+        need_source = (
+            include_runtime
+            or (
+                models_replaced
+                and (models_for_plan is None or len(models_for_plan) > 0)
+            )
+            or (library_replaced and len(library_for_plan) > 0)
+        )
+        source_plan: List[Dict[str, Any]] = []
+        if need_source:
+            source_plan = _build_plan(
+                source_root,
+                workspace=workspace,
+                library_root=None,
+                library_dir=library_dir,
+                include_runtime=bool(include_runtime),
+                models=models_for_plan,
+                library_files=library_for_plan,
+                include_readme=False,
+                readme=None,
+                runtime_version=runtime_version,
+            )
+
+        combined: Dict[str, Dict[str, Any]] = {}
+
+        def _add(item: Dict[str, Any]) -> None:
+            key = str(item["path"]).casefold()
+            if key in combined:
+                raise FieldPackError(f"duplicate pack path: {item['path']!r}")
+            combined[key] = item
+
+        for item in source_plan:
+            path_text = str(item["path"])
+            source = item.get("source")
+            content = item.get("content")
+            if source is not None:
+                size, digest = _hash_source_entry(Path(source), path_text)
+            elif content is not None:
+                size, digest = len(content), _sha256_bytes(content)
+            else:
+                raise FieldPackError(f"pack item {path_text!r} has no content")
+            new_item = dict(item)
+            new_item["size"] = size
+            new_item["sha256"] = digest
+            new_item["carried"] = False
+            _add(new_item)
+
+        carried_entries: List[Dict[str, Any]] = []
+        if not include_runtime:
+            carried_entries.extend(old_by_kind.get("runtime", []))
+        if not models_replaced:
+            carried_entries.extend(old_by_kind.get("model", []))
+        if not library_replaced:
+            carried_entries.extend(old_by_kind.get("library", []))
+        if not include_readme:
+            carried_entries.extend(old_by_kind.get("document", []))
+        for entry in carried_entries:
+            _add(
+                {
+                    "path": entry["path"],
+                    "kind": entry["kind"],
+                    "source": None,
+                    "content": None,
+                    "executable": bool(entry["executable"]),
+                    "size": int(entry["size"]),
+                    "sha256": entry["sha256"],
+                    "carried": True,
+                }
+            )
+
+        if include_readme:
+            if readme is not None:
+                text_bytes = readme.encode("utf-8")
+            else:
+                plan_for_readme = sorted(
+                    combined.values(), key=lambda item: str(item["path"])
+                )
+                text_bytes = _default_readme(
+                    version=version_value,
+                    platform=platform_value,
+                    created=created_value,
+                    runtime_version=runtime_version,
+                    plan=plan_for_readme,
+                ).encode("utf-8")
+            _add(
+                {
+                    "path": README_NAME,
+                    "kind": "document",
+                    "source": None,
+                    "content": text_bytes,
+                    "executable": False,
+                    "size": len(text_bytes),
+                    "sha256": _sha256_bytes(text_bytes),
+                    "carried": False,
+                }
+            )
+
+        if not any(
+            item["kind"] in ("runtime", "model", "library")
+            for item in combined.values()
+        ):
+            raise FieldPackError(
+                "a field pack needs at least one runtime, model, or library file"
+            )
+
+        manifest_files = [
+            {
+                "path": item["path"],
+                "kind": item["kind"],
+                "size": int(item["size"]),
+                "sha256": item["sha256"],
+                "executable": bool(item["executable"]),
+                "required": True,
+            }
+            for item in sorted(combined.values(), key=lambda entry: str(entry["path"]))
+        ]
+        manifest = _make_manifest(
+            version=version_value,
+            platform=platform_value,
+            created=created_value,
+            app_version=__version__,
+            runtime_version=runtime_version,
+            files=manifest_files,
+        )
+        manifest_by_path = {entry["path"]: entry for entry in manifest["files"]}
+        reused: List[str] = []
+        changed: List[str] = []
+        write_items: Dict[str, Dict[str, Any]] = {}
+        for entry in manifest["files"]:
+            path_text = entry["path"]
+            item = combined[path_text.casefold()]
+            old_entry = old_by_path.get(path_text)
+            can_reuse = (
+                old_entry is not None
+                and old_entry["kind"] == entry["kind"]
+                and int(old_entry["size"]) == int(entry["size"])
+                and old_entry["sha256"] == entry["sha256"]
+                and bool(old_entry["executable"]) == bool(entry["executable"])
+            )
+            if can_reuse:
+                reused.append(path_text)
+            else:
+                if item.get("carried"):
+                    raise FieldPackError(
+                        f"old pack entry {path_text!r} could not be reused safely"
+                    )
+                changed.append(path_text)
+                write_items[path_text] = item
+        removed = sorted(set(old_by_path) - set(manifest_by_path))
+        bytes_written = sum(int(manifest_by_path[p]["size"]) for p in changed)
+        bytes_reused = sum(int(manifest_by_path[p]["size"]) for p in reused)
+        result = PackUpdateResult(
+            pack=pack_path,
+            manifest=manifest,
+            files=manifest["totals"]["files"],
+            bytes=manifest["totals"]["bytes"],
+            zip=is_zip,
+            dry_run=bool(dry_run),
+            changed=tuple(changed),
+            reused=tuple(reused),
+            removed=tuple(removed),
+            bytes_written=bytes_written,
+            bytes_reused=bytes_reused,
+        )
+        if dry_run:
+            return result
+
+        hook_fn = hook or (lambda _stage: None)
+        if is_zip:
+            zip_time = _zip_date_time(created_value)
+            stage: Optional[Path] = None
+            try:
+                descriptor, temporary_name = tempfile.mkstemp(
+                    prefix=f".{pack_path.name}.update-",
+                    suffix=".tmp",
+                    dir=str(pack_path.parent),
+                )
+                os.close(descriptor)
+                stage = Path(temporary_name)
+                harden_file(stage)
+                _stage_update_zip(
+                    pack_path, stage, manifest, write_items, reused, zip_time
+                )
+                _fsync_file(stage)
+                verify_pack(stage)
+                hook_fn("staged")
+                hook_fn("before_commit")
+                os.replace(stage, pack_path)
+                stage = None
+                return result
+            except BaseException as exc:
+                raise FieldPackError(
+                    "field pack update failed; the previous pack was left unchanged: "
+                    + str(exc)
+                ) from exc
+            finally:
+                if stage is not None:
+                    _remove_path(stage)
+        _update_directory_pack(
+            pack_path,
+            manifest,
+            write_items,
+            changed,
+            removed,
+            old_by_path,
+            hook_fn,
+        )
+        return result
+
+    if dry_run:
+        return _execute()
+    lock_path = pack_path.parent / f".{pack_path.name}.field-pack-update.lock"
+    descriptor = _acquire_install_lock(lock_path, label="update")
+    try:
+        harden_file(lock_path)
+        return _execute()
+    finally:
+        _release_install_lock(lock_path, descriptor)

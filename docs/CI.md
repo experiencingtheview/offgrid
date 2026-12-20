@@ -104,6 +104,17 @@ a direct or force push. That bypass is for emergencies, not for normal work. A
 bypassed push can still run CI, but it skips the review and signature gate. Do
 not use a bypass to land a feature or a test fix.
 
+## Pinned actions and build tools
+
+Every third-party action in `.github/workflows/` is pinned to a full 40-character
+commit SHA with a `# vN` comment. A moved tag must not change the code that CI
+runs. Change a pin only after reviewing the new commit.
+
+`requirements/build.txt` pins the exact build tools used by the package job and
+`scripts/reproducible_wheel.py`. Keep the pins in sync with that script and its
+tests. The pinned `setuptools` 84.1.0 needs Python 3.10 or newer, so the
+packaging job runs on Python 3.12; the runtime tests still cover Python 3.9.
+
 ## Concurrency
 
 The workflow has one concurrency group per ref:

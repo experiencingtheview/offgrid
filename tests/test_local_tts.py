@@ -4,6 +4,7 @@ import base64
 import hashlib
 import io
 import os
+import stat
 import sys
 import tarfile
 import tempfile
@@ -354,6 +355,49 @@ class LocalTTSDownloadTests(unittest.TestCase):
                         lexicon_path=wrong,
                     )
                 self.assertFalse((root / "rejected" / "en_US-test.onnx").exists())
+
+    @unittest.skipUnless(os.name == "posix", "POSIX mode bits only")
+    def test_install_model_keeps_existing_parent_mode_outside_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = root / "model.tar.bz2"
+            with tarfile.open(archive, "w:bz2") as bundle:
+                for name, data in (
+                    ("voice/en_US-test.onnx", b"model"),
+                    ("voice/tokens.txt", b"tokens"),
+                ):
+                    info = tarfile.TarInfo(name)
+                    info.size = len(data)
+                    bundle.addfile(info, io.BytesIO(data))
+            lexicon = root / "lexicon-en-us.txt"
+            lexicon.write_text("hello h e l o\n", encoding="utf-8")
+            model = local_tts.TTSModel(
+                id="test-parent",
+                archive_url="https://example.test/model.tar.bz2",
+                archive_sha256=hashlib.sha256(archive.read_bytes()).hexdigest(),
+                archive_size=archive.stat().st_size,
+                lexicon_url="https://example.test/lexicon.txt",
+                lexicon_sha256=hashlib.sha256(lexicon.read_bytes()).hexdigest(),
+                lexicon_size=lexicon.stat().st_size,
+                model_file="en_US-test.onnx",
+                tokens_file="tokens.txt",
+                lexicon_file="lexicon-en-us.txt",
+            )
+            parent = root / "models"
+            parent.mkdir()
+            parent.chmod(0o755)
+            dest = parent / "tts"
+            with mock.patch.dict(local_tts.TTS_MODELS, {"test-parent": model}):
+                with mock.patch.object(local_tts, "tts_health", return_value={"ok": True}):
+                    result = local_tts.install_model(
+                        "test-parent",
+                        dest,
+                        archive_path=archive,
+                        lexicon_path=lexicon,
+                    )
+            self.assertTrue(result["installed"])
+            self.assertEqual(stat.S_IMODE(parent.stat().st_mode), 0o755)
+            self.assertEqual(stat.S_IMODE(dest.stat().st_mode), 0o700)
 
     def test_catalog_and_setup_script_share_the_pinned_model_constants(self):
         model = local_tts.catalog()
