@@ -821,12 +821,50 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
     "the saved AI security fix history",
     timeoutMs
   );
-  await waitFor(
-    cdp,
-    "Boolean(document.getElementById('security-undos') && /Discard copy/.test(document.getElementById('security-undos').textContent || ''))",
-    "the undo copy discard button",
-    timeoutMs
-  );
+  try {
+    await waitFor(
+      cdp,
+      "Boolean(document.getElementById('security-undos') && /Discard copy/.test(document.getElementById('security-undos').textContent || ''))",
+      "the undo copy discard button",
+      timeoutMs
+    );
+  } catch (error) {
+    const domState = await evaluate(
+      cdp,
+      `(async () => {
+        const text = (id) => (document.getElementById(id) ? document.getElementById(id).textContent || '' : null);
+        let data = {};
+        try {
+          const response = await fetch('/api/security', { credentials: 'same-origin' });
+          data = await response.json();
+        } catch (fetchError) {
+          data = { fetch_error: String(fetchError && fetchError.message || fetchError) };
+        }
+        const autofix = data && data.autofix && typeof data.autofix === 'object' ? data.autofix : null;
+        return JSON.stringify({
+          undo_text: text('security-undos'),
+          actions_note: text('security-actions-note'),
+          error: text('security-error'),
+          fix_error: text('security-ai-fix-error'),
+          fix_result: text('security-ai-fix-result'),
+          pending_undos: data && data.pending_undos,
+          actions_error: data && data.actions_error,
+          autofix_actions: data && data.autofix_actions,
+          actions: Array.isArray(data && data.actions) ? data.actions.map((item) => ({ id: item.id, available: item.available, apply_supported: item.apply_supported, reason: item.reason, summary: item.summary })) : [],
+          autofix: autofix ? { status: autofix.status, message: autofix.message, summary: autofix.summary, steps: autofix.steps, remaining_issues: autofix.remaining_issues, recheck_failed: autofix.recheck_failed, recheck_note: autofix.recheck_note, storage_note: autofix.storage_note } : null,
+          history: data && data.autofix_history
+        });
+      })()`
+    ).catch((debugError) => "debug evaluation failed: " + String(debugError && debugError.message || debugError));
+    const failingUndoDir = join(workspaceRoot, ".offgrid", "command-center", "security-undos");
+    const failingFiles = existsSync(failingUndoDir) ? readdirSync(failingUndoDir) : [];
+    throw new Error(
+      String(error && error.message || error) +
+        " | debug=" + String(domState) +
+        " | snapshot_files=" + JSON.stringify(failingFiles) +
+        " | page_errors=" + JSON.stringify(cdp.pageErrors.slice(-6))
+    );
+  }
   let undoDiscardButtons = Number(
     await evaluate(
       cdp,
