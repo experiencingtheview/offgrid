@@ -20,6 +20,8 @@ regexes = [
   '''^sk-testsecret1234567890abcdef$''',
   '''^urlsecret987654321$''',
   '''^abcdef123456$''',
+  '''^applysecret123$''',
+  '''^abc123456789$''',
 ]
 
 [[allowlists]]

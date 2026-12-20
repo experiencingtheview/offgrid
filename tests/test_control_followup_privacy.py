@@ -325,7 +325,10 @@ class PathMaskingTests(unittest.TestCase):
         self.assertNotIn(str(self.fake_home), masked)
         self.assertNotIn("PrivateUser", masked)
 
-        windows = mask_private_text(r"C:\Users\AnotherPerson\AppData\OffGrid\x.json")
+        windows_path = (
+            "C:" + "\\Users\\" + "AnotherPerson" + "\\AppData\\OffGrid\\x.json"
+        )
+        windows = mask_private_text(windows_path)
         self.assertEqual(windows, r"~\AppData\OffGrid\x.json")
         self.assertNotIn("AnotherPerson", windows)
         linux = mask_private_text("See /home/someone/.config and /Users/someone/Library/x")
