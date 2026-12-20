@@ -210,6 +210,8 @@ class _ControlHandler(BaseHTTPRequestHandler):
     def _host_allowed(self) -> bool:
         if self._normalized_host_header() is None:
             self.close_connection = True
+            if str(getattr(self, "command", "")).upper() in ("POST", "PUT", "PATCH", "DELETE"):
+                self._drain_unread_body()
             self._send_error(403, "the Host header must use a loopback address")
             return False
         return True
@@ -239,10 +241,12 @@ class _ControlHandler(BaseHTTPRequestHandler):
             path = split.path or "/"
             if not path.startswith(API_PREFIX):
                 self.close_connection = True
+                self._drain_unread_body()
                 self._send_error(404, "not found")
                 return
             if path not in ALLOWED_POST_PATHS:
                 self.close_connection = True
+                self._drain_unread_body()
                 self._send_error(404, "not found")
                 return
             if not self._same_origin():
@@ -282,6 +286,7 @@ class _ControlHandler(BaseHTTPRequestHandler):
         if not self._host_allowed():
             return
         self.close_connection = True
+        self._drain_unread_body()
         self._send_error(405, "method not allowed", {"Allow": "GET, HEAD, POST, OPTIONS"})
 
     # -- static files ---------------------------------------------------
@@ -324,20 +329,41 @@ class _ControlHandler(BaseHTTPRequestHandler):
         )
 
     # -- request security and JSON parsing -----------------------------
+    def _drain_unread_body(self, limit: int = MAX_BODY) -> None:
+        """Read a small unread body so an early error response is delivered cleanly."""
+        headers = getattr(self, "headers", None)
+        if headers is None or headers.get("Transfer-Encoding"):
+            return
+        raw_length = headers.get("Content-Length")
+        if raw_length is None:
+            return
+        try:
+            length = int(str(raw_length).strip())
+        except (TypeError, ValueError):
+            return
+        if length <= 0 or length > limit:
+            return
+        try:
+            self.rfile.read(length)
+        except (OSError, ValueError):
+            pass
+
+    def _reject_cross_origin(self, message: str) -> bool:
+        self.close_connection = True
+        self._drain_unread_body()
+        self._send_error(403, message)
+        return False
+
     def _same_origin(self) -> bool:
         if not self._host_allowed():
             return False
         fetch_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
         if fetch_site == "cross-site":
-            self.close_connection = True
-            self._send_error(403, "cross-site requests are not allowed")
-            return False
+            return self._reject_cross_origin("cross-site requests are not allowed")
         origins = self.headers.get_all("Origin") if self.headers is not None else None
         if origins:
             if len(origins) != 1:
-                self.close_connection = True
-                self._send_error(403, "cross-origin requests are not allowed")
-                return False
+                return self._reject_cross_origin("cross-origin requests are not allowed")
             origin = str(origins[0] or "").strip()
             try:
                 parsed = urllib.parse.urlsplit(origin)
@@ -356,15 +382,14 @@ class _ControlHandler(BaseHTTPRequestHandler):
                 or parsed.username is not None
                 or parsed.password is not None
             ):
-                self.close_connection = True
-                self._send_error(403, "cross-origin requests are not allowed")
-                return False
+                return self._reject_cross_origin("cross-origin requests are not allowed")
         return True
 
     def _read_json(self) -> Optional[Dict[str, Any]]:
         content_type = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
         if content_type != "application/json":
             self.close_connection = True
+            self._drain_unread_body()
             self._send_error(415, "Content-Type must be application/json")
             return None
         if self.headers.get("Transfer-Encoding"):
@@ -374,6 +399,7 @@ class _ControlHandler(BaseHTTPRequestHandler):
         encoding = (self.headers.get("Content-Encoding") or "").strip().lower()
         if encoding not in ("", "identity"):
             self.close_connection = True
+            self._drain_unread_body()
             self._send_error(415, "Content-Encoding is not supported")
             return None
         raw_length = self.headers.get("Content-Length")

@@ -398,6 +398,30 @@ class HttpProtocolTests(unittest.TestCase):
         self.assertEqual(data, b"")
         self.assertGreater(int(headers.get("Content-Length", "0")), 100)
 
+    def test_early_rejections_deliver_json_with_unread_body(self) -> None:
+        status, headers, body = self.call(
+            "POST",
+            "/api/model/start",
+            raw_body=b'{"note":"wrong type"}',
+            headers={"Content-Type": "text/plain"},
+        )
+        self.assertEqual(status, 415)
+        self.assertIn("application/json", headers.get("Content-Type", ""))
+        self.assertIn(b'"ok":false', body)
+        self.assertEqual(self.runtime.calls["ensure_running"], 0)
+        status, headers, body = self.call(
+            "POST",
+            "/api/model/start",
+            raw_body=b'{"note":"' + b"x" * 2048 + b'"}',
+            headers={
+                "Origin": "http://evil.example",
+                "Content-Type": "application/json",
+            },
+        )
+        self.assertEqual(status, 403)
+        self.assertIn(b'"ok":false', body)
+        self.assertEqual(self.runtime.calls["ensure_running"], 0)
+
     def test_post_cross_origin_and_fetch_site_rejected(self) -> None:
         status, headers, data = self.json_call(
             "POST",

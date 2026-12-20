@@ -759,6 +759,28 @@ class SecurityAutofix:
                 out.append(cleaned)
         return out
 
+    def clear_history(self) -> Dict[str, Any]:
+        """Remove saved fix-run summaries while keeping the latest report."""
+        with self._run_lock:
+            if not safe_state_path(self.root, self.history_path):
+                raise SecurityAutofixError(
+                    "the AI security fix history path is not safe to write"
+                )
+            cleared = len(self.history(MAX_HISTORY))
+            write_private_json(
+                self.root,
+                self.history_path,
+                {"version": SCHEMA_VERSION, "runs": []},
+                error_cls=SecurityAutofixError,
+                invalid_message="the AI security fix history path is not safe to write",
+                failure_prefix="the AI security fix history could not be cleared",
+            )
+            return {
+                "ok": True,
+                "cleared": cleared,
+                "detail": "Fix run history cleared. The latest fix report was kept.",
+            }
+
     def _validate_confirmed_actions(
         self, confirmed_actions: Optional[Sequence[str]]
     ) -> Optional[List[str]]:

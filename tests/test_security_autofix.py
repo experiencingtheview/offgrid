@@ -577,6 +577,35 @@ class SecurityAutofixTests(unittest.TestCase):
         history_path.write_text("not json", encoding="utf-8")
         self.assertEqual(runner.history(), [])
 
+    def test_clear_history_keeps_latest_report(self) -> None:
+        provider = FakeProvider(
+            json.dumps(
+                {
+                    "summary": "Tighten and list steps.",
+                    "actions": ["tighten_permissions"],
+                    "manual_steps": ["Check the logs."],
+                }
+            )
+        )
+        runner = self._runner(provider)
+        runner.run(confirm=True, confirmed_actions=["tighten_permissions"])
+        second = runner.run(confirm=True, confirmed_actions=["tighten_permissions"])
+        self.assertEqual(len(runner.history()), 2)
+        result = runner.clear_history()
+        self.assertTrue(result.get("ok"))
+        self.assertEqual(result.get("cleared"), 2)
+        self.assertIn("latest fix report was kept", str(result.get("detail", "")))
+        self.assertEqual(runner.history(), [])
+        report = runner.last_report()
+        self.assertEqual(report.get("id"), second.get("id"))
+        history_path = (
+            self.root / ".offgrid" / "command-center" / "security-autofix-history.json"
+        )
+        payload = json.loads(history_path.read_text(encoding="utf-8"))
+        self.assertEqual(payload.get("runs"), [])
+        again = runner.clear_history()
+        self.assertEqual(again.get("cleared"), 0)
+
     def test_failed_report_save_does_not_add_history(self) -> None:
         import offgrid.security_autofix as autofix_module
 

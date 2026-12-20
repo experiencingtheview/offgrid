@@ -57,6 +57,7 @@ ALLOWED_POST_PATHS = frozenset(
         "/api/security/actions/discard",
         "/api/security/safety-eval",
         "/api/security/autofix",
+        "/api/security/autofix/history/clear",
         "/api/drones/add",
         "/api/drones/update",
         "/api/drones/remove",

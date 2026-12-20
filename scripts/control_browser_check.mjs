@@ -848,7 +848,82 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
   if (leftover.length) {
     fail("discarding the undo copy left a snapshot file on disk");
   }
+  const clearedHistory = await evaluate(
+    cdp,
+    "(() => { window.confirm = () => true; const button = document.getElementById('security-ai-fix-history-clear'); if (!button) return false; button.click(); return true; })()"
+  );
+  if (!clearedHistory) throw new Error("the Clear history button is missing");
+  await waitFor(
+    cdp,
+    "Boolean(document.getElementById('security-ai-fix-history-wrap') && document.getElementById('security-ai-fix-history-wrap').hidden && /Local AI security fix/i.test(document.getElementById('security-ai-fix-result').textContent || ''))",
+    "the cleared AI security fix history",
+    timeoutMs
+  );
   rmSync(securityNotePath, { force: true });
+
+  // Overview backup warning opens the schedule settings, and a row Verify
+  // action updates the schedule verification state.
+  const scheduleStatePath = join(
+    workspaceRoot,
+    ".offgrid",
+    "command-center",
+    "backup-schedule.json"
+  );
+  const scheduleState = JSON.parse(readFileSync(scheduleStatePath, "utf8"));
+  scheduleState.verifications = {};
+  writeFileSync(scheduleStatePath, JSON.stringify(scheduleState), "utf8");
+  await openView("control", "the Control overview for the backup warning");
+  await waitFor(
+    cdp,
+    "Boolean(window.location.hash === '#control' && document.getElementById('overview-backup-warning') && !document.getElementById('overview-backup-warning').hidden && /Verify a backup/i.test(document.getElementById('overview-backup-warning-text').textContent || ''))",
+    "the overview backup verification warning",
+    timeoutMs
+  );
+  const openedBackupSettings = await evaluate(
+    cdp,
+    "(() => { const button = document.getElementById('overview-backup-open'); if (!button) return false; button.click(); return true; })()"
+  );
+  if (!openedBackupSettings) throw new Error("the overview backup settings button is missing");
+  await waitFor(
+    cdp,
+    "(() => { const panel = document.getElementById('backup-schedule-panel'); if (window.location.hash !== '#system' || !panel || !panel.open) return false; let node = panel.parentElement; while (node) { if (String(node.tagName || '').toUpperCase() === 'DETAILS' && !node.open) return false; node = node.parentElement; } return panel.getBoundingClientRect().height > 0 && document.querySelectorAll('#backup-schedule-list .list-item').length > 0; })()",
+    "the backup schedule panel to open from the overview warning",
+    timeoutMs
+  );
+  await waitFor(
+    cdp,
+    "Boolean(Array.from(document.querySelectorAll('#backup-schedule-list button')).some((button) => (button.textContent || '').trim() === 'Verify'))",
+    "the scheduled backup row Verify button",
+    timeoutMs
+  );
+  await evaluate(
+    cdp,
+    "(() => { document.getElementById('backup-passphrase').value = 'stale manual value'; document.getElementById('backup-schedule-passphrase').value = 'browser check passphrase 123'; const button = Array.from(document.querySelectorAll('#backup-schedule-list button')).find((item) => (item.textContent || '').trim() === 'Verify'); if (!button) return false; button.click(); return true; })()"
+  );
+  await waitFor(
+    cdp,
+    "Boolean(/Backup verified/i.test(document.getElementById('backup-result').textContent || '') && !/Verify a backup again/i.test(document.getElementById('backup-schedule-line').textContent || '') && /Verified/i.test(document.getElementById('backup-schedule-list').textContent || '') && document.getElementById('backup-passphrase').value === '')",
+    "the scheduled backup row verification",
+    timeoutMs
+  );
+  const manualAfterRowVerify = await evaluate(
+    cdp,
+    "document.getElementById('backup-passphrase').value || ''"
+  );
+  if (String(manualAfterRowVerify || "") !== "") {
+    throw new Error("the scheduled backup row verification left the manual password field filled");
+  }
+  const verifiedState = JSON.parse(readFileSync(scheduleStatePath, "utf8"));
+  if (!Object.keys(verifiedState.verifications || {}).length) {
+    throw new Error("the scheduled backup row verification did not update the schedule");
+  }
+  await openView("control", "the Control overview after row verification");
+  await waitFor(
+    cdp,
+    "Boolean(window.location.hash === '#control' && document.getElementById('overview-backup-warning') && document.getElementById('overview-backup-warning').hidden)",
+    "the overview warning to clear after verification",
+    timeoutMs
+  );
 
   // Mixed backup preview warning.
   await openView("system", "the System view to open for backup preview");

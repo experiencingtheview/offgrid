@@ -222,6 +222,16 @@ class SecurityAutofixRouteTests(FollowupCase):
         self.assertFalse(
             (self.root / ".offgrid/command-center/security-undos" / f"{undo_id}.json").exists()
         )
+        status, overview = _get(self.app, "/api/overview")
+        self.assertEqual(status, 200, overview)
+        titles = [
+            str(item.get("title") or "")
+            for item in overview.get("activity") or []
+            if isinstance(item, dict)
+        ]
+        self.assertIn("Undo copy discarded", titles)
+        self.assertIn("AI security fix", titles)
+        self.assertNotIn("testsecret123", json.dumps(overview))
 
     def test_autofix_route_is_not_locked_and_handles_no_model(self) -> None:
         self.assertFalse(self.app._is_locked_route("/api/security/autofix", "POST"))
@@ -238,6 +248,202 @@ class SecurityAutofixRouteTests(FollowupCase):
 
 
 class ActivityTimelineTests(FollowupCase):
+    def test_security_action_apply_and_undo_record_activity(self) -> None:
+        notes = self.root / "notes.txt"
+        notes.write_text('api_key = "applysecret123"\n', encoding="utf-8")
+        status, applied = _post(
+            self.app,
+            "/api/security/actions/apply",
+            {"action_id": "redact_workspace_secrets", "confirm": True},
+        )
+        self.assertEqual(status, 200, applied)
+        undo_id = str(applied.get("undo_id") or "")
+        self.assertTrue(undo_id, applied)
+        titles = [item["title"] for item in self.app._activity_log().recent(10)]
+        self.assertIn("Security action applied", titles)
+        status, undone = _post(
+            self.app,
+            "/api/security/actions/undo",
+            {"undo_id": undo_id, "confirm": True},
+        )
+        self.assertEqual(status, 200, undone)
+        titles = [item["title"] for item in self.app._activity_log().recent(10)]
+        self.assertIn("Security action undone", titles)
+        details = " ".join(
+            str(item.get("detail") or "")
+            for item in self.app._activity_log().recent(10)
+        )
+        self.assertNotIn("applysecret123", details)
+
+    def test_autofix_clear_history_requires_confirmation_and_keeps_report(self) -> None:
+        notes = self.root / "notes.txt"
+        notes.write_text('api_key = "testsecret123"\n', encoding="utf-8")
+        status, first = _post(
+            self.app,
+            "/api/security/autofix",
+            {"confirm": True, "actions": ["redact_workspace_secrets"]},
+        )
+        self.assertEqual(status, 200, first)
+        status, second = _post(self.app, "/api/security/autofix", {"confirm": True})
+        self.assertEqual(status, 200, second)
+        status, payload = _get(self.app, "/api/security")
+        self.assertEqual(status, 200, payload)
+        self.assertGreaterEqual(len(payload.get("autofix_history") or []), 1)
+        latest_id = str((payload.get("autofix") or {}).get("id") or "")
+        self.assertTrue(latest_id)
+        status, bad = _post(self.app, "/api/security/autofix/history/clear", {})
+        self.assertEqual(status, 400, bad)
+        status, bad = _post(
+            self.app,
+            "/api/security/autofix/history/clear",
+            {"confirm": True, "extra": "no"},
+        )
+        self.assertEqual(status, 400, bad)
+        status, cleared = _post(
+            self.app, "/api/security/autofix/history/clear", {"confirm": True}
+        )
+        self.assertEqual(status, 200, cleared)
+        self.assertTrue(cleared.get("ok"))
+        self.assertGreaterEqual(int(cleared.get("cleared") or 0), 1)
+        self.assertIn("latest fix report was kept", str(cleared.get("detail", "")))
+        status, payload = _get(self.app, "/api/security")
+        self.assertEqual(status, 200, payload)
+        self.assertEqual(payload.get("autofix_history"), [])
+        self.assertEqual(str((payload.get("autofix") or {}).get("id") or ""), latest_id)
+        history_path = (
+            self.root / ".offgrid/command-center/security-autofix-history.json"
+        )
+        self.assertTrue(history_path.is_file())
+        self.assertEqual(
+            json.loads(history_path.read_text(encoding="utf-8")).get("runs"), []
+        )
+        status, overview = _get(self.app, "/api/overview")
+        self.assertEqual(status, 200, overview)
+        self.assertNotIn("testsecret123", json.dumps(overview))
+
+    def test_activity_log_is_bounded_redacted_and_recovers_from_bad_file(self) -> None:
+        from offgrid.control_activity import ACTIVITY_FILENAME, MAX_EVENTS, ActivityLog
+
+        log = ActivityLog(self.root, clock=lambda: 1_800_000_000.0)
+        log.record("backup", "Backup created", "first.ocb", at="2027-01-01T00:00:00Z")
+        log.record(
+            "security",
+            "Security action applied",
+            'api_key = "supersecretvalue123"',
+            at="2027-01-02T00:00:00Z",
+        )
+        path = self.root / ".offgrid" / "command-center" / ACTIVITY_FILENAME
+        self.assertTrue(path.is_file())
+        raw = path.read_text(encoding="utf-8")
+        self.assertNotIn("supersecretvalue123", raw)
+        self.assertIn("[redacted]", raw)
+        self.assertEqual(log.recent(5)[0]["at"], "2027-01-02T00:00:00Z")
+        self.assertEqual(log.recent(5)[1]["at"], "2027-01-01T00:00:00Z")
+        for index in range(MAX_EVENTS + 8):
+            log.record(
+                "verify", f"Backup verified {index}", "file.ocb", at="2027-01-03T00:00:00Z"
+            )
+        events = log.recent(100)
+        self.assertEqual(len(events), MAX_EVENTS)
+        self.assertEqual(events[0]["title"], f"Backup verified {MAX_EVENTS + 7}")
+        path.write_text("not json", encoding="utf-8")
+        self.assertEqual(log.recent(), [])
+        path.write_text(
+            json.dumps(
+                {
+                    "version": 99,
+                    "events": [
+                        {
+                            "kind": "backup",
+                            "title": "Wrong version",
+                            "at": "2027-01-01T00:00:00Z",
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        self.assertEqual(log.recent(), [])
+        path.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "events": [
+                        {
+                            "kind": "backup",
+                            "title": "Backup created",
+                            "detail": "file.ocb",
+                            "at": 'api_key = "tamperedsecret123"',
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        loaded = log.recent(1)
+        self.assertEqual(len(loaded), 1)
+        self.assertNotIn("tamperedsecret123", json.dumps(loaded))
+        log.record("field", "Field guidance reviewed", "Review date saved")
+        latest = log.recent(2)
+        self.assertEqual(
+            [item["title"] for item in latest],
+            ["Field guidance reviewed", "Backup created"],
+        )
+        self.assertEqual(latest[0]["at"], "2027-01-15T08:00:00Z")
+        self.assertNotIn("tamperedsecret123", json.dumps(latest))
+
+    def test_activity_log_concurrent_writes_keep_all_events(self) -> None:
+        import threading
+
+        from offgrid.control_activity import ActivityLog
+
+        log = ActivityLog(self.root, clock=lambda: 1_800_000_000.0)
+        errors = []
+
+        def worker(index: int) -> None:
+            try:
+                for item in range(5):
+                    log.record("verify", f"Verify {index}-{item}", "file.ocb")
+            except BaseException as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        threads = [threading.Thread(target=worker, args=(i,)) for i in range(6)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=10)
+        self.assertEqual(errors, [])
+        events = log.recent(50)
+        self.assertEqual(len(events), 30)
+        self.assertEqual(len({item["title"] for item in events}), 30)
+
+    def test_activity_log_keeps_legacy_overview_events_after_first_new_event(self) -> None:
+        log = self.app._activity_log()
+        log.record(
+            "verify", "Backup verified", "new.ocb", at="2027-01-05T00:00:00Z"
+        )
+        log.record(
+            "lock",
+            "Private lock engaged",
+            "idle lock",
+            at="2026-12-30T12:00:00Z",
+        )
+        with mock.patch.object(
+            self.app.private_lock,
+            "status",
+            return_value={
+                "last_locked_at": "2026-12-30T12:00:00Z",
+                "last_lock_reason": "idle",
+            },
+        ), mock.patch(
+            "offgrid.control_center.saved_field_review", return_value="2026-12-29"
+        ):
+            activity = self.app._recent_activity()
+        titles = [str(item.get("title") or "") for item in activity]
+        self.assertIn("Backup verified", titles)
+        self.assertEqual(titles.count("Private lock engaged"), 1)
+        self.assertIn("Field guidance reviewed", titles)
+
     def test_local_activity_timeline_combines_backups_fixes_lock_and_field_review(self) -> None:
         status, saved = _post(
             self.app,
@@ -252,6 +458,12 @@ class ActivityTimelineTests(FollowupCase):
             {"path": str(backup_path), "passphrase": "activity backup passphrase 123"},
         )
         self.assertEqual(status, 200, created)
+        status, verified = _post(
+            self.app,
+            "/api/backup/verify",
+            {"path": str(backup_path), "passphrase": "activity backup passphrase 123"},
+        )
+        self.assertEqual(status, 200, verified)
         notes = self.root / "notes.txt"
         notes.write_text('api_key = "activitysecret123"\n', encoding="utf-8")
         self.provider.reply = json.dumps(
@@ -301,10 +513,11 @@ class ActivityTimelineTests(FollowupCase):
         self.assertEqual(status, 200, overview)
         activity = overview.get("activity") or []
         kinds = {str(item.get("kind") or "") for item in activity if isinstance(item, dict)}
-        for kind in ("backup", "fix", "lock", "field"):
+        for kind in ("backup", "verify", "fix", "lock", "field"):
             self.assertIn(kind, kinds, activity)
         titles = " ".join(str(item.get("title") or "") for item in activity if isinstance(item, dict))
         self.assertIn("Backup created", titles)
+        self.assertIn("Backup verified", titles)
         self.assertIn("AI security fix", titles)
         self.assertIn("Private lock engaged", titles)
         self.assertIn("Field guidance reviewed", titles)

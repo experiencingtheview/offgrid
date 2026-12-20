@@ -444,6 +444,22 @@
     }
   };
 
+  const clearSecurityFixHistory = async () => {
+    if (!window.confirm("Clear the saved fix run history? Past run summaries will be removed. The latest fix report stays.")) return;
+    const button = byId("security-ai-fix-history-clear");
+    setError("security-error", "");
+    setBusy(button, true, "Clearing…", "Clear history");
+    try {
+      const data = await request("/api/security/autofix/history/clear", { method: "POST", body: { confirm: true }, timeout: 60000 });
+      toast(String(data.detail || "Fix run history cleared."));
+      await loadSecurity();
+    } catch (error) {
+      setError("security-error", friendlyApiError(error, "The fix history could not be cleared."));
+    } finally {
+      setBusy(button, false, "Clearing…", "Clear history");
+    }
+  };
+
   const runSafetyEval = async () => {
     const button = byId("security-run-safety-eval");
     const box = byId("security-safety-result");
@@ -953,6 +969,8 @@
     if (safetyEval) safetyEval.addEventListener("click", runSafetyEval);
     const aiFix = byId("security-ai-fix");
     if (aiFix) aiFix.addEventListener("click", runSecurityAutofix);
+    const clearHistory = byId("security-ai-fix-history-clear");
+    if (clearHistory) clearHistory.addEventListener("click", clearSecurityFixHistory);
     const telemetryForm = byId("drone-telemetry-read-form");
     if (telemetryForm) telemetryForm.addEventListener("submit", readDroneTelemetry);
     const ackAll = byId("security-ack-all");

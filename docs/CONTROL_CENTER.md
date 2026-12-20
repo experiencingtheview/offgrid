@@ -60,8 +60,13 @@ limits, the embedded model state (including guard state and the latest fit
 card), a short learning summary with the active project, a resume card for the
 active lesson and its next checkpoint, the latest security summary, and the
 number of saved manuals. The **Local activity** card shows up to 8 combined
-entries, newest first, from security notes, backup creation, AI fix runs, the
-private lock, and field guidance reviews. It is a starting point for the other sections.
+entries, newest first: events from a bounded local activity log (newest 50
+events; backup creation, backup verification, security actions, AI fix runs,
+the private lock, and field guidance reviews) plus live security notes. The
+activity log stays local and is not backed up. A backup verification warning
+shows below the quick links when the newest scheduled backup has no
+verification or is 30 days old or more, with a button that opens the backup
+settings in the System view. The card is a starting point for the other sections.
 
 Views have shareable local links such as `#chat`, `#learn`, `#field`,
 `#library`, `#coding`, `#system`, `#hub`, and `#security`, so a refresh or the
@@ -262,7 +267,8 @@ before redaction runs. The Security view also lists up to 10 **Past fix runs**
 with their actions and an **Undo** button when an undo copy still exists. The
 redacted run summaries are stored in
 `.offgrid/command-center/security-autofix-history.json`, included in backups,
-and added to the exported report.
+and added to the exported report. A confirmed **Clear history** button removes
+the saved past fix runs and keeps the latest fix report.
 
 **Safety evaluation.** You can run the fixed offline safety suite from the
 Security view or with `offgrid safety-eval`. It checks unsafe lesson requests,
@@ -561,11 +567,12 @@ Each run verifies the new backup before it updates the schedule or rotates old
 files. If verification fails, the new file is removed and older backups stay.
 Rotation removes only older files named `offgrid-backup-*.ocb` in that folder.
 The schedule also records when each backup in that folder passed verification,
-and the backup list shows the date or **Not verified yet**. The schedule line
-warns when the newest backup has no verification or its last verification is
-30 days old or more. A successful **Verify backup** on a file in the schedule
-folder updates that time. The schedule file is encrypted while the private lock
-is locked.
+and the backup list shows the date or **Not verified yet**. Each backup row has
+a **Verify** button that fills in that file path and verifies it with the
+passphrase you enter. The schedule line warns when the newest backup has no
+verification or its last verification is 30 days old or more. A successful
+**Verify backup** on a file in the schedule folder updates that time. The
+schedule file is encrypted while the private lock is locked.
 
 **Model health and repair.** `GET /api/model/health` checks the local engine
 and model files on demand and names a bad or missing file. The page runs this
@@ -805,6 +812,7 @@ Everything is inside the chosen workspace or app folder:
 | `.offgrid/command-center/security-undos/` | private undo snapshots for security actions (may hold previous workspace file text; not backed up) |
 | `.offgrid/command-center/security-autofix.json` | last redacted AI security fix report and manual steps |
 | `.offgrid/command-center/security-autofix-history.json` | bounded redacted history of recent AI security fix runs |
+| `.offgrid/command-center/activity-log.json` | bounded redacted local activity log (newest 50 events; backup, verify, security actions, AI fix runs, lock, field review; stays local and is not backed up) |
 | `.offgrid/command-center/drones.json` | drone registry and planned missions |
 | `.offgrid/command-center/drone-log.jsonl` | bounded mission and simulation log |
 | `.offgrid/command-center/model-proof.json` | latest model proof and fit card |

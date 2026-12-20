@@ -210,6 +210,11 @@
             <button type="button" class="quick-link" data-goto="system">System &amp; model</button>
           </div>
 
+          <div id="overview-backup-warning" class="result-box" role="status" aria-live="polite" hidden>
+            <p id="overview-backup-warning-text" class="muted small"></p>
+            <button id="overview-backup-open" type="button" class="button small secondary" data-goto="system">Open backup settings</button>
+          </div>
+
           <div class="two-column">
             <section class="card" aria-labelledby="next-missions-heading">
               <div class="card-head">
@@ -669,7 +674,10 @@
               <p id="security-ai-fix-error" class="error" role="alert" hidden></p>
               <div id="security-ai-fix-result" class="result-box" role="status" aria-live="polite" hidden></div>
               <div id="security-ai-fix-history-wrap" hidden>
-                <h3>Past fix runs</h3>
+                <div class="card-head">
+                  <h3>Past fix runs</h3>
+                  <button id="security-ai-fix-history-clear" type="button" class="button small secondary">Clear history</button>
+                </div>
                 <div id="security-ai-fix-history" class="list-stack" aria-live="polite"></div>
               </div>
             </div>

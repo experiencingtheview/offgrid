@@ -362,6 +362,11 @@ class BackupSafetyAndScheduleTests(FollowupCase):
         first_row = (schedule_after_first.get("backups") or [])[0]
         self.assertTrue(first_row.get("verified_at"))
         self.assertFalse(first_row.get("verification_stale"))
+        activity_titles = [
+            item.get("title") for item in self.app._activity_log().recent(10)
+        ]
+        self.assertIn("Backup created", activity_titles)
+        self.assertIn("Backup verified", activity_titles)
 
         now[0] += 60
         with mock.patch(
@@ -444,6 +449,51 @@ class BackupSafetyAndScheduleTests(FollowupCase):
         self.assertEqual(fresh.get("verification_warning"), "")
         self.assertNotEqual(fresh.get("last_verified_at"), old_stamp)
         self.assertFalse((fresh.get("backups") or [])[0].get("verification_stale"))
+
+    def test_overview_reports_backup_verification_warning(self) -> None:
+        now = [1_700_000_000.0]
+        self.app.clock = lambda: now[0]
+        self.app._backup_schedule_instance = None
+        folder = Path(self.tmp.name) / "overview-warning-backups"
+        status, data = _get(self.app, "/api/overview")
+        self.assertEqual(status, 200, data)
+        warning = data.get("backup_verification") or {}
+        self.assertEqual(warning.get("warning"), "")
+        self.assertFalse(warning.get("stale"))
+        status, configured = _post(
+            self.app,
+            "/api/backup/schedule",
+            {"enabled": True, "folder": str(folder), "interval_days": 7, "keep_last": 3},
+        )
+        self.assertEqual(status, 200, configured)
+        status, saved = _post(
+            self.app,
+            "/api/library/save",
+            {"title": "Overview warning note", "text": "Back this up", "tags": []},
+        )
+        self.assertEqual(status, 200, saved)
+        status, first = _post(
+            self.app,
+            "/api/backup/schedule/run",
+            {"passphrase": "overview warning passphrase 123"},
+        )
+        self.assertEqual(status, 200, first)
+        status, data = _get(self.app, "/api/overview")
+        self.assertEqual(status, 200, data)
+        warning = data.get("backup_verification") or {}
+        self.assertEqual(warning.get("warning"), "")
+        self.assertFalse(warning.get("stale"))
+        self.assertEqual(warning.get("verify_after_days"), 30)
+        state_file = self.root / ".offgrid" / "command-center" / "backup-schedule.json"
+        raw = json.loads(state_file.read_text(encoding="utf-8"))
+        raw["verifications"] = {}
+        state_file.write_text(json.dumps(raw), encoding="utf-8")
+        status, data = _get(self.app, "/api/overview")
+        self.assertEqual(status, 200, data)
+        warning = data.get("backup_verification") or {}
+        self.assertTrue(warning.get("stale"))
+        self.assertIn("Verify a backup", str(warning.get("warning", "")))
+        self.assertIn(str(folder), str(warning.get("folder", "")))
 
     def test_manual_verify_with_tilde_path_updates_schedule(self) -> None:
         fake_home = Path(self.tmp.name) / "fake-home"

@@ -810,6 +810,11 @@
       })),
       "Your mission path will appear after setup."
     );
+    const backupVerification = overview.backup_verification && typeof overview.backup_verification === "object" ? overview.backup_verification : {};
+    const backupWarning = String(backupVerification.warning || "").trim();
+    const backupWarningBox = byId("overview-backup-warning");
+    if (backupWarningBox) backupWarningBox.hidden = !backupWarning;
+    setText("overview-backup-warning-text", backupWarning);
     const activity = overview.activity || learning.recent || [];
     if (activity.length) {
       renderMiniList(
@@ -2457,6 +2462,36 @@
     }
   };
 
+  let scheduleVerifyBusy = false;
+  const setScheduleVerifyDisabled = (busy) => {
+    const box = byId("backup-schedule-list");
+    if (!box || typeof box.querySelectorAll !== "function") return;
+    box.querySelectorAll("button").forEach((button) => {
+      if (String(button.textContent || "").trim() === "Verify") button.disabled = Boolean(busy);
+    });
+  };
+  const verifyScheduledBackup = async (row) => {
+    if (scheduleVerifyBusy) return;
+    const path = String((row && (row.path || row.name)) || "");
+    if (!path) return;
+    const pathField = byId("backup-path");
+    if (pathField) pathField.value = path;
+    const passField = byId("backup-passphrase");
+    const schedulePass = byId("backup-schedule-passphrase");
+    const scheduleValue = schedulePass ? String(schedulePass.value || "") : "";
+    if (passField) passField.value = scheduleValue;
+    const copiedPass = Boolean(passField && scheduleValue);
+    scheduleVerifyBusy = true;
+    setScheduleVerifyDisabled(true);
+    try {
+      await verifyBackup();
+    } finally {
+      scheduleVerifyBusy = false;
+      setScheduleVerifyDisabled(false);
+      if (copiedPass && passField) passField.value = "";
+    }
+  };
+
   const renderBackupSchedule = (data) => {
     const info = data && typeof data === "object" ? data : {};
     state.backupSchedule = info;
@@ -2485,12 +2520,24 @@
             ? "Verified " + formatTime(row.verified_at) + (row.verification_stale ? " (" + verifyAfter + " days or more; verify again)" : "")
             : "Not verified yet";
           const detail = [formatBytes(row.bytes), row.modified_at ? formatTime(row.modified_at) : "", verifyText].filter(Boolean).join(" · ");
-          box.appendChild(make("div", { className: "list-item" }, [
+          const item = make("div", { className: "list-item" }, [
             make("div", { className: "item-main" }, [
               make("strong", { text: name }),
               make("span", { className: "item-detail", text: detail })
             ])
-          ]));
+          ]);
+          if (row.path || row.name) {
+            item.appendChild(make("div", { className: "item-actions" }, [
+              make("button", {
+                type: "button",
+                className: "button small secondary",
+                text: "Verify",
+                "aria-label": "Verify " + name,
+                on: { click: () => verifyScheduledBackup(row) }
+              })
+            ]));
+          }
+          box.appendChild(item);
         });
       }
     }

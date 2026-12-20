@@ -197,6 +197,18 @@
     document.querySelectorAll("[data-goto]").forEach((button) => {
       button.addEventListener("click", () => showView(button.dataset.goto));
     });
+    const overviewBackup = byId("overview-backup-open");
+    if (overviewBackup) overviewBackup.addEventListener("click", () => {
+      const panel = byId("backup-schedule-panel");
+      if (!panel) return;
+      panel.open = true;
+      let node = panel.parentElement;
+      while (node) {
+        if (String(node.tagName || "").toUpperCase() === "DETAILS") node.open = true;
+        node = node.parentElement;
+      }
+      if (typeof panel.scrollIntoView === "function") panel.scrollIntoView({ block: "start" });
+    });
     const menu = byId("menu-toggle");
     if (menu) menu.addEventListener("click", () => {
       const open = document.body.classList.toggle("nav-open");

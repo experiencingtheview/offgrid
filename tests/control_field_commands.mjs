@@ -447,6 +447,7 @@ const systemData = {
 };
 const securityAutofixPosts = [];
 const securityActionPosts = [];
+const securityHistoryClearPosts = [];
 let securityAutofixStored = true;
 let securityAutofixCount = 0;
 const backupScheduleData = {
@@ -467,6 +468,7 @@ const backupScheduleData = {
   backups: [
     {
       name: "offgrid-backup-20260101-000000.ocb",
+      path: "/tmp/backups/offgrid-backup-20260101-000000.ocb",
       bytes: 2048,
       modified_at: "2026-01-01T00:00:00Z",
       verified_at: "2025-11-22T00:00:00Z",
@@ -818,6 +820,11 @@ const fetch = async (url, options = {}) => {
       securityData.pending_undos = [{ undo_id: "undo-1", action: "tighten_permissions", summary: "owner only", created_at: "2026-12-20T12:00:00Z" }];
     }
     data = report;
+  } else if (url === "/api/security/autofix/history/clear") {
+    securityHistoryClearPosts.push(body);
+    const cleared = (securityData.autofix_history || []).length;
+    securityData.autofix_history = [];
+    data = { ok: true, cleared, detail: "Fix run history cleared. The latest fix report was kept." };
   } else if (url === "/api/security/actions/discard") {
     securityActionPosts.push({ url, body });
     const undoId = String((body && body.undo_id) || "");
@@ -846,6 +853,12 @@ const fetch = async (url, options = {}) => {
       runtime: {},
       learning: {},
       security_summary: {},
+      backup_verification: {
+        warning: "The newest backup has not been verified yet. Verify a backup.",
+        stale: true,
+        verify_after_days: 30,
+        folder: "/tmp/backups",
+      },
       activity: [
         { kind: "field", title: "Field guidance reviewed", detail: "Review date saved", at: "2026-12-18T12:00:00Z" },
         { kind: "backup", title: "Backup created", detail: "backup.offgrid", at: "2026-12-19T00:00:00Z" },
@@ -1172,6 +1185,9 @@ assert.ok(activityText.includes("Backup created"));
 assert.ok(activityText.includes("AI security fix"));
 assert.ok(activityText.includes("Private lock engaged"));
 assert.ok(activityText.includes("Field guidance reviewed"));
+const overviewWarning = document.getElementById("overview-backup-warning");
+assert.equal(overviewWarning.hidden, false);
+assert.ok(document.getElementById("overview-backup-warning-text").textContent.includes("The newest backup has not been verified yet."));
 assert.equal(document.getElementById("home-next-game-title").textContent, "Your first safe program");
 assert.equal(document.getElementById("home-next-game-reason").textContent, "Fits your goal: electrical.");
 assert.equal(document.getElementById("home-next-game-template").textContent, "Template: Review remix");
@@ -1654,6 +1670,26 @@ assert.ok(!document.getElementById("backup-schedule-line").textContent.includes(
 assert.ok(!document.getElementById("backup-schedule-line").textContent.includes("Verify a backup again"));
 assert.ok(textOf(document.getElementById("backup-schedule-list")).includes("Verified"));
 assert.ok(!textOf(document.getElementById("backup-schedule-list")).includes("verify again"));
+const scheduleRowVerify = findButton(document.getElementById("backup-schedule-list"), "Verify");
+assert.ok(scheduleRowVerify);
+document.getElementById("backup-path").value = "";
+document.getElementById("backup-passphrase").value = "stale manual value";
+document.getElementById("backup-schedule-passphrase").value = "row passphrase value";
+await trigger(scheduleRowVerify, "click");
+assert.equal(backupVerifyPosts.length, 2);
+assert.equal(backupVerifyPosts[1].path, "/tmp/backups/offgrid-backup-20260101-000000.ocb");
+assert.equal(backupVerifyPosts[1].passphrase, "row passphrase value");
+assert.equal(document.getElementById("backup-path").value, "/tmp/backups/offgrid-backup-20260101-000000.ocb");
+assert.equal(document.getElementById("backup-passphrase").value, "");
+assert.ok(textOf(document.getElementById("backup-result")).includes("Backup verified."));
+const scheduleRowVerifyAgain = findButton(document.getElementById("backup-schedule-list"), "Verify");
+assert.ok(scheduleRowVerifyAgain);
+document.getElementById("backup-passphrase").value = "stale manual value";
+document.getElementById("backup-schedule-passphrase").value = "";
+await trigger(scheduleRowVerifyAgain, "click");
+assert.equal(backupVerifyPosts.length, 2);
+assert.equal(document.getElementById("backup-passphrase").value, "");
+assert.ok(textOf(document.getElementById("backup-error")).includes("Enter the backup password first."));
 const housekeeping = document.getElementById("model-housekeeping");
 assert.ok(textOf(housekeeping).includes("Small model"));
 assert.ok(textOf(housekeeping).includes("500 MB"));
@@ -1742,6 +1778,15 @@ assert.ok(downloadPayloads[downloadPayloads.length - 1].text.includes("Latest AI
 assert.ok(downloadPayloads[downloadPayloads.length - 1].text.includes("Review local warnings."));
 assert.ok(downloadPayloads[downloadPayloads.length - 1].text.includes("Past AI security fix runs"));
 assert.match(downloads[downloads.length - 1], /^offgrid-security-report-/);
+const clearHistoryButton = document.getElementById("security-ai-fix-history-clear");
+assert.ok(clearHistoryButton);
+const confirmsBeforeClear = confirmMessages.length;
+await trigger(clearHistoryButton, "click");
+assert.equal(securityHistoryClearPosts.length, 1);
+assert.equal(securityHistoryClearPosts[0].confirm, true);
+assert.ok(confirmMessages.slice(confirmsBeforeClear).some((message) => /Clear the saved fix run history/.test(message)));
+assert.equal(historyWrap.hidden, true);
+assert.ok(textOf(document.getElementById("security-ai-fix-result")).includes("Local AI security fix finished"));
 securityAutofixStored = false;
 await trigger(securityFixButton, "click");
 assert.ok(textOf(document.getElementById("security-ai-fix-result")).includes("Fixed local issues without saving."));
