@@ -33,6 +33,7 @@ from .control_drafts import (
 from .fleet import Fleet, FleetError
 from .guard_events import GuardEventError, GuardEventStore
 from .hub_access import HubAccessError, HubAccessStore
+from .library_paths import is_library_path, library_prefix_parts
 from .library import COLLECTIONS, Library
 from .manuals import ManualError, SUPPORTED_SUFFIXES, pdftotext_available
 from .path_safety import is_link_like
@@ -93,6 +94,7 @@ _IGNORED_CODE_DIRS = frozenset(
         "runtimes",
         "models",
         "downloads",
+        "offgrid-library",
         "offline-library",
     }
 )
@@ -1019,7 +1021,11 @@ def _is_secret_name(name: str) -> bool:
     return "secret" in lowered or "credential" in lowered
 
 
-def _relative_code_path(workspace: Workspace, raw: Any) -> str:
+def _relative_code_path(
+    workspace: Workspace,
+    raw: Any,
+    library_prefix: Sequence[str] = (),
+) -> str:
     """Validate a workspace-relative path, refusing hidden/secret targets."""
     if not isinstance(raw, str) or not raw.strip():
         raise CodingError("a file path is required")
@@ -1034,6 +1040,8 @@ def _relative_code_path(workspace: Workspace, raw: Any) -> str:
             raise CodingError(f"hidden or system path is not available: {part}")
         if _is_secret_name(part):
             raise CodingError(f"secret-like file is not available: {part}")
+    if is_library_path(parts, library_prefix):
+        raise CodingError("the library folder is not available in the coding section")
     candidate = workspace.root.joinpath(*parts)
     current = workspace.root
     for part in parts:
@@ -1067,9 +1075,15 @@ class ControlCoding:
         self.workspace = Workspace(str(self.root))
         self.runner_factory = runner_factory
         self.session_dir = str(getattr(self.config, "session_dir", ".offgrid") or ".offgrid")
+        self._library_prefix = library_prefix_parts(
+            getattr(self.config, "library_dir", "") or "offgrid-library"
+        )
 
     def _projects_root(self) -> Path:
         return self.root / "projects"
+
+    def _safe_code_path(self, raw: Any) -> str:
+        return _relative_code_path(self.workspace, raw, self._library_prefix)
 
     def list_files(self, limit: int = 200) -> List[str]:
         count = _bounded_int(limit, 200, 1, 1000)
@@ -1081,6 +1095,8 @@ class ControlCoding:
             try:
                 rel = path.relative_to(self.root).as_posix()
             except ValueError:
+                return False
+            if is_library_path(rel.split("/"), self._library_prefix):
                 return False
             return not any(
                 part in _IGNORED_CODE_DIRS
@@ -1266,7 +1282,7 @@ class ControlCoding:
         }
 
     def read_file(self, rel: str, max_bytes: int = 1_000_000) -> Dict[str, Any]:
-        path = _relative_code_path(self.workspace, rel)
+        path = self._safe_code_path(rel)
         target = self.workspace.resolve(path)
         if is_link_like(target):
             raise CodingError("links or junctions are not available in the coding section")
@@ -1293,7 +1309,7 @@ class ControlCoding:
     def write_file(self, rel: str, content: str, confirm: bool = False) -> Dict[str, Any]:
         if confirm is not True:
             raise CodingError("confirm=true is required before writing a file")
-        path = _relative_code_path(self.workspace, rel)
+        path = self._safe_code_path(rel)
         if not isinstance(content, str):
             raise CodingError("file content must be text")
         encoded = content.encode("utf-8")
@@ -1346,8 +1362,8 @@ class ControlCoding:
         """Rename one regular workspace file after confirmation."""
         if confirm is not True:
             raise CodingError("confirm=true is required before renaming a file")
-        old_path = _relative_code_path(self.workspace, rel)
-        new_path = _relative_code_path(self.workspace, new_rel)
+        old_path = self._safe_code_path(rel)
+        new_path = self._safe_code_path(new_rel)
         if old_path == new_path:
             raise CodingError("the new path is the same as the current path")
         source = self.workspace.resolve(old_path)
@@ -1383,7 +1399,7 @@ class ControlCoding:
         """Delete one regular workspace file after confirmation."""
         if confirm is not True:
             raise CodingError("confirm=true is required before deleting a file")
-        path = _relative_code_path(self.workspace, rel)
+        path = self._safe_code_path(rel)
         target = self.workspace.resolve(path)
         if is_link_like(target):
             raise CodingError("links or junctions are not available in the coding section")

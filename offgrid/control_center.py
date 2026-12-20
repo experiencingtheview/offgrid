@@ -48,9 +48,16 @@ from .control_cleanup import (
 from .control_drafts import NoteStateError
 from .control_git import GitViewError, build_git_view
 from .control_lock import LockError, PrivateLock
-from .control_packets import PacketError, build_field_packet
+from .control_packet_presets import FieldPacketPresetStore, PacketPresetError
+from .control_packets import PacketError, build_field_packet, validate_packet_selection
 from .control_privacy import build_storage_report
 from .control_readiness import build_readiness_report
+from .control_route_policy import (
+    LOCKED_GET_PATHS,
+    LOCKED_POST_PATHS,
+    LOCKED_ROUTE_PREFIXES,
+    is_locked_route,
+)
 from .control_support import build_support_bundle
 from .control_sections import (
     CodingError,
@@ -793,6 +800,8 @@ class ControlCenterApp:
         self._chat_cancel_events: Dict[str, threading.Event] = {}
         self._trash_instance: Optional[ControlTrash] = None
         self._backup_schedule_instance: Optional[BackupSchedule] = None
+        self._field_presets_instance: Optional[FieldPacketPresetStore] = None
+        self._post_handlers_cache: Optional[Dict[str, Any]] = None
         self.private_lock = PrivateLock(
             self.root,
             library_root=getattr(self.library, "library_root", None),
@@ -810,7 +819,7 @@ class ControlCenterApp:
         return int(code), {"ok": False, "error": _safe_message(message), "code": int(code)}
 
     def _map_exception(self, exc: BaseException) -> Tuple[int, Dict[str, Any]]:
-        if isinstance(exc, (RequestError, ScheduleError, LockError)):
+        if isinstance(exc, (RequestError, ScheduleError, LockError, PacketPresetError)):
             return self._error(400, exc)
         if isinstance(exc, SystemProfileError):
             message = str(exc)
@@ -1285,6 +1294,7 @@ class ControlCenterApp:
             provider=provider,
             check_runner=self.coding_check_runner,
             clock=self.clock,
+            library_dir=str(getattr(self.config, "library_dir", "") or "offgrid-library"),
         )
 
     def _manual_sources_for_topic(
@@ -1699,6 +1709,10 @@ class ControlCenterApp:
         text = _required_text(params.get("q"), "q", 200)
         limit = _bounded_integer(params.get("limit"), "limit", 5, 1, 20)
         needle = text.casefold()
+        try:
+            public_only = bool(self.private_lock.is_locked())
+        except Exception:  # noqa: BLE001 - a bad lock state hides private groups
+            public_only = True
         groups: Dict[str, List[Dict[str, Any]]] = {
             "topics": [],
             "lessons": [],
@@ -1758,49 +1772,50 @@ class ControlCenterApp:
                     break
         except Exception:  # noqa: BLE001
             pass
-        try:
-            hits = self.library.search_manuals(text, limit=limit)
-            for hit in hits if isinstance(hits, list) else []:
-                if not isinstance(hit, dict):
-                    continue
-                ident = str(hit.get("id") or hit.get("manual_id") or "")
-                snippet = str(hit.get("snippet") or hit.get("citation") or "")[:180]
-                groups["manuals"].append(
-                    {
-                        "kind": "manual",
-                        "id": ident,
-                        "manual_id": ident,
-                        "title": str(hit.get("title") or "Imported manual"),
-                        "subtitle": snippet or "Imported manual",
-                        "view": "library",
-                    }
-                )
-        except Exception:  # noqa: BLE001
-            pass
-        try:
-            lister = getattr(self.library, "list_notes", None)
-            notes = lister() if callable(lister) else []
-            for note in notes if isinstance(notes, list) else []:
-                if not isinstance(note, dict):
-                    continue
-                raw_tags = note.get("tags")
-                tag_text = " ".join(str(item) for item in raw_tags) if isinstance(raw_tags, list) else str(raw_tags or "")
-                if not matches(note.get("title"), note.get("preview"), tag_text):
-                    continue
-                groups["notes"].append(
-                    {
-                        "kind": "note",
-                        "id": str(note.get("path") or ""),
-                        "path": str(note.get("path") or ""),
-                        "title": str(note.get("title") or "Note"),
-                        "subtitle": str(note.get("preview") or "Local note")[:160],
-                        "view": "library",
-                    }
-                )
-                if len(groups["notes"]) >= limit:
-                    break
-        except Exception:  # noqa: BLE001
-            pass
+        if not public_only:
+            try:
+                hits = self.library.search_manuals(text, limit=limit)
+                for hit in hits if isinstance(hits, list) else []:
+                    if not isinstance(hit, dict):
+                        continue
+                    ident = str(hit.get("id") or hit.get("manual_id") or "")
+                    snippet = str(hit.get("snippet") or hit.get("citation") or "")[:180]
+                    groups["manuals"].append(
+                        {
+                            "kind": "manual",
+                            "id": ident,
+                            "manual_id": ident,
+                            "title": str(hit.get("title") or "Imported manual"),
+                            "subtitle": snippet or "Imported manual",
+                            "view": "library",
+                        }
+                    )
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                lister = getattr(self.library, "list_notes", None)
+                notes = lister() if callable(lister) else []
+                for note in notes if isinstance(notes, list) else []:
+                    if not isinstance(note, dict):
+                        continue
+                    raw_tags = note.get("tags")
+                    tag_text = " ".join(str(item) for item in raw_tags) if isinstance(raw_tags, list) else str(raw_tags or "")
+                    if not matches(note.get("title"), note.get("preview"), tag_text):
+                        continue
+                    groups["notes"].append(
+                        {
+                            "kind": "note",
+                            "id": str(note.get("path") or ""),
+                            "path": str(note.get("path") or ""),
+                            "title": str(note.get("title") or "Note"),
+                            "subtitle": str(note.get("preview") or "Local note")[:160],
+                            "view": "library",
+                        }
+                    )
+                    if len(groups["notes"]) >= limit:
+                        break
+            except Exception:  # noqa: BLE001
+                pass
         try:
             field_data = self._field_mode_payload()
             for label, key in (("Emergency card", "cards"), ("Checklist", "checklists")):
@@ -1825,7 +1840,16 @@ class ControlCenterApp:
         except Exception:  # noqa: BLE001
             pass
         total = sum(len(rows) for rows in groups.values())
-        return {"ok": True, "query": text, "total": total, "groups": groups}
+        out: Dict[str, Any] = {
+            "ok": True,
+            "query": text,
+            "total": total,
+            "groups": groups,
+            "public_only": public_only,
+        }
+        if public_only:
+            out["notice"] = "Private notes and manuals are hidden while locked."
+        return out
 
     def _learning_payload(self) -> Dict[str, Any]:
         profile = self.learning.profile()
@@ -1933,52 +1957,11 @@ class ControlCenterApp:
     # ------------------------------------------------------------------
     # request lock hook and shared helper owners
     # ------------------------------------------------------------------
-    _LOCKED_GET_PATHS = frozenset(
-        {
-            "/api/chat/history",
-            "/api/chat/threads",
-            "/api/library",
-            "/api/library/manuals/read",
-            "/api/library/notes/drafts",
-            "/api/library/notes/undo",
-            "/api/trash",
-            "/api/trash/preview",
-            "/api/search",
-            "/api/learning/export",
-            "/api/model/chat/stream",
-            "/api/backup/status",
-        }
-    )
-    _LOCKED_POST_PATHS = frozenset(
-        {
-            "/api/model/chat",
-            "/api/model/chat/stream",
-            "/api/chat/clear",
-            "/api/chat/threads/new",
-            "/api/chat/threads/select",
-            "/api/chat/threads/rename",
-            "/api/chat/threads/delete",
-            "/api/chat/threads/replace",
-            "/api/trash/restore",
-            "/api/trash/delete",
-            "/api/trash/clear",
-            "/api/library/import",
-            "/api/library/search",
-            "/api/library/read",
-            "/api/library/save",
-            "/api/library/manuals/search",
-            "/api/library/manuals/remove",
-            "/api/library/manuals/import-batch",
-            "/api/library/notes/read",
-            "/api/library/notes/update",
-            "/api/library/notes/delete",
-            "/api/library/notes/undo",
-            "/api/library/notes/drafts",
-            "/api/library/notes/drafts/delete",
-            "/api/backup/restore",
-            "/api/learning/delete",
-        }
-    )
+    _LOCKED_GET_PATHS = LOCKED_GET_PATHS
+    # Whole route families that touch private notes, chats, or the library.
+    # Prefix matching keeps future routes in these families locked too.
+    _LOCKED_ROUTE_PREFIXES = LOCKED_ROUTE_PREFIXES
+    _LOCKED_POST_PATHS = LOCKED_POST_PATHS
 
     @staticmethod
     def _locked_error() -> Tuple[int, Dict[str, Any]]:
@@ -1989,6 +1972,10 @@ class ControlCenterApp:
             "locked": True,
         }
 
+    @classmethod
+    def _is_locked_route(cls, route: str, method: str) -> bool:
+        return is_locked_route(route, method)
+
     def _check_lock_gate(self, route: str, method: str) -> Optional[Tuple[int, Dict[str, Any]]]:
         try:
             self.private_lock.maybe_auto_lock()
@@ -1998,11 +1985,13 @@ class ControlCenterApp:
                 self.private_lock.touch()
         except Exception:  # noqa: BLE001 - keep the app usable if the lock file is bad
             pass
-        protected = (
-            route in self._LOCKED_GET_PATHS if method == "GET" else route in self._LOCKED_POST_PATHS
-        )
-        if protected and self.private_lock.is_locked():
-            return self._locked_error()
+        if self._is_locked_route(route, method):
+            try:
+                locked = bool(self.private_lock.is_locked())
+            except Exception:  # noqa: BLE001 - a broken lock check must fail closed
+                locked = True
+            if locked:
+                return self._locked_error()
         return None
 
     def _cancel_active_chat_jobs(self) -> None:
@@ -2017,6 +2006,11 @@ class ControlCenterApp:
         if self._backup_schedule_instance is None:
             self._backup_schedule_instance = BackupSchedule(self.root, clock=self.clock)
         return self._backup_schedule_instance
+
+    def _field_presets(self) -> FieldPacketPresetStore:
+        if self._field_presets_instance is None:
+            self._field_presets_instance = FieldPacketPresetStore(self.root, clock=self.clock)
+        return self._field_presets_instance
 
     # ------------------------------------------------------------------
     # GET routing
@@ -2111,6 +2105,9 @@ class ControlCenterApp:
                 return 200, self._get_library_manual_read(query)
             if route == "/api/field-mode":
                 return 200, self._field_mode_payload()
+            if route == "/api/field-mode/presets":
+                presets = self._field_presets().list()
+                return 200, {"ok": True, "presets": presets, "count": len(presets)}
             if route == "/api/coding":
                 overview = self.coding.overview()
                 if not isinstance(overview, dict):
@@ -2339,7 +2336,20 @@ class ControlCenterApp:
         if lock_denied is not None:
             return lock_denied
         payload = dict(body)
-        handler = {
+        handler = self._post_handlers().get(route)
+        if handler is None:
+            return self._error(404, "not found")
+        return self._run_post_handler(route, handler, payload)
+
+    def _post_handlers(self) -> Dict[str, Any]:
+        cache = getattr(self, "_post_handlers_cache", None)
+        if cache is None:
+            cache = self._build_post_handlers()
+            self._post_handlers_cache = cache
+        return cache
+
+    def _build_post_handlers(self) -> Dict[str, Any]:
+        return {
             "/api/onboarding": self._post_onboarding,
             "/api/system": self._post_system,
             "/api/model/provision": self._post_model_provision,
@@ -2435,12 +2445,18 @@ class ControlCenterApp:
             "/api/field-mode/voice": self._post_field_mode_voice,
             "/api/field-mode/packet": self._post_field_mode_packet,
             "/api/field-mode/kit": self._post_field_mode_kit,
+            "/api/field-mode/presets/save": self._post_field_mode_preset_save,
+            "/api/field-mode/presets/delete": self._post_field_mode_preset_delete,
             "/api/hub/pair": self._post_hub_pair,
             "/api/hub/revoke": self._post_hub_revoke,
             "/api/hub/revoke-all": self._post_hub_revoke_all,
             "/api/hub/fleet-wake": self._post_hub_wake,
-        }[route]
-        protected = route in self._LOCKED_POST_PATHS
+        }
+
+    def _run_post_handler(
+        self, route: str, handler: Any, payload: Dict[str, Any]
+    ) -> Tuple[int, Dict[str, Any]]:
+        protected = self._is_locked_route(route, "POST")
         long_chat = route in ("/api/model/chat", "/api/model/chat/stream")
         try:
             if protected and not long_chat:
@@ -5559,6 +5575,44 @@ class ControlCenterApp:
             raise RequestError("passphrase is required")
         return passphrase
 
+    def _finalize_backup(
+        self, created: Path, *, note_schedule: bool = False
+    ) -> Optional[Dict[str, Any]]:
+        """Best-effort snapshot, metadata, and schedule bookkeeping after a backup."""
+        try:
+            snapshot = self._backup_snapshot()
+        except Exception:  # noqa: BLE001 - backup bookkeeping is a convenience only
+            snapshot = None
+        path_text = str(created)
+        if not path_text:
+            return None
+        self._record_backup_meta(created, snapshot)
+        if note_schedule:
+            try:
+                schedule = self._backup_schedule()
+                schedule.note_backup(created)
+                status = schedule.status()
+                folder_text = str(status.get("folder") or "")
+                if folder_text:
+                    folder = Path(folder_text).expanduser()
+                    try:
+                        same = os.path.normcase(
+                            str(created.parent.resolve())
+                        ) == os.path.normcase(str(folder.resolve()))
+                    except OSError:
+                        same = False
+                    if same:
+                        schedule.rotate()
+            except Exception:  # noqa: BLE001 - rotation is best effort
+                pass
+        if not isinstance(snapshot, Mapping):
+            return None
+        return {
+            "digest": str(snapshot.get("digest") or ""),
+            "files": int(snapshot.get("files") or 0),
+            "bytes": int(snapshot.get("bytes") or 0),
+        }
+
     def _post_backup_create(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
         allowed = {"path", "passphrase", "overwrite"}
         unknown = sorted(set(body) - allowed)
@@ -5576,35 +5630,10 @@ class ControlCenterApp:
             size = Path(created).stat().st_size
         except OSError:
             size = 0
-        try:
-            snapshot = self._backup_snapshot()
-        except Exception:  # noqa: BLE001 - backup status is a convenience only
-            snapshot = None
-        self._record_backup_meta(Path(created), snapshot)
-        try:
-            schedule = self._backup_schedule()
-            schedule.note_backup(Path(created))
-            status = schedule.status()
-            folder_text = str(status.get("folder") or "")
-            if folder_text:
-                folder = Path(folder_text).expanduser()
-                try:
-                    same = os.path.normcase(str(Path(created).parent.resolve())) == os.path.normcase(
-                        str(folder.resolve())
-                    )
-                except OSError:
-                    same = False
-                if same:
-                    schedule.rotate()
-        except Exception:  # noqa: BLE001 - rotation is best effort
-            pass
+        snapshot = self._finalize_backup(Path(created), note_schedule=True)
         out: Dict[str, Any] = {"ok": True, "path": str(created), "bytes": int(size)}
         if snapshot is not None:
-            out["snapshot"] = {
-                "digest": str(snapshot.get("digest") or ""),
-                "files": int(snapshot.get("files") or 0),
-                "bytes": int(snapshot.get("bytes") or 0),
-            }
+            out["snapshot"] = snapshot
         return 200, out
 
     def _post_backup_verify(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
@@ -5740,18 +5769,16 @@ class ControlCenterApp:
                 self.root, path, phrase, overwrite=overwrite
             ),
         )
+        out = copy.deepcopy(result) if isinstance(result, Mapping) else {"ok": True}
         try:
-            created = Path(str(result.get("path") or ""))
-            snapshot = self._backup_snapshot()
-            self._record_backup_meta(created, snapshot)
-            result["snapshot"] = {
-                "digest": str(snapshot.get("digest") or ""),
-                "files": int(snapshot.get("files") or 0),
-                "bytes": int(snapshot.get("bytes") or 0),
-            }
+            path_text = str(out.get("path") or "").strip()
+            if path_text:
+                snapshot = self._finalize_backup(Path(path_text))
+                if snapshot is not None:
+                    out["snapshot"] = snapshot
         except Exception:  # noqa: BLE001 - the backup itself already succeeded
             pass
-        return 200, copy.deepcopy(result) if isinstance(result, Mapping) else {"ok": True}
+        return 200, out
 
     # -- private lock and support bundle ---------------------------------
     def _post_lock_setup(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
@@ -5802,6 +5829,29 @@ class ControlCenterApp:
         out = copy.deepcopy(result) if isinstance(result, Mapping) else {}
         out.setdefault("ok", True)
         return 200, out
+
+    def _post_field_mode_preset_save(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        store = self._field_presets()
+        selection_keys = (
+            "title",
+            "cards",
+            "checklists",
+            "note_paths",
+            "manual_ids",
+            "manual_lines",
+        )
+        validate_packet_selection(
+            self, {key: body[key] for key in selection_keys if key in body}
+        )
+        saved = store.save(body)
+        presets = store.list()
+        return 200, {"ok": True, "preset": saved, "presets": presets, "count": len(presets)}
+
+    def _post_field_mode_preset_delete(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        store = self._field_presets()
+        deleted = store.delete(body)
+        presets = store.list()
+        return 200, {"ok": True, "deleted": deleted, "presets": presets, "count": len(presets)}
 
     def _post_field_mode_kit(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
         allowed = {
@@ -5872,25 +5922,7 @@ class ControlCenterApp:
                 except OSError:
                     size = 0
                 backup = {"ok": True, "path": str(created), "bytes": int(size)}
-                try:
-                    snapshot = self._backup_snapshot()
-                    self._record_backup_meta(Path(created), snapshot)
-                    schedule = self._backup_schedule()
-                    schedule.note_backup(Path(created))
-                    status = schedule.status()
-                    folder_text = str(status.get("folder") or "")
-                    if folder_text:
-                        folder = Path(folder_text).expanduser()
-                        try:
-                            same = os.path.normcase(
-                                str(Path(created).parent.resolve())
-                            ) == os.path.normcase(str(folder.resolve()))
-                        except OSError:
-                            same = False
-                        if same:
-                            schedule.rotate()
-                except Exception:  # noqa: BLE001 - backup status is best effort
-                    pass
+                self._finalize_backup(Path(created), note_schedule=True)
             except Exception as exc:  # noqa: BLE001 - keep the packet ready
                 message = _safe_message(exc) or "the backup could not be created"
                 backup = {"ok": False, "error": message}

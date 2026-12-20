@@ -355,6 +355,25 @@ def run_smoke(client: SmokeClient, root: Path) -> None:
     expect("<html" in str(packet.get("html") or "").lower(), "field packet HTML is missing")
     expect("Smoke field packet" in str(packet.get("markdown") or ""), "field packet markdown title is missing")
 
+    preset = client.post(
+        "/api/field-mode/presets/save",
+        {
+            "name": "Smoke preset",
+            "cards": ["water"],
+            "checklists": [],
+            "manual_lines": 10,
+        },
+    )
+    preset_id = str((preset.get("preset") or {}).get("id") or "")
+    expect(bool(preset_id), "field packet preset save did not return an id")
+    preset_path = root / ".offgrid" / "command-center" / "field-packet-presets.json"
+    expect(preset_path.is_file(), "field packet preset file was not written")
+    preset_list = client.get("/api/field-mode/presets")
+    expect(
+        any(str(row.get("id") or "") == preset_id for row in preset_list.get("presets") or [] if isinstance(row, dict)),
+        "saved field packet preset is not listed",
+    )
+
     # Backup change tracking and full verification.
     backup_path = str(root / "smoke-backup.ogcb")
     created_backup = client.post(
@@ -430,10 +449,33 @@ def run_smoke(client: SmokeClient, root: Path) -> None:
     expect(lock_state.get("locked") is True, "lock action did not lock private files")
     blocked_status, blocked_body = client.raw("GET", "/api/library")
     expect(blocked_status == 423 and isinstance(blocked_body, dict) and blocked_body.get("locked") is True, "locked library route was not blocked")
+    preset_blocked_status, preset_blocked_body = client.raw("GET", "/api/field-mode/presets")
+    expect(preset_blocked_status == 423 and isinstance(preset_blocked_body, dict) and preset_blocked_body.get("locked") is True, "locked preset route was not blocked")
+    backup_blocked_status, backup_blocked_body = client.raw(
+        "POST",
+        "/api/backup/verify",
+        {"path": backup_path, "passphrase": "smoke test passphrase 123"},
+    )
+    expect(backup_blocked_status == 423 and isinstance(backup_blocked_body, dict) and backup_blocked_body.get("locked") is True, "locked backup verify route was not blocked")
+    expect(preset_path.read_bytes().startswith(b"OFFGRID-LOCK-1\n"), "locked preset file was not encrypted")
+    locked_search = client.get("/api/search?q=water")
+    locked_groups = locked_search.get("groups") if isinstance(locked_search.get("groups"), dict) else {}
+    expect(locked_search.get("public_only") is True, "locked search was not marked public-only")
+    expect(locked_groups.get("notes") == [] and locked_groups.get("manuals") == [], "locked search returned private groups")
+    expect(len(locked_groups.get("field") or []) > 0, "locked search hid public field cards")
     status_while_locked = client.get("/api/lock/status")
     expect(status_while_locked.get("locked") is True, "lock status did not report locked")
     unlocked = client.post("/api/lock/unlock", {"password": lock_password})
     expect(unlocked.get("locked") is False, "lock unlock failed")
+    unlocked_presets = client.get("/api/field-mode/presets")
+    expect(
+        any(str(row.get("id") or "") == preset_id for row in unlocked_presets.get("presets") or [] if isinstance(row, dict)),
+        "saved preset was not restored after unlock",
+    )
+    deleted_preset = client.post(
+        "/api/field-mode/presets/delete", {"id": preset_id, "confirm": True}
+    )
+    expect(deleted_preset.get("count") == 0, "saved preset delete failed")
     disabled_lock = client.post("/api/lock/disable", {"password": lock_password})
     expect(disabled_lock.get("enabled") is False, "lock disable failed")
 

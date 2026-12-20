@@ -40,6 +40,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from .library_paths import is_library_path, library_prefix_parts
 from .models import Completion, Message
 from .path_safety import is_link_like
 from .private import ensure_private_dir, harden_file, write_private_text
@@ -407,12 +408,14 @@ class CodingWorkbench:
         *,
         check_runner: Optional[Callable[[List[str], str, float], Any]] = None,
         clock: Optional[Callable[[], float]] = None,
+        library_dir: str = "offgrid-library",
     ) -> None:
         self.root = Path(root).expanduser().resolve()
         self.workspace = Workspace(str(self.root))
         self.provider = provider
         self.check_runner = check_runner
         self.clock = clock or time.time
+        self._library_prefix = library_prefix_parts(library_dir)
         self.state_dir = self.root / STATE_DIRECTORY
         self.state_path = self.state_dir / STATE_FILENAME
         self._lock = threading.RLock()
@@ -572,6 +575,10 @@ class CodingWorkbench:
                 raise CodingWorkbenchError(f"secret-like file is not available: {part}")
             if _is_binary_name(part):
                 raise CodingWorkbenchError(f"binary file is not available: {part}")
+        if is_library_path(parts, self._library_prefix):
+            raise CodingWorkbenchError(
+                "the library folder is not available in the coding workbench"
+            )
         current = self.root
         for part in parts:
             current = current / part

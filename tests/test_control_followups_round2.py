@@ -15,7 +15,10 @@ from unittest import mock
 from offgrid import embedded_runtime
 from offgrid.command_backup import inspect_backup
 from offgrid.control_center import ControlCenterApp
+from offgrid.control_http import ALLOWED_GET_PATHS, ALLOWED_POST_PATHS
+from offgrid.control_lock import LockError
 from offgrid.embedded_runtime import EmbeddedRuntime, EmbeddedRuntimeError
+from offgrid.field_pack import build_pack
 from offgrid.models import Completion
 from tests.test_control_followups import FakeProvider, FollowupCase, _get, _post
 
@@ -407,6 +410,9 @@ class LockTests(FollowupCase):
             ("/api/library/read", {"path": saved["path"]}),
             ("/api/library/notes/read", {"path": saved["path"]}),
             ("/api/library/import", {"path": "notes/private-plan.md"}),
+            ("/api/backup/verify", {"path": "x.ocb", "passphrase": "y"}),
+            ("/api/backup/inspect", {"path": "x.ocb", "passphrase": "y"}),
+            ("/api/backup/preview", {"path": "x.ocb", "passphrase": "y"}),
             ("/api/backup/restore", {"path": "x.ocb", "passphrase": "y", "confirm": True}),
         ):
             status, blocked = _post(self.app, path, body)
@@ -416,6 +422,16 @@ class LockTests(FollowupCase):
         self.assertEqual(status, 200, state)
         self.assertTrue(state.get("locked"))
         self.assertNotIn(password, json.dumps(state))
+        status, searched = _get(self.app, "/api/search?q=PRIVATE-NOTE-MARKER")
+        self.assertEqual(status, 200, searched)
+        self.assertTrue(searched.get("public_only"))
+        self.assertEqual(searched["groups"]["notes"], [])
+        self.assertEqual(searched["groups"]["manuals"], [])
+        self.assertNotIn("PRIVATE-NOTE-MARKER", json.dumps(searched["groups"]))
+        status, searched = _get(self.app, "/api/search?q=water")
+        self.assertEqual(status, 200, searched)
+        self.assertTrue(searched.get("public_only"))
+        self.assertTrue(searched["groups"]["field"])
 
         status, data = _post(self.app, "/api/lock/unlock", {"password": "wrong password"})
         self.assertEqual(status, 400, data)
@@ -442,6 +458,44 @@ class LockTests(FollowupCase):
         self.assertFalse(data.get("enabled"))
         status, data = _post(self.app, "/api/library/save", {"title": "After", "text": "plain again"})
         self.assertEqual(status, 200, data)
+
+    def test_failed_lock_encryption_keeps_marker_locked_until_unlock(self) -> None:
+        status, saved = _post(
+            self.app,
+            "/api/library/save",
+            {"title": "Failed lock note", "text": "FAILED-LOCK-MARKER", "tags": []},
+        )
+        self.assertEqual(status, 200, saved)
+        password = "failed lock password 123"
+        status, data = _post(
+            self.app,
+            "/api/lock/setup",
+            {
+                "password": password,
+                "confirm_password": password,
+                "idle_minutes": 15,
+                "lock_on_close": True,
+            },
+        )
+        self.assertEqual(status, 200, data)
+        with mock.patch.object(
+            self.app.private_lock,
+            "_encrypt_files",
+            side_effect=LockError("simulated encryption failure"),
+        ):
+            status, failed = _post(self.app, "/api/lock/lock", {})
+        self.assertEqual(status, 400, failed)
+        self.assertIn("simulated", str(failed.get("error", "")).lower())
+        status, state = _get(self.app, "/api/lock/status")
+        self.assertEqual(status, 200, state)
+        self.assertTrue(state.get("locked"))
+        status, blocked = _get(self.app, "/api/library")
+        self.assertEqual(status, 423, blocked)
+        status, unlocked = _post(self.app, "/api/lock/unlock", {"password": password})
+        self.assertEqual(status, 200, unlocked)
+        self.assertFalse(unlocked.get("locked"))
+        status, library = _get(self.app, "/api/library")
+        self.assertEqual(status, 200, library)
 
     def test_lock_cancels_running_stream_and_keeps_history_encrypted(self) -> None:
         started = threading.Event()
@@ -525,6 +579,22 @@ class LockTests(FollowupCase):
         self.assertEqual(status, 200, created)
         meta_path = Path(self.root / ".offgrid" / "command-center" / "backup_meta.json")
         self.assertIn("secret-medical-plan.md", meta_path.read_text(encoding="utf-8"))
+        schedule_folder = Path(self.tmp.name) / "schedule-secret-folder"
+        status, scheduled = _post(
+            self.app,
+            "/api/backup/schedule",
+            {
+                "enabled": True,
+                "folder": str(schedule_folder),
+                "interval_days": 7,
+                "keep_last": 2,
+            },
+        )
+        self.assertEqual(status, 200, scheduled)
+        schedule_path = (
+            self.root / ".offgrid" / "command-center" / "backup-schedule.json"
+        )
+        self.assertIn("schedule-secret-folder", schedule_path.read_text(encoding="utf-8"))
         password = "backup meta lock password 123"
         status, data = _post(
             self.app,
@@ -543,21 +613,220 @@ class LockTests(FollowupCase):
         raw = meta_path.read_bytes()
         self.assertTrue(raw.startswith(b"OFFGRID-LOCK-1\n"), raw[:80])
         self.assertNotIn(b"secret-medical-plan", raw)
+        raw_schedule = schedule_path.read_bytes()
+        self.assertTrue(raw_schedule.startswith(b"OFFGRID-LOCK-1\n"), raw_schedule[:80])
+        self.assertNotIn(b"schedule-secret-folder", raw_schedule)
         status, blocked = _get(self.app, "/api/backup/status")
         self.assertEqual(status, 423, blocked)
+        status, blocked = _get(self.app, "/api/backup/schedule")
+        self.assertEqual(status, 423, blocked)
         second_backup = Path(self.tmp.name) / "second-backup.ocb"
-        status, created = _post(
-            self.app,
-            "/api/backup/create",
-            {"path": str(second_backup), "passphrase": backup_passphrase},
-        )
-        self.assertEqual(status, 200, created)
+        kit_backup = Path(self.tmp.name) / "kit-while-locked.ocb"
+        for path, body in (
+            (
+                "/api/backup/create",
+                {"path": str(second_backup), "passphrase": backup_passphrase},
+            ),
+            (
+                "/api/backup/schedule",
+                {
+                    "enabled": True,
+                    "folder": str(schedule_folder),
+                    "interval_days": 7,
+                    "keep_last": 2,
+                },
+            ),
+            ("/api/backup/schedule/run", {"passphrase": backup_passphrase}),
+            (
+                "/api/field-mode/kit",
+                {
+                    "backup_path": str(kit_backup),
+                    "backup_passphrase": backup_passphrase,
+                },
+            ),
+        ):
+            status, blocked = _post(self.app, path, body)
+            self.assertEqual(status, 423, (path, blocked))
+            self.assertTrue(blocked.get("locked"))
+        self.assertFalse(second_backup.exists())
+        self.assertFalse(kit_backup.exists())
         still_locked = meta_path.read_bytes()
         self.assertTrue(still_locked.startswith(b"OFFGRID-LOCK-1\n"))
         self.assertNotIn(b"secret-medical-plan", still_locked)
+        still_locked_schedule = schedule_path.read_bytes()
+        self.assertTrue(still_locked_schedule.startswith(b"OFFGRID-LOCK-1\n"))
+        self.assertNotIn(b"schedule-secret-folder", still_locked_schedule)
+        status, packet = _post(
+            self.app,
+            "/api/field-mode/packet",
+            {"cards": [], "checklists": [], "note_paths": [saved["path"]]},
+        )
+        self.assertEqual(status, 400, packet)
+        self.assertIn("unlock", str(packet.get("error", "")).lower())
+        self.assertNotIn("PRIVATE-NOTE-BODY", json.dumps(packet))
+        self.assertNotIn("OFFGRID-LOCK-1", json.dumps(packet))
+        status, packet = _post(
+            self.app, "/api/field-mode/packet", {"cards": ["water"], "checklists": []}
+        )
+        self.assertEqual(status, 200, packet)
         status, data = _post(self.app, "/api/lock/unlock", {"password": password})
         self.assertEqual(status, 200, data)
         self.assertIn("secret-medical-plan.md", meta_path.read_text(encoding="utf-8"))
+        schedule_text = schedule_path.read_text(encoding="utf-8")
+        self.assertIn("schedule-secret-folder", schedule_text)
+        status, schedule_status = _get(self.app, "/api/backup/schedule")
+        self.assertEqual(status, 200, schedule_status)
+        self.assertEqual(schedule_status.get("folder"), str(schedule_folder))
+
+    def test_lock_blocks_coding_field_pack_and_manual_packets(self) -> None:
+        status, saved = _post(
+            self.app,
+            "/api/library/save",
+            {"title": "Lock bypass check", "text": "PRIVATE-BYPASS-BODY", "tags": []},
+        )
+        self.assertEqual(status, 200, saved)
+        manual_source = Path(self.tmp.name) / "secret-manual.txt"
+        manual_source.write_text("SECRET MANUAL EXCERPT TEXT\n", encoding="utf-8")
+        status, imported = _post(
+            self.app,
+            "/api/library/manuals/import-batch",
+            {"paths": [str(manual_source)]},
+        )
+        self.assertEqual(status, 200, imported)
+        imported_rows = imported.get("imported") or []
+        self.assertEqual(len(imported_rows), 1, imported)
+        manual_id = str(imported_rows[0].get("id") or "")
+        self.assertTrue(manual_id, imported_rows)
+        source_app = Path(self.tmp.name) / "bypass-source-app"
+        source_ws = Path(self.tmp.name) / "bypass-source-ws"
+        source_app.mkdir(parents=True, exist_ok=True)
+        source_notes = source_ws / "offgrid-library" / "notes"
+        source_notes.mkdir(parents=True, exist_ok=True)
+        (source_notes / "replace.md").write_text(
+            "# Replace\nPLAINTEXT FROM PACK\n", encoding="utf-8"
+        )
+        pack = Path(self.tmp.name) / "bypass-pack.zip"
+        build_pack(
+            source_app,
+            pack,
+            workspace=source_ws,
+            version="lock-test",
+            platform="any",
+            include_runtime=False,
+            models=[],
+            library_files=["notes/replace.md"],
+            include_readme=True,
+        )
+        library_root = Path(getattr(self.app.library, "library_root"))
+        note_path = library_root / saved["path"]
+        library_rel = note_path.relative_to(self.root).as_posix()
+        self.assertTrue(library_rel.startswith("offgrid-library/"))
+        password = "bypass lock password 123"
+        status, data = _post(
+            self.app,
+            "/api/lock/setup",
+            {
+                "password": password,
+                "confirm_password": password,
+                "idle_minutes": 15,
+                "lock_on_close": True,
+            },
+        )
+        self.assertEqual(status, 200, data)
+        status, data = _post(self.app, "/api/lock/lock", {})
+        self.assertEqual(status, 200, data)
+        self.assertTrue(note_path.read_bytes().startswith(b"OFFGRID-LOCK-1\n"))
+        for path in sorted(ALLOWED_GET_PATHS):
+            if path.startswith(("/api/library", "/api/coding")):
+                with self.subTest(method="GET", path=path):
+                    status, blocked = _get(self.app, path)
+                    self.assertEqual(status, 423, (path, blocked))
+                    self.assertTrue(blocked.get("locked"))
+        for path in sorted(ALLOWED_POST_PATHS):
+            if path.startswith(("/api/library", "/api/coding")):
+                with self.subTest(method="POST", path=path):
+                    status, blocked = _post(self.app, path, {})
+                    self.assertEqual(status, 423, (path, blocked))
+                    self.assertTrue(blocked.get("locked"))
+        self.assertNotIn("/api/search", ALLOWED_POST_PATHS)
+        for path, body in (
+            ("/api/coding/read", {"path": library_rel}),
+            (
+                "/api/coding/write",
+                {"path": library_rel, "content": "PLAINTEXT OVERWRITE", "confirm": True},
+            ),
+            (
+                "/api/coding/rename",
+                {
+                    "path": library_rel,
+                    "new_path": "offgrid-library/notes/moved.md",
+                    "confirm": True,
+                },
+            ),
+            ("/api/coding/delete", {"path": library_rel, "confirm": True}),
+            ("/api/coding/create", {"name": "locked-project"}),
+            ("/api/coding/workbench/apply", {"id": "missing", "confirm": True}),
+            ("/api/system/field-pack/preview", {"path": str(pack)}),
+            ("/api/system/field-pack/install", {"path": str(pack), "confirm": True}),
+        ):
+            with self.subTest(path=path):
+                status, blocked = _post(self.app, path, body)
+                self.assertEqual(status, 423, (path, blocked))
+                self.assertTrue(blocked.get("locked"))
+        self.assertTrue(note_path.read_bytes().startswith(b"OFFGRID-LOCK-1\n"))
+        self.assertNotIn(b"PLAINTEXT", note_path.read_bytes())
+        self.assertFalse((library_root / "notes" / "moved.md").exists())
+        self.assertFalse((library_root / "notes" / "replace.md").exists())
+        self.assertFalse((self.root / "projects" / "locked-project").exists())
+        status, packet = _post(
+            self.app,
+            "/api/field-mode/packet",
+            {"cards": [], "checklists": [], "manual_ids": [manual_id]},
+        )
+        self.assertEqual(status, 400, packet)
+        self.assertIn("unlock", str(packet.get("error", "")).lower())
+        self.assertNotIn("SECRET MANUAL EXCERPT TEXT", json.dumps(packet))
+        self.assertNotIn("OFFGRID-LOCK-1", json.dumps(packet))
+        status, packet = _post(
+            self.app, "/api/field-mode/packet", {"cards": ["water"], "checklists": []}
+        )
+        self.assertEqual(status, 200, packet)
+        status, data = _post(self.app, "/api/lock/unlock", {"password": password})
+        self.assertEqual(status, 200, data)
+        self.assertIn("PRIVATE-BYPASS-BODY", note_path.read_text(encoding="utf-8"))
+        for path, body in (
+            ("/api/coding/read", {"path": library_rel}),
+            (
+                "/api/coding/write",
+                {"path": library_rel, "content": "UNLOCKED PLAINTEXT", "confirm": True},
+            ),
+            (
+                "/api/coding/rename",
+                {
+                    "path": library_rel,
+                    "new_path": "offgrid-library/notes/moved.md",
+                    "confirm": True,
+                },
+            ),
+            ("/api/coding/delete", {"path": library_rel, "confirm": True}),
+            ("/api/coding/read", {"path": library_rel.upper()}),
+        ):
+            with self.subTest(method="POST", path=path):
+                status, refused = _post(self.app, path, body)
+                self.assertEqual(status, 400, (path, refused))
+        self.assertIn("PRIVATE-BYPASS-BODY", note_path.read_text(encoding="utf-8"))
+        self.assertFalse((library_root / "notes" / "moved.md").exists())
+        self.assertFalse((library_root / "notes" / "replace.md").exists())
+        status, listing = _get(self.app, "/api/coding")
+        self.assertEqual(status, 200, listing)
+        self.assertNotIn(library_rel, json.dumps(listing))
+        status, packet = _post(
+            self.app,
+            "/api/field-mode/packet",
+            {"cards": [], "checklists": [], "manual_ids": [manual_id]},
+        )
+        self.assertEqual(status, 200, packet)
+        self.assertIn("SECRET MANUAL EXCERPT TEXT", json.dumps(packet))
 
     def test_enabled_lock_requires_unlock_after_restart(self) -> None:
         password = "restart lock password 123"

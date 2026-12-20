@@ -376,6 +376,12 @@ const trashRestorePosts = [];
 const readinessCalls = [];
 const privacyCalls = [];
 const fieldPacketPosts = [];
+let fieldPresets = [];
+let libraryFails = false;
+let fakeLockEnabled = false;
+let fakeLockLocked = false;
+const fieldPresetPosts = [];
+const fieldPresetDeletes = [];
 const backupVerifyPosts = [];
 let gitCalls = 0;
 const libraryData = {
@@ -557,9 +563,38 @@ const fetch = async (url, options = {}) => {
   } else if (url === "/api/privacy") {
     privacyCalls.push(true);
     data = { ok: true, total_bytes: 2048, total_files: 2, areas: [{ key: "state", label: "Command Center state", path: ".offgrid/command-center", files: 2, bytes: 2048, note: "Small state" }], privacy: ["No telemetry."] };
+  } else if (url === "/api/lock/status") {
+    data = { ok: true, enabled: fakeLockEnabled, locked: fakeLockLocked, idle_minutes: 15, lock_on_close: true, warning: "There is no password recovery.", method: fakeLockEnabled ? "password" : "" };
+  } else if (url === "/api/lock/lock") {
+    fakeLockEnabled = true;
+    fakeLockLocked = true;
+    data = { ok: true, enabled: true, locked: true, idle_minutes: 15, lock_on_close: true, warning: "There is no password recovery.", method: "password" };
   } else if (url === "/api/field-mode/packet") {
     fieldPacketPosts.push(body);
     data = { ok: true, title: (body && body.title) || "OffGrid field packet", counts: { cards: 1, checklists: 0, notes: 0, manuals: 0, sections: 1 }, sections: [{ kind: "card", id: "water", title: "Water", text: "BOIL WATER FIRST" }], html: "<!doctype html><html><body><h1>Packet</h1></body></html>", markdown: "# Packet", text: "Packet" };
+  } else if (url === "/api/field-mode/presets" && method === "GET") {
+    data = { ok: true, presets: fieldPresets.slice(), count: fieldPresets.length };
+  } else if (url === "/api/field-mode/presets/save") {
+    fieldPresetPosts.push(body);
+    const existing = fieldPresets.find((item) => item.id === body.id || item.name.toLowerCase() === String(body.name || "").toLowerCase());
+    const preset = {
+      id: existing ? existing.id : "fp-test-" + (fieldPresets.length + 1),
+      name: body.name,
+      title: body.title || "",
+      cards: body.cards || [],
+      checklists: body.checklists || [],
+      note_paths: body.note_paths || [],
+      manual_ids: body.manual_ids || [],
+      manual_lines: body.manual_lines || 25,
+      private_items: Boolean((body.note_paths || []).length || (body.manual_ids || []).length),
+    };
+    if (existing) fieldPresets = fieldPresets.map((item) => (item.id === existing.id ? preset : item));
+    else fieldPresets.push(preset);
+    data = { ok: true, preset, presets: fieldPresets.slice(), count: fieldPresets.length };
+  } else if (url === "/api/field-mode/presets/delete") {
+    fieldPresetDeletes.push(body);
+    fieldPresets = fieldPresets.filter((item) => item.id !== body.id);
+    data = { ok: true, deleted: { id: body.id }, presets: fieldPresets.slice(), count: fieldPresets.length };
   } else if (url === "/api/backup/status") {
     data = { ok: true, status: "current", changed: false, last_backup_at: "2026-01-01T00:00:00Z", diff: { added: [], modified: [], removed: [], total_changes: 0 } };
   } else if (url === "/api/backup/verify") {
@@ -570,7 +605,7 @@ const fetch = async (url, options = {}) => {
     data = { ok: true, is_repo: true, branch: "main", clean: false, status: [{ path: "app.py", index: "M", working: " " }], commits: [{ hash: "abc1234", date: "2026-01-01", subject: "Initial commit" }], diff_stat: "1 file changed" };
   } else if (url.startsWith("/api/search?")) {
     searchCalls.push(url);
-    data = { ok: true, groups: {
+    data = { ok: true, public_only: true, notice: "Private notes and manuals are hidden while locked.", groups: {
       topics: [{ topic_id: "electrical-safety", title: "Electrical safety", subtitle: "topic" }],
       lessons: [{ topic_id: "electrical-safety", title: "Safe check lesson" }],
       manuals: [{ id: "manual-water", title: "Water field guide", citation: "p1", snippet: "Boil water" }],
@@ -587,6 +622,10 @@ const fetch = async (url, options = {}) => {
     topicActionPosts.push({ url, body });
     data = { ok: true, topic: { id: "custom-water", title: (body && body.title) || "Rainwater harvesting", archived: url.endsWith("/archive") ? Boolean(body && body.archived) : false } };
   } else if (url === "/api/library" && method === "GET") {
+    if (libraryFails) {
+      data = { ok: false, error: "Private notes and manuals are locked.", code: 423, locked: true };
+      return { ok: false, status: 423, headers: { get: () => "application/json" }, json: async () => data, text: async () => JSON.stringify(data) };
+    }
     data = JSON.parse(JSON.stringify(libraryData));
   } else if (url === "/api/library/save") {
     librarySavePosts.push(body);
@@ -823,6 +862,17 @@ const textOf = (node) => {
   let text = String(node.textContent || "");
   for (const child of node.children || []) text += " " + textOf(child);
   return text;
+};
+
+const inputsIn = (root) => {
+  const found = [];
+  const visit = (node) => {
+    if (!node) return;
+    if (String(node.tagName || "").toUpperCase() === "INPUT") found.push(node);
+    for (const child of node.children || []) visit(child);
+  };
+  visit(root);
+  return found;
 };
 
 const buttonsIn = (root) => {
@@ -1108,6 +1158,33 @@ const printsBefore = printCalls;
 await trigger(document.getElementById("field-print"), "click");
 assert.equal(printCalls, printsBefore + 1);
 assert.ok(textOf(document.getElementById("field-print-area")).includes("FIRST AID"));
+const packetPanel = document.getElementById("field-packet-panel");
+fieldPresets = [{ id: "fp-private", name: "Private kit", title: "", cards: ["water"], checklists: [], note_paths: ["notes/water.md"], manual_ids: [], manual_lines: 25, private_items: true }];
+libraryFails = true;
+await trigger(packetPanel, "toggle");
+await settle(10);
+document.getElementById("field-preset-select").value = "fp-private";
+const packetPostsBeforeFailedPreset = fieldPacketPosts.length;
+await trigger(document.getElementById("field-preset-use"), "click");
+await settle(10);
+assert.equal(fieldPacketPosts.length, packetPostsBeforeFailedPreset);
+assert.match(document.getElementById("field-preset-error").textContent, /saved notes and manuals could not load/i);
+document.getElementById("field-preset-name").value = "Private kit edited";
+const presetPostsBeforeFailedSave = fieldPresetPosts.length;
+await trigger(document.getElementById("field-preset-save"), "click");
+await settle(10);
+assert.equal(fieldPresetPosts.length, presetPostsBeforeFailedSave);
+assert.match(document.getElementById("field-preset-error").textContent, /saved notes and manuals could not load/i);
+assert.equal(fieldPresets[0].note_paths.length, 1);
+libraryFails = false;
+await trigger(document.getElementById("field-preset-delete"), "click");
+await settle(8);
+assert.equal(fieldPresets.length, 0);
+assert.equal(document.getElementById("field-preset-delete").disabled, true);
+await trigger(packetPanel, "toggle");
+await settle(10);
+assert.equal(document.getElementById("field-packet-error").hidden, true);
+assert.equal(document.getElementById("field-preset-delete").disabled, true);
 document.getElementById("field-packet-title").value = "Field kit";
 await trigger(document.getElementById("field-packet-build"), "click");
 await settle(12);
@@ -1125,6 +1202,86 @@ const packetDownloads = downloads.length;
 await trigger(document.getElementById("field-packet-download"), "click");
 assert.ok(downloads.length > packetDownloads);
 assert.match(downloads[downloads.length - 1], /^Field-kit\.html$/);
+document.getElementById("field-preset-name").value = "Winter kit";
+await trigger(document.getElementById("field-preset-save"), "click");
+await settle(8);
+assert.equal(fieldPresetPosts.length, 1);
+assert.equal(fieldPresetPosts[0].name, "Winter kit");
+assert.equal(fieldPresetPosts[0].title, "Field kit");
+assert.equal(fieldPresetPosts[0].cards.length, 4);
+assert.equal(fieldPresetPosts[0].checklists.length, 2);
+assert.equal(fieldPresets.length, 1);
+assert.equal(document.getElementById("field-preset-select").value, fieldPresets[0].id);
+assert.match(document.getElementById("field-preset-note").textContent, /Preset saved: Winter kit\./);
+document.getElementById("field-preset-name").value = "Summer kit";
+await trigger(document.getElementById("field-preset-save"), "click");
+await settle(8);
+assert.equal(fieldPresetPosts.length, 2);
+assert.equal(fieldPresetPosts[1].id, fieldPresets[0].id);
+assert.equal(fieldPresetPosts[1].name, "Summer kit");
+assert.equal(fieldPresets.length, 1);
+assert.equal(fieldPresets[0].name, "Summer kit");
+assert.equal(document.getElementById("field-preset-select").value, fieldPresets[0].id);
+assert.match(document.getElementById("field-preset-note").textContent, /Preset saved: Summer kit\./);
+const packetOptionInputs = inputsIn(document.getElementById("field-packet-options")).concat(inputsIn(document.getElementById("field-packet-library-options")));
+packetOptionInputs.forEach((input) => { input.checked = false; });
+document.getElementById("field-packet-title").value = "Changed title";
+document.getElementById("field-packet-manual-lines").value = "5";
+await trigger(document.getElementById("field-preset-use"), "click");
+await settle(10);
+assert.equal(fieldPacketPosts.length, 2);
+assert.equal(fieldPacketPosts[1].title, "Field kit");
+assert.equal(fieldPacketPosts[1].cards.length, 4);
+assert.equal(fieldPacketPosts[1].checklists.length, 2);
+assert.equal(fieldPacketPosts[1].manual_lines, 25);
+assert.equal(document.getElementById("field-packet-title").value, "Field kit");
+assert.match(document.getElementById("field-preset-note").textContent, /Preset loaded: Summer kit\./);
+assert.equal(inputsIn(document.getElementById("field-packet-options")).every((input) => input.checked), true);
+const presetDeletesBefore = fieldPresetDeletes.length;
+await trigger(document.getElementById("field-preset-delete"), "click");
+await settle(8);
+assert.equal(fieldPresetDeletes.length, presetDeletesBefore + 1);
+assert.equal(fieldPresetDeletes[fieldPresetDeletes.length - 1].confirm, true);
+assert.equal(fieldPresets.length, 0);
+assert.equal(document.getElementById("field-preset-select").value, "");
+assert.match(document.getElementById("field-preset-note").textContent, /Preset deleted: Summer kit\./);
+const notePresetInput = inputsIn(document.getElementById("field-packet-library-options")).find((input) => input.dataset.packetKind === "note");
+assert.ok(notePresetInput);
+notePresetInput.checked = true;
+document.getElementById("field-preset-name").value = "Stale private kit";
+await trigger(document.getElementById("field-preset-save"), "click");
+await settle(8);
+assert.equal(fieldPresets.length, 1);
+assert.equal(fieldPresets[0].private_items, true);
+document.getElementById("field-packet-library-options").children = [];
+const packetPostsBeforeStalePreset = fieldPacketPosts.length;
+await trigger(document.getElementById("field-preset-use"), "click");
+await settle(10);
+assert.equal(fieldPacketPosts.length, packetPostsBeforeStalePreset);
+assert.match(document.getElementById("field-preset-error").textContent, /not available now.*note/i);
+const stalePresetPostsBeforeSave = fieldPresetPosts.length;
+document.getElementById("field-preset-name").value = "Stale private kit edited";
+await trigger(document.getElementById("field-preset-save"), "click");
+await settle(10);
+assert.equal(fieldPresetPosts.length, stalePresetPostsBeforeSave);
+assert.match(document.getElementById("field-preset-error").textContent, /not available now.*note/i);
+await trigger(packetPanel, "toggle");
+await settle(10);
+assert.ok(textOf(document.getElementById("field-packet-library-options")).includes("Water note"));
+await trigger(document.getElementById("lock-now"), "click");
+await settle(10);
+assert.ok(!textOf(document.getElementById("field-packet-library-options")).includes("Water note"));
+assert.equal(document.getElementById("field-preset-select").value, "");
+assert.ok(textOf(document.getElementById("field-preset-select")).includes("No saved presets"));
+assert.equal(document.getElementById("field-preset-delete").disabled, true);
+libraryData.notes.push({ path: "notes/new.md", title: "New note", tags: ["new"], preview: "Fresh note.", updated_at: "2026-01-02T00:00:00Z" });
+await trigger(packetPanel, "toggle");
+await settle(10);
+assert.ok(textOf(document.getElementById("field-packet-library-options")).includes("New note"));
+libraryData.notes = libraryData.notes.filter((note) => note.path !== "notes/new.md");
+await trigger(packetPanel, "toggle");
+await settle(10);
+assert.ok(!textOf(document.getElementById("field-packet-library-options")).includes("New note"));
 fieldModeFails = true;
 await trigger(document.getElementById("field-refresh"), "click");
 assert.equal(document.getElementById("field-voice-status").textContent, "Not available");
@@ -1351,6 +1508,7 @@ const searchPanel = document.getElementById("global-search-results");
 assert.equal(searchPanel.hidden, false);
 assert.ok(textOf(searchPanel).includes("Water field guide"));
 assert.ok(findButton(searchPanel, "Water field guide"));
+assert.ok(textOf(searchPanel).includes("Private notes and manuals are hidden while locked."));
 await trigger(document.getElementById("global-search-close"), "click");
 assert.equal(searchPanel.hidden, true);
 

@@ -502,6 +502,27 @@
             <details class="tool-section no-print" id="field-packet-panel">
               <summary>Build a printable field packet</summary>
               <p class="muted small">Make one printable handout with selected emergency cards, checklists, notes and a short manual excerpt. Everything stays on this computer.</p>
+              <h3>Saved presets</h3>
+              <p class="muted small">Choose a saved preset to load it, or change its items or name and save to update it. Choose no preset to save a new one.</p>
+              <div class="form-row">
+                <div>
+                  <label for="field-preset-select">Saved preset</label>
+                  <select id="field-preset-select">
+                    <option value="">No saved presets</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="field-preset-name">Preset name</label>
+                  <input id="field-preset-name" type="text" maxlength="80" autocomplete="off" placeholder="For example: Winter kit">
+                </div>
+              </div>
+              <div class="button-row wrap">
+                <button id="field-preset-use" type="button" class="button small primary">Use and build</button>
+                <button id="field-preset-save" type="button" class="button small secondary">Save current choices</button>
+                <button id="field-preset-delete" type="button" class="button small secondary" disabled>Delete preset</button>
+              </div>
+              <p id="field-preset-note" class="muted small" role="status" aria-live="polite"></p>
+              <p id="field-preset-error" class="error" role="alert" hidden></p>
               <label for="field-packet-title">Packet title</label>
               <input id="field-packet-title" type="text" maxlength="100" autocomplete="off" placeholder="OffGrid field packet">
               <h3>Cards and checklists</h3>

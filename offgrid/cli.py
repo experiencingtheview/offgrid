@@ -749,6 +749,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--yes", action="store_true", help="install: do not ask before installing"
     )
     field_pack.add_argument(
+        "--allow-locked",
+        action="store_true",
+        help="build/install: allow reading or changing private files while the Command Center lock is locked",
+    )
+    field_pack.add_argument(
         "--verify", action="store_true", help="list: verify every pack fully"
     )
     field_pack.add_argument("--json", action="store_true", help="machine-readable output")
@@ -796,6 +801,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--yes",
         action="store_true",
         help="restore: confirm the restore without a prompt",
+    )
+    command_backup.add_argument(
+        "--allow-locked",
+        action="store_true",
+        help="create/restore: allow reading or changing private files while the Command Center lock is locked",
     )
     command_backup.add_argument("--json", action="store_true", help="machine-readable output")
 
@@ -7178,6 +7188,22 @@ def cmd_model_proof(args: argparse.Namespace) -> int:
     return 0 if card.get("ok") else 1
 
 
+def _locked_cli_refusal(
+    action: str, workspace: Path, as_json: bool, allow_locked: bool
+) -> Optional[int]:
+    if allow_locked:
+        return None
+    from .control_lock import workspace_is_locked
+
+    if not workspace_is_locked(workspace):
+        return None
+    return _followup_error(
+        f"{action} is blocked because the Command Center private lock is locked for {workspace}; unlock it in Command Center first, or rerun with --allow-locked to confirm reading or changing private files while they are encrypted",
+        as_json,
+        1,
+    )
+
+
 def cmd_field_pack(args: argparse.Namespace) -> int:
     from .field_pack import (
         FieldPackError,
@@ -7209,6 +7235,14 @@ def cmd_field_pack(args: argparse.Namespace) -> int:
         if not source_root.is_dir():
             return _followup_error(f"source app folder was not found: {source_root}", as_json, 1)
         build_workspace = workspace_path or source_root
+        locked_error = _locked_cli_refusal(
+            "field-pack build",
+            build_workspace,
+            as_json,
+            bool(getattr(args, "allow_locked", False)),
+        )
+        if locked_error is not None:
+            return locked_error
         selected_models = list(getattr(args, "model", []) or [])
         if getattr(args, "no_models", False):
             models: Any = []
@@ -7304,6 +7338,15 @@ def cmd_field_pack(args: argparse.Namespace) -> int:
             app_root = Path(app_arg).expanduser()
             install_workspace = workspace_path or app_root
             dry_run = bool(getattr(args, "dry_run", False))
+            if not dry_run:
+                locked_error = _locked_cli_refusal(
+                    "field-pack install",
+                    install_workspace,
+                    as_json,
+                    bool(getattr(args, "allow_locked", False)),
+                )
+                if locked_error is not None:
+                    return locked_error
             if not dry_run and not getattr(args, "yes", False):
                 if not sys.stdin.isatty():
                     return _followup_error(
@@ -7407,6 +7450,15 @@ def cmd_command_backup(args: argparse.Namespace) -> int:
             as_json,
             2,
         )
+    if action in ("create", "restore"):
+        locked_error = _locked_cli_refusal(
+            "command-backup " + action,
+            workspace_path,
+            as_json,
+            bool(getattr(args, "allow_locked", False)),
+        )
+        if locked_error is not None:
+            return locked_error
     try:
         passphrase = _read_command_backup_passphrase(
             args, confirm=(action == "create")

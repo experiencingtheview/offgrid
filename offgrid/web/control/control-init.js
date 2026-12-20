@@ -99,6 +99,9 @@
       make("strong", { text: query ? "Local search: " + query : "Local search" }),
       make("span", { className: "muted small", text: "Searching only this computer" })
     ]));
+    if (data && data.public_only) {
+      panel.appendChild(make("p", { className: "muted small search-locked-note", text: String(data.notice || "Private notes and manuals are hidden while locked.") }));
+    }
     labels.forEach(([key, label]) => {
       const items = Array.isArray(groups[key]) ? groups[key] : [];
       if (!items.length) return;

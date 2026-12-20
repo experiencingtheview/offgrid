@@ -328,7 +328,9 @@ the model for guidance and never edits or creates a file. The legacy one-shot
 coding helper is still available for advice only; it does not edit files on
 its own. This is not a multi-agent team or a fleet peer. The model does not
 edit files on its own; writes happen only after you click Apply. Hidden
-folders, secret files, keys, symlinks, and binary files are refused. Running
+folders, secret files, keys, symlinks, and binary files are refused. The
+configured library folder is excluded from coding listings, edits, workbench
+targets, and test targets. Running
 an AI coding task needs the embedded local model started first (or an enabled
 trusted LAN peer); with no model it shows a clear message instead of silently
 doing nothing.
@@ -364,7 +366,18 @@ sections across pages. You can also build a printable **field packet** from
 selected cards, checklists, saved notes, and short manual excerpts with an
 optional title. The packet has escaped HTML, Markdown, and plain text forms;
 you can print it or download the HTML file. It uses only local OffGrid data,
-and a note or manual is included only when you select it. A read-only local voice label says "Local engine
+and a note or manual is included only when you select it. You can also save up
+to 20 packet titles and item choices as **saved presets** in
+`.offgrid/command-center/field-packet-presets.json` (`/api/field-mode/presets`,
+`/api/field-mode/presets/save`, and `/api/field-mode/presets/delete`). A preset
+stores only existing cards, checklists, saved notes, and imported manuals;
+missing or unsafe items are rejected when you save it. Select a preset to load
+it or change its items or name and save to update or rename it. Select no
+preset to save a new one. You can delete a preset after confirmation. The preset
+file is encrypted while the private lock is locked. The packet endpoint accepts
+only the selection fields (`title`, `cards`, `checklists`, `note_paths`,
+`manual_ids`, `manual_lines`); leave out the saved preset `id`, `name`, and date
+fields when you send a preset to `/api/field-mode/packet`. A read-only local voice label says "Local engine
 default" when local speech is ready, or "Not available" when it is not set up,
 because OffGrid uses only one local voice. A speed control sets the read rate
 (0.8x, 1x, or 1.2x), and a **Large text** switch enlarges card and checklist
@@ -495,6 +508,7 @@ The backup panel can also save a **backup reminder and rotation** schedule in
 `/api/backup/schedule/run`). It stores the folder, interval, and keep count, and
 never stores the backup password; enter the password when you run a due backup.
 Rotation removes only older files named `offgrid-backup-*.ocb` in that folder.
+The schedule file is encrypted while the private lock is locked.
 
 **Model health and repair.** `GET /api/model/health` checks the local engine
 and model files on demand and names a bad or missing file. The page runs this
@@ -508,12 +522,23 @@ provision path. It reuses healthy files and does not remove unrelated models.
 set an optional password lock (`/api/lock/setup`, `/api/lock/unlock`,
 `/api/lock/lock`, `/api/lock/disable`, and `/api/lock/status`). It encrypts
 local notes, chat history, saved chat threads, drafts, undo state, trash, backup
-metadata, and the library note index at rest, cancels active chat replies when
-it locks, locks after the idle time you choose, can lock when the page closes,
-and requires your password again after the Command Center restarts. While
-locked, private routes return HTTP 423 until you unlock. There is **no
-password recovery**: if you forget the lock password, OffGrid cannot unlock
-those files. Search, export, and shared-chat writes stay blocked while locked.
+metadata, the backup schedule, field packet presets, and the library note index
+at rest, cancels
+active chat replies when it locks, locks after the idle time you choose, can
+lock when the page closes, and requires your password again after the Command
+Center restarts. While locked, private routes return HTTP 423 until you unlock.
+There is **no password recovery**: if you forget the lock password, OffGrid
+cannot unlock those files. A malformed or damaged lock file stays locked and
+refuses private routes until you repair or replace it. Export, shared-chat writes, backup create, verify,
+inspect, preview, restore, and schedule actions, coding routes, field pack
+preview and install, field packet presets, and the Field kit stay blocked while
+locked. Search still runs while locked, but it searches only public cards,
+checklists, topics, and lessons and hides saved notes and imported manuals with
+a clear notice. A field packet can still include cards and checklists while
+locked, but saved notes and imported manual excerpts are refused until you
+unlock. The `offgrid field-pack build/install` and `offgrid command-backup
+create/restore` commands also refuse a locked workspace unless you add
+`--allow-locked`; `field-pack install --dry-run` stays read-only.
 
 **Masked support bundle.** **Export masked support bundle**
 (`POST /api/support/bundle`) downloads one JSON file with model state, a quick
@@ -539,7 +564,9 @@ This release adds a set of local Command Center follow-ups:
   file, and `/api/model/repair` repairs only it after explicit download consent.
 - **Field freshness and one-click Field kit.** `/api/field-mode` reports review
   age and stale warnings; `/api/field-mode/kit` builds a packet, optional
-  backup, and phone pairing code together.
+  backup, and phone pairing code together. Saved packet presets store item
+  choices without note or manual text, and `/api/search` keeps a public-only
+  mode while locked.
 - **Masked support bundle.** `/api/support/bundle` exports masked status JSON
   without note, chat, or manual text.
 - **Chat controls.** Stop a reply in the page, retry the last reply, or edit
@@ -604,11 +631,14 @@ overwriting newer text. Each successful update can be undone once with
 - **Split helper modules and one model status source.** New backend helpers
   live in `offgrid/control_trash.py`, `offgrid/control_readiness.py`,
   `offgrid/control_privacy.py`, `offgrid/control_packets.py`,
-  `offgrid/control_git.py`, `offgrid/control_drafts.py`,
-  `offgrid/control_cleanup.py`, `offgrid/control_http.py`, and
-  `offgrid/model_status.py`. The HTTP server, handler, and route allow-lists
-  live in `offgrid/control_http.py`; `offgrid/control_center.py` stays the
-  shared application layer. The page loads small local scripts in order
+  `offgrid/control_packet_presets.py`, `offgrid/control_git.py`,
+  `offgrid/control_drafts.py`,
+  `offgrid/control_cleanup.py`, `offgrid/control_http.py`,
+  `offgrid/control_route_policy.py`, `offgrid/private_state.py`,
+  `offgrid/library_paths.py`, and `offgrid/model_status.py`. The HTTP server
+  and handler live in `offgrid/control_http.py`; the route allow-lists and
+  private-lock policy live together in `offgrid/control_route_policy.py`;
+  `offgrid/control_center.py` stays the shared application layer. The page loads small local scripts in order
   (`control.js`, `control-chat.js`, `control-learn.js`, `control-field.js`, `control-hub.js`,
   `control-security.js`, `control-library.js`, `control-lock.js`, `control-coding.js`, and
   `control-init.js`).
@@ -636,13 +666,13 @@ offgrid field-pack build OUT.zip --source APP --workspace WS \
 offgrid field-pack verify PACK.zip [--json]
 offgrid field-pack describe PACK.zip [--json]
 offgrid field-pack list DIR [--verify] [--json]
-offgrid field-pack install PACK.zip --app APP --workspace WS --yes
+offgrid field-pack install PACK.zip --app APP --workspace WS --yes [--allow-locked]
 
 # Encrypted backup, inspect, preview, and restore
 offgrid command-backup create BACKUP.ogcb --workspace WS
 offgrid command-backup inspect BACKUP.ogcb
 offgrid command-backup preview BACKUP.ogcb --workspace NEW_WS [--replace]
-offgrid command-backup restore BACKUP.ogcb --workspace NEW_WS --replace --yes
+offgrid command-backup restore BACKUP.ogcb --workspace NEW_WS --replace --yes [--allow-locked]
 
 # Offline safety and hidden-instruction checks
 offgrid safety-eval [--json] [--endpoint http://127.0.0.1:8080/v1 --model NAME]
@@ -654,6 +684,11 @@ offgrid library manual-search "water filter"
 offgrid library manual-read ID [--offset 1 --limit 50]
 offgrid library manual-remove ID --yes
 ```
+
+`field-pack build/install` and `command-backup create/restore` refuse a workspace
+whose Command Center private lock is locked. Add `--allow-locked` only when you
+understand that private files are encrypted and should stay that way. The
+read-only `--dry-run`, `inspect`, and `preview` actions stay available.
 
 `command-backup` never accepts a passphrase as a normal argument (it would
 leak into shell history). Use the interactive hidden prompt, a private

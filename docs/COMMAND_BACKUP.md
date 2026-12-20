@@ -103,6 +103,15 @@ folder.
 All functions raise `BackupError` with a short message on failure. Errors never
 include the passphrase.
 
+## Locked workspace guard
+
+If the workspace's Command Center private lock is locked,
+`offgrid command-backup create` and `offgrid command-backup restore` stop with
+a clear error so encrypted private files are not copied or overwritten by
+surprise. Unlock the workspace in Command Center first. If you really need to
+run the command while files are encrypted, add `--allow-locked`. The read-only
+`inspect` and `preview` actions stay available.
+
 ## Move to another laptop
 
 1. On the old laptop, call `create_backup` with an output path on a USB stick.

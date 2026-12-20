@@ -361,6 +361,40 @@ class CodingSectionTests(TempRoot):
         with self.assertRaises(CodingError):
             section.read_file("projects/app/secrets.json")
 
+    def test_coding_excludes_default_and_custom_library_folders(self):
+        default_note = self.root / "offgrid-library" / "notes" / "private.md"
+        default_note.parent.mkdir(parents=True)
+        default_note.write_text("PRIVATE", encoding="utf-8")
+        (self.root / "app.py").write_text("print('ok')\n", encoding="utf-8")
+        for config, prefix, folder in (
+            (None, "offgrid-library", default_note),
+            (
+                Config(workspace=str(self.root), library_dir="custom/library"),
+                "custom/library",
+                self.root / "custom" / "library" / "notes" / "private.md",
+            ),
+        ):
+            if config is not None:
+                folder.parent.mkdir(parents=True)
+                folder.write_text("PRIVATE", encoding="utf-8")
+            section = ControlCoding(self.root, config=config)
+            listed = section.list_files()
+            self.assertIn("app.py", listed)
+            self.assertNotIn("offgrid-library/notes/private.md", listed)
+            self.assertNotIn("custom/library/notes/private.md", listed)
+            rel = prefix + "/notes/private.md"
+            with self.subTest(config=config), self.assertRaises(CodingError):
+                section.read_file(rel)
+            with self.subTest(config=config), self.assertRaises(CodingError):
+                section.read_file(rel.upper())
+            with self.subTest(config=config), self.assertRaises(CodingError):
+                section.write_file(rel, "overwrite", confirm=True)
+            with self.subTest(config=config), self.assertRaises(CodingError):
+                section.rename_file(rel, "moved.md", confirm=True)
+            with self.subTest(config=config), self.assertRaises(CodingError):
+                section.delete_file(rel, confirm=True)
+            self.assertEqual(folder.read_text(encoding="utf-8"), "PRIVATE")
+
     def test_write_file_requires_confirmation_and_stays_inside_workspace(self):
         section = ControlCoding(self.root)
         with self.assertRaises(CodingError) as caught:

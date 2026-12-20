@@ -687,6 +687,50 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
   if (!String(packetPrintArea).includes("Contents")) {
     throw new Error("field packet print area is missing the contents list");
   }
+  await evaluate(
+    cdp,
+    "(() => { const panel = document.getElementById('field-packet-panel'); if (!panel) return false; panel.open = true; panel.dispatchEvent(new Event('toggle')); return true; })()"
+  );
+  await waitFor(
+    cdp,
+    "Boolean(document.getElementById('field-preset-note') && /No saved presets yet/i.test(document.getElementById('field-preset-note').textContent || '') && document.getElementById('field-preset-delete').disabled === true)",
+    "the saved field packet presets",
+    timeoutMs
+  );
+  await evaluate(
+    cdp,
+    "(() => { const input = document.getElementById('field-preset-name'); const button = document.getElementById('field-preset-save'); if (!input || !button) return false; input.value = 'Browser preset'; button.click(); return true; })()"
+  );
+  await waitFor(
+    cdp,
+    "Boolean(/Preset saved: Browser preset/i.test(document.getElementById('field-preset-note').textContent || '') && document.getElementById('field-preset-select').value !== '')",
+    "the saved field packet preset",
+    timeoutMs
+  );
+  await evaluate(
+    cdp,
+    "(() => { document.querySelectorAll('#field-packet-options input[type=\"checkbox\"]').forEach((input) => { input.checked = false; }); document.getElementById('field-packet-title').value = 'Changed title'; return true; })()"
+  );
+  await evaluate(
+    cdp,
+    "(() => { const button = document.getElementById('field-preset-use'); if (!button) return false; button.click(); return true; })()"
+  );
+  await waitFor(
+    cdp,
+    "Boolean(/Preset loaded: Browser preset/i.test(document.getElementById('field-preset-note').textContent || '') && /Packet ready/i.test(document.getElementById('field-packet-note').textContent || '') && document.getElementById('field-packet-title').value === '' && Array.from(document.querySelectorAll('#field-packet-options input[type=\"checkbox\"]')).length > 0 && Array.from(document.querySelectorAll('#field-packet-options input[type=\"checkbox\"]')).every((input) => input.checked))",
+    "the loaded field packet preset",
+    timeoutMs
+  );
+  await evaluate(
+    cdp,
+    "(() => { window.confirm = () => true; const button = document.getElementById('field-preset-delete'); if (!button) return false; button.click(); return true; })()"
+  );
+  await waitFor(
+    cdp,
+    "Boolean(/Preset deleted: Browser preset/i.test(document.getElementById('field-preset-note').textContent || '') && document.getElementById('field-preset-select').value === '')",
+    "the deleted field packet preset",
+    timeoutMs
+  );
   const freshnessLine = await evaluate(
     cdp,
     "(document.getElementById('field-freshness') ? document.getElementById('field-freshness').textContent : '')"

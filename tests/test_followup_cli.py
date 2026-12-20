@@ -74,6 +74,11 @@ class FollowupCliParserTests(unittest.TestCase):
         self.assertEqual(args.model, ["one.gguf"])
         self.assertEqual(args.library, ["notes/a.md", "guides"])
         self.assertEqual(args.version, "field-1")
+        self.assertFalse(args.allow_locked)
+        args = cli.build_parser().parse_args(
+            ["field-pack", "install", "out.zip", "--allow-locked"]
+        )
+        self.assertTrue(args.allow_locked)
 
     def test_command_backup_has_no_passphrase_argument(self):
         parser = cli.build_parser()
@@ -100,6 +105,11 @@ class FollowupCliParserTests(unittest.TestCase):
         )
         self.assertEqual(args.action, "create")
         self.assertEqual(args.passphrase_file, "p.txt")
+        self.assertFalse(args.allow_locked)
+        args = parser.parse_args(
+            ["command-backup", "restore", "backup.ogcb", "--yes", "--allow-locked"]
+        )
+        self.assertTrue(args.allow_locked)
 
     def test_library_manual_actions_and_flags(self):
         args = cli.build_parser().parse_args(
@@ -356,6 +366,101 @@ class FieldPackCliTests(unittest.TestCase):
         self.assertTrue(json.loads(out)["dry_run"])
         self.assertFalse((target_app / "models").exists())
 
+    def test_build_and_install_refuse_locked_workspace_unless_allowed(self):
+        pack = self._build()
+        lock_path = self.workspace / ".offgrid" / "command-center" / "private-lock.json"
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        lock_path.write_text(json.dumps({"enabled": True, "locked": True}), encoding="utf-8")
+        out_pack = self.usb / "locked-build.zip"
+        code, out, _err = _run(
+            [
+                "field-pack",
+                "build",
+                str(out_pack),
+                "--source",
+                str(self.app),
+                "--workspace",
+                str(self.workspace),
+                "--no-models",
+                "--json",
+            ]
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("locked", json.loads(out)["error"].lower())
+        self.assertIn("--allow-locked", json.loads(out)["error"])
+        self.assertFalse(out_pack.exists())
+        code, out, err = _run(
+            [
+                "field-pack",
+                "build",
+                str(out_pack),
+                "--source",
+                str(self.app),
+                "--workspace",
+                str(self.workspace),
+                "--no-models",
+                "--allow-locked",
+                "--json",
+            ]
+        )
+        self.assertEqual(code, 0, err)
+        self.assertTrue(out_pack.is_file())
+
+        target_app = self.root / "locked-target-app"
+        target_app.mkdir()
+        (target_app / "runtime" / "llama").mkdir(parents=True)
+        (target_app / "models").mkdir()
+        target_lock = target_app / ".offgrid" / "command-center" / "private-lock.json"
+        target_lock.parent.mkdir(parents=True)
+        target_lock.write_text(json.dumps({"enabled": True, "locked": True}), encoding="utf-8")
+        code, out, _err = _run(
+            [
+                "field-pack",
+                "install",
+                str(self.pack),
+                "--app",
+                str(target_app),
+                "--workspace",
+                str(target_app),
+                "--yes",
+                "--json",
+            ]
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("locked", json.loads(out)["error"].lower())
+        self.assertFalse((target_app / "models" / "tiny.gguf").exists())
+        code, out, err = _run(
+            [
+                "field-pack",
+                "install",
+                str(self.pack),
+                "--app",
+                str(target_app),
+                "--workspace",
+                str(target_app),
+                "--dry-run",
+                "--json",
+            ]
+        )
+        self.assertEqual(code, 0, err)
+        self.assertTrue(json.loads(out)["dry_run"])
+        code, out, err = _run(
+            [
+                "field-pack",
+                "install",
+                str(self.pack),
+                "--app",
+                str(target_app),
+                "--workspace",
+                str(target_app),
+                "--yes",
+                "--allow-locked",
+                "--json",
+            ]
+        )
+        self.assertEqual(code, 0, err)
+        self.assertTrue((target_app / "models" / "tiny.gguf").exists())
+
     def test_verify_missing_pack_reports_json_error(self):
         code, out, _err = _run(
             ["field-pack", "verify", str(self.root / "missing.zip"), "--json"]
@@ -424,6 +529,92 @@ class CommandBackupCliTests(unittest.TestCase):
         self.assertEqual(metadata["sections"]["library"], 1)
         self.assertNotIn(self.passphrase, out + err)
         self.assertNotIn(self.passphrase.encode("utf-8"), self.backup.read_bytes())
+
+    def test_create_and_restore_refuse_locked_workspace_unless_allowed(self):
+        code, out, err = _run(
+            [
+                "command-backup",
+                "create",
+                str(self.backup),
+                "--workspace",
+                str(self.workspace),
+                "--passphrase-file",
+                str(self.passfile),
+                "--json",
+            ]
+        )
+        self.assertEqual(code, 0, err)
+        lock_path = self.workspace / ".offgrid" / "command-center" / "private-lock.json"
+        lock_path.write_text(json.dumps({"enabled": True, "locked": True}), encoding="utf-8")
+        blocked_backup = self.root / "blocked.ogcb"
+        code, out, _err = _run(
+            [
+                "command-backup",
+                "create",
+                str(blocked_backup),
+                "--workspace",
+                str(self.workspace),
+                "--passphrase-file",
+                str(self.passfile),
+                "--json",
+            ]
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("locked", json.loads(out)["error"].lower())
+        self.assertIn("--allow-locked", json.loads(out)["error"])
+        self.assertFalse(blocked_backup.exists())
+        code, out, err = _run(
+            [
+                "command-backup",
+                "create",
+                str(blocked_backup),
+                "--workspace",
+                str(self.workspace),
+                "--passphrase-file",
+                str(self.passfile),
+                "--allow-locked",
+                "--json",
+            ]
+        )
+        self.assertEqual(code, 0, err)
+        self.assertTrue(blocked_backup.is_file())
+
+        target = self.root / "locked-restore-target"
+        target_lock = target / ".offgrid" / "command-center" / "private-lock.json"
+        target_lock.parent.mkdir(parents=True)
+        target_lock.write_text(json.dumps({"enabled": True, "locked": True}), encoding="utf-8")
+        code, out, _err = _run(
+            [
+                "command-backup",
+                "restore",
+                str(self.backup),
+                "--workspace",
+                str(target),
+                "--passphrase-file",
+                str(self.passfile),
+                "--yes",
+                "--json",
+            ]
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("locked", json.loads(out)["error"].lower())
+        self.assertFalse((target / "offgrid-library" / "notes" / "water.md").exists())
+        code, out, err = _run(
+            [
+                "command-backup",
+                "restore",
+                str(self.backup),
+                "--workspace",
+                str(target),
+                "--passphrase-file",
+                str(self.passfile),
+                "--yes",
+                "--allow-locked",
+                "--json",
+            ]
+        )
+        self.assertEqual(code, 0, err)
+        self.assertTrue((target / "offgrid-library" / "notes" / "water.md").is_file())
 
     def test_preview_passes_replace_and_shows_conflicts(self):
         plan = {

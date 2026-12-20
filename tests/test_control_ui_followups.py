@@ -124,6 +124,13 @@ class ControlUiFollowupTests(unittest.TestCase):
             'id="lock-overlay"',
             'id="lock-unlock-form"',
             'id="lock-unlock-password"',
+            'id="field-preset-select"',
+            'id="field-preset-name"',
+            'id="field-preset-use"',
+            'id="field-preset-save"',
+            'id="field-preset-delete"',
+            'id="field-preset-note"',
+            'id="field-preset-error"',
         )
         for marker in markers:
             with self.subTest(marker=marker):
@@ -159,6 +166,9 @@ class ControlUiFollowupTests(unittest.TestCase):
             "/api/field-mode/speech",
             "/api/field-mode/voice",
             "/api/field-mode/kit",
+            "/api/field-mode/presets",
+            "/api/field-mode/presets/save",
+            "/api/field-mode/presets/delete",
             "/api/model/chat/stream",
             "/api/model/health",
             "/api/model/repair",
@@ -174,6 +184,19 @@ class ControlUiFollowupTests(unittest.TestCase):
         for endpoint in endpoints:
             with self.subTest(endpoint=endpoint):
                 self.assertIn(endpoint, self.script)
+
+    def test_search_and_field_packet_presets_are_wired(self) -> None:
+        for marker in (
+            "loadFieldPresets",
+            "saveFieldPreset",
+            "useFieldPreset",
+            "deleteFieldPreset",
+            "applyFieldPresetSelection",
+            "data.public_only",
+            "search-locked-note",
+        ):
+            with self.subTest(marker=marker):
+                self.assertIn(marker, self.script)
 
     def test_learning_supports_projects_teach_back_tasks_and_sources(self) -> None:
         for marker in (

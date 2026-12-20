@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import json
 import os
 import secrets
 import tempfile
@@ -22,7 +21,13 @@ from typing import Any, Callable, Dict, List, Optional
 
 from .command_backup import BackupError, decrypt_bytes, encrypt_bytes
 from .path_safety import is_link_like
-from .private import ensure_private_dir, harden_file, write_private_text
+from .private import ensure_private_dir, harden_file
+from .private_state import (
+    iso_stamp,
+    read_private_json,
+    safe_state_path,
+    write_private_json,
+)
 
 LOCK_FILENAME = "private-lock.json"
 LOCK_MAGIC = b"OFFGRID-LOCK-1\n"
@@ -41,7 +46,37 @@ PROTECTED_STATE_FILES = (
     "note-undo.json",
     "trash.json",
     "backup_meta.json",
+    "backup-schedule.json",
+    "field-packet-presets.json",
 )
+
+
+def workspace_is_locked(root: Any) -> bool:
+    """Read the saved workspace lock state without changing any files.
+
+    CLI tools use this read-only check. It never creates a lock file and it
+    never marks an unlocked session as locked. A malformed, unreadable, or
+    linked lock state is treated as locked so a broken lock file fails closed.
+    """
+    base = Path(root).expanduser()
+    lock_path = base / ".offgrid" / "command-center" / LOCK_FILENAME
+    if not safe_state_path(base, lock_path):
+        return True
+    if not lock_path.exists():
+        return False
+    if not lock_path.is_file():
+        return True
+    raw = read_private_json(base, lock_path)
+    if not isinstance(raw, dict):
+        return True
+    enabled = raw.get("enabled")
+    locked = raw.get("locked")
+    if locked is False and enabled in (True, False):
+        return False
+    if enabled is True and locked is True:
+        return True
+    # Any other combination is inconsistent or malformed; refuse to write.
+    return True
 
 
 class LockError(ValueError):
@@ -95,68 +130,73 @@ class PrivateLock:
         return time.time()
 
     def _timestamp(self) -> str:
-        try:
-            from datetime import datetime, timezone
+        return iso_stamp(self._now())
 
-            return datetime.fromtimestamp(self._now(), timezone.utc).strftime(
-                "%Y-%m-%dT%H:%M:%SZ"
-            )
-        except Exception:  # noqa: BLE001
-            return ""
-
-    def _safe_state_path(self) -> bool:
-        for guard in (self.root / ".offgrid", self.path.parent):
-            try:
-                if is_link_like(guard) or (guard.exists() and not guard.is_dir()):
-                    return False
-            except OSError:
-                return False
-        try:
-            if is_link_like(self.path) or self.path.is_dir():
-                return False
-        except OSError:
-            return False
-        return True
+    @staticmethod
+    def _malformed_config(updated_at: Any = "") -> Dict[str, Any]:
+        """Return a fail-closed lock state for a malformed lock file."""
+        return {
+            "version": 1,
+            "enabled": True,
+            "locked": True,
+            "salt": "",
+            "verifier": "",
+            "iterations": PBKDF2_ITERATIONS,
+            "idle_minutes": DEFAULT_IDLE_MINUTES,
+            "lock_on_close": True,
+            "updated_at": str(updated_at or "")[:40],
+        }
 
     def _read_config(self) -> Dict[str, Any]:
-        if not self._safe_state_path():
+        if not safe_state_path(self.root, self.path):
+            return self._malformed_config()
+        if not self.path.exists():
             return {}
-        try:
-            if not self.path.is_file():
-                return {}
-            raw = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, ValueError, UnicodeError):
-            return {}
+        if not self.path.is_file():
+            return self._malformed_config()
+        raw = read_private_json(self.root, self.path)
         if not isinstance(raw, dict):
-            return {}
+            return self._malformed_config()
+        enabled = raw.get("enabled")
+        locked = raw.get("locked")
+        if not isinstance(enabled, bool) or not isinstance(locked, bool):
+            # A malformed lock file must not fail open. Keep the state locked
+            # until the user repairs or replaces the file.
+            return self._malformed_config(raw.get("updated_at"))
         idle = raw.get("idle_minutes", DEFAULT_IDLE_MINUTES)
         if isinstance(idle, bool) or not isinstance(idle, int):
             idle = DEFAULT_IDLE_MINUTES
+        iterations = raw.get("iterations", PBKDF2_ITERATIONS)
+        if (
+            isinstance(iterations, bool)
+            or not isinstance(iterations, int)
+            or iterations < 1
+            or iterations > 10_000_000
+        ):
+            iterations = PBKDF2_ITERATIONS
         return {
             "version": 1,
-            "enabled": bool(raw.get("enabled")),
-            "locked": bool(raw.get("locked")),
+            "enabled": enabled,
+            "locked": locked,
             "salt": str(raw.get("salt") or ""),
             "verifier": str(raw.get("verifier") or ""),
-            "iterations": int(raw.get("iterations") or PBKDF2_ITERATIONS),
+            "iterations": iterations,
             "idle_minutes": max(1, min(MAX_IDLE_MINUTES, idle)),
             "lock_on_close": bool(raw.get("lock_on_close", True)),
             "updated_at": str(raw.get("updated_at") or "")[:40],
         }
 
     def _write_config(self, config: Mapping[str, Any]) -> None:
-        if not self._safe_state_path():
-            raise LockError("the private lock file must be a regular local file")
-        try:
-            ensure_private_dir(self.path.parent)
-            payload = dict(config)
-            payload["version"] = 1
-            write_private_text(
-                self.path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
-            )
-            harden_file(self.path)
-        except OSError as exc:
-            raise LockError(f"the private lock could not be saved: {exc}") from None
+        payload = dict(config)
+        payload["version"] = 1
+        write_private_json(
+            self.root,
+            self.path,
+            payload,
+            error_cls=LockError,
+            invalid_message="the private lock file must be a regular local file",
+            failure_prefix="the private lock could not be saved",
+        )
 
     @staticmethod
     def _hash(password: str, salt: bytes, iterations: int) -> bytes:
@@ -171,7 +211,7 @@ class PrivateLock:
             salt = bytes.fromhex(str(config.get("salt") or ""))
             expected = bytes.fromhex(str(config.get("verifier") or ""))
             iterations = int(config.get("iterations") or PBKDF2_ITERATIONS)
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, OverflowError):
             return False
         if not salt or not expected:
             return False
@@ -414,10 +454,15 @@ class PrivateLock:
                 if not isinstance(password, str) or not self._verify(config, password):
                     raise LockError("enter your lock password to lock private notes and chats")
                 secret = password
-            self._encrypt_files(secret)
+            # Write the locked marker first so a concurrent CLI tool refuses
+            # to read or overwrite files while encryption is in progress.
             config["locked"] = True
             config["updated_at"] = self._timestamp()
             self._write_config(config)
+            # If encryption fails, keep the locked marker. _encrypt_files tries
+            # to roll back, and a later unlock can repair any file that was
+            # already sealed instead of exposing private files as unlocked.
+            self._encrypt_files(secret)
             self._passphrase = None
             self._session_locked = False
             if self._on_lock is not None:
@@ -455,4 +500,5 @@ __all__ = [
     "NO_RECOVERY_WARNING",
     "PrivateLock",
     "PROTECTED_STATE_FILES",
+    "workspace_is_locked",
 ]

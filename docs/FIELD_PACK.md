@@ -146,6 +146,15 @@ When the target workspace is given, library files go to
 anything inside `.offgrid` are refused. Only files named in the pack are
 written; other files in the library folder stay as they are.
 
+### Locked workspace guard
+
+If the workspace's Command Center private lock is locked, `offgrid field-pack
+build` and `offgrid field-pack install` stop with a clear error before reading
+or writing private files. This check reads `private-lock.json` only and never
+marks an unlocked session as locked. Unlock the workspace in Command Center
+first. If you really need to build or install while files are encrypted, add
+`--allow-locked`; `--dry-run` remains read-only and does not need the flag.
+
 ## Limits
 
 - A pack is not signed by the OffGrid release key. Its manifest proves the

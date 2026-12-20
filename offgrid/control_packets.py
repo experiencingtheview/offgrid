@@ -140,6 +140,82 @@ def _clean_multiline(value: Any, limit: int = MAX_TEXT_PER_ITEM) -> str:
     return "\n".join(lines).strip()
 
 
+def _normalize_packet_title(
+    raw_title: Any, *, default_title: Optional[str]
+) -> str:
+    """Validate and clean a packet title in one place.
+
+    ``default_title=None`` means the caller allows an empty title (saved
+    presets use the default packet title when loaded).
+    """
+    if raw_title is None:
+        return default_title if default_title is not None else ""
+    if not isinstance(raw_title, str):
+        raise PacketError("title must be text")
+    stripped = raw_title.strip()
+    if not stripped:
+        if default_title is None:
+            return ""
+        raise PacketError("title must contain text")
+    if len(stripped) > MAX_TITLE_CHARS:
+        raise PacketError(
+            f"title is too long (maximum {MAX_TITLE_CHARS} characters)"
+        )
+    title = _clean_title(raw_title, "title", MAX_TITLE_CHARS, default_title or "")
+    if not title:
+        if default_title is None:
+            return ""
+        raise PacketError("title must contain text")
+    return title
+
+
+def normalize_packet_selection(body: Any) -> Dict[str, Any]:
+    """Validate explicit packet choices without reading local files."""
+    if not isinstance(body, Mapping):
+        raise PacketError("packet selection must be an object")
+    unknown = sorted(set(body) - _ALLOWED_KEYS)
+    if unknown:
+        raise PacketError(
+            "unknown packet selection field: " + ", ".join(str(item) for item in unknown)
+        )
+    cards = _clean_id_list(body.get("cards", []), "cards", MAX_CARDS)
+    checklists = _clean_id_list(body.get("checklists", []), "checklists", MAX_CHECKLISTS)
+    note_paths = _clean_id_list(body.get("note_paths", []), "note_paths", MAX_NOTES)
+    manual_ids = _clean_id_list(body.get("manual_ids", []), "manual_ids", MAX_MANUALS)
+    manual_lines = body.get("manual_lines", DEFAULT_MANUAL_LINES)
+    if isinstance(manual_lines, bool) or not isinstance(manual_lines, int):
+        raise PacketError("manual_lines must be a whole number")
+    if manual_lines < 1 or manual_lines > MAX_MANUAL_LINES:
+        raise PacketError(
+            f"manual_lines must be between 1 and {MAX_MANUAL_LINES}"
+        )
+    title = _normalize_packet_title(body.get("title", ""), default_title=None)
+    if not any((cards, checklists, note_paths, manual_ids)):
+        raise PacketError("choose at least one card, checklist, note or manual")
+    return {
+        "title": title,
+        "cards": cards,
+        "checklists": checklists,
+        "note_paths": note_paths,
+        "manual_ids": manual_ids,
+        "manual_lines": manual_lines,
+    }
+
+
+def validate_packet_selection(app: Any, body: Any) -> Dict[str, Any]:
+    """Validate choices and check that every referenced local item exists."""
+    selection = normalize_packet_selection(body)
+    cards = _collect_cards(app, selection["cards"])
+    checklists = _collect_checklists(app, selection["checklists"])
+    notes = _collect_notes(app, selection["note_paths"])
+    manuals = _collect_manuals(
+        app, selection["manual_ids"], selection["manual_lines"]
+    )
+    if not (cards or checklists or notes or manuals):
+        raise PacketError("choose at least one card, checklist, note or manual")
+    return selection
+
+
 def _generated_at(clock: Optional[Callable[[], float]]) -> str:
     try:
         seconds = float(clock()) if callable(clock) else time.time()
@@ -220,12 +296,36 @@ def _collect_checklists(app: Any, raw: Any) -> List[Dict[str, str]]:
     return sections
 
 
+def _ensure_private_unlocked(app: Any, label: str) -> None:
+    lock = getattr(app, "private_lock", None)
+    if lock is None:
+        return
+    checker = getattr(lock, "is_locked", None)
+    if not callable(checker):
+        raise PacketError(
+            "the private lock state could not be checked; unlock private notes and chats "
+            f"before adding {label} to a field packet"
+        )
+    try:
+        locked = bool(checker())
+    except Exception:  # noqa: BLE001 - a broken lock check must fail closed
+        raise PacketError(
+            "the private lock state could not be checked; unlock private notes and chats "
+            f"before adding {label} to a field packet"
+        ) from None
+    if locked:
+        raise PacketError(
+            f"unlock private notes and chats before adding {label} to a field packet"
+        )
+
+
 def _collect_notes(app: Any, raw: Any) -> List[Dict[str, str]]:
     paths = _clean_id_list(raw, "note_paths", MAX_NOTES)
     library = getattr(app, "library", None)
     reader = getattr(library, "read_note", None)
     if not paths:
         return []
+    _ensure_private_unlocked(app, "notes")
     if not callable(reader):
         raise PacketError("saved notes are not available on this local service")
     sections: List[Dict[str, str]] = []
@@ -257,6 +357,7 @@ def _collect_manuals(app: Any, raw: Any, manual_lines: int) -> List[Dict[str, st
     reader = getattr(library, "read_manual", None)
     if not ids:
         return []
+    _ensure_private_unlocked(app, "manuals")
     if not callable(reader):
         raise PacketError("imported manuals are not available on this local service")
     sections: List[Dict[str, str]] = []
@@ -517,21 +618,9 @@ def build_field_packet(
     if unknown:
         raise PacketError("unknown field packet field: " + ", ".join(str(item) for item in unknown))
 
-    raw_title = body.get("title")
-    if raw_title is None:
-        title = DEFAULT_TITLE
-    else:
-        if not isinstance(raw_title, str):
-            raise PacketError("title must be text")
-        if not raw_title.strip():
-            raise PacketError("title must contain text")
-        if len(raw_title.strip()) > MAX_TITLE_CHARS:
-            raise PacketError(
-                f"title is too long (maximum {MAX_TITLE_CHARS} characters)"
-            )
-        title = _clean_title(raw_title, "title", MAX_TITLE_CHARS, DEFAULT_TITLE)
-        if not title:
-            raise PacketError("title must contain text")
+    title = _normalize_packet_title(
+        body.get("title"), default_title=DEFAULT_TITLE
+    )
 
     raw_lines = body.get("manual_lines", DEFAULT_MANUAL_LINES)
     if isinstance(raw_lines, bool) or not isinstance(raw_lines, int):

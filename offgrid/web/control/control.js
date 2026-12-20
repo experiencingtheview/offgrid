@@ -99,6 +99,7 @@
     fieldLargeText: false,
     fieldPacket: null,
     fieldPacketLibrary: null,
+    fieldPacketPresets: null,
     chatAbort: null,
     chatRequestId: "",
     chatMemory: null,

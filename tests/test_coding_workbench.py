@@ -523,6 +523,30 @@ class PathSafetyTests(WorkbenchTestCase):
         )
 
 
+    def test_workbench_excludes_default_and_custom_library_paths(self):
+        default_note = self.root / "offgrid-library" / "notes" / "private.md"
+        default_note.parent.mkdir(parents=True)
+        default_note.write_text("PRIVATE NOTE", encoding="utf-8")
+        custom_note = self.root / "docs" / "library" / "notes" / "private.md"
+        custom_note.parent.mkdir(parents=True)
+        custom_note.write_text("CUSTOM NOTE", encoding="utf-8")
+        default_wb = self.workbench()
+        custom_wb = CodingWorkbench(self.root, library_dir="docs/library")
+        self.assertNotIn("offgrid-library/notes/private.md", default_wb._allowed_files())
+        self.assertNotIn("docs/library/notes/private.md", custom_wb._allowed_files())
+        for workbench, path in (
+            (default_wb, "offgrid-library/notes/private.md"),
+            (default_wb, "OFFGRID-LIBRARY/notes/private.md"),
+            (custom_wb, "docs/library/notes/private.md"),
+            (custom_wb, "DOCS/Library/notes/private.md"),
+        ):
+            with self.subTest(path=path):
+                with self.assertRaises(CodingWorkbenchError):
+                    workbench.propose("read the private note", target=path)
+        self.assertEqual(default_note.read_text(encoding="utf-8"), "PRIVATE NOTE")
+        self.assertEqual(custom_note.read_text(encoding="utf-8"), "CUSTOM NOTE")
+
+
 class HintAndCheckTests(WorkbenchTestCase):
     def test_hint_only_returns_guidance_and_never_writes(self):
         provider = FakeProvider(["Start by reading the function and its test."])

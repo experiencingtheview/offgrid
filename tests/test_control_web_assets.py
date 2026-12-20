@@ -558,6 +558,9 @@ class ChatHomeAndGameAssetTests(unittest.TestCase):
             'id="library-manual-batch-form"',
             'id="model-housekeeping"',
             'id="backup-reminder"',
+            'id="field-preset-select"',
+            'id="field-preset-save"',
+            'id="field-preset-use"',
         ):
             self.assertIn(marker, self.index)
         for endpoint in (

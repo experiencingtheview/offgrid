@@ -27,9 +27,12 @@
 
   const renderLockStatus = (data) => {
     const info = data && typeof data === "object" ? data : {};
-    state.lock = info;
+    const previous = state.lock && typeof state.lock === "object" ? state.lock : null;
     const enabled = Boolean(info.enabled);
     const locked = Boolean(info.locked);
+    const changed = Boolean(previous) && (Boolean(previous.enabled) !== enabled || Boolean(previous.locked) !== locked);
+    state.lock = info;
+    if (changed && typeof resetFieldPacketCaches === "function") resetFieldPacketCaches();
     let line = "Private notes and chat lock is off.";
     if (enabled && locked) line = "Private notes and chats are locked. Unlock with your password.";
     else if (enabled) line = "Private lock is on. It locks after " + String(info.idle_minutes || 15) + " idle minute(s)" + (info.lock_on_close ? " and when this page closes." : ".");

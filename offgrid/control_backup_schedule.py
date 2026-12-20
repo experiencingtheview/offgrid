@@ -8,7 +8,6 @@ from the page.  Rotation only removes older files that match the schedule's own
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import time
@@ -17,7 +16,8 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .path_safety import is_link_like
-from .private import ensure_private_dir, harden_file, write_private_text
+from .private import ensure_private_dir
+from .private_state import iso_stamp, read_private_json, write_private_json
 
 SCHEDULE_FILENAME = "backup-schedule.json"
 DEFAULT_INTERVAL_DAYS = 7
@@ -48,10 +48,7 @@ def _parse_iso(value: Any) -> Optional[float]:
 
 
 def _iso(seconds: float) -> str:
-    try:
-        return datetime.fromtimestamp(seconds, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    except (OverflowError, OSError, ValueError):
-        return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return iso_stamp(seconds)
 
 
 def _bounded_int(value: Any, label: str, minimum: int, maximum: int) -> int:
@@ -79,29 +76,8 @@ class BackupSchedule:
             pass
         return time.time()
 
-    def _safe_state_path(self) -> bool:
-        for guard in (self.root / ".offgrid", self.path.parent):
-            try:
-                if is_link_like(guard) or (guard.exists() and not guard.is_dir()):
-                    return False
-            except OSError:
-                return False
-        try:
-            if is_link_like(self.path) or self.path.is_dir():
-                return False
-        except OSError:
-            return False
-        return True
-
     def _read(self) -> Dict[str, Any]:
-        if not self._safe_state_path():
-            return {}
-        try:
-            if not self.path.is_file():
-                return {}
-            raw = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, ValueError, UnicodeError):
-            return {}
+        raw = read_private_json(self.root, self.path)
         if not isinstance(raw, dict):
             return {}
         folder = str(raw.get("folder") or "").strip()[:1000]
@@ -122,26 +98,24 @@ class BackupSchedule:
         }
 
     def _write(self, config: Dict[str, Any]) -> None:
-        if not self._safe_state_path():
-            raise ScheduleError("the backup schedule file must be a regular local file")
-        try:
-            ensure_private_dir(self.path.parent)
-            payload = {
-                "version": 1,
-                "enabled": bool(config.get("enabled")),
-                "folder": str(config.get("folder") or "")[:1000],
-                "interval_days": int(config.get("interval_days") or DEFAULT_INTERVAL_DAYS),
-                "keep_last": int(config.get("keep_last") or DEFAULT_KEEP_LAST),
-                "last_backup_at": str(config.get("last_backup_at") or "")[:40],
-                "last_backup_path": str(config.get("last_backup_path") or "")[:1000],
-                "updated_at": str(config.get("updated_at") or "")[:40],
-            }
-            write_private_text(
-                self.path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
-            )
-            harden_file(self.path)
-        except OSError as exc:
-            raise ScheduleError(f"the backup schedule could not be saved: {exc}") from None
+        payload = {
+            "version": 1,
+            "enabled": bool(config.get("enabled")),
+            "folder": str(config.get("folder") or "")[:1000],
+            "interval_days": int(config.get("interval_days") or DEFAULT_INTERVAL_DAYS),
+            "keep_last": int(config.get("keep_last") or DEFAULT_KEEP_LAST),
+            "last_backup_at": str(config.get("last_backup_at") or "")[:40],
+            "last_backup_path": str(config.get("last_backup_path") or "")[:1000],
+            "updated_at": str(config.get("updated_at") or "")[:40],
+        }
+        write_private_json(
+            self.root,
+            self.path,
+            payload,
+            error_cls=ScheduleError,
+            invalid_message="the backup schedule file must be a regular local file",
+            failure_prefix="the backup schedule could not be saved",
+        )
 
     def _folder(self, raw: Any) -> Path:
         if not isinstance(raw, str) or not raw.strip():

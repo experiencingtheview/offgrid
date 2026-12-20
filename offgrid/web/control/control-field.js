@@ -425,6 +425,37 @@
     return found;
   };
 
+  const collectFieldPacketSelection = () => {
+    const cardsBox = byId("field-packet-options");
+    const libraryBox = byId("field-packet-library-options");
+    const inputs = packetInputs(cardsBox).concat(packetInputs(libraryBox));
+    const cards = [];
+    const checklists = [];
+    const notePaths = [];
+    const manualIds = [];
+    inputs.forEach((input) => {
+      if (!input.checked) return;
+      const kind = String(input.dataset && input.dataset.packetKind || "");
+      const id = String(input.dataset && input.dataset.packetId || "");
+      if (!id) return;
+      if (kind === "card") cards.push(id);
+      else if (kind === "checklist") checklists.push(id);
+      else if (kind === "note") notePaths.push(id);
+      else if (kind === "manual") manualIds.push(id);
+    });
+    const linesNode = byId("field-packet-manual-lines");
+    const rawLines = linesNode ? String(linesNode.value === undefined || linesNode.value === null ? "" : linesNode.value).trim() : "";
+    const manualLinesValue = rawLines === "" ? 25 : Number(rawLines);
+    const manualLines = Number.isFinite(manualLinesValue) ? Math.max(1, Math.min(80, Math.round(manualLinesValue))) : 25;
+    const titleNode = byId("field-packet-title");
+    const title = titleNode ? String(titleNode.value || "").trim() : "";
+    return { cards, checklists, note_paths: notePaths, manual_ids: manualIds, manual_lines: manualLines, title };
+  };
+
+  const hasFieldPacketSelection = (selection) => Boolean(
+    selection && ((selection.cards && selection.cards.length) || (selection.checklists && selection.checklists.length) || (selection.note_paths && selection.note_paths.length) || (selection.manual_ids && selection.manual_ids.length))
+  );
+
   const renderFieldPacketOptions = (info, library) => {
     const cardsBox = byId("field-packet-options");
     const libraryBox = byId("field-packet-library-options");
@@ -474,8 +505,237 @@
       renderFieldPacketOptions(state.fieldMode || {}, state.fieldPacketLibrary);
       setError("field-packet-error", "");
       setText("field-packet-note", "Choose items, then build the packet.");
+      return true;
     } catch (error) {
+      state.fieldPacketLibrary = null;
+      const libraryBox = byId("field-packet-library-options");
+      if (libraryBox) {
+        clearNode(libraryBox);
+        libraryBox.appendChild(make("p", { className: "empty-note", text: "Saved notes and manuals could not load." }));
+      }
       setError("field-packet-error", friendlyApiError(error, "Saved notes and manuals could not load."));
+      return false;
+    }
+  };
+
+  const renderFieldPresetOptions = (presets) => {
+    const select = byId("field-preset-select");
+    if (!select) return;
+    const current = String(select.value || "");
+    const list = Array.isArray(presets) ? presets : [];
+    clearNode(select);
+    select.appendChild(make("option", { value: "", text: list.length ? "Choose a saved preset" : "No saved presets" }));
+    list.forEach((preset) => {
+      if (!preset || typeof preset !== "object") return;
+      const id = String(preset.id || "");
+      if (!id) return;
+      const privateTag = preset.private_items ? " (notes or manuals)" : "";
+      select.appendChild(make("option", { value: id, text: String(preset.name || id) + privateTag }));
+    });
+    if (current && list.some((preset) => preset && String(preset.id) === current)) select.value = current;
+    else select.value = "";
+    const removeButton = byId("field-preset-delete");
+    if (removeButton) removeButton.disabled = !list.length;
+  };
+
+  const loadFieldPresets = async () => {
+    try {
+      const data = await request("/api/field-mode/presets", { timeout: 30000 });
+      const presets = data && Array.isArray(data.presets) ? data.presets : [];
+      state.fieldPacketPresets = presets;
+      renderFieldPresetOptions(presets);
+      setError("field-preset-error", "");
+      if (!presets.length) setText("field-preset-note", "No saved presets yet. Choose items, then save them with a name.");
+    } catch (error) {
+      state.fieldPacketPresets = null;
+      renderFieldPresetOptions([]);
+      setError("field-preset-error", friendlyApiError(error, "Saved presets could not load."));
+    }
+  };
+
+  const resetFieldPacketCaches = () => {
+    state.fieldPacketLibrary = null;
+    state.fieldPacketPresets = null;
+    state.fieldPacket = null;
+    renderFieldPacketOptions(state.fieldMode || {}, null);
+    renderFieldPresetOptions([]);
+    renderFieldPacketPreview(null);
+    const printArea = byId("field-print-area");
+    if (printArea) clearNode(printArea);
+    const printBtn = byId("field-packet-print");
+    if (printBtn) printBtn.disabled = true;
+    const downloadBtn = byId("field-packet-download");
+    if (downloadBtn) downloadBtn.disabled = true;
+    const nameNode = byId("field-preset-name");
+    if (nameNode) nameNode.value = "";
+    setText("field-preset-note", "");
+    setError("field-preset-error", "");
+  };
+
+  const selectedFieldPreset = () => {
+    const select = byId("field-preset-select");
+    const id = String(select && select.value || "");
+    if (!id) return null;
+    const presets = Array.isArray(state.fieldPacketPresets) ? state.fieldPacketPresets : [];
+    return presets.find((preset) => preset && String(preset.id) === id) || null;
+  };
+
+  const unavailablePresetItems = (preset) => {
+    const inputs = packetInputs(byId("field-packet-options")).concat(packetInputs(byId("field-packet-library-options")));
+    const available = new Set();
+    inputs.forEach((input) => {
+      const kind = String(input.dataset && input.dataset.packetKind || "");
+      const id = String(input.dataset && input.dataset.packetId || "");
+      if (kind && id) available.add(kind + ":" + id);
+    });
+    const missing = new Set();
+    [
+      ["cards", "card", "card"],
+      ["checklists", "checklist", "checklist"],
+      ["note_paths", "note", "note"],
+      ["manual_ids", "manual", "manual"]
+    ].forEach(([key, kind, label]) => {
+      (Array.isArray(preset[key]) ? preset[key] : []).forEach((raw) => {
+        if (!available.has(kind + ":" + String(raw))) missing.add(label);
+      });
+    });
+    return Array.from(missing);
+  };
+
+  const applyFieldPresetSelection = (preset) => {
+    const cards = new Set((Array.isArray(preset.cards) ? preset.cards : []).map(String));
+    const checklists = new Set((Array.isArray(preset.checklists) ? preset.checklists : []).map(String));
+    const notes = new Set((Array.isArray(preset.note_paths) ? preset.note_paths : []).map(String));
+    const manuals = new Set((Array.isArray(preset.manual_ids) ? preset.manual_ids : []).map(String));
+    const inputs = packetInputs(byId("field-packet-options")).concat(packetInputs(byId("field-packet-library-options")));
+    inputs.forEach((input) => {
+      const kind = String(input.dataset && input.dataset.packetKind || "");
+      const id = String(input.dataset && input.dataset.packetId || "");
+      if (!id) return;
+      if (kind === "card") input.checked = cards.has(id);
+      else if (kind === "checklist") input.checked = checklists.has(id);
+      else if (kind === "note") input.checked = notes.has(id);
+      else if (kind === "manual") input.checked = manuals.has(id);
+    });
+    const titleNode = byId("field-packet-title");
+    if (titleNode) titleNode.value = String(preset.title || "");
+    const linesNode = byId("field-packet-manual-lines");
+    if (linesNode) linesNode.value = String(Number(preset.manual_lines) || 25);
+  };
+
+  const useFieldPreset = async () => {
+    setError("field-preset-error", "");
+    setText("field-preset-note", "");
+    const preset = selectedFieldPreset();
+    if (!preset) {
+      setError("field-preset-error", "Choose a saved preset first.");
+      return;
+    }
+    try {
+      const libraryBox = byId("field-packet-library-options");
+      const needsLibrary = (Array.isArray(preset.note_paths) && preset.note_paths.length) || (Array.isArray(preset.manual_ids) && preset.manual_ids.length);
+      if (needsLibrary && libraryBox && !state.fieldPacketLibrary) {
+        const loaded = await loadFieldPacketLibrary();
+        if (!loaded || !state.fieldPacketLibrary) {
+          setError("field-preset-error", "Saved notes and manuals could not load. Unlock or check the library, then use the preset again.");
+          return;
+        }
+      }
+      const missing = unavailablePresetItems(preset);
+      if (missing.length) {
+        setError("field-preset-error", "This preset needs items that are not available now: " + missing.join(", ") + ". Update the preset or restore the items.");
+        return;
+      }
+      applyFieldPresetSelection(preset);
+      setText("field-preset-note", "Preset loaded: " + String(preset.name || "saved preset") + ".");
+      await buildFieldPacket();
+    } catch (error) {
+      setError("field-preset-error", friendlyApiError(error, "The saved preset could not be used."));
+    }
+  };
+
+  const saveFieldPreset = async () => {
+    setError("field-preset-error", "");
+    setText("field-preset-note", "");
+    const nameNode = byId("field-preset-name");
+    const name = String(nameNode ? nameNode.value || "" : "").trim();
+    if (!name) {
+      setError("field-preset-error", "Enter a preset name first.");
+      return;
+    }
+    const libraryBox = byId("field-packet-library-options");
+    const libraryLoaded = libraryBox && !state.fieldPacketLibrary ? await loadFieldPacketLibrary() : true;
+    const selected = selectedFieldPreset();
+    if (selected) {
+      const missing = unavailablePresetItems(selected);
+      if (missing.length) {
+        if (!libraryLoaded) {
+          setError("field-preset-error", "Saved notes and manuals could not load. Unlock or check the library, then save the preset again.");
+        } else {
+          setError("field-preset-error", "This preset needs items that are not available now: " + missing.join(", ") + ". Update the preset or restore the items.");
+        }
+        return;
+      }
+    }
+    const selection = collectFieldPacketSelection();
+    if (!hasFieldPacketSelection(selection)) {
+      setError("field-preset-error", "Choose at least one card, checklist, note or manual before saving.");
+      return;
+    }
+    const body = {
+      name,
+      cards: selection.cards,
+      checklists: selection.checklists,
+      note_paths: selection.note_paths,
+      manual_ids: selection.manual_ids,
+      manual_lines: selection.manual_lines
+    };
+    if (selection.title) body.title = selection.title;
+    if (selected) body.id = String(selected.id || "");
+    const button = byId("field-preset-save");
+    setBusy(button, true, "Saving…", "Save current choices");
+    try {
+      const data = await request("/api/field-mode/presets/save", { method: "POST", body, timeout: 30000 });
+      const presets = data && Array.isArray(data.presets) ? data.presets : [];
+      state.fieldPacketPresets = presets;
+      renderFieldPresetOptions(presets);
+      const saved = data && data.preset && typeof data.preset === "object" ? data.preset : null;
+      const select = byId("field-preset-select");
+      if (saved && select) select.value = String(saved.id || "");
+      setText("field-preset-note", "Preset saved: " + String(saved && saved.name || name) + ".");
+    } catch (error) {
+      setText("field-preset-note", "");
+      setError("field-preset-error", friendlyApiError(error, "The saved preset could not be saved."));
+    } finally {
+      setBusy(button, false, "Saving…", "Save current choices");
+    }
+  };
+
+  const deleteFieldPreset = async () => {
+    setError("field-preset-error", "");
+    setText("field-preset-note", "");
+    const preset = selectedFieldPreset();
+    if (!preset) {
+      setError("field-preset-error", "Choose a saved preset first.");
+      return;
+    }
+    if (typeof window.confirm === "function" && !window.confirm("Delete saved field preset \"" + String(preset.name || "preset") + "\"?")) return;
+    const button = byId("field-preset-delete");
+    setBusy(button, true, "Deleting…", "Delete preset");
+    try {
+      const data = await request("/api/field-mode/presets/delete", { method: "POST", body: { id: String(preset.id || ""), confirm: true }, timeout: 30000 });
+      const presets = data && Array.isArray(data.presets) ? data.presets : [];
+      state.fieldPacketPresets = presets;
+      renderFieldPresetOptions(presets);
+      const nameNode = byId("field-preset-name");
+      if (nameNode) nameNode.value = "";
+      setText("field-preset-note", "Preset deleted: " + String(preset.name || "saved preset") + ".");
+    } catch (error) {
+      setText("field-preset-note", "");
+      setError("field-preset-error", friendlyApiError(error, "The saved preset could not be deleted."));
+    } finally {
+      setBusy(button, false, "Deleting…", "Delete preset");
+      if (button) button.disabled = !(Array.isArray(state.fieldPacketPresets) && state.fieldPacketPresets.length);
     }
   };
 
@@ -566,36 +826,19 @@
     const cardsBox = byId("field-packet-options");
     const libraryBox = byId("field-packet-library-options");
     if (libraryBox && !state.fieldPacketLibrary) await loadFieldPacketLibrary();
-    const inputs = packetInputs(cardsBox).concat(packetInputs(libraryBox));
-    const cards = [];
-    const checklists = [];
-    const notePaths = [];
-    const manualIds = [];
-    inputs.forEach((input) => {
-      if (!input.checked) return;
-      const kind = String(input.dataset && input.dataset.packetKind || "");
-      const id = String(input.dataset && input.dataset.packetId || "");
-      if (!id) return;
-      if (kind === "card") cards.push(id);
-      else if (kind === "checklist") checklists.push(id);
-      else if (kind === "note") notePaths.push(id);
-      else if (kind === "manual") manualIds.push(id);
-    });
-    if (!cards.length && !checklists.length && !notePaths.length && !manualIds.length) {
+    const selection = collectFieldPacketSelection();
+    if (!hasFieldPacketSelection(selection)) {
       setError("field-packet-error", "Choose at least one card, checklist, note or manual.");
       return;
     }
-    const manualLinesValue = Number(byId("field-packet-manual-lines") ? byId("field-packet-manual-lines").value : 25);
-    const manualLines = Number.isFinite(manualLinesValue) ? Math.max(1, Math.min(80, Math.round(manualLinesValue))) : 25;
-    const title = byId("field-packet-title") ? byId("field-packet-title").value.trim() : "";
     const body = {
-      cards,
-      checklists,
-      note_paths: notePaths,
-      manual_ids: manualIds,
-      manual_lines: manualLines
+      cards: selection.cards,
+      checklists: selection.checklists,
+      note_paths: selection.note_paths,
+      manual_ids: selection.manual_ids,
+      manual_lines: selection.manual_lines
     };
-    if (title) body.title = title;
+    if (selection.title) body.title = selection.title;
     const button = byId("field-packet-build");
     setBusy(button, true, "Building…", "Build packet");
     setText("field-packet-note", "Building the local packet…");
@@ -839,6 +1082,13 @@
     renderFieldPrintOptions(info);
     renderFieldPrintArea();
     renderFieldPacketOptions(info, state.fieldPacketLibrary || null);
+    const presetPanelNode = byId("field-packet-panel");
+    if (presetPanelNode && presetPanelNode.open) {
+      state.fieldPacketLibrary = null;
+      state.fieldPacketPresets = null;
+      loadFieldPacketLibrary();
+      loadFieldPresets();
+    }
     state.fieldPacket = null;
     renderFieldPacketPreview(null);
     const packetPrint = byId("field-packet-print");
@@ -1051,8 +1301,18 @@
     if (printBtn) printBtn.addEventListener("click", printSelectedField);
     const packetPanel = byId("field-packet-panel");
     if (packetPanel) packetPanel.addEventListener("toggle", () => {
-      if (!state.fieldPacketLibrary) loadFieldPacketLibrary();
+      if (packetPanel.open === false) return;
+      state.fieldPacketLibrary = null;
+      state.fieldPacketPresets = null;
+      loadFieldPacketLibrary();
+      loadFieldPresets();
     });
+    const presetUse = byId("field-preset-use");
+    if (presetUse) presetUse.addEventListener("click", useFieldPreset);
+    const presetSave = byId("field-preset-save");
+    if (presetSave) presetSave.addEventListener("click", saveFieldPreset);
+    const presetDelete = byId("field-preset-delete");
+    if (presetDelete) presetDelete.addEventListener("click", deleteFieldPreset);
     const kitBuild = byId("field-kit-build");
     if (kitBuild) kitBuild.addEventListener("click", buildFieldKit);
     const packetBuild = byId("field-packet-build");
