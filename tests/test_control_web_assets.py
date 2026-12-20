@@ -157,6 +157,7 @@ class ControlWebAssetTests(unittest.TestCase):
             "/api/security/actions/apply",
             "/api/security/actions/undo",
             "/api/security/safety-eval",
+            "/api/security/autofix",
             "/api/drones/telemetry/read",
             "/api/library/import",
             "/api/library/manuals/search",
@@ -342,6 +343,10 @@ class ControlWebAssetTests(unittest.TestCase):
             'id="security-actions"',
             'id="security-safety-result"',
             'id="security-undos"',
+            'id="security-ai-fix"',
+            'id="security-ai-fix-box"',
+            'id="security-ai-fix-note"',
+            'id="security-ai-fix-result"',
             'id="drone-telemetry-read-form"',
             'id="drone-telemetry-result"',
             'id="drone-preflight-inputs"',
@@ -561,6 +566,14 @@ class ChatHomeAndGameAssetTests(unittest.TestCase):
             'id="field-preset-select"',
             'id="field-preset-save"',
             'id="field-preset-use"',
+            'id="field-preset-summary"',
+            'id="field-packet-download-markdown"',
+            'id="field-packet-download-text"',
+            'id="field-review-date"',
+            'id="field-review-save"',
+            'id="field-review-note"',
+            'id="lock-history"',
+            'id="lock-overlay-meta"',
         ):
             self.assertIn(marker, self.index)
         for endpoint in (

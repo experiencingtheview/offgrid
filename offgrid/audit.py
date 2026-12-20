@@ -208,6 +208,58 @@ def _read_text(path: Path) -> str:
     return raw.decode("utf-8", errors="replace")
 
 
+REDACT_PLACEHOLDER = "REDACTED"
+
+
+def redact_text(text: str) -> Tuple[str, int, int]:
+    """Replace supported secret values in text, keeping line endings intact.
+
+    Return ``(new_text, replaced_count, skipped_count)``.  Lines with private
+    key headers are skipped because editing only the header would leave the key
+    body behind.  Every supported match on every other line is replaced.
+    """
+    if not isinstance(text, str) or not text:
+        return "", 0, 0
+    lines = text.splitlines(keepends=True)
+    replaced = 0
+    skipped = 0
+    for index, line in enumerate(lines):
+        if _line_ignored(line):
+            continue
+        if any(
+            rule.name == "private-key" and rule.pattern.search(line)
+            for rule in SECRET_RULES
+        ):
+            skipped += 1
+            continue
+        new_line = line
+        for rule in SECRET_RULES:
+            if rule.name == "private-key":
+                continue
+
+            def replace(match: re.Match, current: SecretRule = rule) -> str:
+                nonlocal replaced
+                replaced += 1
+                whole = match.group(0)
+                if current.name == "url-password":
+                    return whole.split("://", 1)[0] + "://"
+                if current.group:
+                    try:
+                        start, end = match.span(current.group)
+                    except (IndexError, ValueError):
+                        return REDACT_PLACEHOLDER
+                    base = match.start(0)
+                    left = max(0, start - base)
+                    right = max(left, end - base)
+                    return whole[:left] + REDACT_PLACEHOLDER + whole[right:]
+                return REDACT_PLACEHOLDER
+
+            new_line = rule.pattern.sub(replace, new_line)
+        if new_line != line:
+            lines[index] = new_line
+    return "".join(lines), replaced, skipped
+
+
 def scan_text(rel_path: str, text: str) -> List[Finding]:
     """Secret scan for one file, with the ignore marker respected."""
     findings: List[Finding] = []

@@ -116,7 +116,9 @@ run the command while files are encrypted, add `--allow-locked`. The read-only
 
 1. On the old laptop, call `create_backup` with an output path on a USB stick.
 2. Copy the file to the new laptop. Keep the passphrase separate.
-3. Call `inspect_backup` to verify the file and passphrase.
+3. Call `inspect_backup` to verify the file and passphrase. Scheduled backups
+   from the Command Center run the same verification check before they update
+   the schedule or rotate old files; a failed new backup is removed.
 4. Call `preview_restore` to list files and any conflicts. Nothing is written.
 5. Call `restore_backup` with the new workspace path.
 6. Start the Command Center or Studio and check the restored state.

@@ -62,7 +62,86 @@
         eventsBox.appendChild(line);
       });
     }
+    renderSecurityAutofix(payload);
     renderSecurityActions(payload);
+  };
+
+  const securityHasIssues = (review) => {
+    if (!review || typeof review !== "object") return false;
+    const checks = Array.isArray(review.checks) ? review.checks : [];
+    const counts = review.counts && typeof review.counts === "object" ? review.counts : {};
+    const findingsTotal = Number(review.findings_total !== undefined ? review.findings_total : Array.isArray(review.findings) ? review.findings.length : 0) || 0;
+    const overall = String(review.overall || "").toLowerCase();
+    return (
+      overall === "warn" ||
+      overall === "fail" ||
+      Number(counts.warn || 0) + Number(counts.fail || 0) > 0 ||
+      checks.some((item) => ["warn", "fail"].includes(String((item && item.status) || "").toLowerCase())) ||
+      findingsTotal > 0
+    );
+  };
+
+  const renderSecurityFixResult = (report) => {
+    const box = byId("security-ai-fix-result");
+    if (!box) return;
+    clearNode(box);
+    if (!report || typeof report !== "object" || !report.id) {
+      box.hidden = true;
+      return;
+    }
+    box.hidden = false;
+    box.appendChild(make("strong", { text: String(report.message || "AI security fix run") }));
+    if (report.recheck_failed) box.appendChild(make("p", { className: "error", text: String(report.recheck_note || "The recheck after safe fixes failed. Results may be stale.") }));
+    if (report.summary) box.appendChild(make("p", { text: String(report.summary) }));
+    const modeParts = [];
+    if (report.ai_used) modeParts.push("Local AI used for this run.");
+    if (report.ai_note) modeParts.push(String(report.ai_note));
+    const modeLine = modeParts.join(" ") || "Safe fixes ran without the local model.";
+    if (modeLine) box.appendChild(make("p", { className: "muted small", text: modeLine }));
+    const steps = Array.isArray(report.steps) ? report.steps : [];
+    if (steps.length) {
+      const list = make("ul", { className: "action-steps" });
+      steps.slice(0, 8).forEach((step) => {
+        const mark = step.ok ? "✓ " : "✗ ";
+        const undo = step.undoable ? " · can be undone in Guided security actions" : "";
+        list.appendChild(make("li", { text: mark + String(step.title || step.action || "Action") + (step.detail ? ": " + String(step.detail) : "") + undo }));
+      });
+      box.appendChild(list);
+    }
+    const manual = Array.isArray(report.manual_steps) ? report.manual_steps : [];
+    if (manual.length) {
+      box.appendChild(make("strong", { text: "Next steps" }));
+      const list = make("ol", { className: "action-steps" });
+      manual.slice(0, 8).forEach((step) => list.appendChild(make("li", { text: String(step) })));
+      box.appendChild(list);
+    }
+    if (report.finished_at) box.appendChild(make("p", { className: "muted small", text: "Finished " + formatTime(report.finished_at) + (report.stored === false ? " · report not saved" : "") }));
+  };
+
+  const renderSecurityAutofix = (payload) => {
+    const box = byId("security-ai-fix-box");
+    if (!box) return;
+    const review = payload.status || payload.review || payload;
+    const hasIssues = payload.has_issues !== undefined ? Boolean(payload.has_issues) : securityHasIssues(review);
+    const report = payload.autofix && typeof payload.autofix === "object" ? payload.autofix : null;
+    const hasReport = Boolean(report && report.id);
+    box.hidden = !hasIssues && !hasReport;
+    const button = byId("security-ai-fix");
+    if (button) {
+      button.hidden = !hasIssues;
+      button.disabled = !hasIssues;
+    }
+    const note = byId("security-ai-fix-note");
+    if (note) {
+      if (hasIssues) {
+        note.textContent = hasReport
+          ? "Last run: " + String(report.finished_at ? formatTime(report.finished_at) : "saved") + (report.ai_used ? " · local AI used" : " · safe fixes only") + ". Press Start AI fix to run again."
+          : "Issues found. Press Start AI fix. The AI will work through safe fixes on its own. Reversible changes can be undone.";
+      } else {
+        note.textContent = hasReport ? "No open security issues. The last run is shown below." : "";
+      }
+    }
+    renderSecurityFixResult(report);
   };
 
   const securityActionButton = (label, handler, kind) => make("button", {
@@ -125,6 +204,8 @@
           if (targets.length) row.appendChild(securityActionButton("Revoke all paired devices", () => applySecurityAction(id, { all: true }, "Revoke every paired hub device? Every device will need a new pairing code."), "danger"));
         } else if (id === "tighten_permissions" && available) {
           row.appendChild(securityActionButton("Tighten permissions", () => applySecurityAction(id, null, "Change private OffGrid file permissions to owner-only?")));
+        } else if (id === "redact_workspace_secrets" && available) {
+          row.appendChild(securityActionButton("Redact secrets", () => applySecurityAction(id, null, "Replace detected secret values in workspace files with a placeholder? Rotate any value that was already exposed. This keeps a private undo copy of the original file text under .offgrid/command-center/security-undos until undo or cleanup. Undo restores the files."), "danger"));
         } else if (available) {
           row.appendChild(securityActionButton(id === "verify_runtime" ? "Verify files" : "Apply", () => applySecurityAction(id, null, "Apply: " + title + "?")));
         }
@@ -188,6 +269,18 @@
       });
     });
     if (!changeLines) lines.push("- No guided permission changes were listed.");
+    const autofix = payload.autofix && typeof payload.autofix === "object" ? payload.autofix : {};
+    if (autofix.id) {
+      lines.push("", "## Latest AI security fix run", "");
+      lines.push("- Result: " + String(autofix.message || autofix.status || "finished"));
+      if (autofix.summary) lines.push("- Summary: " + String(autofix.summary));
+      lines.push("- Mode: " + (autofix.ai_used ? "local AI used" : String(autofix.ai_note || "safe fixes only")));
+      if (autofix.recheck_failed) lines.push("- Recheck: " + String(autofix.recheck_note || "failed; results may be stale"));
+      const fixSteps = Array.isArray(autofix.steps) ? autofix.steps : [];
+      fixSteps.forEach((step) => lines.push("- " + (step.ok ? "OK" : "FAILED") + " " + String(step.title || step.action || "Action") + (step.detail ? ": " + String(step.detail) : "")));
+      const manualSteps = Array.isArray(autofix.manual_steps) ? autofix.manual_steps : [];
+      manualSteps.forEach((step) => lines.push("- Next: " + String(step)));
+    }
     lines.push("", "## Pending undos", "");
     const undos = Array.isArray(payload.pending_undos) ? payload.pending_undos : [];
     if (!undos.length) lines.push("- None.");
@@ -199,6 +292,58 @@
     lines.push("", "This report is a local self-check, not a guarantee of safety.", "");
     if (downloadTextFile("offgrid-security-report-" + dateStamp() + ".md", lines.join("\n"), "text/markdown")) {
       toast("Security report exported.");
+    }
+  };
+
+  const securityAutofixActions = () => {
+    const payload = state.securityData || {};
+    const actions = Array.isArray(payload.autofix_actions) ? payload.autofix_actions : [];
+    return actions
+      .map((item) => (typeof item === "string" ? item : item && item.id ? String(item.id) : ""))
+      .filter(Boolean);
+  };
+
+  const securityAutofixConfirmText = () => {
+    const payload = state.securityData || {};
+    const actions = Array.isArray(payload.autofix_actions) ? payload.autofix_actions : [];
+    const parts = actions
+      .map((item) => (typeof item === "string" ? item : String((item && (item.label || item.id)) || "")))
+      .filter(Boolean);
+    let message = "Start the local AI on fixing security issues? It will review the checks and work on safe fixes on its own.";
+    if (parts.length) message += " It can apply these safe actions: " + parts.join("; ") + ".";
+    message += " Reversible changes can be undone.";
+    return message;
+  };
+
+  const runSecurityAutofix = async () => {
+    if (!window.confirm(securityAutofixConfirmText())) return;
+    const button = byId("security-ai-fix");
+    setError("security-ai-fix-error", "");
+    setError("security-error", "");
+    setBusy(button, true, "AI fixing…", "Start AI fix");
+    setText("security-ai-fix-note", "Local AI is reviewing issues and applying safe fixes…");
+    try {
+      const data = await request("/api/security/autofix", { method: "POST", body: { confirm: true, actions: securityAutofixActions() }, timeout: 300000 });
+      toast(String(data.message || "AI security fix run finished."));
+      try {
+        const fresh = await request("/api/security", { timeout: 60000 });
+        const payload = fresh && typeof fresh === "object" ? fresh : Object.assign({}, state.securityData || {});
+        if (data && data.stored === false) payload.autofix = data;
+        renderSecurity(payload);
+      } catch (loadError) {
+        const payload = Object.assign({}, state.securityData || {}, { autofix: data });
+        renderSecurity(payload);
+        setError("security-error", friendlyApiError(loadError, "Security checks could not reload, but the AI fix run finished."));
+      }
+    } catch (error) {
+      setText("security-ai-fix-note", "");
+      setError("security-ai-fix-error", friendlyApiError(error, "The AI security fix could not start."));
+    } finally {
+      const current = byId("security-ai-fix");
+      if (current) {
+        current.textContent = "Start AI fix";
+        current.disabled = Boolean(current.hidden);
+      }
     }
   };
 
@@ -270,6 +415,7 @@
 
   const loadSecurity = async () => {
     setError("security-error", "");
+    setError("security-ai-fix-error", "");
     const data = await request("/api/security", { timeout: 60000 });
     renderSecurity(data);
   };
@@ -737,6 +883,8 @@
     if (exportReport) exportReport.addEventListener("click", exportSecurityReport);
     const safetyEval = byId("security-run-safety-eval");
     if (safetyEval) safetyEval.addEventListener("click", runSafetyEval);
+    const aiFix = byId("security-ai-fix");
+    if (aiFix) aiFix.addEventListener("click", runSecurityAutofix);
     const telemetryForm = byId("drone-telemetry-read-form");
     if (telemetryForm) telemetryForm.addEventListener("submit", readDroneTelemetry);
     const ackAll = byId("security-ack-all");

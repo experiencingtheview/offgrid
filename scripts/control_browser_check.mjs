@@ -515,7 +515,7 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
   );
   await waitFor(
     cdp,
-    "Boolean(/Backup created/i.test(document.getElementById('backup-schedule-note').textContent || '') && document.querySelectorAll('#backup-schedule-list .list-item').length > 0)",
+    "Boolean(/Backup created and verified/i.test(document.getElementById('backup-schedule-note').textContent || '') && /Checked \\d+ file/i.test(document.getElementById('backup-schedule-note').textContent || '') && document.querySelectorAll('#backup-schedule-list .list-item').length > 0)",
     "the scheduled backup result",
     timeoutMs
   );
@@ -670,7 +670,7 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
   );
   await waitFor(
     cdp,
-    "Boolean(document.getElementById('field-packet-note') && /Packet ready/i.test(document.getElementById('field-packet-note').textContent || '') && document.getElementById('field-packet-print') && document.getElementById('field-packet-print').disabled === false)",
+    "Boolean(document.getElementById('field-packet-note') && /Packet ready/i.test(document.getElementById('field-packet-note').textContent || '') && document.getElementById('field-packet-print') && document.getElementById('field-packet-print').disabled === false && document.getElementById('field-packet-download') && document.getElementById('field-packet-download').disabled === false && document.getElementById('field-packet-download-markdown') && document.getElementById('field-packet-download-markdown').disabled === false && document.getElementById('field-packet-download-text') && document.getElementById('field-packet-download-text').disabled === false)",
     "the printable field packet",
     timeoutMs
   );
@@ -703,7 +703,7 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
   );
   await waitFor(
     cdp,
-    "Boolean(/Preset saved: Browser preset/i.test(document.getElementById('field-preset-note').textContent || '') && document.getElementById('field-preset-select').value !== '')",
+    "Boolean(/Preset saved: Browser preset/i.test(document.getElementById('field-preset-note').textContent || '') && document.getElementById('field-preset-select').value !== '' && /Preset items:.*cards.*checklists.*notes.*manuals/i.test(document.getElementById('field-preset-summary').textContent || '') && /All items are available/i.test(document.getElementById('field-preset-summary').textContent || ''))",
     "the saved field packet preset",
     timeoutMs
   );
@@ -717,7 +717,7 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
   );
   await waitFor(
     cdp,
-    "Boolean(/Preset loaded: Browser preset/i.test(document.getElementById('field-preset-note').textContent || '') && /Packet ready/i.test(document.getElementById('field-packet-note').textContent || '') && document.getElementById('field-packet-title').value === '' && Array.from(document.querySelectorAll('#field-packet-options input[type=\"checkbox\"]')).length > 0 && Array.from(document.querySelectorAll('#field-packet-options input[type=\"checkbox\"]')).every((input) => input.checked))",
+    "Boolean(/Preset loaded: Browser preset/i.test(document.getElementById('field-preset-note').textContent || '') && /Packet ready/i.test(document.getElementById('field-packet-note').textContent || '') && document.getElementById('field-packet-title').value === '' && Array.from(document.querySelectorAll('#field-packet-options input[type=\"checkbox\"]')).length > 0 && Array.from(document.querySelectorAll('#field-packet-options input[type=\"checkbox\"]')).every((input) => input.checked) && document.getElementById('field-packet-download-markdown').disabled === false && document.getElementById('field-packet-download-text').disabled === false)",
     "the loaded field packet preset",
     timeoutMs
   );
@@ -727,7 +727,7 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
   );
   await waitFor(
     cdp,
-    "Boolean(/Preset deleted: Browser preset/i.test(document.getElementById('field-preset-note').textContent || '') && document.getElementById('field-preset-select').value === '')",
+    "Boolean(/Preset deleted: Browser preset/i.test(document.getElementById('field-preset-note').textContent || '') && document.getElementById('field-preset-select').value === '' && /Choose a saved preset/i.test(document.getElementById('field-preset-summary').textContent || ''))",
     "the deleted field packet preset",
     timeoutMs
   );
@@ -738,6 +738,17 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
   if (!/2026-12-01|reviewed/i.test(String(freshnessLine || ""))) {
     throw new Error("field guidance freshness line is missing the reviewed date");
   }
+  // Mark the field guidance reviewed after confirmation; the server picks today.
+  await evaluate(
+    cdp,
+    "(() => { window.confirm = () => true; const panel = document.getElementById('field-review-panel'); if (panel) panel.open = true; const button = document.getElementById('field-review-save'); if (button) button.click(); return Boolean(button); })()"
+  );
+  await waitFor(
+    cdp,
+    "Boolean(/Field guidance marked reviewed on\\s+\\d{4}-\\d{2}-\\d{2}/i.test(document.getElementById('field-review-note').textContent || '') && /last reviewed on/i.test(document.getElementById('field-freshness').textContent || ''))",
+    "the confirmed field guidance review date",
+    timeoutMs
+  );
   await evaluate(
     cdp,
     "(() => { const button = document.getElementById('field-kit-build'); if (button) button.click(); return Boolean(button); })()"
@@ -772,6 +783,39 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
       timeoutMs
     );
   };
+
+  // Security AI fix: a workspace secret finding shows the button and the
+  // fixture local model returns a bounded manual plan.
+  const securityNotePath = join(workspaceRoot, "browser-security-note.txt");
+  writeFileSync(securityNotePath, 'api_key = "browserchecksecret123"\n', "utf8");
+  await openView("security", "the Security view to open for the AI fix check");
+  await evaluate(
+    cdp,
+    "(() => { document.getElementById('security-refresh').click(); return true; })()"
+  );
+  await waitFor(
+    cdp,
+    "Boolean(document.getElementById('security-ai-fix') && !document.getElementById('security-ai-fix').hidden && !document.getElementById('security-ai-fix').disabled && !document.getElementById('security-ai-fix-box').hidden)",
+    "the Start AI fix button when issues exist",
+    timeoutMs
+  );
+  await evaluate(
+    cdp,
+    "(() => { window.confirm = () => true; document.getElementById('security-ai-fix').click(); return true; })()"
+  );
+  await waitFor(
+    cdp,
+    "Boolean(/Local AI security fix/i.test(document.getElementById('security-ai-fix-result').textContent || '') && /Browser fixture reviewed/.test(document.getElementById('security-ai-fix-result').textContent || '') && /Review the remaining local warnings/.test(document.getElementById('security-ai-fix-result').textContent || '') && /Local AI used/.test(document.getElementById('security-ai-fix-result').textContent || ''))",
+    "the AI security fix result",
+    timeoutMs
+  );
+  await waitFor(
+    cdp,
+    "Boolean(/Last run:|No open security issues/.test(document.getElementById('security-ai-fix-note').textContent || ''))",
+    "the saved AI security fix note",
+    timeoutMs
+  );
+  rmSync(securityNotePath, { force: true });
 
   // Mixed backup preview warning.
   await openView("system", "the System view to open for backup preview");
@@ -1151,6 +1195,8 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
   await evaluate(
     cdp,
     `(() => {
+      const line = document.getElementById('backup-schedule-line');
+      if (line) line.textContent = '';
       const button = document.querySelector('.nav-button[data-view="system"]');
       if (button) button.click();
       return Boolean(button);
@@ -1164,8 +1210,8 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
   );
   await waitFor(
     cdp,
-    "Boolean((document.getElementById('lock-status').textContent || '').trim().length > 0)",
-    "the private lock status",
+    "Boolean((document.getElementById('lock-status').textContent || '').trim().length > 0) && (document.getElementById('backup-schedule-line').textContent || '').trim().length > 0",
+    "the private lock status and System data",
     timeoutMs
   );
   await evaluate(
@@ -1192,7 +1238,7 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
   );
   await waitFor(
     cdp,
-    "Boolean(!document.getElementById('lock-overlay').hidden && /locked/i.test(document.getElementById('lock-status').textContent || ''))",
+    "Boolean(!document.getElementById('lock-overlay').hidden && /locked/i.test(document.getElementById('lock-status').textContent || '') && /\(manual lock\)/i.test(document.getElementById('lock-overlay-meta').textContent || '') && /\(manual lock\)/i.test(document.getElementById('lock-history').textContent || ''))",
     "the lock overlay after locking",
     timeoutMs
   );
@@ -1208,7 +1254,7 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
   );
   await waitFor(
     cdp,
-    "Boolean(document.getElementById('lock-overlay').hidden && /Private lock is on/i.test(document.getElementById('lock-status').textContent || ''))",
+    "Boolean(document.getElementById('lock-overlay').hidden && /Private lock is on/i.test(document.getElementById('lock-status').textContent || '') && /\(manual lock\)/i.test(document.getElementById('lock-history').textContent || ''))",
     "the private lock unlock",
     timeoutMs
   );

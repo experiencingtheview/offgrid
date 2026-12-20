@@ -47,7 +47,7 @@ from .control_cleanup import (
 )
 from .control_drafts import NoteStateError
 from .control_git import GitViewError, build_git_view
-from .control_lock import LockError, PrivateLock
+from .control_lock import LOCK_REASONS, LockError, PrivateLock
 from .control_packet_presets import FieldPacketPresetStore, PacketPresetError
 from .control_packets import PacketError, build_field_packet, validate_packet_selection
 from .control_privacy import build_storage_report
@@ -91,6 +91,12 @@ from .field_mode import (
     match_voice_command,
     split_speech_text,
 )
+from .field_reviews import (
+    FieldReviewError,
+    effective_field_reviewed_at,
+    mark_field_reviewed,
+    saved_field_review,
+)
 from .field_pack import FieldPackError, describe_pack, install_pack
 from .fleet import Fleet
 from .learning_game import LearningError, LearningGame
@@ -133,6 +139,12 @@ from .private import ensure_private_dir, harden_file, write_private_text
 from .resource_guard import read_battery_percent, read_thermal_c
 from .safety_suite import SafetyCaseError, run_suite as run_safety_suite
 from .security_actions import SecurityActions, SecurityActionsError
+from .security_autofix import (
+    AUTOFIX_ACTION_IDS,
+    SecurityAutofix,
+    SecurityAutofixError,
+    has_open_issues,
+)
 from .security_center import SecurityCenter, SecurityCenterError, redact_secrets
 from .system_profile import (
     GOAL_CHOICES as SYSTEM_GOALS,
@@ -793,6 +805,7 @@ class ControlCenterApp:
         self._heavy_job_paused = False
         self._heavy_job_pause_causes: List[str] = []
         self._security_actions_instance: Optional[Any] = None
+        self._security_autofix_instance: Optional[Any] = None
         self._last_chat_source: Optional[Dict[str, Any]] = None
         self._chat_history_lock = threading.Lock()
         self._chat_history_generation = 0
@@ -819,7 +832,10 @@ class ControlCenterApp:
         return int(code), {"ok": False, "error": _safe_message(message), "code": int(code)}
 
     def _map_exception(self, exc: BaseException) -> Tuple[int, Dict[str, Any]]:
-        if isinstance(exc, (RequestError, ScheduleError, LockError, PacketPresetError)):
+        if isinstance(
+            exc,
+            (RequestError, ScheduleError, LockError, PacketPresetError, FieldReviewError),
+        ):
             return self._error(400, exc)
         if isinstance(exc, SystemProfileError):
             message = str(exc)
@@ -901,7 +917,9 @@ class ControlCenterApp:
             if "already exists" in lowered:
                 return self._error(409, message)
             return self._error(400, message)
-        if isinstance(exc, SecurityActionsError):
+        if isinstance(exc, SecurityAutofixError) and "already active" in str(exc).lower():
+            return self._error(409, exc)
+        if isinstance(exc, (SecurityActionsError, SecurityAutofixError)):
             message = str(exc)
             lowered = message.lower()
             if "no snapshot" in lowered or "not found" in lowered or "no such" in lowered:
@@ -1324,12 +1342,18 @@ class ControlCenterApp:
         return sources
 
     def _field_mode_payload(self) -> Dict[str, Any]:
-        overview = field_mode_overview(self.root, self.field_speech)
+        reviewed_at = effective_field_reviewed_at(self.root)
+        overview = field_mode_overview(self.root, self.field_speech, self.clock)
         out = copy.deepcopy(overview) if isinstance(overview, dict) else {}
         out["ok"] = True
         out["power"] = self._power_decision()
+        out["reviews"] = {
+            "reviewed_at": saved_field_review(self.root),
+            "effective_reviewed_at": reviewed_at,
+            "static_reviewed_at": "2026-12-01",
+        }
         try:
-            out["freshness"] = field_content_freshness(self.clock)
+            out["freshness"] = field_content_freshness(self.clock, reviewed_at)
         except Exception:  # noqa: BLE001 - overview freshness is optional metadata
             pass
         # Full card and checklist text lets the page show help even when no
@@ -1339,6 +1363,7 @@ class ControlCenterApp:
             for card in emergency_cards():
                 item = copy.deepcopy(card)
                 item["text"] = card_plain_text(card["id"])
+                item["reviewed_at"] = reviewed_at
                 cards.append(item)
             if cards:
                 out["cards"] = cards
@@ -1346,6 +1371,7 @@ class ControlCenterApp:
             for item in field_checklists(self.root):
                 copied = copy.deepcopy(item)
                 copied["text"] = checklist_plain_text(item["id"], self.root)
+                copied["reviewed_at"] = reviewed_at
                 checklists.append(copied)
             if checklists:
                 out["checklists"] = checklists
@@ -1520,6 +1546,25 @@ class ControlCenterApp:
                 runtime=self.runtime,
             )
         return self._security_actions_instance
+
+    def _security_autofix(self) -> Any:
+        if self._security_autofix_instance is None:
+            self._security_autofix_instance = SecurityAutofix(
+                self.root,
+                self.security,
+                self._security_actions(),
+                provider_factory=self._workbench_ai_provider,
+                on_provider=self._remember_chat_source,
+                clock=self.clock,
+            )
+        return self._security_autofix_instance
+
+    def _security_last_autofix(self) -> Dict[str, Any]:
+        try:
+            report = self._security_autofix().last_report()
+        except Exception:  # noqa: BLE001 - optional saved report
+            return {}
+        return report if isinstance(report, dict) else {}
 
     def _security_summary(self) -> Dict[str, Any]:
         try:
@@ -2299,6 +2344,11 @@ class ControlCenterApp:
             if isinstance(actions_preview.get("audit"), list)
             else [],
             "actions_error": actions_error,
+            "autofix": self._security_last_autofix(),
+            "autofix_actions": self._security_autofix().available_actions(
+                report, actions_preview
+            ),
+            "has_issues": has_open_issues(report),
         }
 
     def _drones_payload(self) -> Dict[str, Any]:
@@ -2396,6 +2446,7 @@ class ControlCenterApp:
             "/api/security/actions/apply": self._post_security_action_apply,
             "/api/security/actions/undo": self._post_security_action_undo,
             "/api/security/safety-eval": self._post_security_safety_eval,
+            "/api/security/autofix": self._post_security_autofix,
             "/api/drones/add": self._post_drone_add,
             "/api/drones/update": self._post_drone_update,
             "/api/drones/remove": self._post_drone_remove,
@@ -2444,6 +2495,7 @@ class ControlCenterApp:
             "/api/field-mode/speech": self._post_field_mode_speech,
             "/api/field-mode/voice": self._post_field_mode_voice,
             "/api/field-mode/packet": self._post_field_mode_packet,
+            "/api/field-mode/review": self._post_field_mode_review,
             "/api/field-mode/kit": self._post_field_mode_kit,
             "/api/field-mode/presets/save": self._post_field_mode_preset_save,
             "/api/field-mode/presets/delete": self._post_field_mode_preset_delete,
@@ -5212,6 +5264,42 @@ class ControlCenterApp:
         out.setdefault("ok", True)
         return 200, out
 
+    def _post_security_autofix(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"confirm", "actions"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown AI security fix field: " + ", ".join(unknown))
+        if body.get("confirm") is not True:
+            raise RequestError(
+                "confirm=true is required to start the local AI security fix run"
+            )
+        raw_actions = body.get("actions")
+        confirmed_actions = None
+        if raw_actions is not None:
+            if not isinstance(raw_actions, list) or any(
+                not isinstance(item, str) for item in raw_actions
+            ):
+                raise RequestError("actions must be a list of safe action names")
+            if len(raw_actions) > len(AUTOFIX_ACTION_IDS):
+                raise RequestError("too many AI security fix actions")
+            unknown_actions = sorted(
+                {item for item in raw_actions if item not in AUTOFIX_ACTION_IDS}
+            )
+            if unknown_actions:
+                raise RequestError(
+                    "unknown AI security fix action: " + ", ".join(unknown_actions)
+                )
+            confirmed_actions = list(dict.fromkeys(raw_actions))
+        paused = self._check_heavy_job()
+        if paused:
+            return paused
+        result = self._security_autofix().run(
+            confirm=True, confirmed_actions=confirmed_actions
+        )
+        out = copy.deepcopy(result) if isinstance(result, dict) else {}
+        out.setdefault("ok", True)
+        return 200, out
+
     def _post_security_action_undo(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
         allowed = {"undo_id", "confirm"}
         unknown = sorted(set(body) - allowed)
@@ -5807,11 +5895,14 @@ class ControlCenterApp:
         return 200, self.private_lock.unlock(body.get("password"))
 
     def _post_lock_lock(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
-        allowed = {"password"}
+        allowed = {"password", "reason"}
         unknown = sorted(set(body) - allowed)
         if unknown:
             raise RequestError("unknown lock field: " + ", ".join(unknown))
-        return 200, self.private_lock.lock(body.get("password", ""))
+        reason = body.get("reason", "manual")
+        if not isinstance(reason, str) or reason not in LOCK_REASONS:
+            raise RequestError("reason must be one of: " + ", ".join(LOCK_REASONS))
+        return 200, self.private_lock.lock(body.get("password", ""), reason=reason)
 
     def _post_lock_disable(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
         if set(body) != {"password"}:
@@ -5829,6 +5920,31 @@ class ControlCenterApp:
         out = copy.deepcopy(result) if isinstance(result, Mapping) else {}
         out.setdefault("ok", True)
         return 200, out
+
+    def _post_field_mode_review(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"confirm", "reviewed_at"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError(
+                "unknown field review field: " + ", ".join(str(item) for item in unknown)
+            )
+        review = mark_field_reviewed(
+            self.root,
+            reviewed_at=body.get("reviewed_at"),
+            confirm=body.get("confirm"),
+            clock=self.clock,
+        )
+        reviewed_at = str(review.get("reviewed_at") or "")
+        return 200, {
+            "ok": True,
+            "review": review,
+            "freshness": field_content_freshness(self.clock, reviewed_at),
+            "reviews": {
+                "reviewed_at": reviewed_at,
+                "effective_reviewed_at": effective_field_reviewed_at(self.root),
+                "static_reviewed_at": "2026-12-01",
+            },
+        }
 
     def _post_field_mode_preset_save(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
         store = self._field_presets()

@@ -24,6 +24,7 @@ from .field_mode import (
     field_content_freshness,
     get_emergency_card,
 )
+from .field_reviews import effective_field_reviewed_at
 from .security_center import redact_secrets
 
 MAX_CARDS = 20
@@ -653,7 +654,9 @@ def build_field_packet(
         "sections": len(sections),
     }
     contents = _build_contents(sections)
-    freshness = field_content_freshness(clock)
+    freshness = field_content_freshness(
+        clock, effective_field_reviewed_at(getattr(app, "root", None))
+    )
     freshness_note = str(freshness.get("message") or "").strip()
     if freshness.get("stale"):
         freshness_note = "STALE FIELD GUIDANCE. " + freshness_note

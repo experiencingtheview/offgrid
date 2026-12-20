@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from offgrid import audit
 from offgrid.embedded_runtime import EmbeddedRuntimeError
 from offgrid.hub_access import HubAccessStore
 from offgrid.security_actions import (
@@ -224,6 +225,7 @@ class SecurityActionsTests(unittest.TestCase):
             [
                 "tighten_permissions",
                 "revoke_paired_device",
+                "redact_workspace_secrets",
                 "rotate_hub_access_key",
                 "verify_runtime",
                 "firewall_guidance",
@@ -846,6 +848,140 @@ class SecurityActionsTests(unittest.TestCase):
         self.assertLessEqual(len(files), 2)
         self.assertEqual(len(files), 2)
         self.assertEqual(len(pending), 2)
+
+    # -- workspace secret redaction --------------------------------------
+    def test_workspace_redaction_preview_apply_undo_and_confirm(self):
+        notes = self.root / "notes.txt"
+        original = (
+            'title = "safe"\r\n'
+            'api_key = "supersecretvalue123" and token = "anothersecret456"\r\n'
+            'url = "https://user:pass1234@example.com/path"\r\n'
+            'password = "short"\r\n'
+        ).encode("utf-8")
+        notes.write_bytes(original)
+        actions = SecurityActions(
+            self.root,
+            clock=self.clock,
+            runtime=FakeRuntime(self.root),
+        )
+        preview = actions.preview()
+        redact = next(
+            item
+            for item in preview["actions"]
+            if item["id"] == "redact_workspace_secrets"
+        )
+        self.assertTrue(redact["available"])
+        self.assertTrue(redact["apply_supported"])
+        self.assertEqual(redact["files"], ["notes.txt"])
+        self.assertTrue(any("notes.txt" in step for step in redact["steps"]))
+        preview_text = json.dumps(preview)
+        self.assertNotIn("supersecretvalue123", preview_text)
+        self.assertNotIn("anothersecret456", preview_text)
+        self.assertNotIn("pass1234", preview_text)
+        self.assertEqual(notes.read_bytes(), original)
+        self.assertFalse(actions.audit_path.exists())
+
+        with self.assertRaises(SecurityActionsError):
+            actions.apply("redact_workspace_secrets", confirm=False)
+        with self.assertRaises(SecurityActionsError):
+            actions.apply("redact_workspace_secrets", confirm=1)
+        self.assertEqual(notes.read_bytes(), original)
+
+        result = actions.apply("redact_workspace_secrets", confirm=True)
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["undoable"])
+        self.assertEqual(result["action"], "redact_workspace_secrets")
+        self.assertEqual(result["changed"], [{"path": "notes.txt", "redacted": 3}])
+        changed = notes.read_bytes()
+        self.assertIn(
+            b'api_key = "REDACTED" and token = "REDACTED"', changed
+        )
+        self.assertIn(b'https://example.com/path', changed)
+        self.assertNotIn(b"supersecretvalue123", changed)
+        self.assertNotIn(b"anothersecret456", changed)
+        self.assertNotIn(b"pass1234", changed)
+        self.assertIn(b"\r\n", changed)
+        secret_findings = [
+            item
+            for item in audit.review_workspace(self.root)
+            if item.check == "secret"
+        ]
+        self.assertEqual(secret_findings, [])
+        audit_rows = actions.audit_log()
+        self.assertEqual(audit_rows[-1]["action"], "redact_workspace_secrets")
+        self.assertTrue(audit_rows[-1]["ok"])
+        self.assertNotIn("supersecretvalue123", json.dumps(audit_rows))
+        pending = actions.pending_undos()
+        self.assertEqual([row["action"] for row in pending], ["redact_workspace_secrets"])
+
+        with self.assertRaises(SecurityActionsError):
+            actions.undo(result["undo_id"], confirm=False)
+        self.assertEqual(notes.read_bytes(), changed)
+        undone = actions.undo(result["undo_id"], confirm=True)
+        self.assertTrue(undone["ok"])
+        self.assertEqual(undone["restored"], ["notes.txt"])
+        self.assertEqual(notes.read_bytes(), original)
+        self.assertEqual(actions.pending_undos(), [])
+
+    def test_workspace_redaction_skips_private_keys_and_symlinks(self):
+        (self.root / "key.txt").write_text(
+            "-----BEGIN RSA PRIVATE KEY-----\nabcdef\n", encoding="utf-8"
+        )
+        outside_tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(outside_tmp.cleanup)
+        outside = Path(outside_tmp.name) / "outside.txt"
+        outside.write_text('api_key = "supersecretvalue123"\n', encoding="utf-8")
+        self._symlink_or_skip(self.root / "linked.txt", outside)
+        actions = SecurityActions(self.root, clock=self.clock)
+        preview = actions.preview()
+        redact = next(
+            item
+            for item in preview["actions"]
+            if item["id"] == "redact_workspace_secrets"
+        )
+        self.assertFalse(redact["available"])
+        self.assertIn("manual review", redact["hint"] + redact["reason"])
+        with self.assertRaises(SecurityActionsError):
+            actions.apply("redact_workspace_secrets", confirm=True)
+        self.assertEqual(
+            outside.read_text(encoding="utf-8"),
+            'api_key = "supersecretvalue123"\n',
+        )
+        self.assertFalse(actions.audit_path.exists())
+        self.assertFalse(actions.snapshots_dir.exists())
+
+    def test_workspace_redaction_keeps_snapshot_when_rollback_fails(self):
+        first = self.root / "a.txt"
+        second = self.root / "b.txt"
+        original_first = 'api_key = "supersecretvalue123"\n'
+        original_second = 'token = "anothersecret456"\n'
+        first.write_text(original_first, encoding="utf-8")
+        second.write_text(original_second, encoding="utf-8")
+        actions = SecurityActions(self.root, clock=self.clock)
+        calls = {"count": 0}
+
+        def flaky_write(path, data, mode, label):
+            calls["count"] += 1
+            if calls["count"] == 1:
+                Path(path).write_bytes(data)
+                return
+            raise OSError("simulated disk failure")
+
+        with mock.patch.object(
+            actions, "_write_workspace_bytes", side_effect=flaky_write
+        ):
+            with self.assertRaises(SecurityActionsError) as caught:
+                actions.apply("redact_workspace_secrets", confirm=True)
+        self.assertIn("undo snapshot", str(caught.exception).lower())
+        self.assertIn("REDACTED", first.read_text(encoding="utf-8"))
+        self.assertEqual(second.read_text(encoding="utf-8"), original_second)
+        pending = actions.pending_undos()
+        self.assertEqual(len(pending), 1)
+        self.assertEqual(pending[0]["action"], "redact_workspace_secrets")
+        undone = actions.undo(pending[0]["undo_id"], confirm=True)
+        self.assertTrue(undone["ok"])
+        self.assertEqual(first.read_text(encoding="utf-8"), original_first)
+        self.assertEqual(second.read_text(encoding="utf-8"), original_second)
 
     # -- guidance and validation ----------------------------------------
     def test_guidance_and_rotation_actions_make_no_changes(self):

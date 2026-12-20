@@ -13,8 +13,9 @@ import re
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
+from .command_backup import verify_backup
 from .path_safety import is_link_like
 from .private import ensure_private_dir
 from .private_state import iso_stamp, read_private_json, write_private_json
@@ -305,10 +306,27 @@ class BackupSchedule:
         self._write(config)
         return config
 
+    def _discard_backup(self, folder: Path, created: Path) -> bool:
+        """Remove a new scheduled backup that failed verification."""
+        try:
+            if is_link_like(created) or not created.is_file():
+                return False
+            if os.path.normcase(str(created.parent.resolve())) != os.path.normcase(
+                str(folder.resolve())
+            ):
+                return False
+            if not _NAME_RE.match(created.name):
+                return False
+            created.unlink()
+            return True
+        except OSError:
+            return False
+
     def run(
         self,
         passphrase: Any,
         creator: Callable[..., Path],
+        verifier: Optional[Callable[..., Any]] = None,
     ) -> Dict[str, Any]:
         if not isinstance(passphrase, str) or not passphrase:
             raise ScheduleError("a backup password is required")
@@ -337,19 +355,56 @@ class BackupSchedule:
             created = Path(creator(candidate, passphrase, overwrite=False))
         except Exception as exc:  # noqa: BLE001 - preserve the backup error text
             raise ScheduleError(str(exc) or "the scheduled backup could not be created") from None
+        active_verifier = verify_backup if verifier is None else verifier
+        verification: Dict[str, Any] = {}
+        try:
+            checked = active_verifier(created, passphrase)
+        except Exception as exc:  # noqa: BLE001 - a failed check removes the new file
+            self._discard_backup(folder, created)
+            raise ScheduleError(
+                "the scheduled backup could not be verified: "
+                + (str(exc) or "verification failed")
+            ) from None
+        verified_ok = checked is True or (
+            isinstance(checked, Mapping)
+            and checked.get("ok") is True
+            and checked.get("verified") is True
+        )
+        if not verified_ok:
+            self._discard_backup(folder, created)
+            raise ScheduleError("the scheduled backup could not be verified")
+        if isinstance(checked, Mapping):
+            verification = {
+                str(key): checked.get(key)
+                for key in (
+                    "ok",
+                    "verified",
+                    "files",
+                    "bytes",
+                    "created_at",
+                    "schema",
+                    "manifest_digest",
+                    "message",
+                )
+                if key in checked
+            }
+        else:
+            verification = {"ok": True, "verified": True}
         self.note_backup(created)
         rotation = self.rotate(folder, int(config.get("keep_last") or DEFAULT_KEEP_LAST))
         try:
             size = created.stat().st_size
         except OSError:
             size = 0
-        return {
+        result: Dict[str, Any] = {
             "ok": True,
             "path": str(created),
             "bytes": int(size),
             "rotation": rotation,
             "schedule": self.status(),
         }
+        result["verification"] = verification
+        return result
 
 
 __all__ = [

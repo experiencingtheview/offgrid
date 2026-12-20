@@ -36,6 +36,8 @@ MAX_PASSWORD_CHARS = 400
 PBKDF2_ITERATIONS = 120_000
 DEFAULT_IDLE_MINUTES = 15
 MAX_IDLE_MINUTES = 240
+LOCK_REASONS = ("manual", "idle", "page_close", "restart")
+DEFAULT_LOCK_REASON = "manual"
 NO_RECOVERY_WARNING = (
     "There is no password recovery. If you forget this password, OffGrid "
     "cannot unlock your private notes and chats."
@@ -115,7 +117,10 @@ class PrivateLock:
             try:
                 updated = dict(config)
                 updated["locked"] = True
-                updated["updated_at"] = self._timestamp()
+                stamp = self._timestamp()
+                updated["last_locked_at"] = stamp
+                updated["last_lock_reason"] = "restart"
+                updated["updated_at"] = stamp
                 self._write_config(updated)
             except LockError:
                 pass
@@ -144,6 +149,8 @@ class PrivateLock:
             "iterations": PBKDF2_ITERATIONS,
             "idle_minutes": DEFAULT_IDLE_MINUTES,
             "lock_on_close": True,
+            "last_locked_at": "",
+            "last_lock_reason": "",
             "updated_at": str(updated_at or "")[:40],
         }
 
@@ -174,6 +181,12 @@ class PrivateLock:
             or iterations > 10_000_000
         ):
             iterations = PBKDF2_ITERATIONS
+        last_reason = raw.get("last_lock_reason")
+        if last_reason not in LOCK_REASONS:
+            last_reason = ""
+        last_locked = raw.get("last_locked_at")
+        if not isinstance(last_locked, str):
+            last_locked = ""
         return {
             "version": 1,
             "enabled": enabled,
@@ -183,6 +196,8 @@ class PrivateLock:
             "iterations": iterations,
             "idle_minutes": max(1, min(MAX_IDLE_MINUTES, idle)),
             "lock_on_close": bool(raw.get("lock_on_close", True)),
+            "last_locked_at": last_locked[:40],
+            "last_lock_reason": str(last_reason or ""),
             "updated_at": str(raw.get("updated_at") or "")[:40],
         }
 
@@ -336,6 +351,8 @@ class PrivateLock:
             "locked": locked,
             "idle_minutes": int(config.get("idle_minutes") or DEFAULT_IDLE_MINUTES),
             "lock_on_close": bool(config.get("lock_on_close", True)),
+            "last_locked_at": str(config.get("last_locked_at") or ""),
+            "last_lock_reason": str(config.get("last_lock_reason") or ""),
             "updated_at": str(config.get("updated_at") or ""),
             "warning": NO_RECOVERY_WARNING,
             "method": "password" if enabled else "",
@@ -367,7 +384,7 @@ class PrivateLock:
             if not self._passphrase:
                 return False
             try:
-                self.lock()
+                self.lock(reason="idle")
                 return True
             except LockError:
                 return False
@@ -417,6 +434,12 @@ class PrivateLock:
                 "iterations": PBKDF2_ITERATIONS,
                 "idle_minutes": idle_minutes,
                 "lock_on_close": lock_on_close,
+                "last_locked_at": str(config.get("last_locked_at") or "")
+                if config.get("enabled")
+                else "",
+                "last_lock_reason": str(config.get("last_lock_reason") or "")
+                if config.get("enabled")
+                else "",
                 "updated_at": self._timestamp(),
             }
             self._write_config(updated)
@@ -442,7 +465,9 @@ class PrivateLock:
             self._last_activity = self._now()
             return self.status()
 
-    def lock(self, password: Any = "") -> Dict[str, Any]:
+    def lock(self, password: Any = "", *, reason: Any = DEFAULT_LOCK_REASON) -> Dict[str, Any]:
+        if not isinstance(reason, str) or reason not in LOCK_REASONS:
+            raise LockError("the lock reason is not valid")
         with self._lock:
             config = self._read_config()
             if not config.get("enabled"):
@@ -457,7 +482,10 @@ class PrivateLock:
             # Write the locked marker first so a concurrent CLI tool refuses
             # to read or overwrite files while encryption is in progress.
             config["locked"] = True
-            config["updated_at"] = self._timestamp()
+            stamp = self._timestamp()
+            config["last_locked_at"] = stamp
+            config["last_lock_reason"] = reason
+            config["updated_at"] = stamp
             self._write_config(config)
             # If encryption fails, keep the locked marker. _encrypt_files tries
             # to roll back, and a later unlock can repair any file that was
@@ -496,6 +524,7 @@ class PrivateLock:
 
 
 __all__ = [
+    "LOCK_REASONS",
     "LockError",
     "NO_RECOVERY_WARNING",
     "PrivateLock",

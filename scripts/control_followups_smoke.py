@@ -408,6 +408,7 @@ def run_smoke(client: SmokeClient, root: Path) -> None:
     kit_packet = kit.get("packet") if isinstance(kit.get("packet"), dict) else {}
     expect(len(kit_packet.get("sections") or []) >= 6, "field kit packet is missing sections")
     expect(bool(kit_packet.get("html")), "field kit packet HTML is missing")
+    expect(bool(kit_packet.get("markdown")) and bool(kit_packet.get("text")), "field kit packet downloads are missing")
 
     schedule_folder = str(root / "smoke-scheduled")
     schedule = client.post(
@@ -425,6 +426,9 @@ def run_smoke(client: SmokeClient, root: Path) -> None:
     )
     scheduled_path = Path(str(scheduled_run.get("path") or ""))
     expect(scheduled_path.is_file(), "scheduled backup file was not created")
+    scheduled_verification = scheduled_run.get("verification") if isinstance(scheduled_run.get("verification"), dict) else {}
+    expect(scheduled_verification.get("verified") is True, "scheduled backup was not verified")
+    expect(int(scheduled_verification.get("files") or 0) >= 1, "scheduled backup verification found no files")
     schedule_after = client.get("/api/backup/schedule")
     expect(schedule_after.get("backup_count") == 1, "scheduled backup is not listed")
 
@@ -447,6 +451,7 @@ def run_smoke(client: SmokeClient, root: Path) -> None:
     expect(lock_setup.get("enabled") is True and lock_setup.get("locked") is False, "lock setup failed")
     lock_state = client.post("/api/lock/lock", {})
     expect(lock_state.get("locked") is True, "lock action did not lock private files")
+    expect(lock_state.get("last_lock_reason") == "manual" and bool(lock_state.get("last_locked_at")), "lock action did not record time and reason")
     blocked_status, blocked_body = client.raw("GET", "/api/library")
     expect(blocked_status == 423 and isinstance(blocked_body, dict) and blocked_body.get("locked") is True, "locked library route was not blocked")
     preset_blocked_status, preset_blocked_body = client.raw("GET", "/api/field-mode/presets")

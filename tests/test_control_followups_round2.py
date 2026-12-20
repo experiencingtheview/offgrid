@@ -13,7 +13,7 @@ from typing import Any, Dict, List
 from unittest import mock
 
 from offgrid import embedded_runtime
-from offgrid.command_backup import inspect_backup
+from offgrid.command_backup import BackupError, inspect_backup, snapshot_state
 from offgrid.control_center import ControlCenterApp
 from offgrid.control_http import ALLOWED_GET_PATHS, ALLOWED_POST_PATHS
 from offgrid.control_lock import LockError
@@ -320,6 +320,63 @@ class BackupSafetyAndScheduleTests(FollowupCase):
         self.assertFalse(paths[1].exists())
         self.assertTrue(paths[2].exists())
         self.assertTrue(paths[2].name.endswith("-2.ocb"), paths[2].name)
+
+    def test_schedule_run_verifies_new_backup_and_removes_failed_one(self) -> None:
+        now = [1_700_000_000.0]
+        self.app.clock = lambda: now[0]
+        self.app._backup_schedule_instance = None
+        folder = Path(self.tmp.name) / "verified-schedule"
+        status, data = _post(
+            self.app,
+            "/api/backup/schedule",
+            {"enabled": True, "folder": str(folder), "interval_days": 7, "keep_last": 3},
+        )
+        self.assertEqual(status, 200, data)
+        status, saved = _post(
+            self.app,
+            "/api/library/save",
+            {"title": "Verified schedule note", "text": "Back this note up", "tags": []},
+        )
+        self.assertEqual(status, 200, saved)
+        passphrase = "verified schedule passphrase 123"
+        status, first = _post(
+            self.app, "/api/backup/schedule/run", {"passphrase": passphrase}
+        )
+        self.assertEqual(status, 200, first)
+        verification = first.get("verification") or {}
+        self.assertTrue(verification.get("verified"), verification)
+        self.assertTrue(verification.get("ok"), verification)
+        self.assertGreaterEqual(int(verification.get("files") or 0), 1)
+        self.assertIn("manifest_digest", verification)
+        first_path = Path(str(first.get("path")))
+        self.assertTrue(first_path.is_file())
+        self.assertNotIn(passphrase, json.dumps(first))
+
+        now[0] += 60
+        with mock.patch(
+            "offgrid.control_backup_schedule.verify_backup",
+            side_effect=BackupError("hash mismatch"),
+        ):
+            status, failed = _post(
+                self.app, "/api/backup/schedule/run", {"passphrase": passphrase}
+            )
+        self.assertEqual(status, 400, failed)
+        self.assertIn("could not be verified", failed.get("error", ""))
+        self.assertIn("hash mismatch", failed.get("error", ""))
+        self.assertEqual(
+            [path for path in folder.glob("offgrid-backup-*.ocb")], [first_path]
+        )
+        status, schedule = _get(self.app, "/api/backup/schedule")
+        self.assertEqual(status, 200, schedule)
+        self.assertEqual(schedule.get("last_backup_name"), first_path.name)
+        self.assertEqual(schedule.get("backup_count"), 1)
+
+        status, second = _post(
+            self.app, "/api/backup/schedule/run", {"passphrase": passphrase}
+        )
+        self.assertEqual(status, 200, second)
+        self.assertTrue((second.get("verification") or {}).get("verified"))
+        self.assertEqual(len(list(folder.glob("offgrid-backup-*.ocb"))), 2)
 
     def test_schedule_rejects_invalid_settings_and_run_errors(self) -> None:
         status, data = _post(
@@ -853,16 +910,80 @@ class LockTests(FollowupCase):
         self.assertEqual(status, 200, state)
         self.assertTrue(state.get("enabled"))
         self.assertTrue(state.get("locked"))
+        self.assertEqual(state.get("last_lock_reason"), "restart")
+        self.assertTrue(state.get("last_locked_at"))
         status, blocked = _get(restarted, "/api/library")
         self.assertEqual(status, 423, blocked)
         status, data = _post(restarted, "/api/lock/lock", {})
         self.assertEqual(status, 200, data)
         self.assertTrue(data.get("locked"))
+        self.assertEqual(data.get("last_lock_reason"), "restart")
         status, data = _post(restarted, "/api/lock/unlock", {"password": password})
         self.assertEqual(status, 200, data)
         self.assertFalse(data.get("locked"))
+        self.assertEqual(data.get("last_lock_reason"), "restart")
         status, library = _get(restarted, "/api/library")
         self.assertEqual(status, 200, library)
+
+    def test_lock_reason_and_time_record_supported_sources(self) -> None:
+        now = [1_700_000_000.0]
+        self.app.clock = lambda: now[0]
+        self.app.private_lock.clock = lambda: now[0]
+        password = "reason lock password 123"
+        status, data = _post(
+            self.app,
+            "/api/lock/setup",
+            {
+                "password": password,
+                "confirm_password": password,
+                "idle_minutes": 15,
+                "lock_on_close": True,
+            },
+        )
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data.get("last_lock_reason"), "")
+        self.assertEqual(data.get("last_locked_at"), "")
+        status, bad = _post(self.app, "/api/lock/lock", {"reason": "unknown"})
+        self.assertEqual(status, 400, bad)
+        status, data = _post(self.app, "/api/lock/lock", {"reason": "page_close"})
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data.get("last_lock_reason"), "page_close")
+        page_close_at = data.get("last_locked_at")
+        self.assertTrue(page_close_at)
+        status, data = _post(self.app, "/api/lock/unlock", {"password": password})
+        self.assertEqual(status, 200, data)
+        now[0] += 30
+        status, data = _post(self.app, "/api/lock/lock", {"reason": "manual"})
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data.get("last_lock_reason"), "manual")
+        self.assertNotEqual(data.get("last_locked_at"), page_close_at)
+
+    def test_lock_reason_is_whitelisted_when_read_from_file(self) -> None:
+        password = "tamper lock password 123"
+        status, data = _post(
+            self.app,
+            "/api/lock/setup",
+            {
+                "password": password,
+                "confirm_password": password,
+                "idle_minutes": 15,
+                "lock_on_close": True,
+            },
+        )
+        self.assertEqual(status, 200, data)
+        status, data = _post(self.app, "/api/lock/lock", {"reason": "manual"})
+        self.assertEqual(status, 200, data)
+        status, data = _post(self.app, "/api/lock/unlock", {"password": password})
+        self.assertEqual(status, 200, data)
+        lock_path = self.root / ".offgrid" / "command-center" / "private-lock.json"
+        raw = json.loads(lock_path.read_text(encoding="utf-8"))
+        raw["last_lock_reason"] = "injected reason"
+        raw["last_locked_at"] = ["bad"]
+        lock_path.write_text(json.dumps(raw), encoding="utf-8")
+        status, data = _get(self.app, "/api/lock/status")
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data.get("last_lock_reason"), "")
+        self.assertEqual(data.get("last_locked_at"), "")
 
     def test_idle_status_poll_locks_without_polling_resetting_timer(self) -> None:
         now = [1_700_000_000.0]
@@ -896,6 +1017,8 @@ class LockTests(FollowupCase):
         status, state = _get(self.app, "/api/lock/status")
         self.assertEqual(status, 200, state)
         self.assertTrue(state.get("locked"))
+        self.assertEqual(state.get("last_lock_reason"), "idle")
+        self.assertTrue(state.get("last_locked_at"))
         status, data = _post(self.app, "/api/lock/unlock", {"password": password})
         self.assertEqual(status, 200, data)
 
@@ -949,6 +1072,71 @@ class FieldFreshnessAndKitTests(FollowupCase):
         for key in ("html", "markdown", "text"):
             self.assertIn("STALE FIELD GUIDANCE", packet[key])
             self.assertIn("2026-12-01", packet[key])
+
+    def test_field_review_requires_confirmation_and_updates_freshness_and_packets(self) -> None:
+        now = [1_800_000_000.0]
+        self.app.clock = lambda: now[0]
+        for bad in (
+            {},
+            {"confirm": False},
+            {"confirm": True, "reviewed_at": "2026-11-30"},
+            {"confirm": True, "reviewed_at": "2027-01-16"},
+            {"confirm": True, "reviewed_at": "2026-13-01"},
+            {"confirm": True, "reviewed_at": "not-a-date"},
+            {"confirm": True, "extra": True},
+        ):
+            with self.subTest(bad=bad):
+                status, failed = _post(self.app, "/api/field-mode/review", bad)
+                self.assertEqual(status, 400, failed)
+        status, saved = _post(
+            self.app, "/api/field-mode/review", {"confirm": True}
+        )
+        self.assertEqual(status, 200, saved)
+        review = saved.get("review") or {}
+        self.assertEqual(review.get("reviewed_at"), "2027-01-15")
+        self.assertTrue(review.get("message", "").startswith("Field guidance marked reviewed"))
+        self.assertEqual(saved["freshness"].get("reviewed_at"), "2027-01-15")
+        self.assertFalse(saved["freshness"].get("stale"))
+        review_path = self.root / ".offgrid" / "command-center" / "field-reviews.json"
+        self.assertTrue(review_path.is_file())
+        self.assertIn("2027-01-15", review_path.read_text(encoding="utf-8"))
+
+        status, mode = _get(self.app, "/api/field-mode")
+        self.assertEqual(status, 200, mode)
+        self.assertEqual(mode["freshness"].get("reviewed_at"), "2027-01-15")
+        self.assertEqual(mode["reviews"].get("reviewed_at"), "2027-01-15")
+        self.assertTrue(all(card.get("reviewed_at") == "2027-01-15" for card in mode["cards"]))
+        self.assertTrue(
+            all(item.get("reviewed_at") == "2027-01-15" for item in mode["checklists"])
+        )
+        status, packet = _post(
+            self.app, "/api/field-mode/packet", {"cards": ["water"], "checklists": []}
+        )
+        self.assertEqual(status, 200, packet)
+        self.assertEqual(packet["freshness"].get("reviewed_at"), "2027-01-15")
+        self.assertNotIn("STALE FIELD GUIDANCE", packet["text"])
+        for key in ("html", "markdown", "text"):
+            self.assertIn("2027-01-15", packet[key])
+        snapshot = snapshot_state(self.root)
+        state_names = [
+            entry.get("path")
+            for entry in snapshot.get("entries", [])
+            if entry.get("section") == "state"
+        ]
+        self.assertIn("field-reviews.json", state_names)
+
+        stale_app = self._make_app(clock=lambda: 1_830_000_000.0)
+        status, stale = _get(stale_app, "/api/field-mode")
+        self.assertEqual(status, 200, stale)
+        self.assertTrue(stale["freshness"].get("stale"))
+        self.assertEqual(stale["freshness"].get("reviewed_at"), "2027-01-15")
+        status, explicit = _post(
+            self.app,
+            "/api/field-mode/review",
+            {"confirm": True, "reviewed_at": "2027-01-10"},
+        )
+        self.assertEqual(status, 200, explicit)
+        self.assertEqual(explicit["review"].get("reviewed_at"), "2027-01-10")
 
     def test_one_click_field_kit_builds_packet_backup_and_pair_code(self) -> None:
         status, saved = _post(

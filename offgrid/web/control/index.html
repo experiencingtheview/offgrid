@@ -460,6 +460,17 @@
             </div>
             <p id="field-disclaimer" class="muted small"></p>
             <p id="field-freshness" class="muted small" role="status" aria-live="polite"></p>
+            <details class="tool-section no-print" id="field-review-panel">
+              <summary>Review date</summary>
+              <p class="muted small">After you check the cards and checklists against current local advice, mark them reviewed. This saves a local review date only. It does not change the guidance text or replace official advice.</p>
+              <label for="field-review-date">Review date (UTC, blank for today)</label>
+              <input id="field-review-date" type="date">
+              <div class="button-row wrap">
+                <button id="field-review-save" type="button" class="button small secondary">Mark guidance reviewed</button>
+              </div>
+              <p id="field-review-note" class="muted small" role="status" aria-live="polite"></p>
+              <p id="field-review-error" class="error" role="alert" hidden></p>
+            </details>
             <p id="field-speech-status" class="muted small" role="status" aria-live="polite"></p>
             <div class="field-toolbar no-print">
               <div>
@@ -521,6 +532,7 @@
                 <button id="field-preset-save" type="button" class="button small secondary">Save current choices</button>
                 <button id="field-preset-delete" type="button" class="button small secondary" disabled>Delete preset</button>
               </div>
+              <p id="field-preset-summary" class="muted small" aria-live="polite"></p>
               <p id="field-preset-note" class="muted small" role="status" aria-live="polite"></p>
               <p id="field-preset-error" class="error" role="alert" hidden></p>
               <label for="field-packet-title">Packet title</label>
@@ -535,10 +547,12 @@
                   <input id="field-packet-manual-lines" type="number" min="1" max="80" value="25">
                 </div>
               </div>
-              <div class="button-row">
+              <div class="button-row wrap">
                 <button id="field-packet-build" type="button" class="button small primary">Build packet</button>
                 <button id="field-packet-print" type="button" class="button small secondary" disabled>Print packet</button>
                 <button id="field-packet-download" type="button" class="button small secondary" disabled>Download HTML</button>
+                <button id="field-packet-download-markdown" type="button" class="button small secondary" disabled>Download Markdown</button>
+                <button id="field-packet-download-text" type="button" class="button small secondary" disabled>Download text</button>
               </div>
               <p id="field-packet-note" class="muted small" role="status" aria-live="polite"></p>
               <p id="field-packet-error" class="error" role="alert" hidden></p>
@@ -645,6 +659,16 @@
             </div>
             <p id="security-overall" class="lede">Checking local posture…</p>
             <p id="security-error" class="error" role="alert" hidden></p>
+            <div id="security-ai-fix-box" class="result-box" hidden>
+              <strong>AI security fix</strong>
+              <p class="muted small">When checks find issues, the local AI can review them and start safe fixes on this computer on its own. It uses only the local model and reversible actions. Nothing is sent to the cloud.</p>
+              <div class="button-row wrap">
+                <button id="security-ai-fix" type="button" class="button small primary" hidden>Start AI fix</button>
+              </div>
+              <p id="security-ai-fix-note" class="muted small" role="status" aria-live="polite"></p>
+              <p id="security-ai-fix-error" class="error" role="alert" hidden></p>
+              <div id="security-ai-fix-result" class="result-box" role="status" aria-live="polite" hidden></div>
+            </div>
             <div class="two-column">
               <section>
                 <h3>Checks</h3>
@@ -1367,6 +1391,7 @@
                     </div>
                   </form>
                   <p id="lock-status" class="muted small" role="status" aria-live="polite"></p>
+                  <p id="lock-history" class="muted small" aria-live="polite"></p>
                   <p id="lock-error" class="error" role="alert" hidden></p>
                 </details>
               </div>
@@ -1380,6 +1405,7 @@
   <div id="lock-overlay" class="modal-overlay" hidden>
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="lock-overlay-title">
       <h2 id="lock-overlay-title">Private notes and chats are locked</h2>
+      <p id="lock-overlay-meta" class="muted small" hidden></p>
       <p class="muted small">Enter your lock password to unlock notes and chats on this page.</p>
       <p class="muted small"><strong>There is no password recovery. A forgotten password cannot be recovered.</strong></p>
       <form id="lock-unlock-form" class="stack-form">

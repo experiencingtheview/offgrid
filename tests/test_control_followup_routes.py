@@ -77,6 +77,120 @@ class RouteManifestTests(FollowupCase):
         self.assertTrue(self.app._is_locked_route("/api/field-mode/presets/delete", "POST"))
 
 
+class SecurityAutofixRouteTests(FollowupCase):
+    def test_autofix_requires_confirmation_and_records_ai_report(self) -> None:
+        status, data = _post(self.app, "/api/security/autofix", {})
+        self.assertEqual(status, 400, data)
+        status, data = _post(
+            self.app, "/api/security/autofix", {"confirm": True, "extra": 1}
+        )
+        self.assertEqual(status, 400, data)
+        status, data = _post(
+            self.app, "/api/security/autofix", {"confirm": "yes"}
+        )
+        self.assertEqual(status, 400, data)
+        status, data = _post(
+            self.app, "/api/security/autofix", {"confirm": True, "actions": "bad"}
+        )
+        self.assertEqual(status, 400, data)
+        status, data = _post(
+            self.app,
+            "/api/security/autofix",
+            {"confirm": True, "actions": ["run_shell"]},
+        )
+        self.assertEqual(status, 400, data)
+
+        # A plain-text secret in the workspace gives the review a real issue.
+        (self.root / "notes.txt").write_text(
+            'api_key = "testsecret123"\n', encoding="utf-8"
+        )
+        self.provider.reply = json.dumps(
+            {
+                "summary": "The workspace has an exposed key.",
+                "actions": [],
+                "manual_steps": ["Remove the exposed test key from notes.txt."],
+            }
+        )
+        status, security_payload = _get(self.app, "/api/security")
+        self.assertEqual(status, 200, security_payload)
+        self.assertTrue(security_payload["has_issues"])
+        self.assertIsInstance(security_payload["autofix_actions"], list)
+        status, data = _post(
+            self.app,
+            "/api/security/autofix",
+            {"confirm": True, "actions": ["tighten_permissions"]},
+        )
+        self.assertEqual(status, 200, data)
+        self.assertTrue(data.get("ok"))
+        self.assertTrue(data["ai_used"])
+        self.assertEqual(data["summary"], "The workspace has an exposed key.")
+        self.assertIn(data["status"], ("manual", "partial"))
+        self.assertTrue(data["remaining_issues"])
+        self.assertTrue(data["stored"])
+        self.assertTrue(
+            any("Remove the exposed test key" in step for step in data["manual_steps"])
+        )
+        self.assertNotIn("testsecret123", json.dumps(data))
+        self.assertGreaterEqual(len(self.provider.calls), 1)
+
+        status, payload = _get(self.app, "/api/security")
+        self.assertEqual(status, 200, payload)
+        self.assertEqual(payload["autofix"]["id"], data["id"])
+        self.assertEqual(payload["autofix"]["status"], data["status"])
+        report_path = self.root / ".offgrid/command-center/security-autofix.json"
+        self.assertTrue(report_path.is_file())
+        saved = json.loads(report_path.read_text(encoding="utf-8"))
+        self.assertNotIn("testsecret123", json.dumps(saved))
+
+    def test_autofix_redacts_confirmed_workspace_secret(self) -> None:
+        notes = self.root / "notes.txt"
+        notes.write_text('api_key = "testsecret123"\n', encoding="utf-8")
+        status, payload = _get(self.app, "/api/security")
+        self.assertEqual(status, 200, payload)
+        action_ids = [item["id"] for item in payload["autofix_actions"]]
+        self.assertIn("redact_workspace_secrets", action_ids)
+        self.provider.reply = json.dumps(
+            {
+                "summary": "Redact the exposed workspace key.",
+                "actions": ["redact_workspace_secrets"],
+                "manual_steps": ["Rotate the key and update the app config."],
+            }
+        )
+        status, data = _post(
+            self.app,
+            "/api/security/autofix",
+            {"confirm": True, "actions": ["redact_workspace_secrets"]},
+        )
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["steps"][0]["action"], "redact_workspace_secrets")
+        self.assertTrue(data["steps"][0]["ok"])
+        self.assertIn(data["status"], ("fixed", "partial"))
+        text = notes.read_text(encoding="utf-8")
+        self.assertNotIn("testsecret123", text)
+        self.assertIn("REDACTED", text)
+        self.assertTrue(data["undo_ids"])
+        self.assertNotIn("testsecret123", json.dumps(data))
+        status, payload = _get(self.app, "/api/security")
+        self.assertEqual(status, 200, payload)
+        texts = [item.get("detail", "") for item in payload["review"]["checks"]]
+        self.assertFalse(any("secret or posture finding" in item for item in texts))
+        report_path = self.root / ".offgrid/command-center/security-autofix.json"
+        self.assertNotIn("testsecret123", report_path.read_text(encoding="utf-8"))
+
+    def test_autofix_route_is_not_locked_and_handles_no_model(self) -> None:
+        self.assertFalse(self.app._is_locked_route("/api/security/autofix", "POST"))
+        self.runtime.fail_start = True
+        (self.root / "notes.txt").write_text(
+            'api_key = "testsecret123"\n', encoding="utf-8"
+        )
+        status, data = _post(self.app, "/api/security/autofix", {"confirm": True})
+        self.assertEqual(status, 200, data)
+        self.assertFalse(data["ai_used"])
+        self.assertTrue(data["ai_note"])
+        self.assertIn(data["status"], ("fixed", "manual", "partial"))
+        self.assertIn("REDACTED", (self.root / "notes.txt").read_text(encoding="utf-8"))
+
+
 class PresetApiTests(FollowupCase):
     def test_presets_save_list_update_delete_and_validate(self) -> None:
         status, data = _get(self.app, "/api/field-mode/presets")

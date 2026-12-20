@@ -207,6 +207,15 @@ anything, and most actions can be undone:
 - **Revoke a paired device** or stale/all paired devices through the hub
   access store. The previous hub state file (bytes and mode) is saved privately
   so undo can restore it. The page never shows tokens or pair codes.
+- **Redact workspace secrets** replaces detected literal passwords, tokens, and
+  keys in workspace text files with `REDACTED` (or removes the password part of
+  an embedded URL). It handles at most four files per run, skips private keys,
+  symbolic links, and non-text files, and saves the previous file bytes in a
+  private undo snapshot. Rotate any value that was already exposed; undo
+  restores the files. The undo snapshot keeps the original file text, including
+  the removed secret, in plain text under owner-only file permissions where
+  supported. It stays local, is not encrypted by the private lock, and is not
+  included in backups. The confirmation warns about this copy before it runs.
 - **Rotate the hub access key** is shown as an unavailable action with the
   manual hint `sh scripts/termux_hub.sh --sign-out-all`, unless a safe store
   API is added later.
@@ -223,6 +232,27 @@ You can export a dated security report as Markdown; it contains the
 overall result, checks, checklist, pending undos, and recent action log, with
 secret values redacted. These actions help with local housekeeping. They are
 not a full security product.
+
+**AI security fix.** When local checks find issues, the Security view shows a
+**Start AI fix** button. After you confirm, OffGrid runs the local model on the
+redacted check results and lets it choose from a short allowlist of safe
+actions: tighten private file permissions (POSIX only), revoke stale paired
+hub devices, redact detected literal secrets in workspace text files, and
+verify installed runtime/model hashes (read-only). The page asks the server for
+the safe actions that can run now, the confirmation lists those exact actions,
+and the request sends that list back. The runner applies only the confirmed
+actions, in the order the model picks (or all of them if the model returns no
+order), rechecks, and saves the last report and manual steps in
+`.offgrid/command-center/security-autofix.json`. Every reversible change keeps
+its normal undo entry and audit log row. If the local model is not ready or
+returns no usable plan, only the confirmed safe actions run and the report says
+that no AI was used. The runner never runs shell commands, changes the
+firewall, reads secret values, or calls a cloud service. Private key material,
+open network listeners, and damaged incident logs still need manual review.
+The report is included in encrypted Command Center backups; undo snapshots
+for workspace files stay local, keep the previous file text, and are not
+encrypted by the private lock or backed up. The confirmation names this copy
+before redaction runs.
 
 **Safety evaluation.** You can run the fixed offline safety suite from the
 Security view or with `offgrid safety-eval`. It checks unsafe lesson requests,
@@ -365,13 +395,15 @@ cards** for a paper binder; print styles hide the page controls and split long
 sections across pages. You can also build a printable **field packet** from
 selected cards, checklists, saved notes, and short manual excerpts with an
 optional title. The packet has escaped HTML, Markdown, and plain text forms;
-you can print it or download the HTML file. It uses only local OffGrid data,
+you can print it or download it as HTML, Markdown, or plain text. It uses only local OffGrid data,
 and a note or manual is included only when you select it. You can also save up
 to 20 packet titles and item choices as **saved presets** in
 `.offgrid/command-center/field-packet-presets.json` (`/api/field-mode/presets`,
 `/api/field-mode/presets/save`, and `/api/field-mode/presets/delete`). A preset
 stores only existing cards, checklists, saved notes, and imported manuals;
-missing or unsafe items are rejected when you save it. Select a preset to load
+missing or unsafe items are rejected when you save it. The preset panel shows a
+summary line with the card, checklist, note, and manual counts and names any
+items that are not available before you use the preset. Select a preset to load
 it or change its items or name and save to update or rename it. Select no
 preset to save a new one. You can delete a preset after confirmation. The preset
 file is encrypted while the private lock is locked. The packet endpoint accepts
@@ -388,12 +420,20 @@ there is no microphone or cloud voice service.
 The page shows a field guidance freshness line from `/api/field-mode`: the
 curated cards and checklists were last reviewed on `2026-12-01`, and the page
 marks them **current**, **due soon**, or **stale** after 180 days and tells you
-to check local advice when they are stale. Printed packets and the Field kit
-include the review date and a stale warning. **One-click Field kit** prepares the
+to check local advice when they are stale. Under **Review date** you can enter
+a date (or leave it blank for today's UTC date) and choose **Mark guidance
+reviewed** after confirming. This saves a local review date in
+`.offgrid/command-center/field-reviews.json` through
+`POST /api/field-mode/review` with `confirm: true`; it does not change the
+guidance text. A saved date cannot be in the future or before `2026-12-01`,
+and it updates the freshness line, cards, checklists, printed packets, Field
+kit, and support bundle. The review date file is included in backups and is
+public guidance metadata, not private note data. Printed packets and the Field
+kit include the review date and a stale warning. **One-click Field kit** prepares the
 printable packet from every card and checklist, makes an optional encrypted
 backup when you give a file path and password, and creates a phone pairing
 code in one step. The backup password is never saved. The packet stays local
-and can be printed or downloaded as HTML.
+and can be printed or downloaded as HTML, Markdown, or plain text.
 
 The phone hub also serves an installable **OffGrid Field** page at
 `/phone/field/` (when phone access is running). It has a web app manifest,
@@ -507,6 +547,8 @@ The backup panel can also save a **backup reminder and rotation** schedule in
 `.offgrid/command-center/backup-schedule.json` (`/api/backup/schedule` and
 `/api/backup/schedule/run`). It stores the folder, interval, and keep count, and
 never stores the backup password; enter the password when you run a due backup.
+Each run verifies the new backup before it updates the schedule or rotates old
+files. If verification fails, the new file is removed and older backups stay.
 Rotation removes only older files named `offgrid-backup-*.ocb` in that folder.
 The schedule file is encrypted while the private lock is locked.
 
@@ -526,7 +568,9 @@ metadata, the backup schedule, field packet presets, and the library note index
 at rest, cancels
 active chat replies when it locks, locks after the idle time you choose, can
 lock when the page closes, and requires your password again after the Command
-Center restarts. While locked, private routes return HTTP 423 until you unlock.
+Center restarts. The lock panel and overlay show the last lock time and reason
+(manual lock, idle timeout, page close, or restart). While locked, private
+routes return HTTP 423 until you unlock.
 There is **no password recovery**: if you forget the lock password, OffGrid
 cannot unlock those files. A malformed or damaged lock file stays locked and
 refuses private routes until you repair or replace it. Export, shared-chat writes, backup create, verify,
@@ -725,8 +769,8 @@ keyboard focus, print styles, and mobile layout in a browser.
 - The Command Center does not expose tokens, keys, or saved credentials to the
   page, and it never places secrets in URLs.
 - Model provisioning, model proof downloads, field pack installs, coding
-  applies, security actions, backup restores, and real drone execution require
-  explicit confirmation.
+  applies, security actions, AI security fix runs, backup restores, and real
+  drone execution require explicit confirmation.
 - Trusted LAN peer use is off by default. No peer is contacted until you turn
   it on, and then only a private-LAN peer from your fleet registry is used.
 - Imported manuals stay in your workspace library and are never uploaded.
@@ -743,7 +787,8 @@ Everything is inside the chosen workspace or app folder:
 | `.offgrid/command-center/learning.json` | learning profile, projects, custom topics, progress, active lesson |
 | `.offgrid/command-center/security-events.json` | private incident log |
 | `.offgrid/command-center/security-actions.jsonl` | redacted security action audit log |
-| `.offgrid/command-center/security-undos/` | private undo snapshots for security actions |
+| `.offgrid/command-center/security-undos/` | private undo snapshots for security actions (may hold previous workspace file text; not backed up) |
+| `.offgrid/command-center/security-autofix.json` | last redacted AI security fix report and manual steps |
 | `.offgrid/command-center/drones.json` | drone registry and planned missions |
 | `.offgrid/command-center/drone-log.jsonl` | bounded mission and simulation log |
 | `.offgrid/command-center/model-proof.json` | latest model proof and fit card |

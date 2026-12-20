@@ -26,6 +26,8 @@ const settle = async (count = 6) => {
 const all = [];
 const byId = new Map();
 const downloads = [];
+const downloadPayloads = [];
+let lastDownloadBlob = null;
 let printCalls = 0;
 let promptReply = null;
 let audioCreated = 0;
@@ -135,7 +137,14 @@ const makeElement = (tag = "div", id = "") => {
     }
   };
   element.click = () => {
-    if (element.tagName === "A") downloads.push(element.getAttribute("download") || "download");
+    if (element.tagName === "A") {
+      downloads.push(element.getAttribute("download") || "download");
+      downloadPayloads.push({
+        name: downloads[downloads.length - 1],
+        text: lastDownloadBlob ? lastDownloadBlob.parts.join("") : "",
+        type: lastDownloadBlob ? lastDownloadBlob.type : "",
+      });
+    }
     for (const callback of element.listeners.get("click") || []) {
       callback({ target: element, preventDefault() {} });
     }
@@ -222,6 +231,8 @@ const fieldData = {
   disclaimer: "Offline field guidance only.",
   speech: { available: false, backend: "unconfigured", detail: "local speech is not configured" },
   power: { heavy_jobs_paused: false },
+  freshness: { reviewed_at: "2026-12-01", static_reviewed_at: "2026-12-01", status: "current", stale: false, due_soon: false, age_days: 19, message: "Field guidance was last reviewed on 2026-12-01 (19 days ago)." },
+  reviews: { reviewed_at: "", effective_reviewed_at: "2026-12-01", static_reviewed_at: "2026-12-01" },
   cards: [
     { id: "first_aid", title: "First aid", intro: "First aid intro", steps: ["Help", "Call", "Check"], do_not: ["Move badly hurt people", "Give food to a drowsy person"], text: "FIRST AID\n\nSteps:\n1. Help" },
     { id: "water", title: "Water", intro: "Water intro", step_count: 2, do_not_count: 1, text: "WATER\n\nSteps:\n1. Boil" },
@@ -380,8 +391,12 @@ let fieldPresets = [];
 let libraryFails = false;
 let fakeLockEnabled = false;
 let fakeLockLocked = false;
+let fakeLockReason = "";
+let fakeLockedAt = "";
+const lockPosts = [];
 const fieldPresetPosts = [];
 const fieldPresetDeletes = [];
+const fieldReviewPosts = [];
 const backupVerifyPosts = [];
 let gitCalls = 0;
 const libraryData = {
@@ -428,12 +443,20 @@ const systemData = {
     last_backup_name: "backup.offgrid",
   },
 };
+const securityAutofixPosts = [];
+let securityAutofixStored = true;
+let securityAutofixCount = 0;
 const securityData = {
   ok: true,
+  has_issues: true,
+  autofix_actions: [{ id: "tighten_permissions", label: "tighten private file permissions" }],
   review: { overall: "warn", summary: "security warn", checks: [{ title: "Local session", status: "pass", detail: "loopback only" }] },
   checklist: ["Keep the backup password safe."],
   events: [],
-  actions: [{ id: "tighten_permissions", title: "Tighten permissions", summary: "Owner only", available: true, changes: [{ path: "state.json", from: "0644", to: "0600" }] }],
+  actions: [
+    { id: "tighten_permissions", title: "Tighten permissions", summary: "Owner only", available: true, changes: [{ path: "state.json", from: "0644", to: "0600" }] },
+    { id: "redact_workspace_secrets", title: "Redact workspace secrets", summary: "1 secret value in notes.txt", available: true, steps: ["notes.txt: redact 1 value(s) on line(s) 1"] },
+  ],
   pending_undos: [],
   action_log: [],
 };
@@ -564,11 +587,28 @@ const fetch = async (url, options = {}) => {
     privacyCalls.push(true);
     data = { ok: true, total_bytes: 2048, total_files: 2, areas: [{ key: "state", label: "Command Center state", path: ".offgrid/command-center", files: 2, bytes: 2048, note: "Small state" }], privacy: ["No telemetry."] };
   } else if (url === "/api/lock/status") {
-    data = { ok: true, enabled: fakeLockEnabled, locked: fakeLockLocked, idle_minutes: 15, lock_on_close: true, warning: "There is no password recovery.", method: fakeLockEnabled ? "password" : "" };
+    data = { ok: true, enabled: fakeLockEnabled, locked: fakeLockLocked, idle_minutes: 15, lock_on_close: true, warning: "There is no password recovery.", method: fakeLockEnabled ? "password" : "", last_locked_at: fakeLockedAt, last_lock_reason: fakeLockReason };
   } else if (url === "/api/lock/lock") {
+    lockPosts.push(body);
+    const wasLocked = fakeLockLocked;
     fakeLockEnabled = true;
     fakeLockLocked = true;
-    data = { ok: true, enabled: true, locked: true, idle_minutes: 15, lock_on_close: true, warning: "There is no password recovery.", method: "password" };
+    if (!wasLocked) {
+      fakeLockReason = String((body && body.reason) || "manual");
+      fakeLockedAt = "2026-12-20T12:00:00Z";
+    }
+    data = { ok: true, enabled: true, locked: true, idle_minutes: 15, lock_on_close: true, warning: "There is no password recovery.", method: "password", last_locked_at: fakeLockedAt, last_lock_reason: fakeLockReason };
+  } else if (url === "/api/field-mode/review") {
+    fieldReviewPosts.push(body);
+    const when = String((body && body.reviewed_at) || "2026-12-20");
+    fieldData.reviews = { reviewed_at: when, effective_reviewed_at: when, static_reviewed_at: "2026-12-01" };
+    fieldData.freshness = { reviewed_at: when, static_reviewed_at: "2026-12-01", status: "current", stale: false, due_soon: false, age_days: 0, message: "Field guidance was last reviewed on " + when + " (0 days ago)." };
+    data = {
+      ok: true,
+      review: { reviewed_at: when, updated_at: "2026-12-20T12:00:00Z", message: "Field guidance marked reviewed on " + when + "." },
+      freshness: fieldData.freshness,
+      reviews: fieldData.reviews,
+    };
   } else if (url === "/api/field-mode/packet") {
     fieldPacketPosts.push(body);
     data = { ok: true, title: (body && body.title) || "OffGrid field packet", counts: { cards: 1, checklists: 0, notes: 0, manuals: 0, sections: 1 }, sections: [{ kind: "card", id: "water", title: "Water", text: "BOIL WATER FIRST" }], html: "<!doctype html><html><body><h1>Packet</h1></body></html>", markdown: "# Packet", text: "Packet" };
@@ -692,6 +732,29 @@ const fetch = async (url, options = {}) => {
     };
   } else if (url === "/api/hub") {
     data = JSON.parse(JSON.stringify(hubData));
+  } else if (url === "/api/security/autofix") {
+    securityAutofixPosts.push(body);
+    securityAutofixCount += 1;
+    const stored = securityAutofixStored;
+    const report = {
+      ok: true,
+      id: "fix-" + securityAutofixCount,
+      status: "partial",
+      ai_used: true,
+      ai_note: "",
+      summary: stored ? "Fixed one local issue." : "Fixed local issues without saving.",
+      message: stored
+        ? "Local AI security fix finished: 1 safe fix(es) applied; 1 issue(s) still need review."
+        : "Local AI security fix finished: all local checks pass now.",
+      steps: [{ action: "tighten_permissions", title: "tighten permissions", ok: true, detail: "owner only", undoable: true, undo_id: "undo-1" }],
+      manual_steps: ["Review local warnings."],
+      remaining_issues: [],
+      undo_ids: ["undo-1"],
+      finished_at: "2026-12-20T12:00:00Z",
+      stored,
+    };
+    if (stored) securityData.autofix = report;
+    data = report;
   } else if (url === "/api/security") {
     data = JSON.parse(JSON.stringify(securityData));
   } else if (url === "/api/drones") {
@@ -845,8 +908,19 @@ vm.runInNewContext(source, {
   console,
   AbortController,
   Uint8Array,
-  Blob: class {},
-  URL: { createObjectURL: () => "blob:test", revokeObjectURL: () => {} },
+  Blob: class {
+    constructor(parts, options) {
+      this.parts = (Array.isArray(parts) ? parts : [parts]).map((part) => String(part));
+      this.type = String((options && options.type) || "");
+    }
+  },
+  URL: {
+    createObjectURL: (blob) => {
+      lastDownloadBlob = blob;
+      return "blob:test";
+    },
+    revokeObjectURL: () => {},
+  },
   Audio: FakeAudio,
 });
 await settle(10);
@@ -1154,6 +1228,18 @@ assert.equal(document.getElementById("view-field").classList.contains("field-lar
 fieldData.speech = { available: true, backend: "sherpa-onnx", detail: "ready" };
 await trigger(document.getElementById("field-refresh"), "click");
 assert.equal(document.getElementById("field-voice-status").textContent, "Local engine default");
+assert.equal(document.getElementById("field-review-note").textContent, "No local review date saved yet.");
+const fieldReviewDate = document.getElementById("field-review-date");
+fieldReviewDate.value = "2026-12-18";
+const confirmsBeforeReview = confirmMessages.length;
+await trigger(document.getElementById("field-review-save"), "click");
+await settle(10);
+assert.equal(fieldReviewPosts.length, 1);
+assert.deepEqual(fieldReviewPosts[0], { confirm: true, reviewed_at: "2026-12-18" });
+assert.ok(confirmMessages.slice(confirmsBeforeReview).some((message) => /Mark field guidance as reviewed on 2026-12-18/.test(message)));
+assert.equal(fieldReviewDate.value, "");
+assert.match(document.getElementById("field-freshness").textContent, /2026-12-18/);
+assert.match(document.getElementById("field-review-note").textContent, /Field guidance marked reviewed on 2026-12-18\./);
 const printsBefore = printCalls;
 await trigger(document.getElementById("field-print"), "click");
 assert.equal(printCalls, printsBefore + 1);
@@ -1164,6 +1250,9 @@ libraryFails = true;
 await trigger(packetPanel, "toggle");
 await settle(10);
 document.getElementById("field-preset-select").value = "fp-private";
+await trigger(document.getElementById("field-preset-select"), "change");
+assert.match(document.getElementById("field-preset-summary").textContent, /Preset items: 1 card, 0 checklists, 1 note, 0 manuals\./);
+assert.match(document.getElementById("field-preset-summary").textContent, /Missing now: note \(notes\/water\.md\)\./);
 const packetPostsBeforeFailedPreset = fieldPacketPosts.length;
 await trigger(document.getElementById("field-preset-use"), "click");
 await settle(10);
@@ -1194,6 +1283,8 @@ assert.equal(fieldPacketPosts[0].cards.length, 4);
 assert.equal(fieldPacketPosts[0].checklists.length, 2);
 assert.equal(document.getElementById("field-packet-print").disabled, false);
 assert.equal(document.getElementById("field-packet-download").disabled, false);
+assert.equal(document.getElementById("field-packet-download-markdown").disabled, false);
+assert.equal(document.getElementById("field-packet-download-text").disabled, false);
 assert.ok(textOf(document.getElementById("field-print-area")).includes("BOIL WATER FIRST"));
 const packetPrints = printCalls;
 await trigger(document.getElementById("field-packet-print"), "click");
@@ -1202,6 +1293,14 @@ const packetDownloads = downloads.length;
 await trigger(document.getElementById("field-packet-download"), "click");
 assert.ok(downloads.length > packetDownloads);
 assert.match(downloads[downloads.length - 1], /^Field-kit\.html$/);
+await trigger(document.getElementById("field-packet-download-markdown"), "click");
+assert.match(downloads[downloads.length - 1], /^Field-kit\.md$/);
+assert.equal(downloadPayloads[downloadPayloads.length - 1].text, "# Packet");
+assert.match(downloadPayloads[downloadPayloads.length - 1].type, /markdown/);
+await trigger(document.getElementById("field-packet-download-text"), "click");
+assert.match(downloads[downloads.length - 1], /^Field-kit\.txt$/);
+assert.equal(downloadPayloads[downloadPayloads.length - 1].text, "Packet");
+assert.match(downloadPayloads[downloadPayloads.length - 1].type, /text\/plain/);
 document.getElementById("field-preset-name").value = "Winter kit";
 await trigger(document.getElementById("field-preset-save"), "click");
 await settle(8);
@@ -1213,6 +1312,7 @@ assert.equal(fieldPresetPosts[0].checklists.length, 2);
 assert.equal(fieldPresets.length, 1);
 assert.equal(document.getElementById("field-preset-select").value, fieldPresets[0].id);
 assert.match(document.getElementById("field-preset-note").textContent, /Preset saved: Winter kit\./);
+assert.match(document.getElementById("field-preset-summary").textContent, /Preset items: 4 cards, 2 checklists, 0 notes, 0 manuals\. All items are available\./);
 document.getElementById("field-preset-name").value = "Summer kit";
 await trigger(document.getElementById("field-preset-save"), "click");
 await settle(8);
@@ -1245,6 +1345,7 @@ assert.equal(fieldPresetDeletes[fieldPresetDeletes.length - 1].confirm, true);
 assert.equal(fieldPresets.length, 0);
 assert.equal(document.getElementById("field-preset-select").value, "");
 assert.match(document.getElementById("field-preset-note").textContent, /Preset deleted: Summer kit\./);
+assert.match(document.getElementById("field-preset-summary").textContent, /Choose a saved preset/);
 const notePresetInput = inputsIn(document.getElementById("field-packet-library-options")).find((input) => input.dataset.packetKind === "note");
 assert.ok(notePresetInput);
 notePresetInput.checked = true;
@@ -1274,6 +1375,13 @@ assert.ok(!textOf(document.getElementById("field-packet-library-options")).inclu
 assert.equal(document.getElementById("field-preset-select").value, "");
 assert.ok(textOf(document.getElementById("field-preset-select")).includes("No saved presets"));
 assert.equal(document.getElementById("field-preset-delete").disabled, true);
+assert.equal(lockPosts[lockPosts.length - 1].reason, "manual");
+assert.match(document.getElementById("lock-history").textContent, /Last locked .*\(manual lock\)\./);
+assert.equal(document.getElementById("lock-overlay-meta").hidden, false);
+assert.match(document.getElementById("lock-overlay-meta").textContent, /Last locked .*\(manual lock\)\./);
+assert.equal(document.getElementById("field-packet-download").disabled, true);
+assert.equal(document.getElementById("field-packet-download-markdown").disabled, true);
+assert.equal(document.getElementById("field-packet-download-text").disabled, true);
 libraryData.notes.push({ path: "notes/new.md", title: "New note", tags: ["new"], preview: "Fresh note.", updated_at: "2026-01-02T00:00:00Z" });
 await trigger(packetPanel, "toggle");
 await settle(10);
@@ -1473,10 +1581,45 @@ await trigger(navSecurity, "click");
 await settle(40);
 assert.equal(window.location.hash, "#security");
 assert.ok(textOf(document.getElementById("security-actions")).includes("Before → after permission details"));
+assert.ok(textOf(document.getElementById("security-actions")).includes("Redact secrets"));
+assert.ok(textOf(document.getElementById("security-actions")).includes("notes.txt: redact 1 value(s)"));
+const securityFixButton = document.getElementById("security-ai-fix");
+assert.equal(securityFixButton.hidden, false);
+assert.equal(securityFixButton.disabled, false);
+assert.ok(textOf(document.getElementById("security-ai-fix-note")).includes("Issues found"));
+await trigger(securityFixButton, "click");
+assert.equal(securityAutofixPosts.length, 1);
+assert.equal(securityAutofixPosts[0].confirm, true);
+assert.deepEqual(securityAutofixPosts[0].actions, ["tighten_permissions"]);
+const fixConfirm = confirmMessages.slice().find((message) => /Start the local AI on fixing security issues/.test(message));
+assert.ok(fixConfirm);
+assert.ok(/tighten private file permissions/.test(fixConfirm));
+assert.equal(securityFixButton.hidden, false);
+assert.equal(securityFixButton.disabled, false);
+assert.ok(textOf(document.getElementById("security-ai-fix-result")).includes("Local AI security fix finished"));
+assert.ok(textOf(document.getElementById("security-ai-fix-result")).includes("tighten permissions"));
+assert.ok(textOf(document.getElementById("security-ai-fix-result")).includes("Next steps"));
+assert.ok(textOf(document.getElementById("security-ai-fix-result")).includes("Review local warnings."));
+assert.ok(textOf(document.getElementById("security-ai-fix-note")).includes("Last run"));
 const securityDownloadsBefore = downloads.length;
 await trigger(document.getElementById("security-export-report"), "click");
 assert.ok(downloads.length > securityDownloadsBefore);
+assert.ok(downloadPayloads[downloadPayloads.length - 1].text.includes("Latest AI security fix run"));
+assert.ok(downloadPayloads[downloadPayloads.length - 1].text.includes("Review local warnings."));
 assert.match(downloads[downloads.length - 1], /^offgrid-security-report-/);
+securityAutofixStored = false;
+await trigger(securityFixButton, "click");
+assert.ok(textOf(document.getElementById("security-ai-fix-result")).includes("Fixed local issues without saving."));
+assert.ok(textOf(document.getElementById("security-ai-fix-result")).includes("report not saved"));
+assert.ok(textOf(document.getElementById("security-ai-fix-result")).includes("Next steps"));
+securityAutofixStored = true;
+securityData.has_issues = false;
+securityData.autofix_actions = [];
+securityData.review.overall = "ok";
+await trigger(document.getElementById("security-refresh"), "click");
+assert.equal(securityFixButton.hidden, true);
+assert.equal(securityFixButton.disabled, true);
+assert.ok(textOf(document.getElementById("security-ai-fix-note")).includes("No open security issues"));
 const droneDownloadsBefore = downloads.length;
 await trigger(document.getElementById("drones-export-report"), "click");
 assert.ok(downloads.length > droneDownloadsBefore);

@@ -503,6 +503,7 @@
       const data = await request("/api/library", { timeout: 60000 });
       state.fieldPacketLibrary = data && typeof data === "object" ? data : {};
       renderFieldPacketOptions(state.fieldMode || {}, state.fieldPacketLibrary);
+      updateFieldPresetSummary();
       setError("field-packet-error", "");
       setText("field-packet-note", "Choose items, then build the packet.");
       return true;
@@ -513,6 +514,7 @@
         clearNode(libraryBox);
         libraryBox.appendChild(make("p", { className: "empty-note", text: "Saved notes and manuals could not load." }));
       }
+      updateFieldPresetSummary();
       setError("field-packet-error", friendlyApiError(error, "Saved notes and manuals could not load."));
       return false;
     }
@@ -536,6 +538,7 @@
     else select.value = "";
     const removeButton = byId("field-preset-delete");
     if (removeButton) removeButton.disabled = !list.length;
+    updateFieldPresetSummary();
   };
 
   const loadFieldPresets = async () => {
@@ -564,8 +567,7 @@
     if (printArea) clearNode(printArea);
     const printBtn = byId("field-packet-print");
     if (printBtn) printBtn.disabled = true;
-    const downloadBtn = byId("field-packet-download");
-    if (downloadBtn) downloadBtn.disabled = true;
+    setFieldPacketDownloadButtons(null);
     const nameNode = byId("field-preset-name");
     if (nameNode) nameNode.value = "";
     setText("field-preset-note", "");
@@ -596,10 +598,32 @@
       ["manual_ids", "manual", "manual"]
     ].forEach(([key, kind, label]) => {
       (Array.isArray(preset[key]) ? preset[key] : []).forEach((raw) => {
-        if (!available.has(kind + ":" + String(raw))) missing.add(label);
+        if (!available.has(kind + ":" + String(raw))) missing.add(label + " (" + String(raw) + ")");
       });
     });
     return Array.from(missing);
+  };
+
+  const updateFieldPresetSummary = () => {
+    const summary = byId("field-preset-summary");
+    if (!summary) return;
+    const preset = selectedFieldPreset();
+    if (!preset) {
+      setText("field-preset-summary", "Choose a saved preset to see its item counts.");
+      return;
+    }
+    const counts = [
+      [Array.isArray(preset.cards) ? preset.cards.length : 0, "card"],
+      [Array.isArray(preset.checklists) ? preset.checklists.length : 0, "checklist"],
+      [Array.isArray(preset.note_paths) ? preset.note_paths.length : 0, "note"],
+      [Array.isArray(preset.manual_ids) ? preset.manual_ids.length : 0, "manual"]
+    ];
+    const countText = counts.map(([count, label]) => String(count) + " " + label + (count === 1 ? "" : "s")).join(", ");
+    const missing = unavailablePresetItems(preset);
+    let line = "Preset items: " + countText + ".";
+    if (missing.length) line += " Missing now: " + missing.join(", ") + ".";
+    else line += " All items are available.";
+    setText("field-preset-summary", line);
   };
 
   const applyFieldPresetSelection = (preset) => {
@@ -702,6 +726,7 @@
       const saved = data && data.preset && typeof data.preset === "object" ? data.preset : null;
       const select = byId("field-preset-select");
       if (saved && select) select.value = String(saved.id || "");
+      updateFieldPresetSummary();
       setText("field-preset-note", "Preset saved: " + String(saved && saved.name || name) + ".");
     } catch (error) {
       setText("field-preset-note", "");
@@ -848,14 +873,16 @@
       renderFieldPacketPreview(state.fieldPacket);
       const rendered = renderFieldPacketPrintArea(state.fieldPacket);
       const printBtn = byId("field-packet-print");
-      const downloadBtn = byId("field-packet-download");
       if (printBtn) printBtn.disabled = !rendered;
-      if (downloadBtn) downloadBtn.disabled = !(state.fieldPacket && state.fieldPacket.html);
+      setFieldPacketDownloadButtons(state.fieldPacket);
       const counts = state.fieldPacket && state.fieldPacket.counts ? state.fieldPacket.counts : {};
       setText("field-packet-note", "Packet ready: " + String(counts.sections || 0) + " section" + (Number(counts.sections) === 1 ? "" : "s") + " · " + String(counts.cards || 0) + " cards, " + String(counts.checklists || 0) + " checklists, " + String(counts.notes || 0) + " notes, " + String(counts.manuals || 0) + " manuals. Print or download it.");
     } catch (error) {
       state.fieldPacket = null;
       renderFieldPacketPreview(null);
+      const printBtn = byId("field-packet-print");
+      if (printBtn) printBtn.disabled = true;
+      setFieldPacketDownloadButtons(null);
       setText("field-packet-note", "");
       setError("field-packet-error", friendlyApiError(error, "The field packet could not be built."));
     } finally {
@@ -877,15 +904,33 @@
     setText("field-packet-note", "The print dialog is not available in this browser. The packet is ready in the print area.");
   };
 
-  const downloadFieldPacket = () => {
+  const setFieldPacketDownloadButtons = (packet) => {
+    const formats = [
+      ["field-packet-download", "html"],
+      ["field-packet-download-markdown", "markdown"],
+      ["field-packet-download-text", "text"]
+    ];
+    formats.forEach(([id, key]) => {
+      const button = byId(id);
+      if (button) button.disabled = !(packet && packet[key]);
+    });
+  };
+
+  const downloadFieldPacket = (format = "html") => {
     const packet = state.fieldPacket;
-    if (!packet || !packet.html) {
+    const options = {
+      html: { key: "html", ext: ".html", mime: "text/html", label: "HTML" },
+      markdown: { key: "markdown", ext: ".md", mime: "text/markdown;charset=utf-8", label: "Markdown" },
+      text: { key: "text", ext: ".txt", mime: "text/plain;charset=utf-8", label: "text" }
+    };
+    const choice = options[String(format || "html")] || options.html;
+    if (!packet || !packet[choice.key]) {
       setError("field-packet-error", "Build a packet before downloading.");
       return;
     }
     const base = String(packet.title || "offgrid-field-packet").replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "offgrid-field-packet";
-    if (downloadTextFile(base + ".html", String(packet.html), "text/html")) {
-      setText("field-packet-note", "Field packet downloaded as " + base + ".html.");
+    if (downloadTextFile(base + choice.ext, String(packet[choice.key]), choice.mime)) {
+      setText("field-packet-note", "Field packet downloaded as " + base + choice.ext + " (" + choice.label + ").");
     }
   };
 
@@ -948,9 +993,8 @@
       renderFieldPacketPreview(packet);
       const rendered = renderFieldPacketPrintArea(packet);
       const printBtn = byId("field-packet-print");
-      const downloadBtn = byId("field-packet-download");
       if (printBtn) printBtn.disabled = !rendered;
-      if (downloadBtn) downloadBtn.disabled = !(packet && packet.html);
+      setFieldPacketDownloadButtons(packet);
       const counts = packet && packet.counts ? packet.counts : {};
       if (packet) {
         setText("field-packet-note", "Packet ready: " + String(counts.sections || 0) + " section" + (Number(counts.sections) === 1 ? "" : "s") + ". Print or download it.");
@@ -965,6 +1009,9 @@
       state.fieldPacket = null;
       renderFieldPacketPreview(null);
       renderFieldKitResult(null);
+      const printBtn = byId("field-packet-print");
+      if (printBtn) printBtn.disabled = true;
+      setFieldPacketDownloadButtons(null);
       setError("field-kit-error", friendlyApiError(error, "The field kit could not be prepared."));
       setText("field-packet-note", "");
     } finally {
@@ -1030,6 +1077,14 @@
       freshnessNode.hidden = !line;
       freshnessNode.className = freshness.stale ? "banner" : "muted small";
     }
+    const reviews = info.reviews && typeof info.reviews === "object" ? info.reviews : {};
+    const savedReview = String(reviews.reviewed_at || "");
+    setText(
+      "field-review-note",
+      savedReview
+        ? "Local review date saved: " + savedReview + "."
+        : "No local review date saved yet."
+    );
     const speech = info.speech && typeof info.speech === "object" ? info.speech : {};
     setText(
       "field-speech-status",
@@ -1092,9 +1147,41 @@
     state.fieldPacket = null;
     renderFieldPacketPreview(null);
     const packetPrint = byId("field-packet-print");
-    const packetDownload = byId("field-packet-download");
     if (packetPrint) packetPrint.disabled = true;
-    if (packetDownload) packetDownload.disabled = true;
+    setFieldPacketDownloadButtons(null);
+  };
+
+  const markFieldReview = async () => {
+    setError("field-review-error", "");
+    const dateInput = byId("field-review-date");
+    const dateText = String((dateInput && dateInput.value) || "").trim();
+    const when = dateText ? "on " + dateText : "today";
+    if (
+      typeof window.confirm === "function" &&
+      !window.confirm(
+        "Mark field guidance as reviewed " + when + "? This saves a local review date only. It does not change the guidance text or replace local advice."
+      )
+    ) {
+      return;
+    }
+    const button = byId("field-review-save");
+    setBusy(button, true, "Saving…", "Mark guidance reviewed");
+    try {
+      const body = { confirm: true };
+      if (dateText) body.reviewed_at = dateText;
+      const data = await request("/api/field-mode/review", { method: "POST", body, timeout: 30000 });
+      const review = data && data.review && typeof data.review === "object" ? data.review : {};
+      if (dateInput) dateInput.value = "";
+      try {
+        await loadFieldMode();
+      } catch (ignored) { /* the saved review date is still confirmed below */ }
+      setText("field-review-note", "Field guidance marked reviewed on " + String(review.reviewed_at || "") + ".");
+      toast("Field guidance review date saved.");
+    } catch (error) {
+      setError("field-review-error", friendlyApiError(error, "The review date could not be saved."));
+    } finally {
+      setBusy(button, false, "Saving…", "Mark guidance reviewed");
+    }
   };
 
   const loadFieldMode = async () => {
@@ -1320,5 +1407,13 @@
     const packetPrint = byId("field-packet-print");
     if (packetPrint) packetPrint.addEventListener("click", printFieldPacket);
     const packetDownload = byId("field-packet-download");
-    if (packetDownload) packetDownload.addEventListener("click", downloadFieldPacket);
+    if (packetDownload) packetDownload.addEventListener("click", () => downloadFieldPacket("html"));
+    const packetMarkdown = byId("field-packet-download-markdown");
+    if (packetMarkdown) packetMarkdown.addEventListener("click", () => downloadFieldPacket("markdown"));
+    const packetText = byId("field-packet-download-text");
+    if (packetText) packetText.addEventListener("click", () => downloadFieldPacket("text"));
+    const presetSelect = byId("field-preset-select");
+    if (presetSelect) presetSelect.addEventListener("change", updateFieldPresetSummary);
+    const reviewSave = byId("field-review-save");
+    if (reviewSave) reviewSave.addEventListener("click", markFieldReview);
   };

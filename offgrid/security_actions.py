@@ -5,13 +5,15 @@ safe, local ones into previewed actions:
 
 * tighten POSIX permission bits on known private OffGrid files and folders;
 * revoke one paired hub device, stale devices, or all paired devices;
+* redact detected literal secrets in workspace text files (with undo);
 * verify the embedded engine and model files (read-only);
 * show key-rotation and firewall steps when OffGrid has no safe local action.
 
 Every state change needs an explicit ``confirm=True``.  Before a change the
 module writes a private undo snapshot under
 ``.offgrid/command-center/security-undos/``.  ``undo()`` restores the previous
-mode, or the previous hub access state file bytes and mode.  An append-only,
+mode, previous hub access state file bytes and mode, or previous workspace
+file bytes.  An append-only,
 bounded and redacted audit log is kept in
 ``.offgrid/command-center/security-actions.jsonl``.
 
@@ -36,6 +38,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from . import audit
 from .hub_access import DEFAULT_DEVICE_IDLE_SECONDS, HubAccessError, HubAccessStore
 from .path_safety import is_link_like
 from .private import (
@@ -58,6 +61,9 @@ MAX_SNAPSHOTS = 20
 MAX_SNAPSHOT_CONTENT_BYTES = 2 * 1024 * 1024
 MAX_SNAPSHOT_FILE_BYTES = 4 * 1024 * 1024
 MAX_SNAPSHOT_ENTRIES = 24
+MAX_WORKSPACE_REDACT_FILES = 4
+MAX_WORKSPACE_REDACT_RAW_BYTES = 1_400_000
+REDACT_PLACEHOLDER = "REDACTED"
 STALE_PAIRING_SECONDS = 3 * 24 * 60 * 60
 
 PRIVATE_DIRS = (
@@ -71,7 +77,11 @@ _PRIVATE_DIR_SET = frozenset(PRIVATE_DIRS)
 _HUB_STATE_RELATIVE = ".offgrid/hub-access.json"
 _HUB_DIR_RELATIVE = ".offgrid"
 _HUB_ALLOWED_PATHS = frozenset({_HUB_STATE_RELATIVE, _HUB_DIR_RELATIVE})
-_SNAPSHOT_ACTIONS = ("tighten_permissions", "revoke_paired_device")
+_SNAPSHOT_ACTIONS = (
+    "tighten_permissions",
+    "revoke_paired_device",
+    "redact_workspace_secrets",
+)
 _UNDO_ID_RE = re.compile(r"^[0-9a-f]{16,32}$")
 _SNAPSHOT_KEYS = frozenset(
     {"version", "undo_id", "action", "created_at", "summary", "entries", "digest"}
@@ -82,6 +92,7 @@ _AUDIT_EVENTS = frozenset({"applied", "verified", "undone"})
 _ACTION_IDS = (
     "tighten_permissions",
     "revoke_paired_device",
+    "redact_workspace_secrets",
     "rotate_hub_access_key",
     "verify_runtime",
     "firewall_guidance",
@@ -278,6 +289,325 @@ class SecurityActions:
                 f"{relative} is outside the workspace or is a symbolic link; nothing was changed"
             )
         return self.root / relative
+
+    def _workspace_rel_format_ok(self, relative: Any) -> bool:
+        """Return True when a path is a scanned, plain workspace text file path."""
+        if not isinstance(relative, str) or not relative or len(relative) > 400:
+            return False
+        if "\\" in relative or relative.startswith("/") or ":" in relative:
+            return False
+        parts = relative.split("/")
+        if any(
+            part in ("", ".", "..") or part in audit.SKIP_DIRS
+            for part in parts
+        ):
+            return False
+        name = parts[-1]
+        suffix = Path(name).suffix.lower()
+        if name not in (".env", ".gitignore", "Dockerfile") and suffix not in audit.TEXT_SUFFIXES:
+            return False
+        return True
+
+    def _workspace_rel_allowed(self, relative: Any) -> bool:
+        return self._workspace_rel_format_ok(relative) and self._chain_safe(relative)
+
+    def _workspace_redaction_plan(self) -> Dict[str, Any]:
+        """Build a bounded redaction plan for literal secrets in workspace text files."""
+        result: Dict[str, Any] = {
+            "files": [],
+            "secrets": 0,
+            "skipped": 0,
+            "blocked": [],
+        }
+        try:
+            findings = list(audit.review_workspace(self.root, config=self.config))
+        except Exception as exc:  # noqa: BLE001 - report a safe scan message
+            result["error"] = redact_secrets(str(exc), 300)
+            return result
+        grouped: Dict[str, int] = {}
+        for finding in findings:
+            if getattr(finding, "check", "") != "secret":
+                continue
+            rel = str(getattr(finding, "path", "")).replace(os.sep, "/")
+            if not self._workspace_rel_allowed(rel):
+                result["blocked"].append(redact_secrets(rel, 200))
+                result["skipped"] += 1
+                continue
+            grouped[rel] = grouped.get(rel, 0) + 1
+
+        raw_budget = 0
+        for rel in sorted(grouped):
+            finding_count = grouped[rel]
+            if len(result["files"]) >= MAX_WORKSPACE_REDACT_FILES:
+                result["skipped"] += finding_count
+                continue
+            path = self.root / rel
+            try:
+                info = path.lstat()
+            except OSError:
+                result["skipped"] += finding_count
+                continue
+            if _is_symlink(path) or not stat.S_ISREG(info.st_mode):
+                result["skipped"] += finding_count
+                continue
+            if info.st_size > audit.MAX_FILE_BYTES:
+                result["skipped"] += finding_count
+                continue
+            try:
+                original = path.read_bytes()
+            except OSError:
+                result["skipped"] += finding_count
+                continue
+            if (
+                len(original) > audit.MAX_FILE_BYTES
+                or raw_budget + len(original) > MAX_WORKSPACE_REDACT_RAW_BYTES
+                or b"\x00" in original[:2048]
+            ):
+                result["skipped"] += finding_count
+                continue
+            try:
+                text = original.decode("utf-8")
+            except UnicodeError:
+                result["skipped"] += finding_count
+                continue
+            new_text, replaced, skipped = audit.redact_text(text)
+            result["skipped"] += skipped
+            if replaced <= 0 or new_text == text:
+                result["skipped"] += finding_count
+                continue
+            old_lines = text.splitlines(keepends=True)
+            new_lines = new_text.splitlines(keepends=True)
+            changed_lines = [
+                index + 1
+                for index, (before, after) in enumerate(zip(old_lines, new_lines))
+                if before != after
+            ]
+            new_bytes = new_text.encode("utf-8")
+            if new_bytes == original:
+                result["skipped"] += finding_count
+                continue
+            mode = (
+                stat.S_IMODE(info.st_mode) & 0o777
+                if self._is_posix()
+                else None
+            )
+            result["files"].append(
+                {
+                    "path": rel,
+                    "original": original,
+                    "new": new_bytes,
+                    "mode": mode,
+                    "redacted": replaced,
+                    "changes": [{"line": line} for line in changed_lines],
+                }
+            )
+            result["secrets"] += replaced
+            raw_budget += len(original)
+        return result
+
+    def _write_workspace_bytes(
+        self, path: Path, data: bytes, mode: Optional[int], label: str
+    ) -> None:
+        parent = path.parent
+        if _is_symlink(parent):
+            raise SecurityActionsError(
+                f"the folder for {label} is a symbolic link; nothing was changed"
+            )
+        if not parent.is_dir():
+            raise SecurityActionsError(
+                f"the folder for {label} is missing; nothing was changed"
+            )
+        if _is_symlink(path):
+            raise SecurityActionsError(
+                f"{label} is a symbolic link; nothing was changed"
+            )
+        if path.exists() and not path.is_file():
+            raise SecurityActionsError(
+                f"{label} is not a regular file; nothing was changed"
+            )
+        descriptor, temporary_name = tempfile.mkstemp(
+            prefix=path.name + ".", suffix=".tmp", dir=str(parent)
+        )
+        temporary = Path(temporary_name)
+        try:
+            with os.fdopen(descriptor, "wb") as handle:
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+            if self._is_posix() and mode is not None:
+                os.chmod(temporary, int(mode))
+            os.replace(temporary, path)
+            if self._is_posix() and mode is not None:
+                os.chmod(path, int(mode))
+        except BaseException:
+            try:
+                temporary.unlink()
+            except OSError:
+                pass
+            raise
+
+    def _preview_workspace_redaction(self) -> Dict[str, Any]:
+        action: Dict[str, Any] = {
+            "id": "redact_workspace_secrets",
+            "title": "Redact workspace secrets",
+            "why": (
+                "Hard-coded passwords, tokens, and keys in workspace text files can "
+                "leak through copies, chats, or version control."
+            ),
+            "apply_supported": True,
+            "available": False,
+            "reason": "",
+            "hint": "",
+            "steps": [],
+            "files": [],
+        }
+        plan = self._workspace_redaction_plan()
+        if plan.get("error"):
+            action["reason"] = (
+                "the workspace secret scan could not finish: " + plan["error"]
+            )
+            action["hint"] = "Fix the scanner error, then run checks again."
+            action["summary"] = "Workspace scan failed."
+            return action
+        files = plan["files"]
+        if not files:
+            action["reason"] = (
+                "No supported workspace secrets were found. Private key files and "
+                "unsafe paths need manual review."
+                if plan["skipped"]
+                else "No workspace secret findings need redaction."
+            )
+            action["hint"] = (
+                "Rotate any credential that was already exposed."
+            )
+            action["summary"] = "No workspace secrets to redact automatically."
+            return action
+        steps: List[str] = []
+        for row in files:
+            line_text = ", ".join(str(change["line"]) for change in row["changes"][:8])
+            if len(row["changes"]) > 8:
+                line_text += ", ..."
+            steps.append(
+                f"{row['path']}: redact {row['redacted']} value(s) on line(s) {line_text}"
+            )
+        action["available"] = True
+        action["files"] = [row["path"] for row in files]
+        action["steps"] = steps
+        action["summary"] = (
+            f"{plan['secrets']} secret value(s) in {len(files)} workspace file(s) "
+            f"would be replaced with {REDACT_PLACEHOLDER}."
+        )
+        hint = (
+            "Rotate any value that was already exposed. Undo restores the previous "
+            "files. The undo copy keeps the original file text in a private local "
+            "snapshot until undo or cleanup; it is not encrypted by the private lock."
+        )
+        if plan["skipped"]:
+            hint += (
+                f" {plan['skipped']} finding(s) need manual review (private keys, "
+                "unsafe paths, or file limits)."
+            )
+        action["hint"] = hint
+        return action
+
+    def _apply_workspace_redaction(self) -> Dict[str, Any]:
+        self._check_state_root()
+        plan = self._workspace_redaction_plan()
+        if plan.get("error"):
+            raise SecurityActionsError(
+                "the workspace secret scan could not finish: " + plan["error"]
+            )
+        rows = plan["files"]
+        if not rows:
+            raise SecurityActionsError(
+                "no workspace secrets can be redacted safely; nothing was changed"
+            )
+        for row in rows:
+            rel = row["path"]
+            if not self._workspace_rel_allowed(rel):
+                raise SecurityActionsError(
+                    f"{rel} is outside the workspace or is a symbolic link; nothing was changed"
+                )
+            path = self.root / rel
+            try:
+                info = path.lstat()
+                current = path.read_bytes()
+            except OSError as exc:
+                raise SecurityActionsError(
+                    f"{rel} could not be read safely: {exc}; nothing was changed"
+                ) from None
+            if _is_symlink(path) or not stat.S_ISREG(info.st_mode):
+                raise SecurityActionsError(
+                    f"{rel} is not a regular file; nothing was changed"
+                )
+            if current != row["original"]:
+                raise SecurityActionsError(
+                    f"{rel} changed after the scan; nothing was changed"
+                )
+        entries = [
+            {
+                "path": row["path"],
+                "kind": "file",
+                "existed": True,
+                "mode": row["mode"],
+                "content_b64": base64.b64encode(row["original"]).decode("ascii"),
+            }
+            for row in rows
+        ]
+        count = sum(row.get("redacted", len(row["changes"])) for row in rows)
+        summary = f"redacted {count} secret value(s) in {len(rows)} workspace file(s)"
+        undo_id = self._write_snapshot(
+            "redact_workspace_secrets", entries, summary
+        )
+        applied: List[Dict[str, Any]] = []
+        try:
+            for row in rows:
+                rel = row["path"]
+                path = self._target_path(rel)
+                self._write_workspace_bytes(path, row["new"], row["mode"], rel)
+                applied.append(row)
+        except Exception as exc:
+            rollback_failed: List[str] = []
+            for row in reversed(applied):
+                try:
+                    self._write_workspace_bytes(
+                        self.root / row["path"],
+                        row["original"],
+                        row["mode"],
+                        row["path"],
+                    )
+                except Exception:
+                    rollback_failed.append(row["path"])
+            if rollback_failed:
+                kept = ", ".join(rollback_failed[:8])
+                raise SecurityActionsError(
+                    "workspace redaction failed and could not restore every changed "
+                    f"file ({kept}). The undo snapshot {undo_id} was kept; use Undo "
+                    "to restore the files."
+                ) from exc
+            self._remove_snapshot(undo_id)
+            raise
+        self._append_audit(
+            "applied", "redact_workspace_secrets", True, summary, undo_id
+        )
+        return {
+            "ok": True,
+            "action": "redact_workspace_secrets",
+            "title": "Redact workspace secrets",
+            "detail": (
+                summary
+                + ". Rotate any value that was already exposed; undo restores the files."
+            ),
+            "undoable": True,
+            "undo_id": undo_id,
+            "changed": [
+                {
+                    "path": row["path"],
+                    "redacted": row.get("redacted", len(row["changes"])),
+                }
+                for row in rows
+            ],
+        }
 
     # ------------------------------------------------------------------
     # Permissions
@@ -1102,6 +1432,7 @@ class SecurityActions:
             actions = [
                 self._preview_permissions(),
                 self._preview_hub(),
+                self._preview_workspace_redaction(),
                 rotate,
                 verify,
                 guidance,
@@ -1141,6 +1472,8 @@ class SecurityActions:
                 return self._apply_permissions()
             if action == "revoke_paired_device":
                 return self._apply_hub_revoke(options)
+            if action == "redact_workspace_secrets":
+                return self._apply_workspace_redaction()
             if action == "verify_runtime":
                 return self._apply_verify_runtime()
             if action == "rotate_hub_access_key":
@@ -1159,18 +1492,32 @@ class SecurityActions:
             raise SecurityActionsError("the undo snapshot has no entries")
         if len(entries) > MAX_SNAPSHOT_ENTRIES:
             raise SecurityActionsError("the undo snapshot has too many entries")
+        if action not in _SNAPSHOT_ACTIONS:
+            raise SecurityActionsError("the undo snapshot has an unknown action")
         if action == "tighten_permissions":
             allowed = ALLOWED_PRIVATE_PATHS
         elif action == "revoke_paired_device":
             allowed = _HUB_ALLOWED_PATHS
         else:
-            raise SecurityActionsError("the undo snapshot has an unknown action")
+            allowed = frozenset()
+        if (
+            action == "redact_workspace_secrets"
+            and len(entries) > MAX_WORKSPACE_REDACT_FILES
+        ):
+            raise SecurityActionsError(
+                "the undo snapshot has too many workspace files"
+            )
         seen = set()
         for entry in entries:
             if not isinstance(entry, dict) or set(entry) != _ENTRY_KEYS:
                 raise SecurityActionsError("the undo snapshot is damaged or has unsafe fields")
             rel = entry.get("path")
-            if not isinstance(rel, str) or rel not in allowed:
+            if action == "redact_workspace_secrets":
+                if not isinstance(rel, str) or not self._workspace_rel_format_ok(rel):
+                    raise SecurityActionsError(
+                        "the undo snapshot contains a path outside the allowed workspace text files"
+                    )
+            elif not isinstance(rel, str) or rel not in allowed:
                 raise SecurityActionsError(
                     "the undo snapshot contains a path outside the allowed private paths"
                 )
@@ -1193,6 +1540,19 @@ class SecurityActions:
                     raise SecurityActionsError("the undo snapshot has an invalid kind")
                 if not existed or mode is None or content is not None:
                     raise SecurityActionsError("the undo snapshot is incomplete")
+            elif action == "redact_workspace_secrets":
+                if kind != "file" or not existed or content is None:
+                    raise SecurityActionsError("the undo snapshot is incomplete")
+                if len(content) > (MAX_SNAPSHOT_CONTENT_BYTES * 4 // 3) + 16:
+                    raise SecurityActionsError("the undo snapshot content is too large")
+                try:
+                    decoded = base64.b64decode(content.encode("ascii"), validate=True)
+                except (ValueError, binascii.Error, UnicodeError):
+                    raise SecurityActionsError(
+                        "the undo snapshot content is damaged"
+                    ) from None
+                if len(decoded) > audit.MAX_FILE_BYTES:
+                    raise SecurityActionsError("the undo snapshot content is too large")
             else:
                 if rel == _HUB_STATE_RELATIVE:
                     if kind != "file":
@@ -1515,6 +1875,68 @@ class SecurityActions:
             "detail": "restored the previous hub access state",
         }
 
+    def _undo_workspace_redaction(self, snapshot: Dict[str, Any]) -> Dict[str, Any]:
+        entries = snapshot["entries"]
+        plans: List[Tuple[Dict[str, Any], Path, bytes, Optional[bytes], Optional[int]]] = []
+        for entry in entries:
+            rel = entry["path"]
+            if not self._workspace_rel_allowed(rel):
+                raise SecurityActionsError(
+                    f"{rel} is outside the workspace or is a symbolic link; nothing was restored"
+                )
+            path = self.root / rel
+            if _is_symlink(path):
+                raise SecurityActionsError(
+                    f"{rel} is a symbolic link; nothing was restored"
+                )
+            if path.exists() and not path.is_file():
+                raise SecurityActionsError(
+                    f"{rel} is not a regular file; nothing was restored"
+                )
+            data = self._decode_saved_content(entry)
+            if data is None:
+                raise SecurityActionsError(
+                    "the undo snapshot is missing saved workspace content"
+                )
+            try:
+                current = path.read_bytes() if path.is_file() else None
+            except OSError as exc:
+                raise SecurityActionsError(
+                    f"{rel} could not be read safely: {exc}; nothing was restored"
+                ) from None
+            mode = _clean_mode(entry.get("mode"))
+            plans.append((entry, path, data, current, mode))
+        restored: List[str] = []
+        try:
+            for entry, path, data, _, mode in plans:
+                self._write_workspace_bytes(
+                    path,
+                    data,
+                    mode if self._is_posix() else None,
+                    entry["path"],
+                )
+                restored.append(entry["path"])
+        except Exception:
+            for entry, path, _, current, mode in plans:
+                try:
+                    if current is None:
+                        if path.is_file() and not _is_symlink(path):
+                            path.unlink()
+                    else:
+                        self._write_workspace_bytes(
+                            path,
+                            current,
+                            mode if self._is_posix() else None,
+                            entry["path"],
+                        )
+                except Exception:
+                    pass
+            raise
+        return {
+            "restored": restored,
+            "detail": f"restored {len(restored)} workspace file(s)",
+        }
+
     def _reapply_saved_directory_modes(self, snapshot: Dict[str, Any]) -> None:
         if not self._is_posix():
             return
@@ -1541,6 +1963,8 @@ class SecurityActions:
                 result = self._undo_permissions(snapshot)
             elif action == "revoke_paired_device":
                 result = self._undo_hub(snapshot)
+            elif action == "redact_workspace_secrets":
+                result = self._undo_workspace_redaction(snapshot)
             else:
                 raise SecurityActionsError("the undo snapshot has an unknown action")
             self._remove_snapshot(undo_id)

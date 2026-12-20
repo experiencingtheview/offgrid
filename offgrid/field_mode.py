@@ -24,6 +24,11 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from . import local_tts
+from .field_reviews import (
+    FIELD_REVIEW_MAX_AGE_DAYS,
+    FIELD_REVIEWED_AT,
+    effective_field_reviewed_at,
+)
 
 MAX_VOICE_INPUT_CHARS = 200
 MAX_SPEECH_CHARS = 600
@@ -35,8 +40,7 @@ MAX_AUDIO_BYTES = 16 * 1024 * 1024
 
 # Curated cards and checklists are reviewed by the maintainers.  The payload
 # exposes this date so the page can warn when guidance needs a fresh review.
-FIELD_REVIEWED_AT = "2026-12-01"
-FIELD_REVIEW_MAX_AGE_DAYS = 180
+# The date can be replaced by a newer confirmed local review date.
 
 # Conservative defaults.  A phone or laptop pauses heavy model jobs at or
 # below 20% battery (unless it is charging) or at 40 C, and waits for more
@@ -548,14 +552,24 @@ def checklist_plain_text(checklist_id: Any, root: Any = None) -> str:
 # Overview
 # ---------------------------------------------------------------------------
 
-def field_content_freshness(clock: Any = None) -> Dict[str, Any]:
-    """Describe how old the curated field guidance is, using a safe clock."""
+def field_content_freshness(
+    clock: Any = None, reviewed_at: Any = None
+) -> Dict[str, Any]:
+    """Describe how old the field guidance is, using a safe clock."""
     try:
         seconds = float(clock()) if callable(clock) else time.time()
     except Exception:  # noqa: BLE001 - an odd clock must not break field mode
         seconds = time.time()
+    reviewed_text = FIELD_REVIEWED_AT
+    if isinstance(reviewed_at, str) and len(reviewed_at) == 10:
+        try:
+            datetime.strptime(reviewed_at, "%Y-%m-%d")
+            if reviewed_at > reviewed_text:
+                reviewed_text = reviewed_at
+        except ValueError:
+            pass
     try:
-        reviewed = datetime.strptime(FIELD_REVIEWED_AT, "%Y-%m-%d").replace(
+        reviewed = datetime.strptime(reviewed_text, "%Y-%m-%d").replace(
             tzinfo=timezone.utc
         )
         reviewed_seconds = reviewed.timestamp()
@@ -570,21 +584,22 @@ def field_content_freshness(clock: Any = None) -> Dict[str, Any]:
     status = "stale" if stale else ("due_soon" if due_soon else "current")
     if stale:
         message = (
-            f"Field guidance was last reviewed on {FIELD_REVIEWED_AT} "
+            f"Field guidance was last reviewed on {reviewed_text} "
             f"({age_days} days ago). Check local advice before you rely on it."
         )
     elif due_soon:
         message = (
-            f"Field guidance was last reviewed on {FIELD_REVIEWED_AT} "
+            f"Field guidance was last reviewed on {reviewed_text} "
             f"({age_days} days ago). A review is due by {due_at}."
         )
     else:
         message = (
-            f"Field guidance was last reviewed on {FIELD_REVIEWED_AT} "
+            f"Field guidance was last reviewed on {reviewed_text} "
             f"({age_days} days ago)."
         )
     return {
-        "reviewed_at": FIELD_REVIEWED_AT,
+        "reviewed_at": reviewed_text,
+        "static_reviewed_at": FIELD_REVIEWED_AT,
         "review_max_age_days": FIELD_REVIEW_MAX_AGE_DAYS,
         "review_due_at": due_at,
         "age_days": age_days,
@@ -595,8 +610,11 @@ def field_content_freshness(clock: Any = None) -> Dict[str, Any]:
     }
 
 
-def field_mode_overview(root: Any = None, speech: Any = None) -> Dict[str, Any]:
+def field_mode_overview(
+    root: Any = None, speech: Any = None, clock: Any = None
+) -> Dict[str, Any]:
     """Return card and checklist summaries for the Control Center page."""
+    reviewed_at = effective_field_reviewed_at(root)
     checklists = []
     for item in field_checklists(root):
         checklists.append(
@@ -607,7 +625,7 @@ def field_mode_overview(root: Any = None, speech: Any = None) -> Dict[str, Any]:
                 "step_count": len(item["steps"]),
                 "links": copy.deepcopy(item["links"]),
                 "saved_guides": copy.deepcopy(item["saved_guides"]),
-                "reviewed_at": item.get("reviewed_at"),
+                "reviewed_at": reviewed_at,
                 "review_max_age_days": item.get("review_max_age_days"),
             }
         )
@@ -620,7 +638,7 @@ def field_mode_overview(root: Any = None, speech: Any = None) -> Dict[str, Any]:
                 "intro": card["intro"],
                 "step_count": len(card["steps"]),
                 "do_not_count": len(card["do_not"]),
-                "reviewed_at": card.get("reviewed_at"),
+                "reviewed_at": reviewed_at,
                 "review_max_age_days": card.get("review_max_age_days"),
             }
         )
@@ -642,7 +660,7 @@ def field_mode_overview(root: Any = None, speech: Any = None) -> Dict[str, Any]:
             "resume_temperature_c": HIGH_TEMPERATURE_RESUME_C,
         },
         "speech": speech_status,
-        "freshness": field_content_freshness(),
+        "freshness": field_content_freshness(clock, reviewed_at),
     }
 
 

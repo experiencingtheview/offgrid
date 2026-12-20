@@ -18,6 +18,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional
 from .control_privacy import build_storage_report, mask_private_text
 from .control_readiness import build_readiness_report
 from .field_mode import field_content_freshness
+from .field_reviews import effective_field_reviewed_at
 from .security_center import redact_secrets
 
 MAX_TEXT_CHARS = 2400
@@ -174,7 +175,9 @@ def build_support_bundle(
 
     field_freshness: Dict[str, Any] = {}
     try:
-        freshness = field_content_freshness(clock=clock)
+        freshness = field_content_freshness(
+            clock=clock, reviewed_at=effective_field_reviewed_at(root)
+        )
         if isinstance(freshness, Mapping):
             field_freshness = {
                 "reviewed_at": freshness.get("reviewed_at"),

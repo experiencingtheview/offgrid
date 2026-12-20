@@ -6,6 +6,20 @@
   /* ---------------------------------------------------------------- */
 
   const lockOverlay = () => byId("lock-overlay");
+  const lockReasonLabels = {
+    manual: "manual lock",
+    idle: "idle timeout",
+    page_close: "page closed",
+    restart: "Command Center restart"
+  };
+  const lockHistoryText = (info) => {
+    const at = String((info && info.last_locked_at) || "");
+    const reason = String((info && info.last_lock_reason) || "");
+    const label = lockReasonLabels[reason] || "";
+    if (at) return "Last locked " + formatTime(at) + (label ? " (" + label + ")" : "") + ".";
+    if (label) return "Last locked (" + label + ").";
+    return info && info.enabled ? "No lock event has been recorded yet." : "";
+  };
 
   const showLockOverlay = () => {
     const overlay = lockOverlay();
@@ -37,6 +51,13 @@
     if (enabled && locked) line = "Private notes and chats are locked. Unlock with your password.";
     else if (enabled) line = "Private lock is on. It locks after " + String(info.idle_minutes || 15) + " idle minute(s)" + (info.lock_on_close ? " and when this page closes." : ".");
     setText("lock-status", line);
+    setText("lock-history", lockHistoryText(info));
+    const overlayMeta = byId("lock-overlay-meta");
+    if (overlayMeta) {
+      const overlayText = locked ? lockHistoryText(info) : "";
+      setText("lock-overlay-meta", overlayText);
+      overlayMeta.hidden = !overlayText;
+    }
     const idle = byId("lock-idle");
     if (idle && idle !== document.activeElement) idle.value = String(info.idle_minutes || 15);
     const onClose = byId("lock-on-close");
@@ -98,7 +119,7 @@
     const button = byId("lock-now");
     setBusy(button, true, "Locking…", "Lock now");
     try {
-      const data = await request("/api/lock/lock", { method: "POST", body: { password: current }, timeout: 120000 });
+      const data = await request("/api/lock/lock", { method: "POST", body: { password: current, reason: "manual" }, timeout: 120000 });
       const currentField = byId("lock-current");
       if (currentField) currentField.value = "";
       renderLockStatus(data);
@@ -163,7 +184,7 @@
       fetch("/api/lock/lock", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: "{}",
+        body: JSON.stringify({ reason: "page_close" }),
         keepalive: true
       }).catch(() => {});
     } catch (ignored) { /* the next visit can still lock from the page */ }

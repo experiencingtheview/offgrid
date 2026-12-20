@@ -1607,7 +1607,7 @@
     } catch (ignored) {
       setText("backup-status-line", "Backup change tracking could not load.");
     }
-    loadBackupSchedule().catch(() => {});
+    await loadBackupSchedule().catch(() => {});
     if (state.modelHealth) renderModelHealth(state.modelHealth);
     else setText("model-health-note", "Choose Check model health to inspect the local engine and model files.");
     const profile = data.profile || state.profile || {};
@@ -2537,7 +2537,12 @@
       else await loadBackupSchedule();
       const rotation = data && data.rotation && typeof data.rotation === "object" ? data.rotation : {};
       const removed = Array.isArray(rotation.removed) ? rotation.removed : [];
-      let note = "Backup created: " + String((data && data.path) || "") + ".";
+      const verification = data && data.verification && typeof data.verification === "object" ? data.verification : {};
+      let note = "Backup created and verified: " + String((data && data.path) || "") + ".";
+      const verifiedFiles = Number(verification.files);
+      if (verification.verified === true && Number.isFinite(verifiedFiles) && verifiedFiles > 0) {
+        note += " Checked " + verifiedFiles + " file(s).";
+      }
       if (removed.length) note += " Removed " + removed.length + " older backup(s).";
       setText("backup-schedule-note", note);
       if (field) field.value = "";

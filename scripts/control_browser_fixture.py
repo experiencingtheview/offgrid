@@ -61,10 +61,23 @@ class BrowserFixtureProvider:
 
     def chat(self, messages: object, max_tokens: int = 1024, cancel_event: object = None, **kwargs: object) -> dict:
         last = ""
+        system = ""
+        for item in list(messages or []):
+            if getattr(item, "role", "") == "system":
+                system += " " + str(getattr(item, "content", ""))
         for item in reversed(list(messages or [])):
             if getattr(item, "role", "") == "user":
                 last = str(getattr(item, "content", ""))
                 break
+        if "local security fix helper" in system.lower():
+            reply = (
+                '{"summary": "Browser fixture reviewed the local security issues.", '
+                '"actions": [], "manual_steps": ["Review the remaining local warnings."]}'
+            )
+            stream_callback = kwargs.get("stream_callback")
+            if callable(stream_callback):
+                stream_callback(reply)
+            return {"choices": [{"message": {"content": reply}}]}
         stream_callback = kwargs.get("stream_callback")
         if "cancel this reply" in last.lower():
             for _ in range(200):
