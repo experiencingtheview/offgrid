@@ -369,8 +369,11 @@
     return message;
   };
 
+  let securityLoadSeq = 0;
+
   const runSecurityAutofix = async () => {
     if (!window.confirm(securityAutofixConfirmText())) return;
+    const requestToken = ++securityLoadSeq;
     const button = byId("security-ai-fix");
     setError("security-ai-fix-error", "");
     setError("security-error", "");
@@ -381,10 +384,12 @@
       toast(String(data.message || "AI security fix run finished."));
       try {
         const fresh = await request("/api/security", { timeout: 60000 });
+        if (requestToken !== securityLoadSeq) return;
         const payload = fresh && typeof fresh === "object" ? fresh : Object.assign({}, state.securityData || {});
         if (data && data.stored === false) payload.autofix = data;
         renderSecurity(payload);
       } catch (loadError) {
+        if (requestToken !== securityLoadSeq) return;
         const payload = Object.assign({}, state.securityData || {}, { autofix: data });
         renderSecurity(payload);
         setError("security-error", friendlyApiError(loadError, "Security checks could not reload, but the AI fix run finished."));
@@ -498,9 +503,17 @@
   };
 
   const loadSecurity = async () => {
+    const requestToken = ++securityLoadSeq;
     setError("security-error", "");
     setError("security-ai-fix-error", "");
-    const data = await request("/api/security", { timeout: 60000 });
+    let data;
+    try {
+      data = await request("/api/security", { timeout: 60000 });
+    } catch (error) {
+      if (requestToken !== securityLoadSeq) return;
+      throw error;
+    }
+    if (requestToken !== securityLoadSeq) return;
     renderSecurity(data);
   };
 

@@ -34,6 +34,22 @@ class PrivatePermissionTests(unittest.TestCase):
             create_private_file(empty)
             self.assertEqual(stat.S_IMODE(empty.stat().st_mode), 0o600)
 
+    def test_new_parent_directories_are_owner_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / ".offgrid" / "command-center" / "security-undos"
+            ensure_private_dir(state)
+            self.assertEqual(stat.S_IMODE(state.stat().st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE(state.parent.stat().st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE(state.parent.parent.stat().st_mode), 0o700)
+
+    def test_existing_state_directory_is_hardened(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / ".offgrid"
+            state.mkdir()
+            os.chmod(state, 0o755)
+            ensure_private_dir(state / "command-center")
+            self.assertEqual(stat.S_IMODE(state.stat().st_mode), 0o700)
+
     @unittest.skipUnless(hasattr(os, "symlink"), "symbolic links are unavailable")
     def test_private_write_replaces_a_symlink_instead_of_following_it(self):
         with tempfile.TemporaryDirectory() as tmp:

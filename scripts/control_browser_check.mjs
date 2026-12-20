@@ -827,10 +827,26 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
     "the undo copy discard button",
     timeoutMs
   );
-  await evaluate(
-    cdp,
-    "(() => { window.confirm = () => true; const box = document.getElementById('security-undos'); const button = Array.from(box.querySelectorAll('button')).find((item) => /Discard copy/.test(item.textContent || '')); if (button) button.click(); return Boolean(button); })()"
+  let undoDiscardButtons = Number(
+    await evaluate(
+      cdp,
+      "Array.from(document.querySelectorAll('#security-undos button')).filter((item) => /Discard copy/.test(item.textContent || '')).length"
+    )
   );
+  if (undoDiscardButtons < 1) throw new Error("the undo copy discard button is missing");
+  for (let remaining = undoDiscardButtons; remaining > 0; remaining -= 1) {
+    const clickedDiscard = await evaluate(
+      cdp,
+      "(() => { window.confirm = () => true; const box = document.getElementById('security-undos'); const button = Array.from(box.querySelectorAll('button')).find((item) => /Discard copy/.test(item.textContent || '')); if (button) button.click(); return Boolean(button); })()"
+    );
+    if (!clickedDiscard) throw new Error("the undo copy discard button is missing");
+    await waitFor(
+      cdp,
+      `Array.from(document.querySelectorAll('#security-undos button')).filter((item) => /Discard copy/.test(item.textContent || '')).length < ${remaining}`,
+      "the discarded undo copy",
+      timeoutMs
+    );
+  }
   await waitFor(
     cdp,
     "Boolean(/No security actions can be undone/.test(document.getElementById('security-undos').textContent || ''))",

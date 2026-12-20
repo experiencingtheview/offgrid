@@ -14,15 +14,38 @@ from pathlib import Path
 from typing import Optional
 
 
+def _harden_private_dir(path: Path) -> None:
+    if os.name != "posix":
+        return
+    try:
+        os.chmod(path, 0o700)
+    except OSError:
+        pass
+
+
+def _state_root(path: Path) -> Optional[Path]:
+    if path.name == ".offgrid":
+        return path
+    for ancestor in path.parents:
+        if ancestor.name == ".offgrid":
+            return ancestor
+    return None
+
+
 def ensure_private_dir(path: Path) -> Path:
-    """Create a directory and make it owner-only on POSIX."""
+    """Create a directory and make state directories owner-only on POSIX."""
     path = Path(path)
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if os.name == "posix":
-        try:
-            os.chmod(path, 0o700)
-        except OSError:
-            pass
+    state_root = _state_root(path)
+    if state_root is None:
+        _harden_private_dir(path)
+    else:
+        current = path
+        while True:
+            _harden_private_dir(current)
+            if current == state_root:
+                break
+            current = current.parent
     return path
 
 

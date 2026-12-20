@@ -47,6 +47,7 @@ REQUIRED_CHECKS = (
     "Full test suite on Windows (Python 3.9)",
     "Full test suite on Windows (Python 3.10)",
     "Full test suite on Windows (Python 3.12)",
+    "Command Center real-browser check",
     "RV hub tests, browser auth and nginx TLS proxy",
     "Installed wheel and portable bundle",
     "Portable release setup on ubuntu-latest",

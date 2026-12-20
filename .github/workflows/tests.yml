@@ -1001,7 +1001,7 @@ jobs:
   badge:
     name: Publish public CI status
     if: always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-    needs: [test, windows_test, rv-hub, package, windows_runtime_archive, portable_easy_bootstrap, platform-smoke, macos_tree_digest, windows_tree_digest, windows_process_times, windows_desktop, macos_desktop, linux_desktop, windows_launcher, windows_launcher_no_python, windows_easy_bootstrap, portable_download_benchmark, secret-scan, private-data-guard]
+    needs: [test, windows_test, control_browser, rv-hub, package, windows_runtime_archive, portable_easy_bootstrap, platform-smoke, macos_tree_digest, windows_tree_digest, windows_process_times, windows_desktop, macos_desktop, linux_desktop, windows_launcher, windows_launcher_no_python, windows_easy_bootstrap, portable_download_benchmark, secret-scan, private-data-guard]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -1011,6 +1011,7 @@ jobs:
           STATUS_URL: https://site-936361bbc8d4492da54f8727d27c6b06.freebuff.page/status
           PRODUCTION_CI_BADGE_TOKEN: ${{ secrets.PRODUCTION_CI_BADGE_TOKEN }}
           TEST_RESULT: ${{ needs.test.result }}
+          CONTROL_BROWSER_RESULT: ${{ needs.control_browser.result }}
           RV_HUB_RESULT: ${{ needs.rv-hub.result }}
           PACKAGE_RESULT: ${{ needs.package.result }}
           PORTABLE_EASY_RESULT: ${{ needs.portable_easy_bootstrap.result }}
@@ -1030,7 +1031,7 @@ jobs:
           SECRET_SCAN_RESULT: ${{ needs.secret-scan.result }}
           PRIVATE_DATA_GUARD_RESULT: ${{ needs.private-data-guard.result }}
         run: |
-          if [ "$TEST_RESULT" = "success" ] && [ "$WINDOWS_TEST_RESULT" = "success" ] && [ "$RV_HUB_RESULT" = "success" ] && [ "$PACKAGE_RESULT" = "success" ] && [ "$PORTABLE_EASY_RESULT" = "success" ] && [ "$PLATFORM_RESULT" = "success" ] && [ "$MACOS_TREE_DIGEST_RESULT" = "success" ] && [ "$WINDOWS_TREE_DIGEST_RESULT" = "success" ] && [ "$WINDOWS_PROCESS_TIMES_RESULT" = "success" ] && [ "$WINDOWS_DESKTOP_RESULT" = "success" ] && [ "$MACOS_DESKTOP_RESULT" = "success" ] && [ "$LINUX_DESKTOP_RESULT" = "success" ] && [ "$WINDOWS_LAUNCHER_RESULT" = "success" ] && [ "$WINDOWS_NO_PYTHON_RESULT" = "success" ] && [ "$WINDOWS_RUNTIME_ARCHIVE_RESULT" = "success" ] && [ "$WINDOWS_EASY_RESULT" = "success" ] && [ "$PORTABLE_DOWNLOAD_BENCHMARK_RESULT" = "success" ] && [ "$SECRET_SCAN_RESULT" = "success" ] && [ "$PRIVATE_DATA_GUARD_RESULT" = "success" ]; then
+          if [ "$TEST_RESULT" = "success" ] && [ "$WINDOWS_TEST_RESULT" = "success" ] && [ "$CONTROL_BROWSER_RESULT" = "success" ] && [ "$RV_HUB_RESULT" = "success" ] && [ "$PACKAGE_RESULT" = "success" ] && [ "$PORTABLE_EASY_RESULT" = "success" ] && [ "$PLATFORM_RESULT" = "success" ] && [ "$MACOS_TREE_DIGEST_RESULT" = "success" ] && [ "$WINDOWS_TREE_DIGEST_RESULT" = "success" ] && [ "$WINDOWS_PROCESS_TIMES_RESULT" = "success" ] && [ "$WINDOWS_DESKTOP_RESULT" = "success" ] && [ "$MACOS_DESKTOP_RESULT" = "success" ] && [ "$LINUX_DESKTOP_RESULT" = "success" ] && [ "$WINDOWS_LAUNCHER_RESULT" = "success" ] && [ "$WINDOWS_NO_PYTHON_RESULT" = "success" ] && [ "$WINDOWS_RUNTIME_ARCHIVE_RESULT" = "success" ] && [ "$WINDOWS_EASY_RESULT" = "success" ] && [ "$PORTABLE_DOWNLOAD_BENCHMARK_RESULT" = "success" ] && [ "$SECRET_SCAN_RESULT" = "success" ] && [ "$PRIVATE_DATA_GUARD_RESULT" = "success" ]; then
             result=passing
           else
             result=failing
