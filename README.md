@@ -218,8 +218,9 @@ or an environment variable, never a normal argument. See
 [docs/WHATS_NEW.md](docs/WHATS_NEW.md),
 [docs/COMMAND_BACKUP.md](docs/COMMAND_BACKUP.md),
 [docs/SAFETY_EVAL.md](docs/SAFETY_EVAL.md),
-[docs/MODEL_KITS.md](docs/MODEL_KITS.md), and
-[docs/REAL_DEVICE_PROOF.md](docs/REAL_DEVICE_PROOF.md) for the phone hub
+[docs/MODEL_KITS.md](docs/MODEL_KITS.md),
+[docs/FIELD_TOOLS.md](docs/FIELD_TOOLS.md) for the round-two field tools,
+and [docs/REAL_DEVICE_PROOF.md](docs/REAL_DEVICE_PROOF.md) for the phone hub
 real-device checklist, and [docs/PHONE_FIELD_CHECKLIST.md](docs/PHONE_FIELD_CHECKLIST.md)
 for the real-phone Field page checklist. To measure task quality with a real
 local model, run `python3 scripts/offline_coding_benchmark.py --endpoint
@@ -228,6 +229,32 @@ http://127.0.0.1:8080/v1`; see [docs/CODING_BENCHMARK.md](docs/CODING_BENCHMARK.
 ```console
 offgrid command
 ```
+
+## Round-two field tools
+
+Nine local, offline tools keep everyday rig work plain and safe. Nothing here
+needs an account, an API key, the internet, a price or a checkout. Automatic
+actions are logged to `.offgrid/field/actions.json` and shown in the daily
+digest.
+
+```console
+offgrid update check|apply|rollback PACK       check, verify signature, update, roll back on failure
+offgrid health [check|record-tests]             one honest 0-100 score and top three fixes
+offgrid digest [show|review|record]             what OffGrid did while you were gone
+offgrid guardian [status|setup|run|override|thresholds|on|off]  freeze and leak alerts, optional valve shutoff
+offgrid power [add|list|log|status|service|config|autostart|manual-stop]  generator hours, fuel trend, safe autostart
+offgrid voice [status|enable|disable|listen|command|say]  local wake word and five offline voice commands
+offgrid convoy [create|invite|join|status|share|send|inbox|revoke|leave]  paired rigs share alerts and location
+offgrid parts [add|list|show|search|remove|export|export-all|import]  salvaged parts library with safety flags
+offgrid repair [start|answer|show|list|close]    guided offline repair with safety stops and manual citations
+```
+
+Unknown readings stay unknown and never count as green. Autostart, automatic
+valve moves and voice listening are off by default. Convoy sharing is off by
+default and every share can be revoked. Repairs stop and ask for help on
+gas, mains electricity, lithium batteries, fuel systems, brakes and other
+safety-critical work. Sensor and valve flows are simulator-tested only; no real
+hardware is claimed. See [docs/FIELD_TOOLS.md](docs/FIELD_TOOLS.md).
 
 ## Property and rig control
 
