@@ -66,6 +66,16 @@ OffGrid - a free, offline, multi-agent coding team on your own machine.
   offgrid convoy [create|invite|join|status|share|send|inbox|revoke|leave]  share alerts and location with paired rigs over Meshtastic
   offgrid parts [add|list|show|search|remove|export|export-all|import|recycling]  scavenger's parts library with photos, safety flags and recycling guidance
   offgrid repair [start|answer|show|list|close]     guided offline repair from a description or photo, with manual citations
+  offgrid translator [list|show|search|translate|categories|say|listen]  offline Spanish/English phrasebook and local speech
+  offgrid tools [add|list|show|lend|return|condition|overdue|mesh|status]  tool library ledger with due dates, condition photos and consent-based mesh
+  offgrid weather [setup|record|sample|run|forecast|alerts|history|sources|status]  local weather history, trend estimate and frost/wind/arroyo cues
+  offgrid greenhouse [setup|reading|sample|evaluate|status|autopilot|override|crop-add|crop-list|crop-done|sources]  local greenhouse vent/fan/water plan, frost alarm and crop calendar
+  offgrid medical [init|add|show|status|set-directive|share|sources]  encrypted local medical vault with owner-only QR share
+  offgrid livestock [setup|fence|trough|movement|coyote|heat|check|status|patterns|sources]  fence, trough, movement, coyote and heat alerts for animals
+  offgrid seeds [planting-add|planting-list|germination|yield-add|yield-list|lot-add|lot-list|viability|swap-add|swap-list|swap-done|summary|sources]  seed, germination, yield, viability and swap ledger
+  offgrid workshop [check|setup|camera|sources]  workshop safety spotter with why, safe setup and get-help lines
+  offgrid camp [create|add-rig|set-spot|reserve|quiet|perimeter-add|status|plan|sources]  convoy camp resource, layout, quiet-hours and perimeter planner
+  offgrid story [add|list|show|search|transcribe|backup|verify|restore|backups|status]  local oral history keeper with owner backups
   offgrid whats-new [--version V] [--limit N]               show recent changes from the local changelog
   offgrid safety-eval [--json] [--endpoint URL]     safety and hidden-instruction checks
   offgrid memory [list|search|insights|add|forget|review|reject|forgive|rejected] what it remembers
@@ -1947,6 +1957,69 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _field_repair.add_arguments(repair)
     add_common(repair)
+
+    # Round-five field follow-ups (items 1-10).  Each module owns its own
+    # arguments, including --workspace and --json, so add_common is not used.
+    from . import field_camp as _field_camp
+    from . import field_greenhouse as _field_greenhouse
+    from . import field_livestock as _field_livestock
+    from . import field_medical as _field_medical
+    from . import field_seed as _field_seed
+    from . import field_story as _field_story
+    from . import field_tool_ledger as _field_tool_ledger
+    from . import field_translator as _field_translator
+    from . import field_weather as _field_weather
+    from . import field_workshop as _field_workshop
+
+    translator = subparsers.add_parser(
+        "translator", help="offline Spanish/English phrasebook with local speech only"
+    )
+    _field_translator.add_arguments(translator)
+
+    tools = subparsers.add_parser(
+        "tools", help="tool library ledger with due dates, condition photos and consent-based mesh sharing"
+    )
+    _field_tool_ledger.add_arguments(tools)
+
+    weather = subparsers.add_parser(
+        "weather", help="local weather history, trend estimate and frost/wind/arroyo cues"
+    )
+    _field_weather.add_arguments(weather)
+
+    greenhouse = subparsers.add_parser(
+        "greenhouse", help="local greenhouse vent/fan/water plan, frost alarm and crop calendar"
+    )
+    _field_greenhouse.add_arguments(greenhouse)
+
+    medical = subparsers.add_parser(
+        "medical", help="encrypted local medical vault with owner-only QR share"
+    )
+    _field_medical.add_arguments(medical)
+
+    livestock = subparsers.add_parser(
+        "livestock", help="fence, trough, movement, coyote and heat alerts for animals"
+    )
+    _field_livestock.add_arguments(livestock)
+
+    seeds = subparsers.add_parser(
+        "seeds", help="seed, germination, yield, viability and swap ledger"
+    )
+    _field_seed.add_arguments(seeds)
+
+    workshop = subparsers.add_parser(
+        "workshop", help="workshop safety spotter with why, safe setup and get-help lines"
+    )
+    _field_workshop.add_arguments(workshop)
+
+    camp = subparsers.add_parser(
+        "camp", help="convoy camp resource, layout, quiet-hours and perimeter planner"
+    )
+    _field_camp.add_arguments(camp)
+
+    story = subparsers.add_parser(
+        "story", help="local oral history keeper with local transcription and owner backups"
+    )
+    _field_story.add_arguments(story)
 
     return parser
 
@@ -8809,6 +8882,66 @@ def cmd_repair(args: argparse.Namespace) -> int:
     return field_repair.handle_cli(args)
 
 
+def cmd_translator(args: argparse.Namespace) -> int:
+    from . import field_translator
+
+    return field_translator.handle_cli(args)
+
+
+def cmd_tools(args: argparse.Namespace) -> int:
+    from . import field_tool_ledger
+
+    return field_tool_ledger.handle_cli(args)
+
+
+def cmd_weather(args: argparse.Namespace) -> int:
+    from . import field_weather
+
+    return field_weather.handle_cli(args)
+
+
+def cmd_greenhouse(args: argparse.Namespace) -> int:
+    from . import field_greenhouse
+
+    return field_greenhouse.handle_cli(args)
+
+
+def cmd_medical(args: argparse.Namespace) -> int:
+    from . import field_medical
+
+    return field_medical.handle_cli(args)
+
+
+def cmd_livestock(args: argparse.Namespace) -> int:
+    from . import field_livestock
+
+    return field_livestock.handle_cli(args)
+
+
+def cmd_seeds(args: argparse.Namespace) -> int:
+    from . import field_seed
+
+    return field_seed.handle_cli(args)
+
+
+def cmd_workshop(args: argparse.Namespace) -> int:
+    from . import field_workshop
+
+    return field_workshop.handle_cli(args)
+
+
+def cmd_camp(args: argparse.Namespace) -> int:
+    from . import field_camp
+
+    return field_camp.handle_cli(args)
+
+
+def cmd_story(args: argparse.Namespace) -> int:
+    from . import field_story
+
+    return field_story.handle_cli(args)
+
+
 COMMANDS = {
     "run": cmd_run,
     "chat": cmd_chat,
@@ -8840,6 +8973,16 @@ COMMANDS = {
     "convoy": cmd_convoy,
     "parts": cmd_parts,
     "repair": cmd_repair,
+    "translator": cmd_translator,
+    "tools": cmd_tools,
+    "weather": cmd_weather,
+    "greenhouse": cmd_greenhouse,
+    "medical": cmd_medical,
+    "livestock": cmd_livestock,
+    "seeds": cmd_seeds,
+    "workshop": cmd_workshop,
+    "camp": cmd_camp,
+    "story": cmd_story,
     "whats-new": cmd_whats_new,
     "safety-eval": cmd_safety_eval,
     "config": cmd_config,

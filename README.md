@@ -219,7 +219,7 @@ or an environment variable, never a normal argument. See
 [docs/COMMAND_BACKUP.md](docs/COMMAND_BACKUP.md),
 [docs/SAFETY_EVAL.md](docs/SAFETY_EVAL.md),
 [docs/MODEL_KITS.md](docs/MODEL_KITS.md),
-[docs/FIELD_TOOLS.md](docs/FIELD_TOOLS.md) for the round-two field tools,
+[docs/FIELD_TOOLS.md](docs/FIELD_TOOLS.md) for the round-two, scavenging and round-five field tools,
 and [docs/REAL_DEVICE_PROOF.md](docs/REAL_DEVICE_PROOF.md) for the phone hub
 real-device checklist, and [docs/PHONE_FIELD_CHECKLIST.md](docs/PHONE_FIELD_CHECKLIST.md)
 for the real-phone Field page checklist. To measure task quality with a real
@@ -255,6 +255,32 @@ default and every share can be revoked. Repairs stop and ask for help on
 gas, mains electricity, lithium batteries, fuel systems, brakes and other
 safety-critical work. Sensor and valve flows are simulator-tested only; no real
 hardware is claimed. See [docs/FIELD_TOOLS.md](docs/FIELD_TOOLS.md).
+
+## Round-five field tools
+
+Ten more local, offline tools extend the same field set. They stay free, local
+and offline, with no account, API key, telemetry or cloud. Every safety
+explanation names what the hazard is, how to spot it, a safe procedure, a
+stop-and-get-help line and an official source. Unknown readings stay unknown.
+
+```console
+offgrid translator [list|show|search|translate|categories|say|listen]  Spanish/English phrasebook, local speech only
+offgrid tools [add|list|show|lend|return|condition|overdue|mesh|status]  tool ledger, due dates, condition photos, consent-based mesh
+offgrid weather [setup|record|sample|run|forecast|alerts|history|sources|status]  local history, trend estimate, frost/wind/arroyo cues
+offgrid greenhouse [setup|reading|sample|evaluate|status|autopilot|override|crop-add|crop-list|crop-done|sources]  vent/fan/water plan, frost alarm, crop calendar
+offgrid medical [init|add|show|status|set-directive|share|sources]  encrypted local medical vault, owner-confirmed QR share
+offgrid livestock [setup|fence|trough|movement|coyote|heat|check|status|patterns|sources]  fence, trough, movement, coyote and heat alerts
+offgrid seeds [planting-add|planting-list|germination|yield-add|yield-list|lot-add|lot-list|viability|swap-add|swap-list|swap-done|summary|sources]  seed, germination, yield, viability and swap ledger
+offgrid workshop [check|setup|camera|sources]  workshop safety spotter with why, safe setup and get-help lines
+offgrid camp [create|add-rig|set-spot|reserve|quiet|perimeter-add|status|plan|sources]  shared resources, layout, quiet hours and perimeter
+offgrid story [add|list|show|search|transcribe|backup|verify|restore|backups|status]  local oral history keeper with owner backups
+```
+
+Greenhouse autopilot, medical QR sharing and tool mesh sending are off or
+owner-confirmed by default. The workshop spotter does not run a built-in vision
+model; it uses structured observations or an injected local detector. No real
+sensor, radio or speech hardware is tested or claimed. See
+[docs/FIELD_TOOLS.md](docs/FIELD_TOOLS.md).
 
 ## Property and rig control
 
