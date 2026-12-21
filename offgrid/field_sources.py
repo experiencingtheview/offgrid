@@ -37,8 +37,21 @@ OFFICIAL_HOSTS = (
     "usda.gov",
     "ams.usda.gov",
     "extension.illinois.edu",
+    "extension.missouri.edu",
+    "yardandgarden.extension.iastate.edu",
     "ask.ifas.ufl.edu",
     "archive.cdc.gov",
+    "redcross.org",
+    "heart.org",
+    "medlineplus.gov",
+    "nhlbi.nih.gov",
+    "poisonhelp.hrsa.gov",
+    "nasa.gov",
+    "nps.gov",
+    "nhtsa.gov",
+    "phmsa.dot.gov",
+    "bar.ca.gov",
+    "usfa.fema.gov",
 )
 
 FIELD_SOURCES: Dict[str, Dict[str, str]] = {
@@ -247,10 +260,418 @@ FIELD_SOURCES: Dict[str, Dict[str, str]] = {
     },
 }
 
-# Round-five tools may cite the older verified hazard sources too.
+# Round-seven sources: heat and cold survival, first aid voice coach, emergency
+# water, soil amendments, night sky safety, salvage vehicle safety, quiet hours
+# alarms and sleep health.  Every URL was checked against the official
+# publisher and every claim is kept to what the source says.
+ROUND7_SOURCES: Dict[str, Dict[str, str]] = {
+    "nws-heat-risk": {
+        "publisher": "National Weather Service (NWS)",
+        "title": "The Heat Index",
+        "url": "https://www.weather.gov/fwd/heat2",
+        "supports": (
+            "NWS heat index risk table: 80 to 90 F, fatigue possible; 90 to 105 F, "
+            "sunstroke, heat cramps or heat exhaustion possible with prolonged "
+            "exposure or activity; 105 to 130 F, sunstroke, heat cramps or heat "
+            "exhaustion likely and heatstroke possible; 130 F or higher, heat or "
+            "sunstroke highly likely with continued exposure. Values are for "
+            "shady locations, and full sunshine can raise heat index values by "
+            "up to 15 F."
+        ),
+    },
+    "nws-windchill": {
+        "publisher": "National Weather Service (NWS)",
+        "title": "WindChill",
+        "url": "https://www.weather.gov/ama/WindChill",
+        "supports": (
+            "The NWS wind chill chart includes a frostbite indicator showing "
+            "how long exposed skin can be exposed before frostbite develops "
+            "(30, 10 and 5 minutes in the shaded areas). Example: 0 F with a "
+            "15 mph wind gives a wind chill of -19 F and exposed skin can "
+            "freeze in 30 minutes."
+        ),
+    },
+    "nws-hypothermia": {
+        "publisher": "National Weather Service (NWS)",
+        "title": "Cold Weather Safety: Wind Chill Questions",
+        "url": "https://www.weather.gov/safety/cold-faqs",
+        "supports": (
+            "Hypothermia occurs when body temperature falls below 95 F; warning "
+            "signs include uncontrollable shivering, memory loss, "
+            "disorientation, incoherence, slurred speech, drowsiness and "
+            "exhaustion. Get medical attention immediately; warm the body core "
+            "first and slowly. Frostbite signs include loss of feeling and a "
+            "white or pale appearance in fingers, toes, ear lobes or nose tip."
+        ),
+    },
+    "medlineplus-first-aid": {
+        "publisher": "MedlinePlus (U.S. National Library of Medicine, NIH)",
+        "title": "First Aid",
+        "url": "https://medlineplus.gov/firstaid.html",
+        "supports": (
+            "For cuts, rinse with clean water and apply firm steady pressure "
+            "with gauze; if blood soaks through, add more gauze on top rather "
+            "than removing the first layer. Seek medical care if bleeding does "
+            "not stop after 10 minutes of firm pressure, or if the wound is "
+            "deep, gaping, or caused by a dirty or rusty object. Back blows and "
+            "abdominal thrusts can help a choking person."
+        ),
+    },
+    "medlineplus-cpr": {
+        "publisher": "MedlinePlus (U.S. National Library of Medicine, NIH)",
+        "title": "CPR",
+        "url": "https://medlineplus.gov/cpr.html",
+        "supports": (
+            "Check response and normal breathing; call 911; place the heel of "
+            "one hand on the center of the chest with the other hand on top; "
+            "push hard and fast about 2 inches deep at about 100 to 120 pushes "
+            "per minute; let the chest fully rise between pushes. Reading about "
+            "CPR is not the same as hands-on training; an accredited course is "
+            "the best way to be prepared."
+        ),
+    },
+    "redcross-hands-only-cpr": {
+        "publisher": "American Red Cross",
+        "title": "Hands-Only CPR",
+        "url": "https://www.redcross.org/get-help/how-to-prepare-for-emergencies/hands-only-cpr.html",
+        "supports": (
+            "Hands-only CPR steps for adults: have someone call 911 and get an "
+            "AED, place the person on their back on a firm flat surface, place "
+            "the heel of one hand in the center of the chest with the other "
+            "hand on top, put shoulders over hands, push hard and fast at "
+            "least 2 inches at 100 to 120 compressions per minute, and allow "
+            "the chest to return to its normal position after each compression."
+        ),
+    },
+    "aha-choking": {
+        "publisher": "American Heart Association (AHA)",
+        "title": "What to do if someone is choking and when to start CPR",
+        "url": "https://www.heart.org/en/news/2026/01/20/cpr-and-knowing-how-to-help-someone-choking-could-prevent-a-heart-crisis",
+        "supports": (
+            "Call 911 immediately. For conscious adults and children, alternate "
+            "five back blows followed by five abdominal thrusts until the "
+            "object is expelled or the person becomes unresponsive; start CPR "
+            "if the person becomes unresponsive. For infants, alternate five "
+            "back blows and five chest thrusts using the heel of one hand; "
+            "abdominal thrusts are not recommended for infants."
+        ),
+    },
+    "poisonhelp": {
+        "publisher": "Poison Help (HRSA)",
+        "title": "What You Can Do",
+        "url": "https://poisonhelp.hrsa.gov/what-you-can-do",
+        "supports": (
+            "If the person is not breathing, call 911. If the person inhaled "
+            "poison, get them fresh air right away. If poison is on the skin, "
+            "take off any clothing the poison touched and rinse skin with "
+            "running water for 15 to 20 minutes. If poison is in the eyes, "
+            "rinse eyes with running water for 15 to 20 minutes. Do not use "
+            "activated charcoal when you think someone may have been poisoned; "
+            "call Poison Help and follow their instructions."
+        ),
+    },
+    "cdc-seizure-first-aid": {
+        "publisher": "Centers for Disease Control and Prevention (CDC)",
+        "title": "First Aid for Seizures",
+        "url": "https://www.cdc.gov/epilepsy/first-aid-for-seizures",
+        "supports": (
+            "Keep calm and stay with the person; remove nearby objects that "
+            "can cause injury; turn the person gently on their side if they "
+            "are lying down; time the seizure and if it lasts more than 5 "
+            "minutes, seek immediate medical attention or call 911; after the "
+            "seizure ends, help the person sit in a safe place to recover."
+        ),
+    },
+    "cdc-water-safe": {
+        "publisher": "Centers for Disease Control and Prevention (CDC)",
+        "title": "How to Make Water Safe in an Emergency",
+        "url": "https://www.cdc.gov/healthywater/emergency/making-water-safe.html",
+        "supports": (
+            "Boiling is the best way to kill germs. If water is cloudy, first "
+            "filter it through a clean cloth, paper towel or coffee filter, or "
+            "let it settle. Bring clear water to a rolling boil for 1 minute; "
+            "at elevations above 6,500 feet boil for 3 minutes. Chemical "
+            "disinfectants do not work as well as boiling for some parasites "
+            "such as Cryptosporidium and Giardia; follow the product label."
+        ),
+    },
+    "cdc-water-advisory": {
+        "publisher": "Centers for Disease Control and Prevention (CDC)",
+        "title": "Drinking Water Advisories: An Overview",
+        "url": "https://www.cdc.gov/water-emergency/about/drinking-water-advisories-an-overview.html",
+        "supports": (
+            "A boil water advisory tells you to use bottled water or boil "
+            "tap water before using it. Bring water to a full rolling boil "
+            "for 1 minute; at elevations above 6,500 feet boil for 3 minutes, "
+            "and allow boiled water to cool before use. A do-not-drink "
+            "advisory tells you to use commercially bottled water."
+        ),
+    },
+    "cdc-water-boil-limit": {
+        "publisher": "Centers for Disease Control and Prevention (CDC)",
+        "title": "Household Water Treatment",
+        "url": "https://www.cdc.gov/global-water-sanitation-hygiene/about/about-household-water-treatment.html",
+        "supports": (
+            "Bring clear water to a rolling boil for 1 minute; at elevations "
+            "above 6,500 feet boil for 3 minutes. If the water has a harmful "
+            "chemical or radioactive material in it, boiling will not make it "
+            "drinkable."
+        ),
+    },
+    "epa-lead-gardening": {
+        "publisher": "U.S. Environmental Protection Agency (EPA)",
+        "title": "Healthy Gardening Practices to Reduce Exposure to Lead-Contaminated Soil",
+        "url": "https://www.epa.gov/lead/healthy-gardening-practices-reduce-exposure-lead-contaminated-soil",
+        "supports": (
+            "Use raised beds filled with clean soil; wear gloves; wash hands, "
+            "toys, tools and clothes after gardening; keep children and pets "
+            "out of the garden if lead levels are unknown; store garden tools "
+            "outside living areas; take shoes off at the door; locate gardens "
+            "away from old painted buildings and heavily trafficked roads; "
+            "test soil for lead through a qualified laboratory."
+        ),
+    },
+    "epa-lead-soil": {
+        "publisher": "U.S. Environmental Protection Agency (EPA)",
+        "title": "Lead in Soil",
+        "url": "https://www.epa.gov/lead/lead-soil",
+        "supports": (
+            "People can be exposed to lead in soil by ingesting soil or by "
+            "touching soil and then touching the mouth or face, and by eating "
+            "fruits and vegetables grown in contaminated soil. Soil can be "
+            "tested for lead, best by a qualified laboratory; wash hands and "
+            "exposed skin with clean water after contact with soil."
+        ),
+    },
+    "epa-lead-soil-pdf": {
+        "publisher": "U.S. Environmental Protection Agency (EPA)",
+        "title": "Lead in Soil",
+        "url": "https://www.epa.gov/sites/default/files/2020-10/documents/lead-in-soil-aug2020.pdf",
+        "supports": (
+            "EPA defines a soil lead hazard as bare soil on residential real "
+            "property or a child-occupied facility that contains total lead "
+            "equal to or exceeding 400 parts per million (ppm) in a play "
+            "area, or an average of 1,200 ppm of bare soil in the rest of the "
+            "yard based on soil samples; states may have their own values. "
+            "Recommendations include covering soil with clean soil, "
+            "vegetation or mulch, washing hands after contact, and washing "
+            "produce and peeling root crops."
+        ),
+    },
+    "iastate-wood-ash": {
+        "publisher": "Iowa State University Extension",
+        "title": "Using Wood Ashes in the Home Garden",
+        "url": "https://yardandgarden.extension.iastate.edu/how-to/using-wood-ashes-home-garden",
+        "supports": (
+            "Wood ash raises soil pH and can substitute for lime, but it can "
+            "raise pH too high and changes pH more quickly than lime. Do not "
+            "apply it around acid-loving plants such as azaleas, rhododendrons "
+            "and blueberries. Wood ash can contain trace levels of heavy "
+            "metals like lead; conduct a soil test if concerned."
+        ),
+    },
+    "missouri-wood-ash": {
+        "publisher": "University of Missouri Extension",
+        "title": "Don't trash the ashes",
+        "url": "https://extension.missouri.edu/news/dont-trash-the-ashes",
+        "supports": (
+            "The ideal pH range for most garden plants is about 6.0 to 6.5. "
+            "Wood ashes are highly alkaline; as a safety precaution wear "
+            "protective glasses. Excessive application of wood ashes can lead "
+            "to a buildup of pH above the optimum range and cause nutrient "
+            "problems."
+        ),
+    },
+    "illinois-manure-compost": {
+        "publisher": "University of Illinois Extension",
+        "title": "Manure Composting",
+        "url": "https://extension.illinois.edu/livestock/manure-composting",
+        "supports": (
+            "People can be exposed to pathogens from animal manure through "
+            "direct contact with raw produce fertilized with improperly "
+            "composted manure or through water contaminated with pathogens, "
+            "and by inhaling airborne contaminants when managing immature "
+            "compost. Wear gloves when handling raw manure or immature "
+            "compost, discard gloves properly, and wash hands with soap for at "
+            "least 20 seconds afterward."
+        ),
+    },
+    "epa-composting-home": {
+        "publisher": "U.S. Environmental Protection Agency (EPA)",
+        "title": "Composting At Home",
+        "url": "https://www.epa.gov/recycle/composting-home",
+        "supports": (
+            "Backyard composting combines nitrogen-rich greens such as fruit "
+            "and vegetable scraps, grass clippings, coffee grounds and "
+            "eggshells with carbon-rich browns such as dry leaves, plant "
+            "stalks and twigs, shredded paper, brown bags, shredded cardboard "
+            "and untreated wood chips."
+        ),
+    },
+    "iastate-composting": {
+        "publisher": "Iowa State University Extension",
+        "title": "Composting for Home Gardeners",
+        "url": "https://yardandgarden.extension.iastate.edu/how-to/composting-home-gardeners",
+        "supports": (
+            "Avoid adding meat, bones, grease, dairy products, pet waste, "
+            "diseased plants, weeds that have gone to seed, charcoal ash, coal "
+            "ash, pressure-treated wood, plywood or pressed wood products; "
+            "these materials can introduce pathogens, attract pests, create "
+            "odors or contain substances harmful to plants."
+        ),
+    },
+    "nasa-sun-safety": {
+        "publisher": "National Aeronautics and Space Administration (NASA)",
+        "title": "Eclipse Viewing Safety",
+        "url": "https://science.nasa.gov/eclipses/safety",
+        "supports": (
+            "Except during the brief total phase of a total solar eclipse, it "
+            "is not safe to look directly at the Sun without specialized eye "
+            "protection for solar viewing. Viewing any part of the bright Sun "
+            "through a camera lens, binoculars or telescope without a "
+            "special-purpose solar filter secured over the front of the optics "
+            "will instantly cause severe eye injury. Regular sunglasses are "
+            "not safe."
+        ),
+    },
+    "nps-solar-filter": {
+        "publisher": "National Park Service (NPS)",
+        "title": "How to View a Solar Eclipse Safely",
+        "url": "https://www.nps.gov/articles/eclipsesafety.htm",
+        "supports": (
+            "The only safe way to look directly at the Sun during a partial "
+            "eclipse is through special-purpose solar filters such as eclipse "
+            "glasses or handheld solar viewers. Homemade filters or ordinary "
+            "sunglasses, even very dark ones, are not safe. Solar filters "
+            "should have ISO 12312-2 certification, the maker's name and "
+            "address, and must not be torn, scratched or damaged."
+        ),
+    },
+    "nhtsa-air-bags": {
+        "publisher": "National Highway Traffic Safety Administration (NHTSA)",
+        "title": "Vehicle Air Bags and Injury Prevention",
+        "url": "https://www.nhtsa.gov/vehicle-safety/air-bags",
+        "supports": (
+            "Air bags can only deploy once, so replace used air bags right away "
+            "after a crash, only at an authorized repair center, and before "
+            "driving the vehicle again. Counterfeit air bags have been shown "
+            "to malfunction, from non-deployment to the expulsion of metal "
+            "shrapnel during deployment."
+        ),
+    },
+    "phmsa-vehicle-safety-devices": {
+        "publisher": "U.S. Department of Transportation PHMSA",
+        "title": "Safety Advisory Notice 2024-16 Vehicle Safety Devices",
+        "url": "https://www.phmsa.dot.gov/sites/phmsa.dot.gov/files/2025-01/PHMSA%20Safety%20Advisory%20Notice%20-%20Vehicle%20Safety%20Devices.pdf",
+        "supports": (
+            "Counterfeit and substandard vehicle safety devices such as air bag "
+            "inflators, air bag modules, seatbelt pretensioners and other "
+            "supplemental restraint system components should not be purchased "
+            "or installed in any used vehicle. Consumers should request proof "
+            "that parts meet OEM specifications and visit a reputable mechanic "
+            "or dealership for inspection."
+        ),
+    },
+    "bar-ca-salvage-inspection": {
+        "publisher": "California Bureau of Automotive Repair (BAR)",
+        "title": "Safety systems inspections for revived salvage vehicles",
+        "url": "https://www.bar.ca.gov/safety-systems",
+        "supports": (
+            "A revived salvage vehicle must pass a vehicle safety systems "
+            "inspection that checks body structure, brakes and lights, the "
+            "passenger compartment, steering and suspension, tires and wheels, "
+            "on-board diagnostics, open safety recalls and a road test."
+        ),
+    },
+    "cpsc-smoke-alarms": {
+        "publisher": "U.S. Consumer Product Safety Commission (CPSC)",
+        "title": "Fire Safety",
+        "url": "https://www.cpsc.gov/Safety-Education/Safety-Education-Centers/Fire-Safety-Information-Center",
+        "supports": (
+            "Install a working smoke alarm on every level of the home, outside "
+            "sleeping areas, and inside bedrooms; replace smoke alarm "
+            "batteries once every year; replace smoke alarms that are more "
+            "than 10 years old; have and practice a fire escape plan."
+        ),
+    },
+    "usfa-smoke-alarms": {
+        "publisher": "U.S. Fire Administration (FEMA)",
+        "title": "Smoke Alarms",
+        "url": "https://www.usfa.fema.gov/prevention/home-fires/prepare-for-fire/smoke-alarms",
+        "supports": (
+            "Never take the battery out of a smoke alarm while cooking; open a "
+            "window or door and press the hush button or wave a towel instead. "
+            "Disabling a smoke alarm or removing the battery can be a deadly "
+            "mistake."
+        ),
+    },
+    "nhlbi-sleep-duration": {
+        "publisher": "National Heart, Lung, and Blood Institute (NHLBI, NIH)",
+        "title": "How Much Sleep Is Enough?",
+        "url": "https://www.nhlbi.nih.gov/health/sleep/how-much-sleep",
+        "supports": (
+            "Experts recommend adults sleep between 7 and 9 hours a night; "
+            "adults who sleep less than 7 hours a night may have more health "
+            "issues than those who sleep 7 or more hours. Teens 13 to 18 "
+            "should sleep 8 to 10 hours and children 6 to 12 should sleep 9 "
+            "to 12 hours."
+        ),
+    },
+    "nhlbi-healthy-sleep-habits": {
+        "publisher": "National Heart, Lung, and Blood Institute (NHLBI, NIH)",
+        "title": "Healthy Sleep Habits",
+        "url": "https://www.nhlbi.nih.gov/health/sleep-deprivation/healthy-sleep-habits",
+        "supports": (
+            "Go to bed and wake up at the same time every day, keep the same "
+            "schedule on weekends within about an hour, use the hour before "
+            "bed for quiet time, avoid intense exercise and bright artificial "
+            "light such as from a TV or computer screen before bed, avoid "
+            "heavy or large meals within a few hours of bedtime, and avoid "
+            "nicotine and caffeine."
+        ),
+    },
+    "nhlbi-insomnia-diagnosis": {
+        "publisher": "National Heart, Lung, and Blood Institute (NHLBI, NIH)",
+        "title": "Insomnia - Diagnosis",
+        "url": "https://www.nhlbi.nih.gov/health/insomnia/diagnosis",
+        "supports": (
+            "If not getting enough sleep is affecting your daily activities, "
+            "talk to your doctor. A sleep diary for 1 to 2 weeks can help your "
+            "doctor understand sleep problems. Chronic insomnia is difficulty "
+            "falling or staying asleep at least 3 nights a week for 3 months "
+            "or longer."
+        ),
+    },
+    "cdc-sleep-adults": {
+        "publisher": "Centers for Disease Control and Prevention (CDC)",
+        "title": "FastStats: Sleep in Adults",
+        "url": "https://www.cdc.gov/sleep/data-research/facts-stats/adults-sleep-facts-and-stats.html",
+        "supports": (
+            "The recommended amount of sleep for adults is at least 7 hours "
+            "each day; adults reporting less than 7 hours are getting "
+            "insufficient sleep."
+        ),
+    },
+    "usda-market-rules": {
+        "publisher": "U.S. Department of Agriculture (USDA)",
+        "title": "2023 USDA Farmers Market Rules and Procedures and Operating Guidelines",
+        "url": "https://www.usda.gov/sites/default/files/documents/2023-usda-farmers-market-rules-operations.pdf",
+        "supports": (
+            "Farmers, ranchers, growers and producers selling at the USDA "
+            "farmers market must abide by all applicable federal, state and "
+            "local health regulations and comply with state rules for "
+            "harvesting, food preparation, food safety and labeling. Local "
+            "markets and health departments can add their own permit, label "
+            "and food-safety rules."
+        ),
+    },
+}
+
+# Round-five and round-seven tools may cite the older verified hazard sources too.
 SOURCES: Dict[str, Dict[str, str]] = {}
 SOURCES.update(_HAZARD_SOURCES)
 SOURCES.update(FIELD_SOURCES)
+SOURCES.update(ROUND7_SOURCES)
 
 
 def source_record(source_id: str) -> Dict[str, str]:
@@ -290,6 +711,7 @@ def source_line(source_ids: Sequence[str]) -> str:
 __all__ = [
     "FIELD_SOURCES",
     "OFFICIAL_HOSTS",
+    "ROUND7_SOURCES",
     "SOURCES",
     "source_line",
     "source_record",

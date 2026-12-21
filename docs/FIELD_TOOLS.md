@@ -1,10 +1,13 @@
-# Field tools: update, health, digest, guardian, power, voice, convoy, parts, repair, and round-five tools
+# Field tools: update, health, digest, guardian, power, voice, convoy, parts, repair, round-five and round-seven tools
 
 The first nine tools are the round-two field set. The scavenging upgrades in
 sections 8 and 9 add safety and recycling depth. Sections 10 to 19 add the ten
 round-five field tools: translator, tool ledger, weather, greenhouse, medical
 vault, livestock guard, seed ledger, workshop spotter, camp planner and story
-keeper.
+keeper. Sections 20 to 29 add the ten round-seven field tools: night sky,
+soil doctor, sound library, emergency water, survival coach, market day,
+vehicle parts interchange, quiet hours, first aid voice coach and sleep
+journal.
 
 These tools help a person run an off-grid rig without a cloud account.
 Everything stays on this machine. There is no sign-in, no API key, no telemetry,
@@ -637,6 +640,295 @@ offgrid story restore --file /media/USB/stories-backup.json
 - **Privacy**: stories are stored unencrypted in `.offgrid/field/stories.json`.
   Source audio is only referenced, never copied or deleted.
 
+## 20. Night sky guide: `offgrid sky`
+
+Offline stars, planets and approximate ISS passes, with Sun-viewing safety.
+
+```console
+offgrid sky setup --lat 40.0 --lon -105.0 --note "back porch"
+offgrid sky stars --at 2026-12-21T03:00:00Z --min-alt 10
+offgrid sky catalog --name Sirius
+offgrid sky planets --at 2026-12-21T03:00:00Z
+offgrid sky iss --tle local-iss.tle --hours 24
+offgrid sky safety
+```
+
+- **Stars**: 40 bright stars with J2000 coordinates. Altitude and azimuth use
+  a simple local sidereal calculation. Polaris altitude is close to your
+  latitude in the north. This is an approximate guide, not an ephemeris.
+- **Planets**: Mercury through Saturn use low-precision orbital elements and
+  are labeled approximate, not for navigation.
+- **ISS**: OffGrid never downloads a TLE. Without a local TLE file you
+  provide, `iss` says so and invents no pass. With a local TLE it gives
+  approximate passes from a simplified orbit model. Confirm with an official
+  source before relying on a time.
+- **Sun safety**: never look at the Sun without certified solar filters.
+  Ordinary sunglasses and homemade filters are not safe. Never point
+  binoculars or a telescope at the Sun without a solar filter over the front
+  of the optics. Sources: NASA and NPS. Cold night note from NWS cold safety.
+  Every safety block carries why, recognize, safe procedure and get-help line.
+
+## 21. Soil doctor: `offgrid soil`
+
+Soil test notes, a hashed photo reference and safety sheets for scavenged
+amendments.
+
+```console
+offgrid soil test-add --ph 6.2 --nitrogen 12 --phosphorus 8 --potassium 30 --organic-matter 4
+offgrid soil photo-add --photo photos/soil.jpg
+offgrid soil interpret
+offgrid soil amendments
+offgrid soil amendment-check wood_ash --ph 7.2
+offgrid soil amendment-check manure --for-edible yes
+offgrid soil amendment-check mystery_dust
+```
+
+- **Photo**: copied and hashed as a reference. OffGrid does not analyze the
+  image and says so.
+- **pH**: the cited extension ideal range for most garden plants is 6.0 to
+  6.5. Above that, wood ash is blocked with a reason. Below it, get a soil
+  test or extension advice before adding lime or wood ash.
+- **Lead**: EPA soil lead hazard values are 400 ppm in a play area and 1,200
+  ppm average bare soil in the rest of the yard. A high reading raises a
+  critical alert with gloves, raised beds, handwashing and lab testing steps.
+  A lower reading is not an all-clear because states and lab methods differ.
+- **Amendments**: guides for compost, wood ash, manure, leaves, coffee grounds
+  and eggshells. Wood ash is highly alkaline: wear protective glasses, do not
+  use around acid-loving plants or on high-pH soil, and test first. Manure and
+  immature compost carry pathogens: gloves, discard gloves, wash hands with
+  soap for at least 20 seconds. Compost avoids meat, bones, grease, dairy, pet
+  waste, diseased plants, charcoal or coal ash and pressure-treated wood.
+  Unknown scavenged material gets a critical do-not-use stop.
+- **No rates**: OffGrid does not calculate fertilizer rates or replace a lab
+  test or local extension service.
+
+## 22. Sound library of place: `offgrid sound`
+
+Local ambient recordings with metadata, search and consent-based microphone
+use.
+
+```console
+offgrid sound enable --consent
+offgrid sound record --title "Dawn birds" --place "east fence" --seconds 20 --tag morning
+offgrid sound import --file recordings/creek.wav --title "Creek" --place "lower wash"
+offgrid sound search creek
+offgrid sound play CLIP_ID
+offgrid sound disable
+```
+
+- **Consent**: microphone recording is off by default. `enable` needs
+  `--consent`; `disable` revokes it at once. Saved clips stay.
+- **Local only**: recording uses an injected local recorder or the local
+  microphone path. With no local recorder it says so and records nothing.
+  Audio is copied into `.offgrid/field/sounds/audio/` with SHA-256. Originals
+  are never changed or deleted. OffGrid does not identify sounds.
+- **Privacy**: get consent before recording people or private conversations.
+  Notes and audio are stored unencrypted on this machine.
+
+## 23. Emergency water finder: `offgrid water`
+
+Offline water source notes and treatment guidance.
+
+```console
+offgrid water add-source "Roof rain" --kind rain --tested untested --note "clean tarp"
+offgrid water list
+offgrid water guidance
+offgrid water treatment
+offgrid water plan
+offgrid water citations
+```
+
+- **No locator**: OffGrid has no water map or spring database and cannot find
+  water for you. It organizes your notes and treatment options.
+- **Treatment**: boil clear water at a rolling boil for 1 minute, or 3 minutes
+  above 6,500 feet (CDC). Filter cloudy water first through clean cloth, paper
+  towel or coffee filter, or let it settle. Filtering then disinfecting is the
+  next best option; chemical disinfectants do not work as well as boiling for
+  Cryptosporidium and Giardia and must follow the product label. OffGrid
+  prints no bleach or iodine doses.
+- **Limits**: boiling will not make water with harmful chemicals or
+  radioactive material drinkable. A do-not-drink advisory means use
+  commercially bottled water. Never walk or drive into flood water to collect
+  water. Never store drinking water in containers that held toxic chemicals.
+- **Warnings**: untested or unknown surface water raises a warning with why,
+  recognize, safe procedure and get-help line. Sources: CDC and Ready.gov.
+
+## 24. Heat and cold survival coach: `offgrid survival`
+
+Sourced heat index, wind chill, frostbite and hypothermia guidance.
+
+```console
+offgrid survival heat --temp-f 96 --humidity 65
+offgrid survival cold --temp-f 0 --wind-mph 15
+offgrid survival assess --temp-c 41 --humidity 30
+offgrid survival assess --temp-c 2 --wind-mph 20 --body-temp-c 34 --wet
+offgrid survival assess --temp-c 5 --indoor-fuel-heater
+offgrid survival sources
+```
+
+- **Heat index**: uses the NWS heat index formula. At 96 F and 65 percent
+  humidity the heat index is about 121 F. Risk bands follow the NWS table:
+  80 to 90 F fatigue possible; 90 to 105 F sunstroke, cramps or exhaustion
+  possible; 105 to 130 F likely and heatstroke possible; 130 F or higher
+  heatstroke highly likely. Full sun can raise the heat index by up to 15 F.
+  Without humidity the coach says the heat index is unknown.
+- **Wind chill**: uses the NWS wind chill formula when temperature is 50 F or
+  below and wind is above 3 mph. At 0 F and 15 mph, wind chill is about
+  -19 F and exposed skin can freeze in about 30 minutes. Frostbite bands:
+  about 30 minutes at -15 F wind chill or lower, about 10 minutes at -35 F or
+  lower, and about 5 minutes at -60 F or lower (NWS chart).
+- **Hypothermia**: body temperature below 35 C (95 F) raises a critical alert:
+  call emergency services, get dry, warm the body core slowly, do not rub
+  limbs (NWS).
+- **Carbon monoxide**: using an indoor fuel-burning heater or generator raises
+  a critical CO alert. CO is invisible and odorless; never run fuel-burning
+  devices indoors or in an enclosed space (CDC, CPSC).
+- **Every alert** has why, recognize, safe procedure, stop-and-get-help and
+  official source records. General guidance only, not medical advice.
+
+## 25. Market day assistant: `offgrid market`
+
+Owner-priced inventory, printable labels and local sales bookkeeping.
+
+```console
+offgrid market item-add "Tomatoes" --quantity 10 --unit lb --price 3.50 --currency USD
+offgrid market item-list
+offgrid market labels --out labels/sheet.txt --seller "Sam's garden"
+offgrid market sale ITEM_ID --amount 2
+offgrid market sales
+offgrid market summary
+offgrid market rules
+```
+
+- **Guardrail conflict, stated plainly**: the request asked for pricing and
+  sales, while the guardrails say no prices, checkout or publishing. OffGrid
+  resolves this by allowing only the price text you type for your own label
+  and sales totals for your own records. There is no price database, no price
+  suggestion, no price feed, no checkout, no payment processing and no
+  publishing. No currency conversion.
+- **Labels**: text or simple SVG. `labels --out FILE` writes only to the exact
+  file you name and refuses links. Nothing is written without `--out`.
+- **Sales**: a sale lowers stock; selling more than you have is refused.
+  Totals use your entered amounts rounded to 2 decimal places by currency.
+- **Local rules**: OffGrid does not know your market, health department or
+  labeling rules. Rules differ by state, locality and market; check with your
+  farmers market, local health department or agriculture office. Source: USDA
+  farmers market rules (local health rules also apply).
+- **No deletion**: records are kept for your own review.
+
+## 26. Vehicle parts cross-reference: `offgrid interchange`
+
+Local notes about salvaged parts and vehicles you recorded, with strong
+safety warnings for safety-critical parts.
+
+```console
+offgrid interchange add --part "Front brake pads" --oem BP-1 --donor "2010 Civic" --fits "2010 Civic"
+offgrid interchange search brake
+offgrid interchange fit PART_ID --target "2010 Civic"
+offgrid interchange add --part "Driver airbag module" --category airbags --donor "2012 Focus"
+offgrid interchange safety PART_ID
+offgrid interchange summary
+```
+
+- **No interchange database**: OffGrid has no manufacturer compatibility data
+  and does not verify fitment. A match is only a record you entered, labeled
+  `owner_recorded_unverified` or `owner_recorded_verified`. A target vehicle
+  not in your notes is `not_recorded`; OffGrid never says it fits.
+- **Safety-critical parts**: brakes, steering, suspension, airbags, seatbelts,
+  fuel, wheels and tires, and structure are flagged by category or part words.
+  Even a verified note asks for qualified inspection before driving.
+- **Airbags and restraints**: airbags deploy once and must be replaced at an
+  authorized repair center. Never buy or install counterfeit or substandard
+  airbag, inflator or seatbelt pretensioner parts; ask for proof they meet OEM
+  specifications. Sources: NHTSA, PHMSA, California BAR.
+- **Revived salvage vehicles** need a safety systems inspection covering
+  structure, brakes, steering, suspension, tires and wheels, recalls and a
+  road test (California BAR). Local rules differ.
+- **No prices** and no deletion of your notes.
+
+## 27. Quiet hours enforcer: `offgrid quiet`
+
+Holds back only OffGrid's own non-urgent notices during the hours you choose.
+
+```console
+offgrid quiet enable --consent
+offgrid quiet schedule --start 22:00 --end 06:00
+offgrid quiet check --level notice --title "Digest ready"
+offgrid quiet check --level critical --title "CO alarm"
+offgrid quiet override --on --minutes 30
+offgrid quiet disable
+```
+
+- **Not a physical alarm control**: this tool only filters OffGrid notices,
+  reminders and info messages. It never controls phones, radios or physical
+  alarms, and it never silences smoke or carbon monoxide alarms. Never remove
+  alarm batteries or disable an alarm; disabling one can be deadly. Sources:
+  USFA, CPSC, CDC.
+- **Critical alerts always pass**: warning, critical and emergency levels are
+  never held back, even inside quiet hours.
+- **Off by default**: `enable` needs `--consent`; `disable` revokes it.
+  Schedules may cross midnight. A timed override allows notices until it ends.
+  Held notices are logged. This is separate from camp quiet hours.
+
+## 28. First aid voice coach: `offgrid first-aid`
+
+Hands-free, sourced first aid steps read aloud locally, with next, previous,
+repeat and stop voice commands.
+
+```console
+offgrid first-aid list
+offgrid first-aid start bleeding
+offgrid first-aid next
+offgrid first-aid previous
+offgrid first-aid repeat
+offgrid first-aid listen --seconds 6
+offgrid first-aid stop
+offgrid first-aid sources
+```
+
+- **Call first**: every scenario starts with "Call local emergency services
+  first... Follow dispatcher instructions." Call 911 for severe bleeding,
+  not breathing, suspected poisoning with trouble breathing, or heat/cold
+  emergencies.
+- **Scenarios**: bleeding, choking, CPR, poisoning, seizure, hypothermia and
+  frostbite. Every step and every get-help line cites an official source
+  (MedlinePlus, American Red Cross, American Heart Association, Poison Help,
+  CDC, NWS). No drug doses and no unsourced steps.
+- **Voice**: local speech only. With no local engine it prints the step and
+  says speech is unavailable. Voice commands only move through the current
+  scenario; they never diagnose. `listen` uses a local microphone recognizer.
+- **Limits**: general guidance only, not a substitute for hands-on training or
+  local emergency services. Reading or hearing steps is not the same as an
+  accredited CPR or first aid course. OffGrid never diagnoses.
+
+## 29. Dream journal and sleep coach: `offgrid sleep`
+
+Local dream notes, sleep logs and sourced sleep guidance.
+
+```console
+offgrid sleep dream-add --title "River" --text "I dreamed of a river." --tag water
+offgrid sleep dream-search river
+offgrid sleep sleep-add --date 2026-12-20 --hours 7.5 --quality 4
+offgrid sleep summary
+offgrid sleep coach
+offgrid sleep habits
+```
+
+- **Local and private**: stored in `.offgrid/field/sleep.json`, unencrypted
+  and never uploaded. Keep the device private and copy the state file if you
+  want a backup.
+- **Sleep coach**: NHLBI recommends 7 to 9 hours a night for adults and CDC
+  says at least 7 hours. If your logged average is below 7 hours, a warning
+  lists sourced healthy sleep habits: steady bed and wake times, quiet hour
+  before bed, less bright light and intense exercise before bed, no heavy
+  meals close to bedtime, and no nicotine or caffeine.
+- **Stop line**: talk to a doctor if sleep problems affect your daily
+  activities. A 1 to 2 week sleep diary can help; chronic insomnia is trouble
+  falling or staying asleep at least 3 nights a week for 3 months or longer
+  (NHLBI).
+- **Not a diagnosis**: this is general guidance, not medical advice or a
+  medical record.
+
 ## Tests and limits
 
 The focused tests run with:
@@ -649,12 +941,18 @@ python3 -m unittest tests.test_field_health tests.test_field_digest \
   tests.test_field_translator tests.test_field_tool_ledger tests.test_field_weather \
   tests.test_field_greenhouse tests.test_field_medical tests.test_field_livestock \
   tests.test_field_seed tests.test_field_workshop tests.test_field_camp \
-  tests.test_field_story tests.test_field_round5_cli
+  tests.test_field_story tests.test_field_round5_cli \
+  tests.test_field_sky tests.test_field_soil tests.test_field_sound \
+  tests.test_field_water tests.test_field_survival tests.test_field_market \
+  tests.test_field_interchange tests.test_field_quiet tests.test_field_first_aid \
+  tests.test_field_sleep tests.test_field_round7_cli
 ```
 
 All sensor, valve, generator, convoy, voice, weather, greenhouse, livestock,
-camp and speech behavior in these tests uses simulators and injected
-callbacks. No real hardware has been tested. None of these tools replaces a
-fuse, breaker, thermostat, smoke alarm, carbon-monoxide alarm, veterinarian,
-qualified technician, or local emergency services. The medical vault has not
-had an independent security audit.
+camp, sky, soil, sound, water, survival, quiet-hours, first aid and sleep
+behavior in these tests uses simulators and injected callbacks. No real
+hardware has been tested. None of these tools replaces a fuse, breaker,
+thermostat, smoke alarm, carbon-monoxide alarm, veterinarian, qualified
+technician, or local emergency services. The medical vault has not had an
+independent security audit. First aid steps are general guidance and are not a
+substitute for hands-on training or a dispatcher.
