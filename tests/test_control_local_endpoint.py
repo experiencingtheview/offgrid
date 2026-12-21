@@ -151,14 +151,14 @@ class LoopbackServerTests(unittest.TestCase):
                     self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
+                entries = getattr(self.server, "model_entries", None)
+                if entries is None:
+                    entries = [
+                        {"id": "muse-glimmer-1.5:latest"},
+                        {"id": "other-model"},
+                    ]
                 payload = json.dumps(
-                    {
-                        "object": "list",
-                        "data": [
-                            {"id": "muse-glimmer-1.5:latest"},
-                            {"id": "other-model"},
-                        ],
-                    }
+                    {"object": "list", "data": entries}
                 ).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
@@ -430,6 +430,25 @@ class LoopbackServerTests(unittest.TestCase):
             "muse-glimmer-1.5:latest",
             _model_suggestions(["muse-glimmer-1.5:latest"], "muse-glimmer-1.5:q4"),
         )
+
+    def test_check_endpoint_filters_unsafe_and_oversized_model_names(self) -> None:
+        self.server.model_entries = [
+            {"id": "good-model"},
+            {"id": "x" * 500},
+            {"id": "bad\x1b[31mmodel"},
+            {"id": "two words"},
+            {"id": "new\nline"},
+            {"id": "good-model"},
+        ]
+        info = check_loopback_endpoint(self.base, "", timeout=5)
+        self.assertTrue(info["ok"])
+        self.assertTrue(info["reachable"])
+        self.assertEqual(info["models"], ["good-model"])
+        self.assertEqual(info["model_count"], 1)
+        missing = check_loopback_endpoint(self.base, "bad-model", timeout=5)
+        self.assertFalse(missing["model_found"])
+        self.assertNotIn("x" * 500, missing["suggestions"])
+        self.assertNotIn("bad\x1b[31mmodel", missing["suggestions"])
 
     def test_check_endpoint_reports_unreachable_and_rejects_non_loopback(self) -> None:
         probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)

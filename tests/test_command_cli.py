@@ -186,6 +186,32 @@ class CommandCliTests(unittest.TestCase):
         self.assertIn("Close matches: muse-glimmer-1.5:latest", out.getvalue())
         self.assertEqual(err.getvalue(), "")
 
+    def test_check_loopback_human_output_strips_terminal_controls(self):
+        payload = self._check_payload(
+            models=["safe-model", "bad\x1b[31m\nmodel"],
+            model_count=2,
+            suggestions=["bad\x1b[0m\nnext"],
+            error="cannot reach\x1b[2J\nline",
+        )
+        out = StringIO()
+        err = StringIO()
+        with mock.patch(
+            "offgrid.local_endpoint.check_loopback_endpoint", return_value=payload
+        ):
+            with redirect_stdout(out), redirect_stderr(err):
+                code = cli.cmd_command(
+                    self._args(
+                        "--check-loopback",
+                        "--local-endpoint-url",
+                        "http://127.0.0.1:11434/v1",
+                    )
+                )
+        self.assertEqual(code, 0)
+        human = out.getvalue()
+        self.assertNotIn("\x1b", human)
+        self.assertIn("Models: safe-model", human)
+        self.assertEqual(len(human.splitlines()), 7)
+
     def test_check_loopback_json_and_validation_errors(self):
         out = StringIO()
         err = StringIO()

@@ -6903,22 +6903,29 @@ def cmd_studio(args: argparse.Namespace) -> int:
     return 0
 
 
+def _terminal_safe(value: Any, limit: int = 200) -> str:
+    """Strip terminal control characters and bound untrusted output text."""
+    text = str(value or "")
+    cleaned = "".join(ch if ch.isprintable() else " " for ch in text).strip()
+    return cleaned[:limit]
+
+
 def _check_loopback_lines(result: Dict[str, Any]) -> List[str]:
     reachable = bool(result.get("reachable"))
     lines = [
-        "Loopback endpoint: " + str(result.get("endpoint_safe") or ""),
+        "Loopback endpoint: " + _terminal_safe(result.get("endpoint_safe")),
         "Reachable: " + ("yes" if reachable else "no"),
     ]
     if result.get("model_checked"):
         lines.append(
             "Model: "
-            + str(result.get("model") or "")
+            + _terminal_safe(result.get("model"))
             + (" (listed)" if result.get("model_found") else " (not listed)")
         )
     elif not reachable and result.get("model"):
         lines.append(
             "Model: "
-            + str(result.get("model") or "")
+            + _terminal_safe(result.get("model"))
             + " (not checked: endpoint unreachable)"
         )
     else:
@@ -6926,17 +6933,18 @@ def _check_loopback_lines(result: Dict[str, Any]) -> List[str]:
     suggestions = result.get("suggestions")
     if reachable and isinstance(suggestions, list) and suggestions:
         lines.append(
-            "Close matches: " + ", ".join(str(item) for item in suggestions[:5])
+            "Close matches: "
+            + ", ".join(_terminal_safe(item) for item in suggestions[:5])
         )
     models = result.get("models")
     if reachable and isinstance(models, list) and models:
-        shown = [str(item) for item in models[:10]]
+        shown = [_terminal_safe(item) for item in models[:10]]
         suffix = " ..." if int(result.get("model_count") or 0) > len(shown) else ""
         lines.append("Models: " + ", ".join(shown) + suffix)
     if result.get("error"):
-        lines.append("Error: " + str(result["error"]))
+        lines.append("Error: " + _terminal_safe(result["error"], 400))
     if result.get("checked_at"):
-        lines.append("Last checked: " + str(result["checked_at"]))
+        lines.append("Last checked: " + _terminal_safe(result["checked_at"], 80))
     return lines
 
 

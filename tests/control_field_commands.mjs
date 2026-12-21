@@ -223,6 +223,9 @@ navSecurity.dataset.view = "security";
 const navHub = makeElement("button");
 navHub.className = "nav-button";
 navHub.dataset.view = "hub";
+const navControl = makeElement("button");
+navControl.className = "nav-button";
+navControl.dataset.view = "control";
 
 const makeSelect = (id, values, selected) => {
   const select = makeElement("select", id);
@@ -397,6 +400,7 @@ const codingRenamePosts = [];
 const codingDeletePosts = [];
 const modelRemovePosts = [];
 const peerSettingsPosts = [];
+let peerSettingsGets = 0;
 let peerSettingsFail = "";
 const localCheckPosts = [];
 const copiedTexts = [];
@@ -818,6 +822,7 @@ const fetch = async (url, options = {}) => {
   } else if (url === "/api/model/proof") {
     data = { ok: true, fit_card: null, card: null };
   } else if (url === "/api/model/peers") {
+    peerSettingsGets += 1;
     data = JSON.parse(JSON.stringify(peerSettingsData));
   } else if (url === "/api/model/local-endpoint/check" && method === "POST") {
     localCheckPosts.push(body);
@@ -1835,6 +1840,7 @@ assert.match(
 assert.equal(document.getElementById("local-endpoint-use").hidden, false);
 assert.equal(document.getElementById("local-endpoint-models-toggle").hidden, false);
 assert.equal(document.getElementById("local-endpoint-models").hidden, true);
+assert.equal(buttonsIn(document.getElementById("local-endpoint-models")).length, 0);
 
 // The last check result stays through navigation until a field changes.
 await trigger(navHome, "click");
@@ -1879,10 +1885,17 @@ await trigger(document.getElementById("local-endpoint-check"), "click");
 assert.match(document.getElementById("local-endpoint-check-note").textContent, /Model listed: muse-glimmer-1\.5/);
 
 // Show models on demand and let the user pick one instead of typing it.
+const modelsBox = document.getElementById("local-endpoint-models");
 await trigger(document.getElementById("local-endpoint-models-toggle"), "click");
 assert.equal(document.getElementById("local-endpoint-models").hidden, false);
 assert.match(document.getElementById("local-endpoint-models-toggle").textContent, /Hide models/);
-const modelsBox = document.getElementById("local-endpoint-models");
+assert.equal(buttonsIn(modelsBox).length, 2);
+await trigger(document.getElementById("local-endpoint-models-toggle"), "click");
+assert.equal(document.getElementById("local-endpoint-models").hidden, true);
+assert.equal(buttonsIn(modelsBox).length, 0);
+await trigger(document.getElementById("local-endpoint-models-toggle"), "click");
+assert.equal(document.getElementById("local-endpoint-models").hidden, false);
+assert.equal(buttonsIn(modelsBox).length, 2);
 assert.ok(textOf(modelsBox).includes("muse-glimmer-1.5:latest"));
 assert.ok(textOf(modelsBox).includes("other-model"));
 const pickModel = findButton(modelsBox, "muse-glimmer-1.5:latest");
@@ -1986,6 +1999,41 @@ assert.match(document.getElementById("chat-route-note").textContent, /Model rout
 assert.doesNotMatch(document.getElementById("model-pill").textContent, /loopback endpoint/i);
 assert.match(document.getElementById("control-route-value").textContent, /Embedded local model/);
 assert.match(document.getElementById("control-route-note").textContent, /Loaded on demand/);
+
+// Refresh reloads peer settings and updates the Control route card and chat note.
+await trigger(navControl, "click");
+await settle(40);
+assert.match(document.getElementById("control-route-value").textContent, /Embedded local model/);
+peerSettingsData = {
+  ...peerSettingsData,
+  local_endpoint_enabled: true,
+  local_endpoint_url: "http://127.0.0.1:11434/v1",
+  local_endpoint_model: "muse-glimmer-1.5",
+  local_endpoint_error: "",
+  active_route: "local_endpoint",
+  description: "Loopback local-model endpoint is active.",
+  local_endpoint: {
+    enabled: true,
+    active: true,
+    url: "http://127.0.0.1:11434/v1",
+    model: "muse-glimmer-1.5",
+    error: "",
+    limits: [],
+  },
+};
+const peerGetsBeforeRefresh = peerSettingsGets;
+await trigger(document.getElementById("refresh-view"), "click");
+await settle(60);
+assert.ok(peerSettingsGets > peerGetsBeforeRefresh, "Refresh did not reload peer settings");
+assert.match(document.getElementById("control-route-value").textContent, /Loopback endpoint \(external\)/);
+assert.match(document.getElementById("control-route-note").textContent, /muse-glimmer-1\.5/);
+assert.match(document.getElementById("chat-route-note").textContent, /Loopback endpoint: muse-glimmer-1\.5/);
+peerSettingsData.local_endpoint_enabled = false;
+peerSettingsData.local_endpoint_url = "";
+peerSettingsData.local_endpoint_model = "";
+peerSettingsData.active_route = "embedded";
+peerSettingsData.description = "model router: mode=embedded, LAN peer use off";
+peerSettingsData.local_endpoint = { enabled: false, active: false, url: "", model: "", error: "", limits: [] };
 await trigger(document.getElementById("system-readiness-run"), "click");
 assert.equal(readinessCalls.length, 1);
 assert.ok(textOf(document.getElementById("system-readiness-list")).includes("Limits are saved."));

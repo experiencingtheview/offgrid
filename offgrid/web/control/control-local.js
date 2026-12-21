@@ -80,9 +80,10 @@
       toggle.setAttribute("aria-expanded", check.modelsOpen && hasModels ? "true" : "false");
     }
     const box = byId("local-endpoint-models");
+    const open = Boolean(hasModels && check.modelsOpen);
     if (box) {
       clearNode(box);
-      if (hasModels) {
+      if (open) {
         models.slice(0, 50).forEach((name) => {
           box.appendChild(make("button", {
             type: "button",
@@ -93,7 +94,7 @@
           }));
         });
       }
-      box.hidden = !(hasModels && check.modelsOpen);
+      box.hidden = !open;
     }
   };
 

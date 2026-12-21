@@ -93,6 +93,10 @@ class FixtureBuildTests(unittest.TestCase):
                 fullbundle, "resolve_model", side_effect=AssertionError("network")
             ), patch.object(
                 fullbundle, "download", side_effect=AssertionError("network")
+            ), patch.object(
+                fullbundle,
+                "_runtime_health_check",
+                side_effect=AssertionError("pinned input health check ran"),
             ):
                 with redirect_stdout(output), redirect_stderr(StringIO()):
                     code = fullbundle.main(
