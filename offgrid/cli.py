@@ -90,6 +90,16 @@ OffGrid - a free, offline, multi-agent coding team on your own machine.
   offgrid pocket-apprentice start|acknowledge|photo|check|confirm|close|status  camera repair coach with confidence caps and safety gates
   offgrid salvage-scanner assess|price-add|prices|price-range|plan|history  AR salvage labels, guided checks, sourced dated price ranges
   offgrid rig-watcher configure|status|stage|law-check|consent|revoke|event  staged rig watch with two-camera person confirmation
+  offgrid river-watch configure|record|watch|status|history  local flash-flood trend watch from your readings, not an official warning
+  offgrid fermentation-coach plan|log|batches|status  strict sourced preservation safety gates, no invented times or recipes
+  offgrid elder-translator translate|topics|page      big-button plain-language and voice-first tech help
+  offgrid solar-panel-doctor check|history|status     safe panel diagnostics from readings you enter
+  offgrid pest-response list|identify|respond|history|status  pest trait shortlist and safe response steps
+  offgrid tool-library add-tool|sign-off|checkout|return|repair|list|status  heavy tool skill sign-off and loans
+  offgrid vehicle-seasons plan|start|done|status    winterizing and desertizing checklists with safety cards
+  offgrid memory-lane add-place|add-story|list|show|export|status  private local places and stories
+  offgrid solar-array-builder new|add-panel|build|list|show  mismatched panel grouping with cold Voc checks
+  offgrid offgrid-census status|enable|revoke|submit|report|export  anonymous opt-in local-only coarse census
   offgrid models [list|names|add|remove|rename]      list or name local models
   offgrid agents                                    show the team roster
   offgrid devices [list|read|set|diagnose]            sensors, gauges, lights and relays
@@ -2195,10 +2205,12 @@ def build_parser() -> argparse.ArgumentParser:
     add_common(maintenance, include_verify=False)
 
     from . import round6_cli
+    from . import round10_cli
     from . import round14_cli
     from . import round15_cli
 
     round6_cli.add_parsers(subparsers, add_common)
+    round10_cli.add_parsers(subparsers, add_common)
     round14_cli.add_parsers(subparsers, add_common)
     round15_cli.add_parsers(subparsers, add_common)
     return parser
@@ -9917,10 +9929,12 @@ COMMANDS = {
 }
 
 from . import round6_cli as _round6_cli
+from . import round10_cli as _round10_cli
 from . import round14_cli as _round14_cli
 from . import round15_cli as _round15_cli
 
 COMMANDS.update(_round6_cli.HANDLERS)
+COMMANDS.update(_round10_cli.HANDLERS)
 COMMANDS.update(_round14_cli.HANDLERS)
 COMMANDS.update(_round15_cli.HANDLERS)
 

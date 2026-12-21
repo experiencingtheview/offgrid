@@ -706,7 +706,49 @@ python3 -m offgrid rig-watcher status
   and a changed geofence cannot reuse an old waiting event. It controls no
   hardware, stores no video or audio, and records local in-app alerts only.
 
-See [docs/ROUND_FIFTEEN.md](docs/ROUND_FIFTEEN.md),
+### Round ten follow-ups
+
+- `river-watch` is River & Arroyo Watch: local flash-flood trend warning from
+  water readings you enter. A latest reading older than 120 minutes is
+  unknown, never safe. Warning or danger records one local alert per reading
+  and level and links to the existing flood drill and safety card. It is not
+  an official flood warning and fetches no weather or gauges.
+- `fermentation-coach` is Fermentation & Preservation Coach: strict sourced
+  safety that refuses oven, open-kettle, microwave, dishwasher, sun, and
+  low-acid water-bath canning. It invents no recipes, times, or pressure
+  settings and logs batches only with a current https source from a .gov,
+  NCHFP, or .edu host.
+- `elder-translator` is Elder Tech Translator: plain words from a fixed
+  21-term local glossary, optional local voice that says plainly when no
+  engine exists, and a self-contained offline big-button HTML page.
+- `solar-panel-doctor` gives safe likely causes from panel readings you enter,
+  behind a safe-measurement gate. It is a planning guess, not a certified
+  electrical test.
+- `pest-response` gives a capped-confidence shortlist from traits you pick
+  and safe response steps with emergency and tick-clinician gates. It stores
+  no photos and is not medical advice.
+- `tool-library` is Community Tool Library Heavy Edition: local skill
+  sign-off with safety-card acknowledgement and expiry before heavy-tool
+  checkout, plus loans, returns, damage, and repairs. A sign-off is not a
+  licence.
+- `vehicle-seasons` gives winterizing and desertizing checklists with the
+  existing vehicle-dwelling and carbon-monoxide safety cards.
+- `memory-lane` keeps private places and stories local and exports a new
+  Markdown book with coordinates left out by default.
+- `solar-array-builder` sorts panels and keeps groups with every pair within
+  5% Vmp and Imp, uses a separate controller per group, estimates cold Voc as
+  Voc x 1.25 and cold current as Isc x 1.25, uses parallel strings only when
+  you set `--max-amps` and give `--isc`, keeps string lengths equal, and
+  leaves leftovers unused. It is planning only, not a wiring diagram or code
+  approval.
+- `offgrid-census` is OffGrid Census: anonymous, explicit opt-in, revocable,
+  local-only, with fixed coarse choices only. It sends nothing and exports
+  only a local aggregate. No round 8 or 9 code existed in this branch, so
+  round ten is built as new modules that reuse existing safety, alert,
+  evacuation, and voice modules.
+
+See [docs/ROUND_TEN.md](docs/ROUND_TEN.md),
+[docs/ROUND_FIFTEEN.md](docs/ROUND_FIFTEEN.md),
 [docs/ROUND_FOURTEEN.md](docs/ROUND_FOURTEEN.md), [docs/ROUND_SIX.md](docs/ROUND_SIX.md), [docs/ROUND_THREE.md](docs/ROUND_THREE.md), [docs/DATA_SAFETY.md](docs/DATA_SAFETY.md),
 [docs/POWER_PLANNER.md](docs/POWER_PLANNER.md),
 [docs/MESHTASTIC.md](docs/MESHTASTIC.md),
