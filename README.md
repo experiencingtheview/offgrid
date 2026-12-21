@@ -534,6 +534,12 @@ python3 -m offgrid radio-station-kit status
 python3 -m offgrid water-rules topics
 python3 -m offgrid machine-first-aid symptoms
 python3 -m offgrid decade-archive status
+python3 -m offgrid house-narrator --no-health
+python3 -m offgrid phone-hub status
+python3 -m offgrid unboxing plan
+python3 -m offgrid pocket-apprentice start damaged_cord --machine "Drill" --simulation
+python3 -m offgrid salvage-scanner history
+python3 -m offgrid rig-watcher status
 ```
 
 - `data-safety` ends every backup, restore drill, or pack check with **Your
@@ -624,7 +630,8 @@ python3 -m offgrid decade-archive status
 - `safety-card` shows hazard explanations with why, signs to recognize, safe
   steps, a stop line, and official sources checked on 2026-12-21. Round
   fourteen adds seven cards: solar cooking, vehicle dwelling, fire evacuation,
-  flood, community radio, water rules, and machinery.
+  flood, community radio, water rules, and machinery. Round fifteen adds
+  `rig_watch` for cameras, lights, and alerts (20 cards total).
 - `vehicle-dwelling` checks a vehicle sleep setup for carbon monoxide,
   ventilation, fuel heaters, and local-rule awareness. It flags stop items
   such as an idling engine, a fuel heater in a closed vehicle, or no CO alarm.
@@ -663,8 +670,44 @@ python3 -m offgrid decade-archive status
   verifies unchanged, changed, missing, and new files, tracks backup copies
   you made, and shows preservation steps. It does not copy, upload, delete, or
   encrypt files by itself.
+- `phone-hub` records the phone-hub plan: local Wi-Fi owned by the phone, the
+  camera and NPU as vision and brain node, dock power with phone battery as
+  UPS, optional Meshtastic long range, NPU work/rest heat control, battery and
+  charge-limit advice, and per-model hub tests. Hub mode is ready only after a
+  passing test record for that exact phone model lists every required check.
+  Zigbee from the phone stays gated and unavailable. OffGrid never stores the
+  Wi-Fi password and does not control the hotspot, NPU, charger, or Zigbee.
+- `house-narrator` is Talk to Your House: it reads existing health, phone,
+  machine-label, drill, rig, and archive status, puts stop-now items first,
+  and builds short plain speech. `--speak` uses the local voice engine and says
+  plainly when no voice is installed.
+- `unboxing` is a ten-minute, ten-step guided discovery with box check, dock
+  power, local Wi-Fi, local-only QR pairing, voice intro, NPU heat, battery
+  UPS, a real hub-model test, optional Meshtastic, and the Zigbee gate. Steps
+  wait for matching real records, and a failed model test keeps hub mode
+  blocked.
+- `pocket-apprentice` is Apprentice in Your Pocket: a camera and voice repair
+  coach using existing machine-first-aid triage and safety cards. Real camera
+  use needs hub mode ready. It saves only photo hash and supplied labels,
+  refuses faces, plates, audio, and biometrics, caps confidence below
+  certainty (85% real, 55% simulation; 50%/75%/85% over repeated real
+  checks), and confirms a finding only after repeated agreeing guided checks.
+- `salvage-scanner` gives AR-style text labels with capped confidence, guided
+  confirmation tests, and price ranges only from https sources with checked
+  dates that you record. Ranges older than 365 days are stale and not used.
+  It never invents prices, listings, or appraisals. Non-skip plans add the
+  find to the existing salvage passport.
+- `rig-watcher` is Rig That Watches Itself: observe only, then camera/light/
+  alert with two-camera person confirmation inside a geofence within 5
+  seconds, then a geofence-limited light and track plan only after stage two
+  history; simulated history never unlocks real tracking. Active stages need
+  explicit revocable consent and a current law check (https, confirmed, 180
+  days). Outside-geofence events are ignored, old events expire by retention,
+  and a changed geofence cannot reuse an old waiting event. It controls no
+  hardware, stores no video or audio, and records local in-app alerts only.
 
-See [docs/ROUND_FOURTEEN.md](docs/ROUND_FOURTEEN.md), [docs/ROUND_SIX.md](docs/ROUND_SIX.md), [docs/ROUND_THREE.md](docs/ROUND_THREE.md), [docs/DATA_SAFETY.md](docs/DATA_SAFETY.md),
+See [docs/ROUND_FIFTEEN.md](docs/ROUND_FIFTEEN.md),
+[docs/ROUND_FOURTEEN.md](docs/ROUND_FOURTEEN.md), [docs/ROUND_SIX.md](docs/ROUND_SIX.md), [docs/ROUND_THREE.md](docs/ROUND_THREE.md), [docs/DATA_SAFETY.md](docs/DATA_SAFETY.md),
 [docs/POWER_PLANNER.md](docs/POWER_PLANNER.md),
 [docs/MESHTASTIC.md](docs/MESHTASTIC.md),
 [docs/TEACH_MODE.md](docs/TEACH_MODE.md),

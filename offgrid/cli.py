@@ -84,6 +84,12 @@ OffGrid - a free, offline, multi-agent coding team on your own machine.
   offgrid water-rules topics|explain|plan|record-check|status  water rules explainer and checking current law
   offgrid machine-first-aid symptoms|triage|labels|label|check|retire  machine triage and temporary-repair risk labels
   offgrid decade-archive baseline|verify|add-copy|status  preservation checksums, read-only verify, copy tracking
+  offgrid house-narrator [narrate|status]             Talk to Your House plain-speech status, stop-now items first
+  offgrid phone-hub configure|status|npu-schedule|npu-read|battery-watch|record-test|zigbee|gate  phone hub local Wi-Fi, NPU heat, UPS watch, model tests
+  offgrid unboxing plan|start|status|step|intro|qr     ten-minute guided discovery, QR pairing, voice intro, model test
+  offgrid pocket-apprentice start|acknowledge|photo|check|confirm|close|status  camera repair coach with confidence caps and safety gates
+  offgrid salvage-scanner assess|price-add|prices|price-range|plan|history  AR salvage labels, guided checks, sourced dated price ranges
+  offgrid rig-watcher configure|status|stage|law-check|consent|revoke|event  staged rig watch with two-camera person confirmation
   offgrid models [list|names|add|remove|rename]      list or name local models
   offgrid agents                                    show the team roster
   offgrid devices [list|read|set|diagnose]            sensors, gauges, lights and relays
@@ -2190,9 +2196,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     from . import round6_cli
     from . import round14_cli
+    from . import round15_cli
 
     round6_cli.add_parsers(subparsers, add_common)
     round14_cli.add_parsers(subparsers, add_common)
+    round15_cli.add_parsers(subparsers, add_common)
     return parser
 
 
@@ -9910,9 +9918,11 @@ COMMANDS = {
 
 from . import round6_cli as _round6_cli
 from . import round14_cli as _round14_cli
+from . import round15_cli as _round15_cli
 
 COMMANDS.update(_round6_cli.HANDLERS)
 COMMANDS.update(_round14_cli.HANDLERS)
+COMMANDS.update(_round15_cli.HANDLERS)
 
 
 def main(argv: Optional[List[str]] = None) -> int:

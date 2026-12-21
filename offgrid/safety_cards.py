@@ -540,6 +540,37 @@ SAFETY_CARDS: Dict[str, Dict[str, Any]] = {
             },
         ],
     },
+    "rig_watch": {
+        "id": "rig_watch",
+        "title": "Rig cameras, lights, and alerts",
+        "why": "A camera or automatic light can invade a neighbor's privacy or break local recording and data rules. Poorly secured cameras can also be watched by strangers, and an automatic track or light can escalate a situation.",
+        "recognize": [
+            "A camera view includes a neighbor's home, garden, or a public road",
+            "The plan records faces, audio, or plate numbers, or tracks someone outside your own boundary",
+            "You have not checked current local camera, privacy, light-nuisance, and recording rules",
+        ],
+        "safe_procedure": [
+            "Point cameras at your own property only. Use a geofence and keep tracking inside it.",
+            "Do not record faces, audio, or plate numbers. Ask for two-camera confirmation before a light, alert, or track action.",
+            "Keep camera feeds local and secured. Share alerts and counts only, never feeds.",
+            "Check current local privacy, camera, light, and recording rules, write down the date you checked, and ask a qualified local advisor when unsure.",
+        ],
+        "stop_line": "STOP AND GET HELP: do not confront anyone, record faces or audio, or track outside your own boundary. If someone is in danger or a crime is happening now, call your local emergency number. This is not legal advice; check current local rules before you turn on cameras, lights, or tracking.",
+        "sources": [
+            {
+                "authority": "U.S. Federal Trade Commission",
+                "title": "How To Secure Your Home Security Cameras",
+                "url": "https://consumer.ftc.gov/articles/how-secure-your-home-security-cameras",
+                "checked_on": CHECKED_ON,
+            },
+            {
+                "authority": "UK Government / Information Commissioner's Office",
+                "title": "Guidance on the use of domestic CCTV",
+                "url": "https://www.gov.uk/government/publications/guidance-on-the-use-of-domestic-cctv/domestic-cctv-using-cctv-systems-on-your-property",
+                "checked_on": CHECKED_ON,
+            },
+        ],
+    },
     "legacy": {
         "id": "legacy",
         "title": "Estate and data handover",
@@ -594,6 +625,9 @@ CARD_ALIASES = {
     "water_rights": "water_rules",
     "fcc": "radio_station",
     "machine": "machinery",
+    "camera": "rig_watch",
+    "watcher": "rig_watch",
+    "surveillance": "rig_watch",
 }
 
 
