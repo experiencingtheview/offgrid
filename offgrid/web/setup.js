@@ -4,6 +4,7 @@
   const statusDot = document.getElementById("status-dot");
   const statusTitle = document.getElementById("status-title");
   const statusText = document.getElementById("status-text");
+  const protectionStatus = document.getElementById("protection-status");
   const progressWrap = document.getElementById("progress-wrap");
   const progressTrack = document.getElementById("progress-track");
   const progressBar = document.getElementById("progress-bar");
@@ -198,6 +199,13 @@
   function render(status) {
     statusTitle.textContent = titleFor(status);
     statusText.textContent = status.message || "";
+    if (protectionStatus) {
+      const protection = status.protection;
+      protectionStatus.textContent = protection
+        ? `${protection.headline} ${protection.detail}`
+        : "";
+      protectionStatus.classList.toggle("is-protected", Boolean(status.protected));
+    }
     statusDot.className = "status-dot";
     if (status.stage === "ready") statusDot.classList.add("ready");
     if (status.stage === "error" || status.stage === "preflight") {

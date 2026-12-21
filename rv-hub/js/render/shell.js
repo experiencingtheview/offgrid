@@ -22,7 +22,7 @@ const MODE_NOTES = {
   generator: "Generator mode runs the generator manually while fuel is available.",
 };
 
-function renderAlerts(derived) {
+function renderAlerts(derived, simulated = false) {
   const panel = $("alert-panel");
   const list = $("alert-list");
   const count = $("alert-count");
@@ -33,8 +33,23 @@ function renderAlerts(derived) {
     alerts.some((alert) => alert.severity === "critical"),
   );
   list.replaceChildren();
+  if (simulated) {
+    list.append(
+      makeElement(
+        "p",
+        "simulated-note",
+        "SIMULATED data: these alerts come from the built-in sensor simulator, not real sensors. They are not real safety alerts.",
+      ),
+    );
+  }
   if (!alerts.length) {
-    list.append(makeElement("p", "empty-state", "All monitored systems nominal."));
+    list.append(
+      makeElement(
+        "p",
+        "empty-state",
+        simulated ? "All simulated systems nominal." : "All monitored systems nominal.",
+      ),
+    );
     return;
   }
   for (const alert of alerts) {
@@ -167,7 +182,7 @@ export function renderView({ state, transport, connectionNote, telemetry, histor
     "is-adapter-partial",
     !telemetry.simulated && !telemetry.complete,
   );
-  renderAlerts(derived);
+  renderAlerts(derived, Boolean(telemetry?.simulated));
   renderMode(state);
   renderPower(state, derived);
   renderWater(state);

@@ -44,6 +44,8 @@ OffGrid - a free, offline, multi-agent coding team on your own machine.
   offgrid demo                                      scripted demo, no model needed
   offgrid doctor                                    check the local model setup
   offgrid setup                                     guided first run: model, checks, shortcut
+  offgrid first-run                                 plain-language first run: fit, model pick, protected status
+  offgrid fit [--power-budget-wh WH] [--load-w W]     hardware fit checker: kit tier, models that fit, honest limits
   offgrid models [list|names|add|remove|rename]      list or name local models
   offgrid agents                                    show the team roster
   offgrid devices [list|read|set|diagnose]            sensors, gauges, lights and relays
@@ -378,6 +380,44 @@ def build_parser() -> argparse.ArgumentParser:
         help="desktop folder for the shortcut the wizard offers",
     )
     add_common(setup)
+
+    first_run = subparsers.add_parser(
+        "first-run",
+        help="plain-language first run: check hardware, pick a model, show protected status",
+    )
+    first_run.add_argument("--json", action="store_true", help="machine-readable report on stdout")
+    first_run.add_argument(
+        "--power-budget-wh",
+        type=float,
+        default=None,
+        help="your usable daily energy budget in watt-hours (not measured)",
+    )
+    first_run.add_argument(
+        "--load-w",
+        type=float,
+        default=None,
+        help="the computer's power draw in watts (entered by you, not measured)",
+    )
+    add_common(first_run)
+
+    fit = subparsers.add_parser(
+        "fit", help="hardware fit checker: kit tier, models that fit, honest limits"
+    )
+    fit.add_argument("--json", action="store_true", help="machine-readable report on stdout")
+    fit.add_argument(
+        "--power-budget-wh",
+        type=float,
+        default=None,
+        help="your usable daily energy budget in watt-hours (not measured)",
+    )
+    fit.add_argument(
+        "--load-w",
+        type=float,
+        default=None,
+        help="the computer's power draw in watts (entered by you, not measured)",
+    )
+    fit.add_argument("--refresh", action="store_true", help="re-measure instead of using cached values")
+    add_common(fit)
 
     models = subparsers.add_parser(
         "models", help="list models or give local models friendly names"
@@ -3715,6 +3755,46 @@ def cmd_setup(args: argparse.Namespace) -> int:
         as_json=bool(getattr(args, "json", False)),
         interactive=False if getattr(args, "no_input", False) else None,
     )
+
+
+def cmd_first_run(args: argparse.Namespace) -> int:
+    from .first_run import run_first_run
+
+    config, _ui, workspace = prepare(args)
+    power = {}
+    if getattr(args, "power_budget_wh", None) is not None:
+        power["budget_wh"] = args.power_budget_wh
+    if getattr(args, "load_w", None) is not None:
+        power["load_w"] = args.load_w
+    return run_first_run(
+        config,
+        workspace=workspace.root,
+        power=power or None,
+        as_json=bool(getattr(args, "json", False)),
+    )
+
+
+def cmd_fit(args: argparse.Namespace) -> int:
+    from .fit_check import detect_fit, format_fit_report
+
+    _config, _ui, workspace = prepare(args)
+    power = {}
+    if getattr(args, "power_budget_wh", None) is not None:
+        power["budget_wh"] = args.power_budget_wh
+    if getattr(args, "load_w", None) is not None:
+        power["load_w"] = args.load_w
+    report = detect_fit(
+        str(workspace.root),
+        refresh=bool(getattr(args, "refresh", False)),
+        power=power or None,
+    )
+    if getattr(args, "json", False):
+        print(json.dumps(report, indent=2))
+        return 0
+    for line in format_fit_report(report):
+        print("  " + line if line else "")
+    print()
+    return 0
 
 
 def cmd_models(args: argparse.Namespace) -> int:
@@ -8683,6 +8763,8 @@ COMMANDS = {
     "demo": cmd_demo,
     "doctor": cmd_doctor,
     "setup": cmd_setup,
+    "first-run": cmd_first_run,
+    "fit": cmd_fit,
     "models": cmd_models,
     "agents": cmd_agents,
     "devices": cmd_devices,

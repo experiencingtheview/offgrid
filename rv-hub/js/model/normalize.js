@@ -75,6 +75,7 @@ export function normalizeState(raw, now = Date.now()) {
 
   const state = {
     version: STATE_VERSION,
+    simulated: asBool(src.simulated, base.simulated),
     updatedAt:
       typeof src.updatedAt === "string" && !Number.isNaN(Date.parse(src.updatedAt))
         ? src.updatedAt

@@ -472,6 +472,23 @@ Starting the chat with nothing answering offers this same check instead of
 leaving you with a paragraph of advice; accept and it runs in place. Declining
 prints the three local servers and exits exactly as before.
 
+### First run for a non-technical user
+
+```console
+python3 -m offgrid first-run            # plain-language check, no changes
+python3 -m offgrid fit --json           # hardware fit checker only
+```
+
+`first-run` checks CPU, RAM, graphics, and free storage, names your kit tier
+(Broke Boy phone/Pi, Starter, Mid, or High / small server room), picks a model
+that fits, and ends with one clear status: **You are protected.** or **You are
+not protected yet.** It defines every technical word in plain language.
+`offgrid setup` prints the same status lines. `offgrid fit` prints the full
+fit report with honest limits; Meta Muse Glimmer 1.5 stays a High-tier
+candidate only and is never recommended for small tiers. Power notes use only
+numbers you enter. See [docs/FIRST_RUN.md](docs/FIRST_RUN.md) and
+[docs/FIT_CHECK.md](docs/FIT_CHECK.md).
+
 ### Put it on your desktop
 
 Create a native shortcut for the copy you are using:

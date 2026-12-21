@@ -18,6 +18,12 @@ import {
 } from "./js/adapter.js";
 import { loadAdapterFromModule } from "./js/adapter-loader.js";
 import {
+  SIMULATED_LABEL,
+  applyScenario,
+  listScenarios,
+  scenarioById,
+} from "./js/simulator.js";
+import {
   isAllowedBindHost,
   normalizeAuthCredential,
   parsePublicOrigin,
@@ -289,10 +295,17 @@ function withAdapterTimeout(work, timeoutMs, label) {
   return Promise.race([result, timeout]).finally(() => clearTimeout(timer));
 }
 
-async function loadState(dataDir) {
+async function loadState(dataDir, { simulated = null } = {}) {
   const file = stateFile(dataDir);
   try {
     const parsed = JSON.parse(await readFile(file, "utf8"));
+    // Never mix simulated records with a real controller's state. A legacy
+    // file with no marker was written by the simulator, so real mode skips it.
+    if (simulated !== null) {
+      const stored = parsed && parsed.simulated;
+      if (simulated && stored === false) return createInitialState();
+      if (!simulated && stored !== false) return createInitialState();
+    }
     return normalizeState(parsed);
   } catch (error) {
     if (error && error.code !== "ENOENT") {
@@ -313,10 +326,21 @@ async function saveState(dataDir, state) {
   await rename(temporary, file);
 }
 
-async function loadHistory(dataDir) {
+async function loadHistory(dataDir, { simulated = null } = {}) {
   const file = historyFile(dataDir);
   try {
     const parsed = JSON.parse(await readFile(file, "utf8"));
+    if (simulated !== null && parsed && typeof parsed === "object") {
+      // Simulated and real records never share a history. A legacy file with
+      // no marker came from the simulator, so real mode skips it.
+      if (simulated && parsed.simulated === false) return [];
+      if (!simulated && parsed.simulated !== false) return [];
+      const samples = Array.isArray(parsed.samples) ? parsed.samples : [];
+      const filtered = samples.filter((sample) =>
+        simulated ? sample?.simulated !== false : sample?.simulated === false,
+      );
+      return normalizeHistorySamples({ ...parsed, samples: filtered }, Date.now());
+    }
     return normalizeHistorySamples(parsed, Date.now());
   } catch (error) {
     if (error && error.code !== "ENOENT") {
@@ -326,14 +350,18 @@ async function loadHistory(dataDir) {
   }
 }
 
-async function saveHistory(dataDir, samples) {
+async function saveHistory(dataDir, samples, simulated = false) {
   await mkdir(dataDir, { recursive: true });
   const file = historyFile(dataDir);
   const temporary = `${file}.${process.pid}.tmp`;
-  await writeFile(temporary, `${JSON.stringify({ version: 1, samples })}\n`, {
-    encoding: "utf8",
-    mode: 0o600,
-  });
+  await writeFile(
+    temporary,
+    `${JSON.stringify({ version: 1, simulated: Boolean(simulated), samples })}\n`,
+    {
+      encoding: "utf8",
+      mode: 0o600,
+    },
+  );
   await rename(temporary, file);
 }
 
@@ -431,8 +459,10 @@ export async function createHub({
     sendUnauthorized(res);
     return false;
   };
-  let state = await loadState(dataDir);
-  let historySamples = await loadHistory(dataDir);
+  const simulated = adapter.simulated === true;
+  let state = await loadState(dataDir, { simulated });
+  state.simulated = simulated;
+  let historySamples = await loadHistory(dataDir, { simulated });
   let historyDirty = false;
   let lastHistorySampleAt = historySamples.length
     ? Date.parse(historySamples.at(-1).at)
@@ -442,7 +472,6 @@ export async function createHub({
   let lastSave = Date.now();
   let closed = false;
   let ticking = false;
-  const simulated = adapter.simulated === true;
   let adapterLastReadAt = null;
   let adapterError = simulated ? null : "waiting for first telemetry";
   let adapterGroups = [];
@@ -451,7 +480,7 @@ export async function createHub({
   const persistHistory = async () => {
     if (!historyDirty) return true;
     try {
-      await saveHistory(dataDir, historySamples);
+      await saveHistory(dataDir, historySamples, simulated);
       historyDirty = false;
       lastHistorySaveAt = Date.now();
       return true;
@@ -619,11 +648,64 @@ export async function createHub({
           const range = url.searchParams.get("range") || "24h";
           const payload = historyResponse(historySamples, range, Date.now(), {
             sampleMs: historySampleMs,
+            simulated,
           });
           if (!payload) {
             return sendError(res, 400, "range must be 24h or 7d");
           }
           return sendJson(res, 200, payload);
+        }
+
+        if (pathname === "/api/simulator/scenarios") {
+          if (method !== "GET" && method !== "HEAD") return sendError(res, 405, "method not allowed");
+          if (!authGate(req, res)) return;
+          return sendJson(res, 200, {
+            simulated,
+            label: SIMULATED_LABEL,
+            adapter: adapter.name,
+            scenarios: simulated ? listScenarios() : [],
+          });
+        }
+
+        if (pathname === "/api/simulator/scenario") {
+          if (method !== "POST") return sendError(res, 405, "method not allowed");
+          if (!authGate(req, res)) return;
+          if (!originAllowed(req, allowedPublicOrigin)) {
+            return sendError(res, 403, "cross-origin request rejected");
+          }
+          const type = String(req.headers["content-type"] || "").toLowerCase();
+          if (!type.startsWith("application/json")) {
+            return sendError(res, 415, "content-type must be application/json");
+          }
+          const body = await readBody(req);
+          let request;
+          try {
+            request = JSON.parse(body.toString("utf8"));
+          } catch {
+            return sendError(res, 400, "invalid JSON");
+          }
+          if (!simulated) {
+            return sendError(
+              res,
+              409,
+              "sensor simulator is disabled while a hardware adapter is active",
+            );
+          }
+          const id = typeof request?.id === "string" ? request.id : "";
+          if (!scenarioById(id)) {
+            return sendError(res, 400, "unknown simulator scenario");
+          }
+          const result = await withMutation(async () => {
+            state = applyScenario(state, id, Date.now());
+            state.simulated = true;
+            dirty = true;
+            await recordHistory(Date.now(), { force: true });
+            await persist().catch((error) =>
+              console.error("rv-hub save failed:", error),
+            );
+            return state;
+          });
+          return sendJson(res, 200, { simulated: true, state: result });
         }
 
         if (pathname === "/api/action") {
@@ -741,6 +823,7 @@ export async function createHub({
               }
             }
             state = next;
+            state.simulated = simulated;
             try {
               await rememberRequest(requestId, "applied");
             } catch (error) {
@@ -787,6 +870,7 @@ export async function createHub({
         const now = Date.now();
         if (simulated) {
           state = tick(state, now);
+          state.simulated = true;
         } else {
           try {
             const snapshot = await withAdapterTimeout(
@@ -799,6 +883,7 @@ export async function createHub({
               throw new Error("adapter returned no telemetry");
             }
             state = applyTelemetryPatch(state, telemetry, now);
+            state.simulated = false;
             adapterLastReadAt = new Date(now).toISOString();
             adapterError = null;
             adapterGroups = telemetry.groups;
