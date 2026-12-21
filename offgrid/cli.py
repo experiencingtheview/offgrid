@@ -76,6 +76,16 @@ OffGrid - a free, offline, multi-agent coding team on your own machine.
   offgrid workshop [check|setup|camera|sources]  workshop safety spotter with why, safe setup and get-help lines
   offgrid camp [create|add-rig|set-spot|reserve|quiet|perimeter-add|status|plan|sources]  convoy camp resource, layout, quiet-hours and perimeter planner
   offgrid story [add|list|show|search|transcribe|backup|verify|restore|backups|status]  local oral history keeper with owner backups
+  offgrid sky [setup|stars|planets|iss|catalog|safety|sources]  offline star, planet and ISS guide
+  offgrid soil [test-add|test-list|photo-add|show|interpret|amendments|amendment-check|sources]  soil tests, photo reference and scavenged amendment safety
+  offgrid sound [enable|disable|status|record|import|list|show|search|play]  consent-based local sound library of place
+  offgrid water [add-source|list|plan|treatment|guidance|citations]  offline emergency water source notes and treatment
+  offgrid survival [assess|heat|cold|sources]  sourced heat index, wind chill and cold survival coach
+  offgrid market [item-add|item-list|item-show|price-set|quantity-set|label|labels|sale|sales|summary|rules|sources]  owner-priced market inventory, labels and sales ledger
+  offgrid interchange [add|list|show|search|fit|safety|summary|sources]  salvage vehicle parts cross-reference with safety warnings
+  offgrid quiet [enable|disable|schedule|override|clear-override|status|check|sources]  quiet hours for non-urgent OffGrid notices only
+  offgrid first-aid [list|start|next|previous|repeat|stop|status|listen|sources]  hands-free sourced first aid voice coach
+  offgrid sleep [dream-add|dream-list|dream-show|dream-search|sleep-add|sleep-list|summary|coach|habits|sources]  local dream journal and sleep coach
   offgrid whats-new [--version V] [--limit N]               show recent changes from the local changelog
   offgrid safety-eval [--json] [--endpoint URL]     safety and hidden-instruction checks
   offgrid memory [list|search|insights|add|forget|review|reject|forgive|rejected] what it remembers
@@ -2020,6 +2030,69 @@ def build_parser() -> argparse.ArgumentParser:
         "story", help="local oral history keeper with local transcription and owner backups"
     )
     _field_story.add_arguments(story)
+
+    # Round-seven field follow-ups (items 1-10).  Each module owns its own
+    # arguments, including --workspace and --json, so add_common is not used.
+    from . import field_first_aid as _field_first_aid
+    from . import field_interchange as _field_interchange
+    from . import field_market as _field_market
+    from . import field_quiet as _field_quiet
+    from . import field_sky as _field_sky
+    from . import field_sleep as _field_sleep
+    from . import field_soil as _field_soil
+    from . import field_sound as _field_sound
+    from . import field_survival as _field_survival
+    from . import field_water as _field_water
+
+    sky = subparsers.add_parser(
+        "sky", help="offline star, planet and ISS guide"
+    )
+    _field_sky.add_arguments(sky)
+
+    soil = subparsers.add_parser(
+        "soil", help="soil tests, photo reference and scavenged amendment safety"
+    )
+    _field_soil.add_arguments(soil)
+
+    sound = subparsers.add_parser(
+        "sound", help="consent-based local sound library of place"
+    )
+    _field_sound.add_arguments(sound)
+
+    water = subparsers.add_parser(
+        "water", help="offline emergency water source notes and treatment"
+    )
+    _field_water.add_arguments(water)
+
+    survival = subparsers.add_parser(
+        "survival", help="sourced heat index, wind chill and cold survival coach"
+    )
+    _field_survival.add_arguments(survival)
+
+    market = subparsers.add_parser(
+        "market", help="owner-priced market inventory, labels and sales ledger"
+    )
+    _field_market.add_arguments(market)
+
+    interchange = subparsers.add_parser(
+        "interchange", help="salvage vehicle parts cross-reference with safety warnings"
+    )
+    _field_interchange.add_arguments(interchange)
+
+    quiet = subparsers.add_parser(
+        "quiet", help="quiet hours for non-urgent OffGrid notices only"
+    )
+    _field_quiet.add_arguments(quiet)
+
+    first_aid = subparsers.add_parser(
+        "first-aid", help="hands-free sourced first aid voice coach"
+    )
+    _field_first_aid.add_arguments(first_aid)
+
+    sleep = subparsers.add_parser(
+        "sleep", help="local dream journal and sleep coach"
+    )
+    _field_sleep.add_arguments(sleep)
 
     return parser
 
@@ -8942,6 +9015,66 @@ def cmd_story(args: argparse.Namespace) -> int:
     return field_story.handle_cli(args)
 
 
+def cmd_sky(args: argparse.Namespace) -> int:
+    from . import field_sky
+
+    return field_sky.handle_cli(args)
+
+
+def cmd_soil(args: argparse.Namespace) -> int:
+    from . import field_soil
+
+    return field_soil.handle_cli(args)
+
+
+def cmd_sound(args: argparse.Namespace) -> int:
+    from . import field_sound
+
+    return field_sound.handle_cli(args)
+
+
+def cmd_water(args: argparse.Namespace) -> int:
+    from . import field_water
+
+    return field_water.handle_cli(args)
+
+
+def cmd_survival(args: argparse.Namespace) -> int:
+    from . import field_survival
+
+    return field_survival.handle_cli(args)
+
+
+def cmd_market(args: argparse.Namespace) -> int:
+    from . import field_market
+
+    return field_market.handle_cli(args)
+
+
+def cmd_interchange(args: argparse.Namespace) -> int:
+    from . import field_interchange
+
+    return field_interchange.handle_cli(args)
+
+
+def cmd_quiet(args: argparse.Namespace) -> int:
+    from . import field_quiet
+
+    return field_quiet.handle_cli(args)
+
+
+def cmd_first_aid(args: argparse.Namespace) -> int:
+    from . import field_first_aid
+
+    return field_first_aid.handle_cli(args)
+
+
+def cmd_sleep(args: argparse.Namespace) -> int:
+    from . import field_sleep
+
+    return field_sleep.handle_cli(args)
+
+
 COMMANDS = {
     "run": cmd_run,
     "chat": cmd_chat,
@@ -8983,6 +9116,16 @@ COMMANDS = {
     "workshop": cmd_workshop,
     "camp": cmd_camp,
     "story": cmd_story,
+    "sky": cmd_sky,
+    "soil": cmd_soil,
+    "sound": cmd_sound,
+    "water": cmd_water,
+    "survival": cmd_survival,
+    "market": cmd_market,
+    "interchange": cmd_interchange,
+    "quiet": cmd_quiet,
+    "first-aid": cmd_first_aid,
+    "sleep": cmd_sleep,
     "whats-new": cmd_whats_new,
     "safety-eval": cmd_safety_eval,
     "config": cmd_config,

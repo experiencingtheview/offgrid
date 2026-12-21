@@ -282,6 +282,34 @@ model; it uses structured observations or an injected local detector. No real
 sensor, radio or speech hardware is tested or claimed. See
 [docs/FIELD_TOOLS.md](docs/FIELD_TOOLS.md).
 
+## Round-seven field tools
+
+Ten more local, offline tools extend the same field set. They stay free, local
+and offline, with no account, API key, telemetry or cloud. Safety explanations
+keep the hazard, how to spot it, a safe procedure, a stop-and-get-help line and
+verified official sources. Priority heat/cold survival and first aid voice
+coach came first.
+
+```console
+offgrid sky [setup|stars|planets|iss|catalog|safety|sources]  offline star, planet and ISS guide
+offgrid soil [test-add|test-list|photo-add|show|interpret|amendments|amendment-check|sources]  soil tests and scavenged amendment safety
+offgrid sound [enable|disable|status|record|import|list|show|search|play]  consent-based local sound library of place
+offgrid water [add-source|list|plan|treatment|guidance|citations]  emergency water source notes and treatment
+offgrid survival [assess|heat|cold|sources]  sourced heat index, wind chill and cold survival coach
+offgrid market [item-add|item-list|item-show|price-set|quantity-set|label|labels|sale|sales|summary|rules|sources]  owner-priced inventory, labels and sales ledger
+offgrid interchange [add|list|show|search|fit|safety|summary|sources]  salvage vehicle parts notes with safety warnings
+offgrid quiet [enable|disable|schedule|override|clear-override|status|check|sources]  quiet hours for non-urgent OffGrid notices only
+offgrid first-aid [list|start|next|previous|repeat|stop|status|listen|sources]  hands-free sourced first aid voice coach
+offgrid sleep [dream-add|dream-list|dream-show|dream-search|sleep-add|sleep-list|summary|coach|habits|sources]  local dream journal and sleep coach
+```
+
+Quiet hours never touch physical smoke or CO alarms and critical alerts always
+pass. Microphone recording needs consent and can be revoked. First aid steps are
+general guidance, not hands-on training or a dispatcher. The night sky guide
+never downloads a TLE; ISS passes need a local TLE file. The market tool has no
+price database, checkout, payment or publishing; you type your own label price.
+See [docs/FIELD_TOOLS.md](docs/FIELD_TOOLS.md).
+
 ## Property and rig control
 
 The same team can read a property's sensors and gauges and, when you explicitly
