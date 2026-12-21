@@ -57,9 +57,36 @@ function renderAlerts(derived, simulated = false) {
     const copy = document.createElement("div");
     copy.append(makeElement("strong", "", alert.title));
     copy.append(makeElement("p", "", alert.detail));
+    const why = alert.explanation;
+    if (why) {
+      const details = document.createElement("details");
+      details.className = "alert-why";
+      details.append(makeElement("summary", "", "Why did it do that?"));
+      details.append(
+        makeElement(
+          "p",
+          "",
+          `Trigger: ${why.trigger} Data used: ${why.data} Rule: ${why.rule} How to change: ${why.change}${why.safety || ""}`,
+        ),
+      );
+      copy.append(details);
+    }
     row.append(copy);
     list.append(row);
   }
+}
+
+function renderPlainSummary(state, derived, telemetry = {}) {
+  const summary = document.getElementById("plain-summary");
+  if (!summary) return;
+  const mode = telemetry.simulated ? " SIMULATED data (fake demo, not real sensors)." : "";
+  const alerts = derived.alerts.length;
+  const critical = derived.alerts.filter((alert) => alert.severity === "critical").length;
+  summary.textContent =
+    `Plain status: battery ${Math.round(derived.batteryPct)}%, fresh water ${Math.round(state.water.freshPct)}%, ` +
+    `${alerts} alert${alerts === 1 ? "" : "s"}` +
+    (critical ? ` (${critical} critical)` : "") +
+    `.${mode}`;
 }
 
 function renderMode(state) {
@@ -183,6 +210,7 @@ export function renderView({ state, transport, connectionNote, telemetry, histor
     !telemetry.simulated && !telemetry.complete,
   );
   renderAlerts(derived, Boolean(telemetry?.simulated));
+  renderPlainSummary(state, derived, telemetry);
   renderMode(state);
   renderPower(state, derived);
   renderWater(state);

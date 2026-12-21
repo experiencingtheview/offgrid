@@ -29,6 +29,26 @@
         </div>
         <div class="topbar-actions">
           <button
+            class="button button-quiet"
+            id="large-text-toggle"
+            type="button"
+            aria-pressed="false"
+            aria-label="Toggle large text mode"
+            title="Make text larger for easier reading"
+          >
+            Large text
+          </button>
+          <button
+            class="button button-quiet"
+            id="high-contrast-toggle"
+            type="button"
+            aria-pressed="false"
+            aria-label="Toggle high contrast mode"
+            title="Use a black background and bright text"
+          >
+            High contrast
+          </button>
+          <button
             class="button button-quiet lock-button"
             id="lock-button"
             type="button"
@@ -48,6 +68,7 @@
         </div>
       </header>
       <div id="demo-banner" class="demo-banner" role="status" hidden></div>
+      <p id="plain-summary" class="plain-summary" role="status" aria-live="polite">Loading RV Hub status…</p>
 
       <main id="main">
         <section class="alert-panel" id="alert-panel" aria-labelledby="alerts-title" aria-live="polite">
@@ -498,6 +519,7 @@
       <p class="noscript">RV Hub needs JavaScript for live controls. The server API remains available at <code>/api/state</code>.</p>
     </noscript>
     <script type="module" src="js/app.js"></script>
+    <script type="module" src="/js/accessibility.js"></script>
     <script src="/js/demo.js" defer></script>
   </body>
 </html>

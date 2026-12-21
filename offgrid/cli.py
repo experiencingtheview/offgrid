@@ -53,6 +53,16 @@ OffGrid - a free, offline, multi-agent coding team on your own machine.
   offgrid content-pack [list|build|verify] ...       signed offline lesson/manual packs per topic
   offgrid security-report [--json] [--output PATH]   one-page plain-language security report, audited against code
   offgrid demo-mode [--tour] [--port N]              one-click isolated demo: fake RV, fake sensors, guided tour
+  offgrid update [check|download|apply|rollback]     low-bandwidth update manager with consent, signatures, rollback
+  offgrid health [--hub-url URL]                     one-screen health check with GREEN/YELLOW/RED and next steps
+  offgrid explain [--hub-url URL] [--record]         why did it do that? plain reasons for alerts, with a local record
+  offgrid sensor-wiring guide|check SENSOR            plain wiring steps, diagrams, safety, and reading check
+  offgrid map-pack list|fetch|verify ...              offline map packs: fetch online, verify, use offline, no tracking
+  offgrid alerts summary|add-recipient|route|ack     household alert routing, quiet hours, escalation
+  offgrid export [OUTPUT] [--verify DIR]             one-click export of your data in CSV, JSON, and Markdown
+  offgrid accessibility                               static accessibility audit and keyboard-only checklist
+  offgrid hub-sync info|serve|join|peers|status       two-hub local-network sync with short-code pairing and TLS
+  offgrid maintenance status|done|snooze|history      local seasonal checklists with gentle reminders
   offgrid models [list|names|add|remove|rename]      list or name local models
   offgrid agents                                    show the team roster
   offgrid devices [list|read|set|diagnose]            sensors, gauges, lights and relays
@@ -2040,6 +2050,122 @@ def build_parser() -> argparse.ArgumentParser:
     demo_mode.add_argument("--tour", action="store_true", help="print the guided tour and exit")
     demo_mode.add_argument("--json", action="store_true", help="machine-readable output")
     add_common(demo_mode, include_verify=False)
+
+    update = subparsers.add_parser(
+        "update", help="low-bandwidth update manager: check, download, apply, or roll back with consent"
+    )
+    update.add_argument("action", choices=["check", "download", "apply", "rollback"])
+    update.add_argument("--source", default="", help="release folder or https base URL with the signed release files")
+    update.add_argument("--install-dir", default="", help="app folder to update or roll back")
+    update.add_argument(
+        "--trust-key",
+        action="append",
+        default=[],
+        metavar="KEY_ID=PUBLIC_KEY_HEX",
+        help="trust a release signing key (repeatable); pinned keys are used by default",
+    )
+    update.add_argument("--json", action="store_true", help="machine-readable output")
+    add_common(update, include_verify=False)
+
+    health = subparsers.add_parser(
+        "health", help="one-screen health check: hub, sensors, power, mesh, storage, backup, update"
+    )
+    health.add_argument("--hub-url", default="", help="local RV Hub URL to check (for example http://127.0.0.1:8787)")
+    health.add_argument("--auto-hub", action="store_true", help="try the default local hub URL http://127.0.0.1:8787")
+    health.add_argument("--hub-token-env", default="", metavar="NAME", help="environment variable with the RV Hub token")
+    health.add_argument("--gateway", default="", help="local Meshtastic gateway URL to check")
+    health.add_argument("--json", action="store_true", help="machine-readable output")
+    add_common(health, include_verify=False)
+
+    explain = subparsers.add_parser(
+        "explain", help="why did it do that? plain reasons for hub alerts and actions, with a local record"
+    )
+    explain.add_argument("--hub-url", default="", help="local RV Hub URL to read alerts from")
+    explain.add_argument("--hub-token-env", default="", metavar="NAME", help="environment variable with the RV Hub token")
+    explain.add_argument("--alert", default="", metavar="KEY", help="explain one known alert rule key")
+    explain.add_argument("--record", action="store_true", help="append the explanations to the local review record")
+    explain.add_argument("--records", type=int, default=0, metavar="N", help="show the newest N local record entries")
+    explain.add_argument("--json", action="store_true", help="machine-readable output")
+    add_common(explain, include_verify=False)
+
+    sensor_wiring = subparsers.add_parser(
+        "sensor-wiring", help="plain sensor wiring guide with diagrams, safety lines, and a reading check"
+    )
+    sensor_wiring.add_argument("action", choices=["guide", "check"])
+    sensor_wiring.add_argument("sensor", help="temperature, water_level, battery_solar, motion, or tank")
+    sensor_wiring.add_argument("--hub-url", default="", help="local RV Hub URL for the reading check")
+    sensor_wiring.add_argument("--hub-token-env", default="", metavar="NAME", help="environment variable with the RV Hub token")
+    sensor_wiring.add_argument("--scenario", default="typical-day", help="simulator scenario for comparison")
+    sensor_wiring.add_argument("--json", action="store_true", help="machine-readable output")
+    add_common(sensor_wiring, include_verify=False)
+
+    map_pack = subparsers.add_parser(
+        "map-pack", help="offline map pack manager: fetch when online, verify integrity, use offline"
+    )
+    map_pack.add_argument("action", choices=["list", "fetch", "verify"])
+    map_pack.add_argument("args", nargs="*", help="fetch: SOURCE; verify: PACK")
+    map_pack.add_argument("--trust-key", action="append", default=[], metavar="KEY_ID=PUBLIC_KEY_HEX")
+    map_pack.add_argument("--require-signature", action="store_true", help="refuse a map pack not signed by a trusted key")
+    map_pack.add_argument("--sha256", default="", help="expected SHA-256 for a fetched pack")
+    map_pack.add_argument("--json", action="store_true", help="machine-readable output")
+    add_common(map_pack, include_verify=False)
+
+    alerts = subparsers.add_parser(
+        "alerts", help="household alert routing: who gets what, quiet hours, and escalation"
+    )
+    alerts.add_argument(
+        "action", choices=["summary", "add-recipient", "quiet-hours", "route", "record", "ack", "escalations"]
+    )
+    alerts.add_argument("args", nargs="*", help="action arguments (see help)")
+    alerts.add_argument("--channels", default="", help="comma list: in_app,meshtastic,local_network")
+    alerts.add_argument("--min-severity", choices=["info", "warning", "critical"], default="info")
+    alerts.add_argument("--start", default="22:00", help="quiet hours start HH:MM")
+    alerts.add_argument("--end", default="07:00", help="quiet hours end HH:MM")
+    alerts.add_argument("--alert-key", default="", help="alert key to route")
+    alerts.add_argument("--severity", choices=["info", "warning", "critical"], default="warning")
+    alerts.add_argument("--member", default="", help="member acknowledging an alert")
+    alerts.add_argument("--json", action="store_true", help="machine-readable output")
+    add_common(alerts, include_verify=False)
+
+    export = subparsers.add_parser(
+        "export", help="one-click export of your data in open CSV, JSON, and Markdown formats"
+    )
+    export.add_argument("output", nargs="?", default="", help="new export folder (default: offgrid-export-TIMESTAMP in workspace)")
+    export.add_argument("--rv-hub-data", default="", help="RV Hub data folder (default: WORKSPACE/rv-hub/data)")
+    export.add_argument("--verify", default="", metavar="DIR", help="verify an existing export folder against its manifest")
+    export.add_argument("--json", action="store_true", help="machine-readable output")
+    add_common(export, include_verify=False)
+
+    accessibility = subparsers.add_parser(
+        "accessibility", help="accessibility audit and manual keyboard-only checklist for the RV Hub UI"
+    )
+    accessibility.add_argument("--json", action="store_true", help="machine-readable output")
+    add_common(accessibility, include_verify=False)
+
+    hub_sync = subparsers.add_parser(
+        "hub-sync", help="multi-hub household sync on the local network with short-code pairing and TLS"
+    )
+    hub_sync.add_argument("action", choices=["info", "serve", "join", "peers", "status"])
+    hub_sync.add_argument("args", nargs="*", help="join: URL CODE; other actions need no arguments")
+    hub_sync.add_argument("--address", default="127.0.0.1", help="local LAN IP address for pairing code/URL")
+    hub_sync.add_argument("--bind", default="127.0.0.1", help="address to listen on for serve")
+    hub_sync.add_argument("--port", type=int, default=8792, help="local port (default 8792)")
+    hub_sync.add_argument("--name", default="", help="this hub's display name")
+    hub_sync.add_argument("--hub-url", default="", help="local RV Hub URL for status")
+    hub_sync.add_argument("--hub-token-env", default="", metavar="NAME")
+    hub_sync.add_argument("--json", action="store_true", help="machine-readable output")
+    add_common(hub_sync, include_verify=False)
+
+    maintenance = subparsers.add_parser(
+        "maintenance", help="local seasonal maintenance checklists with gentle reminders, snooze, and history"
+    )
+    maintenance.add_argument("action", choices=["status", "done", "snooze", "history"])
+    maintenance.add_argument("task", nargs="?", default="", help="battery-check, sensor-calibration, backup-drill, map-pack-refresh")
+    maintenance.add_argument("--note", default="", help="short completion note")
+    maintenance.add_argument("--days", type=int, default=7, help="snooze days from 1 to 90")
+    maintenance.add_argument("--limit", type=int, default=20, help="history entry limit")
+    maintenance.add_argument("--json", action="store_true", help="machine-readable output")
+    add_common(maintenance, include_verify=False)
 
     return parser
 
@@ -9212,6 +9338,490 @@ def cmd_demo_mode(args: Any) -> int:
     )
 
 
+def cmd_update(args: Any) -> int:
+    from . import update_manager
+
+    _config, _ui, workspace = prepare(args)
+    action = args.action
+    try:
+        trusted = _parse_trust_keys(getattr(args, "trust_key", [])) or None
+        if action == "check":
+            result = update_manager.check_for_update(
+                workspace.root,
+                source=str(getattr(args, "source", "") or ""),
+                offline=bool(getattr(args, "offline", False)),
+                public_keys=trusted,
+            )
+            if args.json:
+                print(json.dumps(result, indent=2))
+            else:
+                for line in update_manager.format_check(result):
+                    print(line)
+            return 0 if result.get("ok") else 1
+        if action == "download":
+            result = update_manager.download_update(
+                workspace.root,
+                source=str(getattr(args, "source", "") or ""),
+                public_keys=trusted,
+            )
+            if args.json:
+                print(json.dumps(result, indent=2))
+            else:
+                for line in update_manager.format_action(result):
+                    print(line)
+            return 0
+        install_dir = str(getattr(args, "install_dir", "") or "").strip()
+        if not install_dir:
+            print("Give the app folder: offgrid update %s --install-dir APP_FOLDER" % action)
+            return 2
+        if action == "apply":
+            result = update_manager.apply_update(
+                workspace.root, install_dir, public_keys=trusted
+            )
+        else:
+            result = update_manager.rollback_update(workspace.root, install_dir)
+        if args.json:
+            print(json.dumps(result, indent=2))
+        else:
+            for line in update_manager.format_action(result):
+                print(line)
+        return 0
+    except update_manager.UpdateError as exc:
+        print(f"Update: {exc}")
+        return 1
+
+
+def cmd_health(args: Any) -> int:
+    from . import health_dashboard
+
+    config, _ui, workspace = prepare(args)
+    token_env = str(getattr(args, "hub_token_env", "") or "").strip()
+    hub_token = os.environ.get(token_env, "") if token_env else ""
+    report = health_dashboard.build_health_report(
+        config,
+        workspace.root,
+        hub_url=str(getattr(args, "hub_url", "") or ""),
+        hub_token=hub_token,
+        gateway=str(getattr(args, "gateway", "") or ""),
+        auto_hub=bool(getattr(args, "auto_hub", False)),
+    )
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        for line in health_dashboard.format_health_report(report):
+            print(line)
+    return 1 if report.get("overall") == "red" else 0
+
+
+def cmd_explain(args: Any) -> int:
+    from . import explainer, meshtastic
+
+    _config, _ui, workspace = prepare(args)
+    records_limit = int(getattr(args, "records", 0) or 0)
+    alert_key = str(getattr(args, "alert", "") or "").strip()
+    hub_url = str(getattr(args, "hub_url", "") or "").strip()
+    token_env = str(getattr(args, "hub_token_env", "") or "").strip()
+    hub_token = os.environ.get(token_env, "") if token_env else ""
+    explanations: List[Dict[str, Any]] = []
+    source = "hub"
+    if alert_key:
+        explanations = [
+            explainer.explain_alert(
+                {"key": alert_key, "title": alert_key, "severity": "warning"}
+            )
+        ]
+        source = "manual"
+    elif not records_limit or hub_url:
+        url = hub_url or health_dashboard_default_hub()
+        try:
+            state = meshtastic.read_hub_state(url, token=hub_token)
+        except meshtastic.MeshtasticError as exc:
+            print(f"Explain: could not read the RV Hub: {exc}")
+            print("  Use --alert KEY to explain one rule, or --records N to read the local record.")
+            return 1
+        explanations = explainer.explain_hub_state(state)
+        if not explanations and not records_limit:
+            print("No active alerts to explain. The hub reported no alerts.")
+            return 0
+        if state.get("simulated") is True:
+            print("Note: these alerts come from the SIMULATED hub. They are fake teaching data, not real sensor alerts.")
+    record_result = None
+    if explanations and getattr(args, "record", False):
+        record_result = explainer.record_explanations(workspace.root, explanations, source=source)
+    if args.json:
+        payload: Dict[str, Any] = {"explanations": explanations}
+        if record_result is not None:
+            payload["record"] = record_result
+        if records_limit:
+            payload["records"] = explainer.recent_records(workspace.root, records_limit)
+        print(json.dumps(payload, indent=2))
+        return 0
+    for index, item in enumerate(explanations):
+        if index:
+            print()
+        for line in explainer.format_explanation(item):
+            print(line)
+    if record_result is not None:
+        if record_result.get("ok"):
+            print(f"\nSaved to the local explainer record: {record_result['path']}")
+        else:
+            print(f"\nCould not save the explainer record: {record_result.get('error', 'unknown error')}")
+            return 1
+    if records_limit:
+        print()
+        for line in explainer.format_records(explainer.recent_records(workspace.root, records_limit)):
+            print(line)
+    return 0
+
+
+def health_dashboard_default_hub() -> str:
+    from .health_dashboard import DEFAULT_HUB_URL
+
+    return DEFAULT_HUB_URL
+
+
+def cmd_sensor_wiring(args: Any) -> int:
+    from . import meshtastic, sensor_wiring
+
+    _config, _ui, workspace = prepare(args)
+    try:
+        if args.action == "guide":
+            guide = sensor_wiring.get_guide(args.sensor)
+            if args.json:
+                print(json.dumps(guide, indent=2))
+            else:
+                for line in sensor_wiring.format_guide(guide):
+                    print(line)
+            return 0
+        hub_url = str(getattr(args, "hub_url", "") or "").strip()
+        if not hub_url:
+            print("Give --hub-url http://127.0.0.1:8787 to check a real reading. Here is the wiring guide first:")
+            for line in sensor_wiring.format_guide(sensor_wiring.get_guide(args.sensor)):
+                print(line)
+            return 0
+        token_env = str(getattr(args, "hub_token_env", "") or "").strip()
+        token = os.environ.get(token_env, "") if token_env else ""
+        state = meshtastic.read_hub_state(hub_url, token=token)
+        result = sensor_wiring.check_sensor_reading(
+            args.sensor, state, scenario=str(getattr(args, "scenario", "typical-day") or "typical-day")
+        )
+        if args.json:
+            print(json.dumps(result, indent=2))
+        else:
+            for line in sensor_wiring.format_check(result):
+                print(line)
+        return 0 if result.get("ok") else 1
+    except (sensor_wiring.SensorWiringError, meshtastic.MeshtasticError) as exc:
+        print(f"Sensor wiring: {exc}")
+        return 1
+
+
+def cmd_map_pack(args: Any) -> int:
+    from . import map_packs
+
+    _config, _ui, workspace = prepare(args)
+    try:
+        trusted = _parse_trust_keys(getattr(args, "trust_key", [])) or None
+        if args.action == "list":
+            report = map_packs.list_map_packs(workspace.root)
+            if args.json:
+                print(json.dumps(report, indent=2))
+            else:
+                for line in map_packs.format_list(report):
+                    print(line)
+            return 0
+        if args.action == "fetch":
+            if not args.args:
+                print("Usage: offgrid map-pack fetch SOURCE_HTTPS_URL_OR_FILE [--require-signature --trust-key ID=HEX]")
+                return 2
+            report = map_packs.fetch_map_pack(
+                workspace.root,
+                args.args[0],
+                trusted_keys=trusted,
+                require_signature=bool(args.require_signature),
+                expected_sha256=str(getattr(args, "sha256", "") or ""),
+            )
+            if args.json:
+                print(json.dumps(report, indent=2))
+            else:
+                for line in map_packs.format_fetch(report):
+                    print(line)
+            return 0
+        if args.action == "verify":
+            if not args.args:
+                print("Usage: offgrid map-pack verify PACK [--require-signature --trust-key ID=HEX]")
+                return 2
+            report = map_packs.verify_map_pack(
+                args.args[0], trusted_keys=trusted, require_signature=bool(args.require_signature)
+            )
+            if args.json:
+                print(json.dumps(report, indent=2))
+            else:
+                for line in map_packs.format_verify(report):
+                    print(line)
+            return 0
+    except map_packs.MapPackError as exc:
+        print(f"Map pack: {exc}")
+        return 1
+    return 2
+
+
+def cmd_alerts(args: Any) -> int:
+    from . import alert_routing
+
+    _config, _ui, workspace = prepare(args)
+    try:
+        action = args.action
+        if action == "summary":
+            config = alert_routing.load_config(workspace.root)
+            if args.json:
+                print(json.dumps({"config": config, "summary": alert_routing.describe_routes(config)}, indent=2))
+            else:
+                for line in alert_routing.describe_routes(config):
+                    print(line)
+            return 0
+        if action == "add-recipient":
+            if not args.args:
+                print("Usage: offgrid alerts add-recipient NAME --channels in_app,meshtastic --min-severity warning")
+                return 2
+            channels = [item.strip() for item in str(args.channels or "in_app").split(",") if item.strip()]
+            config = alert_routing.add_recipient(
+                workspace.root, args.args[0], channels, min_severity=args.min_severity
+            )
+            print("Recipient saved locally.")
+            for line in alert_routing.describe_routes(config):
+                print(line)
+            return 0
+        if action == "quiet-hours":
+            config = alert_routing.configure_quiet_hours(
+                workspace.root, start=args.start, end=args.end, enabled=True
+            )
+            print(f"Quiet hours set: {config['quiet_hours']['start']} to {config['quiet_hours']['end']}.")
+            print("Critical alerts are never suppressed by quiet hours.")
+            return 0
+        if action in ("route", "record"):
+            key = str(args.alert_key or (args.args[0] if args.args else "")).strip()
+            if not key:
+                print("Give an alert key: --alert-key battery-low")
+                return 2
+            alert = {"key": key, "severity": args.severity, "title": key}
+            if action == "route":
+                config = alert_routing.load_config(workspace.root)
+                plan = alert_routing.route_alert(alert, config)
+            else:
+                plan = alert_routing.record_alert(workspace.root, alert)
+            if args.json:
+                print(json.dumps(plan, indent=2))
+            else:
+                if plan.get("id"):
+                    print(f"Recorded alert id: {plan['id']}")
+                for line in alert_routing.format_plan(plan):
+                    print(line)
+            return 0
+        if action == "ack":
+            alert_id = args.args[0] if args.args else ""
+            member = str(args.member or (args.args[1] if len(args.args) > 1 else "")).strip()
+            if not alert_id or not member:
+                print("Usage: offgrid alerts ack ALERT_ID --member NAME")
+                return 2
+            entry = alert_routing.acknowledge_alert(workspace.root, alert_id, member)
+            if args.json:
+                print(json.dumps(entry, indent=2))
+            else:
+                print(f"Acknowledged {entry['title']} by {entry['acknowledged_by']} at {entry['acknowledged_at']}.")
+            return 0
+        if action == "escalations":
+            rows = alert_routing.escalation_status(workspace.root)
+            if args.json:
+                print(json.dumps(rows, indent=2))
+            elif not rows:
+                print("No unacknowledged alerts need escalation right now.")
+            else:
+                for row in rows:
+                    print(f"Escalate {row['title']} [{row['severity']}]: unacknowledged for {row['elapsed_minutes']} min (rule {row['escalation_minutes']} min). {row['next_step']}")
+            return 0
+    except alert_routing.AlertRoutingError as exc:
+        print(f"Alert routing: {exc}")
+        return 2
+    return 2
+
+
+def cmd_export(args: Any) -> int:
+    from . import data_export
+
+    config, _ui, workspace = prepare(args)
+    try:
+        if getattr(args, "verify", ""):
+            report = data_export.verify_export(args.verify)
+            if args.json:
+                print(json.dumps(report, indent=2))
+            elif report["ok"]:
+                print(f"Export verified: {report['checked']} file(s) match the manifest in {report['export_dir']}")
+            else:
+                print(f"Export NOT verified: {len(report['missing'])} missing, {len(report['mismatched'])} changed")
+            return 0 if report["ok"] else 1
+        result = data_export.export_user_data(
+            workspace.root,
+            config,
+            output_dir=(args.output or None),
+            rv_hub_data=(args.rv_hub_data or None),
+        )
+        if args.json:
+            print(json.dumps(result, indent=2))
+        else:
+            for line in data_export.format_export(result):
+                print(line)
+            for warning in result.get("warnings") or []:
+                print(f"  Note: {warning}")
+        return 0
+    except data_export.ExportError as exc:
+        print(f"Export: {exc}")
+        return 1
+
+
+def cmd_accessibility(args: Any) -> int:
+    from . import accessibility_check
+
+    _config, _ui, workspace = prepare(args)
+    root = Path(workspace.root)
+    if not (root / "rv-hub" / "index.html").is_file():
+        root = Path(__file__).resolve().parent.parent
+    report = accessibility_check.audit_accessibility(root)
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        for line in accessibility_check.format_audit(report):
+            print(line)
+    return 0 if report.get("ok") else 1
+
+
+def cmd_hub_sync(args: Any) -> int:
+    from . import hub_sync
+
+    _config, _ui, workspace = prepare(args)
+    action = args.action
+    try:
+        if action == "info":
+            info = hub_sync.pairing_info(workspace.root, address=args.address, port=args.port)
+            if args.json:
+                print(json.dumps(info, indent=2))
+            else:
+                print(f"Hub sync pairing code: {info['code']}")
+                print(f"  This hub: {info['name']} ({info['hub_id']})")
+                print(f"  On the other hub run: offgrid hub-sync join {info['url']} {info['code']}")
+                print("  " + info["note"])
+                print("  Shared: alerts and a small status snapshot only. Not shared: notes, chats, settings, files, camera, keys.")
+            return 0
+        if action == "serve":
+            ident = hub_sync.identity(workspace.root)
+            if args.name:
+                ident = {**ident, "name": str(args.name).strip()[:80] or ident["name"]}
+                (Path(workspace.root) / ".offgrid" / "hub-sync").mkdir(parents=True, exist_ok=True)
+                hub_sync._write_private_json(Path(workspace.root) / ".offgrid" / "hub-sync" / "identity.json", ident)
+            handle = hub_sync.start_sync_server(
+                workspace.root,
+                bind_host=args.bind,
+                port=args.port,
+                cert_address=(args.address if args.address else None),
+                name=args.name or None,
+            )
+            info = hub_sync.pairing_info(workspace.root, address=args.address, port=handle["port"])
+            print(f"Hub sync listening on {handle['url']} (local network only, TLS)")
+            print(f"Pairing code shown on this screen: {info['code']}")
+            print("Shared: alerts and a small status snapshot only. Press Ctrl+C to stop.")
+            try:
+                import time
+
+                while True:
+                    time.sleep(0.5)
+            except KeyboardInterrupt:
+                pass
+            finally:
+                hub_sync.stop_sync_server(handle)
+                print("Hub sync stopped.")
+            return 0
+        if action == "join":
+            if len(args.args) < 2:
+                print("Usage: offgrid hub-sync join https://PEER_IP:8792 CODE")
+                return 2
+            peer = hub_sync.join_hub(workspace.root, args.args[0], args.args[1], name=args.name)
+            if args.json:
+                print(json.dumps(peer, indent=2))
+            else:
+                print(f"Paired with {peer['name']} at {peer['url']} using the short code shown on its screen.")
+                print("  Traffic uses TLS and pins the peer certificate fingerprint.")
+                print("  Shared: alerts and a small status snapshot only. Not shared: notes, chats, settings, files, camera, keys.")
+            return 0
+        if action == "peers":
+            peers = hub_sync.list_peers(workspace.root)
+            if args.json:
+                print(json.dumps(peers, indent=2))
+            elif not peers:
+                print("No paired hubs yet. On this hub run: offgrid hub-sync info")
+            else:
+                for peer in peers:
+                    print(f"{peer['name']} at {peer['url']} (paired {peer['paired_at']}, certificate pinned: {bool(peer['cert_sha256'])})")
+            return 0
+        if action == "status":
+            token_env = str(getattr(args, "hub_token_env", "") or "").strip()
+            token = os.environ.get(token_env, "") if token_env else ""
+            report = hub_sync.combined_status(workspace.root, hub_url=args.hub_url, hub_token=token)
+            if args.json:
+                print(json.dumps(report, indent=2))
+            else:
+                for line in hub_sync.format_status(report):
+                    print(line)
+            return 0
+    except hub_sync.SyncError as exc:
+        print(f"Hub sync: {exc}")
+        return 1
+    return 2
+
+
+def cmd_maintenance(args: Any) -> int:
+    from . import maintenance_reminders
+
+    _config, _ui, workspace = prepare(args)
+    try:
+        action = args.action
+        if action == "status":
+            report = maintenance_reminders.status(workspace.root)
+            if args.json:
+                print(json.dumps(report, indent=2))
+            else:
+                for line in maintenance_reminders.format_status(report):
+                    print(line)
+            return 0
+        if action == "done":
+            if not args.task:
+                print("Usage: offgrid maintenance done TASK [--note TEXT]")
+                return 2
+            result = maintenance_reminders.mark_done(workspace.root, args.task, note=args.note)
+        elif action == "snooze":
+            if not args.task:
+                print("Usage: offgrid maintenance snooze TASK [--days 7]")
+                return 2
+            result = maintenance_reminders.snooze(workspace.root, args.task, days=args.days)
+        else:
+            rows = maintenance_reminders.history(workspace.root, limit=args.limit)
+            if args.json:
+                print(json.dumps(rows, indent=2))
+            elif not rows:
+                print("No maintenance completions recorded yet.")
+            else:
+                for row in rows:
+                    print(f"{row['done_at']}  {row['title']}" + (f" - {row['note']}" if row.get("note") else ""))
+            return 0
+        if args.json:
+            print(json.dumps(result, indent=2))
+        else:
+            print(result["message"])
+        return 0
+    except maintenance_reminders.MaintenanceError as exc:
+        print(f"Maintenance: {exc}")
+        return 2
+
+
 COMMANDS = {
     "run": cmd_run,
     "chat": cmd_chat,
@@ -9253,6 +9863,16 @@ COMMANDS = {
     "content-pack": cmd_content_pack,
     "security-report": cmd_security_report,
     "demo-mode": cmd_demo_mode,
+    "update": cmd_update,
+    "health": cmd_health,
+    "explain": cmd_explain,
+    "sensor-wiring": cmd_sensor_wiring,
+    "map-pack": cmd_map_pack,
+    "alerts": cmd_alerts,
+    "export": cmd_export,
+    "accessibility": cmd_accessibility,
+    "hub-sync": cmd_hub_sync,
+    "maintenance": cmd_maintenance,
     "fleet": cmd_fleet,
     "sync": cmd_sync,
     "security": cmd_security,

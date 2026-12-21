@@ -76,6 +76,7 @@ const STATIC_FILES = new Map([
   ["/styles.css", { file: "styles.css", type: "text/css; charset=utf-8" }],
   ["/js/app.js", { file: "js/app.js", type: "text/javascript; charset=utf-8" }],
   ["/js/demo.js", { file: "js/demo.js", type: "text/javascript; charset=utf-8" }],
+  ["/js/accessibility.js", { file: "js/accessibility.js", type: "text/javascript; charset=utf-8" }],
   ["/js/app/runtime.js", { file: "js/app/runtime.js", type: "text/javascript; charset=utf-8" }],
   ["/js/app/client.js", { file: "js/app/client.js", type: "text/javascript; charset=utf-8" }],
   ["/js/app/dispatch.js", { file: "js/app/dispatch.js", type: "text/javascript; charset=utf-8" }],

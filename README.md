@@ -503,6 +503,16 @@ python3 -m offgrid teach handout survival-priorities --format html --output ~/De
 python3 -m offgrid content-pack build survival dist/survival-content.zip --sign-key ~/pack-signing.key
 python3 -m offgrid security-report
 python3 -m offgrid demo-mode --tour
+python3 -m offgrid update check --offline
+python3 -m offgrid health
+python3 -m offgrid explain --hub-url http://127.0.0.1:8787
+python3 -m offgrid sensor-wiring guide temperature
+python3 -m offgrid map-pack list
+python3 -m offgrid alerts summary
+python3 -m offgrid export
+python3 -m offgrid accessibility
+python3 -m offgrid hub-sync info
+python3 -m offgrid maintenance status
 ```
 
 - `data-safety` ends every backup, restore drill, or pack check with **Your
@@ -526,14 +536,43 @@ python3 -m offgrid demo-mode --tour
 - `demo-mode` starts an isolated RV Hub demo with a fake RV, fake sensors, and
   a guided tour. Everything is labelled DEMO and SIMULATED, and the real data
   folder is never touched.
+- `update` checks for updates when online, shows size before download, verifies
+  signatures, needs consent, applies with rollback, and has an offline status.
+- `health` shows one screen for hub, sensors, battery/solar, mesh, storage,
+  backup, and update with GREEN/YELLOW/RED and a plain next step.
+- `explain` answers "Why did it do that?" for alerts and actions with the
+  trigger, data used, rule, and how to change it, plus a local record. RV Hub
+  alerts get the same explanation in an expandable row.
+- `sensor-wiring` gives plain steps, diagrams, safety warnings, and a
+  stop-and-get-help line for mains power or battery terminals, then checks a
+  real reading against the labelled batch-one simulator scenario.
+- `map-pack` fetches offline map packs when online, verifies file hashes and
+  optional signatures, lists coverage and storage, and keeps no download
+  history.
+- `alerts` routes each alert to in-app, Meshtastic, or local-network channels,
+  with quiet hours, escalation, a plain summary, and critical alerts that are
+  never suppressed.
+- `export` writes your sensor history, notes, progress, and non-secret settings
+  as CSV, JSON, and Markdown with a plain README; `--verify` checks a folder.
+- `accessibility` audits RV Hub markers for large text, high contrast, focus
+  styles, accessible names, and the plain status summary, and prints a manual
+  keyboard checklist. Browser keyboard and screen-reader runs are reported as
+  not verified here.
+- `hub-sync` pairs two hubs on the local network with a short code shown on
+  the serving hub, TLS and pinned certificate, and shares only alerts and a
+  small status snapshot.
+- `maintenance` keeps local seasonal checklists (battery check, sensor
+  calibration, backup drill, map pack refresh) with gentle reminders, snooze,
+  and completion history.
 
-See [docs/DATA_SAFETY.md](docs/DATA_SAFETY.md),
+See [docs/ROUND_THREE.md](docs/ROUND_THREE.md), [docs/DATA_SAFETY.md](docs/DATA_SAFETY.md),
 [docs/POWER_PLANNER.md](docs/POWER_PLANNER.md),
 [docs/MESHTASTIC.md](docs/MESHTASTIC.md),
 [docs/TEACH_MODE.md](docs/TEACH_MODE.md),
 [docs/CONTENT_PACKS.md](docs/CONTENT_PACKS.md),
-[docs/SECURITY_REPORT.md](docs/SECURITY_REPORT.md), and
-[docs/DEMO_MODE.md](docs/DEMO_MODE.md).
+[docs/SECURITY_REPORT.md](docs/SECURITY_REPORT.md),
+[docs/DEMO_MODE.md](docs/DEMO_MODE.md), and
+[docs/ROUND_THREE.md](docs/ROUND_THREE.md).
 
 ### Put it on your desktop
 
