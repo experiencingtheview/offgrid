@@ -524,6 +524,16 @@ python3 -m offgrid blackout-radio status
 python3 -m offgrid water-harvest --roof-length 40 --roof-width 20 --rainfall 4 --daily-use 30
 python3 -m offgrid legacy status
 python3 -m offgrid safety-card list
+python3 -m offgrid vehicle-dwelling checklist
+python3 -m offgrid evac-drills templates
+python3 -m offgrid solar-cooking --food poultry --cooker box --sun-hours 6
+python3 -m offgrid mesh-health-map status
+python3 -m offgrid seed-stories list
+python3 -m offgrid workshop-planner list
+python3 -m offgrid radio-station-kit status
+python3 -m offgrid water-rules topics
+python3 -m offgrid machine-first-aid symptoms
+python3 -m offgrid decade-archive status
 ```
 
 - `data-safety` ends every backup, restore drill, or pack check with **Your
@@ -612,17 +622,58 @@ python3 -m offgrid safety-card list
   is revocable, never stores passwords, never publishes, and is not a legal
   will or medical order.
 - `safety-card` shows hazard explanations with why, signs to recognize, safe
-  steps, a stop line, and official sources checked on 2026-12-21.
+  steps, a stop line, and official sources checked on 2026-12-21. Round
+  fourteen adds seven cards: solar cooking, vehicle dwelling, fire evacuation,
+  flood, community radio, water rules, and machinery.
+- `vehicle-dwelling` checks a vehicle sleep setup for carbon monoxide,
+  ventilation, fuel heaters, and local-rule awareness. It flags stop items
+  such as an idling engine, a fuel heater in a closed vehicle, or no CO alarm.
+  "Stealth" means lawful low-profile habits, never hiding from police. It is
+  not legal advice.
+- `evac-drills` gives flood and fire drill scripts, local plans, step-by-step
+  runs, completion history, and due dates. Drills are practice only; call your
+  local emergency number for a real fire or flood.
+- `solar-cooking` plans cook time from labelled factors and checks the USDA
+  safe minimum internal temperatures. A food thermometer decides doneness;
+  the tool warns about the 40 F to 140 F danger zone and never promises food
+  is safe.
+- `mesh-health-map` is opt-in with explicit consent. It rounds readings to
+  coarse grid cells at once and stores only cell counts, signal counts, coarse
+  recency, and battery buckets. It never stores or sends exact coordinates,
+  node names, or device ids. It writes an offline blurred map sketch to a new
+  file only.
+- `seed-stories` keeps heritage seed provenance, stories, and grow notes, and
+  prints or exports seed cards locally. Nothing is shared automatically.
+  Check local seed-sharing rules and never share treated seed.
+- `workshop-planner` defaults materials to salvaged, scrap, or reused. A new
+  part needs a written reason. Plans order salvage first, include safety
+  cards, and use no prices. It is not engineering or code approval.
+- `radio-station-kit` saves a station plan, licence or permission reference,
+  and a confirmed current-law check (https, dated, reviewed within 180 days).
+  It gives readiness from your records only. This is not legal advice, and
+  OffGrid does not grant or verify a licence.
+- `water-rules` explains five water topics in plain words, lists questions for
+  your water agency, teaches checking current law, and tracks a dated official
+  check. It is general information, not legal advice.
+- `machine-first-aid` gives conservative machine triage and temporary-repair
+  risk labels with hazard level, use limit, stop line, and review date within
+  90 days. Expired labels say do not use. It never says to bypass a guard or
+  safety switch. Retiring a label keeps its history.
+- `decade-archive` creates a read-only SHA-256 baseline and manifest copy,
+  verifies unchanged, changed, missing, and new files, tracks backup copies
+  you made, and shows preservation steps. It does not copy, upload, delete, or
+  encrypt files by itself.
 
-See [docs/ROUND_SIX.md](docs/ROUND_SIX.md), [docs/ROUND_THREE.md](docs/ROUND_THREE.md), [docs/DATA_SAFETY.md](docs/DATA_SAFETY.md),
+See [docs/ROUND_FOURTEEN.md](docs/ROUND_FOURTEEN.md), [docs/ROUND_SIX.md](docs/ROUND_SIX.md), [docs/ROUND_THREE.md](docs/ROUND_THREE.md), [docs/DATA_SAFETY.md](docs/DATA_SAFETY.md),
 [docs/POWER_PLANNER.md](docs/POWER_PLANNER.md),
 [docs/MESHTASTIC.md](docs/MESHTASTIC.md),
 [docs/TEACH_MODE.md](docs/TEACH_MODE.md),
 [docs/CONTENT_PACKS.md](docs/CONTENT_PACKS.md),
 [docs/SECURITY_REPORT.md](docs/SECURITY_REPORT.md),
 [docs/DEMO_MODE.md](docs/DEMO_MODE.md),
-[docs/ROUND_THREE.md](docs/ROUND_THREE.md), and
-[docs/ROUND_SIX.md](docs/ROUND_SIX.md).
+[docs/ROUND_THREE.md](docs/ROUND_THREE.md),
+[docs/ROUND_SIX.md](docs/ROUND_SIX.md), and
+[docs/ROUND_FOURTEEN.md](docs/ROUND_FOURTEEN.md).
 
 ### Put it on your desktop
 

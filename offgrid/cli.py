@@ -74,6 +74,16 @@ OffGrid - a free, offline, multi-agent coding team on your own machine.
   offgrid water-harvest plan ...                      roof, rainfall, first-flush, filter, tank, and barrel math
   offgrid legacy status|configure|show|export         owner-configured incapacity, data inheritance, transfer, stories
   offgrid safety-card list|show ID                    hazard why, signs, safe steps, stop line, and checked sources
+  offgrid vehicle-dwelling assess|status|checklist     vehicle CO, ventilation, and legal-awareness check
+  offgrid evac-drills templates|plan|start|step|complete|status|script  flood and fire evacuation drills
+  offgrid solar-cooking --food ... --cooker ... --sun-hours ...  solar cooking plan with food-safety minimums
+  offgrid mesh-health-map ...                          opt-in blurred mesh grid counts, never exact coordinates
+  offgrid seed-stories list|add|show|story|note|card|export  heritage seed provenance, stories, and cards
+  offgrid workshop-planner list|create|add-material|add-step|plan  salvage-first project materials and steps
+  offgrid radio-station-kit status|plan|licence|law-check  community radio licence plan and current-law checks
+  offgrid water-rules topics|explain|plan|record-check|status  water rules explainer and checking current law
+  offgrid machine-first-aid symptoms|triage|labels|label|check|retire  machine triage and temporary-repair risk labels
+  offgrid decade-archive baseline|verify|add-copy|status  preservation checksums, read-only verify, copy tracking
   offgrid models [list|names|add|remove|rename]      list or name local models
   offgrid agents                                    show the team roster
   offgrid devices [list|read|set|diagnose]            sensors, gauges, lights and relays
@@ -2179,8 +2189,10 @@ def build_parser() -> argparse.ArgumentParser:
     add_common(maintenance, include_verify=False)
 
     from . import round6_cli
+    from . import round14_cli
 
     round6_cli.add_parsers(subparsers, add_common)
+    round14_cli.add_parsers(subparsers, add_common)
     return parser
 
 
@@ -9897,8 +9909,10 @@ COMMANDS = {
 }
 
 from . import round6_cli as _round6_cli
+from . import round14_cli as _round14_cli
 
 COMMANDS.update(_round6_cli.HANDLERS)
+COMMANDS.update(_round14_cli.HANDLERS)
 
 
 def main(argv: Optional[List[str]] = None) -> int:

@@ -323,6 +323,223 @@ SAFETY_CARDS: Dict[str, Dict[str, Any]] = {
             },
         ],
     },
+    "solar_cooking": {
+        "id": "solar_cooking",
+        "title": "Solar cooking and food safety",
+        "why": "A solar cooker heats slowly and may not reach a safe temperature on a cloudy, windy, or cold day. Bacteria grow fast between 40 F and 140 F (4 C and 60 C), and undercooked food can make people sick.",
+        "recognize": [
+            "Food has stayed between 40 F and 140 F for more than 2 hours (1 hour above 90 F)",
+            "Poultry, ground meat, leftovers, or egg dishes have not reached the safe minimum internal temperature on a food thermometer",
+            "The sky is cloudy, the cooker is in shade, or the sun is going down before the food is done",
+        ],
+        "safe_procedure": [
+            "Keep cold food at 40 F or below until it goes into the cooker. Keep cooked food at 140 F or above, or refrigerate it within 2 hours (1 hour above 90 F).",
+            "Use a food thermometer and check the thickest part. Cook poultry to 165 F, ground meat to 160 F, whole cuts and fish to 145 F (with a 3 minute rest for meat), and leftovers or egg dishes to 165 F or 160 F.",
+            "Never partly cook food in a solar cooker and finish it later. Cook it fully in one go, or use another safe cooking method.",
+            "When in doubt, throw it out. Do not taste food that sat too long in the danger zone.",
+        ],
+        "stop_line": "STOP AND GET HELP: use a food thermometer before eating. If food did not reach its safe minimum temperature, or sat in the 40 F to 140 F danger zone too long, do not eat it. For suspected food poisoning, call your local emergency number or poison service.",
+        "sources": [
+            {
+                "authority": "USDA FSIS",
+                "title": "Safe Minimum Internal Temperature Chart",
+                "url": "https://www.fsis.usda.gov/food-safety/safe-food-handling-and-preparation/food-safety-basics/safe-temperature-chart",
+                "checked_on": CHECKED_ON,
+            },
+            {
+                "authority": "USDA FSIS",
+                "title": "\"Danger Zone\" (40 F - 140 F)",
+                "url": "https://www.fsis.usda.gov/food-safety/safe-food-handling-and-preparation/food-safety-basics/danger-zone-40f-140f",
+                "checked_on": CHECKED_ON,
+            },
+        ],
+    },
+    "vehicle_dwelling": {
+        "id": "vehicle_dwelling",
+        "title": "Vehicle dwelling: carbon monoxide, ventilation, and local rules",
+        "why": "Carbon monoxide from engines, heaters, and stoves can build up inside a vehicle and kill without warning. Parking and overnight-stay rules also vary by place and can change.",
+        "recognize": [
+            "A fuel-burning heater, camp stove, lantern, or engine is running in or near the vehicle",
+            "Headache, dizziness, sleepiness, nausea, or confusion inside the vehicle, or symptoms that improve in fresh air",
+            "No working CO alarm, sealed windows with no fresh air, or an unclear parking rule",
+        ],
+        "safe_procedure": [
+            "Never sleep with a fuel-burning heater or stove running inside a vehicle. Do not idle the engine while sleeping.",
+            "Install and test a battery-powered CO alarm inside the sleeping area. Get to fresh air and call your local emergency number if it sounds or someone feels sick.",
+            "Cook outside with fuel, or use a safe electric appliance while awake with ventilation. Have a qualified mechanic check exhaust leaks.",
+            "Check current local rules for overnight parking, occupancy, waste, and fire bans. Ask permission on private land; do not camp where it is posted.",
+        ],
+        "stop_line": "STOP AND GET HELP: if anyone has symptoms of carbon monoxide poisoning, move to fresh air and call your local emergency number. This is not legal advice. Check current local rules with the land manager or local authority before you stay.",
+        "sources": [
+            {
+                "authority": "CDC",
+                "title": "Carbon Monoxide (CO) Poisoning Basics",
+                "url": "https://www.cdc.gov/carbon-monoxide/about/index.html",
+                "checked_on": CHECKED_ON,
+            },
+            {
+                "authority": "U.S. Consumer Product Safety Commission",
+                "title": "Portable Heaters and Camping Equipment",
+                "url": "https://www.cpsc.gov/Safety-Education/Safety-Education-Centers/Carbon-Monoxide-Information-Center/Portable-Heaters--Camping-Equipment",
+                "checked_on": CHECKED_ON,
+            },
+        ],
+    },
+    "fire_evacuation": {
+        "id": "fire_evacuation",
+        "title": "Home fire and evacuation drills",
+        "why": "A house fire can fill a home with smoke and become deadly in minutes. People who have practiced two ways out and a meeting place are more likely to get out safely.",
+        "recognize": [
+            "Smoke alarm sounding, smell of smoke, or visible flame",
+            "A room with only one known exit or an exit blocked by stored items",
+            "No meeting place or no plan for who calls for help",
+        ],
+        "safe_procedure": [
+            "Make a written escape plan with two ways out of every room and a safe meeting place outside.",
+            "Practice the drill at least twice a year. Practice staying low, but never make real smoke or flame for a drill.",
+            "If a door is hot, do not open it. Use another way out. Once outside, stay outside and never go back in.",
+            "Test smoke alarms twice a year and replace batteries as the maker says. Call your local emergency number from a safe place.",
+        ],
+        "stop_line": "STOP AND GET HELP: for a real fire or smoke, get everyone out, stay out, and call your local emergency number. Do not go back inside for people or things. Tell firefighters if someone is missing.",
+        "sources": [
+            {
+                "authority": "Ready.gov",
+                "title": "Practice Your Home Fire Escape Plan",
+                "url": "https://www.ready.gov/home-fire-escape-plan",
+                "checked_on": CHECKED_ON,
+            },
+            {
+                "authority": "Ready.gov",
+                "title": "Evacuation",
+                "url": "https://www.ready.gov/evacuation",
+                "checked_on": CHECKED_ON,
+            },
+        ],
+    },
+    "flood": {
+        "id": "flood",
+        "title": "Floods and moving water",
+        "why": "Flood water can be deeper and faster than it looks, can hide debris and live electricity, and can carry germs or chemicals. Floods can cut off roads and bridges without warning.",
+        "recognize": [
+            "Water on a road, path, bridge, or low area, or a barricade across a road",
+            "Official flood watch or warning, or local officials telling people to move",
+            "Water rising near power lines, electrical outlets, or a building's lower level",
+        ],
+        "safe_procedure": [
+            "Follow official local alerts. Move to higher ground or a safe shelter when told, or when you are in a flood-prone area.",
+            "Do not walk, swim, or drive through flood water. Turn around and take another route. Stay off bridges over fast-moving water.",
+            "Never touch electrical equipment while wet or standing in water. If a shutoff is dry and safe to reach, turn off utilities only when told to do so.",
+            "Keep an emergency kit with water, food, medicines, a torch, a radio, and documents ready to go.",
+        ],
+        "stop_line": "STOP AND GET HELP: do not walk, swim, or drive through flood water. If water is rising around you, move to the highest safe level and call your local emergency number. If your car is trapped in moving water, stay inside or get on the roof if water rises inside.",
+        "sources": [
+            {
+                "authority": "Ready.gov",
+                "title": "Floods",
+                "url": "https://www.ready.gov/floods",
+                "checked_on": CHECKED_ON,
+            },
+            {
+                "authority": "FEMA",
+                "title": "7 Flood Safety Tips",
+                "url": "https://www.fema.gov/blog/7-flood-safety-tips",
+                "checked_on": CHECKED_ON,
+            },
+        ],
+    },
+    "radio_station": {
+        "id": "radio_station",
+        "title": "Community radio: licences and transmitting rules",
+        "why": "Broadcasting on a frequency without the right licence or at the wrong power can interfere with emergency and public safety radio, and can lead to legal penalties.",
+        "recognize": [
+            "You plan to transmit on FM, AM, or another broadcast band without written licence details",
+            "You want to raise power, change frequency, or move an antenna without checking the rules",
+            "Your source for the rule is a forum post or an old page instead of the current regulator",
+        ],
+        "safe_procedure": [
+            "Check the current rules of the radio regulator for your country and area before you buy or transmit. This tool is not legal advice.",
+            "Record your licence or permission details, call sign, frequency, power limit, and antenna rules, and keep them with the station log.",
+            "Ask the regulator or a qualified local advisor about music licences, station identification, emergency alerts, and antenna safety.",
+            "Keep a copy of the current rules with the station and repeat the check when rules or equipment change.",
+        ],
+        "stop_line": "STOP AND GET HELP: this is not legal advice. Do not transmit on any frequency or at any power that is not allowed by your current licence or local rules. Contact the radio regulator or a qualified local advisor before you build or broadcast.",
+        "sources": [
+            {
+                "authority": "Federal Communications Commission",
+                "title": "Low Power FM (LPFM) Broadcast Radio Stations",
+                "url": "https://www.fcc.gov/media/radio/lpfm",
+                "checked_on": CHECKED_ON,
+            },
+            {
+                "authority": "eCFR",
+                "title": "47 CFR 73.853 Licensing requirements and service",
+                "url": "https://www.ecfr.gov/current/title-47/section-73.853",
+                "checked_on": CHECKED_ON,
+            },
+        ],
+    },
+    "water_rules": {
+        "id": "water_rules",
+        "title": "Water rights and local water rules",
+        "why": "Water use and water rights are mostly set by state, tribal, country, or local law. Rules for wells, surface water, rainwater harvesting, and storage can differ by place and can change.",
+        "recognize": [
+            "You plan to take water from a stream, lake, spring, well, or shared supply",
+            "You plan to store, sell, or move water beyond your own land",
+            "Your only source for the rule is a neighbor, a forum, or an old handout",
+        ],
+        "safe_procedure": [
+            "Use this tool to learn what questions to ask, not as a legal answer. Check current law with your water agency, tribal authority, county office, or a qualified local advisor.",
+            "Record the source, link, date, and who you spoke with. Re-check when you move, add a well, or change how much water you take or store.",
+            "Ask about permits, limits, priority dates, shared sources, and rules for storing water.",
+            "Do not take water from a closed or protected source, and do not change a shared system without permission.",
+        ],
+        "stop_line": "STOP AND GET HELP: this is not legal advice. Do not build a well, divert water, or store or move water until you check the current rules with your water authority or a qualified local advisor.",
+        "sources": [
+            {
+                "authority": "U.S. National Park Service",
+                "title": "Water Law and the National Park Service",
+                "url": "https://www.nps.gov/articles/water-law.htm",
+                "checked_on": CHECKED_ON,
+            },
+            {
+                "authority": "U.S. Geological Survey",
+                "title": "Water Laws and Concepts (Circular 629)",
+                "url": "https://pubs.usgs.gov/publication/cir629",
+                "checked_on": CHECKED_ON,
+            },
+        ],
+    },
+    "machinery": {
+        "id": "machinery",
+        "title": "Machinery and temporary repairs",
+        "why": "Moving machine parts can crush, cut, or pull in fingers, hair, and clothing. A temporary repair can fail under load or release stored energy, fuel, or electricity.",
+        "recognize": [
+            "A guard is missing or a safety switch is bypassed",
+            "Smoke, sparking, fuel smell, unusual noise, a leak, or a part that moves or cracks under load",
+            "A temporary repair with wire, tape, glue, or a wrong part is still in use",
+        ],
+        "safe_procedure": [
+            "Stop the machine and disconnect power or fuel before you look at it. Use lockout/tagout when available.",
+            "Never bypass a guard, fuse, breaker, or safety switch. Keep hands away from moving parts and wait for them to stop.",
+            "Use a temporary repair only to move the machine to a safe place or until a qualified person checks it. Label it clearly and remove it from service if it fails a check.",
+            "Ask a qualified technician for electrical, fuel, pressure, brake, or structural faults.",
+        ],
+        "stop_line": "STOP AND GET HELP: stop using the machine and keep back if there is sparking, smoke, fuel smell, leaking fluid, a cracked frame, or failing brakes. Do not bypass a guard or safety switch. Ask a qualified technician.",
+        "sources": [
+            {
+                "authority": "OSHA",
+                "title": "Machine Guarding",
+                "url": "https://www.osha.gov/machine-guarding",
+                "checked_on": CHECKED_ON,
+            },
+            {
+                "authority": "OSHA",
+                "title": "Control of Hazardous Energy (Lockout/Tagout)",
+                "url": "https://www.osha.gov/control-hazardous-energy",
+                "checked_on": CHECKED_ON,
+            },
+        ],
+    },
     "legacy": {
         "id": "legacy",
         "title": "Estate and data handover",
@@ -367,6 +584,16 @@ CARD_ALIASES = {
     "maintenance": "electrical",
     "mentor": "mentoring",
     "apprentice": "mentoring",
+    "solar": "solar_cooking",
+    "food": "solar_cooking",
+    "vehicle": "vehicle_dwelling",
+    "dwelling": "vehicle_dwelling",
+    "fire": "fire_evacuation",
+    "evac": "fire_evacuation",
+    "water_law": "water_rules",
+    "water_rights": "water_rules",
+    "fcc": "radio_station",
+    "machine": "machinery",
 }
 
 

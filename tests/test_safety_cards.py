@@ -34,6 +34,34 @@ class SafetyCardTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             safety_cards.get_card("not-a-real-card")
 
+    def test_round14_cards_have_sections_stop_lines_and_official_sources(self):
+        expected = {
+            "solar_cooking": "fsis.usda.gov",
+            "vehicle_dwelling": "cpsc.gov",
+            "fire_evacuation": "ready.gov/home-fire-escape-plan",
+            "flood": "ready.gov/floods",
+            "radio_station": "fcc.gov/media/radio/lpfm",
+            "water_rules": "usgs.gov/publication/cir629",
+            "machinery": "osha.gov/machine-guarding",
+        }
+        for card_id, url_part in expected.items():
+            card = safety_cards.get_card(card_id)
+            self.assertEqual(card["id"], card_id)
+            self.assertTrue(card["stop_line"].startswith("STOP AND GET HELP"))
+            self.assertGreaterEqual(len(card["recognize"]), 2)
+            self.assertGreaterEqual(len(card["safe_procedure"]), 3)
+            self.assertTrue(any(url_part in source["url"] for source in card["sources"]))
+            self.assertTrue(all(source["url"].startswith("https://") for source in card["sources"]))
+            text = "\n".join(safety_cards.format_card(card))
+            self.assertIn("Why it matters:", text)
+            self.assertIn("STOP AND GET HELP", text)
+        self.assertIn("not legal advice", safety_cards.get_card("water_rules")["stop_line"].lower())
+        self.assertIn("not legal advice", safety_cards.get_card("radio_station")["stop_line"].lower())
+        self.assertEqual(safety_cards.get_card("food")["id"], "solar_cooking")
+        self.assertEqual(safety_cards.get_card("vehicle")["id"], "vehicle_dwelling")
+        self.assertEqual(safety_cards.get_card("water_law")["id"], "water_rules")
+        self.assertEqual(safety_cards.get_card("machine")["id"], "machinery")
+
     def test_rainwater_card_says_untreated_water_is_not_safe_to_drink(self):
         card = safety_cards.get_card("rainwater")
         joined = " ".join([card["why"], *card["safe_procedure"], card["stop_line"]]).lower()
