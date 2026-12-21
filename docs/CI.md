@@ -16,6 +16,11 @@ The parallel runner uses the same unittest loader with no extra dependency and
 stops with a non-zero status when any shard fails. CI runs it on Python 3.9,
 3.10 and 3.12 on Ubuntu and Windows.
 
+The `macos_followups` job runs a focused set of runtime update, backup and
+restore drill, field pack and Studio security tests on `macos-latest` with
+Python 3.12. It exercises the POSIX paths and BSD tools that the Ubuntu and
+Windows jobs do not fully cover.
+
 Check private data before a push:
 
 ```console

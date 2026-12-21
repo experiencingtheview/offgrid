@@ -7,6 +7,7 @@ import stat
 import struct
 import tarfile
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -18,6 +19,7 @@ from offgrid.command_backup import (
     MAGIC,
     TAG_LEN,
     BackupError,
+    cleanup_drill_folders,
     create_backup,
     inspect_backup,
     preview_restore,
@@ -1104,6 +1106,168 @@ class RestoreDrillTests(unittest.TestCase):
             self.assertTrue(report["ok"], report)
             self.assertEqual(report["sections"]["library"], 1)
             self.assertEqual(report["checks"]["hashes"]["ok"], True)
+
+
+class CleanupDrillFoldersTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="offgrid-drill-cleanup-")
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.temp_root = self.base / "tmp"
+        self.temp_root.mkdir()
+        self.workspace = self.base / "workspace"
+        self.workspace.mkdir()
+
+    def make_folder(self, name, age_days, payload=b"restored"):
+        path = self.temp_root / name
+        path.mkdir()
+        (path / "restored.txt").write_bytes(payload)
+        stamp = time.time() - age_days * 86400
+        os.utime(path, (stamp, stamp))
+        return path
+
+    def test_keeps_newest_and_removes_expired_or_extra_folders(self):
+        old = self.make_folder("offgrid-restore-drill-old", 20, b"o" * 11)
+        newest = self.make_folder("offgrid-restore-drill-newest", 1, b"n" * 13)
+        second = self.make_folder("offgrid-restore-drill-second", 2, b"s" * 17)
+        extra = self.make_folder("offgrid-restore-drill-extra", 3, b"e" * 19)
+        unrelated = self.temp_root / "other-folder"
+        unrelated.mkdir()
+        (unrelated / "keep.txt").write_text("keep", encoding="utf-8")
+        stray_file = self.temp_root / "offgrid-restore-drill-file"
+        stray_file.write_text("keep", encoding="utf-8")
+
+        report = cleanup_drill_folders(
+            temp_root=self.temp_root,
+            max_age_days=7,
+            keep=2,
+            workspace_root=self.workspace,
+        )
+
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(report["temp_root"], str(self.temp_root))
+        self.assertEqual(report["removed"], sorted([str(old), str(extra)]))
+        self.assertEqual(report["kept"], sorted([str(newest), str(second)]))
+        self.assertEqual(report["freed_bytes"], 11 + 19)
+        self.assertEqual(report["errors"], [])
+        self.assertFalse(old.exists())
+        self.assertFalse(extra.exists())
+        self.assertTrue(newest.exists())
+        self.assertTrue(second.exists())
+        self.assertTrue(unrelated.is_dir())
+        self.assertEqual((unrelated / "keep.txt").read_text(encoding="utf-8"), "keep")
+        self.assertTrue(stray_file.is_file())
+
+    def test_expired_folders_are_removed_even_within_keep(self):
+        expired = self.make_folder("offgrid-restore-drill-expired", 15)
+        recent = self.make_folder("offgrid-restore-drill-recent", 1)
+
+        report = cleanup_drill_folders(
+            temp_root=self.temp_root,
+            max_age_days=7,
+            keep=2,
+            workspace_root=self.workspace,
+        )
+
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(report["removed"], [str(expired)])
+        self.assertEqual(report["kept"], [str(recent)])
+        self.assertFalse(expired.exists())
+        self.assertTrue(recent.exists())
+
+    def test_keep_zero_removes_all_real_drill_folders(self):
+        first = self.make_folder("offgrid-restore-drill-a", 1)
+        second = self.make_folder("offgrid-restore-drill-b", 2)
+
+        report = cleanup_drill_folders(
+            temp_root=self.temp_root, max_age_days=7, keep=0
+        )
+
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(report["removed"], sorted([str(first), str(second)]))
+        self.assertEqual(report["kept"], [])
+        self.assertFalse(first.exists())
+        self.assertFalse(second.exists())
+
+    def test_missing_temp_root_is_ok_and_bounds_are_validated(self):
+        report = cleanup_drill_folders(temp_root=self.base / "missing")
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(report["removed"], [])
+        self.assertEqual(report["kept"], [])
+        with self.assertRaises(BackupError):
+            cleanup_drill_folders(temp_root=self.temp_root, max_age_days=0)
+        with self.assertRaises(BackupError):
+            cleanup_drill_folders(temp_root=self.temp_root, keep=-1)
+        with self.assertRaises(BackupError):
+            cleanup_drill_folders(temp_root=self.temp_root, keep=True)
+
+    def test_temp_folder_inside_workspace_is_refused(self):
+        workspace_tmp = self.workspace / "tmp"
+        workspace_tmp.mkdir()
+        folder = workspace_tmp / "offgrid-restore-drill-inside"
+        folder.mkdir()
+        report = cleanup_drill_folders(
+            temp_root=workspace_tmp,
+            max_age_days=1,
+            keep=0,
+            workspace_root=self.workspace,
+        )
+        self.assertFalse(report["ok"])
+        self.assertTrue(report["errors"])
+        self.assertIn("inside the workspace", " ".join(report["errors"]))
+        self.assertEqual(report["removed"], [])
+        self.assertTrue(folder.is_dir())
+
+    def test_link_like_drill_folder_is_skipped_and_never_removed(self):
+        folder = self.make_folder("offgrid-restore-drill-link-like", 30)
+        real_is_link = command_backup.is_link_like
+
+        def marked(path):
+            if Path(path) == folder:
+                return True
+            return real_is_link(path)
+
+        with mock.patch.object(command_backup, "is_link_like", side_effect=marked):
+            report = cleanup_drill_folders(
+                temp_root=self.temp_root,
+                max_age_days=1,
+                keep=0,
+                workspace_root=self.workspace,
+            )
+
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(report["removed"], [])
+        self.assertEqual(report["kept"], [])
+        self.assertEqual(report["freed_bytes"], 0)
+        self.assertIn(str(folder), report["skipped"])
+        self.assertTrue(folder.is_dir())
+        self.assertTrue((folder / "restored.txt").is_file())
+
+    def test_links_are_skipped_and_never_followed(self):
+        target = self.base / "outside-target"
+        target.mkdir()
+        target_file = target / "keep.txt"
+        target_file.write_text("keep", encoding="utf-8")
+        link = self.temp_root / "offgrid-restore-drill-link"
+        try:
+            link.symlink_to(target, target_is_directory=True)
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest(f"symbolic links are not available: {exc}")
+
+        report = cleanup_drill_folders(
+            temp_root=self.temp_root,
+            max_age_days=7,
+            keep=0,
+            workspace_root=self.workspace,
+        )
+
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(report["removed"], [])
+        self.assertEqual(report["kept"], [])
+        self.assertIn(str(link), report["skipped"])
+        self.assertTrue(link.is_symlink())
+        self.assertTrue(target_file.is_file())
+        self.assertEqual(target_file.read_text(encoding="utf-8"), "keep")
 
 
 if __name__ == "__main__":

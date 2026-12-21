@@ -46,6 +46,7 @@ import shutil
 import struct
 import tarfile
 import tempfile
+import time
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -1966,4 +1967,174 @@ def restore_drill(
                         )
 
     report["ok"] = all(item.get("ok") is True for item in checks.values())
+    return report
+
+
+DRILL_FOLDER_PREFIX = "offgrid-restore-drill-"
+DRILL_CLEANUP_MAX_AGE_DAYS = 3650
+DRILL_CLEANUP_MAX_KEEP = 1000
+
+
+def _drill_tree_bytes(root: Path) -> int:
+    """Measure a drill folder without following links or junctions."""
+    total = 0
+    stack = [root]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as entries:
+                for entry in entries:
+                    child = Path(entry.path)
+                    try:
+                        if is_link_like(child):
+                            continue
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(child)
+                        elif entry.is_file(follow_symlinks=False):
+                            total += max(0, int(entry.stat(follow_symlinks=False).st_size))
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return total
+
+
+def cleanup_drill_folders(
+    *,
+    temp_root: Optional[Path] = None,
+    max_age_days: int = 7,
+    keep: int = 3,
+    workspace_root: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Remove old ``offgrid-restore-drill-*`` folders from the temp folder.
+
+    Only real folders with the drill prefix directly under *temp_root* (the
+    system temporary folder by default) are considered.  Links and junctions
+    are skipped and never followed.  The newest *keep* folders are kept unless
+    they are older than *max_age_days*; all other drill folders are removed.
+    A temporary folder inside *workspace_root* is refused so cleanup can never
+    remove workspace data.  Failures are collected in ``errors`` instead of
+    stopping at the first folder.
+    """
+    if (
+        isinstance(max_age_days, bool)
+        or not isinstance(max_age_days, int)
+        or max_age_days < 1
+        or max_age_days > DRILL_CLEANUP_MAX_AGE_DAYS
+    ):
+        raise BackupError(
+            f"max_age_days must be a whole number between 1 and {DRILL_CLEANUP_MAX_AGE_DAYS}"
+        )
+    if (
+        isinstance(keep, bool)
+        or not isinstance(keep, int)
+        or keep < 0
+        or keep > DRILL_CLEANUP_MAX_KEEP
+    ):
+        raise BackupError(
+            f"keep must be a whole number between 0 and {DRILL_CLEANUP_MAX_KEEP}"
+        )
+    base = (
+        Path(tempfile.gettempdir()).expanduser()
+        if temp_root is None
+        else Path(temp_root).expanduser()
+    )
+    if is_link_like(base):
+        raise BackupError("the temporary folder must not be a link or junction")
+    if base.exists() and not base.is_dir():
+        raise BackupError("the temporary folder path is not a folder")
+    report: Dict[str, Any] = {
+        "ok": True,
+        "removed": [],
+        "kept": [],
+        "skipped": [],
+        "freed_bytes": 0,
+        "errors": [],
+        "temp_root": str(base),
+    }
+    workspace: Optional[Path] = None
+    workspace_resolved: Optional[Path] = None
+    if workspace_root is not None:
+        workspace = Path(workspace_root).expanduser()
+        try:
+            workspace_resolved = workspace.resolve()
+        except OSError:
+            workspace_resolved = Path(os.path.abspath(str(workspace)))
+    if not base.exists():
+        return report
+    try:
+        base_resolved = base.resolve()
+    except OSError:
+        base_resolved = Path(os.path.abspath(str(base)))
+    if workspace_resolved is not None and _path_is_within(
+        base_resolved, workspace_resolved
+    ):
+        message = (
+            "the temporary folder is inside the workspace; refusing to clean "
+            "drill folders there"
+        )
+        report["ok"] = False
+        report["errors"].append(message)
+        return report
+    try:
+        entries = list(os.scandir(base))
+    except OSError as exc:
+        report["ok"] = False
+        report["errors"].append(f"could not read the temporary folder: {exc}")
+        return report
+    skipped: List[str] = []
+    candidates: List[Tuple[int, str, Path, float]] = []
+    for entry in entries:
+        if not entry.name.startswith(DRILL_FOLDER_PREFIX):
+            continue
+        child = Path(entry.path)
+        try:
+            if is_link_like(child):
+                skipped.append(str(child))
+                continue
+            if not entry.is_dir(follow_symlinks=False):
+                skipped.append(str(child))
+                continue
+            info = child.lstat()
+        except OSError:
+            skipped.append(str(child))
+            continue
+        if workspace_resolved is not None and _path_is_within(
+            child, workspace_resolved
+        ):
+            skipped.append(str(child))
+            report["errors"].append(
+                f"refused a drill folder inside the workspace: {child}"
+            )
+            continue
+        candidates.append(
+            (int(info.st_mtime_ns), entry.name, child, float(info.st_mtime))
+        )
+    candidates.sort(key=lambda row: (row[0], row[1]), reverse=True)
+    now = time.time()
+    removed_names = set()
+    removed_paths: List[str] = []
+    kept_paths: List[str] = []
+    for index, (_mtime_ns, name, child, mtime) in enumerate(candidates):
+        age_days = (now - mtime) / 86400.0
+        if index < keep and age_days <= max_age_days:
+            continue
+        size = _drill_tree_bytes(child)
+        try:
+            if is_link_like(child):
+                raise OSError("refused a link or junction")
+            shutil.rmtree(child)
+        except OSError as exc:
+            report["errors"].append(f"could not remove {child}: {exc}")
+            continue
+        removed_names.add(name)
+        removed_paths.append(str(child))
+        report["freed_bytes"] += max(0, size)
+    for _mtime_ns, name, child, _mtime in candidates:
+        if name not in removed_names:
+            kept_paths.append(str(child))
+    report["removed"] = sorted(removed_paths)
+    report["kept"] = sorted(kept_paths)
+    report["skipped"] = sorted(skipped)
+    report["ok"] = not report["errors"]
     return report

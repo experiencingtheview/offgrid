@@ -166,6 +166,7 @@ class FullBundleBuilderTests(unittest.TestCase):
             self.assertEqual(result.target, target.resolve())
             self.assertEqual(result.model_file, model_name)
             self.assertTrue((target / "offgrid" / "cli.py").is_file())
+            self.assertTrue((target / "CHANGELOG.md").is_file())
             self.assertTrue((target / "runtime" / python_path).is_file())
             python_runtime = target / "runtime" / "python"
             python_binary = python_runtime / (

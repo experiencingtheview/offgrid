@@ -320,6 +320,7 @@ class SecurityActionsTests(unittest.TestCase):
                 "revoke_paired_device",
                 "redact_workspace_secrets",
                 "rotate_hub_access_key",
+                "rotate_studio_access_key",
                 "verify_runtime",
                 "firewall_guidance",
             ],
@@ -345,6 +346,14 @@ class SecurityActionsTests(unittest.TestCase):
         self.assertIn("local hub access", rotate["hint"])
         self.assertIn("does not change the Studio access key file", rotate["hint"])
         self.assertIn("termux_hub.sh --sign-out-all", rotate["hint"])
+        studio_rotate = by_id["rotate_studio_access_key"]
+        self.assertTrue(studio_rotate["apply_supported"])
+        self.assertFalse(studio_rotate["available"])
+        self.assertIn("No local Studio access key file", studio_rotate["reason"])
+        self.assertEqual(studio_rotate["key_file"], ".offgrid/studio-key")
+        self.assertTrue(studio_rotate["restart_required"])
+        self.assertTrue(studio_rotate["sessions_invalidated"])
+        self.assertTrue(studio_rotate["paired_devices_unchanged"])
         verify = by_id["verify_runtime"]
         self.assertTrue(verify["available"])
         self.assertTrue(verify["reads_only"])
@@ -975,6 +984,263 @@ class SecurityActionsTests(unittest.TestCase):
         undone = actions.undo(undo_id, confirm=True)
         self.assertTrue(undone["ok"])
         self.assertEqual(self._snapshot_files(actions), [])
+
+    # -- local Studio access key file ------------------------------------
+    def _studio_key_fixture(self, key="old-studio-key-value-123", mode=0o600):
+        state = self.root / ".offgrid"
+        state.mkdir(parents=True, exist_ok=True)
+        path = state / "studio-key"
+        path.write_text(key + "\n", encoding="utf-8")
+        if os.name == "posix":
+            os.chmod(path, mode)
+        return path
+
+    def test_rotate_studio_access_key_preview_apply_undo_and_no_secret_leak(self):
+        old_key = "old-studio-key-value-123"
+        new_key = "new-studio-key-value-456"
+        key_path = self._studio_key_fixture(old_key)
+        store = HubAccessStore(self.root, clock=self.clock)
+        token, _device = self._add_device(store, "Kitchen tablet")
+        actions = SecurityActions(
+            self.root,
+            clock=self.clock,
+            hub_store_factory=lambda root: HubAccessStore(root, clock=self.clock),
+        )
+        before = key_path.read_bytes()
+        with mock.patch(
+            "offgrid.studio.generate_access_key", return_value=new_key
+        ):
+            preview = actions.preview()
+            self.assertEqual(key_path.read_bytes(), before)
+            self.assertFalse(actions.audit_path.exists())
+            self.assertFalse(actions.snapshots_dir.exists())
+            studio = next(
+                item
+                for item in preview["actions"]
+                if item["id"] == "rotate_studio_access_key"
+            )
+            self.assertTrue(studio["apply_supported"])
+            self.assertTrue(studio["available"])
+            self.assertEqual(studio["key_file"], ".offgrid/studio-key")
+            self.assertEqual(studio["scope"], "local Studio access key file")
+            self.assertTrue(studio["restart_required"])
+            self.assertTrue(studio["sessions_invalidated"])
+            self.assertTrue(studio["paired_devices_unchanged"])
+            self.assertIn("new random key", studio["summary"])
+            self.assertIn("paired hub devices are not changed", studio["hint"])
+            self.assertIn("undo snapshot", studio["hint"])
+            self.assertIn("--access-key-file .offgrid/studio-key", studio["hint"])
+            self.assertNotIn(old_key, json.dumps(preview))
+            self.assertNotIn(new_key, json.dumps(preview))
+
+            with self.assertRaises(SecurityActionsError):
+                actions.apply("rotate_studio_access_key", confirm=False)
+            with self.assertRaises(SecurityActionsError):
+                actions.apply("rotate_studio_access_key", confirm=1)
+            self.assertEqual(key_path.read_bytes(), before)
+            self.assertEqual(self._snapshot_files(actions), [])
+            self.assertFalse(actions.audit_path.exists())
+
+            result = actions.apply("rotate_studio_access_key", confirm=True)
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["undoable"])
+        self.assertTrue(result["changed"])
+        self.assertEqual(result["action"], "rotate_studio_access_key")
+        self.assertEqual(result["key_file"], ".offgrid/studio-key")
+        self.assertTrue(result["restart_required"])
+        self.assertTrue(result["sessions_invalidated"])
+        self.assertTrue(result["paired_devices_unchanged"])
+        self.assertTrue(result["old_key_saved_for_undo"])
+        self.assertNotEqual(key_path.read_bytes(), before)
+        self.assertEqual(key_path.read_text(encoding="utf-8").strip(), new_key)
+        if os.name == "posix":
+            self.assertEqual(stat.S_IMODE(key_path.stat().st_mode), 0o600)
+        self.assertNotIn(old_key, json.dumps(result))
+        self.assertNotIn(new_key, json.dumps(result))
+
+        # Paired devices stay valid: rotating the Studio key does not revoke them.
+        after_store = HubAccessStore(self.root, clock=self.clock)
+        self.assertIsNotNone(after_store.validate_device_token(token, touch=False))
+
+        undo_id = result["undo_id"]
+        snapshot_files = self._snapshot_files(actions)
+        self.assertEqual(
+            snapshot_files,
+            [actions.snapshots_dir / f"{undo_id}.json"],
+        )
+        snapshot_text = snapshot_files[0].read_text(encoding="utf-8")
+        self.assertNotIn(old_key, snapshot_text)
+        self.assertNotIn(new_key, snapshot_text)
+        if os.name == "posix":
+            self.assertEqual(stat.S_IMODE(snapshot_files[0].stat().st_mode), 0o600)
+        pending = actions.pending_undos()
+        self.assertEqual(
+            [row["action"] for row in pending], ["rotate_studio_access_key"]
+        )
+        audit = actions.audit_log()
+        self.assertEqual(len(audit), 1)
+        self.assertEqual(audit[0]["action"], "rotate_studio_access_key")
+        self.assertTrue(audit[0]["ok"])
+        audit_text = actions.audit_path.read_text(encoding="utf-8")
+        self.assertNotIn(old_key, audit_text)
+        self.assertNotIn(new_key, audit_text)
+        self.assertNotIn(old_key, json.dumps(audit))
+        self.assertNotIn(new_key, json.dumps(audit))
+
+        with self.assertRaises(SecurityActionsError):
+            actions.undo(undo_id, confirm=False)
+        self.assertEqual(key_path.read_text(encoding="utf-8").strip(), new_key)
+        undone = actions.undo(undo_id, confirm=True)
+        self.assertTrue(undone["ok"])
+        self.assertEqual(undone["action"], "rotate_studio_access_key")
+        self.assertEqual(undone["restored"], [".offgrid/studio-key"])
+        self.assertEqual(key_path.read_bytes(), before)
+        self.assertEqual(self._snapshot_files(actions), [])
+        self.assertEqual(actions.pending_undos(), [])
+        self.assertEqual(
+            [row["event"] for row in actions.audit_log()], ["applied", "undone"]
+        )
+        self.assertNotIn(old_key, json.dumps(actions.audit_log()))
+
+    @unittest.skipUnless(os.name == "posix", "real POSIX mode bits test")
+    def test_rotate_studio_key_tightens_loose_mode_and_undo_restores_it(self):
+        key_path = self._studio_key_fixture("old-key", mode=0o644)
+        actions = SecurityActions(self.root, clock=self.clock)
+        with mock.patch(
+            "offgrid.studio.generate_access_key", return_value="new-key"
+        ):
+            result = actions.apply("rotate_studio_access_key", confirm=True)
+        self.assertEqual(stat.S_IMODE(key_path.stat().st_mode), 0o600)
+        actions.undo(result["undo_id"], confirm=True)
+        self.assertEqual(stat.S_IMODE(key_path.stat().st_mode), 0o644)
+        self.assertEqual(key_path.read_text(encoding="utf-8"), "old-key\n")
+
+    def test_rotate_studio_key_missing_empty_and_unsafe_paths(self):
+        actions = SecurityActions(self.root, clock=self.clock)
+        preview = actions.preview()
+        studio = next(
+            item
+            for item in preview["actions"]
+            if item["id"] == "rotate_studio_access_key"
+        )
+        self.assertFalse(studio["available"])
+        self.assertIn("No local Studio access key file", studio["reason"])
+        with self.assertRaises(SecurityActionsError) as caught:
+            actions.apply("rotate_studio_access_key", confirm=True)
+        self.assertIn("no local studio access key file", str(caught.exception).lower())
+        self.assertFalse(actions.state_dir.exists())
+
+        state = self.root / ".offgrid"
+        state.mkdir(parents=True)
+        key_path = state / "studio-key"
+        key_path.write_text("  \n\n", encoding="utf-8")
+        preview = actions.preview()
+        studio = next(
+            item
+            for item in preview["actions"]
+            if item["id"] == "rotate_studio_access_key"
+        )
+        self.assertFalse(studio["available"])
+        self.assertIn("empty", studio["reason"])
+        with self.assertRaises(SecurityActionsError):
+            actions.apply("rotate_studio_access_key", confirm=True)
+        self.assertEqual(key_path.read_text(encoding="utf-8"), "  \n\n")
+        self.assertFalse(actions.state_dir.exists())
+
+        real_is_symlink = Path.is_symlink
+        key_path.write_text("old-key\n", encoding="utf-8")
+
+        def studio_link(path):
+            return Path(path) == key_path or real_is_symlink(Path(path))
+
+        with mock.patch(
+            "offgrid.security_actions._is_symlink", side_effect=studio_link
+        ):
+            preview = actions.preview()
+            studio = next(
+                item
+                for item in preview["actions"]
+                if item["id"] == "rotate_studio_access_key"
+            )
+            self.assertFalse(studio["available"])
+            self.assertIn("symbolic link", studio["reason"])
+            with self.assertRaises(SecurityActionsError):
+                actions.apply("rotate_studio_access_key", confirm=True)
+        self.assertEqual(key_path.read_text(encoding="utf-8"), "old-key\n")
+        self.assertEqual(self._snapshot_files(actions), [])
+        self.assertFalse(actions.audit_path.exists())
+
+    def test_rotate_studio_key_failure_before_change_cleans_snapshot(self):
+        key_path = self._studio_key_fixture("old-key")
+        actions = SecurityActions(self.root, clock=self.clock)
+
+        def fail_clean(path):
+            raise RuntimeError(f"simulated refusal token={SECRET}")
+
+        with mock.patch(
+            "offgrid.studio.rotate_access_key_file", side_effect=fail_clean
+        ):
+            with self.assertRaises(SecurityActionsError) as caught:
+                actions.apply("rotate_studio_access_key", confirm=True)
+        self.assertIn("previous key was kept", str(caught.exception))
+        self.assertNotIn(SECRET, str(caught.exception))
+        self.assertEqual(key_path.read_text(encoding="utf-8"), "old-key\n")
+        self.assertEqual(self._snapshot_files(actions), [])
+        self.assertFalse(actions.audit_path.exists())
+
+    def test_rotate_studio_key_failure_after_change_keeps_snapshot_for_undo(self):
+        key_path = self._studio_key_fixture("old-key")
+        actions = SecurityActions(self.root, clock=self.clock)
+
+        def fail_after_change(path):
+            Path(path).write_text("changed-key\n", encoding="utf-8")
+            raise RuntimeError("simulated failure after change")
+
+        with mock.patch(
+            "offgrid.studio.rotate_access_key_file",
+            side_effect=fail_after_change,
+        ):
+            with self.assertRaises(SecurityActionsError) as caught:
+                actions.apply("rotate_studio_access_key", confirm=True)
+        self.assertIn("undo snapshot", str(caught.exception))
+        self.assertEqual(len(self._snapshot_files(actions)), 1)
+        pending = actions.pending_undos()
+        self.assertEqual(
+            [row["action"] for row in pending], ["rotate_studio_access_key"]
+        )
+        undone = actions.undo(pending[0]["undo_id"], confirm=True)
+        self.assertTrue(undone["ok"])
+        self.assertEqual(key_path.read_text(encoding="utf-8"), "old-key\n")
+        self.assertEqual(self._snapshot_files(actions), [])
+
+    def test_studio_key_snapshot_with_other_path_is_refused(self):
+        key_path = self._studio_key_fixture("old-key")
+        actions = SecurityActions(self.root, clock=self.clock)
+        with mock.patch(
+            "offgrid.studio.generate_access_key", return_value="new-key"
+        ):
+            result = actions.apply("rotate_studio_access_key", confirm=True)
+        undo_id = result["undo_id"]
+        snapshot_path = actions.snapshots_dir / f"{undo_id}.json"
+        data = json.loads(snapshot_path.read_text(encoding="utf-8"))
+        key_entry = next(
+            entry
+            for entry in data["entries"]
+            if entry["path"] == ".offgrid/studio-key"
+        )
+        key_entry["path"] = ".offgrid/hub-access.json"
+        body = {key: value for key, value in data.items() if key != "digest"}
+        data["digest"] = hashlib.sha256(
+            json.dumps(
+                body, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+            ).encode("utf-8")
+        ).hexdigest()
+        snapshot_path.write_text(json.dumps(data), encoding="utf-8")
+        with self.assertRaises(SecurityActionsError) as caught:
+            actions.undo(undo_id, confirm=True)
+        self.assertIn("outside the allowed private paths", str(caught.exception))
+        self.assertEqual(key_path.read_text(encoding="utf-8"), "new-key\n")
+        self.assertTrue(snapshot_path.exists())
 
     # -- tamper / path escape --------------------------------------------
     def test_tampered_snapshot_and_path_escape_are_refused(self):

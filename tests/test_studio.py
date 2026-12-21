@@ -427,6 +427,242 @@ class StudioSessionStoreTests(unittest.TestCase):
             self.assertFalse(second.validate(token))
 
 
+class StudioAccessKeyFileTests(unittest.TestCase):
+    def _setup_key(self, root, key="old-access-key"):
+        state = Path(root) / ".offgrid"
+        state.mkdir(parents=True, exist_ok=True)
+        path = state / "studio-key"
+        path.write_text(key + "\n", encoding="utf-8")
+        if os.name == "posix":
+            os.chmod(path, 0o600)
+        return state, path
+
+    def test_rotate_access_key_file_clears_saved_sessions_and_hides_keys(self):
+        from offgrid.studio import load_access_key_file, rotate_access_key_file
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state, path = self._setup_key(tmp)
+            session_file = state / "studio-sessions.json"
+            store = StudioSessionStore(
+                path=session_file,
+                secret="old-access-key",
+                idle_seconds=60,
+                ttl_seconds=3600,
+                clock=lambda: 1000.0,
+            )
+            token = store.create()
+            self.assertTrue(session_file.is_file())
+            result = rotate_access_key_file(path, session_file=session_file)
+            new_key = load_access_key_file(path)
+            self.assertTrue(result["ok"])
+            self.assertTrue(result["changed"])
+            self.assertTrue(result["restart_required"])
+            self.assertNotEqual(new_key, "old-access-key")
+            self.assertEqual(result["sessions_file"], str(session_file))
+            self.assertTrue(result["sessions_found"])
+            self.assertTrue(result["sessions_cleared"])
+            self.assertEqual(result["warning"], "")
+            self.assertFalse(session_file.exists())
+            self.assertEqual(path.read_text(encoding="utf-8"), new_key + "\n")
+            if os.name == "posix":
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(state.stat().st_mode & 0o777, 0o700)
+            dumped = json.dumps(result)
+            self.assertNotIn("old-access-key", dumped)
+            self.assertNotIn(new_key, dumped)
+            self.assertNotIn(token, dumped)
+
+    def test_key_change_invalidates_saved_sessions_when_left_in_place(self):
+        from offgrid.studio import load_access_key_file, rotate_access_key_file
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state, path = self._setup_key(tmp)
+            session_file = state / "studio-sessions.json"
+            now = [1000.0]
+            old_store = StudioSessionStore(
+                path=session_file,
+                secret="old-access-key",
+                idle_seconds=60,
+                ttl_seconds=3600,
+                clock=lambda: now[0],
+            )
+            token = old_store.create()
+            result = rotate_access_key_file(path)
+            self.assertTrue(result["ok"])
+            self.assertFalse(result["sessions_found"])
+            self.assertFalse(result["sessions_cleared"])
+            self.assertTrue(session_file.is_file())
+            new_key = load_access_key_file(path)
+            new_store = StudioSessionStore(
+                path=session_file,
+                secret=new_key,
+                idle_seconds=60,
+                ttl_seconds=3600,
+                clock=lambda: now[0],
+            )
+            self.assertFalse(new_store.validate(token))
+            # The old key still matches the unchanged session file, so an undo
+            # that restores the old key also restores owner-session access.
+            old_again = StudioSessionStore(
+                path=session_file,
+                secret="old-access-key",
+                idle_seconds=60,
+                ttl_seconds=3600,
+                clock=lambda: now[0],
+            )
+            self.assertTrue(old_again.validate(token))
+
+    def test_rotate_access_key_file_warns_when_session_cleanup_fails(self):
+        from offgrid.studio import load_access_key_file, rotate_access_key_file
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state, path = self._setup_key(tmp)
+            session_file = state / "studio-sessions.json"
+            session_file.write_text("saved sessions\n", encoding="utf-8")
+            with mock.patch.object(
+                Path, "unlink", side_effect=OSError("saved sessions are in use")
+            ):
+                result = rotate_access_key_file(path, session_file=session_file)
+            self.assertTrue(result["ok"])
+            self.assertTrue(result["changed"])
+            self.assertTrue(result["sessions_found"])
+            self.assertFalse(result["sessions_cleared"])
+            self.assertIn("could not be cleared", result["warning"])
+            self.assertTrue(session_file.is_file())
+            self.assertNotEqual(load_access_key_file(path), "old-access-key")
+
+    def test_rotate_access_key_file_rejects_missing_empty_and_unsafe_inputs(self):
+        from offgrid.path_safety import is_link_like
+        from offgrid.studio import StudioError, rotate_access_key_file
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / ".offgrid"
+            state.mkdir()
+            path = state / "studio-key"
+            with self.assertRaises(StudioError) as caught:
+                rotate_access_key_file(path)
+            self.assertIn("not found", str(caught.exception))
+            path.write_text("", encoding="utf-8")
+            with self.assertRaises(StudioError) as caught:
+                rotate_access_key_file(path)
+            self.assertIn("empty", str(caught.exception))
+            path.write_text("old-access-key\n", encoding="utf-8")
+            with self.assertRaises(StudioError) as caught:
+                rotate_access_key_file(state)
+            self.assertIn("not a regular file", str(caught.exception))
+
+            with mock.patch(
+                "offgrid.studio.is_link_like",
+                side_effect=lambda item: Path(item) == path
+                or is_link_like(Path(item)),
+            ):
+                with self.assertRaises(StudioError) as caught:
+                    rotate_access_key_file(path)
+            self.assertIn("symlink", str(caught.exception))
+            self.assertEqual(path.read_text(encoding="utf-8"), "old-access-key\n")
+
+            session_file = state / "studio-sessions.json"
+            with mock.patch(
+                "offgrid.studio.is_link_like",
+                side_effect=lambda item: Path(item) == session_file
+                or is_link_like(Path(item)),
+            ):
+                with self.assertRaises(StudioError) as caught:
+                    rotate_access_key_file(path, session_file=session_file)
+            self.assertIn("symlink", str(caught.exception))
+            self.assertEqual(path.read_text(encoding="utf-8"), "old-access-key\n")
+            with self.assertRaises(StudioError) as caught:
+                rotate_access_key_file(path, session_file=path)
+            self.assertIn("must not be the access key file", str(caught.exception))
+            self.assertEqual(path.read_text(encoding="utf-8"), "old-access-key\n")
+
+    def test_rotate_access_key_file_restores_previous_key_on_failure(self):
+        from offgrid.studio import StudioError, load_access_key_file, rotate_access_key_file
+
+        with tempfile.TemporaryDirectory() as tmp:
+            _state, path = self._setup_key(tmp)
+            before = path.read_text(encoding="utf-8")
+            with mock.patch(
+                "offgrid.studio.generate_access_key", return_value="new-access-key"
+            ), mock.patch(
+                "offgrid.studio.load_access_key_file",
+                side_effect=StudioError("verification failed"),
+            ):
+                with self.assertRaises(StudioError) as caught:
+                    rotate_access_key_file(path)
+            self.assertIn("previous key was kept", str(caught.exception))
+            self.assertEqual(path.read_text(encoding="utf-8"), before)
+            self.assertEqual(load_access_key_file(path), "old-access-key")
+            if os.name == "posix":
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    def test_rotate_access_key_file_keeps_old_file_when_first_write_fails(self):
+        from offgrid.private import write_private_text as real_write_private_text
+        from offgrid.studio import StudioError, rotate_access_key_file
+
+        with tempfile.TemporaryDirectory() as tmp:
+            _state, path = self._setup_key(tmp)
+            before = path.read_text(encoding="utf-8")
+            calls = {"count": 0}
+
+            def flaky_write(target, text):
+                calls["count"] += 1
+                if calls["count"] == 1:
+                    raise OSError("simulated disk failure")
+                return real_write_private_text(target, text)
+
+            with mock.patch(
+                "offgrid.studio.generate_access_key", return_value="new-access-key"
+            ), mock.patch(
+                "offgrid.studio.write_private_text", side_effect=flaky_write
+            ):
+                with self.assertRaises(StudioError) as caught:
+                    rotate_access_key_file(path)
+            self.assertIn("previous key was kept", str(caught.exception))
+            self.assertEqual(calls["count"], 2)
+            self.assertEqual(path.read_text(encoding="utf-8"), before)
+
+    def test_rotate_access_key_file_refuses_a_repeated_key_value(self):
+        from offgrid.studio import StudioError, rotate_access_key_file
+
+        with tempfile.TemporaryDirectory() as tmp:
+            _state, path = self._setup_key(tmp)
+            before = path.read_text(encoding="utf-8")
+            with mock.patch(
+                "offgrid.studio.generate_access_key", return_value="old-access-key"
+            ):
+                with self.assertRaises(StudioError) as caught:
+                    rotate_access_key_file(path)
+            self.assertIn("could not generate", str(caught.exception))
+            self.assertEqual(path.read_text(encoding="utf-8"), before)
+
+    def test_write_access_key_file_is_atomic_private_and_validates_text(self):
+        from offgrid.studio import StudioError, load_access_key_file, write_access_key_file
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / ".offgrid"
+            state.mkdir()
+            path = state / "studio-key"
+            with self.assertRaises(StudioError) as caught:
+                write_access_key_file("", "key")
+            self.assertIn("required", str(caught.exception))
+            with self.assertRaises(StudioError) as caught:
+                write_access_key_file(path, "  ")
+            self.assertIn("empty", str(caught.exception))
+            with self.assertRaises(StudioError) as caught:
+                write_access_key_file(path, "first\nsecond")
+            self.assertIn("one line", str(caught.exception))
+            with self.assertRaises(StudioError) as caught:
+                write_access_key_file(state, "key")
+            self.assertIn("not a regular file", str(caught.exception))
+            write_access_key_file(path, "  fresh-key  ")
+            self.assertEqual(load_access_key_file(path), "fresh-key")
+            self.assertEqual(path.read_text(encoding="utf-8"), "fresh-key\n")
+            if os.name == "posix":
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(state.stat().st_mode & 0o777, 0o700)
+
+
 class StudioTrainingRunnerTests(unittest.TestCase):
     """The real runner behind the training panel, without an HTTP server."""
 

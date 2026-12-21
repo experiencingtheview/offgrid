@@ -150,6 +150,7 @@ ALLOWED_GET_PATHS = frozenset(
         "/api/field-mode",
         "/api/field-mode/presets",
         "/api/system/readiness",
+        "/api/whats-new",
         "/api/privacy",
         "/api/backup/status",
         "/api/backup/schedule",

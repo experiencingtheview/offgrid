@@ -48,6 +48,7 @@ MIN_ASSETS = (
     "README.md",
     "LICENSE",
     "pyproject.toml",
+    "CHANGELOG.md",
     "docs/CONTROL_CENTER.md",
     "docs/PHONE_FIELD_CHECKLIST.md",
     "docs/MODEL_PROOF.md",
@@ -59,6 +60,9 @@ MIN_ASSETS = (
     "docs/REAL_DEVICE_PROOF.md",
     "docs/WALL_PHONE.md",
     "docs/PHONE_RECOVERY.md",
+    "docs/RUNTIME_UPDATE.md",
+    "docs/CODING_BENCHMARK.md",
+    "docs/WHATS_NEW.md",
 )
 
 

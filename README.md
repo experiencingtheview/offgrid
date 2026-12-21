@@ -214,6 +214,8 @@ offgrid library import FILE [--title NAME]
 or an environment variable, never a normal argument. See
 [docs/MODEL_PROOF.md](docs/MODEL_PROOF.md),
 [docs/FIELD_PACK.md](docs/FIELD_PACK.md),
+[docs/RUNTIME_UPDATE.md](docs/RUNTIME_UPDATE.md),
+[docs/WHATS_NEW.md](docs/WHATS_NEW.md),
 [docs/COMMAND_BACKUP.md](docs/COMMAND_BACKUP.md),
 [docs/SAFETY_EVAL.md](docs/SAFETY_EVAL.md), and
 [docs/REAL_DEVICE_PROOF.md](docs/REAL_DEVICE_PROOF.md) for the phone hub

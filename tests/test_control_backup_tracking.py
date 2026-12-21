@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from offgrid.command_backup import (
     BackupError,
@@ -13,6 +15,7 @@ from offgrid.command_backup import (
     snapshot_state,
     verify_backup,
 )
+from offgrid.control_backup_schedule import BackupSchedule, ScheduleError
 
 PASSPHRASE = "correct horse battery"
 
@@ -141,6 +144,237 @@ class BackupTrackingTests(unittest.TestCase):
         damaged.write_bytes(bytes(raw))
         with self.assertRaises(BackupError):
             verify_backup(damaged, PASSPHRASE)
+
+
+class ScheduleDrillTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory(prefix="offgrid-schedule-drill-")
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.root = self.base / "workspace"
+        self.root.mkdir()
+        self.folder = self.base / "scheduled"
+        write(self.root / "projects" / "garden" / "plan.txt", "Plant beans.\n")
+        write(
+            self.root / ".offgrid" / "command-center" / "profile.json",
+            '{"completed":true}\n',
+        )
+        self.schedule = BackupSchedule(self.root, clock=lambda: 1_700_000_000.0)
+
+    def configure(self, **extra):
+        body = {
+            "enabled": True,
+            "folder": str(self.folder),
+            "interval_days": 7,
+            "keep_last": 3,
+        }
+        body.update(extra)
+        return self.schedule.configure(body)
+
+    @staticmethod
+    def creator(root: Path):
+        def create(path, passphrase, overwrite=False):
+            return create_backup(root, path, passphrase, overwrite=overwrite)
+
+        return create
+
+    def test_drill_defaults_off_and_configure_validates_boolean(self) -> None:
+        status = self.configure()
+        self.assertFalse(status["drill"])
+        self.assertEqual(status["last_drill"], {})
+        self.assertEqual(status["last_drill_at"], "")
+        self.assertIsNone(status["last_drill_ok"])
+        with self.assertRaises(ScheduleError):
+            self.configure(drill="yes")
+        state = json.loads(
+            (
+                self.root / ".offgrid" / "command-center" / "backup-schedule.json"
+            ).read_text(encoding="utf-8")
+        )
+        self.assertFalse(state["drill"])
+
+    def test_legacy_schedule_without_drill_field_still_loads(self) -> None:
+        self.configure()
+        path = self.root / ".offgrid" / "command-center" / "backup-schedule.json"
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw.pop("drill", None)
+        raw.pop("last_drill", None)
+        path.write_text(json.dumps(raw), encoding="utf-8")
+        status = self.schedule.status()
+        self.assertFalse(status["drill"])
+        self.assertEqual(status["last_drill"], {})
+        self.assertIsNone(status["last_drill_ok"])
+
+    def test_enabled_drill_runs_and_persists_bounded_summary(self) -> None:
+        self.configure(drill=True)
+        calls = []
+
+        def driller(archive, passphrase, **kwargs):
+            calls.append((Path(archive), passphrase, kwargs))
+            return {
+                "ok": True,
+                "files": 2,
+                "bytes": 42,
+                "checks": {
+                    "decrypt": {"ok": True, "detail": "fine"},
+                    "cleanup": {"ok": True, "detail": "removed\nnow"},
+                },
+                "errors": [],
+                "temp_dir": "/tmp/should-not-persist",
+            }
+
+        result = self.schedule.run(
+            PASSPHRASE, self.creator(self.root), driller=driller
+        )
+
+        self.assertTrue(result["ok"], result)
+        archive = Path(result["path"])
+        self.assertTrue(archive.is_file())
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][0], archive)
+        self.assertEqual(calls[0][1], PASSPHRASE)
+        self.assertEqual(calls[0][2], {"workspace_root": self.root, "keep": False})
+        drill = result["drill"]
+        self.assertTrue(drill["ok"])
+        self.assertEqual(drill["files"], 2)
+        self.assertEqual(drill["bytes"], 42)
+        self.assertEqual(drill["backup_name"], archive.name)
+        self.assertEqual(drill["errors"], [])
+        self.assertTrue(drill["checks"]["decrypt"]["ok"])
+        self.assertEqual(drill["checks"]["cleanup"]["detail"], "removed now")
+        self.assertNotIn("temp_dir", drill)
+        self.assertTrue(drill["at"])
+        schedule_status = result["schedule"]
+        self.assertTrue(schedule_status["drill"])
+        self.assertEqual(schedule_status["last_drill_ok"], True)
+        self.assertEqual(schedule_status["last_drill_name"], archive.name)
+        self.assertEqual(schedule_status["last_drill_at"], drill["at"])
+        self.assertEqual(schedule_status["last_drill"]["files"], 2)
+        stored = (
+            self.root / ".offgrid" / "command-center" / "backup-schedule.json"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn(PASSPHRASE, stored)
+        self.assertNotIn(PASSPHRASE, json.dumps(result))
+
+        # Reconfiguring another setting on the same folder keeps the setting
+        # and the latest drill result.
+        kept = self.configure(keep_last=2)
+        self.assertTrue(kept["drill"])
+        self.assertEqual(kept["last_drill_ok"], True)
+        self.assertEqual(kept["last_drill_name"], archive.name)
+
+    def test_disabled_drill_is_skipped_and_reports_none(self) -> None:
+        self.configure(drill=False)
+
+        def driller(*_args, **_kwargs):
+            raise AssertionError("driller must not run when drill is off")
+
+        result = self.schedule.run(
+            PASSPHRASE, self.creator(self.root), driller=driller
+        )
+        self.assertTrue(result["ok"], result)
+        self.assertIsNone(result["drill"])
+        self.assertIsNone(result["schedule"]["last_drill_ok"])
+        self.assertTrue(Path(result["path"]).is_file())
+
+    def test_failed_drill_discards_new_backup_and_records_failure(self) -> None:
+        self.configure(drill=True)
+
+        def driller(archive, passphrase, **kwargs):
+            return {
+                "ok": False,
+                "files": 2,
+                "bytes": 42,
+                "checks": {
+                    "hashes": {"ok": False, "detail": "SHA-256 mismatch"},
+                },
+                "errors": ["restored hash mismatch", "second failure"],
+            }
+
+        with self.assertRaises(ScheduleError) as raised:
+            self.schedule.run(
+                PASSPHRASE, self.creator(self.root), driller=driller
+            )
+        self.assertIn("restore drill", str(raised.exception))
+        self.assertIn("restored hash mismatch", str(raised.exception))
+        self.assertEqual(list(self.folder.glob("offgrid-backup-*.ocb")), [])
+        status = self.schedule.status()
+        self.assertTrue(status["drill"])
+        self.assertEqual(status["last_drill_ok"], False)
+        self.assertEqual(status["last_drill"]["errors"][0], "restored hash mismatch")
+        self.assertFalse(status["last_drill"]["checks"]["hashes"]["ok"])
+        self.assertEqual(status["backup_count"], 0)
+        self.assertEqual(status["last_backup_at"], "")
+        stored = (
+            self.root / ".offgrid" / "command-center" / "backup-schedule.json"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn(PASSPHRASE, stored)
+
+    def test_failed_drill_discards_backup_when_summary_write_fails(self) -> None:
+        self.configure(drill=True)
+
+        def driller(*_args, **_kwargs):
+            return {"ok": False, "errors": ["restored hash mismatch"]}
+
+        with mock.patch.object(
+            self.schedule,
+            "_note_drill",
+            side_effect=ScheduleError("the backup schedule could not be saved"),
+        ):
+            with self.assertRaises(ScheduleError):
+                self.schedule.run(
+                    PASSPHRASE, self.creator(self.root), driller=driller
+                )
+        self.assertEqual(list(self.folder.glob("offgrid-backup-*.ocb")), [])
+
+    def test_drill_exception_is_reported_without_passphrase(self) -> None:
+        self.configure(drill=True)
+
+        def driller(*_args, **_kwargs):
+            raise RuntimeError("drill broke with " + PASSPHRASE)
+
+        with self.assertRaises(ScheduleError) as raised:
+            self.schedule.run(
+                PASSPHRASE, self.creator(self.root), driller=driller
+            )
+        self.assertNotIn(PASSPHRASE, str(raised.exception))
+        self.assertIn("drill broke", str(raised.exception))
+        self.assertEqual(list(self.folder.glob("offgrid-backup-*.ocb")), [])
+        stored = (
+            self.root / ".offgrid" / "command-center" / "backup-schedule.json"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn(PASSPHRASE, stored)
+
+    def test_real_restore_drill_runs_when_enabled(self) -> None:
+        self.configure(drill=True)
+        result = self.schedule.run(PASSPHRASE, self.creator(self.root))
+        self.assertTrue(result["ok"], result)
+        self.assertTrue(result["drill"]["ok"], result)
+        self.assertEqual(result["drill"]["files"], 2)
+        self.assertTrue(result["drill"]["checks"]["hashes"]["ok"])
+        self.assertTrue(result["drill"]["checks"]["cleanup"]["ok"])
+        self.assertTrue(Path(result["path"]).is_file())
+
+    def test_changing_folder_clears_previous_drill_result(self) -> None:
+        self.configure(drill=True)
+        first = self.schedule.run(
+            PASSPHRASE,
+            self.creator(self.root),
+            driller=lambda *_a, **_k: {"ok": True, "files": 2, "bytes": 10},
+        )
+        self.assertTrue(first["drill"]["ok"])
+        other = self.base / "other-scheduled"
+        status = self.schedule.configure(
+            {
+                "enabled": True,
+                "folder": str(other),
+                "interval_days": 7,
+                "keep_last": 3,
+            }
+        )
+        self.assertTrue(status["drill"])
+        self.assertEqual(status["last_drill"], {})
+        self.assertIsNone(status["last_drill_ok"])
 
 
 if __name__ == "__main__":

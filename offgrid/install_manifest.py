@@ -731,6 +731,11 @@ def _model_entries(
     return entries
 
 
+def runtime_entries(root: Path) -> List[Dict[str, Any]]:
+    """Return fresh manifest entries for the runtime trees under *root*."""
+    return _runtime_entries(Path(root))
+
+
 def build_manifest(
     root: Path,
     *,

@@ -98,6 +98,16 @@ python3 scripts/offline_coding_benchmark.py \
   --compare baseline.json --fail-on-regression
 ```
 
+Each run is also added to the local history by default. Show recent runs and
+the trend without a model server:
+
+```console
+python3 scripts/offline_coding_benchmark.py --history
+python3 scripts/offline_coding_benchmark.py --history --json
+python3 scripts/offline_coding_benchmark.py \
+  --endpoint http://127.0.0.1:8080/v1 --no-save-history
+```
+
 ### Options
 
 | Option | Meaning |
@@ -113,6 +123,11 @@ python3 scripts/offline_coding_benchmark.py \
 | `--save-baseline PATH` | Write this run report as a baseline JSON file after the run. The folder must exist and the file is replaced atomically. |
 | `--compare PATH` | Compare this run with a saved baseline report. `--baseline PATH` is an alias. |
 | `--fail-on-regression` | With `--compare`, exit 1 when a task that passed in the baseline now fails or is not run. |
+| `--history-file PATH` | History JSON file. Default: `.offgrid/benchmarks/coding-history.json` under the repository. |
+| `--history` | Show recent saved runs and their trend, then exit. Needs no model server. |
+| `--history-limit N` | With `--history`, show the newest N runs (default: 20, maximum: 100). |
+| `--save-history` | Add this run to the local history (default). |
+| `--no-save-history` | Do not change the history file for this run. |
 
 Exit codes:
 
@@ -148,7 +163,8 @@ The JSON report has `schema`, `generated_at`, `endpoint`, `model`,
 used, it also has `comparison`. Each task row has `name`, `kind`, `passed`,
 `duration_seconds`, `solver_exit_code`, `solver_timed_out`, `changed_files`,
 `check_exit_code`, `check_output`, optional `solver_error`, and optional
-`workspace`.
+`workspace`. History is stored in its own JSON file and does not change the
+benchmark report schema.
 
 ## Built-in tasks
 
@@ -239,6 +255,48 @@ when a result is close. Look at per-task results and changed files, not only the
 total pass rate. Small sample size means one task can move the score by about 14
 points.
 
+## History and trends
+
+Every normal run appends a small summary to the local history unless you pass
+`--no-save-history`. A `--list` or `--history` request does not change it. The
+default file is `.offgrid/benchmarks/coding-history.json` under the repository;
+that folder is ignored by git and the file is created with private permissions
+where the operating system supports them. Use `--history-file PATH` to keep a
+separate history. For an explicit path, the parent folder must already exist
+and the target or its parent must not be a link or junction.
+
+The history file has schema `offgrid.coding-benchmark-history/1`. It keeps at
+most 100 newest runs and is written with one atomic file replace. Each run
+entry records:
+
+- the run timestamp, OffGrid version, Python version, platform, model and
+  endpoint label (scheme, host, port and path only; credentials, query and
+  fragment are removed);
+- passed and total task counts, pass rate and total duration;
+- the changed file names, both for each task and as a sorted list for the run;
+- a compact comparison with the previous history run and, when `--compare` was
+  used, with that baseline (pass-rate and duration deltas, task counts and an
+  `improved`, `regressed` or `same` status).
+
+The history does not store prompts, check output, solver errors, workspace
+paths or credentials. It contains task names, pass/fail results, durations and
+file names, so review it before sharing.
+
+`--history` shows the newest runs first. A simple trend compares the oldest and
+newest shown run: pass-rate delta, duration delta and a status. The status is
+`improved` or `regressed` when the pass rate changes, `faster` or `slower` when
+the pass rate is the same and duration changes, or `same`. With `--json`, the
+output has `schema`, `path`, `run_count`, `shown`, `runs` and `trend`. `trend`
+is `null` when fewer than two runs are shown. A missing default file gives an
+empty history and exit code 0; a missing explicit `--history-file` is an error.
+
+An old, unsupported, malformed or oversized history file fails clearly. For
+`--history`, the command prints `benchmark error: ...` and exits 2. For a normal
+run, the command prints a `benchmark warning: history will not be saved: ...`
+message to stderr, still runs the benchmark and reports its result, and does
+not overwrite the bad file. Other history write errors are also warnings and do
+not change the benchmark exit code.
+
 ## Development checks
 
 The benchmark tests are offline and use stub solvers, reference fixes, and a
@@ -249,8 +307,9 @@ python3 -m unittest tests.test_offline_coding_benchmark -v
 ```
 
 Maintainers can import `TASKS`, `select_tasks`, `run_benchmark`, `render_text`,
-`load_baseline`, `save_baseline` and `compare_reports` from the script to build
-other checks. `run_benchmark` accepts a `solver` function
+`load_baseline`, `save_baseline`, `compare_reports`, `load_history`,
+`save_history`, `append_history`, `summarize_history` and `render_history_text`
+from the script to build other checks. `run_benchmark` accepts a `solver` function
 `(task, workspace) -> SolverResult`; tests use this to apply reference fixes
 without a model. One test runs the real `offgrid run` command against a
 scripted fake OpenAI-compatible server.
@@ -266,5 +325,9 @@ scripted fake OpenAI-compatible server.
 - Baseline files are plain JSON and are local. They contain prompts only if a
   future report adds them; current reports contain task names, kinds, check
   output and file names. Review a baseline before sharing it.
-- A baseline is only a snapshot. It does not prove that a model or OffGrid
-  version is better; use repeated runs and the same setup.
+- The history file is also plain local JSON. It omits check output and solver
+  errors, but still names tasks, models, endpoints, platforms and changed files.
+  Review it before sharing it.
+- A baseline or history trend is only a snapshot or comparison of small runs.
+  It does not prove that a model or OffGrid version is better; use repeated runs
+  and the same setup.

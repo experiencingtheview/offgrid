@@ -230,6 +230,11 @@ anything, and most actions can be undone:
   that every device must pair again. It does not change the Studio access key
   file; on a hub phone, also run `sh scripts/termux_hub.sh --sign-out-all`.
   Undo restores the previous hub access state file.
+- **Rotate the local Studio access key** replaces `.offgrid/studio-key` with a
+  new random key when that file exists. The preview says that browser sessions
+  end after Studio restarts and that paired hub devices stay paired. The old
+  key is saved in a private undo snapshot, and the audit log never records key
+  values. Restart Studio and read the new key from `.offgrid/studio-key`.
 - **Verify the embedded engine and model** is a read-only check of the runtime
   and model records.
 - **Firewall guidance** is text-only steps. OffGrid never changes your
@@ -492,8 +497,10 @@ status normalizer keeps `/api/model`, `/api/system`, readiness checks, proof,
 and chat status shapes consistent.
 
 **Readiness check.** A read-only readiness self-check lists saved limits, disk
-space, engine and model files, manuals, backup age, security, and power state
-with plain next steps. It never starts the model or downloads files.
+space, engine and model files, manuals, backup age, security, power state, and
+runtime update health with plain next steps. A pending runtime swap, unresolved
+install journal, or unverified runtime blocks; a kept failed copy or blocked
+rollback warns. It never starts the model or downloads files.
 
 **Local storage and privacy.** A read-only local storage dashboard measures
 managed workspace folders, shows file counts and sizes by area, and lists
@@ -535,9 +542,15 @@ or zip on a laptop with no internet. A pack contains the pinned engine, chosen
 model files, selected library files, and a manifest of paths, sizes, and
 SHA-256 hashes. Install verifies every file first, keeps `.offgrid` and other
 workspace files untouched, backs up replaced engine/model files, and restores
-the old files if a step fails. Stop the local model before installing. A pack
-is not signed by the OffGrid release key and does not update the OffGrid
-Python code or built-in lessons. See [FIELD_PACK.md](FIELD_PACK.md).
+the old files if a step fails. Stop the local model before installing. The
+pack check shows the signature status (unsigned, trusted, untrusted, invalid,
+or unknown), the signing key ID, any signature detail, and the number of
+retained previous generations. Create a local signing key with
+`offgrid field-pack keygen KEYFILE`, keep up to five previous generations with
+`update --keep-previous N`, and roll back to a chosen generation with
+`rollback --generation N`. An unsigned pack is not signed by the OffGrid
+release key and does not update the OffGrid Python code or built-in lessons.
+See [FIELD_PACK.md](FIELD_PACK.md).
 
 **Encrypted backup, restore, and move.** You can save Command Center state to
 one passphrase-protected file and restore it on the same or another laptop.
@@ -575,8 +588,13 @@ and the backup list shows the date or **Not verified yet**. Each backup row has
 a **Verify** button that fills in that file path and verifies it with the
 passphrase you enter. The schedule line warns when the newest backup has no
 verification or its last verification is 30 days old or more. A successful
-**Verify backup** on a file in the schedule folder updates that time. The
-schedule file is encrypted while the private lock is locked.
+**Verify backup** on a file in the schedule folder updates that time. Tick
+**Test restore after each scheduled backup (restore drill)** to run a restore
+drill after the new backup passes verification; a failed drill removes the new
+backup and reports the error, and the schedule line shows the latest drill
+result. Old kept drill folders are removed with `offgrid command-backup
+cleanup-drills`. The schedule file is encrypted while the private lock is
+locked.
 
 **Model health and repair.** `GET /api/model/health` checks the local engine
 and model files on demand and names a bad or missing file. The page runs this
@@ -723,6 +741,17 @@ overwriting newer text. Each successful update can be undone once with
   `.github/workflows/tests.yml` runs it with headless Chrome on Ubuntu. It needs
   Edge or Chrome on the test machine; it is not a replacement for testing on
   your own phone.
+- **What changed.** The System view has a **What changed** button that reads the
+  local `CHANGELOG.md` through `GET /api/whats-new` and shows it as plain text.
+  The same view is available with `offgrid whats-new [--version V] [--limit N]
+  [--json]`. It never uses the network or a model, and it reports a clear error
+  when the changelog asset is missing. See [WHATS_NEW.md](WHATS_NEW.md).
+- **Runtime and backup follow-ups.** `offgrid runtime download` verifies a
+  required SHA-256 before extracting a runtime candidate, `offgrid runtime
+  combined` updates the app and one or both runtimes as one reversible identity,
+  and backup schedules can run a restore drill after each verified backup.
+  Doctor and readiness report runtime update health, and the Security view has
+  a confirmed **Rotate Studio key** action for `.offgrid/studio-key`.
 
 ## CLI commands
 
@@ -739,8 +768,9 @@ offgrid field-pack sign PACK.zip --key PATH [--trust-key KEY_ID=PUBLIC_KEY_HEX] 
 offgrid field-pack verify PACK.zip [--require-signature] [--trust-key KEY_ID=PUBLIC_KEY_HEX] [--json]
 offgrid field-pack describe PACK.zip [--json]
 offgrid field-pack list DIR [--verify] [--json]
-offgrid field-pack update PACK.zip --source APP [--sign-key PATH] [--allow-unsigned] [--no-previous] [--json]
-offgrid field-pack rollback PACK.zip [--require-signature] [--trust-key KEY_ID=PUBLIC_KEY_HEX] [--json]
+offgrid field-pack keygen KEYFILE [--force] [--json]
+offgrid field-pack update PACK.zip --source APP [--sign-key PATH] [--allow-unsigned] [--no-previous] [--keep-previous COUNT] [--json]
+offgrid field-pack rollback PACK.zip [--generation N] [--require-signature] [--trust-key KEY_ID=PUBLIC_KEY_HEX] [--json]
 offgrid field-pack install PACK.zip --app APP --workspace WS --yes [--allow-locked]
 
 # Encrypted backup, inspect, preview, restore, and restore drill
@@ -748,6 +778,7 @@ offgrid command-backup create BACKUP.ogcb --workspace WS
 offgrid command-backup inspect BACKUP.ogcb
 offgrid command-backup preview BACKUP.ogcb --workspace NEW_WS [--replace]
 offgrid command-backup drill BACKUP.ogcb --workspace WS [--keep]
+offgrid command-backup cleanup-drills [--temp-root DIR] [--max-age-days N] [--keep-drills N] [--workspace WS] [--json]
 offgrid command-backup restore BACKUP.ogcb --workspace NEW_WS --replace --yes [--allow-locked]
 
 # Check, install or roll back a private runtime (see [docs/RUNTIME_UPDATE.md](RUNTIME_UPDATE.md))
@@ -755,6 +786,11 @@ offgrid runtime status [KIND] --workspace WS [--json]
 offgrid runtime check KIND CANDIDATE [--json]
 offgrid runtime install KIND CANDIDATE --apply [--json]
 offgrid runtime rollback KIND [--json]
+offgrid runtime download KIND URL --sha256 HEX --destination DIR --version VERSION [--archive-name NAME] [--platform KEY] [--apply] [--json]
+offgrid runtime combined APP_CANDIDATE [--runtime KIND=CANDIDATE] [--apply] [--dry-run] [--json]
+
+# Show recent changes from the local CHANGELOG.md
+offgrid whats-new [--version VERSION] [--limit N] [--json]
 
 # Offline safety and hidden-instruction checks
 offgrid safety-eval [--json] [--endpoint http://127.0.0.1:8080/v1 --model NAME]

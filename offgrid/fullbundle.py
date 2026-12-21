@@ -33,7 +33,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
-from . import install_manifest, runtime_identity
+from . import install_manifest, replacement, runtime_identity
 from ._bundle import MIN_ASSETS, assets_root as _assets_dir, package_root
 from .downloads import DownloadError, download as _verified_download, sha256_file
 from .hardware import ram_gb as _detected_ram_gb
@@ -58,6 +58,8 @@ DOC_ASSETS = (
     "WALL_PHONE.md",
     "PHONE_RECOVERY.md",
     "RUNTIME_UPDATE.md",
+    "CODING_BENCHMARK.md",
+    "WHATS_NEW.md",
 )
 _CURRENT_STAGE = None
 
@@ -535,17 +537,7 @@ def download(
 
 def _remove_tree(path: Path) -> bool:
     """Remove a runtime tree or link without following links; report success."""
-    path = Path(path)
-    if not path.exists() and not path.is_symlink():
-        return True
-    try:
-        if path.is_symlink() or path.is_file():
-            path.unlink()
-        else:
-            shutil.rmtree(path)
-    except OSError:
-        return False
-    return not path.exists() and not path.is_symlink()
+    return replacement.remove_tree(path)
 
 
 def _verify_tree_candidate(root: Path) -> None:
@@ -633,97 +625,28 @@ def _replace_tree(
 ) -> None:
     """Move *source* into *destination* after verification and health checks.
 
-    The previous tree stays at ``<destination>.old`` until the candidate is in
-    place, verified and (when requested) passes a short startup check.  A
-    failure restores the previous tree and never leaves neither tree.
+    The shared helper keeps the previous tree at ``<destination>.old`` until
+    the candidate is in place, verified and (when requested) passes a short
+    startup check.  A failure restores the previous tree and never leaves
+    neither tree.
     """
     source = Path(source)
     destination = Path(destination)
-    if destination.is_symlink():
-        raise FullBundleError("runtime destination must not be a symbolic link")
-    try:
-        if verifier is None:
-            _verify_tree_candidate(source)
-        else:
-            result = verifier(source)
-            if result is False:
-                raise FullBundleError("staged runtime failed verification")
-    except FullBundleError:
-        raise
-    except Exception as exc:  # noqa: BLE001 - any verifier failure blocks the swap
-        raise FullBundleError(f"staged runtime failed verification: {exc}") from exc
-    destination.parent.mkdir(parents=True, exist_ok=True)
     backup = destination.with_name(destination.name + ".old")
-    if backup.is_symlink():
-        raise FullBundleError("previous runtime backup must not be a symbolic link")
-    # Recover a previous interrupted swap instead of discarding the only tree.
-    if not destination.exists() and backup.is_dir():
-        try:
-            os.replace(backup, destination)
-        except OSError as exc:
-            raise FullBundleError(f"could not recover previous runtime: {exc}") from exc
-    if backup.exists() and not _remove_tree(backup):
-        raise FullBundleError(
-            f"previous runtime backup could not be cleaned up: {backup}"
-        )
-    had_destination = destination.is_dir() and not destination.is_symlink()
-    if destination.exists() and not had_destination:
-        raise FullBundleError(f"runtime destination is not a folder: {destination}")
     try:
-        if had_destination:
-            os.replace(destination, backup)
-        os.replace(source, destination)
-    except OSError as exc:
-        restore_note = ""
-        if had_destination and backup.exists() and not destination.exists():
-            try:
-                os.replace(backup, destination)
-            except OSError as restore_exc:
-                restore_note = (
-                    f"; automatic restore failed: {restore_exc}; "
-                    f"previous runtime is at {backup}"
-                )
-        raise FullBundleError(
-            f"could not replace runtime folder {destination}: {exc}{restore_note}"
-        ) from exc
-    if health_checker is not None:
-        detail = ""
-        try:
-            healthy = bool(health_checker(destination))
-        except Exception as exc:  # noqa: BLE001 - any checker failure rolls back
-            healthy = False
-            detail = str(exc)
-        if not healthy:
-            failed = destination.with_name(destination.name + ".failed")
-            if destination.exists() or destination.is_symlink():
-                if failed.exists() or failed.is_symlink():
-                    _remove_tree(failed)
-                try:
-                    os.replace(destination, failed)
-                except OSError:
-                    _remove_tree(destination)
-            restored = False
-            restore_error = ""
-            if had_destination and backup.is_dir() and not backup.is_symlink():
-                try:
-                    os.replace(backup, destination)
-                    restored = True
-                except OSError as restore_exc:
-                    restore_error = str(restore_exc)
-            message = "the installed runtime failed its health check"
-            if detail:
-                message += ": " + detail[:200]
-            if had_destination:
-                if restored:
-                    message += "; the previous runtime was restored"
-                else:
-                    message += (
-                        "; automatic restore failed: "
-                        + restore_error
-                        + f"; previous runtime is at {backup}"
-                    )
-            raise FullBundleError(message)
-    if backup.exists() and not _remove_tree(backup):
+        result = replacement.replace_tree(
+            source,
+            destination,
+            verifier=verifier or _verify_tree_candidate,
+            health_checker=health_checker,
+            backup=backup,
+            failed=destination.with_name(destination.name + ".failed"),
+            remover=_remove_tree,
+            label="runtime",
+        )
+    except replacement.ReplacementError as exc:
+        raise FullBundleError(str(exc)) from exc
+    if result.get("had_destination") and not result.get("backup_removed"):
         print(f"  warning: previous runtime backup could not be removed: {backup}")
 
 
@@ -1685,7 +1608,7 @@ def _run_main(argv: Optional[List[str]] = None) -> int:
     copy_tree(source_root / "offgrid", target / "offgrid")
     if (source_root / "tests").is_dir():
         copy_tree(source_root / "tests", target / "tests")
-    for name in ("pyproject.toml", "README.md", "LICENSE"):
+    for name in ("pyproject.toml", "README.md", "LICENSE", "CHANGELOG.md"):
         source = bundle_assets / name
         if source.is_file():
             shutil.copy2(source, target / name)

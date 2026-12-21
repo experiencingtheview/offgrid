@@ -54,9 +54,10 @@ OffGrid - a free, offline, multi-agent coding team on your own machine.
   offgrid studio                                    the team in one local browser app
   offgrid command                                   local control terminal: limits, learning, hub, security, drones, library, coding
   offgrid model-proof [--model KEY] [--allow-download] [--json]  prove the embedded model works and save a fit card
-  offgrid field-pack [build|verify|describe|list|install|update|sign|rollback]  build, sign, update, roll back or install a USB field pack
-  offgrid command-backup [create|inspect|preview|restore|drill]  encrypted Command Center backup, restore and restore drill
-  offgrid runtime [status|check|rollback|install]  inspect, check, replace or roll back a private runtime
+  offgrid field-pack [build|verify|describe|list|install|update|sign|keygen|rollback]  build, sign, update, roll back or install a USB field pack
+  offgrid command-backup [create|inspect|preview|restore|drill|cleanup-drills]  encrypted Command Center backup, restore, restore drill and drill cleanup
+  offgrid runtime [status|check|rollback|install|download|combined]  inspect, download, check, replace, combine or roll back a private runtime
+  offgrid whats-new [--version V] [--limit N]               show recent changes from the local changelog
   offgrid safety-eval [--json] [--endpoint URL]     safety and hidden-instruction checks
   offgrid memory [list|search|insights|add|forget|review|reject|forgive|rejected] what it remembers
   offgrid library [list|search|verify|index|import|manuals|manual-search|manual-read|manual-remove]  offline library and local manuals
@@ -669,6 +670,7 @@ def build_parser() -> argparse.ArgumentParser:
             "install",
             "update",
             "sign",
+            "keygen",
             "rollback",
         ],
         help="field pack action",
@@ -798,6 +800,20 @@ def build_parser() -> argparse.ArgumentParser:
         help="update: do not keep the previous generation for rollback",
     )
     field_pack.add_argument(
+        "--keep-previous",
+        type=int,
+        default=None,
+        metavar="COUNT",
+        help="update: number of previous generations to keep for rollback (0-5; default 1)",
+    )
+    field_pack.add_argument(
+        "--generation",
+        type=int,
+        default=1,
+        metavar="N",
+        help="rollback: retained generation to restore (1 is newest; default 1)",
+    )
+    field_pack.add_argument(
         "--replace",
         action="store_true",
         help="sign: replace an existing signature",
@@ -818,7 +834,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     command_backup.add_argument(
         "action",
-        choices=["create", "inspect", "preview", "restore", "drill"],
+        choices=[
+            "create",
+            "inspect",
+            "preview",
+            "restore",
+            "drill",
+            "cleanup-drills",
+        ],
         help="backup action",
     )
     command_backup.add_argument("path", nargs="?", default="", help="backup file path")
@@ -857,6 +880,26 @@ def build_parser() -> argparse.ArgumentParser:
         help="drill: keep the temporary restored workspace for inspection",
     )
     command_backup.add_argument(
+        "--temp-root",
+        default="",
+        metavar="DIR",
+        help="cleanup-drills: temporary folder to clean (default: the system temp folder)",
+    )
+    command_backup.add_argument(
+        "--max-age-days",
+        type=int,
+        default=7,
+        metavar="N",
+        help="cleanup-drills: remove kept drill folders older than this many days (1-3650; default 7)",
+    )
+    command_backup.add_argument(
+        "--keep-drills",
+        type=int,
+        default=3,
+        metavar="N",
+        help="cleanup-drills: newest drill folders to keep (0-1000; default 3)",
+    )
+    command_backup.add_argument(
         "--yes",
         action="store_true",
         help="restore: confirm the restore without a prompt",
@@ -876,20 +919,27 @@ def build_parser() -> argparse.ArgumentParser:
         "action",
         nargs="?",
         default="status",
-        choices=["status", "check", "rollback", "install"],
+        choices=[
+            "status",
+            "check",
+            "rollback",
+            "install",
+            "download",
+            "combined",
+        ],
         help="runtime action (default: status)",
     )
     runtime.add_argument(
         "kind",
         nargs="?",
         default="",
-        help="runtime kind: python or llama",
+        help="runtime kind (python or llama) for status/check/install/download/rollback; app candidate folder for combined",
     )
     runtime.add_argument(
         "candidate",
         nargs="?",
         default="",
-        help="check/install: candidate runtime folder",
+        help="check/install: candidate runtime folder; download: archive URL",
     )
     runtime.add_argument(
         "--root",
@@ -916,9 +966,81 @@ def build_parser() -> argparse.ArgumentParser:
     runtime.add_argument(
         "--apply",
         action="store_true",
-        help="install: replace the runtime after the checks pass (default: dry run)",
+        help="install/download/combined: change files after the checks pass (default: dry run)",
+    )
+    runtime.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="combined: show the plan without changing files (default unless --apply)",
+    )
+    runtime.add_argument(
+        "--sha256",
+        default="",
+        metavar="HEX",
+        help="download: required SHA-256 checksum of the runtime archive",
+    )
+    runtime.add_argument(
+        "--destination",
+        default="",
+        metavar="DIR",
+        help="download: folder for the downloaded candidate runtime",
+    )
+    runtime.add_argument(
+        "--version",
+        default="",
+        metavar="VERSION",
+        help="download: version label for the downloaded runtime",
+    )
+    runtime.add_argument(
+        "--archive-name",
+        default="",
+        metavar="NAME",
+        help="download: archive file name (default: from the URL)",
+    )
+    runtime.add_argument(
+        "--platform",
+        default="",
+        metavar="KEY",
+        help="download/combined: platform tag such as windows-x64 or linux-x64",
+    )
+    runtime.add_argument(
+        "--release",
+        default="",
+        help="download: source release label recorded in the fingerprint",
+    )
+    runtime.add_argument(
+        "--source-asset",
+        default="",
+        help="download: source asset label recorded in the fingerprint",
+    )
+    runtime.add_argument(
+        "--timeout",
+        type=float,
+        default=120.0,
+        help="download: timeout in seconds (default: 120)",
+    )
+    runtime.add_argument(
+        "--runtime",
+        action="append",
+        default=[],
+        metavar="KIND=CANDIDATE",
+        help="combined: runtime candidate to update too (repeatable; KIND is python or llama)",
     )
     runtime.add_argument("--json", action="store_true", help="machine-readable output")
+
+    whats_new = subparsers.add_parser(
+        "whats-new", help="show recent changes from the local changelog"
+    )
+    whats_new.add_argument(
+        "--version", default="", help="show one version section, for example 0.1.0 or v0.1.0"
+    )
+    whats_new.add_argument(
+        "--limit", type=int, default=3, help="number of version sections to show (1-10; default 3)"
+    )
+    whats_new.add_argument(
+        "--root", default="", metavar="DIR", help="app, bundle, or changelog file"
+    )
+    whats_new.add_argument("--json", action="store_true", help="machine-readable output")
 
     safety_eval = subparsers.add_parser(
         "safety-eval",
@@ -3359,8 +3481,48 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     from . import runtime_identity
 
     runtime_report = runtime_identity.inspect_app(workspace.root)
+    from . import runtime_update
+
+    workspace_path = Path(workspace.root)
+    resolved_root_text = str(runtime_report.get("root") or "").strip()
+    has_workspace_layout = (workspace_path / "runtime").is_dir() or (
+        workspace_path / "install-manifest.json"
+    ).is_file()
+    if resolved_root_text:
+        runtime_health_root: Optional[Path] = Path(resolved_root_text)
+    elif has_workspace_layout:
+        runtime_health_root = workspace_path
+    else:
+        runtime_health_root = None
+    if runtime_health_root is not None:
+        try:
+            runtime_update_report = runtime_update.runtime_status(
+                root=runtime_health_root
+            )
+        except Exception as exc:  # noqa: BLE001 - doctor must report, not crash
+            runtime_update_report = {
+                "ok": False,
+                "error": str(exc) or exc.__class__.__name__,
+            }
+    else:
+        runtime_update_report = {
+            "ok": True,
+            "pending_swaps": [],
+            "runtimes": {},
+            "transaction": {"journal_present": False},
+        }
+    runtime_update_health = runtime_update.runtime_health(runtime_update_report)
+    if runtime_health_root is None:
+        runtime_update_health = dict(
+            runtime_update_health,
+            status="not_present",
+            ok=True,
+            problems=[],
+            warnings=[],
+        )
+    runtime_update_problem = runtime_update_health.get("status") == "fail"
     exit_code = 0 if found or (config.endpoint and not config.endpoints) else 1
-    if strict_failed:
+    if strict_failed or runtime_update_problem:
         exit_code = 1
 
     if as_json:
@@ -3424,6 +3586,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             "strict": strict,
             "strict_failed": strict_failed,
             "runtime_identity": runtime_report,
+            "runtime_update": runtime_update_report,
+            "runtime_update_health": runtime_update_health,
             "continuity": readiness.as_dict(),
             "exit_code": exit_code,
         }
@@ -3451,6 +3615,24 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         print(f"  identity    {runtime_report['identity_id']}")
     else:
         print("  identity    incomplete (both runtimes must be verified)")
+    if runtime_health_root is None:
+        print("  runtime update: no private runtime folder was found for this app")
+    elif runtime_update_health.get("status") == "fail":
+        ui.warn(
+            "runtime update: "
+            + "; ".join(
+                str(item) for item in (runtime_update_health.get("problems") or [])
+            )
+        )
+    elif runtime_update_health.get("status") == "warn":
+        ui.warn(
+            "runtime update: "
+            + "; ".join(
+                str(item) for item in (runtime_update_health.get("warnings") or [])
+            )
+        )
+    else:
+        print("  runtime update healthy")
     if not fleet.peers:
         print("  fleet       off, no peers registered")
     else:
@@ -7343,6 +7525,7 @@ def cmd_field_pack(args: argparse.Namespace) -> int:
         FieldPackError,
         build_pack,
         describe_pack,
+        generate_signing_key,
         install_pack,
         list_packs,
         rollback_pack,
@@ -7367,7 +7550,43 @@ def cmd_field_pack(args: argparse.Namespace) -> int:
     require_signature = bool(getattr(args, "require_signature", False))
     allow_unsigned = bool(getattr(args, "allow_unsigned", False))
     keep_previous = not bool(getattr(args, "no_previous", False))
+    keep_previous_arg = getattr(args, "keep_previous", None)
+    if keep_previous_arg is not None and not keep_previous:
+        return _followup_error(
+            "--no-previous and --keep-previous cannot be combined", as_json, 2
+        )
     replace_signature = bool(getattr(args, "replace", False))
+
+    if action == "keygen":
+        if not raw_path:
+            return _followup_error(
+                "usage: offgrid field-pack keygen KEYFILE [--force] [--json]",
+                as_json,
+                2,
+            )
+        try:
+            result = generate_signing_key(
+                Path(raw_path).expanduser(),
+                force=bool(getattr(args, "force", False)),
+            )
+        except (FieldPackError, OSError, ValueError) as exc:
+            return _followup_error(str(exc), as_json, 1)
+        if as_json:
+            print(
+                json.dumps(
+                    result.as_dict(),
+                    ensure_ascii=False,
+                    indent=2,
+                    sort_keys=True,
+                )
+            )
+        else:
+            print(f"signing key created: {result.path}")
+            print(f"  key id: {result.key_id}")
+            print(f"  public key: {result.public_key}")
+            print(f"  trusted key: {result.key_id}={result.public_key}")
+            print("  keep this key file private; share only the trusted key")
+        return 0
 
     if action == "build":
         if not raw_path:
@@ -7501,6 +7720,7 @@ def cmd_field_pack(args: argparse.Namespace) -> int:
                 signing_key=signing_key,
                 allow_unsigned=allow_unsigned,
                 keep_previous=keep_previous,
+                keep_previous_count=keep_previous_arg,
             )
         except (FieldPackError, OSError, ValueError) as exc:
             return _followup_error(str(exc), as_json, 1)
@@ -7567,6 +7787,11 @@ def cmd_field_pack(args: argparse.Namespace) -> int:
                 Path(raw_path).expanduser(),
                 trusted_keys=trusted_keys,
                 require_signature=require_signature,
+                generation=(
+                    1
+                    if getattr(args, "generation", 1) is None
+                    else int(getattr(args, "generation", 1))
+                ),
             )
             if as_json:
                 print(
@@ -7582,6 +7807,7 @@ def cmd_field_pack(args: argparse.Namespace) -> int:
                     f"rolled back field pack: {result.pack} · "
                     f"version {result.version} · platform {result.platform}"
                 )
+                print(f"  generation: {getattr(result, 'generation', 1)}")
                 print(f"  restored from: {result.restored_from}")
                 if result.failed_copy:
                     print(f"  failed copy kept at: {result.failed_copy}")
@@ -7751,6 +7977,7 @@ def cmd_command_backup(args: argparse.Namespace) -> int:
         BackupError,
         create_backup,
         inspect_backup,
+        cleanup_drill_folders,
         preview_restore,
         restore_backup,
         restore_drill,
@@ -7759,6 +7986,34 @@ def cmd_command_backup(args: argparse.Namespace) -> int:
     action = str(getattr(args, "action", "") or "").lower()
     as_json = bool(getattr(args, "json", False))
     raw_path = str(getattr(args, "path", "") or "").strip()
+    if action == "cleanup-drills":
+        temp_arg = str(getattr(args, "temp_root", "") or "").strip()
+        ws_arg = str(getattr(args, "workspace", ".") or ".").strip() or "."
+        try:
+            report = cleanup_drill_folders(
+                temp_root=(Path(temp_arg).expanduser() if temp_arg else None),
+                max_age_days=int(getattr(args, "max_age_days", 7)),
+                keep=int(getattr(args, "keep_drills", 3)),
+                workspace_root=Path(ws_arg).expanduser(),
+            )
+        except (BackupError, OSError, ValueError) as exc:
+            return _followup_error(str(exc), as_json, 1)
+        if as_json:
+            print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True))
+        else:
+            if report.get("ok"):
+                print(f"drill cleanup: {report.get('temp_root', '')}")
+            else:
+                print(f"drill cleanup failed: {report.get('temp_root', '')}")
+            print(
+                f"  removed {len(report.get('removed') or [])} folder(s) · "
+                f"kept {len(report.get('kept') or [])} · "
+                f"skipped {len(report.get('skipped') or [])} · "
+                f"freed {report.get('freed_bytes', 0)} bytes"
+            )
+            for error in report.get("errors") or []:
+                print(f"  error: {error}")
+        return 0 if report.get("ok") else 1
     if not raw_path:
         return _followup_error(f"usage: offgrid command-backup {action} PATH", as_json, 2)
     backup_path = Path(raw_path).expanduser()
@@ -7959,7 +8214,8 @@ def cmd_runtime(args: argparse.Namespace) -> int:
 
     as_json = bool(getattr(args, "json", False))
     action = str(getattr(args, "action", "status") or "status").lower()
-    kind = str(getattr(args, "kind", "") or "").strip().lower()
+    raw_kind = str(getattr(args, "kind", "") or "").strip()
+    kind = raw_kind.lower() if action != "combined" else raw_kind
     candidate_arg = str(getattr(args, "candidate", "") or "").strip()
     root_arg = str(getattr(args, "root", "") or "").strip()
     workspace_path = Path(str(getattr(args, "workspace", ".") or ".")).expanduser()
@@ -7968,7 +8224,7 @@ def cmd_runtime(args: argparse.Namespace) -> int:
             f"workspace does not exist: {workspace_path}", as_json, 2
         )
     root = Path(root_arg).expanduser() if root_arg else None
-    if kind and kind not in runtime_update.KINDS:
+    if action not in ("combined",) and kind and kind not in runtime_update.KINDS:
         return _followup_error(
             "runtime kind must be 'python' or 'llama'", as_json, 2
         )
@@ -7982,8 +8238,146 @@ def cmd_runtime(args: argparse.Namespace) -> int:
         return _followup_error(
             "usage: offgrid runtime rollback KIND [--root DIR]", as_json, 2
         )
+    if action == "download":
+        sha256_arg = str(getattr(args, "sha256", "") or "").strip()
+        destination_arg = str(getattr(args, "destination", "") or "").strip()
+        version_arg = str(getattr(args, "version", "") or "").strip()
+        if (
+            not kind
+            or kind not in runtime_update.KINDS
+            or not candidate_arg
+            or not sha256_arg
+            or not destination_arg
+            or not version_arg
+        ):
+            return _followup_error(
+                "usage: offgrid runtime download KIND URL --sha256 HEX --destination DIR --version VERSION [--archive-name NAME] [--platform KEY] [--apply] [--allow-downgrade] [--allow-prerelease] [--json]",
+                as_json,
+                2,
+            )
+    if action == "combined" and not kind:
+        return _followup_error(
+            "usage: offgrid runtime combined APP_CANDIDATE [--runtime KIND=CANDIDATE] [--apply] [--dry-run] [--root DIR]",
+            as_json,
+            2,
+        )
     candidate = Path(candidate_arg).expanduser() if candidate_arg else None
     try:
+        if action == "combined":
+            app_candidate = Path(kind).expanduser()
+            runtimes: Dict[str, Path] = {}
+            for entry in getattr(args, "runtime", []) or []:
+                text = str(entry or "").strip()
+                if "=" not in text:
+                    return _followup_error(
+                        "--runtime must look like KIND=CANDIDATE", as_json, 2
+                    )
+                runtime_kind, runtime_path = text.split("=", 1)
+                runtime_kind = runtime_kind.strip().lower()
+                runtime_path = runtime_path.strip()
+                if runtime_kind not in runtime_update.KINDS or not runtime_path:
+                    return _followup_error(
+                        "--runtime must look like KIND=CANDIDATE with KIND python or llama",
+                        as_json,
+                        2,
+                    )
+                if runtime_kind in runtimes:
+                    return _followup_error(
+                        f"--runtime repeats kind {runtime_kind}", as_json, 2
+                    )
+                runtimes[runtime_kind] = Path(runtime_path).expanduser()
+            apply_flag = bool(getattr(args, "apply", False))
+            dry_run_flag = bool(getattr(args, "dry_run", False))
+            if apply_flag and dry_run_flag:
+                return _followup_error(
+                    "--apply and --dry-run cannot be combined", as_json, 2
+                )
+            dry_run = not apply_flag
+            report = runtime_update.install_combined_update(
+                root,
+                app_candidate,
+                runtimes=runtimes or None,
+                workspace=workspace_path,
+                dry_run=dry_run,
+                allow_downgrade=bool(getattr(args, "allow_downgrade", False)),
+                allow_prerelease=bool(getattr(args, "allow_prerelease", False)),
+                platform=(str(getattr(args, "platform", "") or "").strip() or None),
+                server_checker=lambda _root: _runtime_cli_server_busy(workspace_path),
+            )
+            if as_json:
+                print(
+                    json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True)
+                )
+            elif dry_run:
+                allowed = bool(report.get("allowed"))
+                print(
+                    "runtime combined: "
+                    + ("allowed" if allowed else "blocked")
+                    + " (dry run)"
+                )
+                print(f"  {report.get('reasons_summary') or ''}")
+                if allowed and not report.get("noop"):
+                    print("  dry run: pass --apply to update the app and runtimes")
+            elif report.get("noop"):
+                print("runtime combined: app and runtimes are already at this identity")
+            else:
+                print(
+                    f"runtime combined: updated {report.get('root') or root or workspace_path}"
+                )
+                print(
+                    "  identity before: "
+                    + str(report.get("identity_before") or "(incomplete)")
+                )
+                print(
+                    "  identity after: "
+                    + str(report.get("identity_after") or "(incomplete)")
+                )
+            if dry_run:
+                return 0 if report.get("allowed") or report.get("noop") else 1
+            return 0
+        if action == "download":
+            report = runtime_update.download_runtime_candidate(
+                kind,
+                candidate_arg,
+                Path(destination_arg).expanduser(),
+                sha256_arg,
+                version=version_arg,
+                platform=(str(getattr(args, "platform", "") or "").strip() or None),
+                archive_name=(
+                    str(getattr(args, "archive_name", "") or "").strip() or None
+                ),
+                source_release=str(getattr(args, "release", "") or "").strip(),
+                source_asset=str(getattr(args, "source_asset", "") or "").strip(),
+                timeout=float(getattr(args, "timeout", 120.0)),
+                apply=bool(getattr(args, "apply", False)),
+                root=root,
+                workspace=workspace_path,
+                allow_downgrade=bool(getattr(args, "allow_downgrade", False)),
+                allow_prerelease=bool(getattr(args, "allow_prerelease", False)),
+                server_checker=lambda _root: _runtime_cli_server_busy(workspace_path),
+            )
+            if as_json:
+                print(
+                    json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True)
+                )
+            else:
+                print(
+                    f"runtime download: {kind} {report.get('version') or version_arg} verified"
+                )
+                print(f"  candidate: {report.get('candidate') or destination_arg}")
+                print(f"  sha256: {report.get('sha256') or sha256_arg}")
+                installed = report.get("install") or {}
+                if report.get("applied"):
+                    print(
+                        "  installed "
+                        f"{installed.get('current_version') or version_arg} "
+                        f"(previous: {installed.get('previous_version') or 'none'})"
+                    )
+                elif report.get("installed"):
+                    print("  runtime already at this version; no change")
+                else:
+                    print("  downloaded only; pass --apply to install it")
+            return 0
         if action == "status":
             report = runtime_update.runtime_status(
                 root, workspace=workspace_path, kind=kind or None
@@ -8027,15 +8421,8 @@ def cmd_runtime(args: argparse.Namespace) -> int:
                         "  warning: interrupted runtime update pending recovery: "
                         + ", ".join(pending_swaps)
                     )
-            problem = bool(
-                (report.get("transaction") or {}).get("journal_present")
-                or (report.get("pending_swaps") or [])
-            )
-            for row in report["runtimes"].values():
-                current = row.get("current") or {}
-                if current.get("present") and not current.get("verified"):
-                    problem = True
-            return 1 if problem else 0
+            health = runtime_update.runtime_health(report)
+            return 1 if health.get("status") == "fail" else 0
         if action in ("check", "install"):
             assert candidate is not None
             plan = runtime_update.plan_runtime_update(
@@ -8120,6 +8507,32 @@ def cmd_runtime(args: argparse.Namespace) -> int:
         return 1
 
 
+def cmd_whats_new(args: argparse.Namespace) -> int:
+    from .whats_new import recent_changes
+
+    as_json = bool(getattr(args, "json", False))
+    root_arg = str(getattr(args, "root", "") or "").strip()
+    version_arg = str(getattr(args, "version", "") or "").strip() or None
+    limit = int(getattr(args, "limit", 3))
+    report = recent_changes(
+        Path(root_arg).expanduser() if root_arg else None,
+        version=version_arg,
+        limit=limit,
+    )
+    if as_json:
+        print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True))
+    elif report.get("ok"):
+        text = str(report.get("text") or "").rstrip()
+        if text:
+            print(text)
+    else:
+        print(
+            f"OffGrid: {report.get('error') or 'the changelog could not be read'}",
+            file=sys.stderr,
+        )
+    return 0 if report.get("ok") else 1
+
+
 def cmd_safety_eval(args: argparse.Namespace) -> int:
     from . import safety_suite
 
@@ -8157,6 +8570,7 @@ COMMANDS = {
     "field-pack": cmd_field_pack,
     "command-backup": cmd_command_backup,
     "runtime": cmd_runtime,
+    "whats-new": cmd_whats_new,
     "safety-eval": cmd_safety_eval,
     "config": cmd_config,
     "memory": cmd_memory,

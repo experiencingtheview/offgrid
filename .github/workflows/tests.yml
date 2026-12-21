@@ -211,7 +211,7 @@ jobs:
           import zipfile
           names = zipfile.ZipFile("/tmp/offgrid-portable.zip").namelist()
           required = (
-              "README.md", "LICENSE", "pyproject.toml", "offgrid.pyz",
+              "README.md", "CHANGELOG.md", "LICENSE", "pyproject.toml", "offgrid.pyz",
               "offgrid/cli.py", "OffGrid.sh", "OffGrid.bat",
               "launch/offgrid.sh", "launch/offgrid.bat",
               "scripts/setup_usb.py", "scripts/termux_setup.sh",
@@ -225,6 +225,8 @@ jobs:
               "docs/COMMAND_BACKUP.md", "docs/SAFETY_EVAL.md",
               "docs/REAL_DEVICE_PROOF.md",
               "docs/TERMUX_HUB.md", "docs/TERMUX_FEATURES.md",
+              "docs/RUNTIME_UPDATE.md", "docs/CODING_BENCHMARK.md",
+              "docs/WHATS_NEW.md",
           )
           for item in required:
               if not any(name.endswith(item) for name in names):
@@ -998,10 +1000,33 @@ jobs:
           OFFGRID_PRIVATE_TERMS: ${{ secrets.OFFGRID_PRIVATE_TERMS }}
         run: python3 scripts/private_data_guard.py
 
+  macos_followups:
+    name: macOS runtime, backup, field pack and security tests
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Run focused runtime, backup, field pack and security tests
+        run: |
+          python -m unittest \
+            tests.test_runtime_update \
+            tests.test_command_backup \
+            tests.test_control_backup_tracking \
+            tests.test_field_pack \
+            tests.test_field_pack_signing \
+            tests.test_security_actions \
+            tests.test_studio \
+            tests.test_whats_new -v
+
   badge:
     name: Publish public CI status
     if: always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-    needs: [test, windows_test, control_browser, rv-hub, package, windows_runtime_archive, portable_easy_bootstrap, platform-smoke, macos_tree_digest, windows_tree_digest, windows_process_times, windows_desktop, macos_desktop, linux_desktop, windows_launcher, windows_launcher_no_python, windows_easy_bootstrap, portable_download_benchmark, secret-scan, private-data-guard]
+    needs: [test, windows_test, control_browser, rv-hub, package, windows_runtime_archive, portable_easy_bootstrap, platform-smoke, macos_tree_digest, macos_followups, windows_tree_digest, windows_process_times, windows_desktop, macos_desktop, linux_desktop, windows_launcher, windows_launcher_no_python, windows_easy_bootstrap, portable_download_benchmark, secret-scan, private-data-guard]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -1017,6 +1042,7 @@ jobs:
           PORTABLE_EASY_RESULT: ${{ needs.portable_easy_bootstrap.result }}
           PLATFORM_RESULT: ${{ needs.platform-smoke.result }}
           MACOS_TREE_DIGEST_RESULT: ${{ needs.macos_tree_digest.result }}
+          MACOS_FOLLOWUPS_RESULT: ${{ needs.macos_followups.result }}
           WINDOWS_TREE_DIGEST_RESULT: ${{ needs.windows_tree_digest.result }}
           WINDOWS_PROCESS_TIMES_RESULT: ${{ needs.windows_process_times.result }}
           WINDOWS_DESKTOP_RESULT: ${{ needs.windows_desktop.result }}
@@ -1031,7 +1057,7 @@ jobs:
           SECRET_SCAN_RESULT: ${{ needs.secret-scan.result }}
           PRIVATE_DATA_GUARD_RESULT: ${{ needs.private-data-guard.result }}
         run: |
-          if [ "$TEST_RESULT" = "success" ] && [ "$WINDOWS_TEST_RESULT" = "success" ] && [ "$CONTROL_BROWSER_RESULT" = "success" ] && [ "$RV_HUB_RESULT" = "success" ] && [ "$PACKAGE_RESULT" = "success" ] && [ "$PORTABLE_EASY_RESULT" = "success" ] && [ "$PLATFORM_RESULT" = "success" ] && [ "$MACOS_TREE_DIGEST_RESULT" = "success" ] && [ "$WINDOWS_TREE_DIGEST_RESULT" = "success" ] && [ "$WINDOWS_PROCESS_TIMES_RESULT" = "success" ] && [ "$WINDOWS_DESKTOP_RESULT" = "success" ] && [ "$MACOS_DESKTOP_RESULT" = "success" ] && [ "$LINUX_DESKTOP_RESULT" = "success" ] && [ "$WINDOWS_LAUNCHER_RESULT" = "success" ] && [ "$WINDOWS_NO_PYTHON_RESULT" = "success" ] && [ "$WINDOWS_RUNTIME_ARCHIVE_RESULT" = "success" ] && [ "$WINDOWS_EASY_RESULT" = "success" ] && [ "$PORTABLE_DOWNLOAD_BENCHMARK_RESULT" = "success" ] && [ "$SECRET_SCAN_RESULT" = "success" ] && [ "$PRIVATE_DATA_GUARD_RESULT" = "success" ]; then
+          if [ "$TEST_RESULT" = "success" ] && [ "$WINDOWS_TEST_RESULT" = "success" ] && [ "$CONTROL_BROWSER_RESULT" = "success" ] && [ "$RV_HUB_RESULT" = "success" ] && [ "$PACKAGE_RESULT" = "success" ] && [ "$PORTABLE_EASY_RESULT" = "success" ] && [ "$PLATFORM_RESULT" = "success" ] && [ "$MACOS_TREE_DIGEST_RESULT" = "success" ] && [ "$MACOS_FOLLOWUPS_RESULT" = "success" ] && [ "$WINDOWS_TREE_DIGEST_RESULT" = "success" ] && [ "$WINDOWS_PROCESS_TIMES_RESULT" = "success" ] && [ "$WINDOWS_DESKTOP_RESULT" = "success" ] && [ "$MACOS_DESKTOP_RESULT" = "success" ] && [ "$LINUX_DESKTOP_RESULT" = "success" ] && [ "$WINDOWS_LAUNCHER_RESULT" = "success" ] && [ "$WINDOWS_NO_PYTHON_RESULT" = "success" ] && [ "$WINDOWS_RUNTIME_ARCHIVE_RESULT" = "success" ] && [ "$WINDOWS_EASY_RESULT" = "success" ] && [ "$PORTABLE_DOWNLOAD_BENCHMARK_RESULT" = "success" ] && [ "$SECRET_SCAN_RESULT" = "success" ] && [ "$PRIVATE_DATA_GUARD_RESULT" = "success" ]; then
             result=passing
           else
             result=failing

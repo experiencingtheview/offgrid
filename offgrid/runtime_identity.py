@@ -738,6 +738,13 @@ def inspect_runtime(directory: Path, kind: str, *, full: bool = True) -> Runtime
 
 def find_app_root(workspace: Optional[Path] = None) -> Optional[Path]:
     """Find a directory containing either private runtime."""
+    override = os.environ.get("OFFGRID_APP_ROOT", "").strip()
+    if override:
+        try:
+            resolved = Path(override).expanduser().resolve()
+        except (OSError, RuntimeError):
+            return None
+        return resolved if resolved.is_dir() else None
     candidates: List[Path] = []
     if workspace is not None:
         candidates.append(Path(workspace))

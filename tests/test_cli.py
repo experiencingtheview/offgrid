@@ -59,6 +59,7 @@ class CliTests(unittest.TestCase):
         env.pop("PYTHONIOENCODING", None)
         env["PYTHONPATH"] = str(REPO_ROOT)
         env["NO_COLOR"] = "1"
+        env.setdefault("OFFGRID_APP_ROOT", str(self.root))
         if env_extra:
             env.update(env_extra)
         run_kwargs = {

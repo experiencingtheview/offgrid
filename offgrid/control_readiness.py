@@ -9,6 +9,7 @@ from __future__ import annotations
 import math
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional
 
 from .control_privacy import mask_private_text
@@ -456,6 +457,75 @@ def _power_check(app: Any) -> Dict[str, Any]:
     )
 
 
+def _update_health_check(app: Any, runtime: Optional[Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
+    runtime_service = getattr(app, "runtime", None)
+    root = (
+        getattr(runtime_service, "app_root", None)
+        if runtime_service is not None
+        else None
+    )
+    if not root:
+        root = getattr(app, "root", None) or getattr(app, "workspace_root", None)
+    if not root:
+        return None
+    root_path = Path(root)
+    has_layout = (root_path / "runtime").is_dir() or (
+        root_path / "install-manifest.json"
+    ).is_file()
+    if not has_layout:
+        return _check(
+            "runtime_update",
+            "Runtime update health",
+            "pass",
+            "No private runtime folder was found for this app; there is no runtime swap to recover.",
+        )
+    try:
+        from . import runtime_update
+
+        report = runtime_update.runtime_status(root=root_path)
+    except Exception as exc:  # noqa: BLE001 - keep the report honest and read-only
+        return _check(
+            "runtime_update",
+            "Runtime update health",
+            "warn",
+            f"Runtime update status could not be read: {exc}",
+            "Run offgrid runtime status to inspect the private runtime.",
+        )
+    if not isinstance(report, Mapping):
+        return _check(
+            "runtime_update",
+            "Runtime update health",
+            "warn",
+            "Runtime update status has an unexpected format.",
+            "Run offgrid runtime status to inspect the private runtime.",
+        )
+    health = runtime_update.runtime_health(report)
+    if health.get("status") == "fail":
+        problems = [str(item) for item in (health.get("problems") or [])]
+        return _check(
+            "runtime_update",
+            "Runtime update health",
+            "fail",
+            "; ".join(problems).capitalize() + ".",
+            "Run offgrid runtime status, recover the pending swap, or roll back the runtime before updating.",
+        )
+    if health.get("status") == "warn":
+        warnings = [str(item) for item in (health.get("warnings") or [])]
+        return _check(
+            "runtime_update",
+            "Runtime update health",
+            "warn",
+            "; ".join(warnings).capitalize() + ".",
+            "Inspect offgrid runtime status and remove or reinstall the affected runtime when convenient.",
+        )
+    return _check(
+        "runtime_update",
+        "Runtime update health",
+        "pass",
+        "No pending runtime swap, unresolved install transaction, or failed runtime copy was found.",
+    )
+
+
 def build_readiness_report(
     app: Any, *, clock: Optional[Callable[[], float]] = None
 ) -> Dict[str, Any]:
@@ -526,6 +596,9 @@ def build_readiness_report(
     checks.append(_backup_check(app, now))
     checks.append(_security_check(app))
     checks.append(_power_check(app))
+    update_check = _update_health_check(app, runtime)
+    if update_check is not None:
+        checks.append(update_check)
 
     counts = {"pass": 0, "warn": 0, "fail": 0}
     for item in checks:

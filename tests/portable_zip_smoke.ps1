@@ -38,6 +38,7 @@ if ($TopLevel[0].Name -notlike "offgrid-*") {
 $Required = @(
     "README-FIRST.txt",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE",
     "pyproject.toml",
     "OffGrid.bat",
@@ -54,6 +55,9 @@ $Required = @(
     "scripts\termux_battery.py",
     "scripts\termux_charge.py",
     "docs\TERMUX_HUB.md",
+    "docs\RUNTIME_UPDATE.md",
+    "docs\CODING_BENCHMARK.md",
+    "docs\WHATS_NEW.md",
     "scripts\windows_diagnostics.bat",
     "scripts\windows_diagnostics.ps1",
     "scripts\windows_fleet_peer.vbs",

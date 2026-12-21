@@ -3335,7 +3335,14 @@ def _reusable_runtime(path: Path, entry: Mapping[str, Any]) -> bool:
                 return False
         fingerprint = str(entry.get("fingerprint") or "")
         if fingerprint:
-            target = path.joinpath(*PurePosixPath(fingerprint).parts)
+            fingerprint_rel = PurePosixPath(fingerprint)
+            runtime_rel = PurePosixPath(str(entry.get("path") or ""))
+            if runtime_rel.parts:
+                try:
+                    fingerprint_rel = fingerprint_rel.relative_to(runtime_rel)
+                except ValueError:
+                    fingerprint_rel = PurePosixPath(fingerprint_rel.name)
+            target = path.joinpath(*fingerprint_rel.parts)
             if target.is_symlink() or not target.is_file():
                 return False
             if install_manifest.sha256_file(target) != str(

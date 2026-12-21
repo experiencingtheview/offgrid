@@ -10,7 +10,7 @@
  * CONTROL_BROWSER_CHECK_OK on success.  No third-party packages are needed.
  */
 
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -21,6 +21,26 @@ const REPO_ROOT = resolve(SCRIPT_DIR, "..");
 const FIXTURE = join(SCRIPT_DIR, "control_browser_fixture.py");
 
 const sleep = (ms) => new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
+
+const runCommand = (command, args, timeout = 30000) =>
+  new Promise((resolveCommand, rejectCommand) => {
+    execFile(
+      command,
+      args,
+      { cwd: REPO_ROOT, timeout, windowsHide: true },
+      (error, stdout, stderr) => {
+        if (error) {
+          rejectCommand(
+            new Error(
+              String(stderr || stdout || error.message || error).trim().slice(-1200)
+            )
+          );
+          return;
+        }
+        resolveCommand({ stdout: String(stdout || ""), stderr: String(stderr || "") });
+      }
+    );
+  });
 
 function fail(message, code = 1) {
   console.error("CONTROL_BROWSER_CHECK_FAIL: " + message);
@@ -808,7 +828,7 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
     timeoutMs
   );
 
-  // Backup reminder saves, runs, and lists one scheduled backup.
+  // Backup reminder saves with a restore drill, runs, drills and lists one scheduled backup.
   const scheduledFolder = String(workspaceRoot || ".").replace(/\\/g, "/") + "/browser-scheduled";
   await evaluate(
     cdp,
@@ -817,14 +837,15 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
       document.getElementById('backup-schedule-folder').value = ${JSON.stringify(scheduledFolder)};
       document.getElementById('backup-schedule-interval').value = '7';
       document.getElementById('backup-schedule-keep').value = '2';
+      document.getElementById('backup-schedule-drill').checked = true;
       document.getElementById('backup-schedule-save').click();
       return true;
     })()`
   );
   await waitFor(
     cdp,
-    "Boolean(/Backup reminder saved/i.test(document.getElementById('backup-schedule-note').textContent || ''))",
-    "the backup reminder save",
+    "Boolean(/Backup reminder saved/i.test(document.getElementById('backup-schedule-note').textContent || '') && document.getElementById('backup-schedule-drill').checked === true)",
+    "the backup reminder save with restore drill",
     timeoutMs
   );
   await evaluate(
@@ -837,8 +858,55 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
   );
   await waitFor(
     cdp,
-    "Boolean(/Backup created and verified/i.test(document.getElementById('backup-schedule-note').textContent || '') && /Checked \\d+ file/i.test(document.getElementById('backup-schedule-note').textContent || '') && document.querySelectorAll('#backup-schedule-list .list-item').length > 0)",
-    "the scheduled backup result",
+    "Boolean(/Backup created and verified/i.test(document.getElementById('backup-schedule-note').textContent || '') && /Checked \\d+ file/i.test(document.getElementById('backup-schedule-note').textContent || '') && /Restore drill passed/i.test(document.getElementById('backup-schedule-note').textContent || '') && /Last restore drill: passed/i.test(document.getElementById('backup-schedule-line').textContent || '') && document.querySelectorAll('#backup-schedule-list .list-item').length > 0)",
+    "the scheduled backup and restore drill result",
+    timeoutMs
+  );
+
+  // Field pack preview shows the signature trust fields for a real local pack.
+  const browserPython = process.env.PYTHON || (process.platform === "win32" ? "python" : "python3");
+  const packScript = [
+    "import sys",
+    "from pathlib import Path",
+    "from offgrid.field_pack import build_pack",
+    "root = Path(sys.argv[1])",
+    "src = root / 'pack-src'",
+    "src.mkdir(exist_ok=True)",
+    "ws = root / 'pack-ws'",
+    "lib = ws / 'offgrid-library' / 'notes'",
+    "lib.mkdir(parents=True, exist_ok=True)",
+    "(lib / 'note.md').write_text('# Note\\nlocal text\\n', encoding='utf-8')",
+    "build_pack(src, root / 'browser-field-pack.zip', workspace=ws, version='browser-check', platform='any', include_runtime=False, models=[], library_files=['notes/note.md'], include_readme=True)",
+  ].join("\n");
+  await runCommand(browserPython, ["-c", packScript, String(workspaceRoot)], 60000);
+  const browserPackPath = join(workspaceRoot, "browser-field-pack.zip");
+  await evaluate(
+    cdp,
+    `(() => {
+      const form = document.getElementById('field-pack-form');
+      const panel = form && form.closest('details');
+      if (panel) panel.open = true;
+      document.getElementById('field-pack-path').value = ${JSON.stringify(browserPackPath)};
+      document.getElementById('field-pack-preview-btn').click();
+      return true;
+    })()`
+  );
+  await waitFor(
+    cdp,
+    "Boolean((document.getElementById('field-pack-preview-result').textContent || '').includes('Pack verified') && (document.getElementById('field-pack-preview-result').textContent || '').includes('Signature: unsigned'))",
+    "the field pack trust display",
+    timeoutMs
+  );
+
+  // What changed reads the local changelog through the page button.
+  await evaluate(
+    cdp,
+    "(() => { const button = document.getElementById('whats-new-run'); if (!button) return false; button.click(); return true; })()"
+  );
+  await waitFor(
+    cdp,
+    "Boolean(document.getElementById('whats-new-output') && !document.getElementById('whats-new-output').hidden && (document.getElementById('whats-new-output').textContent || '').trim().length > 20 && /Loaded from local CHANGELOG.md/i.test(document.getElementById('whats-new-note').textContent || ''))",
+    "the What changed view",
     timeoutMs
   );
 
@@ -1169,6 +1237,10 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
   // fixture local model returns a bounded manual plan.
   const securityNotePath = join(workspaceRoot, "browser-security-note.txt");
   writeFileSync(securityNotePath, 'api_key = "browserchecksecret123"\n', "utf8");
+  const studioKeyPath = join(workspaceRoot, ".offgrid", "studio-key");
+  const oldStudioKey = "browser-check-studio-old-key-0123456789abcdef";
+  mkdirSync(dirname(studioKeyPath), { recursive: true });
+  writeFileSync(studioKeyPath, oldStudioKey + "\n", { encoding: "utf8", mode: 0o600 });
   await openView("security", "the Security view to open for the AI fix check");
   await evaluate(
     cdp,
@@ -1180,6 +1252,27 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
     "the workspace secret redaction action",
     timeoutMs
   );
+  // Rotate the local Studio access key with the explicit guided button.
+  await waitFor(
+    cdp,
+    "Boolean(Array.from(document.querySelectorAll('#security-actions button')).some((item) => (item.textContent || '').trim() === 'Rotate Studio key'))",
+    "the Studio key rotation action",
+    timeoutMs
+  );
+  await evaluate(
+    cdp,
+    "(() => { window.confirm = () => true; const button = Array.from(document.querySelectorAll('#security-actions button')).find((item) => (item.textContent || '').trim() === 'Rotate Studio key'); if (button) button.click(); return Boolean(button); })()"
+  );
+  await waitFor(
+    cdp,
+    "Boolean(/rotate_studio_access_key/i.test(document.getElementById('security-undos').textContent || ''))",
+    "the Studio key rotation undo entry",
+    timeoutMs
+  );
+  const rotatedStudioKey = readFileSync(studioKeyPath, "utf8").trim();
+  if (!rotatedStudioKey || rotatedStudioKey === oldStudioKey) {
+    throw new Error("the Studio key rotation button did not replace the local Studio access key");
+  }
   await waitFor(
     cdp,
     "Boolean(document.getElementById('security-ai-fix') && !document.getElementById('security-ai-fix').hidden && !document.getElementById('security-ai-fix').disabled && !document.getElementById('security-ai-fix-box').hidden)",

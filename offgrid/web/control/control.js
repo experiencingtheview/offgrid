@@ -1978,6 +1978,16 @@
     if (info.library_files !== undefined) lines.push("Library files: " + String(info.library_files));
     if (Array.isArray(info.models) && info.models.length) lines.push("Models: " + info.models.join(", "));
     if (Array.isArray(info.library) && info.library.length) lines.push("Library: " + info.library.slice(0, 8).join(", "));
+    const signatureStatus = String(info.signature_status || "").trim();
+    if (signatureStatus) {
+      let signatureLine = "Signature: " + signatureStatus;
+      if (info.signature_key_id) signatureLine += " · key " + String(info.signature_key_id);
+      if (info.signature_required) signatureLine += " · required";
+      if (info.signature_trusted) signatureLine += " · trusted";
+      lines.push(signatureLine);
+    }
+    if (info.signature_error) lines.push("Signature detail: " + String(info.signature_error));
+    if (Array.isArray(info.previous_generations) && info.previous_generations.length) lines.push("Previous generations: " + String(info.previous_generations.length));
     if (info.files_written !== undefined) lines.push("Files written: " + String(info.files_written) + (info.bytes_written !== undefined ? " · " + String(info.bytes_written) + " bytes" : ""));
     if (info.backup_dir) lines.push("Backup folder: " + String(info.backup_dir));
     if (info.fit_card_cleared) lines.push("Old model proof card cleared.");
@@ -2537,6 +2547,11 @@
     state.backupSchedule = info;
     let scheduleLine = String(info.message || "Backup reminders are off.");
     if (info.verification_warning) scheduleLine += " " + String(info.verification_warning);
+    if (info.last_drill_at) {
+      scheduleLine += " Last restore drill: " + (info.last_drill_ok === true ? "passed" : "failed") + " (" + formatTime(info.last_drill_at) + (info.last_drill_name ? " · " + String(info.last_drill_name) : "") + ").";
+    } else if (info.drill) {
+      scheduleLine += " A restore drill runs after each scheduled backup.";
+    }
     setText("backup-schedule-line", scheduleLine);
     const enabled = byId("backup-schedule-enabled");
     if (enabled) enabled.checked = Boolean(info.enabled);
@@ -2546,6 +2561,8 @@
     if (interval) interval.value = String(info.interval_days || 7);
     const keep = byId("backup-schedule-keep");
     if (keep) keep.value = String(info.keep_last || 3);
+    const drill = byId("backup-schedule-drill");
+    if (drill) drill.checked = Boolean(info.drill);
     const box = byId("backup-schedule-list");
     if (box) {
       clearNode(box);
@@ -2600,7 +2617,8 @@
       enabled: Boolean(byId("backup-schedule-enabled") && byId("backup-schedule-enabled").checked),
       folder: String((byId("backup-schedule-folder") && byId("backup-schedule-folder").value) || "").trim(),
       interval_days: Math.round(Number(byId("backup-schedule-interval") ? byId("backup-schedule-interval").value : 0)),
-      keep_last: Math.round(Number(byId("backup-schedule-keep") ? byId("backup-schedule-keep").value : 0))
+      keep_last: Math.round(Number(byId("backup-schedule-keep") ? byId("backup-schedule-keep").value : 0)),
+      drill: Boolean(byId("backup-schedule-drill") && byId("backup-schedule-drill").checked)
     };
     setBusy(button, true, "Saving…", "Save reminder");
     try {
@@ -2639,6 +2657,8 @@
         note += " Checked " + verifiedFiles + " file(s).";
       }
       if (removed.length) note += " Removed " + removed.length + " older backup(s).";
+      const drill = data && data.drill && typeof data.drill === "object" ? data.drill : null;
+      if (drill) note += drill.ok === true ? " Restore drill passed." : " Restore drill failed.";
       setText("backup-schedule-note", note);
       if (field) field.value = "";
       toast("Scheduled backup finished.");
@@ -2735,6 +2755,33 @@
     }
   };
 
+  const loadWhatsNew = async () => {
+    setError("whats-new-error", "");
+    setText("whats-new-note", "Loading recent changes…");
+    const button = byId("whats-new-run");
+    const output = byId("whats-new-output");
+    if (output) output.hidden = true;
+    setBusy(button, true, "Loading…", "Show recent changes");
+    try {
+      const data = await request("/api/whats-new", { timeout: 30000 });
+      if (data && data.ok) {
+        if (output) {
+          output.textContent = String(data.text || "");
+          output.hidden = !output.textContent;
+        }
+        setText("whats-new-note", "Loaded from local CHANGELOG.md.");
+      } else {
+        setText("whats-new-note", "");
+        setError("whats-new-error", String((data && data.error) || "The changelog could not be read."));
+      }
+    } catch (error) {
+      setText("whats-new-note", "");
+      setError("whats-new-error", friendlyApiError(error, "The changelog could not be read."));
+    } finally {
+      setBusy(button, false, "Loading…", "Show recent changes");
+    }
+  };
+
   const bindSystem = () => {
     const form = byId("system-form");
     if (form) form.addEventListener("submit", async (event) => {
@@ -2771,6 +2818,8 @@
     if (reopen) reopen.addEventListener("click", () => openOnboarding(true));
     const readiness = byId("system-readiness-run");
     if (readiness) readiness.addEventListener("click", runReadinessCheck);
+    const whatsNewRun = byId("whats-new-run");
+    if (whatsNewRun) whatsNewRun.addEventListener("click", loadWhatsNew);
     const privacyRefresh = byId("privacy-refresh");
     if (privacyRefresh) privacyRefresh.addEventListener("click", loadPrivacyReport);
     const privacyCopy = byId("privacy-copy-report");

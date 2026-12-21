@@ -14,7 +14,8 @@ keys).  Installation keeps ``.offgrid`` and other user state untouched, backs
 up replaced runtime, model, and library files, and puts the old version back
 when any step fails.  Updating an existing pack rebuilds only the requested
 parts, reuses unchanged files, and leaves the old pack unchanged on failure.
-Updates keep one previous generation for :func:`rollback_pack`.
+Updates keep one previous generation for :func:`rollback_pack` by default and
+can keep a bounded history of older generations.
 
 Nothing in this module uses the network, executes a packed file, or accepts
 secret-looking files.
@@ -62,6 +63,8 @@ KINDS = ("runtime", "model", "library", "document")
 MAX_MANIFEST_BYTES = 4 * 1024 * 1024
 MAX_FILES = 10000
 BACKUP_KEEP = 3
+MAX_PREVIOUS_GENERATIONS = 5
+SIGNATURE_STATUSES = ("unsigned", "trusted", "untrusted", "invalid", "unknown")
 HASH_RE = re.compile(r"^[0-9a-f]{64}$")
 SIGNATURE_RE = re.compile(r"^[0-9a-f]{128}$")
 KEY_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -154,7 +157,13 @@ class PackUpdateResult:
     bytes_reused: int = 0
     signed: bool = False
     signature_key_id: str = ""
+    signature_verified: bool = False
+    signature_status: str = "unsigned"
+    signature_trusted: bool = False
+    signature_required: bool = False
+    signature_error: str = ""
     previous: str = ""
+    previous_generations: Tuple[str, ...] = ()
 
     def as_dict(self) -> Dict[str, Any]:
         return {
@@ -176,7 +185,13 @@ class PackUpdateResult:
             "runtime_version": self.manifest["runtime_version"],
             "signed": self.signed,
             "signature_key_id": self.signature_key_id,
+            "signature_verified": self.signature_verified,
+            "signature_status": self.signature_status,
+            "signature_trusted": self.signature_trusted,
+            "signature_required": self.signature_required,
+            "signature_error": self.signature_error,
             "previous": self.previous,
+            "previous_generations": list(self.previous_generations),
         }
 
 
@@ -191,6 +206,9 @@ class PackReport:
     signed: bool = False
     signature_key_id: str = ""
     signature_verified: bool = False
+    signature_status: str = "unsigned"
+    signature_trusted: bool = False
+    signature_required: bool = False
     signature_error: str = ""
 
     def as_dict(self) -> Dict[str, Any]:
@@ -203,6 +221,9 @@ class PackReport:
             "signed": self.signed,
             "signature_key_id": self.signature_key_id,
             "signature_verified": self.signature_verified,
+            "signature_status": self.signature_status,
+            "signature_trusted": self.signature_trusted,
+            "signature_required": self.signature_required,
             "signature_error": self.signature_error,
         }
 
@@ -219,6 +240,12 @@ class PackRollbackResult:
     signed: bool = False
     signature_key_id: str = ""
     signature_verified: bool = False
+    signature_status: str = "unsigned"
+    signature_trusted: bool = False
+    signature_required: bool = False
+    signature_error: str = ""
+    generation: int = 1
+    previous_generations: Tuple[str, ...] = ()
 
     @property
     def version(self) -> str:
@@ -241,6 +268,12 @@ class PackRollbackResult:
             "signed": self.signed,
             "signature_key_id": self.signature_key_id,
             "signature_verified": self.signature_verified,
+            "signature_status": self.signature_status,
+            "signature_trusted": self.signature_trusted,
+            "signature_required": self.signature_required,
+            "signature_error": self.signature_error,
+            "generation": self.generation,
+            "previous_generations": list(self.previous_generations),
         }
 
 
@@ -258,6 +291,13 @@ class InstallReport:
     bytes_written: int = 0
     backup_dir: str = ""
     receipt: str = ""
+    signed: bool = False
+    signature_key_id: str = ""
+    signature_verified: bool = False
+    signature_status: str = "unsigned"
+    signature_trusted: bool = False
+    signature_required: bool = False
+    signature_error: str = ""
 
     def as_dict(self) -> Dict[str, Any]:
         return {
@@ -273,6 +313,37 @@ class InstallReport:
             "bytes_written": self.bytes_written,
             "backup_dir": self.backup_dir,
             "receipt": self.receipt,
+            "signed": self.signed,
+            "signature_key_id": self.signature_key_id,
+            "signature_verified": self.signature_verified,
+            "signature_status": self.signature_status,
+            "signature_trusted": self.signature_trusted,
+            "signature_required": self.signature_required,
+            "signature_error": self.signature_error,
+        }
+
+
+@dataclass(frozen=True)
+class SigningKeyResult:
+    """Public details of a newly generated field-pack signing key."""
+
+    path: Path
+    key_id: str
+    public_key: str
+    created: bool = True
+
+    @property
+    def trusted_key(self) -> str:
+        return f"{self.key_id}={self.public_key}"
+
+    def as_dict(self) -> Dict[str, Any]:
+        return {
+            "path": str(self.path),
+            "algorithm": SIGNATURE_ALGORITHM,
+            "key_id": self.key_id,
+            "public_key": self.public_key,
+            "trusted_key": self.trusted_key,
+            "created": self.created,
         }
 
 
@@ -693,6 +764,107 @@ def key_id_for_signing_key(signing_key: Any) -> str:
     return key_id
 
 
+def signing_key_info(signing_key: Any) -> Dict[str, str]:
+    """Return the public key details for a seed or key file, never the seed."""
+    key_id, public_hex = _key_material(_signing_seed(signing_key))
+    return {
+        "algorithm": SIGNATURE_ALGORITHM,
+        "key_id": key_id,
+        "public_key": public_hex,
+        "trusted_key": f"{key_id}={public_hex}",
+    }
+
+
+def generate_signing_key(path: Path, *, force: bool = False) -> SigningKeyResult:
+    """Generate a new Ed25519 field-pack signing key file.
+
+    The file holds exactly 64 lowercase hexadecimal characters (the 32-byte
+    seed) and is written atomically with owner-only permissions where the
+    system supports them.  An existing file is refused unless ``force=True``.
+    The returned result never contains the private seed.
+    """
+    target = Path(path).expanduser()
+    if is_link_like(target):
+        raise FieldPackError(
+            f"signing key path must not be a symbolic link: {target}"
+        )
+    if target.exists() and target.is_dir():
+        raise FieldPackError(f"signing key path is a folder: {target}")
+    if target.exists() and not force:
+        raise FieldPackError(
+            f"signing key already exists: {target}; pass force=True to replace it"
+        )
+    parent = target.parent
+    if is_link_like(parent):
+        raise FieldPackError(
+            f"signing key folder must not be a symbolic link: {parent}"
+        )
+    if parent.exists() and not parent.is_dir():
+        raise FieldPackError(f"signing key folder is not a folder: {parent}")
+    if not parent.exists():
+        try:
+            ensure_private_dir(parent)
+        except OSError as exc:
+            raise FieldPackError(
+                f"could not create the signing key folder: {exc}"
+            ) from None
+    seed = os.urandom(32)
+    key_id, public_hex = _key_material(seed)
+    data = (seed.hex() + "\n").encode("ascii")
+    temporary = ""
+    descriptor = -1
+    try:
+        descriptor, temporary = tempfile.mkstemp(
+            prefix=f".{target.name}.", suffix=".tmp", dir=str(parent)
+        )
+        with os.fdopen(descriptor, "wb") as handle:
+            descriptor = -1
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        harden_file(Path(temporary), 0o600)
+        try:
+            os.chmod(temporary, 0o600)
+        except OSError:
+            pass
+        if not force and (target.exists() or is_link_like(target)):
+            raise FieldPackError(
+                f"signing key already exists: {target}; pass force=True to replace it"
+            )
+        if is_link_like(target):
+            raise FieldPackError(
+                f"signing key path must not be a symbolic link: {target}"
+            )
+        os.replace(temporary, target)
+        temporary = ""
+        harden_file(target, 0o600)
+        if os.name == "nt":
+            try:
+                from .private import tighten_windows_acl
+
+                tighten_windows_acl(target)
+            except Exception:  # noqa: BLE001 - best effort on unsupported systems
+                pass
+    except FieldPackError:
+        raise
+    except OSError as exc:
+        raise FieldPackError(f"could not write signing key {target}: {exc}") from None
+    finally:
+        if descriptor >= 0:
+            try:
+                os.close(descriptor)
+            except OSError:
+                pass
+        if temporary:
+            try:
+                Path(temporary).unlink()
+            except OSError:
+                pass
+    return SigningKeyResult(
+        path=target, key_id=key_id, public_key=public_hex, created=True
+    )
+
+
 def _signature_bytes(seed: bytes, manifest_data: bytes) -> bytes:
     key_id, _public_hex = _key_material(seed)
     try:
@@ -762,6 +934,7 @@ def _evaluate_signature(
         "signed": False,
         "key_id": "",
         "verified": False,
+        "signature_status": "unsigned",
         "error": "",
         "manifest_sha256": hashlib.sha256(manifest_data).hexdigest(),
     }
@@ -792,9 +965,57 @@ def _evaluate_signature(
                 "field-pack signature mismatch; the manifest or signature was modified"
             )
         status["verified"] = True
+        status["signature_status"] = "trusted"
     except FieldPackError as exc:
-        status["error"] = str(exc)
+        message = str(exc)
+        status["error"] = message
+        status["signature_status"] = (
+            "untrusted" if "not trusted" in message else "invalid"
+        )
     return status
+
+
+def _signature_status_fields(
+    status: Mapping[str, Any], *, required: bool = False
+) -> Dict[str, Any]:
+    """Build the shared JSON-ready signature trust fields for a report."""
+    signed = bool(status.get("signed"))
+    verified = bool(status.get("verified"))
+    error = str(status.get("error") or "")
+    signature_status = str(status.get("signature_status") or "").strip()
+    if signature_status not in SIGNATURE_STATUSES:
+        if verified and signed:
+            signature_status = "trusted"
+        elif error:
+            signature_status = "untrusted" if "not trusted" in error else "invalid"
+        elif signed:
+            signature_status = "invalid"
+        else:
+            signature_status = "unsigned"
+    return {
+        "signed": signed,
+        "signature_key_id": str(status.get("key_id") or ""),
+        "signature_verified": verified,
+        "signature_status": signature_status,
+        "signature_trusted": bool(signed and verified and signature_status == "trusted"),
+        "signature_required": bool(required),
+        "signature_error": error,
+    }
+
+
+def _report_signature_fields(
+    report: PackReport, *, required: bool = False
+) -> Dict[str, Any]:
+    return _signature_status_fields(
+        {
+            "signed": report.signed,
+            "key_id": report.signature_key_id,
+            "verified": report.signature_verified,
+            "signature_status": report.signature_status,
+            "error": report.signature_error,
+        },
+        required=required,
+    )
 
 
 def _check_signature_status(
@@ -1578,7 +1799,10 @@ def _pack_report(
     pack_path: Path,
     manifest: Mapping[str, Any],
     status: Mapping[str, Any],
+    *,
+    require_signature: bool = False,
 ) -> PackReport:
+    fields = _signature_status_fields(status, required=require_signature)
     return PackReport(
         path=pack_path,
         manifest=dict(manifest),
@@ -1586,10 +1810,13 @@ def _pack_report(
         bytes=manifest["totals"]["bytes"],
         platform=manifest["platform"],
         version=manifest["version"],
-        signed=bool(status.get("signed")),
-        signature_key_id=str(status.get("key_id") or ""),
-        signature_verified=bool(status.get("verified")),
-        signature_error=str(status.get("error") or ""),
+        signed=fields["signed"],
+        signature_key_id=fields["signature_key_id"],
+        signature_verified=fields["signature_verified"],
+        signature_status=fields["signature_status"],
+        signature_trusted=fields["signature_trusted"],
+        signature_required=fields["signature_required"],
+        signature_error=fields["signature_error"],
     )
 
 
@@ -1661,7 +1888,9 @@ def _verify_zip(
             raise FieldPackError(
                 f"this pack is for {manifest['platform']}, not {platform}"
             )
-        return _pack_report(pack_path, manifest, status)
+        return _pack_report(
+            pack_path, manifest, status, require_signature=require_signature
+        )
 
 
 def _verify_directory(
@@ -1744,7 +1973,9 @@ def _verify_directory(
             raise FieldPackError(f"SHA-256 mismatch: {relative}")
     if platform is not None and manifest["platform"] not in ("any", platform):
         raise FieldPackError(f"this pack is for {manifest['platform']}, not {platform}")
-    return _pack_report(pack_path, manifest, status)
+    return _pack_report(
+        pack_path, manifest, status, require_signature=require_signature
+    )
 
 
 def verify_pack(
@@ -1864,10 +2095,17 @@ def verify_pack_signature(
         _trusted_public_keys(trusted_keys)
     status = _evaluate_signature(data, signature_data, trusted_keys)
     _check_signature_status(status, require_signature=require_signature)
+    fields = _signature_status_fields(status, required=require_signature)
     return {
-        "signed": bool(status["signed"]),
-        "key_id": str(status["key_id"]),
-        "verified": bool(status["verified"]),
+        "signed": fields["signed"],
+        "key_id": fields["signature_key_id"],
+        "verified": fields["signature_verified"],
+        "signature_key_id": fields["signature_key_id"],
+        "signature_verified": fields["signature_verified"],
+        "signature_status": fields["signature_status"],
+        "signature_trusted": fields["signature_trusted"],
+        "signature_required": fields["signature_required"],
+        "signature_error": fields["signature_error"],
         "manifest_sha256": str(status["manifest_sha256"]),
         "version": manifest["version"],
         "platform": manifest["platform"],
@@ -1982,6 +2220,7 @@ def describe_pack(
             "signed": report.signed,
             "key_id": report.signature_key_id,
             "verified": report.signature_verified,
+            "signature_status": report.signature_status,
             "error": report.signature_error,
         }
     else:
@@ -1995,6 +2234,9 @@ def describe_pack(
         )
         if require_signature:
             _check_signature_status(status, require_signature=True)
+    signature_fields = _signature_status_fields(
+        status, required=require_signature
+    )
     files = manifest["files"]
     return {
         "path": str(Path(pack_path).expanduser()),
@@ -2012,10 +2254,17 @@ def describe_pack(
         "library_files": manifest["totals"]["library"],
         "has_runtime": manifest["totals"]["runtime"] > 0,
         "has_readme": any(entry["path"] == README_NAME for entry in files),
-        "signed": bool(status.get("signed")),
-        "signature_key_id": str(status.get("key_id") or ""),
-        "signature_verified": bool(status.get("verified")),
-        "signature_error": str(status.get("error") or ""),
+        "signed": signature_fields["signed"],
+        "signature_key_id": signature_fields["signature_key_id"],
+        "signature_verified": signature_fields["signature_verified"],
+        "signature_status": signature_fields["signature_status"],
+        "signature_trusted": signature_fields["signature_trusted"],
+        "signature_required": signature_fields["signature_required"],
+        "signature_error": signature_fields["signature_error"],
+        "previous_generations": [
+            str(path)
+            for path in _previous_generation_paths(Path(pack_path).expanduser())
+        ],
         "models": [entry["path"][len(MODELS_PREFIX):] for entry in files if entry["kind"] == "model"],
         "library": [entry["path"][len(LIBRARY_PREFIX):] for entry in files if entry["kind"] == "library"],
     }
@@ -2066,6 +2315,14 @@ def list_packs(
                     "valid": False,
                     "verified": False,
                     "error": str(exc),
+                    "signed": False,
+                    "signature_key_id": "",
+                    "signature_verified": False,
+                    "signature_status": "unknown",
+                    "signature_trusted": False,
+                    "signature_required": bool(require_signature),
+                    "signature_error": "",
+                    "previous_generations": [],
                 }
             )
     return results
@@ -2480,6 +2737,9 @@ def install_pack(
         require_signature=require_signature,
     )
     manifest = report.manifest
+    signature_fields = _report_signature_fields(
+        report, required=require_signature
+    )
     if not allow_platform_mismatch and manifest["platform"] not in ("any", platform_now):
         raise FieldPackError(
             f"this pack is for {manifest['platform']}, but this computer is {platform_now}. "
@@ -2533,6 +2793,13 @@ def install_pack(
                 int(entry["size"])
                 for entry in runtime_entries + model_entries + library_entries
             ),
+            signed=signature_fields["signed"],
+            signature_key_id=signature_fields["signature_key_id"],
+            signature_verified=signature_fields["signature_verified"],
+            signature_status=signature_fields["signature_status"],
+            signature_trusted=signature_fields["signature_trusted"],
+            signature_required=signature_fields["signature_required"],
+            signature_error=signature_fields["signature_error"],
         )
 
     default_backup = app_root.parent / f".{app_root.name}-field-pack-backups"
@@ -2675,6 +2942,12 @@ def install_pack(
                 "models": [entry["path"][len(MODELS_PREFIX):] for entry in model_entries],
                 "library": [entry["path"][len(LIBRARY_PREFIX):] for entry in library_entries],
                 "backup": backup_root.name if backup_root.exists() else "",
+                "signed": signature_fields["signed"],
+                "signature_key_id": signature_fields["signature_key_id"],
+                "signature_verified": signature_fields["signature_verified"],
+                "signature_status": signature_fields["signature_status"],
+                "signature_trusted": signature_fields["signature_trusted"],
+                "signature_required": signature_fields["signature_required"],
             }
             _atomic_write_bytes(
                 receipt_path,
@@ -2693,6 +2966,13 @@ def install_pack(
                 bytes_written=bytes_written,
                 backup_dir=str(backup_root) if backup_root.exists() else "",
                 receipt=str(receipt_path),
+                signed=signature_fields["signed"],
+                signature_key_id=signature_fields["signature_key_id"],
+                signature_verified=signature_fields["signature_verified"],
+                signature_status=signature_fields["signature_status"],
+                signature_trusted=signature_fields["signature_trusted"],
+                signature_required=signature_fields["signature_required"],
+                signature_error=signature_fields["signature_error"],
             )
             try:
                 _prune_backups(backup_root_dir)
@@ -2811,8 +3091,133 @@ def _update_backup_dir(pack_path: Path) -> Path:
 
 
 def _previous_path(pack_path: Path) -> Path:
-    """One retained previous generation (folder for folder packs, file for zips)."""
+    """The newest retained previous generation (folder or file)."""
     return pack_path.parent / f".{pack_path.name}.field-pack-previous"
+
+
+def _previous_generation_path(pack_path: Path, generation: int) -> Path:
+    """Return the path for one retained generation; 1 is the legacy slot."""
+    if generation == 1:
+        return _previous_path(pack_path)
+    if not 1 <= generation <= MAX_PREVIOUS_GENERATIONS:
+        raise FieldPackError(
+            "previous generation must be between 1 and "
+            f"{MAX_PREVIOUS_GENERATIONS}"
+        )
+    return pack_path.parent / f".{pack_path.name}.field-pack-previous-{generation}"
+
+
+def _path_present(path: Path) -> bool:
+    return path.exists() or is_link_like(path)
+
+
+def _previous_generation_paths(pack_path: Path) -> List[Path]:
+    """List retained generation paths in order, newest first."""
+    return [
+        _previous_generation_path(pack_path, generation)
+        for generation in range(1, MAX_PREVIOUS_GENERATIONS + 1)
+        if _path_present(_previous_generation_path(pack_path, generation))
+    ]
+
+
+def _normalize_previous_count(
+    keep_previous: Any, keep_previous_count: Optional[Any] = None
+) -> int:
+    """Accept the legacy bool or a bounded whole-number generation count."""
+    raw = keep_previous_count if keep_previous_count is not None else keep_previous
+    if isinstance(raw, bool):
+        count = 1 if raw else 0
+    elif isinstance(raw, int):
+        count = raw
+    else:
+        raise FieldPackError(
+            "keep_previous must be true, false, or a whole number of generations"
+        )
+    if count < 0 or count > MAX_PREVIOUS_GENERATIONS:
+        raise FieldPackError(
+            "keep_previous must be between 0 and "
+            f"{MAX_PREVIOUS_GENERATIONS} generations"
+        )
+    return count
+
+
+def _journal_keep_count(journal: Mapping[str, Any]) -> int:
+    raw = journal.get("keep_previous")
+    if raw is None or raw is False:
+        return 0
+    if raw is True:
+        return 1
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        return max(0, min(MAX_PREVIOUS_GENERATIONS, raw))
+    raise FieldPackError("the update journal has an invalid keep_previous value")
+
+
+def _compact_previous_slots(pack_path: Path) -> None:
+    """Close gaps left by an interrupted history rotation."""
+    for generation in range(1, MAX_PREVIOUS_GENERATIONS + 1):
+        target = _previous_generation_path(pack_path, generation)
+        if _path_present(target):
+            continue
+        for higher in range(generation + 1, MAX_PREVIOUS_GENERATIONS + 1):
+            source = _previous_generation_path(pack_path, higher)
+            if not _path_present(source):
+                continue
+            try:
+                os.replace(source, target)
+            except OSError as exc:
+                raise FieldPackError(
+                    f"could not repair previous pack history: {exc}"
+                ) from exc
+            break
+
+
+def _rotate_previous_slots(pack_path: Path, keep_count: int) -> None:
+    """Make room for a new previous generation and drop the overflow."""
+    if keep_count <= 0:
+        for generation in range(1, MAX_PREVIOUS_GENERATIONS + 1):
+            path = _previous_generation_path(pack_path, generation)
+            if _path_present(path):
+                _remove_path(path)
+        return
+    for generation in range(keep_count, MAX_PREVIOUS_GENERATIONS + 1):
+        path = _previous_generation_path(pack_path, generation)
+        if _path_present(path):
+            _remove_path(path)
+    for generation in range(keep_count - 1, 0, -1):
+        source = _previous_generation_path(pack_path, generation)
+        if not _path_present(source):
+            continue
+        destination = _previous_generation_path(pack_path, generation + 1)
+        if _path_present(destination):
+            _remove_path(destination)
+        try:
+            os.replace(source, destination)
+        except OSError as exc:
+            raise FieldPackError(
+                f"could not rotate previous pack generations: {exc}"
+            ) from exc
+
+
+def _consume_previous_generations(pack_path: Path, generation: int) -> None:
+    """Remove generations up to *generation* and renumber older ones."""
+    for slot in range(1, generation + 1):
+        path = _previous_generation_path(pack_path, slot)
+        if _path_present(path):
+            _remove_path(path)
+    for slot in range(generation + 1, MAX_PREVIOUS_GENERATIONS + 1):
+        source = _previous_generation_path(pack_path, slot)
+        if not _path_present(source):
+            continue
+        target_slot = slot - generation
+        target = _previous_generation_path(pack_path, target_slot)
+        if _path_present(target):
+            _remove_path(target)
+        try:
+            os.replace(source, target)
+        except OSError as exc:
+            raise FieldPackError(
+                f"could not renumber previous pack generations: {exc}"
+            ) from exc
 
 
 def _failed_path(pack_path: Path) -> Path:
@@ -2834,7 +3239,7 @@ def _update_journal_bytes(
     new_paths: Sequence[str],
     backup_paths: Sequence[str],
     *,
-    keep_previous: bool = False,
+    keep_previous: int = 0,
     old_signed: bool = False,
 ) -> bytes:
     payload = {
@@ -2843,7 +3248,7 @@ def _update_journal_bytes(
         "state": state,
         "new_paths": list(new_paths),
         "backup_paths": list(backup_paths),
-        "keep_previous": bool(keep_previous),
+        "keep_previous": int(keep_previous),
         "old_signed": bool(old_signed),
     }
     return (json.dumps(payload, ensure_ascii=True, indent=2, sort_keys=True) + "\n").encode(
@@ -2958,8 +3363,9 @@ def _recover_directory_update(pack_path: Path) -> None:
     state = journal.get("state")
     if state == "committed":
         try:
-            if journal.get("keep_previous") is True:
-                _promote_directory_backup(pack_path, backup)
+            keep_count = _journal_keep_count(journal)
+            if keep_count > 0:
+                _promote_directory_backup(pack_path, backup, keep_count)
             else:
                 _remove_committed_backup(backup)
         except OSError as exc:
@@ -2993,11 +3399,15 @@ def _recover_directory_update(pack_path: Path) -> None:
     _remove_path(backup)
 
 
-def _promote_directory_backup(pack_path: Path, backup: Path) -> None:
+def _promote_directory_backup(
+    pack_path: Path, backup: Path, keep_count: int = 1
+) -> None:
     previous = _previous_path(pack_path)
-    if previous.exists() or is_link_like(previous):
+    _compact_previous_slots(pack_path)
+    _rotate_previous_slots(pack_path, keep_count)
+    if _path_present(previous):
         _remove_path(previous)
-        if previous.exists() or is_link_like(previous):
+        if _path_present(previous):
             raise OSError(f"could not remove the old previous pack: {previous}")
     try:
         os.replace(backup, previous)
@@ -3010,8 +3420,9 @@ def _promote_directory_backup(pack_path: Path, backup: Path) -> None:
 def _finalize_committed_directory_backup(
     pack_path: Path, backup: Path, journal: Mapping[str, Any]
 ) -> None:
-    if journal.get("keep_previous") is True:
-        _promote_directory_backup(pack_path, backup)
+    keep_count = _journal_keep_count(journal)
+    if keep_count > 0:
+        _promote_directory_backup(pack_path, backup, keep_count)
     else:
         _remove_committed_backup(backup)
 
@@ -3027,7 +3438,7 @@ def _update_directory_pack(
     *,
     old_has_signature: bool = False,
     signature_bytes: Optional[bytes] = None,
-    keep_previous: bool = False,
+    keep_previous: int = 0,
     trusted_keys: Optional[Mapping[str, Any]] = None,
     require_signature: bool = False,
 ) -> None:
@@ -3036,8 +3447,8 @@ def _update_directory_pack(
     Files that stay the same are never touched, so this works on FAT/exFAT and
     other systems without hardlinks.  Replaced and removed files move into a
     private backup folder beside the pack.  A journal lets a later update roll
-    back if the process stops partway through.  When *keep_previous* is true,
-    the committed backup becomes the single retained previous generation.
+    back if the process stops partway through.  *keep_previous* is the number
+    of older generations to retain; the committed backup becomes generation 1.
     """
     backup = _update_backup_dir(pack_path)
     if backup.exists() or is_link_like(backup):
@@ -3142,12 +3553,13 @@ def _update_directory_pack(
         ) from exc
     try:
         _finalize_committed_directory_backup(
-            pack_path, backup, {"keep_previous": bool(keep_previous)}
+            pack_path, backup, {"keep_previous": int(keep_previous)}
         )
-        if not keep_previous:
-            previous = _previous_path(pack_path)
-            if previous.exists() or is_link_like(previous):
-                _remove_path(previous)
+        if int(keep_previous) <= 0:
+            for generation in range(1, MAX_PREVIOUS_GENERATIONS + 1):
+                previous = _previous_generation_path(pack_path, generation)
+                if _path_present(previous):
+                    _remove_path(previous)
     except OSError as exc:
         raise FieldPackError(
             "field pack update was committed, but the backup folder could not be "
@@ -3211,39 +3623,40 @@ def _recover_missing_pack_state(pack_path: Path) -> None:
             raise FieldPackError(
                 f"could not finish the interrupted rollback: {exc}"
             ) from None
-        _remove_path(previous)
+        _consume_previous_generations(pack_path, 1)
         return
-    if previous.is_file():
-        # A zip update or rollback stopped after moving the pack aside.
-        try:
-            os.replace(previous, pack_path)
-        except OSError as exc:
-            raise FieldPackError(
-                f"could not restore the pack after an interrupted update: {exc}"
-            ) from None
-        if zip_stage.exists() or is_link_like(zip_stage):
-            _clean_stale_stage(zip_stage, expect_dir=False)
-        return
-    if previous.is_dir():
-        if failed.is_dir() and not is_link_like(failed):
-            try:
-                os.replace(failed, pack_path)
-            except OSError as exc:
-                raise FieldPackError(
-                    f"could not restore the failed pack after an interrupted rollback: {exc}"
-                ) from None
-            return
-        raise FieldPackError(
-            "the field pack is missing and only a partial previous generation remains; "
-            f"restore the folder from {failed} or the previous backup {previous}"
-        )
     if failed.is_file() or failed.is_dir():
+        # An update or rollback stopped after moving the current pack aside.
+        # Restoring the failed copy first is safest: it is the exact previous
+        # current pack, and the retained generations stay untouched.
         try:
             os.replace(failed, pack_path)
         except OSError as exc:
             raise FieldPackError(
                 f"could not restore the pack after an interrupted rollback: {exc}"
             ) from None
+        if zip_stage.exists() or is_link_like(zip_stage):
+            _clean_stale_stage(zip_stage, expect_dir=False)
+        return
+    if previous.is_file():
+        # A zip update stopped after moving the pack to generation 1 and
+        # before activating the new stage.  Restore it and shift the older
+        # history back down to its earlier slots.
+        try:
+            os.replace(previous, pack_path)
+        except OSError as exc:
+            raise FieldPackError(
+                f"could not restore the pack after an interrupted update: {exc}"
+            ) from None
+        _compact_previous_slots(pack_path)
+        if zip_stage.exists() or is_link_like(zip_stage):
+            _clean_stale_stage(zip_stage, expect_dir=False)
+        return
+    if previous.is_dir():
+        raise FieldPackError(
+            "the field pack is missing and only a partial previous generation remains; "
+            f"restore the folder from {failed} or the previous backup {previous}"
+        )
 
 
 def _recover_before_change(pack_path: Path) -> None:
@@ -3259,6 +3672,7 @@ def _recover_before_change(pack_path: Path) -> None:
         if rollback_stage.exists() or is_link_like(rollback_stage):
             _clean_stale_stage(rollback_stage, expect_dir=True)
         _recover_directory_update(pack_path)
+        _compact_previous_slots(pack_path)
         return
     if pack_path.is_file():
         zip_stage = _zip_update_stage_path(pack_path)
@@ -3272,8 +3686,55 @@ def _recover_before_change(pack_path: Path) -> None:
                 raise FieldPackError(
                     f"unexpected rollback staging folder beside a zip pack: {rollback_stage}"
                 )
+        _compact_previous_slots(pack_path)
         return
     raise FieldPackError(f"field pack must be a zip file or folder: {pack_path}")
+
+
+def _previous_generation_source(
+    pack_path: Path, backups: Sequence[Path], relative: str
+) -> Path:
+    """Resolve one file for an older folder generation from a backup chain."""
+    parts = PurePosixPath(relative).parts
+    for backup in backups:
+        if is_link_like(backup):
+            raise FieldPackError(
+                f"previous pack generation must not be a symbolic link: {backup}"
+            )
+        if not backup.is_dir():
+            continue
+        files_dir = backup / "files"
+        if is_link_like(files_dir):
+            raise FieldPackError(
+                f"previous pack files must not be a symbolic link: {files_dir}"
+            )
+        if not files_dir.is_dir():
+            continue
+        candidate = files_dir
+        for part in parts:
+            candidate = candidate / part
+            if is_link_like(candidate):
+                raise FieldPackError(
+                    f"previous pack file path is a symbolic link: {relative}"
+                )
+        if candidate.exists():
+            if not candidate.is_file():
+                raise FieldPackError(
+                    f"previous pack generation is incomplete: {relative}"
+                )
+            return candidate
+    source = pack_path
+    for part in parts:
+        source = source / part
+        if is_link_like(source):
+            raise FieldPackError(
+                f"previous pack file path is a symbolic link: {relative}"
+            )
+    if not source.is_file():
+        raise FieldPackError(
+            f"previous pack generation is incomplete: {relative}"
+        )
+    return source
 
 
 def _verify_previous_directory_generation(
@@ -3282,6 +3743,7 @@ def _verify_previous_directory_generation(
     *,
     trusted_keys: Optional[Mapping[str, Any]] = None,
     require_signature: bool = False,
+    fallback_backups: Sequence[Path] = (),
 ) -> Tuple[Dict[str, Any], bytes, Optional[bytes], Dict[str, Any]]:
     """Verify a folder pack's retained previous generation without writing."""
     if is_link_like(previous) or not previous.is_dir():
@@ -3397,19 +3859,9 @@ def _verify_previous_directory_generation(
     if MANIFEST_NAME not in actual:
         raise FieldPackError(f"previous pack generation has no {MANIFEST_NAME}")
     for relative, entry in expected.items():
-        source = actual.get(relative)
-        if source is None:
-            source = pack_path
-            for part in PurePosixPath(relative).parts:
-                source = source / part
-                if is_link_like(source):
-                    raise FieldPackError(
-                        f"previous pack file path is a symbolic link: {relative}"
-                    )
-        if not source.is_file():
-            raise FieldPackError(
-                f"previous pack generation is incomplete: {relative}"
-            )
+        source = _previous_generation_source(
+            pack_path, [previous, *fallback_backups], relative
+        )
         try:
             size = source.stat().st_size
         except OSError as exc:
@@ -3428,14 +3880,24 @@ def rollback_pack(
     *,
     trusted_keys: Optional[Mapping[str, Any]] = None,
     require_signature: bool = False,
+    generation: int = 1,
 ) -> PackRollbackResult:
-    """Restore the one retained previous generation of a field pack.
+    """Restore one retained previous generation of a field pack.
 
-    The previous generation is verified (files, manifest, and signature when
-    present) before anything changes.  The failed current pack is kept beside
-    the pack as ``.<name>.field-pack-failed`` for diagnosis.  Signed packs
-    restore their previous manifest and signature exactly.
+    Generation 1 is the newest previous generation.  Up to
+    :data:`MAX_PREVIOUS_GENERATIONS` older generations can be selected with
+    *generation*.  The selected generation is verified (files, manifest, and
+    signature when present) before anything changes.  The failed current pack
+    is kept beside the pack as ``.<name>.field-pack-failed`` for diagnosis.
+    Signed packs restore the selected manifest and signature exactly.
     """
+    if isinstance(generation, bool) or not isinstance(generation, int):
+        raise FieldPackError("rollback generation must be a whole number")
+    if generation < 1 or generation > MAX_PREVIOUS_GENERATIONS:
+        raise FieldPackError(
+            "rollback generation must be between 1 and "
+            f"{MAX_PREVIOUS_GENERATIONS}"
+        )
     pack_path = Path(pack_path).expanduser()
     if is_link_like(pack_path):
         raise FieldPackError(f"pack path must not be a symbolic link: {pack_path}")
@@ -3459,14 +3921,16 @@ def rollback_pack(
                 f"field pack must be a zip file or folder: {pack_path}"
             )
         is_zip = not pack_path.is_dir()
-        previous = _previous_path(pack_path)
+        previous = _previous_generation_path(pack_path, generation)
         if is_link_like(previous):
             raise FieldPackError(
                 f"previous pack generation must not be a symbolic link: {previous}"
             )
         if not previous.exists():
+            detail = "" if generation == 1 else f" at generation {generation}"
             raise FieldPackError(
                 "no previous field pack generation is available to roll back to"
+                + detail
             )
         failed = _failed_path(pack_path)
         if is_zip:
@@ -3502,6 +3966,16 @@ def rollback_pack(
                 raise FieldPackError(
                     "rollback failed; the current pack was restored: " + str(exc)
                 ) from exc
+            try:
+                _consume_previous_generations(pack_path, generation)
+            except FieldPackError as exc:
+                raise FieldPackError(
+                    "field pack was rolled back, but older previous generations "
+                    f"could not be cleaned up: {exc}"
+                ) from exc
+            signature_fields = _report_signature_fields(
+                report, required=require_signature
+            )
             return PackRollbackResult(
                 pack=pack_path,
                 manifest=report.manifest,
@@ -3510,21 +3984,35 @@ def rollback_pack(
                 zip=True,
                 restored_from=str(previous),
                 failed_copy=str(failed),
-                signed=report.signed,
-                signature_key_id=report.signature_key_id,
-                signature_verified=report.signature_verified,
+                signed=signature_fields["signed"],
+                signature_key_id=signature_fields["signature_key_id"],
+                signature_verified=signature_fields["signature_verified"],
+                signature_status=signature_fields["signature_status"],
+                signature_trusted=signature_fields["signature_trusted"],
+                signature_required=signature_fields["signature_required"],
+                signature_error=signature_fields["signature_error"],
+                generation=generation,
+                previous_generations=tuple(
+                    str(path) for path in _previous_generation_paths(pack_path)
+                ),
             )
 
         if not previous.is_dir():
             raise FieldPackError(
                 f"previous pack generation is not a folder: {previous}"
             )
+        fallback_backups = [
+            _previous_generation_path(pack_path, slot)
+            for slot in range(generation - 1, 0, -1)
+            if _path_present(_previous_generation_path(pack_path, slot))
+        ]
         manifest, manifest_data, signature_data, status = (
             _verify_previous_directory_generation(
                 pack_path,
                 previous,
                 trusted_keys=trusted_keys,
                 require_signature=require_signature,
+                fallback_backups=fallback_backups,
             )
         )
         stage = _rollback_stage_path(pack_path)
@@ -3536,18 +4024,11 @@ def rollback_pack(
         stage_ready = False
         failed_created = False
         try:
-            files_dir = previous / "files"
             for entry in manifest["files"]:
                 relative = entry["path"]
-                backup_file = files_dir.joinpath(
-                    *PurePosixPath(relative).parts
+                source = _previous_generation_source(
+                    pack_path, [previous, *fallback_backups], relative
                 )
-                if backup_file.is_file() and not is_link_like(backup_file):
-                    source = backup_file
-                else:
-                    source = pack_path.joinpath(
-                        *PurePosixPath(relative).parts
-                    )
                 if not source.is_file() or is_link_like(source):
                     raise FieldPackError(
                         f"previous pack file is missing or unsafe: {relative}"
@@ -3609,7 +4090,16 @@ def rollback_pack(
             ) from exc
         if not stage_ready:
             _remove_path(stage)
-        _remove_path(previous)
+        try:
+            _consume_previous_generations(pack_path, generation)
+        except FieldPackError as exc:
+            raise FieldPackError(
+                "field pack was rolled back, but older previous generations "
+                f"could not be cleaned up: {exc}"
+            ) from exc
+        signature_fields = _signature_status_fields(
+            status, required=require_signature
+        )
         return PackRollbackResult(
             pack=pack_path,
             manifest=manifest,
@@ -3618,9 +4108,17 @@ def rollback_pack(
             zip=False,
             restored_from=str(previous),
             failed_copy=str(failed),
-            signed=bool(status.get("signed")),
-            signature_key_id=str(status.get("key_id") or ""),
-            signature_verified=bool(status.get("verified")),
+            signed=signature_fields["signed"],
+            signature_key_id=signature_fields["signature_key_id"],
+            signature_verified=signature_fields["signature_verified"],
+            signature_status=signature_fields["signature_status"],
+            signature_trusted=signature_fields["signature_trusted"],
+            signature_required=signature_fields["signature_required"],
+            signature_error=signature_fields["signature_error"],
+            generation=generation,
+            previous_generations=tuple(
+                str(path) for path in _previous_generation_paths(pack_path)
+            ),
         )
     finally:
         _release_install_lock(lock_path, descriptor)
@@ -3730,7 +4228,8 @@ def update_pack(
     require_signature: bool = False,
     signing_key: Any = None,
     allow_unsigned: bool = False,
-    keep_previous: bool = True,
+    keep_previous: Union[bool, int] = True,
+    keep_previous_count: Optional[int] = None,
 ) -> PackUpdateResult:
     """Refresh an existing verified field pack in place.
 
@@ -3751,7 +4250,9 @@ def update_pack(
     unchanged.
 
     By default one previous generation is retained beside the pack for
-    :func:`rollback_pack`; pass ``keep_previous=False`` to remove it.  A signed
+    :func:`rollback_pack`; pass ``keep_previous=False`` to remove all retained
+    generations.  Pass a whole number (or ``keep_previous_count``) to retain
+    that many generations, up to :data:`MAX_PREVIOUS_GENERATIONS`.  A signed
     pack is re-signed when *signing_key* is given.  Without a signing key, an
     update that changes a signed manifest is refused unless *allow_unsigned* is
     true, which drops the signature.
@@ -3796,6 +4297,7 @@ def update_pack(
         raise FieldPackError("readme must not contain control characters")
     if readme is not None and len(readme.encode("utf-8")) > 256 * 1024:
         raise FieldPackError("readme is too long (maximum 256 KB)")
+    keep_count = _normalize_previous_count(keep_previous, keep_previous_count)
     signing_seed = _signing_seed(signing_key) if signing_key is not None else None
     operation_trusted = _trusted_public_keys(
         trusted_keys, signing_seed=signing_seed
@@ -4014,19 +4516,33 @@ def update_pack(
         signing_key_id = (
             _key_material(signing_seed)[0] if signing_seed is not None else ""
         )
+        result_signed = False
+        result_verified = False
+        result_trusted = False
+        result_status = "unsigned"
+        result_error = ""
         if signing_seed is not None:
             new_signature_bytes: Optional[bytes] = _signature_bytes(
                 signing_seed, manifest_data
             )
             result_signed = True
+            result_verified = True
+            result_trusted = True
+            result_status = "trusted"
         elif report.signed:
             if manifest_data == old_manifest_bytes and old_signature_bytes is not None:
                 new_signature_bytes = old_signature_bytes
                 result_signed = True
                 signing_key_id = report.signature_key_id
+                kept_fields = _report_signature_fields(
+                    report, required=require_signature
+                )
+                result_verified = kept_fields["signature_verified"]
+                result_status = kept_fields["signature_status"]
+                result_trusted = kept_fields["signature_trusted"]
+                result_error = kept_fields["signature_error"]
             elif allow_unsigned:
                 new_signature_bytes = None
-                result_signed = False
             else:
                 raise FieldPackError(
                     "this field pack is signed; pass a signing key to re-sign the "
@@ -4034,7 +4550,6 @@ def update_pack(
                 )
         else:
             new_signature_bytes = None
-            result_signed = False
         result = PackUpdateResult(
             pack=pack_path,
             manifest=manifest,
@@ -4049,6 +4564,11 @@ def update_pack(
             bytes_reused=bytes_reused,
             signed=result_signed,
             signature_key_id=signing_key_id,
+            signature_verified=result_verified,
+            signature_status=result_status,
+            signature_trusted=result_trusted,
+            signature_required=require_signature,
+            signature_error=result_error,
         )
         if dry_run:
             return result
@@ -4086,32 +4606,49 @@ def update_pack(
                 hook_fn("staged")
                 hook_fn("before_commit")
                 previous = _previous_path(pack_path)
-                if keep_previous:
-                    if previous.exists() or is_link_like(previous):
-                        _remove_path(previous)
-                        if previous.exists() or is_link_like(previous):
-                            raise FieldPackError(
-                                f"could not remove the old previous pack: {previous}"
-                            )
-                    os.replace(pack_path, previous)
+                if keep_count > 0:
+                    _rotate_previous_slots(pack_path, keep_count)
                     try:
-                        os.replace(stage, pack_path)
+                        os.replace(pack_path, previous)
+                        try:
+                            os.replace(stage, pack_path)
+                        except BaseException:
+                            if _path_present(previous) and not pack_path.exists():
+                                try:
+                                    os.replace(previous, pack_path)
+                                except OSError:
+                                    pass
+                            if pack_path.exists():
+                                _compact_previous_slots(pack_path)
+                            raise
+                        stage_created = None
+                        result = replace(
+                            result,
+                            previous=str(previous),
+                            previous_generations=tuple(
+                                str(path)
+                                for path in _previous_generation_paths(pack_path)
+                            ),
+                        )
                     except BaseException:
-                        if previous.exists() and not pack_path.exists():
+                        if pack_path.exists():
                             try:
-                                os.replace(previous, pack_path)
-                            except OSError:
+                                _compact_previous_slots(pack_path)
+                            except FieldPackError:
                                 pass
                         raise
-                    stage_created = None
-                    result = replace(result, previous=str(previous))
                 else:
                     os.replace(stage, pack_path)
                     stage_created = None
-                    if previous.exists() or is_link_like(previous):
-                        _remove_path(previous)
+                    _rotate_previous_slots(pack_path, 0)
+                    result = replace(result, previous="", previous_generations=())
                 return result
             except BaseException as exc:
+                if pack_path.exists():
+                    try:
+                        _compact_previous_slots(pack_path)
+                    except FieldPackError:
+                        pass
                 raise FieldPackError(
                     "field pack update failed; the previous pack was left unchanged: "
                     + str(exc)
@@ -4129,16 +4666,15 @@ def update_pack(
             hook_fn,
             old_has_signature=bool(old_signature_bytes is not None),
             signature_bytes=new_signature_bytes,
-            keep_previous=keep_previous,
+            keep_previous=keep_count,
             trusted_keys=operation_trusted,
             require_signature=require_signature,
         )
-        previous_kept = _previous_path(pack_path)
+        previous_kept = _previous_generation_paths(pack_path)
         return replace(
             result,
-            previous=str(previous_kept)
-            if keep_previous and previous_kept.exists() and not is_link_like(previous_kept)
-            else "",
+            previous=str(previous_kept[0]) if previous_kept else "",
+            previous_generations=tuple(str(path) for path in previous_kept),
         )
 
     if dry_run:

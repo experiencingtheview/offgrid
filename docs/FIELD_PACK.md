@@ -107,11 +107,22 @@ Verification checks every file's size and SHA-256 and rejects:
 `verify_pack(path, platform=...)` also refuses a pack made for another
 platform. The default does not add a platform check.
 
-Each `PackReport` and `describe_pack` result includes `signed`,
-`signature_key_id`, `signature_verified`, and `signature_error`. An unsigned
-pack stays valid by default. Pass `require_signature=True` (or
-`--require-signature`) to refuse unsigned packs. A signature must always be
-valid and trusted when it is present; it is never silently ignored.
+Each `PackReport`, `describe_pack`, `list_packs`, install, update, and rollback
+result includes the JSON-ready signature trust fields:
+
+- `signature_status`: one of `unsigned`, `trusted`, `untrusted`, or `invalid`
+  (`list_packs` uses `unknown` for a pack that could not be verified at all);
+- `signature_trusted`: true only when a signature is present, valid, and made
+  by a trusted key;
+- `signature_key_id`, `signature_verified`, and `signature_error`;
+- `signature_required`: true when the call passed `require_signature=True`.
+
+The older `signed` field is still included. An unsigned pack stays valid by
+default, but `signature_trusted` is false and the pack is not authenticated.
+Pass `require_signature=True` (or `--require-signature`) to refuse unsigned
+packs. A signature must always be valid and trusted when it is present; it is
+never silently ignored. `describe_pack(verify=True)` returns the same trust
+fields a page can show as a badge.
 
 ## Sign and verify a pack
 
@@ -157,7 +168,29 @@ manifest that is not canonical JSON; rebuild or update the pack first.
 `sign_pack` accepts the seed bytes or a key file path, and
 `key_id_for_signing_key` returns the matching key ID.
 
+### Make a signing key
+
+`generate_signing_key(path, force=False)` creates a new Ed25519 signing key for
+local field-pack signing. It writes exactly 64 lowercase hexadecimal characters
+(the 32-byte seed) to the file, atomically and with owner-only permissions where
+the system supports them. It refuses to replace an existing file unless
+`force=True` and refuses symbolic links. The function does not print or return
+the private seed.
+
+```python
+from offgrid.field_pack import generate_signing_key, signing_key_info
+
+key = generate_signing_key("/path/to/field-signing.key")
+print(key.key_id, key.public_key, key.trusted_key)
+print(signing_key_info("/path/to/field-signing.key"))
+```
+
+`signing_key_info` returns the public key details and a ready-to-use
+`KEY_ID=PUBLIC_KEY_HEX` entry, never the private seed. Keep the key file private
+and offline; do not copy it into a pack or the repository.
+
 ```console
+offgrid field-pack keygen /path/to/field-signing.key
 offgrid field-pack sign /media/USB/offgrid-field-pack.zip \
   --key /path/to/field-signing.key \
   --trust-key KEY_ID=PUBLIC_KEY_HEX
@@ -166,6 +199,10 @@ offgrid field-pack verify /media/USB/offgrid-field-pack.zip \
   --require-signature \
   --trust-key KEY_ID=PUBLIC_KEY_HEX
 ```
+
+The verification and describe commands print the signature trust state. Pass
+`--trust-key` for local keys; only the pinned release keys are trusted by
+default.
 
 A signature proves that the manifest was signed by a trusted key. It does not
 prove that the pack is safe to run or that the signing key was kept secret. An
@@ -274,8 +311,10 @@ can be an empty folder.
 - `--sign-key PATH` re-signs the new manifest with that key. A signed pack is
 refused when its manifest changes and no signing key is given, unless
 `--allow-unsigned` is passed to drop the signature.
-- `--no-previous` does not keep the previous generation after a successful
-update. By default one previous generation is kept for rollback.
+- `--no-previous` does not keep any previous generation after a successful
+  update. By default one previous generation is kept for rollback. Use
+  `--keep-previous N` (or `keep_previous=N` / `keep_previous_count=N` in
+  Python) to keep up to five previous generations.
 - `--dry-run` verifies the old pack and reports changed, reused, and removed
 files without writing anything. `--json` prints the same counts and file path
 lists as JSON.
@@ -296,38 +335,50 @@ and checked by the final verify.
 
 An update lock beside the pack stops two updates from writing it at once.
 
-### Previous generation and rollback
+### Previous generations and rollback
 
-After a successful update, the previous pack is kept beside the current pack as
-`.<pack-name>.field-pack-previous` (a folder for folder packs, a file for zip
-packs). Only one previous generation is kept: a later update replaces it.
-`keep_previous=True` is the default; pass `keep_previous=False` or
-`--no-previous` to remove it. Folder packs store only the changed or removed
-old files, the old manifest, the old signature when present, and a small
-journal in the previous folder. Zip packs keep the whole old archive, so budget
-disk space for one extra zip. A folder pack's previous copy uses the same
-unchanged files still in the pack, so it does not copy large models again.
+After a successful update, the newest previous pack is kept beside the current
+pack as `.<pack-name>.field-pack-previous` (a folder for folder packs, a file
+for zip packs). Older retained generations use the same name with `-2`, `-3`,
+and so on, up to `MAX_PREVIOUS_GENERATIONS` (5). The default is one previous
+generation, which matches older releases: `keep_previous=True` keeps one and
+`keep_previous=False` removes all retained generations. Pass a whole number such
+as `keep_previous=3` or `keep_previous_count=3` to keep several; a later update
+rotates the list and drops the oldest generation beyond the bound.
+
+Folder packs store only the changed or removed old files, the old manifest, the
+old signature when present, and a small journal in each generation folder.
+Older folder generations are reconstructed through the newer backup chain and
+the current pack, so unchanged large models stay shared and are not copied
+again. Zip packs keep the whole old archive for each retained generation, so
+budget disk space for each extra zip.
 
 ```console
 offgrid field-pack update /media/USB/offgrid-field-pack.zip \
   --source /path/to/new-offgrid-app \
+  --keep-previous 3 \
   --sign-key /path/to/field-signing.key
 
-offgrid field-pack rollback /media/USB/offgrid-field-pack.zip
+offgrid field-pack rollback /media/USB/offgrid-field-pack.zip --generation 2
 ```
 
-`rollback_pack(pack_path, trusted_keys=..., require_signature=...)` checks the
-previous pack before it changes anything. It verifies every old file's size
-and SHA-256, the old manifest, and the old signature when the previous pack was
-signed. It refuses a missing, damaged, or untrusted previous generation and
-leaves the current pack unchanged. When the checks pass, it restores the pack
-and keeps the failed current pack beside the pack as
-`.<pack-name>.field-pack-failed` for diagnosis. Signed rollback restores the
-previous manifest and signature bytes exactly. A successful rollback removes
-the previous generation; the failed copy stays until the next rollback
-replaces it. If a process stops partway through an update or rollback, the
-next update or rollback recovers the pack state before it starts. A dry-run
-update still reports an interrupted folder update without writing.
+`rollback_pack(pack_path, trusted_keys=..., require_signature=...,
+ generation=1)` checks the selected generation before it changes anything.
+Generation `1` is the newest; `2` is one generation older, and so on up to the
+configured history. It verifies every old file's size and SHA-256, the old
+manifest, and the old signature when that generation was signed. It refuses a
+missing, damaged, or untrusted generation and leaves the current pack
+unchanged. When the checks pass, it restores the pack and keeps the failed
+current pack beside the pack as `.<pack-name>.field-pack-failed` for diagnosis.
+Signed rollback restores that generation's manifest and signature bytes
+exactly.
+
+A successful rollback consumes the selected generation and all newer retained
+generations; any older generations are renumbered from `1`. The failed copy
+stays until the next rollback replaces it. If a process stops partway through an
+update or rollback, the next update or rollback recovers the pack state and the
+generation order before it starts. A dry-run update still reports an
+interrupted folder update without writing.
 
 From Python:
 
@@ -350,10 +401,11 @@ the selection, `models=None` to include every `.gguf` from the source, or an
 empty list to remove that kind. `include_runtime=False` and
 `include_readme=False` keep the old engine and README. `update_pack` returns a
 `PackUpdateResult` with `changed`, `reused`, and `removed` pack paths plus
-`bytes_written`, `bytes_reused`, `signed`, `signature_key_id`, and `previous`
-(the retained previous path when one was kept). `rollback_pack` returns a
-`PackRollbackResult` with the restored manifest, `restored_from`,
-`failed_copy`, and signature status.
+`bytes_written`, `bytes_reused`, the signature trust fields, `previous`
+(the newest retained previous path when one was kept), and
+`previous_generations` (all retained paths, newest first). `rollback_pack`
+returns a `PackRollbackResult` with the restored manifest, `restored_from`,
+`failed_copy`, `generation`, `previous_generations`, and signature status.
 
 Update only changes the pack contents. It does not update the OffGrid Python
 code or built-in lessons on a target computer. Large zip packs still take
@@ -369,10 +421,15 @@ are copied without recompression.
   trusted by default. Keep the USB stick under your control if that matters.
 - Signing does not protect against a lost signing key or a compromised build
   machine. Verify the key ID and keep the private seed offline (`chmod 600`).
-- Rollback keeps one previous generation and one failed copy, so it needs disk
-  space for them. A folder pack keeps only changed and removed old files; a
-  zip pack keeps a full copy of the old archive. Rollback does not remove the
-  failed copy automatically.
+  `generate_signing_key` makes a key file but cannot protect it from a
+  compromised account.
+- Rollback keeps one previous generation by default and can keep up to five,
+  plus one failed copy, so it needs disk space for them. A folder pack keeps
+  only changed and removed old files; a zip pack keeps a full copy of the old
+  archive for each retained generation. Rollback does not remove the failed
+  copy automatically.
+- A folder pack that keeps several generations needs the chain intact; a damaged
+  older generation is refused instead of guessing at missing files.
 - A field pack updates the engine, models, and library files only. It does not
   update the OffGrid Python code or the built-in lessons.
 - Install one pack at a time. A second install waits with a clear error if the

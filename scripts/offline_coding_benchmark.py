@@ -40,6 +40,7 @@ import ipaddress
 import json
 import math
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -63,9 +64,19 @@ SKIP_DIR_NAMES = frozenset(
 SKIP_SUFFIXES = frozenset({".pyc", ".pyo"})
 SCHEMA = "offgrid.coding-benchmark/1"
 COMPARISON_SCHEMA = "offgrid.coding-benchmark-comparison/1"
+HISTORY_SCHEMA = "offgrid.coding-benchmark-history/1"
+DEFAULT_HISTORY_PATH = Path(".offgrid") / "benchmarks" / "coding-history.json"
 MAX_BASELINE_BYTES = 4 * 1024 * 1024
 MAX_BASELINE_TASKS = 1000
 BASELINE_NAME_LIMIT = 200
+MAX_HISTORY_BYTES = 4 * 1024 * 1024
+MAX_HISTORY_RUNS = 100
+MAX_HISTORY_TASKS = 500
+MAX_HISTORY_CHANGED_FILES = 200
+HISTORY_LIMIT_DEFAULT = 20
+HISTORY_TIMESTAMP_RE = re.compile(
+    r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$"
+)
 
 
 class BenchmarkError(Exception):
@@ -1389,6 +1400,704 @@ def _render_comparison(comparison: Mapping[str, Any]) -> List[str]:
     return lines
 
 
+def _history_text(value: Any, limit: int) -> str:
+    text = "".join(
+        " " if ord(ch) < 32 or ord(ch) == 127 else ch for ch in str(value or "")
+    )
+    return _bounded(text, limit)
+
+
+def _offgrid_version() -> str:
+    try:
+        text = (REPO_ROOT / "offgrid" / "__init__.py").read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return ""
+    match = re.search(
+        r"^__version__\s*=\s*['\"]([^'\"]+)['\"]", text, re.MULTILINE
+    )
+    return _history_text(match.group(1), 80) if match else ""
+
+
+def history_endpoint_label(endpoint: Any) -> str:
+    """Return an endpoint label with credentials, query and fragment removed."""
+    raw = _history_text(endpoint, 500)
+    try:
+        parsed = urllib.parse.urlsplit(raw)
+        host = parsed.hostname or ""
+        port = parsed.port
+    except ValueError:
+        parsed = None
+        host = ""
+        port = None
+    if parsed is not None and parsed.scheme and host:
+        netloc = host
+        if ":" in host and not host.startswith("["):
+            netloc = "[" + host + "]"
+        if port is not None:
+            netloc += f":{port}"
+        path = parsed.path.rstrip("/")
+        return _history_text(f"{parsed.scheme}://{netloc}{path}", 300)
+    return _history_text(raw.split("@")[-1].split("?")[0].split("#")[0], 300)
+
+
+def _history_baseline_label(value: Any) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    name = text.replace("\\", "/").rsplit("/", 1)[-1]
+    if not name or name in (".", ".."):
+        name = text
+    return _history_text(name, 200)
+
+
+def _history_name_list(values: Any, *, max_items: int = 50) -> List[str]:
+    if not isinstance(values, (list, tuple)):
+        return []
+    names: List[str] = []
+    for item in values:
+        if len(names) >= max_items:
+            break
+        if not isinstance(item, str):
+            continue
+        name = _history_text(item, BASELINE_NAME_LIMIT)
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
+def _finite_or(value: Any, default: float = 0.0) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return default
+    number = float(value)
+    return number if math.isfinite(number) else default
+
+
+def _compact_history_comparison(
+    comparison: Any, *, baseline_label_override: str = ""
+) -> Optional[Dict[str, Any]]:
+    if not isinstance(comparison, Mapping):
+        return None
+    regressed = _history_name_list(comparison.get("regressed"))
+    missing_passed = _history_name_list(comparison.get("missing_passed"))
+    delta_rate = round(_finite_or(comparison.get("pass_rate_delta")), 4)
+    if regressed or missing_passed:
+        status = "regressed"
+    elif delta_rate > 0:
+        status = "improved"
+    elif delta_rate < 0:
+        status = "regressed"
+    else:
+        status = "same"
+    label = (
+        _history_text(baseline_label_override, 200)
+        if baseline_label_override
+        else _history_baseline_label(comparison.get("baseline"))
+    )
+    return {
+        "baseline": label,
+        "baseline_schema": _history_text(comparison.get("baseline_schema"), 40),
+        "current_pass_rate": round(_finite_or(comparison.get("current_pass_rate")), 4),
+        "baseline_pass_rate": round(_finite_or(comparison.get("baseline_pass_rate")), 4),
+        "pass_rate_delta": delta_rate,
+        "current_total_seconds": round(
+            _finite_or(comparison.get("current_total_seconds")), 2
+        ),
+        "baseline_total_seconds": round(
+            _finite_or(comparison.get("baseline_total_seconds")), 2
+        ),
+        "total_seconds_delta": round(
+            _finite_or(comparison.get("total_seconds_delta")), 2
+        ),
+        "status": status,
+        "improved": _history_name_list(comparison.get("improved")),
+        "regressed": regressed,
+        "new": _history_name_list(comparison.get("new")),
+        "missing": _history_name_list(comparison.get("missing")),
+        "missing_passed": missing_passed,
+    }
+
+
+def _history_file_list(values: Any, *, max_items: int = 50) -> List[str]:
+    if not isinstance(values, (list, tuple)):
+        return []
+    files: List[str] = []
+    for item in values:
+        if len(files) >= max_items:
+            break
+        if not isinstance(item, str):
+            continue
+        name = _history_text(item, 300)
+        if name and name not in files:
+            files.append(name)
+    return files
+
+
+def _report_for_history_comparison(entry: Mapping[str, Any]) -> Dict[str, Any]:
+    return {
+        "schema": SCHEMA,
+        "generated_at": entry.get("generated_at"),
+        "tasks": [
+            {
+                "name": task.get("name"),
+                "kind": task.get("kind", ""),
+                "passed": task.get("passed"),
+                "duration_seconds": task.get("duration_seconds", 0.0),
+            }
+            for task in entry.get("tasks", [])
+            if isinstance(task, Mapping)
+        ],
+        "passed": entry.get("passed"),
+        "total": entry.get("total"),
+        "pass_rate": entry.get("pass_rate"),
+        "total_seconds": entry.get("total_seconds"),
+    }
+
+
+def build_history_entry(
+    report: Mapping[str, Any], *, previous: Optional[Mapping[str, Any]] = None
+) -> Dict[str, Any]:
+    """Make one bounded history entry from a benchmark report.
+
+    Prompts, check output, solver errors and workspace paths are omitted.
+    """
+    rows, order = _report_task_map(report, label="current report")
+    rate, total_seconds = _report_summary(report, "current report", rows)
+    raw_tasks = report.get("tasks") if isinstance(report, Mapping) else []
+    raw_by_name: Dict[str, Mapping[str, Any]] = {}
+    if isinstance(raw_tasks, list):
+        for item in raw_tasks:
+            if isinstance(item, Mapping) and isinstance(item.get("name"), str):
+                raw_by_name.setdefault(item["name"].strip(), item)
+    tasks_out: List[Dict[str, Any]] = []
+    aggregate_files: List[str] = []
+    for name in order:
+        row = rows[name]
+        raw = raw_by_name.get(name, {})
+        changed = _history_file_list(raw.get("changed_files") if isinstance(raw, Mapping) else None)
+        for path in changed:
+            if path not in aggregate_files:
+                aggregate_files.append(path)
+        tasks_out.append(
+            {
+                "name": name,
+                "kind": row["kind"],
+                "passed": bool(row["passed"]),
+                "duration_seconds": round(float(row["duration_seconds"]), 2),
+                "changed_files": changed,
+            }
+        )
+    generated_at = str(report.get("generated_at") or "").strip()
+    if not HISTORY_TIMESTAMP_RE.fullmatch(generated_at):
+        generated_at = _utc_timestamp()
+    passed_count = sum(1 for row in tasks_out if row["passed"])
+    normalized_current = {
+        "schema": SCHEMA,
+        "generated_at": generated_at,
+        "tasks": [
+            {
+                "name": row["name"],
+                "kind": row["kind"],
+                "passed": row["passed"],
+                "duration_seconds": row["duration_seconds"],
+            }
+            for row in tasks_out
+        ],
+        "passed": passed_count,
+        "total": len(tasks_out),
+        "pass_rate": rate,
+        "total_seconds": total_seconds,
+    }
+    previous_comparison: Optional[Dict[str, Any]] = None
+    if previous is not None:
+        _validate_history_entry(previous, 0)
+        previous_report = _report_for_history_comparison(previous)
+        previous_label = str(previous.get("generated_at") or "")
+        comparison = compare_reports(
+            normalized_current, previous_report, baseline_label=previous_label
+        )
+        previous_comparison = _compact_history_comparison(
+            comparison, baseline_label_override=previous_label
+        )
+    baseline_comparison = _compact_history_comparison(report.get("comparison"))
+    return {
+        "generated_at": generated_at,
+        "app_version": _offgrid_version(),
+        "python": _history_text(sys.version.split()[0], 40),
+        "platform": _history_text(sys.platform, 40),
+        "model": _history_text(report.get("model"), 200),
+        "endpoint": history_endpoint_label(report.get("endpoint")),
+        "passed": passed_count,
+        "total": len(tasks_out),
+        "pass_rate": round(rate, 4),
+        "total_seconds": round(total_seconds, 2),
+        "changed_files": sorted(aggregate_files)[:MAX_HISTORY_CHANGED_FILES],
+        "tasks": tasks_out,
+        "previous": previous_comparison,
+        "baseline": baseline_comparison,
+    }
+
+
+def default_history_path() -> Path:
+    """Return the default private local benchmark history file."""
+    return REPO_ROOT / DEFAULT_HISTORY_PATH
+
+
+def _is_link_path(path: Path) -> bool:
+    try:
+        if path.is_symlink():
+            return True
+        checker = getattr(path, "is_junction", None)
+        return bool(checker()) if callable(checker) else False
+    except OSError:
+        return False
+
+
+def _same_path(first: Path, second: Path) -> bool:
+    return os.path.normcase(os.path.abspath(str(first))) == os.path.normcase(
+        os.path.abspath(str(second))
+    )
+
+
+def _ensure_default_history_parent() -> Path:
+    base = REPO_ROOT / ".offgrid"
+    parent = base / "benchmarks"
+    for folder in (base, parent):
+        if _is_link_path(folder):
+            raise BenchmarkError(
+                f"history folder must not be a link or junction: {folder}"
+            )
+        if folder.exists() and not folder.is_dir():
+            raise BenchmarkError(f"history folder is not a directory: {folder}")
+    try:
+        base.mkdir(mode=0o700, parents=True, exist_ok=True)
+        parent.mkdir(mode=0o700, exist_ok=True)
+        os.chmod(str(parent), 0o700)
+    except OSError as exc:
+        raise BenchmarkError(
+            f"could not create the history folder {parent}: {exc}"
+        ) from None
+    return parent
+
+
+def validate_history_destination(path: Any, *, create_parents: bool = False) -> Path:
+    """Check that a history output path is a safe regular JSON file."""
+    raw_path = str(path or "").strip()
+    if not raw_path:
+        raise BenchmarkError("a history file path is required")
+    target = Path(raw_path).expanduser()
+    try:
+        if _is_link_path(target):
+            raise BenchmarkError(
+                f"history path must not be a link or junction: {target}"
+            )
+        if target.exists() and target.is_dir():
+            raise BenchmarkError(f"history path is a directory: {target}")
+        parent = target.parent
+        if create_parents and _same_path(parent, default_history_path().parent):
+            _ensure_default_history_parent()
+        if _is_link_path(parent):
+            raise BenchmarkError(
+                f"history folder must not be a link or junction: {parent}"
+            )
+        if not parent.exists():
+            raise BenchmarkError(f"history folder was not found: {parent}")
+        if not parent.is_dir():
+            raise BenchmarkError(f"history parent is not a folder: {parent}")
+    except BenchmarkError:
+        raise
+    except OSError as exc:
+        raise BenchmarkError(
+            f"could not inspect history path {target}: {exc}"
+        ) from None
+    return target
+
+
+def _validate_history_changed_files(values: Any, label: str) -> None:
+    if not isinstance(values, list):
+        raise BenchmarkError(label + " must be a list")
+    if len(values) > MAX_HISTORY_CHANGED_FILES:
+        raise BenchmarkError(
+            label
+            + f" has too many changed files (maximum {MAX_HISTORY_CHANGED_FILES})"
+        )
+    for item in values:
+        if not isinstance(item, str) or not item:
+            raise BenchmarkError(label + " has an invalid file name")
+        if len(item) > 300 or any(ord(ch) < 32 or ord(ch) == 127 for ch in item):
+            raise BenchmarkError(label + " has an invalid file name")
+
+
+def _validate_history_entry(entry: Any, index: int) -> None:
+    label = f"history run {index}"
+    if not isinstance(entry, Mapping):
+        raise BenchmarkError(label + " must be an object")
+    generated_at = entry.get("generated_at")
+    if (
+        not isinstance(generated_at, str)
+        or len(generated_at) > 64
+        or not HISTORY_TIMESTAMP_RE.fullmatch(generated_at)
+    ):
+        raise BenchmarkError(label + " has an invalid generated_at timestamp")
+    for key, limit in (
+        ("app_version", 80),
+        ("python", 200),
+        ("platform", 200),
+        ("model", 200),
+        ("endpoint", 300),
+    ):
+        value = entry.get(key, "")
+        if not isinstance(value, str) or len(value) > limit:
+            raise BenchmarkError(label + " has an invalid " + key)
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+            raise BenchmarkError(label + " has an invalid " + key)
+    passed = entry.get("passed")
+    total = entry.get("total")
+    if isinstance(passed, bool) or not isinstance(passed, int) or passed < 0:
+        raise BenchmarkError(label + " has an invalid passed count")
+    if isinstance(total, bool) or not isinstance(total, int):
+        raise BenchmarkError(label + " has an invalid total count")
+    if total <= 0 or total > MAX_HISTORY_TASKS:
+        raise BenchmarkError(
+            label + f" total must be between 1 and {MAX_HISTORY_TASKS}"
+        )
+    if passed > total:
+        raise BenchmarkError(label + " passed count is larger than total")
+    rate = _finite_number(entry.get("pass_rate"), label + " pass_rate")
+    if rate < 0 or rate > 1:
+        raise BenchmarkError(label + " pass_rate must be between 0 and 1")
+    seconds = _finite_number(entry.get("total_seconds"), label + " total_seconds")
+    if seconds < 0:
+        raise BenchmarkError(label + " total_seconds must not be negative")
+    _validate_history_changed_files(entry.get("changed_files"), label + " changed_files")
+    tasks = entry.get("tasks")
+    if not isinstance(tasks, list):
+        raise BenchmarkError(label + " has no tasks list")
+    if len(tasks) != total:
+        raise BenchmarkError(label + " tasks list does not match total")
+    names = set()
+    for task_index, task in enumerate(tasks, start=1):
+        task_label = f"{label} task {task_index}"
+        if not isinstance(task, Mapping):
+            raise BenchmarkError(task_label + " must be an object")
+        name = task.get("name")
+        if (
+            not isinstance(name, str)
+            or not name.strip()
+            or len(name) > BASELINE_NAME_LIMIT
+            or any(ord(ch) < 32 or ord(ch) == 127 for ch in name)
+        ):
+            raise BenchmarkError(task_label + " has an invalid name")
+        if name in names:
+            raise BenchmarkError(label + " lists task " + repr(name) + " more than once")
+        names.add(name)
+        kind = task.get("kind", "")
+        if not isinstance(kind, str) or len(kind) > 80:
+            raise BenchmarkError(task_label + " has an invalid kind")
+        if not isinstance(task.get("passed"), bool):
+            raise BenchmarkError(task_label + " has a non-boolean passed value")
+        duration = _finite_number(
+            task.get("duration_seconds", 0.0), task_label + " duration_seconds"
+        )
+        if duration < 0:
+            raise BenchmarkError(task_label + " duration_seconds must not be negative")
+        _validate_history_changed_files(
+            task.get("changed_files"), task_label + " changed_files"
+        )
+    for key in ("previous", "baseline"):
+        comparison = entry.get(key)
+        if comparison is not None and not isinstance(comparison, Mapping):
+            raise BenchmarkError(label + " has an invalid " + key + " comparison")
+
+
+def _validate_history_document(document: Any) -> Dict[str, Any]:
+    if not isinstance(document, Mapping):
+        raise BenchmarkError("history must be a JSON object")
+    schema = document.get("schema")
+    if not isinstance(schema, str) or schema != HISTORY_SCHEMA:
+        raise BenchmarkError(
+            "history has an unsupported schema; expected "
+            + HISTORY_SCHEMA
+            + ", got "
+            + repr(schema)[:80]
+        )
+    updated_at = document.get("updated_at", "")
+    if not isinstance(updated_at, str) or len(updated_at) > 64:
+        raise BenchmarkError("history has an invalid updated_at timestamp")
+    if updated_at and not HISTORY_TIMESTAMP_RE.fullmatch(updated_at):
+        raise BenchmarkError("history has an invalid updated_at timestamp")
+    runs = document.get("runs")
+    if not isinstance(runs, list):
+        raise BenchmarkError("history has no runs list")
+    if len(runs) > MAX_HISTORY_RUNS:
+        raise BenchmarkError(
+            f"history has too many runs (maximum {MAX_HISTORY_RUNS})"
+        )
+    for index, entry in enumerate(runs, start=1):
+        _validate_history_entry(entry, index)
+    return dict(document)
+
+
+def load_history(path: Any, *, missing_ok: bool = False) -> Dict[str, Any]:
+    """Read and validate the local benchmark history file."""
+    raw_path = str(path or "").strip()
+    if not raw_path:
+        raise BenchmarkError("a history file path is required")
+    target = Path(raw_path).expanduser()
+    try:
+        if _is_link_path(target):
+            raise BenchmarkError(
+                f"history path must not be a link or junction: {target}"
+            )
+        if _is_link_path(target.parent) or (
+            _same_path(target, default_history_path())
+            and _is_link_path(REPO_ROOT / ".offgrid")
+        ):
+            raise BenchmarkError(
+                f"history folder must not be a link or junction: {target.parent}"
+            )
+        if not target.exists():
+            if missing_ok:
+                return {"schema": HISTORY_SCHEMA, "updated_at": "", "runs": []}
+            raise BenchmarkError(f"history file was not found: {target}")
+        if target.is_dir():
+            raise BenchmarkError(f"history path is a directory: {target}")
+        if not target.is_file():
+            raise BenchmarkError(f"history path is not a regular file: {target}")
+        if target.stat().st_size > MAX_HISTORY_BYTES:
+            raise BenchmarkError(
+                "history file is too large (maximum "
+                f"{MAX_HISTORY_BYTES // (1024 * 1024)} MiB)"
+            )
+        text = target.read_text(encoding="utf-8")
+    except BenchmarkError:
+        raise
+    except (OSError, UnicodeError) as exc:
+        raise BenchmarkError(f"could not read history {target}: {exc}") from None
+
+    def _reject_constant(value: str) -> Any:
+        raise ValueError("non-finite number: " + value)
+
+    try:
+        parsed = json.loads(text, parse_constant=_reject_constant)
+    except (ValueError, RecursionError):
+        raise BenchmarkError(f"history is not valid JSON: {target}") from None
+    return _validate_history_document(parsed)
+
+
+def save_history(
+    path: Any, history: Mapping[str, Any], *, create_parents: bool = False
+) -> Path:
+    """Write a history document with one atomic replace."""
+    target = validate_history_destination(path, create_parents=create_parents)
+    if not isinstance(history, Mapping):
+        raise BenchmarkError("history must be an object")
+    document = _validate_history_document(history)
+    try:
+        data = (
+            json.dumps(document, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+        ).encode("utf-8")
+    except (TypeError, ValueError) as exc:
+        raise BenchmarkError(f"history is not valid JSON: {exc}") from None
+    temporary: Optional[Path] = None
+    try:
+        descriptor, name = tempfile.mkstemp(
+            prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent)
+        )
+        temporary = Path(name)
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            os.chmod(str(temporary), 0o600)
+        except OSError:
+            pass
+        os.replace(str(temporary), str(target))
+        temporary = None
+        try:
+            os.chmod(str(target), 0o600)
+        except OSError:
+            pass
+    except OSError as exc:
+        raise BenchmarkError(f"could not save history {target}: {exc}") from None
+    finally:
+        if temporary is not None:
+            try:
+                temporary.unlink()
+            except OSError:
+                pass
+    return target
+
+
+def append_history(
+    path: Any, report: Mapping[str, Any], *, create_parents: bool = False
+) -> Dict[str, Any]:
+    """Append one benchmark report to the bounded history and return its entry."""
+    target = validate_history_destination(path, create_parents=create_parents)
+    history = load_history(target, missing_ok=True)
+    runs = list(history.get("runs") or [])
+    previous = runs[-1] if runs else None
+    entry = build_history_entry(report, previous=previous)
+    runs.append(entry)
+    if len(runs) > MAX_HISTORY_RUNS:
+        runs = runs[-MAX_HISTORY_RUNS:]
+    document = {
+        "schema": HISTORY_SCHEMA,
+        "updated_at": entry["generated_at"],
+        "runs": runs,
+    }
+    save_history(target, document, create_parents=create_parents)
+    return entry
+
+
+def summarize_history(
+    history: Mapping[str, Any],
+    *,
+    limit: int = HISTORY_LIMIT_DEFAULT,
+    path: Any = "",
+) -> Dict[str, Any]:
+    """Return recent runs and a simple pass-rate/duration trend."""
+    if (
+        isinstance(limit, bool)
+        or not isinstance(limit, int)
+        or limit < 1
+        or limit > MAX_HISTORY_RUNS
+    ):
+        raise BenchmarkError(
+            f"history limit must be a whole number between 1 and {MAX_HISTORY_RUNS}"
+        )
+    document = _validate_history_document(history)
+    all_runs = list(document.get("runs") or [])
+    selected = all_runs[-limit:]
+    shown = list(reversed(selected))
+    trend: Optional[Dict[str, Any]] = None
+    if len(selected) >= 2:
+        first = selected[0]
+        latest = selected[-1]
+        delta_rate = round(
+            float(latest["pass_rate"]) - float(first["pass_rate"]), 4
+        )
+        delta_seconds = round(
+            float(latest["total_seconds"]) - float(first["total_seconds"]), 2
+        )
+        if delta_rate > 0:
+            status = "improved"
+        elif delta_rate < 0:
+            status = "regressed"
+        elif delta_seconds < 0:
+            status = "faster"
+        elif delta_seconds > 0:
+            status = "slower"
+        else:
+            status = "same"
+        trend = {
+            "runs": len(selected),
+            "first_generated_at": first["generated_at"],
+            "latest_generated_at": latest["generated_at"],
+            "first_pass_rate": round(float(first["pass_rate"]), 4),
+            "latest_pass_rate": round(float(latest["pass_rate"]), 4),
+            "pass_rate_delta": delta_rate,
+            "first_total_seconds": round(float(first["total_seconds"]), 2),
+            "latest_total_seconds": round(float(latest["total_seconds"]), 2),
+            "total_seconds_delta": delta_seconds,
+            "status": status,
+        }
+    return {
+        "ok": True,
+        "schema": HISTORY_SCHEMA,
+        "path": str(path) if path else "",
+        "run_count": len(all_runs),
+        "shown": len(shown),
+        "runs": shown,
+        "trend": trend,
+    }
+
+
+def _render_history_comparison_lines(
+    label: str, comparison: Mapping[str, Any]
+) -> List[str]:
+    delta_rate = _finite_or(comparison.get("pass_rate_delta"))
+    delta_seconds = _finite_or(comparison.get("total_seconds_delta"))
+    status = _history_text(comparison.get("status"), 40)
+    line = (
+        f"  {label}: pass rate {delta_rate * 100:+.0f} percentage points, "
+        f"duration {delta_seconds:+.1f}s"
+    )
+    if status:
+        line += f" ({status})"
+    lines = [line]
+    for key, title in (
+        ("improved", "improved"),
+        ("regressed", "regressed"),
+        ("missing_passed", "missing passed"),
+    ):
+        names = _history_name_list(comparison.get(key), max_items=10)
+        if names:
+            lines.append("    " + title + ": " + ", ".join(names))
+    return lines
+
+
+def render_history_text(summary: Mapping[str, Any]) -> str:
+    """Render recent history and trend as short plain text."""
+    lines: List[str] = ["OffGrid coding benchmark history"]
+    path = _history_text(summary.get("path"), 1000)
+    if path:
+        lines.append("file: " + path)
+    runs = [run for run in (summary.get("runs") or []) if isinstance(run, Mapping)]
+    if not runs:
+        lines.append("No benchmark history recorded yet.")
+        return "\n".join(lines)
+    total_runs = int(summary.get("run_count") or len(runs))
+    lines.append(f"runs: {total_runs} (showing {len(runs)})")
+    lines.append("")
+    for run in runs:
+        passed = int(run.get("passed") or 0)
+        total = int(run.get("total") or 0)
+        percent = int(round(float(run.get("pass_rate") or 0.0) * 100))
+        seconds = float(run.get("total_seconds") or 0.0)
+        generated = _history_text(run.get("generated_at"), 64)
+        lines.append(f"{generated}  {passed}/{total} ({percent}%)  {seconds:.1f}s")
+        model = _history_text(run.get("model"), 200) or "(server default)"
+        endpoint = _history_text(run.get("endpoint"), 300)
+        app_version = _history_text(run.get("app_version"), 80) or "unknown"
+        lines.append(
+            f"  model: {model}  endpoint: {endpoint}  app: {app_version}"
+        )
+        changed = _history_name_list(run.get("changed_files"), max_items=50)
+        if changed:
+            shown_files = ", ".join(changed[:8])
+            if len(changed) > 8:
+                shown_files += f" ... (+{len(changed) - 8} more)"
+            lines.append("  changed: " + shown_files)
+        else:
+            lines.append("  changed: (none)")
+        previous = run.get("previous")
+        if isinstance(previous, Mapping):
+            lines.extend(
+                _render_history_comparison_lines("previous run", previous)
+            )
+        baseline = run.get("baseline")
+        if isinstance(baseline, Mapping):
+            label = _history_text(baseline.get("baseline"), 200)
+            title = "baseline" + (" " + label if label else "")
+            lines.extend(_render_history_comparison_lines(title, baseline))
+    trend = summary.get("trend")
+    if isinstance(trend, Mapping):
+        delta_rate = _finite_or(trend.get("pass_rate_delta"))
+        delta_seconds = _finite_or(trend.get("total_seconds_delta"))
+        status = _history_text(trend.get("status"), 40)
+        lines.append("")
+        line = (
+            f"trend over {int(trend.get('runs') or 0)} run(s): pass rate "
+            f"{delta_rate * 100:+.0f} percentage points, duration "
+            f"{delta_seconds:+.1f}s"
+        )
+        if status:
+            line += f" ({status})"
+        lines.append(line)
+    return "\n".join(lines)
+
+
 def render_text(report: Dict[str, Any]) -> str:
     """Turn a benchmark report into a short plain-text summary."""
     lines: List[str] = ["OffGrid offline coding benchmark"]
@@ -1450,6 +2159,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--save-baseline baseline.json\n"
         "  python3 scripts/offline_coding_benchmark.py --endpoint http://127.0.0.1:8080/v1 "
         "--compare baseline.json --fail-on-regression\n"
+        "  python3 scripts/offline_coding_benchmark.py --history\n"
+        "  python3 scripts/offline_coding_benchmark.py --history --json\n"
     )
     parser = argparse.ArgumentParser(
         prog="offline_coding_benchmark.py",
@@ -1527,6 +2238,44 @@ def build_parser() -> argparse.ArgumentParser:
             "with --compare, exit 1 when a baseline-passed task now fails or is missing"
         ),
     )
+    parser.add_argument(
+        "--history-file",
+        default="",
+        metavar="PATH",
+        help=(
+            "benchmark history JSON file "
+            f"(default: {DEFAULT_HISTORY_PATH.as_posix()})"
+        ),
+    )
+    parser.add_argument(
+        "--history",
+        action="store_true",
+        help="show recent saved benchmark runs and their trend, then exit",
+    )
+    parser.add_argument(
+        "--history-limit",
+        type=int,
+        default=HISTORY_LIMIT_DEFAULT,
+        metavar="N",
+        help=(
+            "number of recent runs to show with --history "
+            f"(default: {HISTORY_LIMIT_DEFAULT})"
+        ),
+    )
+    history_group = parser.add_mutually_exclusive_group()
+    history_group.add_argument(
+        "--save-history",
+        dest="save_history",
+        action="store_true",
+        help="append this run to the local history (default)",
+    )
+    history_group.add_argument(
+        "--no-save-history",
+        dest="save_history",
+        action="store_false",
+        help="do not change the local history for this run",
+    )
+    parser.set_defaults(save_history=True)
     return parser
 
 
@@ -1554,10 +2303,48 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "--endpoint http://127.0.0.1:8080/v1 --model qwen2.5-coder-7b"
         )
         return 0
+    if args.history:
+        try:
+            if (
+                isinstance(args.history_limit, bool)
+                or not isinstance(args.history_limit, int)
+                or args.history_limit < 1
+                or args.history_limit > MAX_HISTORY_RUNS
+            ):
+                raise BenchmarkError(
+                    f"--history-limit must be a whole number between 1 and {MAX_HISTORY_RUNS}"
+                )
+            explicit_history = bool(str(args.history_file or "").strip())
+            history_path = (
+                Path(args.history_file).expanduser()
+                if explicit_history
+                else default_history_path()
+            )
+            history = load_history(history_path, missing_ok=not explicit_history)
+            summary = summarize_history(
+                history, limit=args.history_limit, path=history_path
+            )
+            if args.json:
+                print(json.dumps(summary, indent=2))
+            else:
+                print(render_history_text(summary))
+            return 0
+        except BenchmarkError as exc:
+            print("benchmark error: " + str(exc), file=sys.stderr)
+            return 2
     try:
         endpoint = validate_endpoint(args.endpoint, allow_remote=args.allow_remote)
         if not math.isfinite(args.timeout) or args.timeout <= 0:
             raise BenchmarkError("--timeout must be a positive number of seconds")
+        if (
+            isinstance(args.history_limit, bool)
+            or not isinstance(args.history_limit, int)
+            or args.history_limit < 1
+            or args.history_limit > MAX_HISTORY_RUNS
+        ):
+            raise BenchmarkError(
+                f"--history-limit must be a whole number between 1 and {MAX_HISTORY_RUNS}"
+            )
         names = (
             [part.strip() for part in args.tasks.split(",") if part.strip()]
             if args.tasks
@@ -1574,6 +2361,26 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     except BenchmarkError as exc:
         print("benchmark error: " + str(exc), file=sys.stderr)
         return 2
+    history_is_default = not bool(str(args.history_file or "").strip())
+    history_path = (
+        Path(args.history_file).expanduser()
+        if not history_is_default
+        else default_history_path()
+    )
+    history_save_enabled = bool(getattr(args, "save_history", True))
+    history_blocked = False
+    if history_save_enabled:
+        try:
+            validate_history_destination(
+                history_path, create_parents=history_is_default
+            )
+            load_history(history_path, missing_ok=True)
+        except BenchmarkError as exc:
+            history_blocked = True
+            print(
+                "benchmark warning: history will not be saved: " + str(exc),
+                file=sys.stderr,
+            )
     report = run_benchmark(
         tasks,
         endpoint=endpoint,
@@ -1591,12 +2398,26 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         except BenchmarkError as exc:
             print("benchmark error: " + str(exc), file=sys.stderr)
             return 2
+    history_saved: Optional[Path] = None
+    if history_save_enabled and not history_blocked:
+        try:
+            append_history(
+                history_path, report, create_parents=history_is_default
+            )
+            history_saved = history_path
+        except BenchmarkError as exc:
+            print(
+                "benchmark warning: history was not saved: " + str(exc),
+                file=sys.stderr,
+            )
     if args.json:
         print(json.dumps(report, indent=2))
     else:
         print(render_text(report))
         if saved is not None:
             print("baseline saved: " + str(saved))
+        if history_saved is not None:
+            print("history saved: " + str(history_saved))
     code = 0 if report["passed"] == report["total"] else 1
     if args.fail_on_regression:
         comparison = report.get("comparison") or {}

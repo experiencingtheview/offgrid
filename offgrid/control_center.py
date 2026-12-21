@@ -54,6 +54,7 @@ from .control_packet_presets import FieldPacketPresetStore, PacketPresetError
 from .control_packets import PacketError, build_field_packet, validate_packet_selection
 from .control_privacy import build_storage_report
 from .control_readiness import build_readiness_report
+from .whats_new import recent_changes
 from .control_route_policy import (
     LOCKED_GET_PATHS,
     LOCKED_POST_PATHS,
@@ -2360,6 +2361,22 @@ class ControlCenterApp:
             if route == "/api/system/readiness":
                 report = build_readiness_report(self, clock=self.clock)
                 return 200, report
+            if route == "/api/whats-new":
+                params = urllib.parse.parse_qs(
+                    query or "", keep_blank_values=True
+                )
+                version = str((params.get("version") or [""])[0] or "").strip() or None
+                raw_limit = str((params.get("limit") or ["3"])[0] or "3").strip()
+                try:
+                    limit = int(raw_limit)
+                except (TypeError, ValueError):
+                    limit = 0
+                payload = dict(recent_changes(version=version, limit=limit))
+                if payload.get("source"):
+                    payload["source"] = (
+                        Path(str(payload["source"])).name or "CHANGELOG.md"
+                    )
+                return 200, payload
             if route == "/api/privacy":
                 return 200, build_storage_report(self, clock=self.clock)
             if route == "/api/backup/status":
@@ -6137,7 +6154,7 @@ class ControlCenterApp:
         return 200, response
 
     def _post_backup_schedule(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
-        allowed = {"enabled", "folder", "interval_days", "keep_last"}
+        allowed = {"enabled", "folder", "interval_days", "keep_last", "drill"}
         unknown = sorted(set(body) - allowed)
         if unknown:
             raise RequestError("unknown backup schedule field: " + ", ".join(unknown))

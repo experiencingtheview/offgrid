@@ -581,6 +581,7 @@ def build_bundle(
             "OffGrid.bat",
             "pyproject.toml",
             "README.md",
+            "CHANGELOG.md",
             "LICENSE",
             "docs/CONTROL_CENTER.md",
             "docs/PHONE_FIELD_CHECKLIST.md",
@@ -593,6 +594,9 @@ def build_bundle(
             "docs/TERMUX_FEATURES.md",
             "docs/WALL_PHONE.md",
             "docs/PHONE_RECOVERY.md",
+            "docs/RUNTIME_UPDATE.md",
+            "docs/CODING_BENCHMARK.md",
+            "docs/WHATS_NEW.md",
         ):
             _copy_required(staging, assets, name)
         if with_tests:

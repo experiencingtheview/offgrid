@@ -15,8 +15,12 @@ from offgrid.field_pack import (
     FieldPackError,
     build_pack,
     describe_pack,
+    generate_signing_key,
+    install_pack,
+    list_packs,
     rollback_pack,
     sign_pack,
+    signing_key_info,
     update_pack,
     verify_pack,
     verify_pack_signature,
@@ -543,6 +547,60 @@ class FieldPackSigningTests(unittest.TestCase):
         self.assertEqual(restored.version, "field-v2")
         self.assertEqual(verify_pack(pack).version, "field-v2")
 
+    def test_interrupted_multi_generation_zip_rotation_recovers_history_order(self):
+        pack = self.root / "multi-recover.zip"
+        self._build(pack, version="r1")
+        for index in (2, 3):
+            _write(
+                self.app / "runtime" / "llama" / "llama-server",
+                f"recover engine v{index}".encode("utf-8"),
+            )
+            update_pack(
+                pack,
+                self.app,
+                version=f"r{index}",
+                created=f"2026-07-0{index}T04:05:06Z",
+                keep_previous=3,
+            )
+        fields = [
+            field_pack._previous_generation_path(pack, slot) for slot in (1, 2, 3)
+        ]
+        self.assertTrue(fields[0].exists())
+        self.assertTrue(fields[1].exists())
+        self.assertFalse(fields[2].exists())
+        # Simulate a crash after history rotation moved the current pack to
+        # generation 1 but before the staged update was activated.
+        field_pack._rotate_previous_slots(pack, 3)
+        os.replace(pack, fields[0])
+        stage = field_pack._zip_update_stage_path(pack)
+        stage.write_bytes(b"incomplete stage")
+        _write(
+            self.app / "runtime" / "llama" / "llama-server",
+            b"recover engine v4",
+        )
+        result = update_pack(
+            pack,
+            self.app,
+            version="r4",
+            created="2026-07-04T04:05:06Z",
+            keep_previous=3,
+        )
+        self.assertEqual(result.manifest["version"], "r4")
+        self.assertEqual(len(result.previous_generations), 3)
+        self.assertFalse(stage.exists())
+        self.assertEqual(
+            verify_pack(field_pack._previous_generation_path(pack, 1)).version,
+            "r3",
+        )
+        self.assertEqual(
+            verify_pack(field_pack._previous_generation_path(pack, 2)).version,
+            "r2",
+        )
+        self.assertEqual(
+            verify_pack(field_pack._previous_generation_path(pack, 3)).version,
+            "r1",
+        )
+
     def test_interrupted_directory_rollback_completes_verified_stage(self):
         pack = self.root / "recover-dir"
         self._build(pack, version="field-v1")
@@ -578,6 +636,422 @@ class FieldPackSigningTests(unittest.TestCase):
                 created="2026-02-03T04:05:06Z",
                 trusted_keys=TRUST_A,
             )
+
+    def test_signature_trust_fields_across_reports(self):
+        folder = self.root / "packs"
+        folder.mkdir()
+        unsigned = folder / "unsigned.zip"
+        self._build(unsigned)
+        report = verify_pack(unsigned)
+        self.assertEqual(report.signature_status, "unsigned")
+        self.assertFalse(report.signature_trusted)
+        self.assertFalse(report.signature_required)
+        with self.assertRaisesRegex(FieldPackError, "not signed"):
+            verify_pack(unsigned, require_signature=True)
+        description = describe_pack(unsigned)
+        self.assertEqual(description["signature_status"], "unsigned")
+        self.assertFalse(description["signature_trusted"])
+        unverified = describe_pack(unsigned, verify=False)
+        self.assertEqual(unverified["signature_status"], "unsigned")
+        listed = list_packs(folder, verify=True)
+        self.assertEqual(listed[0]["signature_status"], "unsigned")
+        self.assertFalse(listed[0]["signature_trusted"])
+
+        signed = folder / "signed.zip"
+        self._build(signed, seed=SEED_A)
+        report = verify_pack(signed, trusted_keys=TRUST_A, require_signature=True)
+        self.assertEqual(report.signature_status, "trusted")
+        self.assertTrue(report.signature_trusted)
+        self.assertTrue(report.signature_required)
+        self.assertTrue(report.signature_verified)
+        status = verify_pack_signature(
+            signed, trusted_keys=TRUST_A, require_signature=True
+        )
+        self.assertEqual(status["signature_status"], "trusted")
+        self.assertTrue(status["signature_trusted"])
+        self.assertTrue(status["signature_required"])
+        description = describe_pack(
+            signed, trusted_keys=TRUST_A, require_signature=True
+        )
+        self.assertEqual(description["signature_status"], "trusted")
+        self.assertTrue(description["signature_trusted"])
+        self.assertTrue(description["signature_required"])
+        listed = list_packs(folder, verify=True, trusted_keys=TRUST_A)
+        by_name = {row["name"]: row for row in listed}
+        self.assertEqual(by_name["signed.zip"]["signature_status"], "trusted")
+        self.assertTrue(by_name["signed.zip"]["signature_trusted"])
+        self.assertEqual(by_name["unsigned.zip"]["signature_status"], "unsigned")
+
+        untrusted = describe_pack(signed, verify=False, trusted_keys=TRUST_B)
+        self.assertEqual(untrusted["signature_status"], "untrusted")
+        self.assertFalse(untrusted["signature_trusted"])
+        self.assertIn("not trusted", untrusted["signature_error"])
+        wrong = list_packs(folder, verify=True, trusted_keys=TRUST_B)
+        by_name = {row["name"]: row for row in wrong}
+        self.assertFalse(by_name["signed.zip"]["valid"])
+        self.assertEqual(by_name["signed.zip"]["signature_status"], "unknown")
+        self.assertFalse(by_name["signed.zip"]["signature_trusted"])
+
+        # A malformed detached signature is reported as invalid without raising
+        # when the caller asks only for a description.
+        bad = self.root / "bad-trust.zip"
+        self._build(bad, seed=SEED_A)
+        rewrite_zip(
+            bad,
+            bad.with_suffix(".tmp.zip"),
+            replace={field_pack.SIGNATURE_NAME: b"not a signature"},
+        )
+        os.replace(bad.with_suffix(".tmp.zip"), bad)
+        invalid = describe_pack(bad, verify=False, trusted_keys=TRUST_A)
+        self.assertEqual(invalid["signature_status"], "invalid")
+        self.assertFalse(invalid["signature_trusted"])
+        self.assertTrue(invalid["signature_error"])
+
+        target = self.root / "install-target"
+        (target / "runtime").mkdir(parents=True)
+        dry = install_pack(
+            signed, target, dry_run=True, trusted_keys=TRUST_A, require_signature=True
+        )
+        self.assertEqual(dry.signature_status, "trusted")
+        self.assertTrue(dry.signature_trusted)
+        self.assertTrue(dry.signature_required)
+        self.assertEqual(dry.as_dict()["signature_status"], "trusted")
+        dry_unsigned = install_pack(unsigned, target, dry_run=True)
+        self.assertEqual(dry_unsigned.signature_status, "unsigned")
+        self.assertFalse(dry_unsigned.signature_trusted)
+
+        update = self._update(
+            unsigned,
+            version="field-v2",
+            keep_previous=True,
+        )
+        self.assertEqual(update.signature_status, "unsigned")
+        self.assertFalse(update.signature_trusted)
+        self.assertEqual(update.as_dict()["signature_status"], "unsigned")
+        signed_update = self._update(
+            signed,
+            version="field-v2",
+            trusted_keys=TRUST_A,
+            signing_key=SEED_A,
+            require_signature=True,
+        )
+        self.assertEqual(signed_update.signature_status, "trusted")
+        self.assertTrue(signed_update.signature_trusted)
+        self.assertTrue(signed_update.signature_required)
+        self.assertTrue(signed_update.signature_verified)
+        rolled = rollback_pack(
+            signed, trusted_keys=TRUST_A, require_signature=True
+        )
+        self.assertEqual(rolled.signature_status, "trusted")
+        self.assertTrue(rolled.signature_trusted)
+        self.assertTrue(rolled.signature_required)
+        self.assertEqual(rolled.generation, 1)
+        self.assertEqual(rolled.as_dict()["generation"], 1)
+
+    def test_multiple_previous_generations_and_rollback_generation(self):
+        for name in ("multi.zip", "multi-dir"):
+            with self.subTest(pack=name):
+                self.app, self.workspace = make_source(self.root / ("multi-src-" + name))
+                pack = self.root / name
+                self._build(pack, version="field-v1")
+                for index in range(2, 5):
+                    _write(
+                        self.app / "runtime" / "llama" / "llama-server",
+                        f"engine v{index}".encode("utf-8"),
+                    )
+                    _write(
+                        self.app / "models" / "model-a.gguf",
+                        f"MODEL-A-V{index}".encode("utf-8"),
+                    )
+                    extra = {}
+                    if index == 4:
+                        _write(
+                            self.workspace / "offgrid-library" / "notes" / "water.md",
+                            b"# Water v4\n",
+                        )
+                        extra = {
+                            "workspace": self.workspace,
+                            "library_files": ["notes/water.md"],
+                        }
+                    result = update_pack(
+                        pack,
+                        self.app,
+                        version=f"field-v{index}",
+                        created=f"2026-02-0{index}T04:05:06Z",
+                        models=["model-a.gguf"],
+                        keep_previous=3,
+                        **extra,
+                    )
+                    self.assertEqual(result.previous, str(field_pack._previous_path(pack)))
+                    self.assertEqual(
+                        len(result.previous_generations),
+                        min(3, index - 1),
+                    )
+                self.assertEqual(verify_pack(pack).version, "field-v4")
+                slots = [
+                    field_pack._previous_generation_path(pack, slot)
+                    for slot in (1, 2, 3)
+                ]
+                self.assertTrue(all(path.exists() for path in slots))
+
+                def _slot_version(generation):
+                    slot = field_pack._previous_generation_path(pack, generation)
+                    if pack.is_file():
+                        return verify_pack(slot).version
+                    fallback = [
+                        field_pack._previous_generation_path(pack, older)
+                        for older in range(generation - 1, 0, -1)
+                    ]
+                    manifest, _data, _signature, _status = (
+                        field_pack._verify_previous_directory_generation(
+                            pack, slot, fallback_backups=fallback
+                        )
+                    )
+                    return manifest["version"]
+
+                self.assertEqual(_slot_version(1), "field-v3")
+                self.assertEqual(_slot_version(2), "field-v2")
+                self.assertEqual(_slot_version(3), "field-v1")
+
+                # Generation 2 restores v2, including the library file that
+                # changed only in the newest generation (v4).
+                restored = rollback_pack(pack, generation=2)
+                self.assertEqual(restored.version, "field-v2")
+                self.assertEqual(restored.generation, 2)
+                self.assertEqual(restored.restored_from, str(slots[1]))
+                self.assertEqual(
+                    verify_pack(Path(restored.failed_copy)).version, "field-v4"
+                )
+                self.assertEqual(len(restored.previous_generations), 1)
+                self.assertEqual(verify_pack(pack).version, "field-v2")
+                if pack.is_file():
+                    with zipfile.ZipFile(pack) as archive:
+                        self.assertEqual(
+                            archive.read("library/notes/water.md"), b"# Water v1\n"
+                        )
+                        self.assertEqual(
+                            archive.read("models/model-a.gguf"), b"MODEL-A-V2"
+                        )
+                        self.assertEqual(
+                            archive.read("runtime/llama/llama-server"), b"engine v2"
+                        )
+                else:
+                    self.assertEqual(
+                        (pack / "library" / "notes" / "water.md").read_bytes(),
+                        b"# Water v1\n",
+                    )
+                    self.assertEqual(
+                        (pack / "models" / "model-a.gguf").read_bytes(),
+                        b"MODEL-A-V2",
+                    )
+                    self.assertEqual(
+                        (pack / "runtime" / "llama" / "llama-server").read_bytes(),
+                        b"engine v2",
+                    )
+                second = rollback_pack(pack, generation=1)
+                self.assertEqual(second.version, "field-v1")
+                self.assertEqual(second.previous_generations, ())
+                with self.assertRaisesRegex(FieldPackError, "no previous"):
+                    rollback_pack(pack)
+                with self.assertRaisesRegex(FieldPackError, "between 1 and"):
+                    rollback_pack(pack, generation=0)
+
+    def test_multiple_previous_generation_bounds_and_alias(self):
+        for name in ("bounds.zip", "bounds-dir"):
+            with self.subTest(pack=name):
+                pack = self.root / name
+                self._build(pack, version="v1")
+                for index in range(2, 6):
+                    _write(
+                        self.app / "runtime" / "llama" / "llama-server",
+                        f"engine v{index}".encode("utf-8"),
+                    )
+                    update_pack(
+                        pack,
+                        self.app,
+                        version=f"v{index}",
+                        created=f"2026-03-0{index}T04:05:06Z",
+                        keep_previous_count=2,
+                    )
+                slots = [
+                    field_pack._previous_generation_path(pack, slot)
+                    for slot in range(1, 6)
+                ]
+                self.assertTrue(slots[0].exists())
+                self.assertTrue(slots[1].exists())
+                self.assertFalse(slots[2].exists())
+                with self.assertRaisesRegex(FieldPackError, "no previous"):
+                    rollback_pack(pack, generation=3)
+                with self.assertRaisesRegex(FieldPackError, "must be true, false"):
+                    update_pack(pack, self.app, keep_previous="two")
+                with self.assertRaisesRegex(FieldPackError, "must be between 0 and"):
+                    update_pack(pack, self.app, keep_previous=99)
+                restored = rollback_pack(pack, generation=2)
+                self.assertEqual(restored.version, "v3")
+                self.assertEqual(restored.previous_generations, ())
+                # keep_previous=False removes every retained generation.
+                pack2 = self.root / ("drop-" + name)
+                self._build(pack2, version="v1")
+                _write(
+                    self.app / "runtime" / "llama" / "llama-server",
+                    b"engine drop 2",
+                )
+                update_pack(
+                    pack2,
+                    self.app,
+                    version="v2",
+                    created="2026-04-01T04:05:06Z",
+                    keep_previous=2,
+                )
+                _write(
+                    self.app / "runtime" / "llama" / "llama-server",
+                    b"engine drop 3",
+                )
+                dropped = update_pack(
+                    pack2,
+                    self.app,
+                    version="v3",
+                    created="2026-04-02T04:05:06Z",
+                    keep_previous=False,
+                )
+                self.assertEqual(dropped.previous, "")
+                self.assertEqual(dropped.previous_generations, ())
+                self.assertFalse(field_pack._previous_path(pack2).exists())
+                self.assertFalse(
+                    field_pack._previous_generation_path(pack2, 2).exists()
+                )
+
+    def test_signed_multiple_generations_rollback_trust(self):
+        pack = self.root / "signed-multi.zip"
+        self._build(pack, seed=SEED_A, version="sv1")
+        for index in range(2, 4):
+            _write(
+                self.app / "runtime" / "llama" / "llama-server",
+                f"signed engine v{index}".encode("utf-8"),
+            )
+            update_pack(
+                pack,
+                self.app,
+                version=f"sv{index}",
+                created=f"2026-05-0{index}T04:05:06Z",
+                trusted_keys=TRUST_A,
+                signing_key=SEED_A,
+                keep_previous=3,
+            )
+        before = pack.read_bytes()
+        with self.assertRaisesRegex(FieldPackError, "not trusted"):
+            rollback_pack(pack, generation=2, require_signature=True)
+        self.assertEqual(pack.read_bytes(), before)
+        restored = rollback_pack(
+            pack,
+            generation=2,
+            trusted_keys=TRUST_A,
+            require_signature=True,
+        )
+        self.assertEqual(restored.version, "sv1")
+        self.assertEqual(restored.signature_status, "trusted")
+        self.assertTrue(restored.signature_trusted)
+        self.assertTrue(restored.signature_required)
+        self.assertEqual(restored.previous_generations, ())
+
+    def test_damaged_older_generation_leaves_pack_unchanged(self):
+        for name in ("older.zip", "older-dir"):
+            with self.subTest(pack=name):
+                pack = self.root / name
+                self._build(pack, version="d1")
+                for index in (2, 3):
+                    _write(
+                        self.app / "runtime" / "llama" / "llama-server",
+                        f"damaged engine v{index}".encode("utf-8"),
+                    )
+                    update_pack(
+                        pack,
+                        self.app,
+                        version=f"d{index}",
+                        created=f"2026-06-0{index}T04:05:06Z",
+                        keep_previous=3,
+                    )
+                slot2 = field_pack._previous_generation_path(pack, 2)
+                if pack.is_dir():
+                    target = slot2 / "files" / "runtime" / "llama" / "llama-server"
+                    target.write_bytes(b"corrupt older")
+                else:
+                    slot2.write_bytes(b"corrupt older zip")
+                before_tree = _tree(pack) if pack.is_dir() else pack.read_bytes()
+                with self.assertRaises(FieldPackError):
+                    rollback_pack(pack, generation=2)
+                self.assertEqual(
+                    _tree(pack) if pack.is_dir() else pack.read_bytes(), before_tree
+                )
+                self.assertTrue(slot2.exists())
+                slot1 = field_pack._previous_generation_path(pack, 1)
+                if pack.is_file():
+                    self.assertEqual(verify_pack(slot1).version, "d2")
+                else:
+                    manifest, _data, _signature, _status = (
+                        field_pack._verify_previous_directory_generation(pack, slot1)
+                    )
+                    self.assertEqual(manifest["version"], "d2")
+
+    def test_generate_signing_key_and_trusted_key_info(self):
+        key_path = self.root / "keys" / "field-signing.key"
+        result = generate_signing_key(key_path)
+        self.assertTrue(result.created)
+        self.assertTrue(key_path.is_file())
+        seed_text = key_path.read_text(encoding="ascii").strip()
+        self.assertRegex(seed_text, r"^[0-9a-f]{64}$")
+        seed = bytes.fromhex(seed_text)
+        public = _ed25519.public_key(seed)
+        self.assertEqual(result.public_key, public.hex())
+        self.assertEqual(result.key_id, release.key_id_for_public_key(public))
+        self.assertEqual(
+            result.trusted_key, f"{result.key_id}={result.public_key}"
+        )
+        info = signing_key_info(key_path)
+        self.assertEqual(info["key_id"], result.key_id)
+        self.assertEqual(info["public_key"], result.public_key)
+        self.assertEqual(info["trusted_key"], result.trusted_key)
+        payload = result.as_dict()
+        self.assertNotIn("seed", payload)
+        self.assertNotIn(seed_text, json.dumps(payload))
+        if os.name == "posix":
+            self.assertEqual(stat.S_IMODE(key_path.stat().st_mode) & 0o077, 0)
+            trust_dir_mode = stat.S_IMODE(key_path.parent.stat().st_mode)
+            self.assertEqual(trust_dir_mode & 0o077, 0)
+
+        pack = self.root / "generated-signing.zip"
+        self._build(pack)
+        signed = sign_pack(
+            pack,
+            key_path,
+            trusted_keys={result.key_id: result.public_key},
+        )
+        self.assertTrue(signed.signature_trusted)
+        self.assertEqual(signed.signature_status, "trusted")
+        self.assertEqual(signed.signature_key_id, result.key_id)
+        report = verify_pack(
+            pack,
+            trusted_keys={result.key_id: result.public_key},
+            require_signature=True,
+        )
+        self.assertEqual(report.signature_status, "trusted")
+        with self.assertRaisesRegex(FieldPackError, "not trusted"):
+            verify_pack(pack, trusted_keys=TRUST_B)
+        untrusted = describe_pack(pack, verify=False, trusted_keys=TRUST_B)
+        self.assertEqual(untrusted["signature_status"], "untrusted")
+        self.assertFalse(untrusted["signature_trusted"])
+
+        with self.assertRaisesRegex(FieldPackError, "already exists"):
+            generate_signing_key(key_path)
+        replaced = generate_signing_key(key_path, force=True)
+        self.assertNotEqual(replaced.key_id, result.key_id)
+        self.assertEqual(
+            signing_key_info(key_path)["key_id"], replaced.key_id
+        )
+        folder_key = self.root / "key-folder"
+        folder_key.mkdir()
+        with self.assertRaisesRegex(FieldPackError, "is a folder"):
+            generate_signing_key(folder_key, force=True)
 
 
 if __name__ == "__main__":

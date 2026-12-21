@@ -1330,6 +1330,7 @@
                   <input id="backup-schedule-interval" type="number" min="1" max="365" value="7">
                   <label for="backup-schedule-keep">Keep newest backups</label>
                   <input id="backup-schedule-keep" type="number" min="1" max="50" value="3">
+                  <label class="check-line"><input id="backup-schedule-drill" type="checkbox"> Test restore after each scheduled backup (restore drill)</label>
                   <div class="button-row wrap">
                     <button id="backup-schedule-save" type="button" class="button small secondary">Save reminder</button>
                   </div>
@@ -1346,6 +1347,19 @@
               </div>
             </details>
           </div>
+
+          <details class="card collapsible-card" id="whats-new-panel">
+            <summary>What changed</summary>
+            <div class="details-body">
+              <p class="muted small">Show recent changes from the local CHANGELOG.md file. This reads a local file and does not use the network or a model.</p>
+              <div class="button-row wrap">
+                <button id="whats-new-run" type="button" class="button small primary">Show recent changes</button>
+              </div>
+              <p id="whats-new-note" class="muted small" role="status" aria-live="polite"></p>
+              <p id="whats-new-error" class="error" role="alert" hidden></p>
+              <pre id="whats-new-output" class="reader-box report-box" tabindex="0" hidden></pre>
+            </div>
+          </details>
 
           <div class="two-column">
             <details class="card collapsible-card" id="readiness-card">

@@ -1,7 +1,7 @@
 # Roadmap: install integrity and runtime identity
 
 This roadmap covers portable installs, full USB bundles, first-run runtimes and
-updates. I0–I3 and R0–R2 are implemented, with R3 and R4 partly complete. The
+updates. I0–I3 and R0–R3 are implemented, with R4 partly complete. The
 remaining work is listed in the phases below. See
 [docs/RUNTIME_UPDATE.md](RUNTIME_UPDATE.md) for the runtime command.
 
@@ -83,7 +83,7 @@ paths that can discard a working runtime before proving the replacement works.
    A corrupt current install is quarantined instead of deleted. `protect
    --verify` checks an archive and `protect --recover` restores it
    transactionally while preserving models and runtimes.
-4. **I3 — runtime-tree replacement hardening.**
+4. **I3 — runtime-tree replacement hardening. Implemented.**
    Make Python bootstrap, `easy._ensure_runtime()` and
    `fullbundle._replace_tree()` keep the previous tree until the new tree
    passes its health check. This is the hand-off point to Workstream 2.
@@ -172,17 +172,20 @@ user sessions.
 2. **R1 — update planner (implemented).**
    `offgrid runtime status|check` reports identity, repair and compatibility
    decisions with dry runs, active-server blocks and stable exit codes.
-3. **R2 — shared transactional replacement (implemented for the runtime command).**
+3. **R2 — shared transactional replacement. Implemented.**
    The installer holds the easy setup lock and the install transaction lock,
    stages, fully verifies and health-checks the candidate, and keeps one
    previous runtime.
-4. **R3 — rollback and integration (partial).**
-   `runtime rollback`, interrupted-rename recovery, and easy/full-bundle Python
-   replacement checks are implemented. Bootstrap scripts and one combined
-   app/runtime rollback identity remain.
+4. **R3 — rollback and integration. Implemented.**
+   `runtime rollback`, interrupted-rename recovery, easy/full-bundle Python
+   replacement checks, the shared `replacement` helper and combined app/runtime
+   updates are implemented. Bootstrap scripts still use their own startup
+   checks.
 5. **R4 — proof and documentation (partial).**
-   `docs/RUNTIME_UPDATE.md` and `tests/test_runtime_update.py` cover the command.
-   Failure injection on more platforms and an app/runtime-pair test remain.
+   `docs/RUNTIME_UPDATE.md` and `tests/test_runtime_update.py` cover the
+   command, verified downloads, the shared replacement helper and the combined
+   app/runtime update with failure rollback. Failure injection on more
+   platforms remains.
 
 ### Rollback
 
@@ -208,12 +211,12 @@ user sessions.
 
 ## Phase dependencies
 
-- `I0–I3` and `R0–R2` are complete. `I2` recovery capture and its CLI are
+- `I0–I3` and `R0–R3` are complete. `I2` recovery capture and its CLI are
   implemented; `I1` and `I2` also gate `R2` and `R3`.
-- `R3` has rollback and recovery; bootstrap wiring and the combined app/runtime
-  identity remain.
-- `R4` has runtime-command tests and documentation; more platform failure
-  injection remains.
+- `R3` has rollback, recovery and the combined app/runtime update; bootstrap
+  scripts still use their own startup checks.
+- `R4` has runtime-command, download and combined-update tests and
+  documentation; more platform failure injection remains.
 
 ## Shared delivery rules
 

@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
-from .command_backup import verify_backup
+from .command_backup import restore_drill, verify_backup
 from .path_safety import is_link_like
 from .private import ensure_private_dir
 from .private_state import (
@@ -32,6 +32,9 @@ MAX_INTERVAL_DAYS = 365
 MAX_KEEP_LAST = 50
 VERIFY_STALE_DAYS = 30
 MAX_VERIFICATIONS = 40
+MAX_DRILL_CHECKS = 20
+MAX_DRILL_ERRORS = 10
+MAX_DRILL_TEXT = 300
 _NAME_RE = re.compile(r"^offgrid-backup-(\d{8}-\d{6})(?:-(\d+))?\.ocb$")
 _DATE_FORMAT = "%Y%m%d-%H%M%S"
 
@@ -74,6 +77,69 @@ def _clean_verifications(raw: Any) -> Dict[str, str]:
     return {name: stamp for _, name, stamp in rows[:MAX_VERIFICATIONS]}
 
 
+def _clean_drill_text(value: Any, limit: int = MAX_DRILL_TEXT) -> str:
+    text = " ".join(str(value or "").split())
+    return text[: max(1, int(limit))]
+
+
+def _clean_last_drill(raw: Any) -> Dict[str, Any]:
+    """Return a bounded, secret-free copy of the latest drill summary."""
+    if not isinstance(raw, Mapping) or not raw:
+        return {}
+    files = raw.get("files", 0)
+    total = raw.get("bytes", 0)
+    if isinstance(files, bool) or not isinstance(files, int) or files < 0:
+        files = 0
+    if isinstance(total, bool) or not isinstance(total, int) or total < 0:
+        total = 0
+    stamp = raw.get("at")
+    clean_stamp = ""
+    if isinstance(stamp, str) and parse_iso_stamp(stamp) is not None:
+        clean_stamp = stamp[:40]
+    backup_name = _safe_backup_name(raw.get("backup_name"))
+    checks: Dict[str, Dict[str, Any]] = {}
+    raw_checks = raw.get("checks")
+    if isinstance(raw_checks, Mapping):
+        names = sorted(raw_checks, key=lambda item: str(item))[:MAX_DRILL_CHECKS]
+        for name in names:
+            item = raw_checks.get(name)
+            if isinstance(item, Mapping):
+                checks[str(name)[:60]] = {
+                    "ok": bool(item.get("ok")),
+                    "detail": _clean_drill_text(item.get("detail")),
+                }
+            else:
+                checks[str(name)[:60]] = {
+                    "ok": bool(item),
+                    "detail": "",
+                }
+    errors: List[str] = []
+    raw_errors = raw.get("errors")
+    if isinstance(raw_errors, str):
+        raw_errors = [raw_errors]
+    if isinstance(raw_errors, (list, tuple)):
+        for item in list(raw_errors)[:MAX_DRILL_ERRORS]:
+            text = _clean_drill_text(item)
+            if text:
+                errors.append(text)
+    return {
+        "ok": raw.get("ok") is True,
+        "at": clean_stamp,
+        "backup_name": backup_name,
+        "files": files,
+        "bytes": total,
+        "errors": errors,
+        "checks": checks,
+    }
+
+
+def _scrub_secret(text: Any, secret: str) -> str:
+    value = str(text or "")
+    if secret:
+        value = value.replace(secret, "***")
+    return _clean_drill_text(value)
+
+
 class BackupSchedule:
     """Persist reminder settings and rotate only schedule-created backups."""
 
@@ -107,9 +173,11 @@ class BackupSchedule:
             "folder": folder,
             "interval_days": max(1, min(MAX_INTERVAL_DAYS, interval)),
             "keep_last": max(1, min(MAX_KEEP_LAST, keep)),
+            "drill": bool(raw.get("drill")),
             "last_backup_at": str(raw.get("last_backup_at") or "")[:40],
             "last_backup_path": str(raw.get("last_backup_path") or "")[:1000],
             "verifications": _clean_verifications(raw.get("verifications")),
+            "last_drill": _clean_last_drill(raw.get("last_drill")),
             "updated_at": str(raw.get("updated_at") or "")[:40],
         }
 
@@ -120,9 +188,11 @@ class BackupSchedule:
             "folder": str(config.get("folder") or "")[:1000],
             "interval_days": int(config.get("interval_days") or DEFAULT_INTERVAL_DAYS),
             "keep_last": int(config.get("keep_last") or DEFAULT_KEEP_LAST),
+            "drill": bool(config.get("drill")),
             "last_backup_at": str(config.get("last_backup_at") or "")[:40],
             "last_backup_path": str(config.get("last_backup_path") or "")[:1000],
             "verifications": _clean_verifications(config.get("verifications")),
+            "last_drill": _clean_last_drill(config.get("last_drill")),
             "updated_at": str(config.get("updated_at") or "")[:40],
         }
         write_private_json(
@@ -253,12 +323,18 @@ class BackupSchedule:
             message = "A backup is due now."
         else:
             message = "Next backup is due " + next_due_at + "."
+        last_drill = config.get("last_drill") if isinstance(config.get("last_drill"), Mapping) else {}
         return {
             "ok": True,
             "enabled": bool(config.get("enabled")),
             "folder": folder_text,
             "interval_days": interval,
             "keep_last": int(config.get("keep_last") or DEFAULT_KEEP_LAST),
+            "drill": bool(config.get("drill")),
+            "last_drill_at": str(last_drill.get("at") or "") if last_drill else "",
+            "last_drill_ok": bool(last_drill.get("ok")) if last_drill else None,
+            "last_drill_name": str(last_drill.get("backup_name") or "") if last_drill else "",
+            "last_drill": dict(last_drill) if last_drill else {},
             "last_backup_at": last_at,
             "last_backup_name": Path(config.get("last_backup_path") or "").name,
             "last_verified_at": latest_verified,
@@ -278,7 +354,7 @@ class BackupSchedule:
         }
 
     def configure(self, body: Dict[str, Any]) -> Dict[str, Any]:
-        allowed = {"enabled", "folder", "interval_days", "keep_last"}
+        allowed = {"enabled", "folder", "interval_days", "keep_last", "drill"}
         unknown = sorted(set(body) - allowed)
         if unknown:
             raise ScheduleError("unknown backup schedule field: " + ", ".join(unknown))
@@ -286,6 +362,9 @@ class BackupSchedule:
         enabled = body.get("enabled", current.get("enabled", False))
         if not isinstance(enabled, bool):
             raise ScheduleError("enabled must be true or false")
+        drill = body.get("drill", current.get("drill", False))
+        if not isinstance(drill, bool):
+            raise ScheduleError("drill must be true or false")
         interval = _bounded_int(
             body.get("interval_days", current.get("interval_days", DEFAULT_INTERVAL_DAYS)),
             "interval_days",
@@ -315,9 +394,11 @@ class BackupSchedule:
             "folder": folder_text,
             "interval_days": interval,
             "keep_last": keep,
+            "drill": drill,
             "last_backup_at": current.get("last_backup_at", "") if same_folder else "",
             "last_backup_path": current.get("last_backup_path", "") if same_folder else "",
             "verifications": current.get("verifications", {}) if same_folder else {},
+            "last_drill": current.get("last_drill", {}) if same_folder else {},
             "updated_at": _iso(self._now()),
         }
         self._write(config)
@@ -409,8 +490,39 @@ class BackupSchedule:
         self._write(config)
         return config
 
+    def _note_drill(
+        self,
+        created: Path,
+        report: Mapping[str, Any],
+        passphrase: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Store the latest restore drill result without any passphrase text."""
+        config = self._read()
+        if not config:
+            return {}
+        stamp = _iso(self._now())
+        candidate = dict(report) if isinstance(report, Mapping) else {}
+        candidate["at"] = stamp
+        candidate["backup_name"] = Path(created).name
+        cleaned = _clean_last_drill(candidate)
+        if passphrase:
+            cleaned["errors"] = [
+                _scrub_secret(item, passphrase) for item in cleaned.get("errors") or []
+            ]
+            cleaned["checks"] = {
+                name: {
+                    "ok": bool(item.get("ok")),
+                    "detail": _scrub_secret(item.get("detail"), passphrase),
+                }
+                for name, item in (cleaned.get("checks") or {}).items()
+            }
+        config["last_drill"] = cleaned
+        config["updated_at"] = stamp
+        self._write(config)
+        return cleaned
+
     def _discard_backup(self, folder: Path, created: Path) -> bool:
-        """Remove a new scheduled backup that failed verification."""
+        """Remove a new scheduled backup that failed verification or its drill."""
         try:
             if is_link_like(created) or not created.is_file():
                 return False
@@ -430,6 +542,7 @@ class BackupSchedule:
         passphrase: Any,
         creator: Callable[..., Path],
         verifier: Optional[Callable[..., Any]] = None,
+        driller: Optional[Callable[..., Any]] = None,
     ) -> Dict[str, Any]:
         if not isinstance(passphrase, str) or not passphrase:
             raise ScheduleError("a backup password is required")
@@ -493,6 +606,53 @@ class BackupSchedule:
             }
         else:
             verification = {"ok": True, "verified": True}
+        drill_summary: Optional[Dict[str, Any]] = None
+        if config.get("drill"):
+            active_driller = restore_drill if driller is None else driller
+            try:
+                raw_drill = active_driller(
+                    created,
+                    passphrase,
+                    workspace_root=self.root,
+                    keep=False,
+                )
+            except Exception as exc:  # noqa: BLE001 - any drill failure blocks the run
+                message = _scrub_secret(exc, passphrase) or "restore drill failed"
+                self._discard_backup(folder, created)
+                self._note_drill(
+                    created,
+                    {"ok": False, "errors": [message]},
+                    passphrase,
+                )
+                raise ScheduleError(
+                    "the scheduled backup failed the restore drill: " + message
+                ) from None
+            if raw_drill is True:
+                drill_data: Mapping[str, Any] = {"ok": True}
+                drill_ok = True
+            elif isinstance(raw_drill, Mapping):
+                drill_data = raw_drill
+                drill_ok = raw_drill.get("ok") is True
+            else:
+                drill_data = {
+                    "ok": False,
+                    "errors": ["the restore drill did not return a report"],
+                }
+                drill_ok = False
+            if not drill_ok and not drill_data.get("errors"):
+                drill_data = dict(drill_data)
+                drill_data["errors"] = ["the restore drill failed"]
+            if not drill_ok:
+                # Remove the new backup before saving the failed summary, so a
+                # schedule write error cannot leave an untested backup behind.
+                self._discard_backup(folder, created)
+            drill_summary = self._note_drill(created, drill_data, passphrase)
+            if not drill_ok:
+                errors = drill_summary.get("errors") or []
+                message = "the scheduled backup failed the restore drill"
+                if errors:
+                    message += ": " + str(errors[0])
+                raise ScheduleError(message)
         self.note_backup(created, verified=True)
         rotation = self.rotate(folder, int(config.get("keep_last") or DEFAULT_KEEP_LAST))
         try:
@@ -505,6 +665,7 @@ class BackupSchedule:
             "bytes": int(size),
             "rotation": rotation,
             "schedule": self.status(),
+            "drill": drill_summary,
         }
         result["verification"] = verification
         return result

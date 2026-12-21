@@ -9,6 +9,9 @@ safe, local ones into previewed actions:
 * revoke one paired hub device, stale devices, or all paired devices;
 * rotate local hub access by revoking every paired device and clearing every
   pending pairing code in the local hub access store;
+* rotate the local Studio access key file at ``.offgrid/studio-key`` with an
+  atomic owner-only write, a private undo snapshot, and no key value in any
+  report or audit row;
 * redact detected literal secrets in workspace text files (with undo);
 * verify the embedded engine and model files (read-only);
 * show firewall steps; OffGrid never changes firewall rules.
@@ -86,13 +89,18 @@ _PRIVATE_DIR_SET = frozenset(PRIVATE_DIRS)
 _HUB_STATE_RELATIVE = ".offgrid/hub-access.json"
 _HUB_DIR_RELATIVE = ".offgrid"
 _HUB_ALLOWED_PATHS = frozenset({_HUB_STATE_RELATIVE, _HUB_DIR_RELATIVE})
+_STUDIO_KEY_RELATIVE = ".offgrid/studio-key"
+_STUDIO_KEY_ALLOWED_PATHS = frozenset({_STUDIO_KEY_RELATIVE, _HUB_DIR_RELATIVE})
+MAX_STUDIO_KEY_BYTES = 64 * 1024
 _SNAPSHOT_ACTIONS = (
     "tighten_permissions",
     "revoke_paired_device",
     "rotate_hub_access_key",
+    "rotate_studio_access_key",
     "redact_workspace_secrets",
 )
 _HUB_SNAPSHOT_ACTIONS = ("revoke_paired_device", "rotate_hub_access_key")
+_STUDIO_SNAPSHOT_ACTIONS = ("rotate_studio_access_key",)
 _UNDO_ID_RE = re.compile(r"^[0-9a-f]{16,32}$")
 _SNAPSHOT_KEYS = frozenset(
     {"version", "undo_id", "action", "created_at", "summary", "entries", "digest"}
@@ -105,6 +113,7 @@ _ACTION_IDS = (
     "revoke_paired_device",
     "redact_workspace_secrets",
     "rotate_hub_access_key",
+    "rotate_studio_access_key",
     "verify_runtime",
     "firewall_guidance",
 )
@@ -1260,6 +1269,74 @@ class SecurityActions:
         )
         return action
 
+    def _preview_studio_key_rotation(self) -> Dict[str, Any]:
+        action: Dict[str, Any] = {
+            "id": "rotate_studio_access_key",
+            "title": "Rotate local Studio access key",
+            "why": (
+                "Replacing the local Studio access key makes a copied key file "
+                "useless and ends browser sessions after Studio restarts."
+            ),
+            "apply_supported": True,
+            "available": False,
+            "reason": "",
+            "hint": "",
+            "summary": "",
+            "key_file": _STUDIO_KEY_RELATIVE,
+            "scope": "local Studio access key file",
+            "restart_required": True,
+            "sessions_invalidated": True,
+            "paired_devices_unchanged": True,
+        }
+        if not self._chain_safe(_STUDIO_KEY_RELATIVE):
+            action["reason"] = (
+                "the Studio access key path is a symbolic link or unsafe"
+            )
+            action["hint"] = (
+                "Move the symbolic link aside and keep the Studio access key "
+                "inside the real workspace."
+            )
+            action["summary"] = "Studio access key path is unsafe."
+            return action
+        key_path = self.root / _STUDIO_KEY_RELATIVE
+        if not key_path.exists():
+            action["reason"] = (
+                f"No local Studio access key file was found at {_STUDIO_KEY_RELATIVE}."
+            )
+            action["hint"] = (
+                "Start Studio with --access-key-file .offgrid/studio-key to manage "
+                "that key here. On a hub phone, run: "
+                "sh scripts/termux_hub.sh --sign-out-all."
+            )
+            action["summary"] = "No Studio access key file to rotate."
+            return action
+        try:
+            self._studio_key_info()
+        except SecurityActionsError as exc:
+            action["reason"] = redact_secrets(str(exc), 300)
+            action["hint"] = (
+                "Repair or move aside the unsafe Studio access key path before "
+                "rotating it."
+            )
+            action["summary"] = "Studio access key file could not be read safely."
+            return action
+        action["available"] = True
+        action["summary"] = (
+            f"The Studio access key at {_STUDIO_KEY_RELATIVE} would be replaced "
+            "with a new random key."
+        )
+        action["hint"] = (
+            "Confirmation writes the new key atomically with owner-only "
+            "permissions and saves the old key in a private undo snapshot under "
+            ".offgrid/command-center/security-undos until undo or discard. "
+            "Existing browser sessions end after Studio restarts; paired hub "
+            "devices are not changed (use Rotate local hub access if they must "
+            "pair again). Read the new key from .offgrid/studio-key and start "
+            "Studio with --access-key-file .offgrid/studio-key. On a hub phone, "
+            "run: sh scripts/termux_hub.sh --sign-out-all."
+        )
+        return action
+
     def _preview_hub(self) -> Dict[str, Any]:
         action: Dict[str, Any] = {
             "id": "revoke_paired_device",
@@ -1637,6 +1714,179 @@ class SecurityActions:
         }
 
     # ------------------------------------------------------------------
+    # Local Studio access key file
+    # ------------------------------------------------------------------
+    def _studio_key_info(self) -> Dict[str, Any]:
+        """Read the managed Studio key file without writing or logging it."""
+        relative = _STUDIO_KEY_RELATIVE
+        if not self._chain_safe(relative):
+            raise SecurityActionsError(
+                "the Studio access key path is a symbolic link or unsafe; "
+                "move it aside first"
+            )
+        path = self.root / relative
+        if not path.exists():
+            raise SecurityActionsError(
+                f"no local Studio access key file was found at {relative}"
+            )
+        if _is_symlink(path) or not path.is_file():
+            raise SecurityActionsError(
+                "the Studio access key path is not a regular file"
+            )
+        try:
+            size = path.stat().st_size
+        except OSError as exc:
+            raise SecurityActionsError(
+                f"the Studio access key file could not be read: {exc}"
+            ) from None
+        if size > MAX_STUDIO_KEY_BYTES:
+            raise SecurityActionsError(
+                "the Studio access key file is too large to rotate safely"
+            )
+        try:
+            raw = path.read_bytes()
+            text = raw.decode("utf-8")
+        except (OSError, UnicodeError) as exc:
+            raise SecurityActionsError(
+                f"the Studio access key file could not be read: {exc}"
+            ) from None
+        if "\x00" in text:
+            raise SecurityActionsError(
+                "the Studio access key file contains invalid text"
+            )
+        key = text.strip()
+        if not key:
+            raise SecurityActionsError("the Studio access key file is empty")
+        return {"path": path, "bytes": raw, "text": key}
+
+    def _studio_key_snapshot_entries(
+        self, info: Dict[str, Any]
+    ) -> List[Dict[str, Any]]:
+        if not self._chain_safe(_STUDIO_KEY_RELATIVE) or not self._chain_safe(
+            _HUB_DIR_RELATIVE
+        ):
+            raise SecurityActionsError(
+                "the Studio access key path is a symbolic link or unsafe; "
+                "nothing was changed"
+            )
+        entries: List[Dict[str, Any]] = [
+            {
+                "path": _STUDIO_KEY_RELATIVE,
+                "kind": "file",
+                "existed": True,
+                "mode": (
+                    self._mode_of(info["path"], _STUDIO_KEY_RELATIVE)
+                    if self._is_posix()
+                    else None
+                ),
+                "content_b64": base64.b64encode(info["bytes"]).decode("ascii"),
+            }
+        ]
+        dir_path = self.root / _HUB_DIR_RELATIVE
+        if dir_path.exists():
+            if _is_symlink(dir_path) or not dir_path.is_dir():
+                raise SecurityActionsError(
+                    "the .offgrid path is not a folder; nothing was changed"
+                )
+            entries.append(
+                {
+                    "path": _HUB_DIR_RELATIVE,
+                    "kind": "dir",
+                    "existed": True,
+                    "mode": (
+                        self._mode_of(dir_path, _HUB_DIR_RELATIVE)
+                        if self._is_posix()
+                        else None
+                    ),
+                    "content_b64": None,
+                }
+            )
+        return entries
+
+    def _apply_studio_key_rotation(self) -> Dict[str, Any]:
+        from .studio import rotate_access_key_file
+
+        self._check_state_root()
+        info = self._studio_key_info()
+        entries = self._studio_key_snapshot_entries(info)
+        undo_id = self._write_snapshot(
+            "rotate_studio_access_key",
+            entries,
+            "replace the local Studio access key file; the old key is kept in "
+            "this private undo snapshot until undo or discard",
+        )
+        try:
+            report = rotate_access_key_file(info["path"])
+        except Exception as exc:  # noqa: BLE001 - keep the failure clear
+            current_changed = True
+            try:
+                current_changed = (
+                    (self.root / _STUDIO_KEY_RELATIVE).read_bytes() != info["bytes"]
+                )
+            except OSError:
+                current_changed = True
+            if current_changed:
+                raise SecurityActionsError(
+                    "Studio access key rotation failed after some changes. The "
+                    f"undo snapshot {undo_id} was kept; use Undo to restore the "
+                    "previous Studio access key file."
+                ) from exc
+            self._remove_snapshot(undo_id)
+            raise SecurityActionsError(
+                "the Studio access key file could not be rotated; the previous "
+                "key was kept: " + redact_secrets(str(exc), 300)
+            ) from exc
+        if not isinstance(report, dict) or report.get("changed") is not True:
+            self._remove_snapshot(undo_id)
+            raise SecurityActionsError(
+                "the Studio access key file was not changed; nothing was rotated"
+            )
+        try:
+            current_bytes = (self.root / _STUDIO_KEY_RELATIVE).read_bytes()
+        except OSError:
+            current_bytes = None
+        if current_bytes == info["bytes"]:
+            self._remove_snapshot(undo_id)
+            raise SecurityActionsError(
+                "the Studio access key file was not changed; nothing was rotated"
+            )
+        if current_bytes is None:
+            raise SecurityActionsError(
+                "Studio access key rotation finished but the key file is now "
+                "missing. The undo snapshot "
+                f"{undo_id} was kept; use Undo to restore the previous Studio "
+                "access key file."
+            )
+        summary = (
+            "rotated the local Studio access key file; restart Studio and read "
+            "the new key from .offgrid/studio-key; paired hub devices were not changed"
+        )
+        warning = str(report.get("warning") or "").strip()
+        if warning:
+            summary += "; warning: " + redact_secrets(warning, 200)
+        self._append_audit(
+            "applied", "rotate_studio_access_key", True, summary, undo_id
+        )
+        return {
+            "ok": True,
+            "action": "rotate_studio_access_key",
+            "title": "Rotate local Studio access key",
+            "detail": (
+                summary
+                + ". Existing browser sessions end after Studio restarts. The old "
+                "key is in a private undo snapshot until undo or discard."
+            ),
+            "undoable": True,
+            "undo_id": undo_id,
+            "changed": True,
+            "key_file": _STUDIO_KEY_RELATIVE,
+            "restart_required": True,
+            "sessions_invalidated": True,
+            "paired_devices_unchanged": True,
+            "old_key_saved_for_undo": True,
+        }
+
+    # ------------------------------------------------------------------
     # Runtime verification (read-only)
     # ------------------------------------------------------------------
     def _verification_runtime(self) -> Any:
@@ -1852,6 +2102,7 @@ class SecurityActions:
         with self._lock:
             self._check_all_state_safe()
             rotate = self._preview_rotation()
+            studio_rotate = self._preview_studio_key_rotation()
             verify = {
                 "id": "verify_runtime",
                 "title": "Verify the embedded engine and model",
@@ -1889,6 +2140,7 @@ class SecurityActions:
                 self._preview_hub(),
                 self._preview_workspace_redaction(),
                 rotate,
+                studio_rotate,
                 verify,
                 guidance,
             ]
@@ -1933,6 +2185,8 @@ class SecurityActions:
                 return self._apply_verify_runtime()
             if action == "rotate_hub_access_key":
                 return self._apply_rotation()
+            if action == "rotate_studio_access_key":
+                return self._apply_studio_key_rotation()
             raise SecurityActionsError(
                 "firewall guidance is text only; OffGrid does not change firewall rules"
             )
@@ -1951,6 +2205,8 @@ class SecurityActions:
             allowed = ALLOWED_PRIVATE_PATHS
         elif action in _HUB_SNAPSHOT_ACTIONS:
             allowed = _HUB_ALLOWED_PATHS
+        elif action in _STUDIO_SNAPSHOT_ACTIONS:
+            allowed = _STUDIO_KEY_ALLOWED_PATHS
         else:
             allowed = frozenset()
         if (
@@ -2047,8 +2303,56 @@ class SecurityActions:
                     raise SecurityActionsError(
                         "the undo snapshot contains a path outside the allowed private paths"
                     )
+            elif action in _STUDIO_SNAPSHOT_ACTIONS:
+                if rel == _STUDIO_KEY_RELATIVE:
+                    if kind != "file" or not existed:
+                        raise SecurityActionsError(
+                            "the undo snapshot has an invalid kind"
+                        )
+                    if content is None:
+                        raise SecurityActionsError(
+                            "the undo snapshot is missing the saved Studio access key"
+                        )
+                    if len(content) > (MAX_STUDIO_KEY_BYTES * 4 // 3) + 16:
+                        raise SecurityActionsError(
+                            "the undo snapshot content is too large"
+                        )
+                    try:
+                        decoded = base64.b64decode(content.encode("ascii"), validate=True)
+                    except (ValueError, binascii.Error, UnicodeError):
+                        raise SecurityActionsError(
+                            "the undo snapshot content is damaged"
+                        ) from None
+                    if not decoded or len(decoded) > MAX_STUDIO_KEY_BYTES:
+                        raise SecurityActionsError(
+                            "the undo snapshot content is damaged or too large"
+                        )
+                    try:
+                        key_text = decoded.decode("utf-8")
+                    except UnicodeError:
+                        raise SecurityActionsError(
+                            "the undo snapshot content is damaged"
+                        ) from None
+                    if not key_text.strip() or "\x00" in key_text:
+                        raise SecurityActionsError(
+                            "the undo snapshot content is damaged"
+                        )
+                elif rel == _HUB_DIR_RELATIVE:
+                    if kind != "dir" or content is not None or not existed:
+                        raise SecurityActionsError(
+                            "the undo snapshot has an invalid folder entry"
+                        )
+                else:
+                    raise SecurityActionsError(
+                        "the undo snapshot contains a path outside the allowed private paths"
+                    )
         if action in _HUB_SNAPSHOT_ACTIONS:
             files = [entry for entry in entries if entry["path"] == _HUB_STATE_RELATIVE]
+            dirs = [entry for entry in entries if entry["path"] == _HUB_DIR_RELATIVE]
+            if len(files) != 1 or len(dirs) > 1:
+                raise SecurityActionsError("the undo snapshot is incomplete")
+        if action in _STUDIO_SNAPSHOT_ACTIONS:
+            files = [entry for entry in entries if entry["path"] == _STUDIO_KEY_RELATIVE]
             dirs = [entry for entry in entries if entry["path"] == _HUB_DIR_RELATIVE]
             if len(files) != 1 or len(dirs) > 1:
                 raise SecurityActionsError("the undo snapshot is incomplete")
@@ -2190,15 +2494,17 @@ class SecurityActions:
             raise SecurityActionsError("the undo snapshot content is too large")
         return data
 
-    def _write_private_bytes(self, path: Path, data: bytes) -> None:
+    def _write_private_bytes(
+        self, path: Path, data: bytes, label: str = "hub access state file"
+    ) -> None:
         ensure_private_dir(path.parent)
         if _is_symlink(path):
             raise SecurityActionsError(
-                "the hub access state file became a symbolic link; nothing was restored"
+                f"{label} became a symbolic link; nothing was restored"
             )
         if path.exists() and not path.is_file():
             raise SecurityActionsError(
-                "the hub access state path is not a regular file; nothing was restored"
+                f"{label} path is not a regular file; nothing was restored"
             )
         descriptor, temporary_name = tempfile.mkstemp(
             prefix=path.name + ".", suffix=".tmp", dir=str(path.parent)
@@ -2396,6 +2702,84 @@ class SecurityActions:
             "detail": "restored the previous hub access state",
         }
 
+    def _undo_studio_key(self, snapshot: Dict[str, Any]) -> Dict[str, Any]:
+        entries = snapshot["entries"]
+        file_entry = next(
+            (entry for entry in entries if entry["path"] == _STUDIO_KEY_RELATIVE),
+            None,
+        )
+        dir_entry = next(
+            (entry for entry in entries if entry["path"] == _HUB_DIR_RELATIVE),
+            None,
+        )
+        if file_entry is None:
+            raise SecurityActionsError(
+                "the undo snapshot has no Studio access key entry"
+            )
+        if not self._chain_safe(_STUDIO_KEY_RELATIVE) or not self._chain_safe(
+            _HUB_DIR_RELATIVE
+        ):
+            raise SecurityActionsError(
+                "the Studio access key path is a symbolic link or unsafe; nothing was restored"
+            )
+        key_path = self.root / _STUDIO_KEY_RELATIVE
+        dir_path = self.root / _HUB_DIR_RELATIVE
+        if dir_path.exists() and not dir_path.is_dir():
+            raise SecurityActionsError(
+                ".offgrid is not a folder; nothing was restored"
+            )
+        if _is_symlink(key_path):
+            raise SecurityActionsError(
+                "the Studio access key file is a symbolic link; refusing to overwrite it"
+            )
+        if key_path.exists() and not key_path.is_file():
+            raise SecurityActionsError(
+                "the Studio access key path is not a regular file; nothing was restored"
+            )
+        data = self._decode_saved_content(file_entry)
+        if data is None:
+            raise SecurityActionsError(
+                "the undo snapshot is missing the saved Studio access key"
+            )
+        try:
+            text = data.decode("utf-8")
+        except UnicodeError:
+            raise SecurityActionsError(
+                "the saved Studio access key is damaged; nothing was restored"
+            ) from None
+        if not text.strip() or "\x00" in text:
+            raise SecurityActionsError(
+                "the saved Studio access key is damaged; nothing was restored"
+            )
+        if not dir_path.exists():
+            ensure_private_dir(dir_path)
+        if _is_symlink(dir_path):
+            raise SecurityActionsError(
+                ".offgrid became a symbolic link; nothing was restored"
+            )
+        self._write_private_bytes(
+            key_path, data, label="the Studio access key file"
+        )
+        saved_mode = _clean_mode(file_entry.get("mode"))
+        if self._is_posix() and saved_mode is not None:
+            self._set_mode(key_path, saved_mode, _STUDIO_KEY_RELATIVE)
+        if dir_entry is not None:
+            saved_dir_mode = _clean_mode(dir_entry.get("mode"))
+            if (
+                self._is_posix()
+                and saved_dir_mode is not None
+                and dir_path.is_dir()
+                and not _is_symlink(dir_path)
+            ):
+                self._set_mode(dir_path, saved_dir_mode, _HUB_DIR_RELATIVE)
+        return {
+            "restored": [_STUDIO_KEY_RELATIVE],
+            "detail": (
+                "restored the previous Studio access key file; restart Studio "
+                "to use it"
+            ),
+        }
+
     def _undo_workspace_redaction(self, snapshot: Dict[str, Any]) -> Dict[str, Any]:
         entries = snapshot["entries"]
         plans: List[Tuple[Dict[str, Any], Path, bytes, Optional[bytes], Optional[int]]] = []
@@ -2503,6 +2887,8 @@ class SecurityActions:
                 result = self._undo_permissions(snapshot)
             elif action in _HUB_SNAPSHOT_ACTIONS:
                 result = self._undo_hub(snapshot)
+            elif action in _STUDIO_SNAPSHOT_ACTIONS:
+                result = self._undo_studio_key(snapshot)
             elif action == "redact_workspace_secrets":
                 result = self._undo_workspace_redaction(snapshot)
             else:

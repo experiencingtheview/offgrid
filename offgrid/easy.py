@@ -46,7 +46,7 @@ if os.name == "nt":
 else:
     import fcntl
 
-from . import __version__, hardware, preflight
+from . import __version__, hardware, preflight, replacement
 from .config import Config
 from .downloads import DownloadError, download as download_asset, sha256_file
 from .fullbundle import (
@@ -295,13 +295,23 @@ class InstallLock:
 
 
 def install_lock_path(app_root: Path) -> Path:
-    """Return the shared setup and runtime lock path for *app_root*."""
-    path = Path(app_root) / INSTALL_LOCK_NAME
+    """Return the shared setup and runtime lock path for *app_root*.
+
+    The lock sits beside the app folder on desktop systems so a combined
+    update can replace the app directory while holding it; Windows refuses to
+    rename a directory that contains an open lock file.  Termux keeps the lock
+    in private home storage because its shared storage may not support locks.
+    """
+    root = Path(app_root)
     if _is_android_termux():
         # /sdcard is a FUSE view; file locks may be unavailable there.
         # Keep the lock beside Termux's private state instead.
-        path = Path.home() / ".offgrid" / INSTALL_LOCK_NAME
-    return path
+        return Path.home() / ".offgrid" / INSTALL_LOCK_NAME
+    try:
+        resolved = root.expanduser().resolve()
+    except (OSError, RuntimeError):
+        resolved = root.expanduser()
+    return resolved.parent / f".{resolved.name}{INSTALL_LOCK_NAME}"
 
 
 def _free_port(preferred: int) -> int:
@@ -521,17 +531,7 @@ class EasyController:
     @staticmethod
     def _remove_runtime_tree(path: Path) -> bool:
         """Remove a runtime tree or link without following links; report success."""
-        path = Path(path)
-        if not path.exists() and not path.is_symlink():
-            return True
-        try:
-            if path.is_symlink() or path.is_file():
-                path.unlink()
-            else:
-                shutil.rmtree(path)
-        except OSError:
-            return False
-        return not path.exists() and not path.is_symlink()
+        return replacement.remove_tree(path)
 
     def _cleanup_pending_runtime_backup(self) -> bool:
         """Finish cleanup left by an update whose verified engine is in place."""
@@ -1085,31 +1085,26 @@ class EasyController:
                 "The verified archive was kept for another attempt; if this "
                 "keeps happening, install Ollama from ollama.com/download."
             )
-        wanted.parent.mkdir(parents=True, exist_ok=True)
-        # Recover a previous interrupted swap instead of discarding the only
-        # working engine.
-        if not wanted.exists() and backup.is_dir() and not backup.is_symlink():
-            try:
-                os.replace(backup, wanted)
-            except OSError:
-                pass
-        had_runtime = wanted.is_dir() and not wanted.is_symlink()
-        if backup.exists() and not self._remove_runtime_tree(backup):
-            shutil.rmtree(staging, ignore_errors=True)
-            raise EasyError(
-                "The previous AI engine backup could not be cleaned up. "
-                "Close other programs using it and try again."
-            )
         try:
-            if had_runtime:
-                os.replace(wanted, backup)
-            os.replace(staging, wanted)
-        except OSError as exc:
-            if had_runtime and backup.exists() and not wanted.exists():
-                try:
-                    os.replace(backup, wanted)
-                except OSError:
-                    pass
+            result = replacement.replace_tree(
+                staging,
+                wanted,
+                health_checker=lambda root: self._runtime_health_ok(
+                    Path(root) / binary_name
+                ),
+                backup=backup,
+                failed=failed,
+                remover=self._remove_runtime_tree,
+                label="runtime",
+            )
+        except replacement.ReplacementError as exc:
+            if exc.stage == "health":
+                self._runtime_cleanup_pending = False
+                raise EasyError(
+                    "The AI engine was installed but failed its final check; "
+                    "the previous engine was restored. The verified archive was "
+                    "kept for another attempt."
+                ) from exc
             shutil.rmtree(staging, ignore_errors=True)
             raise EasyError(
                 "The AI engine could not be installed. Check that the OffGrid "
@@ -1117,28 +1112,13 @@ class EasyController:
                 "download will be reused."
             ) from exc
         found = self._llama_binary() if wanted.is_dir() else None
-        if not found or not self._runtime_health_ok(found):
-            # Never drop the only good engine: set the failed candidate aside
-            # for diagnosis, then put the previous tree back in place.
-            if wanted.exists() or wanted.is_symlink():
-                if failed.exists() or failed.is_symlink():
-                    self._remove_runtime_tree(failed)
-                try:
-                    os.replace(wanted, failed)
-                except OSError:
-                    self._remove_runtime_tree(wanted)
-            if had_runtime and backup.is_dir() and not backup.is_symlink():
-                try:
-                    os.replace(backup, wanted)
-                except OSError:
-                    pass
-            self._runtime_cleanup_pending = False
-            raise EasyError(
-                "The AI engine was installed but failed its final check; "
-                "the previous engine was restored. The verified archive was "
-                "kept for another attempt."
-            )
-        cleanup_ok = self._remove_runtime_tree(backup) if backup.exists() else True
+        if not found:
+            found = wanted / binary_name
+        cleanup_ok = (
+            bool(result.get("backup_removed"))
+            if result.get("had_destination")
+            else True
+        )
         self._runtime_cleanup_pending = not cleanup_ok
         if cleanup_ok:
             try:

@@ -984,6 +984,528 @@ class BaselineCommandLineTests(unittest.TestCase):
             self.assertFalse(target.exists())
 
 
+class HistoryTests(unittest.TestCase):
+    def test_default_path_private_entry_omits_private_fields_and_sanitizes_endpoint(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "offgrid").mkdir()
+            (root / "offgrid" / "__init__.py").write_text(
+                '__version__ = "0.1.0"\n', encoding="utf-8"
+            )
+            with mock.patch.object(bench, "REPO_ROOT", root):
+                path = bench.default_history_path()
+                self.assertEqual(
+                    path,
+                    root / ".offgrid" / "benchmarks" / "coding-history.json",
+                )
+                report = make_report(
+                    [("add_slugify", True, 1.0), ("parse_port", False, 2.0)]
+                )
+                report["endpoint"] = (
+                    "http://user:secret@127.0.0.1:8080/v1?token=abc#frag"
+                )
+                report["model"] = "fake-model"
+                report["tasks"][0]["changed_files"] = ["textutil.py"]
+                report["tasks"][0]["check_output"] = "secret check output"
+                report["tasks"][0]["solver_error"] = "secret solver error"
+                report["tasks"][1]["changed_files"] = [
+                    "netutil.py",
+                    "textutil.py",
+                ]
+                entry = bench.append_history(
+                    path, report, create_parents=True
+                )
+                self.assertTrue(path.is_file())
+                if os.name != "nt":
+                    self.assertEqual(path.parent.stat().st_mode & 0o777, 0o700)
+                    self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(entry["endpoint"], "http://127.0.0.1:8080/v1")
+                self.assertEqual(entry["model"], "fake-model")
+                self.assertEqual(entry["app_version"], "0.1.0")
+                self.assertEqual(entry["passed"], 1)
+                self.assertEqual(entry["total"], 2)
+                self.assertEqual(entry["pass_rate"], 0.5)
+                self.assertEqual(
+                    entry["changed_files"], ["netutil.py", "textutil.py"]
+                )
+                self.assertEqual(
+                    entry["tasks"][1]["changed_files"],
+                    ["netutil.py", "textutil.py"],
+                )
+                self.assertIsNone(entry["previous"])
+                self.assertIsNone(entry["baseline"])
+                raw = path.read_text(encoding="utf-8")
+                for forbidden in (
+                    "secret",
+                    "token",
+                    "check_output",
+                    "solver_error",
+                    "workspace",
+                    "Hello World",
+                ):
+                    self.assertNotIn(forbidden, raw)
+                loaded = bench.load_history(path)
+                self.assertEqual(loaded["schema"], bench.HISTORY_SCHEMA)
+                self.assertEqual(len(loaded["runs"]), 1)
+
+    def test_endpoint_label_removes_credentials_query_fragment_and_ports(self):
+        self.assertEqual(
+            bench.history_endpoint_label(
+                "http://user:pass@localhost:8080/v1/?x=1#fragment"
+            ),
+            "http://localhost:8080/v1",
+        )
+        self.assertEqual(
+            bench.history_endpoint_label("http://[::1]:8080/v1/"),
+            "http://[::1]:8080/v1",
+        )
+        self.assertEqual(
+            bench.history_endpoint_label("https://example.test/v1?token=shh"),
+            "https://example.test/v1",
+        )
+
+    def test_append_history_is_bounded_and_tracks_previous_baseline_and_trend(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "history.json"
+            baseline = make_report([("add_slugify", True, 1.0)])
+            timestamps = [
+                "2026-01-01T00:00:01Z",
+                "2026-01-01T00:00:02Z",
+                "2026-01-01T00:00:03Z",
+            ]
+            reports = []
+            for index, (passed_count, duration, stamp) in enumerate(
+                zip((0, 1, 2), (10.0, 7.0, 5.0), timestamps)
+            ):
+                report = make_report(
+                    [
+                        ("add_slugify", passed_count >= 1, 0.5),
+                        ("parse_port", passed_count >= 2, 0.25),
+                    ],
+                    total_seconds=duration,
+                )
+                report["generated_at"] = stamp
+                report["tasks"][0]["changed_files"] = ["textutil.py"]
+                report["tasks"][1]["changed_files"] = [
+                    "netutil.py",
+                    "textutil.py",
+                ]
+                if index == 0:
+                    report["comparison"] = bench.compare_reports(
+                        report,
+                        baseline,
+                        baseline_label="/tmp/private/before.json",
+                    )
+                reports.append(report)
+            with mock.patch.object(bench, "MAX_HISTORY_RUNS", 2):
+                first = bench.append_history(path, reports[0])
+                second = bench.append_history(path, reports[1])
+                third = bench.append_history(path, reports[2])
+            self.assertIsNone(first["previous"])
+            self.assertEqual(first["baseline"]["baseline"], "before.json")
+            self.assertEqual(first["baseline"]["pass_rate_delta"], -1.0)
+            self.assertEqual(first["baseline"]["status"], "regressed")
+            self.assertEqual(second["previous"]["pass_rate_delta"], 0.5)
+            self.assertEqual(second["previous"]["status"], "improved")
+            self.assertIsNone(second["baseline"])
+            self.assertEqual(third["previous"]["pass_rate_delta"], 0.5)
+            self.assertEqual(third["previous"]["total_seconds_delta"], -2.0)
+            self.assertEqual(third["previous"]["status"], "improved")
+            document = bench.load_history(path)
+            self.assertEqual(len(document["runs"]), 2)
+            self.assertEqual(
+                [run["generated_at"] for run in document["runs"]],
+                timestamps[1:],
+            )
+            self.assertNotIn("private", path.read_text(encoding="utf-8"))
+
+            summary = bench.summarize_history(document, limit=2, path=path)
+            self.assertEqual(summary["run_count"], 2)
+            self.assertEqual(summary["shown"], 2)
+            self.assertEqual(summary["runs"][0]["generated_at"], timestamps[2])
+            self.assertEqual(summary["runs"][1]["generated_at"], timestamps[1])
+            trend = summary["trend"]
+            self.assertEqual(trend["runs"], 2)
+            self.assertEqual(trend["pass_rate_delta"], 0.5)
+            self.assertEqual(trend["total_seconds_delta"], -2.0)
+            self.assertEqual(trend["status"], "improved")
+            rendered = bench.render_history_text(summary)
+            self.assertIn("OffGrid coding benchmark history", rendered)
+            self.assertIn("runs: 2 (showing 2)", rendered)
+            self.assertIn("+50 percentage points", rendered)
+            self.assertIn("-2.0s", rendered)
+            self.assertIn("previous run", rendered)
+            self.assertIn("changed: netutil.py, textutil.py", rendered)
+            self.assertNotIn("check_output", rendered)
+
+    def test_load_history_rejects_corrupt_old_unsupported_and_large_files(self):
+        valid_entry = bench.build_history_entry(
+            make_report([("add_slugify", True, 1.0)])
+        )
+        valid_doc = {
+            "schema": bench.HISTORY_SCHEMA,
+            "updated_at": valid_entry["generated_at"],
+            "runs": [valid_entry],
+        }
+
+        def with_entry(**changes):
+            entry = dict(valid_entry)
+            entry.update(changes)
+            document = dict(valid_doc)
+            document["runs"] = [entry]
+            return json.dumps(document)
+
+        bad_task = dict(valid_entry["tasks"][0])
+        bad_task["passed"] = "yes"
+        cases = [
+            ("not json", "not valid JSON"),
+            ("[]", "must be a JSON object"),
+            (
+                json.dumps({"schema": "offgrid.coding-benchmark-history/0", "runs": []}),
+                "unsupported schema",
+            ),
+            (json.dumps({"runs": []}), "unsupported schema"),
+            (json.dumps({"schema": bench.HISTORY_SCHEMA}), "no runs list"),
+            (with_entry(generated_at="not-a-time"), "generated_at"),
+            (with_entry(pass_rate=1.5), "pass_rate"),
+            (with_entry(total_seconds=-1), "must not be negative"),
+            (
+                json.dumps(
+                    {
+                        "schema": bench.HISTORY_SCHEMA,
+                        "updated_at": valid_entry["generated_at"],
+                        "runs": [valid_entry, "not-an-entry"],
+                    }
+                ),
+                "must be an object",
+            ),
+            (
+                json.dumps(
+                    {
+                        "schema": bench.HISTORY_SCHEMA,
+                        "runs": [
+                            dict(valid_entry, tasks=[bad_task])
+                        ],
+                    }
+                ),
+                "non-boolean",
+            ),
+            (
+                json.dumps(
+                    {
+                        "schema": bench.HISTORY_SCHEMA,
+                        "runs": [valid_entry] * (bench.MAX_HISTORY_RUNS + 1),
+                    }
+                ),
+                "too many runs",
+            ),
+            (
+                json.dumps(
+                    {
+                        "schema": bench.HISTORY_SCHEMA,
+                        "updated_at": "bad",
+                        "runs": [valid_entry],
+                    }
+                ),
+                "updated_at",
+            ),
+            (
+                json.dumps(valid_doc).replace(
+                    '"pass_rate": 1.0', '"pass_rate": NaN', 1
+                ),
+                "not valid JSON",
+            ),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            missing = root / "missing.json"
+            with self.assertRaisesRegex(bench.BenchmarkError, "was not found"):
+                bench.load_history(missing)
+            self.assertEqual(bench.load_history(missing, missing_ok=True)["runs"], [])
+            for index, (content, needle) in enumerate(cases):
+                path = root / f"bad-{index}.json"
+                path.write_text(content, encoding="utf-8")
+                with self.subTest(case=index):
+                    with self.assertRaisesRegex(bench.BenchmarkError, needle):
+                        bench.load_history(path)
+            large = root / "large.json"
+            large.write_bytes(b" " * (bench.MAX_HISTORY_BYTES + 1))
+            with self.assertRaisesRegex(bench.BenchmarkError, "too large"):
+                bench.load_history(large)
+
+    def test_save_history_is_atomic_and_cleans_up_on_replace_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "history.json"
+            report = make_report([("add_slugify", True, 1.0)])
+            with mock.patch.object(
+                bench.os, "replace", side_effect=OSError("disk full")
+            ):
+                with self.assertRaisesRegex(
+                    bench.BenchmarkError, "could not save history"
+                ):
+                    bench.append_history(path, report)
+            self.assertEqual(list(root.iterdir()), [])
+            self.assertFalse(path.exists())
+
+    def test_history_destination_and_limit_guards(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with self.assertRaisesRegex(bench.BenchmarkError, "directory"):
+                bench.validate_history_destination(root)
+            with self.assertRaisesRegex(bench.BenchmarkError, "folder was not found"):
+                bench.validate_history_destination(root / "missing" / "history.json")
+            link = root / "history-link.json"
+            try:
+                link.symlink_to(root / "target.json")
+            except (OSError, NotImplementedError):
+                link = None
+            if link is not None:
+                with self.assertRaisesRegex(bench.BenchmarkError, "link or junction"):
+                    bench.validate_history_destination(link)
+            empty = bench.load_history(root / "missing.json", missing_ok=True)
+            for bad in (0, -1, True, "3", bench.MAX_HISTORY_RUNS + 1):
+                with self.subTest(limit=bad):
+                    with self.assertRaisesRegex(bench.BenchmarkError, "history limit"):
+                        bench.summarize_history(empty, limit=bad)
+            with mock.patch.object(bench, "REPO_ROOT", root):
+                default = bench.default_history_path()
+                bench.validate_history_destination(default, create_parents=True)
+                self.assertTrue(default.parent.is_dir())
+
+
+class HistoryCommandLineTests(unittest.TestCase):
+    def _run_main(self, argv, fixes=None):
+        solver = apply_ref_solver(fixes or {})
+        out = io.StringIO()
+        err = io.StringIO()
+        with mock.patch.object(bench, "make_offgrid_solver", return_value=solver):
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = bench.main(argv)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_run_saves_history_and_history_view_reports_trend(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            history = root / "history.json"
+            code, out, err = self._run_main(
+                [
+                    "--endpoint",
+                    LOCAL_ENDPOINT,
+                    "--tasks",
+                    "add_slugify",
+                    "--history-file",
+                    str(history),
+                    "--json",
+                ]
+            )
+            self.assertEqual(code, 1, err)
+            self.assertEqual(err, "")
+            self.assertEqual(json.loads(out)["passed"], 0)
+            self.assertTrue(history.is_file())
+
+            code, out, err = self._run_main(
+                [
+                    "--endpoint",
+                    LOCAL_ENDPOINT,
+                    "--tasks",
+                    "add_slugify",
+                    "--history-file",
+                    str(history),
+                    "--json",
+                ],
+                {"add_slugify": REFERENCE_FIXES["add_slugify"]},
+            )
+            self.assertEqual(code, 0, err)
+            self.assertEqual(err, "")
+            self.assertEqual(json.loads(out)["passed"], 1)
+            document = bench.load_history(history)
+            self.assertEqual(len(document["runs"]), 2)
+            self.assertIsNone(document["runs"][0]["previous"])
+            previous = document["runs"][1]["previous"]
+            self.assertEqual(previous["pass_rate_delta"], 1.0)
+            self.assertEqual(previous["status"], "improved")
+
+            code, out, err = self._run_main(
+                ["--history", "--history-file", str(history), "--json"]
+            )
+            self.assertEqual(code, 0, err)
+            self.assertEqual(err, "")
+            summary = json.loads(out)
+            self.assertEqual(summary["run_count"], 2)
+            self.assertEqual(summary["shown"], 2)
+            self.assertEqual(summary["path"], str(history))
+            self.assertEqual(
+                summary["runs"][0]["generated_at"],
+                document["runs"][1]["generated_at"],
+            )
+            self.assertEqual(summary["runs"][0]["passed"], 1)
+            trend = summary["trend"]
+            self.assertEqual(trend["runs"], 2)
+            self.assertEqual(trend["pass_rate_delta"], 1.0)
+            self.assertEqual(trend["status"], "improved")
+
+            code, out, err = self._run_main(
+                [
+                    "--history",
+                    "--history-file",
+                    str(history),
+                    "--history-limit",
+                    "1",
+                ]
+            )
+            self.assertEqual(code, 0, err)
+            self.assertIn("OffGrid coding benchmark history", out)
+            self.assertIn("runs: 2 (showing 1)", out)
+            self.assertIn("1/1 (100%)", out)
+            self.assertNotIn("trend over", out)
+
+            code, out, err = self._run_main(
+                [
+                    "--endpoint",
+                    LOCAL_ENDPOINT,
+                    "--tasks",
+                    "add_slugify",
+                    "--history-file",
+                    str(history),
+                    "--no-save-history",
+                ],
+                {"add_slugify": REFERENCE_FIXES["add_slugify"]},
+            )
+            self.assertEqual(code, 0, err)
+            self.assertIn("pass rate: 1/1", out)
+            self.assertNotIn("history saved:", out)
+            self.assertEqual(len(bench.load_history(history)["runs"]), 2)
+
+    def test_default_history_saves_under_offgrid_and_no_save_skips(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with mock.patch.object(bench, "REPO_ROOT", root):
+                code, out, err = self._run_main(
+                    [
+                        "--endpoint",
+                        LOCAL_ENDPOINT,
+                        "--tasks",
+                        "add_slugify",
+                        "--json",
+                    ],
+                    {"add_slugify": REFERENCE_FIXES["add_slugify"]},
+                )
+                self.assertEqual(code, 0, err)
+                self.assertEqual(err, "")
+                self.assertEqual(json.loads(out)["passed"], 1)
+                default = root / ".offgrid" / "benchmarks" / "coding-history.json"
+                self.assertTrue(default.is_file())
+                self.assertEqual(len(bench.load_history(default)["runs"]), 1)
+                other = root / "other.json"
+                code, out, err = self._run_main(
+                    [
+                        "--endpoint",
+                        LOCAL_ENDPOINT,
+                        "--tasks",
+                        "add_slugify",
+                        "--history-file",
+                        str(other),
+                        "--no-save-history",
+                        "--json",
+                    ],
+                    {"add_slugify": REFERENCE_FIXES["add_slugify"]},
+                )
+                self.assertEqual(code, 0, err)
+                self.assertFalse(other.exists())
+                self.assertEqual(len(bench.load_history(default)["runs"]), 1)
+
+    def test_corrupt_or_bad_history_warns_without_breaking_the_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            history = root / "history.json"
+            history.write_text("not json", encoding="utf-8")
+            code, out, err = self._run_main(
+                [
+                    "--endpoint",
+                    LOCAL_ENDPOINT,
+                    "--tasks",
+                    "add_slugify",
+                    "--history-file",
+                    str(history),
+                    "--json",
+                ],
+                {"add_slugify": REFERENCE_FIXES["add_slugify"]},
+            )
+            self.assertEqual(code, 0, err)
+            self.assertIn("benchmark warning: history will not be saved", err)
+            self.assertIn("not valid JSON", err)
+            self.assertEqual(json.loads(out)["passed"], 1)
+            self.assertEqual(history.read_text(encoding="utf-8"), "not json")
+
+            code, out, err = self._run_main(
+                ["--history", "--history-file", str(history)], {}
+            )
+            self.assertEqual(code, 2)
+            self.assertEqual(out, "")
+            self.assertIn("benchmark error: history is not valid JSON", err)
+            self.assertNotIn("Traceback", err)
+
+            directory = root / "directory"
+            directory.mkdir()
+            code, out, err = self._run_main(
+                [
+                    "--endpoint",
+                    LOCAL_ENDPOINT,
+                    "--tasks",
+                    "add_slugify",
+                    "--history-file",
+                    str(directory),
+                    "--json",
+                ],
+                {"add_slugify": REFERENCE_FIXES["add_slugify"]},
+            )
+            self.assertEqual(code, 0, err)
+            self.assertIn("benchmark warning: history will not be saved", err)
+            self.assertIn("directory", err)
+            self.assertEqual(json.loads(out)["passed"], 1)
+
+    def test_history_view_missing_files_and_bad_limit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            missing = root / "missing.json"
+            code, out, err = self._run_main(
+                ["--history", "--history-file", str(missing)], {}
+            )
+            self.assertEqual(code, 2)
+            self.assertEqual(out, "")
+            self.assertIn("history file was not found", err)
+            with mock.patch.object(bench, "REPO_ROOT", root):
+                code, out, err = self._run_main(["--history"], {})
+                self.assertEqual(code, 0, err)
+                self.assertIn("No benchmark history recorded yet.", out)
+                code, out, err = self._run_main(["--history", "--json"], {})
+                self.assertEqual(code, 0, err)
+                summary = json.loads(out)
+                self.assertEqual(summary["run_count"], 0)
+                self.assertEqual(summary["runs"], [])
+                self.assertIsNone(summary["trend"])
+            for bad in ("0", "-1", str(bench.MAX_HISTORY_RUNS + 1)):
+                with self.subTest(limit=bad):
+                    code, out, err = self._run_main(
+                        ["--history", "--history-limit", bad], {}
+                    )
+                    self.assertEqual(code, 2)
+                    self.assertEqual(out, "")
+                    self.assertIn("--history-limit", err)
+
+    def test_help_lists_history_options(self):
+        helped = bench.build_parser().format_help()
+        for flag in (
+            "--history-file",
+            "--history",
+            "--history-limit",
+            "--save-history",
+            "--no-save-history",
+        ):
+            self.assertIn(flag, helped)
+
+
 class RealSolverFlowTests(unittest.TestCase):
     def test_real_solver_command_passes_one_task_with_fake_server(self):
         plan = {

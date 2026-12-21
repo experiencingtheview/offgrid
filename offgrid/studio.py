@@ -68,6 +68,7 @@ from .model_names import (
 )
 from .models import Message
 from .orchestrator import RunResult, Team
+from .path_safety import is_link_like
 from .guard_events import GuardEventError, GuardEventStore
 from .hub_access import MAX_DEVICES as HUB_ACCESS_MAX_DEVICES
 from .hub_access import HubAccessError, HubAccessStore
@@ -183,6 +184,10 @@ class StudioError(Exception):
     """The Studio could not start a run."""
 
 
+MAX_ACCESS_KEY_BYTES = 64 * 1024
+MAX_ACCESS_KEY_CHARS = 4096
+
+
 def load_access_key_file(path: Any) -> str:
     """Read an access key from a private regular file.
 
@@ -208,6 +213,174 @@ def load_access_key_file(path: Any) -> str:
     if not key:
         raise StudioError("access key file is empty")
     return key
+
+
+def generate_access_key() -> str:
+    """Return a new random Studio access key (256 bits, URL-safe text)."""
+    return secrets.token_urlsafe(32)
+
+
+def _access_key_target(path: Any) -> Path:
+    if path is None or not str(path).strip():
+        raise StudioError("access key file path is required")
+    target = Path(str(path)).expanduser()
+    if is_link_like(target):
+        raise StudioError("access key file must not be a symlink")
+    if is_link_like(target.parent):
+        raise StudioError("access key folder must not be a symlink")
+    return target
+
+
+def _clean_new_access_key(key: Any) -> str:
+    text = str(key or "").strip()
+    if not text:
+        raise StudioError("access key cannot be empty")
+    if len(text) > MAX_ACCESS_KEY_CHARS:
+        raise StudioError("access key is too long")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
+        raise StudioError("access key must be one line of visible text")
+    return text
+
+
+def write_access_key_file(path: Any, key: Any) -> Path:
+    """Atomically write a new Studio access key with owner-only permissions.
+
+    The temporary file is fully written and flushed before it replaces the
+    destination.  A failed write leaves the previous key file intact, and a
+    symlink at the destination is replaced instead of followed.
+    """
+    text = _clean_new_access_key(key)
+    target = _access_key_target(path)
+    if target.exists() and not target.is_file():
+        raise StudioError("access key path is not a regular file")
+    try:
+        write_private_text(target, text + "\n")
+    except OSError as exc:
+        raise StudioError(f"access key file could not be saved: {exc}") from None
+    mode = mode_of(target)
+    if mode is not None and mode & 0o077:
+        raise StudioError(f"access key file is not private; run chmod 600 {target}")
+    return target
+
+
+def _read_access_key_text(target: Path) -> Tuple[str, str]:
+    """Read an existing key file without requiring it to already be private."""
+    if is_link_like(target) or not target.is_file():
+        raise StudioError("access key file was not found or is not a regular file")
+    try:
+        raw = target.read_bytes()
+    except OSError as exc:
+        raise StudioError(f"access key file could not be read: {exc}") from None
+    if len(raw) > MAX_ACCESS_KEY_BYTES:
+        raise StudioError("access key file is too large")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeError:
+        raise StudioError("access key file must be UTF-8 text") from None
+    if "\x00" in text:
+        raise StudioError("access key file contains invalid text")
+    key = text.strip()
+    if not key:
+        raise StudioError("access key file is empty")
+    if len(key) > MAX_ACCESS_KEY_CHARS:
+        raise StudioError("access key file contains a key that is too long")
+    return key, text
+
+
+def rotate_access_key_file(
+    path: Any,
+    *,
+    session_file: Any = None,
+) -> Dict[str, Any]:
+    """Replace an existing Studio access key file with a fresh random key.
+
+    The new key is written atomically with owner-only permissions and verified
+    by reloading it through :func:`load_access_key_file`.  On any failure the
+    previous key bytes and POSIX mode are restored.  Key values are never
+    returned in the report.  When ``session_file`` is given, an existing saved
+    browser-session file is removed after the new key is in place; sessions
+    are also invalidated by the key change when Studio restarts because their
+    saved MAC uses the old key.  Paired hub devices are not changed.
+    """
+    target = _access_key_target(path)
+    old_key, old_text = _read_access_key_text(target)
+    old_mode = mode_of(target)
+
+    session_path: Optional[Path] = None
+    if session_file is not None and str(session_file).strip():
+        session_path = Path(str(session_file)).expanduser()
+        if is_link_like(session_path):
+            raise StudioError("session file must not be a symlink")
+        if is_link_like(session_path.parent):
+            raise StudioError("session folder must not be a symlink")
+        if session_path.exists() and not session_path.is_file():
+            raise StudioError("session file path is not a regular file")
+        try:
+            same_file = os.path.normcase(
+                os.path.abspath(str(session_path))
+            ) == os.path.normcase(os.path.abspath(str(target)))
+        except OSError:
+            same_file = False
+        if same_file:
+            raise StudioError("session file must not be the access key file")
+
+    new_key = ""
+    for _ in range(5):
+        candidate = generate_access_key()
+        clean = str(candidate or "").strip()
+        if clean and clean != old_key:
+            new_key = clean
+            break
+    if not new_key:
+        raise StudioError("could not generate a new Studio access key")
+
+    try:
+        write_access_key_file(target, new_key)
+        loaded = load_access_key_file(target)
+        if not hmac.compare_digest(loaded, new_key):
+            raise StudioError("the new Studio access key could not be verified")
+    except Exception as exc:  # noqa: BLE001 - restore the exact previous key
+        restore_error = ""
+        try:
+            write_private_text(target, old_text)
+            if old_mode is not None:
+                os.chmod(target, old_mode)
+        except Exception as restore_exc:  # noqa: BLE001
+            restore_error = str(restore_exc) or restore_exc.__class__.__name__
+        if restore_error:
+            raise StudioError(
+                "the Studio access key could not be rotated and the previous key "
+                f"could not be restored: {restore_error}"
+            ) from None
+        detail = str(exc) or exc.__class__.__name__
+        raise StudioError(
+            "the Studio access key could not be rotated; the previous key was kept: "
+            + detail[:200]
+        ) from None
+    sessions_found = False
+    sessions_cleared = False
+    warning = ""
+    if session_path is not None:
+        try:
+            if session_path.exists():
+                sessions_found = True
+                session_path.unlink()
+                sessions_cleared = True
+        except OSError as exc:
+            warning = (
+                "the Studio access key was rotated, but the saved session file "
+                f"could not be cleared: {exc}"
+            )
+    return {
+        "ok": True,
+        "changed": True,
+        "key_file": str(target),
+        "restart_required": True,
+        "sessions_file": str(session_path) if session_path is not None else "",
+        "sessions_found": sessions_found,
+        "sessions_cleared": sessions_cleared,
+        "warning": warning,
+    }
 
 
 class StudioSessionStore:
