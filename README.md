@@ -513,6 +513,17 @@ python3 -m offgrid export
 python3 -m offgrid accessibility
 python3 -m offgrid hub-sync info
 python3 -m offgrid maintenance status
+python3 -m offgrid kit-graduation start
+python3 -m offgrid scavenger-route templates
+python3 -m offgrid rig-twin status
+python3 -m offgrid doctor-bag build /media/USB/offgrid-doctor-bag
+python3 -m offgrid neighborhood-watch status
+python3 -m offgrid fuel-prophet list
+python3 -m offgrid apprentice-exchange status
+python3 -m offgrid blackout-radio status
+python3 -m offgrid water-harvest --roof-length 40 --roof-width 20 --rainfall 4 --daily-use 30
+python3 -m offgrid legacy status
+python3 -m offgrid safety-card list
 ```
 
 - `data-safety` ends every backup, restore drill, or pack check with **Your
@@ -564,15 +575,54 @@ python3 -m offgrid maintenance status
 - `maintenance` keeps local seasonal checklists (battery check, sensor
   calibration, backup drill, map pack refresh) with gentle reminders, snooze,
   and completion history.
+- `kit-graduation` runs the first-week kit checks (real security report, first
+  salvage passport entry, real backup restore drill) and only graduates when
+  all three pass. Lesson text stays in the Learning Center; the flow stores
+  topic ids as references only.
+- `scavenger-route` stores legal salvage sources only after you confirm the
+  site rules, shows typical finds and seasonal fit, plans a nearest-stop route
+  with a no-price fuel estimate, writes a self-contained offline map sketch,
+  and keeps a salvage passport. It ships no business listings and the sketch
+  is not for navigation.
+- `rig-twin` records rig parts, source (new, refurbished, scavenged, unknown),
+  install date, service interval, and service history, then gives GREEN, AMBER,
+  or RED planning estimates and predicted failure windows from dates you enter.
+- `doctor-bag` builds a read-only diagnostic folder for a USB stick with a
+  manifest and checksums, a plain README, and a standalone helper that reports
+  OK/WARN/FAIL with next steps. It does not supply an operating system image;
+  boot from a trusted live USB you already have.
+- `neighborhood-watch` is opt-in with explicit consent. It shares only alert
+  key/severity counts in coarse buckets and a user-chosen area label. Camera,
+  image, video, audio, feed, face, and plate fields are refused everywhere.
+- `fuel-prophet` learns daily burn from tank readings, detects refills, gives
+  run-out dates, a fastest/slowest window, and best town-run timing from your
+  plan-ahead and lead days. It uses no fuel prices and is not a leak detector.
+- `apprentice-exchange` pairs learners and mentors with mutual consent via a
+  plain mesh invite, stores lesson plans as Learning Center topic references,
+  requires both people to confirm safety sign-offs and swap credit, and lets
+  either person revoke the pairing.
+- `blackout-radio` builds short local bulletins (ROADS, WATER, HELP NEEDED,
+  MORALE) with expiry times and a character limit, shows the next scheduled
+  time, and needs explicit consent and outage mode. OffGrid does not send the
+  bulletin by itself.
+- `water-harvest` shows roof/rainfall/first-flush/filter/tank/barrel math with
+  units and labelled assumptions, and warns not to drink untreated rainwater.
+- `legacy` stores owner-configured incapacity wishes, data inheritance notes,
+  system transfer notes, and stories. It needs explicit owner confirmation,
+  is revocable, never stores passwords, never publishes, and is not a legal
+  will or medical order.
+- `safety-card` shows hazard explanations with why, signs to recognize, safe
+  steps, a stop line, and official sources checked on 2026-12-21.
 
-See [docs/ROUND_THREE.md](docs/ROUND_THREE.md), [docs/DATA_SAFETY.md](docs/DATA_SAFETY.md),
+See [docs/ROUND_SIX.md](docs/ROUND_SIX.md), [docs/ROUND_THREE.md](docs/ROUND_THREE.md), [docs/DATA_SAFETY.md](docs/DATA_SAFETY.md),
 [docs/POWER_PLANNER.md](docs/POWER_PLANNER.md),
 [docs/MESHTASTIC.md](docs/MESHTASTIC.md),
 [docs/TEACH_MODE.md](docs/TEACH_MODE.md),
 [docs/CONTENT_PACKS.md](docs/CONTENT_PACKS.md),
 [docs/SECURITY_REPORT.md](docs/SECURITY_REPORT.md),
-[docs/DEMO_MODE.md](docs/DEMO_MODE.md), and
-[docs/ROUND_THREE.md](docs/ROUND_THREE.md).
+[docs/DEMO_MODE.md](docs/DEMO_MODE.md),
+[docs/ROUND_THREE.md](docs/ROUND_THREE.md), and
+[docs/ROUND_SIX.md](docs/ROUND_SIX.md).
 
 ### Put it on your desktop
 

@@ -63,6 +63,17 @@ OffGrid - a free, offline, multi-agent coding team on your own machine.
   offgrid accessibility                               static accessibility audit and keyboard-only checklist
   offgrid hub-sync info|serve|join|peers|status       two-hub local-network sync with short-code pairing and TLS
   offgrid maintenance status|done|snooze|history      local seasonal checklists with gentle reminders
+  offgrid kit-graduation start|status|complete|graduate  first-week kit checks and graduation record
+  offgrid scavenger-route add|plan|map|passport       legal salvage sources, seasonal finds, fuel plan, offline map sketch
+  offgrid rig-twin status|add|service|name            rig parts, age, service history, scavenged vs new, predicted wear
+  offgrid doctor-bag build|verify|run                 read-only USB diagnostic folder for another OffGrid computer
+  offgrid neighborhood-watch ...                      opt-in alert pattern sharing over mesh; never camera feeds
+  offgrid fuel-prophet add-tank|reading|estimate      learned burn rate, run-out date, best town-run timing
+  offgrid apprentice-exchange ...                     learner-mentor pairing over mesh, lesson plans, sign-offs, swap credit
+  offgrid blackout-radio status|enable|outage|add-item|bulletin  scheduled outage bulletin for roads, water, help, morale
+  offgrid water-harvest plan ...                      roof, rainfall, first-flush, filter, tank, and barrel math
+  offgrid legacy status|configure|show|export         owner-configured incapacity, data inheritance, transfer, stories
+  offgrid safety-card list|show ID                    hazard why, signs, safe steps, stop line, and checked sources
   offgrid models [list|names|add|remove|rename]      list or name local models
   offgrid agents                                    show the team roster
   offgrid devices [list|read|set|diagnose]            sensors, gauges, lights and relays
@@ -2167,6 +2178,9 @@ def build_parser() -> argparse.ArgumentParser:
     maintenance.add_argument("--json", action="store_true", help="machine-readable output")
     add_common(maintenance, include_verify=False)
 
+    from . import round6_cli
+
+    round6_cli.add_parsers(subparsers, add_common)
     return parser
 
 
@@ -9881,6 +9895,10 @@ COMMANDS = {
     "distribute": cmd_distribute,
     "desktop": cmd_desktop,
 }
+
+from . import round6_cli as _round6_cli
+
+COMMANDS.update(_round6_cli.HANDLERS)
 
 
 def main(argv: Optional[List[str]] = None) -> int:
