@@ -1,16 +1,17 @@
 """Scavenger's parts library: a local catalog of salvaged parts.
 
 Everything lives inside ``.offgrid/field/parts`` in the workspace:
+``catalog.json`` holds the entries and ``photos/`` holds local copies of the
+photos you chose to attach.
 
-* ``catalog.json`` holds the entries;
-* ``photos/`` holds local copies of the photos you chose to attach.
-
-The library is local-first.  It has no account, no network send and no
-prices.  A share file is written only when you ask for an export by naming an
-output file.  Hazard flags are conservative: a known hazard keyword adds a
-plain warning with basic handling, and an entry that matches no rule still
-shows a caution instead of a silent green light.  Nothing here is a substitute
-for a qualified person or the product manual.
+The library is local-first.  It has no account, no network send and no prices.
+A share file is written only when you ask for an export by naming an output
+file.  Hazard flags are conservative: a known hazard keyword adds a complete
+plain-language flag (what it is, how to spot it, protective gear, safe
+handling, cleaning, testing, storage, a do-not-use line, proper disposal, and
+verified sources).  An entry that matches no rule still gets a full caution
+flag instead of a silent green light.  Disposal and recycling steps tell the
+reader to check local rules; OffGrid never invents a local rule.
 """
 
 from __future__ import annotations
@@ -27,6 +28,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
+from .field_hazard_rules import HAZARD_RULES, rule_sources, validate_rules
+from .field_recycling import (
+    HAZARD_SCHEMA_VERSION,
+    RULESET_ID,
+    SOURCES,
+    recycling_guidance,
+    source_records,
+)
 from .path_safety import is_link_like
 from .private import ensure_private_dir, harden_file
 from .private_state import read_private_json, safe_state_path, write_private_json
@@ -66,171 +75,8 @@ class PartsError(ValueError):
 
 
 # --------------------------------------------------------------------------
-# hazard rules
+# hazard assessment
 # --------------------------------------------------------------------------
-# Each rule is applied to the entry's own words (name, category, condition,
-# source, notes, uses and spec text).  The handling lines are basic care only:
-# they tell the reader to stop, not how to open or repair a dangerous item.
-HAZARD_RULES: Tuple[Dict[str, str], ...] = (
-    {
-        "id": "lithium-battery",
-        "pattern": r"\blithium\b|\bli[-\s]?ion\b|\bli[-\s]?po\b|\bbattery\s+(?:pack|cell|module)s?\b|\bpower\s?bank\b",
-        "label": "Lithium battery: fire risk if damaged",
-        "why": "A damaged, hot, wet or swollen lithium battery can catch fire and is hard to put out.",
-        "handling": (
-            "Do not puncture, crush, bend, short or open it. Keep it away from "
-            "heat. If it is swollen, hot, smoking or damaged, move away and call "
-            "for help; do not carry it in a vehicle."
-        ),
-        "source": "Fire services and makers' guides on lithium battery safety.",
-    },
-    {
-        "id": "battery",
-        "pattern": r"\bbatter(?:y|ies)\b|\blead[-\s]?acid\b|\bcar\s+battery\b",
-        "exclude": ("lithium-battery",),
-        "label": "Battery or battery pack: chemical and fire hazard",
-        "why": "Batteries can leak acid, short out or make explosive gas.",
-        "handling": (
-            "Do not short the terminals or puncture the case. Keep sparks and "
-            "flames away. Wash your hands after touching it and keep it out of "
-            "reach of children."
-        ),
-        "source": "Battery maker safety sheets and local hazardous waste guides.",
-    },
-    {
-        "id": "capacitor",
-        "pattern": r"\bcapacitor\b|\bmicrowave\b|\binverter\b|\bups\b|\bpower\s+supply\b|\bballast\b|\bamplifier\b|\bflash\s+unit\b|\bstarter\b",
-        "label": "Capacitor or mains appliance: stored electric charge",
-        "why": "Large capacitors can hold a dangerous charge after the power is off.",
-        "handling": (
-            "Do not open the case or touch the inside. Only a qualified person "
-            "should discharge or remove capacitors and power supplies."
-        ),
-        "source": "Electrical safety guidance on stored energy and lockout.",
-    },
-    {
-        "id": "crt",
-        "pattern": r"\bcrt\b|\bcathode\s+ray\b|\btv\s+tube\b|\btelevision\b|\bold\s+monitor\b",
-        "label": "CRT tube or old monitor: implosion and shock risk",
-        "why": "The glass tube is under vacuum and can implode and cut; it also holds a charge.",
-        "handling": (
-            "Do not bump, cut or remove the tube. Keep the case closed and take "
-            "it to an e-waste or repair professional."
-        ),
-        "source": "E-waste handling guidance for CRT displays.",
-    },
-    {
-        "id": "fuel-gas",
-        "pattern": r"\bpropane\b|\bbutane\b|\blpg\b|\bgas\s+(?:tank|canister|cylinder|line|valve|bottle)\b|\bfuel\s+(?:tank|line|pump|can|bottle)\b|\bgasoline\b|\bpetrol\b|\bkerosene\b|\bdiesel\b|\bgas\s+can\b|\bbong\s+barrel\b",
-        "label": "Fuel or gas container or line: fire and explosion risk",
-        "why": "Leftover fuel or gas can ignite or explode, even in a container that looks empty.",
-        "handling": (
-            "Do not open, cut, heat or puncture it. Keep it away from flames and "
-            "sparks. If you smell gas, leave the area and call for help. A tank "
-            "or line needs a qualified fuel or gas technician."
-        ),
-        "source": "CDC and CPSC generator and fuel safety alerts.",
-    },
-    {
-        "id": "compressed-gas",
-        "pattern": r"\bcompressed\s+(?:gas|air)\b|\bair\s+(?:tank|cylinder)\b|\bco2\b|\boxygen\s+(?:tank|cylinder)\b|\bnitrous\b|\bcylinder\b",
-        "label": "Compressed gas cylinder: sudden release and projectile risk",
-        "why": "A dented or heated cylinder can release gas hard enough to injure or become a projectile.",
-        "handling": "Do not drop, dent, heat or remove the valve. Let a gas supplier handle it.",
-        "source": "Compressed gas cylinder handling guidance.",
-    },
-    {
-        "id": "asbestos",
-        "pattern": r"\basbestos\b|\binsulation\b|\bpopcorn\s+ceiling\b|\bpipe\s+wrap\b|\bfloor\s+tile\b|\bfloor\s+vinyl\b|\broofing\b|\bsiding\b",
-        "label": "Old insulation or building material: possible asbestos",
-        "why": "Old insulation, pipe wrap, floor tile and roofing can contain asbestos fibers that harm the lungs.",
-        "handling": (
-            "Do not break, sand, cut, sweep or vacuum it dry. Keep it damp and "
-            "sealed. Assume old material can contain asbestos until it is tested."
-        ),
-        "source": "Public health guidance on asbestos in older buildings.",
-    },
-    {
-        "id": "lead-paint",
-        "pattern": r"\blead\s+paint\b|\blead\b|\bold\s+paint\b|\bwindow\s+sash\b|\bdoor\s+trim\b",
-        "label": "Old paint or coated surface: possible lead",
-        "why": "Old paint on windows, doors and trim can contain lead, which harms the brain and nerves.",
-        "handling": (
-            "Do not sand, scrape or burn it. Wash your hands after touching it, "
-            "keep children away and test the paint before disturbing it."
-        ),
-        "source": "Public health guidance on lead paint in older homes.",
-    },
-    {
-        "id": "mercury",
-        "pattern": r"\bmercury\b|\bthermometer\b|\bfluorescent\b|\bcompact\s+fluorescent\b|\bold\s+thermostat\b",
-        "label": "Mercury: toxic liquid metal",
-        "why": "Mercury from thermometers, switches, thermostats and some bulbs is toxic and gives off vapor.",
-        "handling": (
-            "Do not break it or touch the beads. If it breaks, do not vacuum it; "
-            "ventilate the room and follow local hazardous waste advice."
-        ),
-        "source": "Hazardous waste guidance for mercury products.",
-    },
-    {
-        "id": "smoke-detector",
-        "pattern": r"\bsmoke\s+(?:detector|alarm)\b|\bionization\b|\bamericium\b",
-        "label": "Smoke detector: some contain a radioactive source",
-        "why": "Some ionization smoke detectors contain a tiny radioactive source that is safe in the housing only.",
-        "handling": (
-            "Do not take it apart or burn it. Return it to the maker or a "
-            "hazardous waste site."
-        ),
-        "source": "Local hazardous waste guidance for smoke detectors.",
-    },
-    {
-        "id": "sharps",
-        "pattern": r"\bsharps?\b|\bbroken\s+glass\b|\bglass\s+shards?\b|\bneedles?\b|\bsyringe\b|\brazor\b|\bblade\b",
-        "label": "Sharps or broken glass: cut risk",
-        "why": "Broken glass, blades and needles can cut or carry contamination.",
-        "handling": (
-            "Wear cut-resistant gloves and eye protection. Put sharp pieces in a "
-            "rigid, labeled container. Do not press on broken glass or blades."
-        ),
-        "source": "Basic workshop and sharps handling guidance.",
-    },
-    {
-        "id": "mold-contamination",
-        "pattern": r"\bmold\b|\bmould\b|\bsewage\b|\bblack\s+water\b|\bgrey\s+water\b|\bcontaminated\b",
-        "label": "Mold or contaminated material: breathing and skin risk",
-        "why": "Mold, sewage and flood water can make people sick when breathed or touched.",
-        "handling": (
-            "Do not breathe dust or touch it with bare skin. Wear gloves, eye "
-            "protection and a suitable mask. A large area needs a professional."
-        ),
-        "source": "Public health and flood cleanup guidance.",
-    },
-    {
-        "id": "mains-voltage",
-        "pattern": r"\bmains\b|\bhigh[-\s]?voltage\b|\b120\s?v\b|\b230\s?v\b|\b240\s?v\b|\bbreaker\s+panel\b|\bservice\s+panel\b|\bhouse\s+wiring\b|\bdistribution\s+board\b",
-        "label": "Mains-voltage part: electric shock risk",
-        "why": "Mains voltage can kill. Parts can stay live after the switch is off.",
-        "handling": (
-            "Treat it as live. Unplug it or switch off at the breaker and test for "
-            "power before touching it. Do not open a service panel."
-        ),
-        "source": "OSHA electrical safety guidance.",
-    },
-    {
-        "id": "unknown-chemical",
-        "pattern": r"\bunlabeled\b|\bunknown\s+(?:liquid|chemical|substance|jug|bottle|can|powder)\b|\bchemical\b|\bjug\b|\bcanister\b|\bsolvent\b|\bpaint\s+thinner\b|\bpesticide\b|\bantifreeze\b|\bacid\b|\bdrain\s+cleaner\b",
-        "label": "Unknown or unlabeled liquid or chemical",
-        "why": "An unlabeled or unknown substance can be toxic, burn skin, give off fumes or react with other products.",
-        "handling": (
-            "Do not open, sniff, taste or mix it. Keep it sealed, upright and "
-            "away from children and pets. Take it to a hazardous waste site; if "
-            "it leaks, call local hazmat or your waste authority."
-        ),
-        "source": "Household hazardous waste guidance.",
-    },
-)
-
-
 def _clean(value: Any, limit: int) -> str:
     if value is None:
         return ""
@@ -257,26 +103,91 @@ def _safe_photo_name(value: str) -> str:
     return text[:60]
 
 
-def _detect_hazards(text: str) -> List[Dict[str, str]]:
-    lower = text.casefold()
-    found: List[Dict[str, str]] = []
+def _ppe_list(text: str) -> List[str]:
+    parts = [part.strip() for part in str(text or "").split(";") if part.strip()]
+    return parts or [str(text or "").strip()]
+
+
+def _flag_from_rule(rule: Mapping[str, Any]) -> Dict[str, Any]:
+    sources = rule_sources(dict(rule))
+    first = sources[0] if sources else {}
+    return {
+        "id": str(rule.get("id") or ""),
+        "level": "hazard",
+        "label": str(rule.get("label") or ""),
+        "why": str(rule.get("why") or ""),
+        "recognize": str(rule.get("recognize") or ""),
+        "handling": str(rule.get("handling") or ""),
+        "cleaning": str(rule.get("cleaning") or ""),
+        "testing": str(rule.get("testing") or ""),
+        "storage": str(rule.get("storage") or ""),
+        "ppe": _ppe_list(str(rule.get("ppe") or "")),
+        "do_not_use": str(rule.get("do_not_use") or ""),
+        "disposal": str(rule.get("disposal") or ""),
+        "recycling": str(rule.get("recycling") or ""),
+        "source": (
+            f"{first.get('publisher')}, {first.get('title')} ({first.get('url')})"
+            if first
+            else ""
+        ),
+        "source_url": str(first.get("url") or ""),
+        "sources": sources,
+    }
+
+
+def _generic_flag(
+    ident: str,
+    level: str,
+    label: str,
+    why: str,
+    recognize: str,
+    handling: str,
+    cleaning: str,
+    testing: str,
+    storage: str,
+    ppe: Sequence[str],
+    do_not_use: str,
+    disposal: str,
+    recycling: str,
+    source_ids: Sequence[str],
+) -> Dict[str, Any]:
+    sources = source_records(source_ids)
+    first = sources[0] if sources else {}
+    return {
+        "id": ident,
+        "level": level,
+        "label": label,
+        "why": why,
+        "recognize": recognize,
+        "handling": handling,
+        "cleaning": cleaning,
+        "testing": testing,
+        "storage": storage,
+        "ppe": list(ppe),
+        "do_not_use": do_not_use,
+        "disposal": disposal,
+        "recycling": recycling,
+        "source": (
+            f"{first.get('publisher')}, {first.get('title')} ({first.get('url')})"
+            if first
+            else ""
+        ),
+        "source_url": str(first.get("url") or ""),
+        "sources": sources,
+    }
+
+
+def _detect_hazards(text: str) -> List[Dict[str, Any]]:
+    lower = str(text or "").casefold()
+    found: List[Dict[str, Any]] = []
     seen = set()
     for rule in HAZARD_RULES:
         excluded = any(dep in seen for dep in rule.get("exclude", ()))
         if excluded:
             continue
-        if re.search(rule["pattern"], lower, re.IGNORECASE):
-            seen.add(rule["id"])
-            found.append(
-                {
-                    "id": rule["id"],
-                    "level": "hazard",
-                    "label": rule["label"],
-                    "why": rule["why"],
-                    "handling": rule["handling"],
-                    "source": rule["source"],
-                }
-            )
+        if re.search(str(rule["pattern"]), lower, re.IGNORECASE):
+            seen.add(str(rule["id"]))
+            found.append(_flag_from_rule(rule))
     return found
 
 
@@ -296,8 +207,24 @@ def _hazard_text(entry: Mapping[str, Any]) -> str:
     return " | ".join(bits)
 
 
-def assess_hazards(entry: Mapping[str, Any], user_hazards: Sequence[str] = ()) -> Tuple[bool, List[Dict[str, Any]], str]:
-    """Return ``(hazardous, flags, caution)`` for an entry."""
+def _sources_for_flags(flags: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
+    seen: List[str] = []
+    out: List[Dict[str, Any]] = []
+    for flag in flags:
+        for source in flag.get("sources") or []:
+            if not isinstance(source, Mapping):
+                continue
+            ident = str(source.get("id") or "")
+            if ident and ident not in seen:
+                seen.append(ident)
+                out.append(dict(source))
+    return out
+
+
+def assess_hazards(
+    entry: Mapping[str, Any], user_hazards: Sequence[str] = ()
+) -> Tuple[bool, List[Dict[str, Any]], str]:
+    """Return ``(hazardous, flags, caution)`` with complete flag fields."""
     flags: List[Dict[str, Any]] = _detect_hazards(_hazard_text(entry))
     auto_matched = bool(flags)
     for raw in _as_list(user_hazards):
@@ -305,32 +232,79 @@ def assess_hazards(entry: Mapping[str, Any], user_hazards: Sequence[str] = ()) -
         if not text:
             continue
         flags.append(
-            {
-                "id": "user-flag",
-                "level": "hazard",
-                "label": "You flagged this: " + text,
-                "why": "You marked this item as hazardous.",
-                "handling": "Treat it as hazardous until you check it.",
-                "source": "Your own note.",
-            }
+            _generic_flag(
+                "user-flag",
+                "hazard",
+                "You flagged this: " + text,
+                "You marked this item as hazardous, so treat it as dangerous until you check it.",
+                "You noticed something that worried you: " + text + ". Trust that sign.",
+                "Keep it sealed, dry and out of reach of children and pets. Do not open, cut or mix it.",
+                "Wipe only the outside with a damp cloth and wash your hands; do not wash it down a drain.",
+                "Do not smell, taste, light or mix it to test it.",
+                "Store sealed, upright and away from heat, food and water.",
+                ("Gloves and eye protection if you must move it."),
+                "Do not use it, drink from it, eat from it or give it to anyone until a qualified person says it is safe.",
+                "Take it to a household hazardous waste site or ask your local waste authority. Check your local rules.",
+                "Keep it sealed and separate from other recyclables until you know what it is.",
+                ("epa-hhw",),
+            )
         )
     hazardous = any(flag["level"] == "hazard" for flag in flags)
     caution = ""
     if not auto_matched:
         caution = CAUTION_TEXT
         flags.append(
-            {
-                "id": "not-assessed",
-                "level": "caution",
-                "label": CAUTION_TEXT,
-                "why": "OffGrid found no known hazard keyword in this entry.",
-                "handling": CAUTION_HANDLING,
-                "source": "",
-            }
+            _generic_flag(
+                "not-assessed",
+                "caution",
+                CAUTION_TEXT,
+                "OffGrid found no known hazard keyword in this entry. That is not a safety test.",
+                "Look for damage, leaks, missing labels, heat marks, unusual smells, exposed wires and sharp edges.",
+                CAUTION_HANDLING,
+                "Wipe it with a damp cloth before use and wash your hands after handling.",
+                "Do not test it by smelling, tasting, lighting or poking it. Ask a qualified person if you cannot tell what it is or what it was used for.",
+                "Store it dry and out of reach of children and pets.",
+                ("Gloves; eye protection if it is dusty or sharp."),
+                "Do not use it for drinking water, food or fire until you know what it is and that it is safe.",
+                "If you cannot identify it or what it held, disposal through household hazardous waste is the safe answer. Check your local rules.",
+                "Sort it by material only after you know what it is; keep it out of food and water containers.",
+                ("epa-hhw",),
+            )
         )
     return hazardous, flags, caution
 
 
+def _enrich_entry(item: Mapping[str, Any]) -> Dict[str, Any]:
+    """Return an entry with complete hazard flags, guidance and provenance."""
+    entry = dict(item)
+    flags = [flag for flag in entry.get("hazards") or [] if isinstance(flag, Mapping)]
+    needs_refresh = (
+        entry.get("hazard_schema") != HAZARD_SCHEMA_VERSION
+        or any(not flag.get("recognize") or not flag.get("disposal") for flag in flags)
+    )
+    if needs_refresh:
+        user_notes = []
+        for flag in flags:
+            label = str(flag.get("label") or "")
+            if flag.get("level") == "hazard" and label.startswith("You flagged this: "):
+                user_notes.append(label[len("You flagged this: ") :])
+        hazardous, fresh, caution = assess_hazards(entry, user_notes)
+        entry["hazards"] = fresh
+        entry["hazardous"] = hazardous
+        entry["caution"] = caution
+    flags = [flag for flag in entry.get("hazards") or [] if isinstance(flag, Mapping)]
+    if not isinstance(entry.get("recycling"), Mapping) or not entry.get("recycling"):
+        hazard_ids = [str(flag.get("id")) for flag in flags if flag.get("level") == "hazard"]
+        entry["recycling"] = recycling_guidance(hazard_ids, item=str(entry.get("name") or ""))
+    entry["hazard_schema"] = HAZARD_SCHEMA_VERSION
+    entry["hazard_sources"] = _sources_for_flags(flags)
+    entry["ruleset"] = RULESET_ID
+    return entry
+
+
+# --------------------------------------------------------------------------
+# parts library
+# --------------------------------------------------------------------------
 class PartsLibrary:
     """Local catalog of salvaged parts with photos and hazard flags."""
 
@@ -340,7 +314,6 @@ class PartsLibrary:
         self.path = self.dir / CATALOG_FILENAME
         self.photos_dir = self.dir / PHOTOS_DIRNAME
 
-    # -- storage ----------------------------------------------------------
     def _load(self) -> List[Dict[str, Any]]:
         raw = read_private_json(self.root, self.path)
         if not isinstance(raw, Mapping):
@@ -350,7 +323,7 @@ class PartsLibrary:
         parts = raw.get("parts")
         if not isinstance(parts, list):
             return []
-        return [dict(item) for item in parts if isinstance(item, Mapping)]
+        return [_enrich_entry(item) for item in parts if isinstance(item, Mapping)]
 
     def _save(self, parts: List[Dict[str, Any]]) -> None:
         if not safe_state_path(self.root, self.path):
@@ -471,7 +444,9 @@ class PartsLibrary:
             if clean_key:
                 specs[clean_key] = clean_value
         photo_paths = self._validate_photos(payload.get("photos"))
-        user_hazards = [_clean(item, 200) for item in _as_list(payload.get("hazards")) if _clean(item, 200)]
+        user_hazards = [
+            _clean(item, 200) for item in _as_list(payload.get("hazards")) if _clean(item, 200)
+        ]
         if len(user_hazards) > MAX_USER_HAZARDS:
             raise PartsError(f"a part can list at most {MAX_USER_HAZARDS} hazard notes")
         now = _now_iso()
@@ -493,6 +468,7 @@ class PartsLibrary:
             "specs": specs,
         }
         hazardous, flags, caution = assess_hazards(draft, user_hazards)
+        hazard_ids = [flag["id"] for flag in flags if flag["level"] == "hazard"]
         stored: List[Dict[str, Any]] = []
         try:
             for index, photo in enumerate(photo_paths, start=1):
@@ -512,6 +488,10 @@ class PartsLibrary:
             "hazards": flags,
             "hazardous": hazardous,
             "caution": caution,
+            "hazard_schema": HAZARD_SCHEMA_VERSION,
+            "hazard_sources": _sources_for_flags(flags),
+            "ruleset": RULESET_ID,
+            "recycling": recycling_guidance(hazard_ids, item=name),
             "created": now,
             "updated": now,
         }
@@ -525,9 +505,11 @@ class PartsLibrary:
                 except OSError:
                     pass
             raise
-        return dict(entry)
+        return _enrich_entry(entry)
 
-    def list(self, *, hazardous: Optional[bool] = None, category: str = "") -> List[Dict[str, Any]]:
+    def list(
+        self, *, hazardous: Optional[bool] = None, category: str = ""
+    ) -> List[Dict[str, Any]]:
         wanted_category = _clean(category, MAX_CATEGORY).casefold()
         out: List[Dict[str, Any]] = []
         for item in self._load():
@@ -544,11 +526,19 @@ class PartsLibrary:
 
     get = show
 
+    def recycling(self, ident: str = "") -> Dict[str, Any]:
+        """Recycling and disposal guidance for one part, or in general."""
+        if str(ident or "").strip():
+            return dict(self.show(ident)["recycling"])
+        return recycling_guidance([], item="")
+
     def search(self, text: str) -> List[Dict[str, Any]]:
         query = _clean(text, 120)
         if not query:
             return []
-        terms = [term for term in re.findall(r"[a-z0-9]+", query.casefold()) if len(term) >= 2]
+        terms = [
+            term for term in re.findall(r"[a-z0-9]+", query.casefold()) if len(term) >= 2
+        ]
         if not terms:
             return []
         scored: List[Tuple[int, str, Dict[str, Any]]] = []
@@ -576,7 +566,9 @@ class PartsLibrary:
         }
 
     # -- explicit share ---------------------------------------------------
-    def _share_payload(self, entries: List[Dict[str, Any]], with_photos: bool) -> Dict[str, Any]:
+    def _share_payload(
+        self, entries: List[Dict[str, Any]], with_photos: bool
+    ) -> Dict[str, Any]:
         photos: List[Dict[str, Any]] = []
         total = 0
         if with_photos:
@@ -605,6 +597,11 @@ class PartsLibrary:
             "version": SHARE_VERSION,
             "exported_at": _now_iso(),
             "origin": "Exported from OffGrid. Review the safety flags before reuse.",
+            "hazard_schema": HAZARD_SCHEMA_VERSION,
+            "hazard_ruleset": RULESET_ID,
+            "hazard_sources": _sources_for_flags(
+                [flag for entry in entries for flag in entry.get("hazards") or []]
+            ),
             "entries": entries,
             "photos": photos,
         }
@@ -636,7 +633,9 @@ class PartsLibrary:
                 pass
         return target
 
-    def export_entry(self, ident: str, out_path: Any, *, with_photos: bool = False) -> Dict[str, Any]:
+    def export_entry(
+        self, ident: str, out_path: Any, *, with_photos: bool = False
+    ) -> Dict[str, Any]:
         entry = self.show(ident)
         payload = self._share_payload([entry], bool(with_photos))
         target = self._write_share(out_path, payload)
@@ -694,6 +693,7 @@ class PartsLibrary:
                 "uses": item.get("uses") if isinstance(item.get("uses"), list) else [],
                 "source": item.get("source"),
                 "notes": item.get("notes"),
+                # Re-check hazards locally; imported labels are kept as user notes.
                 "hazards": [
                     str(flag.get("label") or "")
                     for flag in item.get("hazards") or []
@@ -708,29 +708,89 @@ class PartsLibrary:
             "entries": imported,
             "message": (
                 f"Imported {len(imported)} part(s) from {source.name}. Photos were "
-                "not imported. Nothing was sent anywhere."
+                "not imported and hazards were checked again on this machine. "
+                "Nothing was sent anywhere."
             ),
         }
 
 
 # --------------------------------------------------------------------------
-# command line
+# plain-language output
 # --------------------------------------------------------------------------
 def _hazard_lines(entry: Mapping[str, Any]) -> List[str]:
     lines: List[str] = []
     for flag in entry.get("hazards") or []:
         if not isinstance(flag, Mapping):
             continue
-        if flag.get("level") == "hazard":
-            lines.append(f"HAZARDOUS: {flag.get('label')}")
-            if flag.get("why"):
-                lines.append(f"  Why: {flag.get('why')}")
-            if flag.get("handling"):
-                lines.append(f"  What to do: {flag.get('handling')}")
-        else:
-            lines.append(f"CAUTION: {flag.get('label')}")
-            if flag.get("handling"):
-                lines.append(f"  What to do: {flag.get('handling')}")
+        head = "HAZARDOUS" if flag.get("level") == "hazard" else "CAUTION"
+        lines.append(f"{head}: {flag.get('label')}")
+        if flag.get("why"):
+            lines.append(f"  What it is: {flag.get('why')}")
+        if flag.get("recognize"):
+            lines.append(f"  How to spot it: {flag.get('recognize')}")
+        ppe = flag.get("ppe")
+        if isinstance(ppe, (list, tuple)):
+            ppe = "; ".join(str(item) for item in ppe if str(item).strip())
+        if ppe:
+            lines.append(f"  Protect yourself: {ppe}")
+        if flag.get("handling"):
+            lines.append(f"  What to do: {flag.get('handling')}")
+        if flag.get("cleaning"):
+            lines.append(f"  Cleaning: {flag.get('cleaning')}")
+        if flag.get("testing"):
+            lines.append(f"  Testing: {flag.get('testing')}")
+        if flag.get("storage"):
+            lines.append(f"  Storage: {flag.get('storage')}")
+        if flag.get("do_not_use"):
+            lines.append(f"  Do not use: {flag.get('do_not_use')}")
+        if flag.get("disposal"):
+            lines.append(f"  Dispose properly: {flag.get('disposal')}")
+        if flag.get("recycling"):
+            lines.append(f"  Recycling: {flag.get('recycling')}")
+        sources = flag.get("sources") or []
+        if sources:
+            for source in sources:
+                if isinstance(source, Mapping):
+                    lines.append(
+                        f"  Source: {source.get('publisher')}, {source.get('title')} "
+                        f"({source.get('url')})"
+                    )
+        elif flag.get("source"):
+            lines.append(f"  Source: {flag.get('source')}")
+    return lines
+
+
+def _recycling_lines(guidance: Mapping[str, Any]) -> List[str]:
+    lines: List[str] = []
+    local = guidance.get("local_rules")
+    if isinstance(local, Mapping) and local.get("note"):
+        lines.append(f"  Local rules: {local['note']}")
+        for question in local.get("questions") or []:
+            lines.append(f"    Ask: {question}")
+    sorting = list(guidance.get("sorting") or [])
+    if sorting:
+        lines.append("  Sorting:")
+        for item in sorting:
+            lines.append(f"    - {item}")
+    decon = list(guidance.get("decontamination") or [])
+    if decon:
+        lines.append("  Decontamination:")
+        for item in decon:
+            lines.append(f"    - {item}")
+    when = list(guidance.get("disposal_is_correct") or [])
+    if when:
+        lines.append("  When disposal is the correct answer:")
+        for item in when:
+            lines.append(f"    - {item}")
+    sources = list(guidance.get("sources") or [])
+    if sources:
+        lines.append("  Recycling sources:")
+        for source in sources:
+            if isinstance(source, Mapping):
+                lines.append(
+                    f"    - {source.get('publisher')}, {source.get('title')} "
+                    f"({source.get('url')})"
+                )
     return lines
 
 
@@ -754,6 +814,10 @@ def format_entry(entry: Mapping[str, Any]) -> str:
         lines.append("  Photos: " + ", ".join(str(item.get("file")) for item in photos))
     if entry.get("notes"):
         lines.append(f"  Notes: {entry.get('notes')}")
+    guidance = entry.get("recycling")
+    if isinstance(guidance, Mapping) and guidance:
+        lines.append("  Recycling and disposal:")
+        lines.extend(_recycling_lines(guidance))
     return "\n".join(lines)
 
 
@@ -771,26 +835,37 @@ def add_arguments(parser: Any) -> None:
             "export",
             "export-all",
             "import",
+            "recycling",
         ],
-        help="add, list, show, search, remove, export, export-all or import",
+        help="add, list, show, search, remove, export, export-all, import or recycling",
     )
     parser.add_argument(
         "target",
         nargs="?",
         default="",
-        help="name for add, id for show/remove/export, text for search, file for import",
+        help="name for add, id for show/remove/export/recycling, text for search, file for import",
     )
     parser.add_argument("--category", default="", help="part category")
-    parser.add_argument("--condition", default="", help="condition, for example 'works' or 'cracked case'")
-    parser.add_argument("--spec", action="append", default=[], help="spec as key=value (repeatable)")
+    parser.add_argument(
+        "--condition", default="", help="condition, for example 'works' or 'cracked case'"
+    )
+    parser.add_argument(
+        "--spec", action="append", default=[], help="spec as key=value (repeatable)"
+    )
     parser.add_argument("--use", action="append", default=[], help="possible use (repeatable)")
     parser.add_argument("--source", default="", help="where you found it")
     parser.add_argument("--notes", default="", help="short private note")
-    parser.add_argument("--photo", action="append", default=[], help="local photo path (repeatable)")
-    parser.add_argument("--hazard", action="append", default=[], help="hazard note you want shown (repeatable)")
+    parser.add_argument(
+        "--photo", action="append", default=[], help="local photo path (repeatable)"
+    )
+    parser.add_argument(
+        "--hazard", action="append", default=[], help="hazard note you want shown (repeatable)"
+    )
     parser.add_argument("--hazardous", action="store_true", help="list: show only flagged parts")
     parser.add_argument("--out", default="", help="export file to write")
-    parser.add_argument("--with-photos", dest="with_photos", action="store_true", help="include photos in the export")
+    parser.add_argument(
+        "--with-photos", dest="with_photos", action="store_true", help="include photos in the export"
+    )
     parser.add_argument("--yes", action="store_true", help="remove: confirm without a prompt")
     parser.add_argument("--json", action="store_true", help="machine-readable output")
 
@@ -827,10 +902,18 @@ def handle_cli(args: Any) -> int:
                 category=getattr(args, "category", ""),
             )
             if getattr(args, "json", False):
-                print(json.dumps({"ok": True, "parts": entries, "count": len(entries)}, indent=2, sort_keys=True))
+                print(
+                    json.dumps(
+                        {"ok": True, "parts": entries, "count": len(entries)},
+                        indent=2,
+                        sort_keys=True,
+                    )
+                )
                 return 0
             if not entries:
-                print("No saved parts match. Add one with: offgrid parts add \"Old microwave\" --photo photo.jpg")
+                print(
+                    'No saved parts match. Add one with: offgrid parts add "Old microwave" --photo photo.jpg'
+                )
                 return 0
             for entry in entries:
                 print(format_entry(entry))
@@ -846,7 +929,13 @@ def handle_cli(args: Any) -> int:
         if action == "search":
             entries = library.search(target)
             if getattr(args, "json", False):
-                print(json.dumps({"ok": True, "parts": entries, "count": len(entries)}, indent=2, sort_keys=True))
+                print(
+                    json.dumps(
+                        {"ok": True, "parts": entries, "count": len(entries)},
+                        indent=2,
+                        sort_keys=True,
+                    )
+                )
                 return 0
             if not entries:
                 print("No saved parts match that search.")
@@ -857,7 +946,9 @@ def handle_cli(args: Any) -> int:
             return 0
         if action == "remove":
             if not getattr(args, "yes", False):
-                print("Ask again with --yes to remove this catalog entry. Photo files are kept.")
+                print(
+                    "Ask again with --yes to remove this catalog entry. Photo files are kept."
+                )
                 return 2
             result = library.remove(target)
             if getattr(args, "json", False):
@@ -896,11 +987,22 @@ def handle_cli(args: Any) -> int:
                     print("")
                 print(result["message"])
             return 0
+        if action == "recycling":
+            guidance = library.recycling(target)
+            if getattr(args, "json", False):
+                print(json.dumps(guidance, indent=2, sort_keys=True))
+            else:
+                lines = _recycling_lines(guidance)
+                print("Recycling and disposal guidance:")
+                print("\n".join(lines).lstrip() if lines else "No guidance available.")
+            return 0
     except PartsError as exc:
         if getattr(args, "json", False):
             print(json.dumps({"ok": False, "error": str(exc)}, indent=2, sort_keys=True))
         else:
             print(f"Could not finish that parts request: {exc}")
         return 1
-    print("Unknown parts action. Use: add, list, show, search, remove, export, export-all, import")
+    print(
+        "Unknown parts action. Use: add, list, show, search, remove, export, export-all, import, recycling"
+    )
     return 2
