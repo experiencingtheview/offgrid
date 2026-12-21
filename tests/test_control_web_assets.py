@@ -34,15 +34,20 @@ class ControlWebAssetTests(unittest.TestCase):
         self.assertIn('lang="en"', self.index)
         self.assertEqual(self.index.count("./control.css"), 1)
         self.assertEqual(self.index.count("./control.js"), 1)
-        # Offline-only app: the only URL-looking text is a private-LAN
-        # placeholder in the drone form. No remote assets or CDN references.
+        # Offline-only app: URL-looking text is limited to the private-LAN
+        # drone placeholder and the loopback local-model endpoint placeholder.
+        # No remote assets or CDN references.
         self.assertNotIn("https://", self.index)
         self.assertNotIn("https://", self.script)
         self.assertNotIn("http://", self.script)
         self.assertNotIn("cdn.", self.index + self.script)
         self.assertNotIn("googleapis", self.index + self.script)
         for match in re.findall(r"https?://[^\s\"'<>]+", self.index):
-            self.assertTrue(match.startswith("http://192.168."), match)
+            self.assertTrue(
+                match.startswith("http://192.168.")
+                or match.startswith("http://127.0.0.1:"),
+                match,
+            )
         self.assertNotIn("@import", self.css)
         self.assertNotIn("url(http", self.css)
         # No inline scripts or inline event handler attributes in HTML.
@@ -362,6 +367,13 @@ class ControlWebAssetTests(unittest.TestCase):
             'id="model-proof-allow-download"',
             'id="peer-form"',
             'id="peer-allow"',
+            'id="peer-local-override"',
+            'id="local-endpoint-form"',
+            'id="local-endpoint-enabled"',
+            'id="local-endpoint-url"',
+            'id="local-endpoint-model"',
+            'id="local-endpoint-status"',
+            'id="local-endpoint-error"',
             'id="field-pack-form"',
             'id="field-pack-install-btn"',
             'id="backup-form"',

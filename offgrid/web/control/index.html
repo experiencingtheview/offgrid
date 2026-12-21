@@ -78,6 +78,7 @@
                 <span id="chat-voice-chip" class="chip">Guide</span>
               </div>
               <p id="chat-personality-summary" class="muted small">Local help that adapts to your goals.</p>
+              <p id="chat-route-note" class="muted small" role="status" aria-live="polite"></p>
               <div class="memory-meter" aria-label="Chat memory use">
                 <div class="card-head">
                   <span class="muted small">Chat memory</span>
@@ -1277,6 +1278,7 @@
               <summary>Local-network model</summary>
               <div class="details-body">
               <p class="muted small">Off by default. Uses another trusted OffGrid machine on your private network. It never contacts public addresses.</p>
+              <p id="peer-local-override" class="muted small" hidden>LAN peer settings are paused while the loopback local-model endpoint is on. Turn off the loopback endpoint to use these settings.</p>
               <form id="peer-form" class="stack-form">
                 <label class="check-line"><input id="peer-allow" type="checkbox"> Allow a trusted local-network OffGrid machine</label>
                 <label for="peer-mode">Mode</label>
@@ -1293,6 +1295,49 @@
                 <p id="peer-status" class="muted small" role="status" aria-live="polite"></p>
                 <p id="peer-error" class="error" role="alert" hidden></p>
               </form>
+              </div>
+            </details>
+
+            <details class="card collapsible-card full-span" id="local-endpoint-card">
+              <summary>Loopback local-model endpoint (Ollama)</summary>
+              <div class="details-body">
+              <p class="muted small">Off by default. Use an OpenAI-compatible model server on this computer only, for example Ollama on loopback with a model such as muse-glimmer-1.5. This mode takes priority over the embedded model and the local-network machine. It uses no account, API key, cloud fallback or telemetry. When it is on, chat uses only this endpoint and does not fall back if it is down. The heavy-job power pause still applies. OffGrid does not start, stop, download or guard this external server. Model proof and the live resource guard do not cover it.</p>
+              <form id="local-endpoint-form" class="stack-form">
+                <label class="check-line"><input id="local-endpoint-enabled" type="checkbox"> Use a loopback local-model endpoint</label>
+                <label for="local-endpoint-url">Loopback base URL <span class="muted">(OpenAI-compatible, ending in /v1)</span></label>
+                <input id="local-endpoint-url" type="text" maxlength="300" autocomplete="off" spellcheck="false" placeholder="http://127.0.0.1:11434/v1">
+                <p class="muted small">Host must be 127.0.0.1, localhost or ::1. Keep the model server on loopback. Do not add credentials, a query or a path other than /v1.</p>
+                <label for="local-endpoint-model">Model name</label>
+                <input id="local-endpoint-model" type="text" maxlength="160" autocomplete="off" spellcheck="false" placeholder="muse-glimmer-1.5">
+                <p class="muted small">Use a model already present on this computer. For Ollama, pull or run the model first. OffGrid never downloads it for you.</p>
+                <div class="button-row wrap">
+                  <button type="submit" class="button small primary">Save loopback endpoint settings</button>
+                  <button id="local-endpoint-check" type="button" class="button small secondary">Check endpoint</button>
+                </div>
+                <p id="local-endpoint-status" class="muted small" role="status" aria-live="polite"></p>
+                <p id="local-endpoint-check-note" class="muted small" role="status" aria-live="polite"></p>
+                <p id="local-endpoint-error" class="error" role="alert" hidden></p>
+              </form>
+              <details class="tool-section">
+                <summary>Ollama setup steps</summary>
+                <p class="muted small">Keep Ollama on loopback and pull the model yourself. Start the server in one terminal and keep it open, then pull the model in a second terminal. These commands do not start or download anything from OffGrid.</p>
+                <p class="muted small"><strong>Terminal 1: start the loopback server (Linux or macOS)</strong></p>
+                <pre id="local-endpoint-setup-unix" class="result-box">OLLAMA_HOST=127.0.0.1:11434 ollama serve</pre>
+                <div class="button-row">
+                  <button id="local-endpoint-copy-unix" type="button" class="button small secondary">Copy Linux/macOS server command</button>
+                </div>
+                <p class="muted small"><strong>Terminal 1: start the loopback server (Windows PowerShell)</strong></p>
+                <pre id="local-endpoint-setup-windows" class="result-box">$env:OLLAMA_HOST="127.0.0.1:11434"; ollama serve</pre>
+                <div class="button-row">
+                  <button id="local-endpoint-copy-windows" type="button" class="button small secondary">Copy Windows server command</button>
+                </div>
+                <p class="muted small"><strong>Terminal 2: pull the model (all systems)</strong></p>
+                <pre id="local-endpoint-setup-pull" class="result-box">ollama pull muse-glimmer-1.5</pre>
+                <div class="button-row">
+                  <button id="local-endpoint-copy-pull" type="button" class="button small secondary">Copy pull command</button>
+                </div>
+                <p id="local-endpoint-copy-note" class="muted small" role="status" aria-live="polite"></p>
+              </details>
               </div>
             </details>
           </div>

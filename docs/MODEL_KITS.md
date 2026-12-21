@@ -73,18 +73,56 @@ ollama run muse-glimmer-1.5
 offgrid models add Glimmer --url http://127.0.0.1:11434/v1 --model-id muse-glimmer-1.5
 ```
 
-The Command Center cannot use an external Ollama endpoint today. Its model
-router uses only the app-owned embedded model or an explicitly enabled trusted
-LAN peer. A local-endpoint mode for the Command Center is future work and must
-be built, limited to loopback and tested before this trial can run there.
+The Command Center also has an explicit, off-by-default **loopback local-model
+endpoint** mode for this trial. In **System & Model**, open **Loopback
+local-model endpoint (Ollama)**, turn on **Use a loopback local-model
+endpoint**, enter `http://127.0.0.1:11434/v1` and `muse-glimmer-1.5`, then
+save. The same settings are saved in
+`.offgrid/command-center/peer-settings.json` and sent to
+`/api/model/peer-settings` as `local_endpoint_enabled`,
+`local_endpoint_url` and `local_endpoint_model`. Use **Check endpoint** to
+send a read-only `GET /v1/models` check: it reports whether the URL is
+reachable and whether the model name is listed, without loading a model. The
+card includes copyable Ollama setup steps. Start Ollama on loopback and pull
+the model yourself (OffGrid does not run these commands). In terminal 1, start
+the server and keep it open:
+
+Linux or macOS:
+
+```console
+OLLAMA_HOST=127.0.0.1:11434 ollama serve
+```
+
+Windows PowerShell:
+
+```powershell
+$env:OLLAMA_HOST="127.0.0.1:11434"; ollama serve
+```
+
+In terminal 2, pull the model:
+
+```console
+ollama pull muse-glimmer-1.5
+```
 
 This path stays local-first:
 
-- Use a loopback URL only. OffGrid refuses non-local model endpoints unless the
-  user explicitly passes `--allow-remote`. Do not use `--allow-remote` here.
-- No account, API key, cloud fallback or telemetry is needed or allowed.
-- The model download is an explicit user action through Ollama, never an
-  automatic OffGrid download.
+- Loopback only. The Command Center endpoint mode accepts only the hosts
+  `127.0.0.1`, `localhost` and `::1`, with an `http` or `https` URL ending in
+  `/v1`. It refuses credentials, query strings, fragments and every other host.
+  It resolves the host once to loopback addresses only and pins the connection;
+  proxies and redirects are disabled. For CLI/Studio named endpoints, OffGrid
+  refuses non-local model endpoints unless the user explicitly passes
+  `--allow-remote`. Do not use `--allow-remote` here.
+- No account, API key, cloud fallback or telemetry is needed or allowed. The
+  Command Center mode never sends an `Authorization` header.
+- The Command Center mode takes priority over the embedded model and the LAN
+  peer. When it is on, chat uses only the loopback endpoint and does not fall
+  back to the embedded model, a LAN peer or cloud if the server is down.
+- The external Ollama server is not started, stopped, downloaded or guarded by
+  OffGrid. Its download is an explicit user action through Ollama, never an
+  automatic OffGrid download. The embedded resource guard and model proof do
+  not cover this server, and the Command Center marks its replies as external.
 - Image data and prompts must stay on the machine. Do not add a remote vision
   service.
 - The current OffGrid client may not send image inputs or use the full 1M
@@ -112,13 +150,48 @@ setup choices. Do not add it there until all of these are ready:
 - a pinned GPU-capable runtime if the CPU-only embedded runtime cannot meet
   the 24 GB GPU gate.
 
-For now, a High-kit trial uses Ollama as a separate loopback service through
-OffGrid CLI/Studio named endpoints. Do not tell testers to look for an Ollama
-setting in the Command Center; it does not exist yet. The Command Center's
-embedded resource guard and model proof do not watch an external Ollama
-service, so do not label it as an embedded or guarded model until a
-local-endpoint mode is built and tested. The Command Center keeps its small
-embedded model and its offline lessons; nothing changes for small tiers.
+A High-kit trial can use Ollama as a separate loopback service through OffGrid
+CLI/Studio named endpoints or the Command Center's explicit **loopback
+local-model endpoint** mode. Testers must not expect Ollama to appear as an
+embedded model or be started automatically. The Command Center's embedded
+resource guard and model proof do not watch an external Ollama service, so the
+page must keep marking it as external and not covered by the guard or proof.
+The Command Center keeps its small embedded model and its offline lessons as
+the default; nothing changes for small tiers.
+
+### High-kit trial checklist for the loopback Ollama endpoint
+
+Use this checklist for a High-kit trial before any kit claim or sale. Record
+each result in the dated trial report.
+
+- [ ] The kit matches the hardware gate: a single 24 GB GPU or a 32 GB memory
+  machine, with at least 19 GB free disk for the manual model download.
+- [ ] Ollama is installed separately and started on loopback only with
+  `OLLAMA_HOST=127.0.0.1:11434` (Unix) or `$env:OLLAMA_HOST="127.0.0.1:11434"`
+  (Windows PowerShell). `muse-glimmer-1.5` is pulled manually with
+  `ollama pull muse-glimmer-1.5`; OffGrid does not start, stop, download or
+  guard it.
+- [ ] The Command Center loopback local-model endpoint card is off by default.
+  Turn it on with `http://127.0.0.1:11434/v1` and `muse-glimmer-1.5`, click
+  **Check endpoint**, confirm the page reports the URL reachable and the model
+  listed, then save.
+- [ ] With the endpoint on, the chat header route note and the model pill mark
+  the loopback endpoint as external and not covered by the embedded guard or
+  model proof. A chat reply shows the `local_endpoint` source.
+- [ ] With the endpoint on, LAN peer controls are paused, OffGrid does not
+  start the embedded model for chat, and stopping Ollama shows an error with no
+  fallback to the embedded model, a LAN peer or cloud.
+- [ ] The mode refuses non-loopback hosts, credentials, query strings and paths
+  other than `/v1`; requests send no `Authorization` header, ignore proxy
+  environment variables and refuse redirects.
+- [ ] An encrypted backup and restore keeps the loopback settings in
+  `peer-settings.json`, and the restored Command Center shows the same active
+  route.
+- [ ] Complete the offline, memory/context, OffGrid task, power/heat and
+  failure tests in this guide on the exact kit. Keep the small embedded model
+  and offline lessons as the default fallback.
+- [ ] Do not claim image input or 1M context unless OffGrid passes those tests,
+  and do not add `muse-glimmer-1.5` to the bundled model catalog.
 
 ### Exact Ollama settings for the context test
 
@@ -258,9 +331,11 @@ the GPU, driver, runtime, model digest, OS build or kit layout changes.
    - Confirm logs and backups do not store prompts, images or secrets, and that
      the model server does not restart or download without the user.
    - Confirm the Command Center still works with its small embedded model and
-     offers no phantom Ollama setting. When a local-endpoint mode is built later,
-     add a check that the page marks that model as external and not covered by
-     the embedded resource guard or model proof.
+     that the loopback local-model endpoint card is off by default. When the
+     loopback endpoint mode is enabled, add a check that the page marks that
+     model as external and not covered by the embedded resource guard or model
+     proof, that replies show the loopback endpoint source, and that the mode
+     refuses non-loopback hosts, credentials, queries and paths other than `/v1`.
 
 7. **Sign off before any sale.**
    - Write a dated test report with kit revision, hardware serials, software

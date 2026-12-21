@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import http.client
 import json
-import queue
 import socket
 import threading
 import time
@@ -19,8 +18,13 @@ import urllib.request
 from typing import Any, Callable, Dict, List, Optional, Sequence, Union
 
 from .config import CANDIDATE_ENDPOINTS, Config
-from .models import Completion, Message, ToolCall
-from .protocol import parse_text_tool_calls, strip_tool_blocks
+from .models import Completion, Message
+from .openai_compat import (
+    ResponseParseError,
+    build_chat_payload,
+    parse_chat_completion,
+    stream_chat_completion,
+)
 
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "0.0.0.0", "host.docker.internal"}
 MAX_RESPONSE = 8 * 1024 * 1024
@@ -257,165 +261,60 @@ class LocalProvider:
         parsed = urllib.parse.urlsplit(url)
         if parsed.scheme not in ("http", "https") or not parsed.hostname:
             raise ProviderError("model endpoints must be http:// or https:// URLs")
-        host = parsed.hostname
-        port = parsed.port or (443 if parsed.scheme == "https" else 80)
-        target = parsed.path or "/"
-        if parsed.query:
-            target += "?" + parsed.query
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
         if self.config.api_key:
             headers["Authorization"] = f"Bearer {self.config.api_key}"
         wait_seconds = timeout or self.config.request_timeout
-        connection_cls = (
-            http.client.HTTPSConnection
-            if parsed.scheme == "https"
-            else http.client.HTTPConnection
-        )
-        conn = connection_cls(host, port, timeout=wait_seconds)
-        lines: "queue.Queue[Any]" = queue.Queue()
 
-        def read_response() -> None:
+        def open_response() -> Any:
+            request = urllib.request.Request(
+                url, data=data, headers=headers, method="POST"
+            )
             try:
-                conn.request("POST", target, body=data, headers=headers)
-                response = conn.getresponse()
-                if response.status >= 400:
-                    raw = response.read(4096)
-                    detail = raw[:800].decode("utf-8", errors="replace")
-                    lines.put(
-                        ProviderError(
-                            f"HTTP {response.status} from {url}: {detail or response.reason}"
-                        )
-                    )
-                    return
-                content_type = str(response.getheader("Content-Type") or "").lower()
-                if "text/event-stream" not in content_type:
-                    raw = response.read(MAX_RESPONSE + 1)
-                    if len(raw) > MAX_RESPONSE:
-                        lines.put(ProviderError("model server response is too large"))
-                        return
-                    lines.put(("raw", raw))
-                    return
-                total = 0
-                while True:
-                    raw_line = response.readline()
-                    if not raw_line:
-                        break
-                    total += len(raw_line)
-                    if total > MAX_RESPONSE:
-                        lines.put(ProviderError("model server response is too large"))
-                        return
-                    lines.put(("line", raw_line))
-                lines.put(("done", b""))
-            except BaseException as exc:  # noqa: BLE001 - passed to the main thread
-                lines.put(exc)
-
-        worker = threading.Thread(
-            target=read_response, name="offgrid-provider-stream", daemon=True
-        )
-        worker.start()
-        text_parts: List[str] = []
-        model = ""
-        finish_reason = "stop"
-        usage: Dict[str, Any] = {}
-        try:
-            while True:
-                if cancel_event is not None and cancel_event.is_set():
-                    raise ProviderError("chat request was cancelled")
+                return local_http_opener().open(request, timeout=wait_seconds)
+            except urllib.error.HTTPError as exc:
+                detail = ""
                 try:
-                    item = lines.get(timeout=0.05)
-                except queue.Empty:
-                    if not worker.is_alive():
-                        break
-                    continue
-                if item is None:
-                    break
-                if isinstance(item, BaseException):
-                    if isinstance(item, ProviderError):
-                        raise item
-                    if isinstance(item, (socket.timeout, TimeoutError)):
-                        raise ProviderError(f"{url} timed out after {wait_seconds}s")
+                    detail = exc.read().decode("utf-8", errors="replace")[:800]
+                except Exception:
+                    detail = ""
+                raise ProviderError(
+                    f"HTTP {exc.code} from {url}: {detail or exc.reason}"
+                ) from None
+            except urllib.error.URLError as exc:
+                reason = getattr(exc, "reason", exc)
+                if isinstance(exc, (socket.timeout, TimeoutError)) or isinstance(
+                    reason, (socket.timeout, TimeoutError)
+                ):
                     raise ProviderError(
-                        f"cannot reach {url} ({item}). Is the model server running? Try `offgrid doctor`."
+                        f"{url} timed out after {wait_seconds}s"
                     ) from None
-                kind, raw = item
-                if kind == "done":
-                    break
-                if kind == "raw":
-                    try:
-                        parsed_body = json.loads(raw.decode("utf-8", errors="replace"))
-                    except ValueError:
-                        raise ProviderError(f"{url} did not return JSON") from None
-                    choices = parsed_body.get("choices") if isinstance(parsed_body, dict) else []
-                    message = (choices[0] if choices and isinstance(choices[0], dict) else {}).get("message") or {}
-                    content = message.get("content") if isinstance(message, dict) else ""
-                    if isinstance(content, str) and content:
-                        text_parts.append(content)
-                        if cancel_event is not None and cancel_event.is_set():
-                            raise ProviderError("chat request was cancelled")
-                        stream_callback(content)
-                    return {
-                        "choices": [
-                            {
-                                "message": {"role": "assistant", "content": "".join(text_parts)},
-                                "finish_reason": str((choices[0] if choices else {}).get("finish_reason") or "stop"),
-                            }
-                        ],
-                        "model": str(parsed_body.get("model") or self.model or ""),
-                        "usage": parsed_body.get("usage") or {},
-                    }
-                line = raw.decode("utf-8", errors="replace").strip()
-                if not line or line.startswith(":"):
-                    continue
-                if not line.startswith("data:"):
-                    continue
-                payload_text = line[5:].strip()
-                if payload_text == "[DONE]":
-                    break
-                try:
-                    event = json.loads(payload_text)
-                except ValueError:
-                    continue
-                if not isinstance(event, dict):
-                    continue
-                if event.get("model"):
-                    model = str(event.get("model"))
-                if isinstance(event.get("usage"), dict):
-                    usage = event["usage"]
-                choices = event.get("choices")
-                if not isinstance(choices, list) or not choices:
-                    continue
-                choice = choices[0] if isinstance(choices[0], dict) else {}
-                if choice.get("finish_reason"):
-                    finish_reason = str(choice.get("finish_reason"))
-                delta = choice.get("delta") if isinstance(choice.get("delta"), dict) else {}
-                chunk = delta.get("content")
-                if not isinstance(chunk, str) or not chunk:
-                    message = choice.get("message") if isinstance(choice.get("message"), dict) else {}
-                    chunk = message.get("content") if isinstance(message, dict) else ""
-                if isinstance(chunk, str) and chunk:
-                    text_parts.append(chunk)
-                    if cancel_event is not None and cancel_event.is_set():
-                        raise ProviderError("chat request was cancelled")
-                    stream_callback(chunk)
-        finally:
-            if cancel_event is not None and cancel_event.is_set():
-                try:
-                    conn.close()
-                except OSError:
-                    pass
-        if cancel_event is not None and cancel_event.is_set():
-            raise ProviderError("chat request was cancelled")
-        return {
-            "choices": [
-                {
-                    "message": {"role": "assistant", "content": "".join(text_parts)},
-                    "finish_reason": finish_reason,
-                }
-            ],
-            "model": model or self.model or "",
-            "usage": usage,
-        }
+                raise ProviderError(
+                    f"cannot reach {url} ({reason}). Is the model server running? "
+                    "Try `offgrid doctor`."
+                ) from None
+            except (socket.timeout, TimeoutError):
+                raise ProviderError(f"{url} timed out after {wait_seconds}s") from None
+
+        def map_error(exc: BaseException) -> BaseException:
+            if isinstance(exc, (socket.timeout, TimeoutError)):
+                return ProviderError(f"{url} timed out after {wait_seconds}s")
+            return ProviderError(
+                f"cannot reach {url} ({exc}). Is the model server running? "
+                "Try `offgrid doctor`."
+            )
+
+        return stream_chat_completion(
+            open_response,
+            url=url,
+            model=self.model,
+            cancel_event=cancel_event,
+            stream_callback=stream_callback,
+            max_response=MAX_RESPONSE,
+            thread_name="offgrid-provider-stream",
+            error_mapper=map_error,
+        )
 
     # -- chat ------------------------------------------------------------
     def chat(
@@ -429,17 +328,15 @@ class LocalProvider:
         stream_callback: Optional[Callable[[str], None]] = None,
     ) -> Completion:
         self._ensure_model()
-        payload: Dict[str, Any] = {
-            "messages": [message.to_api() for message in messages],
-            "temperature": self.config.temperature if temperature is None else temperature,
-            "max_tokens": max_tokens or self.config.max_tokens,
-            "stream": False,
-        }
-        if self.model:
-            payload["model"] = self.model
-        if tools and self.native_tools is not False:
-            payload["tools"] = tools
-            payload["tool_choice"] = "auto"
+        payload = build_chat_payload(
+            model=self.model,
+            messages=messages,
+            temperature=self.config.temperature if temperature is None else temperature,
+            max_tokens=max_tokens or self.config.max_tokens,
+            stream=False,
+            tools=tools,
+            include_tools=self.native_tools is not False,
+        )
 
         started = time.time()
         use_stream = callable(stream_callback) and not tools
@@ -488,36 +385,15 @@ class LocalProvider:
         tool_names: Sequence[str],
         started: float,
     ) -> Completion:
-        choices = data.get("choices") or []
-        if not choices:
-            raise ProviderError(f"empty response from model server: {json.dumps(data)[:300]}")
-        message = choices[0].get("message") or {}
-        text = message.get("content") or ""
-        if isinstance(text, list):  # some servers return content parts
-            text = "".join(part.get("text", "") for part in text if isinstance(part, dict))
-
-        calls: List[ToolCall] = []
-        for raw in message.get("tool_calls") or []:
-            parsed = Message.from_api({"role": "assistant", "tool_calls": [raw]})
-            calls.extend(parsed.tool_calls)
-
-        # Some small models emit a fenced tool block even when native tools were offered.
-        # Parse it either way: a missed block would otherwise look like a silent stop.
-        if not calls and tool_names:
-            calls = parse_text_tool_calls(text, tool_names)
-            if calls:
-                text = strip_tool_blocks(text)
-
-        usage = data.get("usage") or {}
-        return Completion(
-            text=text,
-            tool_calls=calls,
-            prompt_tokens=int(usage.get("prompt_tokens") or 0),
-            completion_tokens=int(usage.get("completion_tokens") or 0),
-            model=str(data.get("model") or self.model or ""),
-            finish_reason=str(choices[0].get("finish_reason") or ""),
-            elapsed=time.time() - started,
-        )
+        try:
+            return parse_chat_completion(
+                data,
+                model=self.model,
+                tool_names=tool_names,
+                started=started,
+            )
+        except ResponseParseError as exc:
+            raise ProviderError(str(exc)) from None
 
 
 class LoadBalancedProvider:

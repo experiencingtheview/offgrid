@@ -381,6 +381,25 @@ const codingWritePosts = [];
 const codingRenamePosts = [];
 const codingDeletePosts = [];
 const modelRemovePosts = [];
+const peerSettingsPosts = [];
+let peerSettingsFail = "";
+const localCheckPosts = [];
+const copiedTexts = [];
+let peerSettingsData = {
+  ok: true,
+  allow_peer: false,
+  mode: "embedded",
+  peer_name: "",
+  peers: [],
+  local_endpoint_enabled: false,
+  local_endpoint_url: "",
+  local_endpoint_model: "",
+  local_endpoint_error: "",
+  active_route: "embedded",
+  description: "model router: mode=embedded, LAN peer use off",
+  local_endpoint: { enabled: false, active: false, url: "", model: "", error: "", limits: [] },
+  status: {},
+};
 const chatReplacePosts = [];
 const trashData = { ok: true, items: [], count: 0 };
 const trashRestorePosts = [];
@@ -777,7 +796,77 @@ const fetch = async (url, options = {}) => {
   } else if (url === "/api/model/proof") {
     data = { ok: true, fit_card: null, card: null };
   } else if (url === "/api/model/peers") {
-    data = { ok: true, allow_peer: false, mode: "embedded", peers: [] };
+    data = JSON.parse(JSON.stringify(peerSettingsData));
+  } else if (url === "/api/model/local-endpoint/check" && method === "POST") {
+    localCheckPosts.push(body);
+    if (!body || !String(body.local_endpoint_url || "").trim()) {
+      data = { ok: false, error: "local_endpoint_url is required" };
+      return {
+        ok: false,
+        status: 400,
+        headers: { get: () => "application/json" },
+        json: async () => data,
+        text: async () => JSON.stringify(data),
+      };
+    }
+    data = {
+      ok: true,
+      reachable: true,
+      endpoint_safe: String(body.local_endpoint_url || ""),
+      model: String(body.local_endpoint_model || ""),
+      model_checked: Boolean(body.local_endpoint_model),
+      model_found: body.local_endpoint_model === "muse-glimmer-1.5",
+      models: ["muse-glimmer-1.5:latest", "other-model"],
+      model_count: 2,
+      message: "The loopback endpoint answered and lists " + String(body.local_endpoint_model || "") + ".",
+      error: "",
+    };
+  } else if (url === "/api/model/peer-settings" && method === "POST") {
+    peerSettingsPosts.push(body);
+    if (peerSettingsFail) {
+      data = { ok: false, error: peerSettingsFail };
+      return {
+        ok: false,
+        status: 400,
+        headers: { get: () => "application/json" },
+        json: async () => data,
+        text: async () => JSON.stringify(data),
+      };
+    }
+    const enabled = Boolean(body && body.local_endpoint_enabled);
+    const hasField = (key) => Boolean(body && Object.prototype.hasOwnProperty.call(body, key));
+    const nextUrl = hasField("local_endpoint_url")
+      ? String(body.local_endpoint_url || "")
+      : String(peerSettingsData.local_endpoint_url || "");
+    const nextModel = hasField("local_endpoint_model")
+      ? String(body.local_endpoint_model || "")
+      : String(peerSettingsData.local_endpoint_model || "");
+    peerSettingsData = {
+      ok: true,
+      allow_peer: Boolean(peerSettingsData.allow_peer),
+      mode: String(peerSettingsData.mode || "embedded"),
+      peer_name: String(peerSettingsData.peer_name || ""),
+      peers: [],
+      local_endpoint_enabled: enabled,
+      local_endpoint_url: nextUrl,
+      local_endpoint_model: nextModel,
+      local_endpoint_error: "",
+      active_route: enabled ? "local_endpoint" : "embedded",
+      description: enabled
+        ? "Loopback local-model endpoint is active. This external server takes priority over the embedded model and the LAN peer. The embedded resource guard and model proof do not cover it."
+        : "model router: mode=embedded, LAN peer use off",
+      local_endpoint: {
+        enabled,
+        active: enabled,
+        url: nextUrl,
+        model: nextModel,
+        error: "",
+        limits: ["Loopback only", "No API key"],
+      },
+      status: {},
+      last_source: peerSettingsData.last_source || null,
+    };
+    data = JSON.parse(JSON.stringify(peerSettingsData));
   } else if (url === "/api/model/remove") {
     modelRemovePosts.push(body);
     const removedKey = String((body && body.model_key) || "");
@@ -1011,6 +1100,13 @@ vm.runInNewContext(source, {
       this.parts = (Array.isArray(parts) ? parts : [parts]).map((part) => String(part));
       this.type = String((options && options.type) || "");
     }
+  },
+  navigator: {
+    clipboard: {
+      writeText: async (text) => {
+        copiedTexts.push(String(text || ""));
+      },
+    },
   },
   URL: {
     createObjectURL: (blob) => {
@@ -1646,6 +1742,112 @@ await trigger(navSystem, "click");
 await settle(40);
 assert.equal(window.location.hash, "#system");
 assert.match(document.getElementById("backup-status-line").textContent, /Changes since last backup: none/);
+const localForm = document.getElementById("local-endpoint-form");
+const localEnabled = document.getElementById("local-endpoint-enabled");
+const localUrl = document.getElementById("local-endpoint-url");
+const localModel = document.getElementById("local-endpoint-model");
+const peerAllow = document.getElementById("peer-allow");
+const peerMode = document.getElementById("peer-mode");
+const peerOverride = document.getElementById("peer-local-override");
+assert.equal(localEnabled.checked, false);
+assert.equal(peerAllow.disabled, false);
+assert.match(document.getElementById("local-endpoint-status").textContent, /Off/);
+assert.equal(peerOverride.hidden, true);
+peerSettingsData.last_source = { kind: "local_endpoint", name: "muse-glimmer-1.5" };
+localEnabled.checked = true;
+await trigger(localEnabled, "change");
+assert.equal(peerAllow.disabled, true);
+assert.equal(peerMode.disabled, true);
+assert.equal(peerOverride.hidden, false);
+localUrl.value = "http://127.0.0.1:11434/v1";
+localModel.value = "muse-glimmer-1.5";
+await trigger(localForm, "submit", { target: localForm });
+assert.equal(peerSettingsPosts.length, 1);
+assert.deepEqual(peerSettingsPosts[0], {
+  local_endpoint_enabled: true,
+  local_endpoint_url: "http://127.0.0.1:11434/v1",
+  local_endpoint_model: "muse-glimmer-1.5",
+});
+assert.equal(localEnabled.checked, true);
+assert.equal(localUrl.value, "http://127.0.0.1:11434/v1");
+assert.match(document.getElementById("local-endpoint-status").textContent, /Active route: loopback endpoint/);
+assert.match(document.getElementById("local-endpoint-status").textContent, /do not cover it/);
+assert.match(document.getElementById("peer-status").textContent, /LAN peer settings are not used while the loopback endpoint is on/);
+assert.match(
+  document.getElementById("peer-status").textContent,
+  /Last reply: external loopback endpoint model muse-glimmer-1.5 \(not covered by embedded guard or proof\)/,
+);
+assert.match(
+  document.getElementById("chat-route-note").textContent,
+  /Loopback endpoint: muse-glimmer-1.5 \(external; not covered by embedded guard or proof\)/,
+);
+assert.match(
+  document.getElementById("model-pill").textContent,
+  /Model: loopback endpoint · muse-glimmer-1.5 \(external\) · not guarded/,
+);
+assert.match(
+  document.getElementById("chip-model").textContent,
+  /Model: loopback endpoint · muse-glimmer-1.5 \(external\)/,
+);
+await trigger(document.getElementById("local-endpoint-check"), "click");
+assert.equal(localCheckPosts.length, 1);
+assert.deepEqual(localCheckPosts[0], {
+  local_endpoint_url: "http://127.0.0.1:11434/v1",
+  local_endpoint_model: "muse-glimmer-1.5",
+});
+assert.match(
+  document.getElementById("local-endpoint-check-note").textContent,
+  /lists muse-glimmer-1\.5\. · Model listed: muse-glimmer-1\.5 · 2 model\(s\) listed/,
+);
+localUrl.value = "http://127.0.0.1:11435/v1";
+await trigger(localUrl, "input");
+assert.equal(document.getElementById("local-endpoint-check-note").textContent, "");
+localUrl.value = "http://127.0.0.1:11434/v1";
+document.getElementById("local-endpoint-setup-unix").textContent =
+  "OLLAMA_HOST=127.0.0.1:11434 ollama serve";
+document.getElementById("local-endpoint-setup-windows").textContent =
+  "$env:OLLAMA_HOST=\"127.0.0.1:11434\"; ollama serve";
+document.getElementById("local-endpoint-setup-pull").textContent = "ollama pull muse-glimmer-1.5";
+await trigger(document.getElementById("local-endpoint-copy-unix"), "click");
+await trigger(document.getElementById("local-endpoint-copy-windows"), "click");
+await trigger(document.getElementById("local-endpoint-copy-pull"), "click");
+assert.equal(copiedTexts.length, 3);
+assert.equal(copiedTexts[0], "OLLAMA_HOST=127.0.0.1:11434 ollama serve");
+assert.equal(copiedTexts[1], "$env:OLLAMA_HOST=\"127.0.0.1:11434\"; ollama serve");
+assert.equal(copiedTexts[2], "ollama pull muse-glimmer-1.5");
+assert.match(document.getElementById("local-endpoint-copy-note").textContent, /Pull command copied/);
+assert.equal(peerOverride.hidden, false);
+assert.equal(peerAllow.disabled, true);
+const peerForm = document.getElementById("peer-form");
+await trigger(peerForm, "submit", { target: peerForm });
+assert.match(document.getElementById("peer-error").textContent, /Turn off the loopback/);
+assert.equal(peerSettingsPosts.length, 1);
+peerSettingsFail = "the loopback endpoint host must be 127.0.0.1, localhost or ::1";
+localUrl.value = "http://192.168.1.50:11434/v1";
+await trigger(localForm, "submit", { target: localForm });
+assert.equal(peerSettingsPosts.length, 2);
+assert.match(document.getElementById("local-endpoint-error").textContent, /loopback endpoint host must be/);
+assert.equal(document.getElementById("local-endpoint-error").hidden, false);
+peerSettingsFail = "";
+peerSettingsData.local_endpoint_error = "the loopback endpoint host must be 127.0.0.1, localhost or ::1";
+peerSettingsData.local_endpoint = {
+  ...(peerSettingsData.local_endpoint || {}),
+  enabled: true,
+  active: true,
+  error: peerSettingsData.local_endpoint_error,
+};
+await trigger(navSystem, "click");
+assert.match(document.getElementById("chat-route-note").textContent, /needs attention: the loopback endpoint host must be/);
+assert.match(document.getElementById("model-pill").textContent, /Model: loopback endpoint · needs attention \(external\) · not guarded/);
+localEnabled.checked = false;
+await trigger(localEnabled, "change");
+assert.equal(peerAllow.disabled, false);
+assert.equal(peerOverride.hidden, true);
+await trigger(localForm, "submit", { target: localForm });
+assert.equal(peerSettingsPosts.length, 3);
+assert.deepEqual(peerSettingsPosts[2], { local_endpoint_enabled: false });
+assert.match(document.getElementById("chat-route-note").textContent, /Model route: embedded local model/);
+assert.doesNotMatch(document.getElementById("model-pill").textContent, /loopback endpoint/i);
 await trigger(document.getElementById("system-readiness-run"), "click");
 assert.equal(readinessCalls.length, 1);
 assert.ok(textOf(document.getElementById("system-readiness-list")).includes("Limits are saved."));

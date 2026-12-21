@@ -26,6 +26,22 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from . import learning_content
 from .coding_workbench import CodingWorkbench, CodingWorkbenchError
+from .control_local_model import (
+    LOCAL_ENDPOINT_FIELDS,
+    apply_local_endpoint_update,
+    clean_local_endpoint_settings,
+    default_local_endpoint_settings,
+    local_endpoint_active,
+    local_endpoint_description,
+    local_endpoint_public_payload,
+    run_local_endpoint_check,
+)
+from .local_endpoint import (
+    LocalEndpointError,
+    LoopbackEndpointProvider,
+    normalize_loopback_endpoint,
+    validate_loopback_model,
+)
 from .command_backup import (
     BackupError,
     create_backup as create_command_backup,
@@ -973,11 +989,15 @@ class ControlCenterApp:
             return self._error(400, exc)
         if isinstance(exc, SafetyCaseError):
             return self._error(400, exc)
-        if isinstance(exc, (PeerModelError, RouterError)):
+        if isinstance(exc, (PeerModelError, RouterError, LocalEndpointError)):
             return self._error(503, exc)
         if isinstance(exc, CodingError):
             message = str(exc)
-            if "needs a running local model" in message.lower():
+            lowered = message.lower()
+            if (
+                "needs a running local model" in lowered
+                or "loopback local-model endpoint" in lowered
+            ):
                 return self._error(503, message)
             if "no such file" in message.lower():
                 return self._error(404, message)
@@ -1115,7 +1135,13 @@ class ControlCenterApp:
 
     @staticmethod
     def _default_peer_settings() -> Dict[str, Any]:
-        return {"allow_peer": False, "mode": "embedded", "peer_name": ""}
+        settings: Dict[str, Any] = {
+            "allow_peer": False,
+            "mode": "embedded",
+            "peer_name": "",
+        }
+        settings.update(default_local_endpoint_settings())
+        return settings
 
     def _clean_peer_settings(self, raw: Any) -> Dict[str, Any]:
         settings = self._default_peer_settings()
@@ -1134,6 +1160,7 @@ class ControlCenterApp:
                 ord(ch) < 32 or ord(ch) == 127 for ch in cleaned_name
             ):
                 settings["peer_name"] = cleaned_name
+        settings.update(clean_local_endpoint_settings(raw))
         return settings
 
     def _load_peer_settings(self) -> Dict[str, Any]:
@@ -1190,8 +1217,34 @@ class ControlCenterApp:
         active = self._clean_peer_settings(settings) if settings is not None else self._load_peer_settings()
         return bool(active.get("allow_peer")) or active.get("mode") != "embedded"
 
+    def _local_endpoint_active(self, settings: Optional[Mapping[str, Any]] = None) -> bool:
+        active = self._clean_peer_settings(settings) if settings is not None else self._load_peer_settings()
+        return local_endpoint_active(active)
+
+    def _external_routing_active(self, settings: Optional[Mapping[str, Any]] = None) -> bool:
+        active = self._clean_peer_settings(settings) if settings is not None else self._load_peer_settings()
+        return (
+            bool(active.get("local_endpoint_enabled"))
+            or bool(active.get("allow_peer"))
+            or active.get("mode") != "embedded"
+        )
+
+    def _local_endpoint_provider(self, settings: Mapping[str, Any]) -> LoopbackEndpointProvider:
+        try:
+            url = normalize_loopback_endpoint(settings.get("local_endpoint_url"))
+            model = validate_loopback_model(settings.get("local_endpoint_model"))
+        except LocalEndpointError as exc:
+            raise LocalEndpointError(
+                "loopback local-model endpoint: " + str(exc)
+            ) from None
+        timeout = getattr(self.config, "request_timeout", None)
+        return LoopbackEndpointProvider(url, model, request_timeout=timeout)
+
     def _peer_status_payload(self) -> Dict[str, Any]:
         settings = self._load_peer_settings()
+        local_payload = local_endpoint_public_payload(settings)
+        local_enabled = bool(local_payload["local_endpoint_enabled"])
+        local_error = str(local_payload["local_endpoint_error"])
         router: Optional[ModelRouter] = None
         status: Dict[str, Any] = {}
         error = ""
@@ -1204,12 +1257,21 @@ class ControlCenterApp:
             description = router.describe()
         except Exception as exc:  # noqa: BLE001 - settings still load
             error = _safe_message(exc, 200)
+        if local_enabled:
+            description = local_endpoint_description(local_enabled, local_error)
+        active_route = "embedded"
+        if local_enabled:
+            active_route = "local_endpoint"
+        elif self._peer_routing_active(settings):
+            active_route = "peer_router"
         return {
             "ok": True,
             "settings": settings,
             "allow_peer": bool(settings.get("allow_peer")),
             "mode": str(settings.get("mode") or "embedded"),
             "peer_name": str(settings.get("peer_name") or ""),
+            **local_payload,
+            "active_route": active_route,
             "peers": list(status.get("peers") or []) if isinstance(status.get("peers"), list) else [],
             "status": status,
             "last_source": copy.deepcopy(self._last_chat_source),
@@ -1259,6 +1321,8 @@ class ControlCenterApp:
 
     def _chat_provider(self, heavy: bool = False) -> Any:
         settings = self._load_peer_settings()
+        if self._local_endpoint_active(settings):
+            return self._local_endpoint_provider(settings)
         if self._peer_routing_active(settings):
             router = self._peer_router(settings)
             return router.provider(
@@ -1291,8 +1355,8 @@ class ControlCenterApp:
         raise EmbeddedRuntimeError("the embedded model provider is not available")
 
     def _prepare_chat_provider(self, *, heavy: bool = False) -> Any:
-        """Build a provider without starting embedded before peer routing."""
-        if not self._peer_routing_active():
+        """Build a provider without starting embedded before external routing."""
+        if not self._external_routing_active():
             self._ensure_runtime(allow_injected=True)
         provider = self._chat_provider(heavy=heavy)
         if not (hasattr(provider, "chat") or callable(provider)):
@@ -2662,6 +2726,7 @@ class ControlCenterApp:
             "/api/model/repair": self._post_model_repair,
             "/api/model/proof": self._post_model_proof,
             "/api/model/peer-settings": self._post_model_peer_settings,
+            "/api/model/local-endpoint/check": self._post_model_local_endpoint_check,
             "/api/model/remove": self._post_model_remove,
             "/api/chat/clear": self._post_chat_clear,
             "/api/chat/threads/new": self._post_chat_threads_new,
@@ -4394,7 +4459,7 @@ class ControlCenterApp:
         }
 
     def _post_model_peer_settings(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
-        allowed = {"allow_peer", "mode", "peer_name"}
+        allowed = {"allow_peer", "mode", "peer_name"} | set(LOCAL_ENDPOINT_FIELDS)
         unknown = sorted(set(body) - allowed)
         if unknown:
             raise RequestError("unknown peer setting: " + ", ".join(unknown))
@@ -4422,6 +4487,10 @@ class ControlCenterApp:
             if len(name) > 80 or any(ord(ch) < 32 or ord(ch) == 127 for ch in name):
                 raise RequestError("peer_name is not valid")
             updated["peer_name"] = name
+        try:
+            updated = apply_local_endpoint_update(updated, body)
+        except LocalEndpointError as exc:
+            raise RequestError(str(exc)) from None
         if (
             "allow_peer" in body
             and not updated.get("allow_peer")
@@ -4433,6 +4502,13 @@ class ControlCenterApp:
             raise RequestError("allow_peer=true is required before choosing auto or peer mode")
         self._save_peer_settings(updated)
         return 200, self._peer_status_payload()
+
+    def _post_model_local_endpoint_check(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        try:
+            result = run_local_endpoint_check(body)
+        except LocalEndpointError as exc:
+            raise RequestError(str(exc)) from None
+        return 200, result
 
     # -- learning -------------------------------------------------------
     def _post_learning_profile(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
@@ -4491,10 +4567,17 @@ class ControlCenterApp:
             provider = self._prepare_chat_provider()
             return provider, ""
         except Exception as exc:  # noqa: BLE001 - offline lessons always work
-            return None, (
-                "The embedded model is not available right now, so the safe offline "
-                "lesson bank was used. " + _safe_message(exc)
-            )
+            if self._local_endpoint_active():
+                message = (
+                    "The loopback local-model endpoint is not available right now, so "
+                    "the safe offline lesson bank was used. "
+                )
+            else:
+                message = (
+                    "The embedded model is not available right now, so the safe offline "
+                    "lesson bank was used. "
+                )
+            return None, message + _safe_message(exc)
 
     def _post_learning_project(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
         allowed = {"project", "template", "project_template"}
@@ -5460,7 +5543,7 @@ class ControlCenterApp:
         runner = None
         if use_ai:
             try:
-                if not (self.runner_factory is None and self._peer_routing_active()):
+                if not (self.runner_factory is None and self._external_routing_active()):
                     self._ensure_runtime(allow_injected=True)
             except EmbeddedRuntimeError as exc:
                 return self._error(
@@ -5486,7 +5569,12 @@ class ControlCenterApp:
             result = self.coding.run_task(task.strip(), runner=runner, use_ai=use_ai)
         except CodingError as exc:
             message = str(exc)
-            if "needs a running local model" in message.lower() or "runner" in message.lower():
+            lowered = message.lower()
+            if (
+                "needs a running local model" in lowered
+                or "runner" in lowered
+                or "loopback local-model endpoint" in lowered
+            ):
                 return self._error(503, message)
             raise
         if not isinstance(result, dict):

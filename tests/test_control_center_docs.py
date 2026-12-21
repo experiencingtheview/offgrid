@@ -185,6 +185,35 @@ class ControlCenterDocsTests(unittest.TestCase):
         self.assertIn("control_followups_smoke.py", self.changelog)
         self.assertIn("scripts/control_followups_smoke.py", self.readme)
 
+    def test_loopback_local_endpoint_mode_is_documented(self):
+        self.assertIn("Loopback local-model endpoint (off by default, external)", self.doc)
+        for phrase in (
+            "`local_endpoint_enabled`, `local_endpoint_url` and `local_endpoint_model`",
+            "127.0.0.1",
+            "localhost",
+            "::1",
+            "ending in `/v1`",
+            "resolved once to loopback addresses only and the connection is pinned",
+            "proxies and redirects are disabled",
+            "takes priority over the embedded model and the trusted LAN peer",
+            "does not fall back to the embedded model, a LAN peer or a",
+            "cloud service if the endpoint is down",
+            "never adds an `Authorization` header",
+            "does not start, stop, download or guard the external server",
+            "embedded model proof and the live resource guard do not cover this endpoint",
+            "local_endpoint",
+            "muse-glimmer-1.5",
+            "POST /api/model/local-endpoint/check",
+            "GET /v1/models",
+            "never loads a model",
+            "OLLAMA_HOST=127.0.0.1:11434 ollama serve",
+            "$env:OLLAMA_HOST=\"127.0.0.1:11434\"; ollama serve",
+            "chat card header and the model pill show the active route",
+            "included in encrypted backups and restore",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, " ".join(self.doc.split()))
+
     def test_fleet_doctor_command_syntax_is_correct_everywhere(self):
         owned = {
             "docs/CONTROL_CENTER.md": self.doc,

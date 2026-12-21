@@ -7,11 +7,15 @@ local Chat and saved threads, global local search, the interactive learning
 academy, the hub, the security and drone center, the information library,
 field mode, and coding.
 
-No Ollama required: it does not need Ollama, LM Studio, a cloud account, an API
-key, or an internet connection to use the parts that are already on disk. The Command Center uses
-an **app-owned embedded model**: a pinned `llama.cpp` engine and a local GGUF
-model managed by OffGrid itself. The model is **loaded on demand** only when
-you ask for it. Nothing downloads or starts a model when the page opens.
+No Ollama required by default: it does not need Ollama, LM Studio, a cloud
+account, an API key, or an internet connection to use the parts that are
+already on disk. The Command Center uses an **app-owned embedded model**: a
+pinned `llama.cpp` engine and a local GGUF model managed by OffGrid itself. The
+model is **loaded on demand** only when you ask for it. Nothing downloads or
+starts a model when the page opens. An optional, explicit **loopback
+local-model endpoint** mode can send chat to a separate OpenAI-compatible
+server on this computer, such as Ollama on loopback. It is off by default and
+is external to the embedded model, proof and guard.
 
 ## Start it
 
@@ -550,10 +554,16 @@ parked candidate for a High kit or small-server-room machine only. It is not
 in the embedded model catalog, never downloads or starts by itself, and must
 not be promised in any kit until it passes exact-hardware tests at a fitting
 context with power draw measured in watts. Small tiers stay on small models.
-The Command Center cannot route to an external Ollama server today; a trial
-uses OffGrid CLI/Studio named endpoints. See [MODEL_KITS.md](MODEL_KITS.md) for
-the specification, hardware gates, integration points and exact sale test
-steps.
+A High-kit trial can opt in to the **loopback local-model endpoint** mode in
+**System & Model**, for example `http://127.0.0.1:11434/v1` with
+`muse-glimmer-1.5`, so the Command Center can use an Ollama server that is
+already running on loopback. This mode is off by default, accepts only the
+loopback hosts `127.0.0.1`, `localhost` or `::1` with an OpenAI-compatible URL
+ending in `/v1`, and has no API key, account, cloud fallback or telemetry.
+The external server is not downloaded, started, stopped or guarded by OffGrid,
+and the embedded model proof and live resource guard do not cover it. See
+[MODEL_KITS.md](MODEL_KITS.md) for the specification, hardware gates,
+integration points and exact sale test steps.
 
 Model downloads can run as a background job with progress, a **Cancel
 download** button, and **Clean partial downloads** cleanup. Cancel takes effect
@@ -602,6 +612,53 @@ try an enabled peer only when embedded is stopped, busy, or fails), and `peer`
 from the existing fleet registry are used; public or credentialed URLs are
 skipped, tokens never appear in the page or results, and the answer shows its
 source. The embedded model remains the default and never depends on a peer.
+
+**Loopback local-model endpoint (off by default, external).** You can
+explicitly send Command Center chat to a separate OpenAI-compatible model
+server on this computer, such as Ollama on loopback with a model like
+`muse-glimmer-1.5`. In **System & Model**, turn on **Use a loopback
+local-model endpoint**, enter the base URL (for Ollama:
+`http://127.0.0.1:11434/v1`) and the model name, then save. The settings are
+`local_endpoint_enabled`, `local_endpoint_url` and `local_endpoint_model` in
+`.offgrid/command-center/peer-settings.json`, and are saved through
+`POST /api/model/peer-settings`. **Check endpoint** calls the read-only
+`POST /api/model/local-endpoint/check` route, which sends `GET /v1/models` to
+the loopback server, reports whether the URL is reachable and whether the model
+name is listed, and never loads a model. The card also shows copyable Ollama
+setup steps. Start the loopback server in one terminal and keep it open:
+Linux or macOS uses `OLLAMA_HOST=127.0.0.1:11434 ollama serve`; Windows
+PowerShell uses `$env:OLLAMA_HOST="127.0.0.1:11434"; ollama serve`. In a
+second terminal, pull the model yourself with `ollama pull muse-glimmer-1.5`.
+Each command has its own copy button. The chat card header and the model pill
+show the active route and mark an external loopback endpoint as not guarded or
+as needing attention when its saved settings are invalid. Saved loopback
+settings are included in encrypted backups and restore with the rest of
+Command Center state. Limits:
+
+- It is off by default and empty until you opt in. The URL must use `http` or
+  `https`, have a host of exactly `127.0.0.1`, `localhost` or `::1`, and end
+  with `/v1`. Credentials, query strings and fragments are refused. The host is
+  resolved once to loopback addresses only and the connection is pinned to
+  them; proxies and redirects are disabled.
+- It takes priority over the embedded model and the trusted LAN peer. When it
+  is on, the LAN peer controls are paused and chat uses only this endpoint:
+  OffGrid does not start the embedded model for chat and does not fall back to
+  the embedded model, a LAN peer or a cloud service if the endpoint is down. A
+  missing or unreachable endpoint shows an error. The chat card header route
+  note and the model pill show the active route, mark an external loopback
+  endpoint as not guarded, and say it needs attention when its saved settings
+  are invalid. Turning the endpoint off works even when the saved URL or model
+  is invalid.
+- It uses no account, API key, cloud fallback or telemetry. OffGrid never adds
+  an `Authorization` header for this mode.
+- OffGrid does not start, stop, download or guard the external server. Start
+  Ollama and pull or run the model yourself. The embedded model proof and the
+  live resource guard do not cover this endpoint; replies mark the source as
+  `local_endpoint` and the page labels it as external and unguarded.
+- The existing heavy-job power pause still applies before chat starts.
+- The mode is for chat, learning AI and coding helpers that use the shared
+  chat provider. It does not add image input or promise a specific context
+  length; check those limits in the model server's own settings and tests.
 
 **USB field packs.** You can verify and install a field pack from a USB folder
 or zip on a laptop with no internet. A pack contains the pinned engine, chosen
@@ -903,7 +960,9 @@ keyboard focus, print styles, and mobile layout in a browser.
 ## Privacy and security
 
 - The server listens on loopback only and checks same-origin requests.
-- No cloud account, telemetry, or remote model service is used.
+- OffGrid uses no cloud account, telemetry or remote model service. The
+  optional loopback local-model endpoint mode stays on loopback and is off by
+  default.
 - State is stored privately with owner-only permissions where the operating
   system supports them, and secret values are redacted from reports and logs.
 - The Command Center does not expose tokens, keys, or saved credentials to the
@@ -913,6 +972,9 @@ keyboard focus, print styles, and mobile layout in a browser.
   drone execution require explicit confirmation.
 - Trusted LAN peer use is off by default. No peer is contacted until you turn
   it on, and then only a private-LAN peer from your fleet registry is used.
+- Loopback local-model endpoint use is off by default. No external model server
+  is contacted until you turn it on, and it must be on this computer at
+  `127.0.0.1`, `localhost` or `::1` with no credentials.
 - Imported manuals stay in your workspace library and are never uploaded.
 - Backup files are encrypted; keep the passphrase separate. Excluded secrets
   are not backed up or restored.
@@ -935,7 +997,7 @@ Everything is inside the chosen workspace or app folder:
 | `.offgrid/command-center/drone-log.jsonl` | bounded mission and simulation log |
 | `.offgrid/command-center/model-proof.json` | latest model proof and fit card |
 | `.offgrid/command-center/guard-events.jsonl` | bounded live resource guard events |
-| `.offgrid/command-center/peer-settings.json` | trusted LAN peer opt-in and mode |
+| `.offgrid/command-center/peer-settings.json` | trusted LAN peer opt-in and mode; loopback local-model endpoint opt-in, URL and model |
 | `.offgrid/command-center/coding-workbench.json` | pending change, undo history, recent coding runs |
 | `.offgrid/command-center/trash.json` | deleted notes, manuals, and chats kept for 30 days |
 | `.offgrid/command-center/note-drafts.json` | disk-backed unsaved note drafts |
@@ -993,8 +1055,9 @@ stores no keys, tokens, or personal notes in this repository.
   The cards and checklists still work as text. OffGrid does not fall back to a
   cloud voice.
 - **Coding workbench says it needs a model:** start the embedded model first,
-  or enable a trusted LAN peer in **System & Model**. Apply and Undo need
-  confirmation. If a preview is stale, propose the change again.
+  or enable a trusted LAN peer or the loopback local-model endpoint in
+  **System & Model**. Apply and Undo need confirmation. If a preview is stale,
+  propose the change again.
 - **A field pack install fails:** verify the pack first, check that the target
   model is stopped and the platform matches, and check free disk space. If a
   step fails, the installer puts back the previous engine and model files.
@@ -1005,7 +1068,15 @@ stores no keys, tokens, or personal notes in this repository.
 - **Trusted LAN peer is not used:** peer use is off by default. Turn it on in
   **System & Model**, choose a private-LAN peer from the fleet registry, and
   check that the peer is reachable. With peer use off, embedded mode is used
-  and no peer is contacted.
+  and no peer is contacted. If the loopback local-model endpoint is on, it
+  takes priority over the LAN peer.
+- **Loopback local-model endpoint fails or is ignored:** check that the URL
+  uses `http` or `https`, has host `127.0.0.1`, `localhost` or `::1`, ends in
+  `/v1`, and has no credentials, query or fragment. Check that the model name
+  matches a model already on this computer and that its server is running on
+  loopback. There is no fallback to embedded, LAN peer or cloud when this mode
+  is on; the card shows the error. Embedded model proof and the guard do not
+  test or watch this external server.
 - **Drone live telemetry is refused:** use a private-LAN or loopback JSON
   bridge URL with no username, password, query, or public address. This feature
   only reads data; it never sends flight commands.
@@ -1069,6 +1140,10 @@ stores no keys, tokens, or personal notes in this repository.
 - The trusted LAN peer is optional and off by default. It uses only existing
   private-LAN fleet peers; it does not make a slow laptop faster without a
   reachable peer and never replaces the embedded model.
+- The loopback local-model endpoint is optional, off by default and external.
+  It accepts loopback hosts only and sends requests only when enabled; it does
+  not start, stop, download, prove or guard the external server. That server
+  can use RAM, GPU and disk outside OffGrid's limits, so watch its use yourself.
 - A field pack is not signed by the OffGrid release key. Its manifest shows
   the files match what the builder wrote. A field pack does not update the
   OffGrid Python code or built-in lessons.

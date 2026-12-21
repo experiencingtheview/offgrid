@@ -57,9 +57,13 @@ class ModelKitPlanningTests(unittest.TestCase):
             "muse-glimmer-1.5",
             "--allow-remote",
             "Do not use --allow-remote here.",
-            "Command Center cannot use an external Ollama endpoint today",
-            "app-owned embedded model or an explicitly enabled trusted LAN peer",
-            "Do not tell testers to look for an Ollama setting in the Command Center",
+            "loopback local-model endpoint",
+            "local_endpoint_enabled",
+            "local_endpoint_url",
+            "local_endpoint_model",
+            "takes priority over the embedded model and the LAN peer",
+            "does not fall back to the embedded model, a LAN peer or cloud",
+            "Testers must not expect Ollama to appear as an embedded model",
             "No account, API key, cloud fallback or telemetry",
             "explicit user action",
             "131,072 tokens",
@@ -70,6 +74,43 @@ class ModelKitPlanningTests(unittest.TestCase):
         ):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, self.plain)
+
+    def test_loopback_endpoint_limits_are_documented(self):
+        self.assertNotIn(
+            "Command Center cannot use an external Ollama endpoint today", self.plain
+        )
+        self.assertNotIn(
+            "Do not tell testers to look for an Ollama setting in the Command Center",
+            self.plain,
+        )
+        for phrase in (
+            "loopback local-model endpoint",
+            "Loopback only",
+            "127.0.0.1",
+            "localhost",
+            "::1",
+            "refuses credentials, query strings, fragments and every other host",
+            "resolves the host once to loopback addresses only and pins the connection",
+            "proxies and redirects are disabled",
+            "never sends an Authorization header",
+            "not started, stopped, downloaded or guarded by OffGrid",
+            "not covered by the embedded resource guard or model proof",
+            "off by default",
+            "Check endpoint",
+            "read-only GET /v1/models check",
+            "OLLAMA_HOST=127.0.0.1:11434 ollama serve",
+            "$env:OLLAMA_HOST=\"127.0.0.1:11434\"; ollama serve",
+            "ollama pull muse-glimmer-1.5",
+            "High-kit trial checklist for the loopback Ollama endpoint",
+            "chat header route note and the model pill",
+            "encrypted backup and restore keeps the loopback settings",
+            "ignore proxy environment variables and refuse redirects",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, self.plain)
+        self.assertIn("local_endpoint_enabled", self.doc)
+        self.assertIn("not downloaded, started, stopped or guarded by OffGrid", self.control)
+        self.assertIn("http://127.0.0.1:11434/v1", self.control)
 
     def test_exact_sale_test_steps_are_listed(self):
         for phrase in (

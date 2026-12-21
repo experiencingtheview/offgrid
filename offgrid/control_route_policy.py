@@ -23,6 +23,7 @@ ALLOWED_POST_PATHS = frozenset(
         "/api/model/repair",
         "/api/model/proof",
         "/api/model/peer-settings",
+        "/api/model/local-endpoint/check",
         "/api/model/remove",
         "/api/chat/clear",
         "/api/chat/threads/new",

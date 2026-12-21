@@ -12,6 +12,7 @@
 
 import { execFile, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -753,9 +754,100 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
 
   const chatControls = await evaluate(
     cdp,
-    "['home-chat-stop','home-chat-retry','home-chat-edit-last','chat-memory-progress','chat-memory-label'].every((id) => Boolean(document.getElementById(id)))"
+    "['home-chat-stop','home-chat-retry','home-chat-edit-last','chat-memory-progress','chat-memory-label','chat-route-note'].every((id) => Boolean(document.getElementById(id)))"
   );
   if (!chatControls) throw new Error("Chat follow-up controls are missing");
+
+  // Loopback local-model endpoint card: check, save, route labels, setup copy and disable.
+  const modelServer = createServer((request, response) => {
+    if (request.method === "GET" && request.url === "/v1/models") {
+      response.writeHead(200, { "Content-Type": "application/json" });
+      response.end(JSON.stringify({
+        object: "list",
+        data: [{ id: "muse-glimmer-1.5:latest" }, { id: "other-model" }],
+      }));
+      return;
+    }
+    response.writeHead(404);
+    response.end();
+  });
+  await new Promise((resolveListen) => modelServer.listen(0, "127.0.0.1", resolveListen));
+  const loopbackEndpointUrl = `http://127.0.0.1:${modelServer.address().port}/v1`;
+  try {
+    const openedEndpointCard = await evaluate(
+      cdp,
+      `(() => {
+        const card = document.getElementById('local-endpoint-card');
+        const enabled = document.getElementById('local-endpoint-enabled');
+        const url = document.getElementById('local-endpoint-url');
+        const model = document.getElementById('local-endpoint-model');
+        const check = document.getElementById('local-endpoint-check');
+        if (!card || !enabled || !url || !model || !check) return false;
+        card.open = true;
+        enabled.checked = true;
+        enabled.dispatchEvent(new Event('change', { bubbles: true }));
+        url.value = ${JSON.stringify(loopbackEndpointUrl)};
+        model.value = 'muse-glimmer-1.5';
+        check.click();
+        return true;
+      })()`
+    );
+    if (!openedEndpointCard) throw new Error("the loopback endpoint card controls are missing");
+    await waitFor(
+      cdp,
+      "Boolean((document.getElementById('local-endpoint-check-note').textContent || '').includes('lists muse-glimmer-1.5') && (document.getElementById('local-endpoint-check-note').textContent || '').includes('Model listed: muse-glimmer-1.5'))",
+      "the loopback endpoint check result",
+      timeoutMs
+    );
+    await evaluate(
+      cdp,
+      "(() => { const form = document.getElementById('local-endpoint-form'); const button = form && form.querySelector('button[type=submit]'); if (!button) return false; button.click(); return true; })()"
+    );
+    await waitFor(
+      cdp,
+      "Boolean(document.getElementById('local-endpoint-card').open && (document.getElementById('local-endpoint-status').textContent || '').includes('Active route: loopback endpoint') && (document.getElementById('chat-route-note').textContent || '').includes('Loopback endpoint: muse-glimmer-1.5 (external; not covered by embedded guard or proof)') && (document.getElementById('model-pill').textContent || '').includes('Model: loopback endpoint'))",
+      "the saved loopback endpoint route labels",
+      timeoutMs
+    );
+    const setupText = await evaluate(cdp, "[document.getElementById('local-endpoint-setup-unix').textContent, document.getElementById('local-endpoint-setup-windows').textContent, document.getElementById('local-endpoint-setup-pull').textContent].join(' ')");
+    for (const marker of ["OLLAMA_HOST=127.0.0.1:11434 ollama serve", 'ollama pull muse-glimmer-1.5', '$env:OLLAMA_HOST="127.0.0.1:11434"; ollama serve']) {
+      if (!String(setupText || "").includes(marker)) throw new Error("the Ollama setup steps are missing: " + marker);
+    }
+    await evaluate(
+      cdp,
+      `(() => {
+        window.__copiedSetups = [];
+        try {
+          Object.defineProperty(navigator, 'clipboard', {
+            configurable: true,
+            value: { writeText: async (text) => { window.__copiedSetups.push(String(text || '')); } },
+          });
+        } catch (error) {}
+        document.getElementById('local-endpoint-copy-unix').click();
+        document.getElementById('local-endpoint-copy-windows').click();
+        document.getElementById('local-endpoint-copy-pull').click();
+        return true;
+      })()`
+    );
+    await waitFor(
+      cdp,
+      "Boolean((document.getElementById('local-endpoint-copy-note').textContent || '').includes('Pull command copied.') && Array.isArray(window.__copiedSetups) && window.__copiedSetups.length === 3 && window.__copiedSetups[0].includes('OLLAMA_HOST=127.0.0.1:11434 ollama serve') && window.__copiedSetups[1].includes('$env:OLLAMA_HOST=\"127.0.0.1:11434\"; ollama serve') && window.__copiedSetups[2].includes('ollama pull muse-glimmer-1.5'))",
+      "the copied Ollama setup commands",
+      timeoutMs
+    );
+    await evaluate(
+      cdp,
+      "(() => { const enabled = document.getElementById('local-endpoint-enabled'); enabled.checked = false; enabled.dispatchEvent(new Event('change', { bubbles: true })); const form = document.getElementById('local-endpoint-form'); const button = form && form.querySelector('button[type=submit]'); if (!button) return false; button.click(); return true; })()"
+    );
+    await waitFor(
+      cdp,
+      "Boolean(/Off/i.test(document.getElementById('local-endpoint-status').textContent || '') && /Model route: embedded local model/i.test(document.getElementById('chat-route-note').textContent || '') && !/loopback endpoint/i.test(document.getElementById('model-pill').textContent || ''))",
+      "the disabled loopback endpoint route labels",
+      timeoutMs
+    );
+  } finally {
+    await new Promise((resolveClose) => modelServer.close(resolveClose));
+  }
 
   await evaluate(
     cdp,

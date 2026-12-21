@@ -178,8 +178,9 @@ class FollowupCase(unittest.TestCase):
             ),
             "clock": lambda: 1_700_000_000.0,
         }
+        root = kwargs.pop("root", self.root)
         defaults.update(kwargs)
-        return ControlCenterApp(self.root, **defaults)
+        return ControlCenterApp(root, **defaults)
 
 
 class ModelProofAndPeerTests(FollowupCase):

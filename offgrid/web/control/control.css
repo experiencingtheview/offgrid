@@ -162,6 +162,7 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 }
 .quick-link:hover { border-color: var(--line); color: var(--text); }
 .two-column { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.9rem; }
+.two-column > .full-span { grid-column: 1 / -1; }
 .mini-list, .list-stack { display: flex; flex-direction: column; gap: 0.45rem; }
 .mini-item { border: 1px solid var(--line-soft); background: #121820; border-radius: 8px; padding: 0.5rem 0.65rem; }
 .mini-item strong { display: block; font-size: 0.86rem; }

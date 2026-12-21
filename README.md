@@ -757,7 +757,7 @@ ollama run muse-glimmer-1.5
 offgrid models add Glimmer --url http://127.0.0.1:11434/v1 --model-id muse-glimmer-1.5
 ```
 
-The Command Center cannot use an external Ollama endpoint yet. See [docs/MODEL_KITS.md](docs/MODEL_KITS.md) for the full specification, hardware gates, integration notes and exact sale test steps. Do not promise it in any kit for sale until it passes tests on the exact hardware being sold, at a context length that fits, with power draw measured in watts.
+The Command Center also has an off-by-default loopback local-model endpoint mode in **System & Model** for the same trial (for example `http://127.0.0.1:11434/v1` and `muse-glimmer-1.5`). The card includes copyable Ollama setup steps and a **Check endpoint** button that runs a read-only `GET /v1/models` check. It is loopback-only, uses no API key or cloud fallback, and marks the model external: OffGrid does not download, start, stop or guard the Ollama server, and the embedded proof and resource guard do not cover it. See [docs/MODEL_KITS.md](docs/MODEL_KITS.md) for the full specification, hardware gates, integration notes and exact sale test steps. Do not promise it in any kit for sale until it passes tests on the exact hardware being sold, at a context length that fits, with power draw measured in watts.
 
 ### Models larger than RAM
 
