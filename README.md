@@ -489,6 +489,52 @@ candidate only and is never recommended for small tiers. Power notes use only
 numbers you enter. See [docs/FIRST_RUN.md](docs/FIRST_RUN.md) and
 [docs/FIT_CHECK.md](docs/FIT_CHECK.md).
 
+### Everyday follow-up tools
+
+```console
+python3 -m offgrid data-safety backup ~/Backups/offgrid.ogcb --passphrase-file ~/pass.txt
+python3 -m offgrid data-safety drill ~/Backups/offgrid.ogcb --passphrase-file ~/pass.txt
+python3 -m offgrid data-safety pack field-pack.zip --require-signature --trust-key KEY_ID=PUBLIC_HEX
+python3 -m offgrid power-plan --panel-w 200 --panels 2 --load fridge:60:8:2 --load lights:10:4:3
+python3 -m offgrid meshtastic status
+python3 -m offgrid teach topics
+python3 -m offgrid teach plan --topic survival-priorities --class-name "Sunday class"
+python3 -m offgrid teach handout survival-priorities --format html --output ~/Desktop/handout.html
+python3 -m offgrid content-pack build survival dist/survival-content.zip --sign-key ~/pack-signing.key
+python3 -m offgrid security-report
+python3 -m offgrid demo-mode --tour
+```
+
+- `data-safety` ends every backup, restore drill, or pack check with **Your
+  data is safe.** or **Your data is NOT safe yet.** plus one next step.
+- `power-plan` estimates solar balance, battery runtime, and what to shed
+  first from numbers you enter; defaults are clearly labelled assumptions.
+- `meshtastic` hands real RV Hub alerts to your own local Meshtastic gateway.
+  It is test mode by default, refuses simulated hub alerts, uses a private
+  channel with a key file, and treats public LongFast as an explicit bonus.
+  Coverage depends only on nodes you own; OffGrid never promises coverage from
+  other people's nodes.
+- `teach` gives an instructor a lesson plan, printable Markdown/HTML handouts,
+  and local class progress. It reads Learning Center content read-only.
+- `content-pack` builds offline lesson/manual packs for `survival`, `rv`, or
+  `radio` with the existing signed field-pack mechanism and records
+  provenance inside each pack.
+- `security-report` prints a one-page plain-language report from actual code
+  and config, runs code self-checks for loopback, encrypted backups, and
+  Ed25519 signing, and lists caveats. It flags any failed check instead of
+  claiming success.
+- `demo-mode` starts an isolated RV Hub demo with a fake RV, fake sensors, and
+  a guided tour. Everything is labelled DEMO and SIMULATED, and the real data
+  folder is never touched.
+
+See [docs/DATA_SAFETY.md](docs/DATA_SAFETY.md),
+[docs/POWER_PLANNER.md](docs/POWER_PLANNER.md),
+[docs/MESHTASTIC.md](docs/MESHTASTIC.md),
+[docs/TEACH_MODE.md](docs/TEACH_MODE.md),
+[docs/CONTENT_PACKS.md](docs/CONTENT_PACKS.md),
+[docs/SECURITY_REPORT.md](docs/SECURITY_REPORT.md), and
+[docs/DEMO_MODE.md](docs/DEMO_MODE.md).
+
 ### Put it on your desktop
 
 Create a native shortcut for the copy you are using:

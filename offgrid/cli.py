@@ -46,6 +46,13 @@ OffGrid - a free, offline, multi-agent coding team on your own machine.
   offgrid setup                                     guided first run: model, checks, shortcut
   offgrid first-run                                 plain-language first run: fit, model pick, protected status
   offgrid fit [--power-budget-wh WH] [--load-w W]     hardware fit checker: kit tier, models that fit, honest limits
+  offgrid data-safety [backup|drill|pack] PATH       plain safe / not-safe verdict for backups, drills, and signed packs
+  offgrid power-plan --panel-w W --load NAME:W:HR    solar balance, battery runtime, and what to shed first
+  offgrid meshtastic [status|setup-channel|test|send]  real hub alerts over a private Meshtastic channel (test mode default)
+  offgrid teach [topics|plan|handout|class-create|progress|class-show]  lesson plans, printable handouts, local class progress
+  offgrid content-pack [list|build|verify] ...       signed offline lesson/manual packs per topic
+  offgrid security-report [--json] [--output PATH]   one-page plain-language security report, audited against code
+  offgrid demo-mode [--tour] [--port N]              one-click isolated demo: fake RV, fake sensors, guided tour
   offgrid models [list|names|add|remove|rename]      list or name local models
   offgrid agents                                    show the team roster
   offgrid devices [list|read|set|diagnose]            sensors, gauges, lights and relays
@@ -1914,6 +1921,125 @@ def build_parser() -> argparse.ArgumentParser:
     )
     improve.add_argument("--json", action="store_true", help="machine-readable output")
     add_common(improve)
+
+    data_safety = subparsers.add_parser(
+        "data-safety",
+        help="plain safe / not-safe verdict for backups, restore drills, and signed packs",
+    )
+    data_safety.add_argument("action", choices=["backup", "drill", "pack"])
+    data_safety.add_argument("path", nargs="?", default="")
+    data_safety.add_argument("--json", action="store_true", help="machine-readable output")
+    data_safety.add_argument("--overwrite", action="store_true", help="replace an existing backup file")
+    data_safety.add_argument("--keep", action="store_true", help="keep the temporary drill folder")
+    data_safety.add_argument(
+        "--require-signature", action="store_true", help="for pack: refuse an unsigned pack"
+    )
+    data_safety.add_argument(
+        "--trust-key",
+        action="append",
+        default=[],
+        metavar="KEY_ID=PUBLIC_KEY_HEX",
+        help="trust a local field-pack signing key (repeatable)",
+    )
+    passphrase_group = data_safety.add_mutually_exclusive_group()
+    passphrase_group.add_argument(
+        "--passphrase-file",
+        default="",
+        metavar="PATH",
+        help="read the backup passphrase from a private one-line file",
+    )
+    passphrase_group.add_argument(
+        "--passphrase-env",
+        default="",
+        metavar="NAME",
+        help="read the backup passphrase from this environment variable",
+    )
+    add_common(data_safety, include_verify=False)
+
+    power_plan = subparsers.add_parser(
+        "power-plan", help="estimates solar balance, battery runtime, and what to shed first"
+    )
+    power_plan.add_argument("--panel-w", type=float, default=0.0, help="watts per solar panel (you enter)")
+    power_plan.add_argument("--panels", type=int, default=1, help="number of panels (default 1)")
+    power_plan.add_argument("--sun-hours", type=float, default=None, help="full-sun hours per day (default is a labelled 3.5)")
+    power_plan.add_argument("--battery-wh", type=float, default=None, help="battery capacity in watt-hours (you enter)")
+    power_plan.add_argument("--battery-ah", type=float, default=None, help="battery capacity in amp-hours (you enter)")
+    power_plan.add_argument("--battery-v", type=float, default=None, help="battery voltage (you enter)")
+    power_plan.add_argument("--dod", type=float, default=None, help="depth of discharge percent (default is a labelled 50%)")
+    power_plan.add_argument("--loss", type=float, default=None, help="system loss percent (default is a labelled 15%)")
+    power_plan.add_argument(
+        "--load",
+        action="append",
+        default=[],
+        metavar="NAME:WATTS:HOURS[:PRIORITY]",
+        help="a load; priority 1=keep, 2=normal, 3=shed first (repeatable)",
+    )
+    power_plan.add_argument("--json", action="store_true", help="machine-readable output")
+    add_common(power_plan, include_verify=False)
+
+    meshtastic = subparsers.add_parser(
+        "meshtastic", help="send real hub alerts over a private Meshtastic channel (test mode by default)"
+    )
+    meshtastic.add_argument("action", choices=["status", "setup-channel", "test", "send"])
+    meshtastic.add_argument("--channel-name", default="", help="private channel name for alerts")
+    meshtastic.add_argument("--key-file", default="", metavar="PATH", help="private file with the channel key")
+    meshtastic.add_argument(
+        "--public-longfast", action="store_true", help="allow the public LongFast channel only as an explicit bonus"
+    )
+    meshtastic.add_argument("--message", default="", help="alert text for test/send")
+    meshtastic.add_argument("--from-hub", action="store_true", help="read real alerts from the local RV Hub")
+    meshtastic.add_argument("--hub-url", default="", help="local RV Hub URL (default http://127.0.0.1:8787)")
+    meshtastic.add_argument("--hub-token-env", default="", metavar="NAME", help="env var with the RV Hub token")
+    meshtastic.add_argument("--gateway", default="", help="local Meshtastic gateway URL for send")
+    meshtastic.add_argument("--json", action="store_true", help="machine-readable output")
+    add_common(meshtastic, include_verify=False)
+
+    teach = subparsers.add_parser(
+        "teach", help="instructor lesson plans, printable handouts, and local class progress"
+    )
+    teach.add_argument(
+        "action", choices=["topics", "plan", "handout", "class-create", "progress", "class-show"]
+    )
+    teach.add_argument("args", nargs="*", help="action arguments (see help)")
+    teach.add_argument("--topic", action="append", default=[], help="learning topic id (repeatable for plan)")
+    teach.add_argument("--domain", default="", help="filter topics by domain")
+    teach.add_argument("--class-name", default="", help="class name shown on the plan")
+    teach.add_argument("--experience", default="beginner", help="beginner, intermediate, or advanced")
+    teach.add_argument("--format", choices=["md", "html"], default="md", help="handout format")
+    teach.add_argument("--output", default="", metavar="PATH", help="write a handout to this new file")
+    teach.add_argument("--status", default="", help="progress status: not_started, practicing, or confident")
+    teach.add_argument("--note", default="", help="short progress note")
+    teach.add_argument("--json", action="store_true", help="machine-readable output")
+    add_common(teach, include_verify=False)
+
+    content_pack = subparsers.add_parser(
+        "content-pack", help="signed offline lesson/manual packs per topic (survival, rv, radio)"
+    )
+    content_pack.add_argument("action", choices=["list", "build", "verify"])
+    content_pack.add_argument("args", nargs="*", help="build: TOPIC OUTPUT; verify: PACK")
+    content_pack.add_argument("--version", default="", help="optional pack version label")
+    content_pack.add_argument("--sign-key", default="", metavar="PATH", help="private Ed25519 signing key file")
+    content_pack.add_argument("--force", action="store_true", help="replace an existing output pack")
+    content_pack.add_argument("--require-signature", action="store_true", help="refuse an unsigned pack")
+    content_pack.add_argument("--trust-key", action="append", default=[], metavar="KEY_ID=PUBLIC_KEY_HEX")
+    content_pack.add_argument("--json", action="store_true", help="machine-readable output")
+    add_common(content_pack, include_verify=False)
+
+    security_report = subparsers.add_parser(
+        "security-report", help="one-page plain-language security report, audited against the code"
+    )
+    security_report.add_argument("--json", action="store_true", help="machine-readable output")
+    security_report.add_argument("--output", default="", metavar="PATH", help="save the report to a file")
+    add_common(security_report, include_verify=False)
+
+    demo_mode = subparsers.add_parser(
+        "demo-mode", help="one-click isolated demo with a fake RV, fake sensors, and a guided tour"
+    )
+    demo_mode.add_argument("--port", type=int, default=8799, help="local port for the demo (default 8799)")
+    demo_mode.add_argument("--no-open", action="store_true", help="do not open the browser")
+    demo_mode.add_argument("--tour", action="store_true", help="print the guided tour and exit")
+    demo_mode.add_argument("--json", action="store_true", help="machine-readable output")
+    add_common(demo_mode, include_verify=False)
 
     return parser
 
@@ -8754,6 +8880,338 @@ def cmd_safety_eval(args: argparse.Namespace) -> int:
     return safety_suite.main(argv)
 
 
+def _parse_trust_keys(values: Any) -> Dict[str, str]:
+    trusted: Dict[str, str] = {}
+    for item in values or []:
+        text = str(item or "").strip()
+        if "=" not in text:
+            raise ValueError("trust key must look like KEY_ID=PUBLIC_KEY_HEX")
+        key_id, public = text.split("=", 1)
+        key_id = key_id.strip()
+        public = public.strip().lower()
+        if not key_id or len(public) != 64 or any(ch not in "0123456789abcdef" for ch in public):
+            raise ValueError("trust key id must be non-empty and the public key must be 64 hex characters")
+        trusted[key_id] = public
+    return trusted
+
+
+def cmd_data_safety(args: Any) -> int:
+    from . import data_safety
+
+    _config, _ui, workspace = prepare(args)
+    action = args.action
+    target = str(getattr(args, "path", "") or "").strip()
+    try:
+        if action in ("backup", "drill"):
+            passphrase = _read_command_backup_passphrase(
+                args, confirm=(action == "backup")
+            )
+            if action == "backup":
+                verdict = data_safety.create_safe_backup(
+                    workspace.root, target, passphrase, overwrite=bool(args.overwrite)
+                )
+            else:
+                if not target:
+                    print("Give a backup file: offgrid data-safety drill BACKUP --passphrase-file FILE")
+                    return 2
+                verdict = data_safety.run_drill(
+                    target, passphrase, keep=bool(args.keep)
+                )
+        else:
+            if not target:
+                print("Give a pack path: offgrid data-safety pack PACK")
+                return 2
+            trusted = _parse_trust_keys(getattr(args, "trust_key", []))
+            verdict = data_safety.check_pack(
+                target,
+                trusted_keys=trusted,
+                require_signature=bool(getattr(args, "require_signature", False)),
+            )
+    except (ValueError, OSError) as exc:
+        print(f"Could not check safety: {exc}")
+        return 2
+    if getattr(args, "json", False):
+        print(json.dumps(verdict, indent=2))
+    else:
+        for line in data_safety.format_verdict(verdict):
+            print(line)
+    return 0 if verdict.get("verdict") == "safe" else 1
+
+
+def cmd_power_plan(args: Any) -> int:
+    from . import power_planner
+
+    try:
+        loads = [power_planner.parse_load(item) for item in (args.load or [])]
+        plan = power_planner.plan_power(
+            panels_w=args.panel_w,
+            panel_count=args.panels,
+            sun_hours=args.sun_hours,
+            battery_wh=args.battery_wh,
+            battery_ah=args.battery_ah,
+            battery_v=args.battery_v,
+            dod_pct=args.dod,
+            system_loss_pct=args.loss,
+            loads=loads,
+        )
+    except power_planner.PowerPlanError as exc:
+        print(f"Power plan needs a fix: {exc}")
+        return 2
+    if getattr(args, "json", False):
+        print(json.dumps(plan, indent=2))
+    else:
+        for line in power_planner.format_plan(plan):
+            print(line)
+    return 0
+
+
+def cmd_meshtastic(args: Any) -> int:
+    from . import meshtastic as mesh
+
+    _config, _ui, workspace = prepare(args)
+    action = args.action
+    try:
+        if action == "status":
+            data = mesh.bridge_status(workspace.root)
+            if args.json:
+                print(json.dumps(data, indent=2))
+            else:
+                for line in mesh.format_status(data):
+                    print(line)
+            return 0
+        if action == "setup-channel":
+            key_file = str(getattr(args, "key_file", "") or "").strip()
+            if not key_file:
+                print("Give a private key file: offgrid meshtastic setup-channel --channel-name NAME --key-file PATH")
+                return 2
+            key_path = Path(key_file).expanduser()
+            if key_path.is_symlink() or not key_path.is_file():
+                print("The key file must be a regular private file, not a folder or shortcut.")
+                return 2
+            key_text = key_path.read_text(encoding="utf-8").strip()
+            data = mesh.save_channel(
+                workspace.root,
+                args.channel_name,
+                key_text,
+                allow_public=bool(args.public_longfast),
+            )
+            if args.json:
+                print(json.dumps(data, indent=2))
+            else:
+                print(f"Alert channel saved (private, local): {data['name']}")
+                print(f"  Public LongFast allowed: {'yes (bonus only)' if data.get('public_longfast') else 'no'}")
+                print("  The channel key is not shown. Keep the key file private.")
+            return 0
+        hub_state = None
+        hub_token = ""
+        if getattr(args, "from_hub", False):
+            token_env = str(getattr(args, "hub_token_env", "") or "").strip()
+            hub_token = os.environ.get(token_env, "") if token_env else ""
+            hub_url = str(getattr(args, "hub_url", "") or "").strip() or "http://127.0.0.1:8787"
+            hub_state = mesh.read_hub_state(hub_url, token=hub_token)
+        raw_message = str(getattr(args, "message", "") or "") or None
+        result = mesh.send_alert(
+            workspace.root,
+            text=raw_message,
+            hub_state=hub_state,
+            gateway=str(getattr(args, "gateway", "") or ""),
+            send=(action == "send"),
+        )
+    except mesh.MeshtasticError as exc:
+        print(f"Meshtastic alert bridge: {exc}")
+        return 1
+    if getattr(args, "json", False):
+        print(json.dumps(result, indent=2))
+    else:
+        for line in mesh.format_alert_result(result):
+            print(line)
+    return 0
+
+
+def cmd_teach(args: Any) -> int:
+    from . import teach
+
+    _config, _ui, workspace = prepare(args)
+    action = args.action
+    try:
+        if action == "topics":
+            topics = teach.list_topics(domain=args.domain)
+            if args.json:
+                print(json.dumps(topics, indent=2))
+            else:
+                for item in topics:
+                    print(f"{item['id']}  ({item['domain']}, {item['estimated_minutes']} min)  {item['title']}")
+            return 0
+        if action == "plan":
+            ids = list(args.topic or []) + list(args.args or [])
+            plan = teach.build_lesson_plan(ids, class_name=args.class_name, experience=args.experience)
+            if args.json:
+                print(json.dumps(plan, indent=2))
+            else:
+                for line in teach.format_lesson_plan(plan):
+                    print(line)
+            return 0
+        if action == "handout":
+            topic = (args.args[0] if args.args else (args.topic[0] if args.topic else ""))
+            if not topic:
+                print("Give a topic id: offgrid teach handout TOPIC [--format html] [--output PATH]")
+                return 2
+            handout = teach.build_handout(topic, experience=args.experience)
+            text = handout["html"] if args.format == "html" else handout["markdown"]
+            if args.output:
+                output = Path(args.output).expanduser()
+                if output.exists():
+                    print(f"Output already exists: {output}. Choose a new file name.")
+                    return 2
+                output.parent.mkdir(parents=True, exist_ok=True)
+                output.write_text(text, encoding="utf-8")
+                print(f"Handout written: {output}")
+                print("  Source: OffGrid Learning Center (read-only). Print from any browser or Markdown viewer.")
+            else:
+                print(text, end="")
+            return 0
+        if action == "class-create":
+            name = " ".join(args.args) or args.class_name
+            data = teach.create_class(workspace.root, name)
+            if args.json:
+                print(json.dumps(data, indent=2))
+            else:
+                print(f"Class created locally: {data['class_name']}")
+                print("  Progress is stored only on this computer under .offgrid/teach/classes.")
+            return 0
+        if action == "progress":
+            if len(args.args) < 3:
+                print("Usage: offgrid teach progress CLASS STUDENT TOPIC --status practicing [--note TEXT]")
+                return 2
+            class_name, student, topic_id = args.args[0], args.args[1], args.args[2]
+            if not args.status:
+                print("Give --status: not_started, practicing, or confident")
+                return 2
+            data = teach.record_progress(
+                workspace.root, class_name, student, topic_id, args.status, note=args.note
+            )
+            if args.json:
+                print(json.dumps(data, indent=2))
+            else:
+                print(f"Saved: {data['student']} - {data['topic_title']}: {data['status'].replace('_', ' ')}")
+            return 0
+        if action == "class-show":
+            name = " ".join(args.args) or args.class_name
+            summary = teach.class_summary(workspace.root, name)
+            if args.json:
+                print(json.dumps(summary, indent=2))
+            else:
+                for line in teach.format_class_summary(summary):
+                    print(line)
+            return 0
+    except (teach.TeachError, OSError) as exc:
+        print(f"Teach mode: {exc}")
+        return 2
+    return 2
+
+
+def cmd_content_pack(args: Any) -> int:
+    from . import content_packs, field_pack
+
+    _config, _ui, workspace = prepare(args)
+    action = args.action
+    try:
+        if action == "list":
+            rows = content_packs.list_content_packs()
+            if args.json:
+                print(json.dumps(rows, indent=2))
+            else:
+                for row in rows:
+                    print(f"{row['topic']}: {row['title']} ({len(row['topics'])} lessons)")
+            return 0
+        if action == "build":
+            if len(args.args) < 2:
+                print("Usage: offgrid content-pack build TOPIC OUTPUT [--sign-key PATH]")
+                return 2
+            topic, output = args.args[0], args.args[1]
+            result = content_packs.build_content_pack(
+                topic,
+                output,
+                workspace=workspace.root,
+                signing_key=(args.sign_key or None),
+                version=(args.version or None),
+                force=bool(args.force),
+            )
+            if args.json:
+                print(json.dumps(result, indent=2))
+            else:
+                for line in content_packs.format_build_result(result):
+                    print(line)
+            return 0
+        if action == "verify":
+            if not args.args:
+                print("Usage: offgrid content-pack verify PACK [--require-signature] [--trust-key ID=HEX]")
+                return 2
+            trusted = _parse_trust_keys(getattr(args, "trust_key", []))
+            report = content_packs.verify_content_pack(
+                args.args[0],
+                trusted_keys=trusted,
+                require_signature=bool(args.require_signature),
+            )
+            if args.json:
+                print(json.dumps(report, indent=2))
+            else:
+                print(f"Pack verified: {report.get('path', '')}")
+                print(f"  Version: {report.get('version', '')}  Files: {report.get('files', 0)}  Bytes: {report.get('bytes', 0)}")
+                status = report.get('signature_status', 'unsigned')
+                print(f"  Signature: {status}")
+                if report.get('signature_key_id'):
+                    print(f"  Signing key: {report['signature_key_id']}")
+                if status != 'trusted':
+                    print("  Note: files are intact, but the pack is not signed by a key trusted on this machine.")
+            return 0
+    except (content_packs.ContentPackError, field_pack.FieldPackError, ValueError, OSError) as exc:
+        print(f"Content pack: {exc}")
+        return 1
+    return 2
+
+
+def cmd_security_report(args: Any) -> int:
+    from . import security_report
+
+    config, _ui, workspace = prepare(args)
+    report = security_report.build_report(config, workspace.root)
+    if getattr(args, "json", False):
+        text = json.dumps(report, indent=2) + "\n"
+    else:
+        text = "\n".join(security_report.format_report(report)) + "\n"
+    output = str(getattr(args, "output", "") or "").strip()
+    if output:
+        path = Path(output).expanduser()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        print(f"Security report saved: {path}")
+        if report.get("mismatches"):
+            print("WARNING: a code self-check failed. Read the report before relying on it.")
+            return 1
+        return 0
+    print(text, end="")
+    return 1 if report.get("mismatches") else 0
+
+
+def cmd_demo_mode(args: Any) -> int:
+    from . import demo_mode
+
+    _config, _ui, workspace = prepare(args)
+    if getattr(args, "tour", False):
+        for line in demo_mode.format_tour(workspace.root, port=args.port):
+            print(line)
+        return 0
+    if getattr(args, "json", False):
+        print(json.dumps(demo_mode.demo_instructions(workspace.root, port=args.port), indent=2))
+        return 0
+    return demo_mode.run_demo_mode(
+        workspace.root,
+        port=args.port,
+        open_browser=not bool(getattr(args, "no_open", False)),
+    )
+
+
 COMMANDS = {
     "run": cmd_run,
     "chat": cmd_chat,
@@ -8788,6 +9246,13 @@ COMMANDS = {
     "research": cmd_research,
     "council": cmd_council,
     "hardware": cmd_hardware,
+    "data-safety": cmd_data_safety,
+    "power-plan": cmd_power_plan,
+    "meshtastic": cmd_meshtastic,
+    "teach": cmd_teach,
+    "content-pack": cmd_content_pack,
+    "security-report": cmd_security_report,
+    "demo-mode": cmd_demo_mode,
     "fleet": cmd_fleet,
     "sync": cmd_sync,
     "security": cmd_security,

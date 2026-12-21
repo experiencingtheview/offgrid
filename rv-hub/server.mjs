@@ -62,12 +62,20 @@ const DEFAULT_AUTH_MAX_FAILURES = 5;
 const DEFAULT_AUTH_FAILURE_WINDOW_MS = 60_000;
 const DEFAULT_AUTH_LOCKOUT_MS = 30_000;
 const MAX_AUTH_CLIENTS = 512;
+const DEMO_TOUR = [
+  "DEMO MODE: every reading is fake and labelled SIMULATED.",
+  "Open Power, Water, and Climate to see simulated battery, solar, temperature, and tank data.",
+  "Alerts are labelled SIMULATED and are not real safety alerts.",
+  "Load a scenario from /api/simulator/scenarios to teach one lesson at a time.",
+  "Stop the demo with Ctrl+C. Real RV Hub data is in a separate folder and was not touched.",
+];
 
 const STATIC_FILES = new Map([
   ["/", { file: "index.html", type: "text/html; charset=utf-8" }],
   ["/index.html", { file: "index.html", type: "text/html; charset=utf-8" }],
   ["/styles.css", { file: "styles.css", type: "text/css; charset=utf-8" }],
   ["/js/app.js", { file: "js/app.js", type: "text/javascript; charset=utf-8" }],
+  ["/js/demo.js", { file: "js/demo.js", type: "text/javascript; charset=utf-8" }],
   ["/js/app/runtime.js", { file: "js/app/runtime.js", type: "text/javascript; charset=utf-8" }],
   ["/js/app/client.js", { file: "js/app/client.js", type: "text/javascript; charset=utf-8" }],
   ["/js/app/dispatch.js", { file: "js/app/dispatch.js", type: "text/javascript; charset=utf-8" }],
@@ -401,6 +409,7 @@ export async function createHub({
   authFailureWindowMs = DEFAULT_AUTH_FAILURE_WINDOW_MS,
   authLockoutMs = DEFAULT_AUTH_LOCKOUT_MS,
   adapter = createDemoAdapter(),
+  demo = false,
 } = {}) {
   assertAdapter(adapter);
   if (!Number.isFinite(adapterTimeoutMs) || adapterTimeoutMs <= 0) {
@@ -460,6 +469,7 @@ export async function createHub({
     return false;
   };
   const simulated = adapter.simulated === true;
+  const demoMode = Boolean(demo) && simulated;
   let state = await loadState(dataDir, { simulated });
   state.simulated = simulated;
   let historySamples = await loadHistory(dataDir, { simulated });
@@ -633,6 +643,19 @@ export async function createHub({
             telemetry: telemetryStatus(),
             mode: state.mode,
             updatedAt: state.updatedAt,
+            ...(demoMode ? { demo: true, demo_label: "DEMO" } : {}),
+          });
+        }
+
+        if (pathname === "/api/demo/tour") {
+          if (method !== "GET" && method !== "HEAD") return sendError(res, 405, "method not allowed");
+          if (!authGate(req, res)) return;
+          return sendJson(res, 200, {
+            demo: demoMode,
+            simulated,
+            label: demoMode ? "DEMO" : "",
+            isolated: demoMode,
+            steps: demoMode ? DEMO_TOUR : [],
           });
         }
 
@@ -971,9 +994,10 @@ async function main() {
   const adapterTimeoutMs = Number(
     process.env.RV_HUB_ADAPTER_TIMEOUT_MS || DEFAULT_ADAPTER_TIMEOUT_MS,
   );
+  const demoRequested = process.env.RV_HUB_DEMO === "1";
   const dataDir = process.env.RV_HUB_DATA
     ? resolve(process.env.RV_HUB_DATA)
-    : resolve(HERE, "data");
+    : resolve(HERE, demoRequested ? "demo-data" : "data");
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     console.error("rv-hub: RV_HUB_PORT must be an integer between 1 and 65535");
     process.exitCode = 2;
@@ -992,18 +1016,24 @@ async function main() {
     process.exitCode = 2;
     return;
   }
+  const demoMode = process.env.RV_HUB_DEMO === "1";
   const adapterUrl = process.env.RV_HUB_ADAPTER_URL;
   const adapterModule = process.env.RV_HUB_ADAPTER_MODULE;
   let adapter;
   try {
-    adapter = adapterUrl
-      ? createHttpAdapter({
-          url: adapterUrl,
-          token: process.env.RV_HUB_ADAPTER_TOKEN || "",
-        })
-      : adapterModule
-        ? await loadAdapterFromModule(adapterModule, { baseDir: HERE })
-        : createDemoAdapter();
+    if (demoMode) {
+      // DEMO mode always uses the built-in simulator and never a real adapter.
+      adapter = createDemoAdapter();
+    } else {
+      adapter = adapterUrl
+        ? createHttpAdapter({
+            url: adapterUrl,
+            token: process.env.RV_HUB_ADAPTER_TOKEN || "",
+          })
+        : adapterModule
+          ? await loadAdapterFromModule(adapterModule, { baseDir: HERE })
+          : createDemoAdapter();
+    }
   } catch (error) {
     console.error(`rv-hub: ${error instanceof Error ? error.message : String(error)}`);
     process.exitCode = 2;
@@ -1015,6 +1045,7 @@ async function main() {
       dataDir,
       adapter,
       adapterTimeoutMs,
+      demo: demoMode,
     });
   } catch (error) {
     console.error(`rv-hub: ${error instanceof Error ? error.message : String(error)}`);
@@ -1022,6 +1053,9 @@ async function main() {
     return;
   }
   hub.server.listen(port, host, () => {
+    if (demoMode) {
+      console.log("DEMO MODE: fake RV and fake sensors. Every value is SIMULATED and the data folder is isolated.");
+    }
     console.log(`RV Hub listening at http://${host}:${port}`);
     console.log(
       hub.authRequired
