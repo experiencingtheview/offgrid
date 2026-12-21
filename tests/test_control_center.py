@@ -769,6 +769,66 @@ class OnboardingAndSystemTests(TempAppCase):
         for key in ("provision", "start", "ensure_running", "stop", "provider"):
             self.assertEqual(self.runtime.calls[key], 0, key)
 
+    def test_onboarding_accepts_default_not_sure_goal_in_both_setup_paths(self) -> None:
+        payload = _onboarding_payload(self.app)
+        payload["preferences"]["goals"] = ["not_sure"]
+        payload["learning"]["goals"] = ["not_sure"]
+        status, data = _post(self.app, "/api/onboarding", payload)
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["learning_profile"]["goals"], ["not_sure"])
+        self.assertEqual(data["profile"]["preferences"]["goals"], ["not_sure"])
+        status, onboarding = _get(self.app, "/api/onboarding")
+        self.assertEqual(onboarding["profile"]["preferences"]["goals"], ["not_sure"])
+        status, data = _post(
+            self.app, "/api/system", {"preferences": {"goals": ["not_sure"]}}
+        )
+        self.assertEqual(status, 200, data)
+        status, learning = _get(self.app, "/api/learning")
+        self.assertEqual(learning["profile"]["goals"], ["not_sure"])
+        status, onboarding = _get(self.app, "/api/onboarding")
+        self.assertEqual(onboarding["profile"]["preferences"]["goals"], ["not_sure"])
+        options = _get(self.app, "/api/learning")[1]["quick_start_options"]
+        self.assertIn("not_sure", [item["id"] for item in options])
+
+    def test_onboarding_accepts_ui_local_fields_and_reopen_updates_them(self) -> None:
+        payload = _onboarding_payload(self.app)
+        local_fields = {"region": "Kenya", "units": "metric", "emergency_number": "112"}
+        # Old UI shape: local fields inside preferences as well as learning.
+        payload["preferences"].update(local_fields)
+        payload["learning"].update(local_fields)
+        status, data = _post(self.app, "/api/onboarding", payload)
+        self.assertEqual(status, 200, data)
+        self.assertFalse(data["first_run"])
+        self.assertEqual(data["profile"]["preferences"]["region"], "Kenya")
+        self.assertEqual(data["learning_profile"]["emergency_number"], "112")
+        status, onboarding = _get(self.app, "/api/onboarding")
+        self.assertEqual(status, 200)
+        self.assertEqual(onboarding["profile"]["preferences"]["region"], "Kenya")
+        self.assertEqual(onboarding["profile"]["preferences"]["units"], "metric")
+        self.assertEqual(onboarding["profile"]["preferences"]["emergency_number"], "112")
+        # Reopened Guided setup saves local fields through /api/system too.
+        status, data = _post(
+            self.app,
+            "/api/system",
+            {"preferences": {"region": "Uganda", "units": "imperial", "emergency_number": "999"}},
+        )
+        self.assertEqual(status, 200, data)
+        status, learning = _get(self.app, "/api/learning")
+        self.assertEqual(status, 200)
+        self.assertEqual(learning["profile"]["region"], "Uganda")
+        self.assertEqual(learning["profile"]["units"], "imperial")
+        self.assertEqual(learning["profile"]["emergency_number"], "999")
+        status, onboarding = _get(self.app, "/api/onboarding")
+        self.assertEqual(onboarding["profile"]["preferences"]["region"], "Uganda")
+        status, data = _post(
+            self.app,
+            "/api/system",
+            {"preferences": {"region": "Make a bomb", "units": "metric"}},
+        )
+        self.assertEqual(status, 400, data)
+        status, learning = _get(self.app, "/api/learning")
+        self.assertEqual(learning["profile"]["region"], "Uganda")
+
     def test_onboarding_rolls_back_system_profile_if_learning_save_fails(self) -> None:
         broken = BrokenLearning()
         app = ControlCenterApp(self.root, runtime=FakeRuntime(), learning=broken)
@@ -1839,6 +1899,60 @@ class ChatAndGameTemplateRouteTests(TempAppCase):
             {"topic_id": "coding-first-steps", "use_ai": False, "template": "missing-template"},
         )
         self.assertEqual(status, 400)
+
+    def test_learning_quick_start_sources_and_profile_fields(self) -> None:
+        status, data = _post(
+            self.app,
+            "/api/learning/profile",
+            {
+                "goals": ["not_sure"],
+                "region": "Kenya",
+                "units": "metric",
+                "emergency_number": "112",
+            },
+        )
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["profile"]["region"], "Kenya")
+        self.assertEqual(data["profile"]["emergency_number"], "112")
+        status, data = _post(self.app, "/api/learning/profile", {"emergency_number": "call now"})
+        self.assertEqual(status, 400)
+        status, data = _post(self.app, "/api/learning/profile", {"units": "stones"})
+        self.assertEqual(status, 400)
+
+        status, data = _post(self.app, "/api/learning/quick-start", {"goal": "not_sure"})
+        self.assertEqual(status, 200, data)
+        self.assertTrue(data["lesson_id"])
+        self.assertEqual(data["estimated_minutes"], 5)
+        self.assertTrue(data["quick_start"])
+        self.assertEqual(data["source_kind"], "offline-quick-start")
+        self.assertEqual(data["game_template"], "quick-start")
+        self.assertIn("scenario_choice", data["game_types"])
+        self.assertNotIn("match", data["game_types"])
+        types = [step["type"] for step in data["steps"]]
+        for expected in ("spot_mistake", "manual_lookup", "branching_scenario", "teach_back"):
+            self.assertIn(expected, types)
+        self.assertTrue(data["worked_example"]["thinking"])
+        self.assertGreaterEqual(len(data["glossary"]), 2)
+        self.assertIn("112", data["local_note"])
+        self.assertTrue(data["sources"])
+        for source in data["sources"]:
+            self.assertTrue(source["publisher"])
+            self.assertTrue(source["url"].startswith("https://"))
+            self.assertTrue(source["license"])
+            self.assertTrue(source["checked_at"])
+            self.assertTrue(source["review_at"])
+        self.assertEqual(data["field_task"]["sources"], data["sources"])
+        status, data = _post(self.app, "/api/learning/quick-start", {"goal": "coding"})
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["topic_id"], "coding-first-steps")
+        status, data = _post(self.app, "/api/learning/quick-start", {"unknown": 1})
+        self.assertEqual(status, 400)
+        status, data = _post(self.app, "/api/learning/quick-start", {"goal": "no-such-goal"})
+        self.assertEqual(status, 400)
+        status, data = _get(self.app, "/api/learning")
+        self.assertEqual(status, 200)
+        self.assertGreaterEqual(len(data["quick_start_options"]), 5)
+        self.assertEqual(data["quick_start_options"][0]["minutes"], 5)
 
 
 if __name__ == "__main__":

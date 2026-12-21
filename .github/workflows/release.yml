@@ -72,7 +72,7 @@ jobs:
 
           with zipfile.ZipFile("dist/offgrid-portable.zip") as archive:
               infos = {info.filename.rsplit("/", 1)[-1]: info for info in archive.infolist()}
-              for name in ("OffGrid.sh", "OffGrid.command", "OffGrid.bat", "README-FIRST.txt", "CHANGELOG.md", "RUNTIME_UPDATE.md", "CODING_BENCHMARK.md", "WHATS_NEW.md", "termux_setup.sh", "termux_hub.sh", "termux_update.py", "termux_battery.py", "termux_charge.py", "termux_backup.py", "termux_pair.py", "termux_selftest.py", "termux_real_check.sh", "CONTROL_CENTER.md", "MODEL_PROOF.md", "FIELD_PACK.md", "COMMAND_BACKUP.md", "SAFETY_EVAL.md", "REAL_DEVICE_PROOF.md", "TERMUX_HUB.md", "TERMUX_FEATURES.md"):
+              for name in ("OffGrid.sh", "OffGrid.command", "OffGrid.bat", "README-FIRST.txt", "CHANGELOG.md", "RUNTIME_UPDATE.md", "CODING_BENCHMARK.md", "WHATS_NEW.md", "termux_setup.sh", "termux_hub.sh", "termux_update.py", "termux_battery.py", "termux_charge.py", "termux_backup.py", "termux_pair.py", "termux_selftest.py", "termux_real_check.sh", "CONTROL_CENTER.md", "MODEL_PROOF.md", "MODEL_KITS.md", "FIELD_PACK.md", "COMMAND_BACKUP.md", "SAFETY_EVAL.md", "REAL_DEVICE_PROOF.md", "TERMUX_HUB.md", "TERMUX_FEATURES.md"):
                   if name not in infos:
                       raise SystemExit(f"release archive is missing {name}")
               for name in ("OffGrid.sh", "OffGrid.command", "termux_setup.sh", "termux_hub.sh", "termux_update.py", "termux_charge.py", "termux_backup.py", "termux_pair.py", "termux_selftest.py", "termux_real_check.sh"):

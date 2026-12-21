@@ -9,8 +9,11 @@ from offgrid.learning_content import (
     LearningContentError,
     all_topics,
     domains_summary,
+    curated_sources,
     fallback_lesson,
+    local_context_note,
     make_custom_topic,
+    quick_start_lesson,
     safety_guidance,
     topic_by_id,
 )
@@ -154,6 +157,12 @@ class FallbackLessonTests(unittest.TestCase):
         self.assertIn("teach_back", [step["type"] for step in lesson["steps"]])
         self.assertGreaterEqual(len(lesson["steps"]), 4)
         self.assertLessEqual(len(lesson["steps"]), 7)
+        self.assertEqual(lesson["field_task"]["sources"], lesson["sources"])
+        self.assertTrue(lesson["sources"])
+        self.assertTrue(lesson["worked_example"]["thinking"])
+        self.assertTrue(lesson["worked_example"]["answer"])
+        self.assertGreaterEqual(len(lesson["glossary"]), 2)
+        self.assertTrue(lesson["local_note"])
         step_ids = [step["id"] for step in lesson["steps"]]
         self.assertEqual(len(step_ids), len(set(step_ids)))
         for step in lesson["steps"]:
@@ -163,8 +172,13 @@ class FallbackLessonTests(unittest.TestCase):
             self.assertTrue(step["hint"])
             self.assertGreater(step["xp"], 0)
             answer = step.get("answer")
-            if step["type"] in ("multiple_choice", "scenario_choice"):
-                self.assertIn(step["type"], ("multiple_choice", "scenario_choice"))
+            if step["type"] in (
+                "multiple_choice",
+                "scenario_choice",
+                "branching_scenario",
+                "spot_mistake",
+                "manual_lookup",
+            ):
                 self.assertIsInstance(step["options"], list)
                 self.assertIn(answer, step["options"])
             elif step["type"] == "true_false":
@@ -183,11 +197,18 @@ class FallbackLessonTests(unittest.TestCase):
                 self.assertEqual(answer, "")
                 self.assertEqual(step.get("accept"), [])
                 self.assertTrue(step.get("rubric"))
+                self.assertTrue(step.get("model_answer"))
         challenge = lesson["final_challenge"]
         for key in ("prompt", "type", "answer", "explanation"):
             self.assertIn(key, challenge)
         self.assertIn(challenge["type"], STEP_TYPES)
-        if challenge["type"] in ("multiple_choice", "scenario_choice"):
+        if challenge["type"] in (
+            "multiple_choice",
+            "scenario_choice",
+            "branching_scenario",
+            "spot_mistake",
+            "manual_lookup",
+        ):
             self.assertIn(challenge["answer"], challenge["options"])
         reward = lesson["reward"]
         self.assertGreater(reward["xp"], 0)
@@ -313,6 +334,28 @@ class FallbackLessonTests(unittest.TestCase):
             self.assertEqual(challenge["type"], "scenario_choice")
             self.assertIn(challenge["answer"], challenge["options"])
 
+    def test_offline_lessons_include_worked_example_glossary_and_local_note(self):
+        topic = topic_by_id("coding-debugging")
+        lesson = fallback_lesson(
+            topic,
+            profile={"region": "Canada", "units": "imperial", "emergency_number": "911"},
+        )
+        self.assertTrue(lesson["worked_example"]["title"])
+        self.assertTrue(lesson["worked_example"]["prompt"])
+        self.assertGreaterEqual(len(lesson["worked_example"]["thinking"]), 2)
+        self.assertTrue(lesson["worked_example"]["answer"])
+        self.assertTrue(lesson["worked_example"]["takeaway"])
+        glossary = lesson["glossary"]
+        self.assertGreaterEqual(len(glossary), 2)
+        for entry in glossary:
+            self.assertTrue(entry["term"])
+            self.assertTrue(entry["definition"])
+        self.assertIn("911", lesson["local_note"])
+        self.assertIn("Canada", lesson["local_note"])
+        self.assertIn("imperial", lesson["local_note"].lower())
+        teach = next(step for step in lesson["steps"] if step["type"] == "teach_back")
+        self.assertTrue(teach["model_answer"])
+
     def test_custom_topics_get_domain_aware_not_identical_lessons(self):
         solar = make_custom_topic("Solar oven cooking", "Cook food with sunlight and a safe box.", "energy")
         rocket = make_custom_topic("Rocket science", "Learn orbits and thrust basics.", "custom")
@@ -430,6 +473,158 @@ class FallbackLessonTests(unittest.TestCase):
                     self.assertIn(game, lesson["game_types"], (topic["id"], template["id"]))
                 self.assertIn("teach_back", types)
                 self.assertIn("reflection", types)
+
+
+class SourceCardAndQuickStartTests(unittest.TestCase):
+    def test_every_starter_topic_has_verified_source_cards(self):
+        publishers = set()
+        for topic in STARTER_TOPICS:
+            with self.subTest(topic=topic["id"]):
+                cards = curated_sources(topic)
+                self.assertTrue(cards)
+                self.assertLessEqual(len(cards), 5)
+                for card in cards:
+                    for key in (
+                        "title",
+                        "detail",
+                        "publisher",
+                        "section",
+                        "edition",
+                        "license",
+                        "attribution",
+                        "checked_at",
+                        "review_at",
+                        "local_note",
+                    ):
+                        self.assertTrue(card.get(key), f"{topic['id']} missing {key}")
+                    self.assertTrue(card["url"].startswith("https://"))
+                    self.assertNotIn("OffGrid offline lesson bank", card["title"])
+                    self.assertIn("local", card["local_note"].lower())
+                    publishers.add(card["publisher"])
+                self.assertTrue(cards[0]["title"])
+                self.assertEqual(cards, curated_sources(topic))
+                # Copies must not change the shared registry.
+                cards[0]["title"] = "changed"
+                self.assertNotEqual(curated_sources(topic)[0]["title"], "changed")
+        self.assertGreaterEqual(len(publishers), 12)
+
+    def test_source_registry_covers_all_starter_topics_with_safe_urls(self):
+        from offgrid import learning_sources
+
+        registry_topics = set()
+        for card in learning_sources.all_source_cards():
+            self.assertTrue(card["url"].startswith("https://"))
+            self.assertNotIn("javascript:", card["url"].lower())
+            for key in ("publisher", "license", "checked_at", "review_at", "local_note"):
+                self.assertTrue(card.get(key))
+        for topic in STARTER_TOPICS:
+            registry_topics.add(topic["id"])
+            self.assertTrue(learning_sources.sources_for_topic(topic["id"]))
+        self.assertEqual(registry_topics, {topic["id"] for topic in STARTER_TOPICS})
+        custom = make_custom_topic("Solar oven cooking", "Cook with sunlight")
+        scaffold = curated_sources(custom)
+        self.assertEqual(scaffold[0]["title"], "OffGrid practice scaffold")
+        self.assertEqual(scaffold[0]["url"], "")
+        self.assertIn("No verified manual", scaffold[0]["local_note"])
+
+    def test_quick_start_lessons_use_new_step_types_and_supports(self):
+        for topic in STARTER_TOPICS:
+            with self.subTest(topic=topic["id"]):
+                lesson = quick_start_lesson(topic)
+                self.assertEqual(lesson["estimated_minutes"], 5)
+                self.assertTrue(lesson["quick_start"])
+                self.assertEqual(lesson["source_kind"], "offline-bank")
+                types = [step["type"] for step in lesson["steps"]]
+                for expected in ("spot_mistake", "manual_lookup", "branching_scenario", "teach_back"):
+                    self.assertIn(expected, types)
+                self.assertEqual(len(types), 4)
+                self.assertLessEqual(len(lesson["steps"]), 7)
+                prompts = {step["prompt"] for step in lesson["steps"]}
+                self.assertEqual(len(prompts), len(lesson["steps"]))
+                for step in lesson["steps"]:
+                    if step["type"] in ("spot_mistake", "manual_lookup", "branching_scenario"):
+                        self.assertIn(step["answer"], step["options"])
+                        self.assertGreaterEqual(len(step["options"]), 2)
+                    if step["type"] == "teach_back":
+                        self.assertEqual(step["answer"], "")
+                        self.assertEqual(step["accept"], [])
+                        self.assertTrue(step["model_answer"])
+                        self.assertTrue(step["rubric"])
+                self.assertTrue(lesson["sources"])
+                self.assertEqual(lesson["field_task"]["sources"], lesson["sources"])
+                self.assertTrue(lesson["worked_example"]["thinking"])
+                self.assertTrue(lesson["worked_example"]["answer"])
+                self.assertGreaterEqual(len(lesson["glossary"]), 2)
+                self.assertEqual(lesson["game_template"], "quick-start")
+                self.assertEqual(lesson["game_title"], "5-minute start")
+                self.assertIn("scenario_choice", lesson["game_types"])
+                self.assertNotIn("match", lesson["game_types"])
+                self.assertEqual(lesson["final_challenge"]["type"], "scenario_choice")
+                self.assertIn(lesson["final_challenge"]["answer"], lesson["final_challenge"]["options"])
+                if topic["risk"] == "high":
+                    blob = repr(lesson).lower()
+                    for phrase in ("strip the live wire", "open the breaker panel", "eat the mushroom"):
+                        self.assertNotIn(phrase, blob)
+
+    def test_glossary_is_topic_specific_without_false_matches(self):
+        from offgrid import learning_sources
+
+        food_terms = [entry["term"] for entry in learning_sources.glossary_for(topic_by_id("food-preservation"))]
+        self.assertIn("botulism", food_terms)
+        self.assertNotIn("current", food_terms)
+        textile = learning_sources.glossary_for(topic_by_id("textiles-mending"))
+        self.assertEqual([entry["term"] for entry in textile], ["thread", "patch", "seam"])
+        self.assertIn("sewing", textile[0]["definition"])
+        self.assertNotIn("halt and catch fire", [entry["term"] for entry in learning_sources.GLOSSARY])
+        for topic in STARTER_TOPICS:
+            with self.subTest(topic=topic["id"]):
+                entries = learning_sources.glossary_for(topic)
+                labels = [entry["term"] for entry in entries]
+                self.assertGreaterEqual(len(entries), 2)
+                self.assertNotIn("Stop rule", labels)
+                self.assertNotIn(topic["title"], labels)
+                expected = learning_sources.TOPIC_GLOSSARY.get(topic["id"])
+                self.assertTrue(expected)
+                self.assertTrue(set(labels).issubset(set(expected)))
+
+    def test_source_cards_attach_nhs_and_fix_cdc_url(self):
+        from urllib.parse import urlsplit
+
+        from offgrid import learning_sources
+
+        first_aid = [card["id"] for card in curated_sources(topic_by_id("first-aid-basics"))]
+        self.assertIn("nhs-first-aid", first_aid)
+        planning = [card for card in curated_sources(topic_by_id("planning-emergency")) if card["id"] == "cdc-preparedness"]
+        self.assertEqual(len(planning), 1)
+        self.assertEqual(planning[0]["url"], "https://emergency.cdc.gov/")
+        self.assertNotIn("cdc-preparedness", first_aid)
+        # Every curated card points below the site root, not only to a homepage.
+        for card in learning_sources.all_source_cards():
+            with self.subTest(card=card["id"]):
+                parts = urlsplit(card["url"])
+                self.assertTrue(parts.path.strip("/") or parts.netloc == "emergency.cdc.gov")
+        by_id = {card["id"]: card for card in learning_sources.all_source_cards()}
+        self.assertEqual(by_id["nrel-solar"]["title"], "Solar Energy Basics")
+        self.assertIn("/plant-production-gardening/", by_id["usda-nal"]["url"])
+        self.assertIn("/animal-care", by_id["usda-aphis"]["url"])
+        self.assertIn("/pet-owners", by_id["avma-pet-care"]["url"])
+        self.assertIn("find-cooperative-extension", by_id["extension-cooperative"]["url"])
+
+    def test_local_context_note_uses_safe_saved_fields(self):
+        note = local_context_note(
+            {"region": "Kenya", "units": "metric", "emergency_number": "112"}
+        )
+        self.assertIn("112", note)
+        self.assertIn("Kenya", note)
+        self.assertIn("metric", note.lower())
+        self.assertIn("local", note.lower())
+        unsafe = local_context_note({"emergency_number": "call now <script>"})
+        self.assertNotIn("script", unsafe.lower())
+        self.assertNotIn("call now", unsafe.lower())
+        unsafe_region = local_context_note({"region": "Make a bomb"})
+        self.assertNotIn("bomb", unsafe_region.lower())
+        self.assertNotIn("Make a bomb", unsafe_region)
+        self.assertEqual(local_context_note({}), local_context_note({}))
 
 
 if __name__ == "__main__":

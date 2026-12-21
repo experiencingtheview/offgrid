@@ -424,13 +424,16 @@ def _map_system_goals(value: Any) -> List[str]:
         if lowered in SYSTEM_GOALS:
             if lowered not in out:
                 out.append(lowered)
-        elif lowered == "offgrid_living":
-            # Learning accepts this broader goal; system preferences use the
-            # closest supported homesteading/off-grid goal list entry.
+        elif lowered in ("offgrid_living", "not_sure"):
+            # Learning accepts this broader goal and the undecided default.
+            # System preferences keep only concrete goals.
             continue
         else:
             raise RequestError(f"unknown goal: {item}")
     return out
+
+
+LEARNING_ONLY_PREFERENCE_KEYS = ("region", "units", "emergency_number")
 
 
 def _map_system_preferences(raw: Any) -> Dict[str, Any]:
@@ -529,6 +532,9 @@ def _map_learning_preferences(raw: Any) -> Dict[str, Any]:
         "session_minutes",
         "style",
         "local_context",
+        "region",
+        "units",
+        "emergency_number",
         "project",
         "project_template",
     }
@@ -615,6 +621,28 @@ def _map_learning_preferences(raw: Any) -> Dict[str, Any]:
         if len(value) > 1000:
             raise RequestError("local_context is too long (maximum 1000 characters)")
         out["local_context"] = value
+    if "region" in raw:
+        value = raw.get("region")
+        if value is None:
+            value = ""
+        if not isinstance(value, str):
+            raise RequestError("region must be text")
+        out["region"] = _optional_text(value, "region", 80) or ""
+    if "units" in raw:
+        value = str(raw.get("units") or "").strip().lower()
+        if value not in ("metric", "imperial"):
+            raise RequestError("units must be metric or imperial")
+        out["units"] = value
+    if "emergency_number" in raw:
+        value = raw.get("emergency_number")
+        if value is None:
+            value = ""
+        if not isinstance(value, str):
+            raise RequestError("emergency_number must be text")
+        value = value.strip()
+        if value and (len(value) > 24 or not re.fullmatch(r"[0-9+()\-\s]{2,24}", value)):
+            raise RequestError("emergency_number must contain only digits, spaces, +, - or parentheses")
+        out["emergency_number"] = value
     if "project" in raw:
         project_value = raw.get("project")
         if project_value is None:
@@ -1483,6 +1511,9 @@ class ControlCenterApp:
                 prefs["session_minutes"] = max(5, min(180, int(minutes)))
             if isinstance(learning_profile.get("local_context"), str):
                 prefs["local_context"] = learning_profile["local_context"]
+            for key in LEARNING_ONLY_PREFERENCE_KEYS:
+                if isinstance(learning_profile.get(key), str):
+                    prefs[key] = learning_profile[key]
         experience = str(prefs.get("experience") or "beginner").lower()
         prefs["experience"] = {
             "intermediate": "some",
@@ -2093,11 +2124,18 @@ class ControlCenterApp:
             review_planner = self.learning.review_planner()
         except Exception:  # noqa: BLE001 - fall back to flat schedule
             review_planner = {"due": [], "upcoming": []}
+        try:
+            quick_start_options = self.learning.quick_start_options()
+        except Exception:  # noqa: BLE001 - optional beginner shortcuts
+            quick_start_options = []
         return {
             "ok": True,
             "profile": profile,
             "preferences": profile.get("preferences", profile) if isinstance(profile, dict) else {},
             "progress": progress,
+            "quick_start_options": copy.deepcopy(quick_start_options)
+            if isinstance(quick_start_options, list)
+            else [],
             "plan": plan if isinstance(plan, list) else [],
             "domains": self._domains(),
             "topics": learning_topics,
@@ -2642,6 +2680,7 @@ class ControlCenterApp:
             "/api/learning/order": self._post_learning_order,
             "/api/learning/project": self._post_learning_project,
             "/api/learning/start": self._post_learning_start,
+            "/api/learning/quick-start": self._post_learning_quick_start,
             "/api/learning/practice": self._post_learning_practice,
             "/api/learning/answer": self._post_learning_answer,
             "/api/learning/topic/update": self._post_learning_topic_update,
@@ -2750,7 +2789,14 @@ class ControlCenterApp:
             preferences_source: Any = learning_raw
         else:
             preferences_source = preferences
-        system_preferences = _map_system_preferences(preferences_source)
+        system_source: Any = preferences_source
+        if isinstance(preferences_source, Mapping):
+            system_source = {
+                key: value
+                for key, value in preferences_source.items()
+                if key not in LEARNING_ONLY_PREFERENCE_KEYS
+            }
+        system_preferences = _map_system_preferences(system_source)
         if isinstance(learning_raw, Mapping) and learning_raw:
             learning_source: Any = learning_raw
         else:
@@ -2813,30 +2859,49 @@ class ControlCenterApp:
             raise RequestError("limits or preferences are required")
         answers: Dict[str, Any] = {}
         clean_prefs: Dict[str, Any] = {}
+        raw_prefs = body.get("preferences")
+        learning_only: Dict[str, Any] = {}
+        system_prefs_source: Any = raw_prefs
+        if isinstance(raw_prefs, Mapping):
+            learning_only = {
+                key: raw_prefs[key]
+                for key in LEARNING_ONLY_PREFERENCE_KEYS
+                if key in raw_prefs
+            }
+            system_prefs_source = {
+                key: value
+                for key, value in raw_prefs.items()
+                if key not in LEARNING_ONLY_PREFERENCE_KEYS
+            }
         if "limits" in body:
             clean_limits = _validate_limits(body.get("limits"))
             if clean_limits:
                 answers["limits"] = clean_limits
         if "preferences" in body:
-            clean_prefs = _map_system_preferences(body.get("preferences"))
+            clean_prefs = _map_system_preferences(system_prefs_source)
             if clean_prefs:
                 answers["preferences"] = clean_prefs
-        if not answers:
+        if not answers and not learning_only:
             raise RequestError("no settings were changed")
         profile_path = getattr(self.profiles, "path", None)
         previous_profile_raw: Optional[bytes] = None
-        if clean_prefs and isinstance(profile_path, Path) and profile_path.is_file() and not is_link_like(profile_path):
+        if answers and isinstance(profile_path, Path) and profile_path.is_file() and not is_link_like(profile_path):
             try:
                 previous_profile_raw = profile_path.read_bytes()
             except OSError:
                 previous_profile_raw = None
-        learning_snapshot = self._learning_state_snapshot() if clean_prefs else None
-        saved = self.profiles.update(answers)
-        if clean_prefs:
+        learning_snapshot = self._learning_state_snapshot() if (clean_prefs or learning_only) else None
+        saved = self.profiles.update(answers) if answers else self.profiles.load()
+        if clean_prefs or learning_only:
             try:
-                learning_answers = _map_learning_preferences(clean_prefs)
+                learning_input: Dict[str, Any] = dict(clean_prefs)
+                learning_input.update(learning_only)
+                learning_answers = _map_learning_preferences(learning_input)
                 if learning_answers:
                     self.learning.save_profile(learning_answers)
+                if learning_only:
+                    self._sync_system_from_learning(self.learning.profile())
+                    saved = self.profiles.load()
             except BaseException:
                 self._restore_learning_state(learning_snapshot)
                 if isinstance(profile_path, Path) and previous_profile_raw is not None:
@@ -4563,6 +4628,30 @@ class ControlCenterApp:
                 note = str(session.get("generation_note") or "").strip()
                 session["generation_note"] = (note + " " if note else "") + ai_note
             out = {"ok": True, **session}
+            return 200, out
+        return 200, {"ok": True, "lesson": session}
+
+    def _post_learning_quick_start(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"goal", "topic_id", "style"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown quick start field: " + ", ".join(unknown))
+        goal = body.get("goal")
+        if goal is not None and not isinstance(goal, str):
+            raise RequestError("goal must be text")
+        topic_id = body.get("topic_id")
+        if topic_id is not None and not isinstance(topic_id, str):
+            raise RequestError("topic_id must be text")
+        style = body.get("style")
+        if style is not None and not isinstance(style, str):
+            raise RequestError("style must be text")
+        starter = getattr(self.learning, "start_quick_start", None)
+        if not callable(starter):
+            return self._error(503, "quick start missions are not available yet")
+        session = starter(goal=goal, topic_id=topic_id, style=style)
+        if isinstance(session, dict):
+            out = {"ok": True, **copy.deepcopy(session)}
+            self._attach_due_reviews(out.get("progress"))
             return 200, out
         return 200, {"ok": True, "lesson": session}
 

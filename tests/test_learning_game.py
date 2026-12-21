@@ -36,7 +36,13 @@ class FakeClock:
 
 def answer_for(step):
     kind = step["type"]
-    if kind in ("multiple_choice", "scenario_choice"):
+    if kind in (
+        "multiple_choice",
+        "scenario_choice",
+        "branching_scenario",
+        "spot_mistake",
+        "manual_lookup",
+    ):
         return step["answer"]
     if kind == "true_false":
         return "true" if str(step["answer"]).lower() == "true" else "false"
@@ -834,6 +840,12 @@ class LearningGameTests(unittest.TestCase):
         self.assertEqual(active["answers"], {})
         self.assertFalse(active["completed"])
         self.assertEqual(active["topic_id"], session["topic_id"])
+        finished = None
+        for index, step in enumerate(session["steps"] + [session["final_challenge"]]):
+            finished = self.game.answer(session["lesson_id"], index, answer_for(step))
+            self.assertTrue(finished["correct"], finished)
+        self.assertTrue(finished["completed"])
+        self.assertTrue(finished["model_answer"])
 
         for bad in (True, False, 1, 7, "4", 3.0, None):
             with self.subTest(limit=bad):
@@ -1234,6 +1246,217 @@ class LearningGameTests(unittest.TestCase):
             self.game.postpone_review(due, True)
         with self.assertRaises(LearningError):
             self.game.postpone_review("no-such-topic", 1)
+
+
+class AdaptiveLearningTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.clock = FakeClock()
+        self.game = LearningGame(self.root, clock=self.clock)
+
+    def _complete(self, session):
+        result = None
+        for index, step in enumerate(session["steps"] + [session["final_challenge"]]):
+            result = self.game.answer(session["lesson_id"], index, answer_for(step))
+            self.assertTrue(result["correct"], result)
+        return result
+
+    def test_quick_start_uses_new_types_source_cards_and_model_answer(self):
+        session = self.game.start_quick_start("not_sure")
+        self.assertEqual(session["source_kind"], "offline-quick-start")
+        self.assertTrue(session["quick_start"])
+        self.assertEqual(session["estimated_minutes"], 5)
+        self.assertEqual(session["game_template"], "quick-start")
+        self.assertIn("scenario_choice", session["game_types"])
+        self.assertNotIn("match", session["game_types"])
+        types = [step["type"] for step in session["steps"]]
+        for expected in ("spot_mistake", "manual_lookup", "branching_scenario", "teach_back"):
+            self.assertIn(expected, types)
+        self.assertTrue(session["worked_example"]["thinking"])
+        self.assertTrue(session["worked_example"]["answer"])
+        self.assertGreaterEqual(len(session["glossary"]), 2)
+        self.assertIn("emergency", session["local_note"].lower())
+        self.assertTrue(session["sources"])
+        for source in session["sources"]:
+            self.assertTrue(source["title"])
+            self.assertTrue(source["detail"])
+            self.assertTrue(source["publisher"])
+            self.assertTrue(source["license"])
+            self.assertTrue(source["checked_at"])
+            self.assertTrue(source["review_at"])
+            self.assertTrue(source["url"].startswith("https://"))
+        self.assertNotIn("OffGrid offline lesson bank", [s["title"] for s in session["sources"]])
+        self.assertEqual(session["field_task"]["sources"], session["sources"])
+
+        # First wrong answer stays a recall chance; second wrong reveals the worked rescue.
+        first = self.game.answer(session["lesson_id"], 0, "Not the safe choice")
+        self.assertFalse(first["correct"])
+        self.assertEqual(first["explanation"], "")
+        self.assertIsNone(first["rescue"])
+        second = self.game.answer(session["lesson_id"], 0, "Not the safe choice")
+        self.assertFalse(second["correct"])
+        self.assertTrue(second["explanation"])
+        self.assertEqual(second["rescue"]["worked_example"]["title"], session["worked_example"]["title"])
+        self.assertTrue(second["rescue"]["worked_example"]["thinking"])
+
+        self.assertTrue(self.game.answer(session["lesson_id"], 0, answer_for(session["steps"][0]))["correct"])
+        for index in range(1, len(session["steps"])):
+            step = session["steps"][index]
+            result = self.game.answer(session["lesson_id"], index, answer_for(step))
+            self.assertTrue(result["correct"], result)
+            if step["type"] == "teach_back":
+                self.assertTrue(result["model_answer"])
+                self.assertTrue(result["rubric"])
+        final = self.game.answer(
+            session["lesson_id"],
+            len(session["steps"]),
+            answer_for(session["final_challenge"]),
+        )
+        self.assertTrue(final["completed"])
+        self.assertEqual(final["mastery_state"], "practiced")
+        self.assertEqual(final["mastery_label"], "Practiced")
+        record = self.game.progress()["topics"]["planning-emergency"]
+        self.assertEqual(record["mastery_label"], "Practiced")
+        self.assertLess(record["mastery"], 0.9)
+        self.assertGreaterEqual(record["opportunities"], 1)
+        self.assertEqual(record["opportunities_target"], 7)
+        # Other goal choices map to their own starter topics.
+        coding = self.game.start_quick_start("coding")
+        self.assertEqual(coding["topic_id"], "coding-first-steps")
+        self.assertEqual(coding["estimated_minutes"], 5)
+        with self.assertRaises(LearningError):
+            self.game.start_quick_start("no-such-goal")
+
+    def test_profile_local_fields_roundtrip_and_validation(self):
+        saved = self.game.save_profile(
+            {
+                "goals": ["not_sure"],
+                "experience": "experienced",
+                "region": "Kenya",
+                "units": "imperial",
+                "emergency_number": "+254 112",
+            }
+        )
+        self.assertEqual(saved["experience"], "confident")
+        self.assertEqual(saved["region"], "Kenya")
+        self.assertEqual(saved["units"], "imperial")
+        self.assertEqual(saved["emergency_number"], "+254 112")
+        reloaded = LearningGame(self.root, clock=self.clock).profile()
+        self.assertEqual(reloaded["region"], "Kenya")
+        self.assertEqual(reloaded["units"], "imperial")
+        self.assertEqual(reloaded["emergency_number"], "+254 112")
+        for bad in ("call 911", "<script>", "1" * 30):
+            with self.assertRaises(LearningError):
+                self.game.save_profile({"emergency_number": bad})
+        self.game.save_profile({"units": "not-a-unit", "region": ""})
+        self.assertEqual(self.game.profile()["units"], "metric")
+        with self.assertRaises(LearningError):
+            self.game.save_profile({"region": "Make a bomb"})
+        self.assertEqual(self.game.profile()["region"], "")
+        # A bad region already saved on disk is dropped, and lessons still start.
+        state = self.game.store.load()
+        state["profile"]["region"] = "Make a bomb"
+        self.game.store.save(state)
+        self.assertEqual(self.game.profile()["region"], "")
+        self.assertTrue(self.game.start_quick_start("not_sure")["lesson_id"])
+
+    def test_mastery_needs_delayed_review_and_returns_due(self):
+        first = self.game.start_quick_start("not_sure")
+        self._complete(first)
+        self.assertEqual(self.game.progress()["topics"]["planning-emergency"]["mastery_label"], "Practiced")
+        # Same-day repetition adds practice chances but no delayed review yet.
+        same_day = self.game.start_quick_start("not_sure")
+        self._complete(same_day)
+        record = self.game.progress()["topics"]["planning-emergency"]
+        self.assertGreaterEqual(record["opportunities"], 7)
+        self.assertEqual(record["mastery_label"], "Practiced")
+        self.clock.advance(86400)
+        review = self.game.start_session("planning-emergency")
+        finished = self._complete(review)
+        self.assertEqual(finished["mastery_state"], "mastered")
+        record = self.game.progress()["topics"]["planning-emergency"]
+        self.assertEqual(record["mastery_label"], "Mastered")
+        self.assertTrue(record["mastered_at"])
+        self.assertGreaterEqual(record["delayed_passes"], 1)
+        self.clock.advance(60 * 86400)
+        record = self.game.progress()["topics"]["planning-emergency"]
+        self.assertEqual(record["mastery_state"], "due")
+        self.assertEqual(record["mastery_label"], "Due for review")
+        report = {row["topic_id"]: row for row in self.game.topic_progress_report()}
+        self.assertEqual(report["planning-emergency"]["mastery_label"], "Due for review")
+        self.assertTrue(self.game.due_reviews())
+
+    def test_poor_due_review_returns_to_practiced_until_good_review(self):
+        first = self.game.start_quick_start("not_sure")
+        self._complete(first)
+        self._complete(self.game.start_quick_start("not_sure"))
+        self.clock.advance(86400)
+        self._complete(self.game.start_session("planning-emergency"))
+        topic_id = "planning-emergency"
+        self.assertEqual(self.game.progress()["topics"][topic_id]["mastery_label"], "Mastered")
+        self.clock.advance(60 * 86400)
+        record = self.game.progress()["topics"][topic_id]
+        self.assertEqual(record["mastery_label"], "Due for review")
+        mastery_before = record["mastery"]
+        review = self.game.start_session(topic_id)
+        step = review["steps"][0]
+        wrong = (
+            "A wrong answer that is not an option"
+            if step["type"] in ("multiple_choice", "scenario_choice")
+            else "wrong"
+        )
+        for _ in range(4):
+            failed = self.game.answer(review["lesson_id"], 0, wrong)
+            self.assertFalse(failed["correct"])
+        finished = self._complete(review)
+        self.assertEqual(finished["mastery_state"], "practiced")
+        record = self.game.progress()["topics"][topic_id]
+        self.assertEqual(record["mastery_label"], "Practiced")
+        self.assertFalse(record["mastered_at"])
+        self.assertEqual(record["delayed_passes"], 0)
+        self.assertLessEqual(record["mastery"], mastery_before)
+        self.assertEqual(record["review_interval_days"], 1)
+        # One missed attempt is allowed; a good review returns it to Mastered.
+        self.clock.advance(86400)
+        self._complete(self.game.start_session(topic_id))
+        self.assertEqual(self.game.progress()["topics"][topic_id]["mastery_label"], "Mastered")
+        self.clock.advance(60 * 86400)
+        near = self.game.start_session(topic_id)
+        step = near["steps"][0]
+        wrong = (
+            "A wrong answer that is not an option"
+            if step["type"] in ("multiple_choice", "scenario_choice")
+            else "wrong"
+        )
+        self.game.answer(near["lesson_id"], 0, wrong)
+        self._complete(near)
+        self.assertEqual(self.game.progress()["topics"][topic_id]["mastery_label"], "Mastered")
+
+    def test_repeat_same_day_lowers_xp_and_streak_grace_bridges_one_day(self):
+        first = self.game.start_quick_start("not_sure")
+        done = self._complete(first)
+        first_xp = self.game.progress()["xp"]
+        self.assertGreater(done["xp_awarded"], 10)
+        second = self.game.start_quick_start("not_sure")
+        self.assertEqual(self.game.active_lesson()["xp_multiplier"], 0.5)
+        done_again = self._complete(second)
+        self.assertLess(done_again["xp_awarded"], first_xp)
+        self.assertGreater(done_again["xp_awarded"], 0)
+        self.assertEqual(self.game.progress()["topics"]["planning-emergency"]["mastery_label"], "Practiced")
+        # Skip one calendar day: the single grace day keeps the streak alive.
+        self.clock.advance(2 * 86400)
+        after_gap = self.game.start_quick_start("not_sure")
+        self._complete(after_gap)
+        progress = self.game.progress()
+        self.assertEqual(progress["streak_days"], 2)
+        self.assertEqual(progress["streak_grace_remaining"], 0)
+        # A second missed day has no grace left, so a new streak starts.
+        self.clock.advance(2 * 86400)
+        after_second_gap = self.game.start_quick_start("not_sure")
+        self._complete(after_second_gap)
+        self.assertEqual(self.game.progress()["streak_days"], 1)
 
 
 if __name__ == "__main__":

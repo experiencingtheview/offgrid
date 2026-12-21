@@ -586,6 +586,7 @@ def build_bundle(
             "docs/CONTROL_CENTER.md",
             "docs/PHONE_FIELD_CHECKLIST.md",
             "docs/MODEL_PROOF.md",
+            "docs/MODEL_KITS.md",
             "docs/FIELD_PACK.md",
             "docs/COMMAND_BACKUP.md",
             "docs/SAFETY_EVAL.md",

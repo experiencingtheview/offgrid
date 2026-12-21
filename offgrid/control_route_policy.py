@@ -41,6 +41,7 @@ ALLOWED_POST_PATHS = frozenset(
         "/api/learning/order",
         "/api/learning/project",
         "/api/learning/start",
+        "/api/learning/quick-start",
         "/api/learning/practice",
         "/api/learning/answer",
         "/api/learning/topic/update",

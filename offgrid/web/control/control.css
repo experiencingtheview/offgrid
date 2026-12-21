@@ -560,3 +560,31 @@ input:focus:not(:focus-visible), select:focus:not(:focus-visible), textarea:focu
 .chat-sources strong { color: #f2ddae; }
 .source-link { background: none; border: 0; color: #9fd6ff; cursor: pointer; padding: 0; text-align: left; text-decoration: underline; font: inherit; }
 .source-link:hover, .source-link:focus-visible { color: #cfeaff; }
+
+/* Learning center: quick start, worked examples, glossary and source cards */
+.quick-start-box { margin: 0.65rem 0 0.8rem; padding: 0.65rem 0.7rem; border: 1px solid var(--line); border-radius: 8px; background: #121820; }
+.quick-start-box h3 { margin: 0 0 0.2rem; font-size: 0.95rem; }
+.quick-start-box p { margin: 0 0 0.4rem; }
+.quick-start-options { display: flex; flex-direction: column; gap: 0.35rem; }
+.quick-start-button { width: 100%; text-align: left; justify-content: flex-start; }
+.local-note { display: block; margin: 0.35rem 0 0.5rem; padding: 0.45rem 0.6rem; border-left: 3px solid var(--accent-2); border-radius: 6px; background: rgba(159, 214, 255, 0.07); color: var(--text); }
+.worked-example-box, .glossary-box { margin: 0.6rem 0; padding: 0.55rem 0.7rem; border: 1px solid var(--line); border-radius: 8px; background: #121820; }
+.worked-example-box > summary, .glossary-box > summary { font-size: 0.86rem; font-weight: 600; cursor: pointer; }
+.worked-example-box[open] > summary, .glossary-box[open] > summary { margin-bottom: 0.45rem; }
+.worked-example-box h3, .glossary-box h3 { margin: 0.25rem 0; font-size: 0.95rem; }
+.worked-example-box h4 { margin: 0.45rem 0 0.2rem; font-size: 0.84rem; }
+.worked-answer { margin: 0.4rem 0; padding: 0.45rem 0.6rem; border-left: 3px solid #7bc693; border-radius: 6px; background: rgba(123, 198, 147, 0.08); }
+.glossary-list { margin: 0.25rem 0 0; }
+.glossary-list dt { font-weight: 600; margin-top: 0.35rem; }
+.glossary-list dd { margin: 0.1rem 0 0.25rem 0.75rem; color: var(--muted); }
+.source-cards { display: flex; flex-direction: column; gap: 0.45rem; }
+.source-card { padding: 0.5rem 0.6rem; border: 1px solid var(--line-soft); border-radius: 8px; background: #0f141b; overflow-wrap: anywhere; }
+.source-card strong { display: block; }
+.source-card p { margin: 0.2rem 0; }
+.source-card .source-link { display: inline-block; margin: 0.2rem 0; font-size: 0.86rem; }
+.model-answer-box, .rescue-box { margin-top: 0.55rem; padding: 0.5rem 0.6rem; border: 1px solid var(--line); border-radius: 8px; background: #121820; }
+.model-answer-box strong, .rescue-box strong { display: block; margin-bottom: 0.2rem; }
+.rescue-box h3 { margin: 0.2rem 0; font-size: 0.92rem; }
+.rescue-box h4 { margin: 0.4rem 0 0.15rem; font-size: 0.82rem; }
+.rescue-box p { margin: 0.25rem 0; }
+.field-task-done { margin: 0.35rem 0 0.45rem; }

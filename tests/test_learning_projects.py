@@ -51,7 +51,13 @@ class Provider:
 
 def answer_for(step):
     kind = step["type"]
-    if kind in ("multiple_choice", "scenario_choice"):
+    if kind in (
+        "multiple_choice",
+        "scenario_choice",
+        "branching_scenario",
+        "spot_mistake",
+        "manual_lookup",
+    ):
         return step["answer"]
     if kind == "true_false":
         return "true" if str(step["answer"]).lower() == "true" else "false"
@@ -454,7 +460,7 @@ class ProjectLearningTests(unittest.TestCase):
         )
         self.assertEqual(session["source_kind"], "offline-fallback")
         titles = [item["title"] for item in session["sources"]]
-        self.assertIn("OffGrid offline lesson bank", titles)
+        self.assertIn(content.curated_sources(topic)[0]["title"], titles)
         self.assertIn("My generator manual", titles)
         self.assertIn("notes/repair.md", titles)
         self.assertEqual(session["field_task"]["sources"], session["sources"])

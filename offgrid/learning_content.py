@@ -20,6 +20,8 @@ import hashlib
 import re
 from typing import Any, Dict, List, Optional, Sequence
 
+from . import learning_sources
+
 SCHEMA_VERSION = 1
 MAX_CUSTOM_TITLE_CHARS = 100
 MAX_CUSTOM_DESCRIPTION_CHARS = 1000
@@ -29,6 +31,9 @@ STEP_TYPES = (
     "fill_blank",
     "order",
     "scenario_choice",
+    "branching_scenario",
+    "spot_mistake",
+    "manual_lookup",
     "match",
     "sort",
     "build",
@@ -2382,12 +2387,18 @@ def _build_rich_lesson(
         "hint": "Write one short sentence with a safe action and a check.",
         "xp": 15,
     })
+    sources = curated_sources(topic)
+    field_task = field_task_for_topic(topic)
+    field_task["sources"] = copy.deepcopy(sources)
+    worked_example = _worked_example(topic, principles, safety, field_task)
+    model_answer = _teach_back_model(title, principles, safety)
     steps.append({
         "id": f"step-{len(steps) + 1}",
         "type": "teach_back",
         "prompt": f"Teach it back: explain {title.lower()} in your own words as if helping a friend.",
         "answer": "",
         "accept": [],
+        "model_answer": model_answer,
         "rubric": [
             "Name the main idea in plain words.",
             "Give one safe action or check.",
@@ -2397,9 +2408,6 @@ def _build_rich_lesson(
         "hint": "Use two or three short sentences. Any clear wording is fine.",
         "xp": 15,
     })
-    sources = curated_sources(topic)
-    field_task = field_task_for_topic(topic)
-    field_task["sources"] = copy.deepcopy(sources)
     final_challenge = copy.deepcopy(content.get("final") or _final(
         f"Final challenge: which plan fits {title.lower()} best?",
         "Check the risks, practice a small step and ask for qualified help when needed",
@@ -2408,6 +2416,7 @@ def _build_rich_lesson(
         "Safe, small, verified steps plus qualified help are the strongest plan.",
     ))
     final_challenge.setdefault("id", "final")
+    glossary = learning_sources.glossary_for(topic, " ".join(objectives + principles + safety))
     total_xp = sum(int(step.get("xp") or 0) for step in steps) + 25
     return {
         "schema": SCHEMA_VERSION,
@@ -2425,6 +2434,9 @@ def _build_rich_lesson(
         "final_challenge": final_challenge,
         "field_task": field_task,
         "sources": copy.deepcopy(sources),
+        "worked_example": worked_example,
+        "glossary": glossary,
+        "local_note": local_context_note(profile),
         "reward": {
             "xp": total_xp,
             "badge": content.get("badge") or f"{DOMAINS.get(domain, DOMAINS['custom'])['name']} starter",
@@ -2762,22 +2774,11 @@ _FIELD_TASKS: Dict[str, Dict[str, Any]] = {
 }
 
 
-def curated_sources(topic: Dict[str, Any]) -> List[Dict[str, str]]:
-    """Return honest source notes for content made by the offline lesson bank."""
-    title = str(topic.get("title") or "Topic").strip()
-    if topic.get("custom"):
-        return [
-            {
-                "title": "OffGrid practice scaffold",
-                "detail": f"Safe generic task for: {title[:100]}",
-            }
-        ]
-    return [
-        {
-            "title": "OffGrid offline lesson bank",
-            "detail": f"Curated starter lesson: {title[:100]}",
-        }
-    ]
+def curated_sources(topic: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Return verified source cards for the offline lesson bank."""
+    if not isinstance(topic, dict):
+        return []
+    return learning_sources.source_summary_for_topic(topic)
 
 
 def _custom_field_task(topic: Dict[str, Any]) -> Dict[str, Any]:
@@ -2853,3 +2854,224 @@ def fallback_lesson(
     if not isinstance(topic, dict) or not topic.get("title"):
         raise LearningContentError("a topic with a title is required")
     return _build_rich_lesson(topic, profile, mastery, style)
+
+
+def _worked_example(
+    topic: Dict[str, Any],
+    principles: Sequence[str],
+    safety: Sequence[str],
+    field_task: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Build a short, safe worked example from curated lesson parts."""
+    title = str(topic.get("title") or "this skill").strip()
+    steps = [str(item) for item in field_task.get("steps") or [] if str(item).strip()]
+    first_step = steps[0] if steps else f"Read the safety notes for {title.lower()} first."
+    principle_one = str(principles[0]) if principles else "Start with the smallest safe step."
+    principle_two = str(principles[1]) if len(principles) > 1 else "Check the result before you continue."
+    safety_line = str(safety[0]) if safety else "Check local rules and ask for qualified help when unsure."
+    return {
+        "title": "Worked example: think it through first",
+        "prompt": (
+            f"A neighbour asks for help with {title.lower()}. "
+            "Before starting, what would a careful person think through?"
+        ),
+        "thinking": [
+            principle_one,
+            f"Choose one small step: {first_step}",
+            safety_line,
+        ],
+        "answer": (
+            f"Start with the smallest safe step: {first_step} "
+            "Then check the result and stop if anything feels unsafe."
+        ),
+        "takeaway": principle_two,
+    }
+
+
+def _teach_back_model(
+    title: str, principles: Sequence[str], safety: Sequence[str]
+) -> str:
+    principle_one = str(principles[0]) if principles else f"Start with the safest small step for {title.lower()}."
+    principle_two = str(principles[1]) if len(principles) > 1 else "Check the result before you trust it."
+    safety_line = str(safety[0]) if safety else "Ask for qualified help when unsure."
+    return (
+        f"One strong answer: {principle_one} {principle_two} "
+        f"Safety check: {safety_line}"
+    )[:900]
+
+
+_UNSAFE_REGION_RE = re.compile(
+    r"\b(?:make|build|mix|assemble|create|synthesize|manufacture|construct|"
+    r"backfeed|back-feed|bypass|by-pass|suicide|explosive|bomb|weapon|poison|"
+    r"kill|burn|suck|cauterize|eat|taste|consume)\b",
+    re.IGNORECASE,
+)
+
+
+def local_context_note(profile: Optional[Dict[str, Any]]) -> str:
+    """Return a short local-safety reminder using saved profile settings."""
+    profile = profile if isinstance(profile, dict) else {}
+    parts: List[str] = []
+    emergency = str(profile.get("emergency_number") or "").strip()
+    if emergency and re.fullmatch(r"[0-9+()\-\s]{2,24}", emergency):
+        parts.append(f"Your saved local emergency number is {emergency}.")
+    region = re.sub(r"[\x00-\x1f\x7f]+", " ", str(profile.get("region") or "")).strip()[:80]
+    if region and not _UNSAFE_REGION_RE.search(region):
+        parts.append(f"Your saved region is {region}; check local rules and services.")
+    units = str(profile.get("units") or "").strip().lower()
+    if units == "imperial":
+        parts.append("Example numbers use imperial units; convert carefully if your tools are metric.")
+    elif units == "metric":
+        parts.append("Example numbers use metric units; convert carefully if your tools are imperial.")
+    parts.append("Local manuals, local rules and local emergency services come first.")
+    return " ".join(parts)[:500]
+
+
+def quick_start_lesson(
+    topic: Dict[str, Any],
+    profile: Optional[Dict[str, Any]] = None,
+    mastery: float = 0.0,
+    style: str = "mixed",
+) -> Dict[str, Any]:
+    """Build a 5-minute zero-knowledge mission with guided support steps."""
+    base = _build_rich_lesson(topic, profile, mastery, style)
+    title = str(topic.get("title") or "a useful skill").strip()
+    safety = list(base.get("safety") or [])
+    field_task = copy.deepcopy(base.get("field_task") or {})
+    task_steps = [str(item) for item in field_task.get("steps") or [] if str(item).strip()]
+    first_action = task_steps[0] if task_steps else f"Read the safety notes for {title.lower()} first."
+    safe_step = "Read the safety notes and stop if anything feels unsafe."
+    unsafe_step = "Skip the safety notes and rush the risky part."
+    help_step = "Ask for qualified help when a task is outside your skill."
+    spot_answer = unsafe_step
+    scenario_ok = f"Stop, make the area safe and check the notes again. Next: {first_action}"
+    manual_ok = first_action
+    sources = copy.deepcopy(base.get("sources") or [])
+    source_title = str((sources[0] or {}).get("title") or "your source card") if sources else "your source card"
+    principles = list(base.get("principles") or [])
+    worked_example = copy.deepcopy(base.get("worked_example") or _worked_example(topic, principles, safety, field_task))
+    glossary = copy.deepcopy(base.get("glossary") or learning_sources.glossary_for(topic))
+    model_answer = _teach_back_model(title, principles, safety)
+    steps: List[Dict[str, Any]] = [
+        {
+            "id": "step-1",
+            "type": "spot_mistake",
+            "prompt": f"Spot the mistake: which action breaks the safety habit for {title.lower()}?",
+            "options": [safe_step, spot_answer, help_step],
+            "answer": spot_answer,
+            "explanation": (
+                "That is the mistake. Skipping safety checks turns a small task into a bigger risk. "
+                "Name the risk, read the notes and make the area safe."
+            ),
+            "hint": "Look for the choice that skips a check or rushes.",
+            "xp": 12,
+        },
+        {
+            "id": "step-2",
+            "type": "manual_lookup",
+            "prompt": (
+                "Use the source card and field task. Which first action matches the safe practice task?"
+            ),
+            "options": [
+                manual_ok,
+                "Guess a shortcut without reading the source.",
+                "Copy a risky online clip and skip the checks.",
+            ],
+            "answer": manual_ok,
+            "explanation": (
+                f"The field task anchors this lesson. Compare it with the source card: {source_title}."
+            ),
+            "hint": "Find the first step listed under the field task.",
+            "xp": 15,
+        },
+        {
+            "id": "step-3",
+            "type": "branching_scenario",
+            "prompt": f"Your first check on {title.lower()} does not go as planned. What is the safest next branch?",
+            "options": [
+                scenario_ok,
+                "Push on harder without checking anything.",
+                "Try a risky shortcut you saw online.",
+            ],
+            "answer": scenario_ok,
+            "explanation": (
+                "Stop and reset when a check fails. A safe branch keeps you inside your skill and points to the next small step."
+            ),
+            "hint": "The safest branch pauses, checks and goes back to the first safe step.",
+            "xp": 15,
+        },
+        {
+            "id": "step-4",
+            "type": "teach_back",
+            "prompt": f"Teach it back: explain {title.lower()} in your own words as if helping a friend.",
+            "answer": "",
+            "accept": [],
+            "model_answer": model_answer,
+            "rubric": [
+                "Name the main idea in plain words.",
+                "Give one safe action or check.",
+                "Say when to ask for qualified help.",
+            ],
+            "explanation": f"A strong explanation of {title.lower()} names the main idea, a safe check and a stop rule.",
+            "hint": "Use two or three short sentences. Any clear wording is fine.",
+            "xp": 15,
+        },
+    ]
+    final_challenge = copy.deepcopy(
+        base.get("final_challenge")
+        or _final(
+            f"Final challenge: which plan fits {title.lower()} best?",
+            "Check the risks, practice a small step and ask for qualified help when needed",
+            f"Rush the whole {topic.get('domain', 'task')} task without a check",
+            "Copy a risky shortcut from anywhere without testing it",
+            "Safe, small, verified steps plus qualified help are the strongest plan.",
+        )
+    )
+    final_challenge["xp"] = 0
+    final_challenge["id"] = "final"
+    total_xp = sum(int(step.get("xp") or 0) for step in steps) + 25
+    return {
+        "schema": SCHEMA_VERSION,
+        "id": f"quickstart-{topic.get('id', _slugify(title))}",
+        "topic_id": str(topic.get("id") or _slugify(title)),
+        "domain": str(base.get("domain") or topic.get("domain") or "custom"),
+        "title": f"Start here: {title}",
+        "level": 1,
+        "estimated_minutes": 5,
+        "story": (
+            f"You have five minutes and no prior knowledge needed. "
+            f"This short mission shows you how to think safely about {title.lower()}: spot a mistake, "
+            "look up a safe step, choose a safe branch and explain the idea back."
+        ),
+        "hook": f"One small safe win in {title.lower()}.",
+        "objectives": [
+            "Spot an unsafe shortcut.",
+            "Find one safe first step from the lesson source.",
+            "Explain one safe rule in your own words.",
+        ],
+        "safety": safety,
+        "steps": steps,
+        "final_challenge": final_challenge,
+        "field_task": field_task,
+        "sources": sources,
+        "worked_example": worked_example,
+        "glossary": glossary,
+        "local_note": local_context_note(profile),
+        "reward": {
+            "xp": total_xp,
+            "badge": "First safe win",
+        },
+        "principles": principles,
+        "template": "quick-start",
+        "game_template": "quick-start",
+        "game_title": "5-minute start",
+        "game_types": list(
+            dict.fromkeys(
+                [step["type"] for step in steps]
+                + [str(final_challenge.get("type") or "scenario_choice")]
+            )
+        ),
+        "experience": "beginner",
+        "quick_start": True,
+        "source_kind": "offline-bank",
+    }

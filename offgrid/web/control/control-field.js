@@ -27,9 +27,12 @@
     return bytes;
   };
 
-  const playFieldAudio = (base64, mime) => {
+  const playFieldAudio = (base64, mime, onDone) => {
     fieldStopAudio();
     const token = Number(state.fieldAudioToken || 0);
+    const finish = (reason) => {
+      if (typeof onDone === "function") onDone(reason);
+    };
     const bytes = decodeAudioBytes(base64);
     const blob = new Blob([bytes], { type: String(mime || "audio/wav") });
     const url = URL.createObjectURL(blob);
@@ -46,25 +49,38 @@
     };
     audio.addEventListener("ended", () => {
       cleanup();
-      if (token === Number(state.fieldAudioToken || 0)) setText("field-speech-note", "Finished reading.");
+      if (token === Number(state.fieldAudioToken || 0)) {
+        setText("field-speech-note", "Finished reading.");
+        finish("ended");
+      }
     });
     audio.addEventListener("error", () => {
       cleanup();
-      if (token === Number(state.fieldAudioToken || 0)) setText("field-speech-note", "The local audio could not play. The card text is shown above.");
+      if (token === Number(state.fieldAudioToken || 0)) {
+        setText("field-speech-note", "The local audio could not play. The card text is shown above.");
+        finish("error");
+      }
     });
     const played = audio.play();
     if (played && typeof played.catch === "function") {
       played.catch(() => {
         cleanup();
-        if (token === Number(state.fieldAudioToken || 0)) setText("field-speech-note", "Audio is ready, but the browser blocked automatic playback. Press Read aloud again.");
+        if (token === Number(state.fieldAudioToken || 0)) {
+          setText("field-speech-note", "Audio is ready, but the browser blocked automatic playback. Press Read aloud again.");
+          finish("error");
+        }
       });
     }
   };
 
-  const playFieldAudioSegments = (segments) => {
+  const playFieldAudioSegments = (segments, onDone) => {
+    const finish = (reason) => {
+      if (typeof onDone === "function") onDone(reason);
+    };
     const playable = (Array.isArray(segments) ? segments : []).filter((segment) => segment && segment.audio_base64);
     if (!playable.length) {
       setText("field-speech-note", "Local speech returned no audio. The text is shown above.");
+      finish("error");
       return;
     }
     fieldStopAudio();
@@ -73,6 +89,7 @@
       if (token !== Number(state.fieldAudioToken || 0)) return;
       if (index >= playable.length) {
         setText("field-speech-note", "Finished reading.");
+        finish("ended");
         return;
       }
       const segment = playable[index];
@@ -80,7 +97,10 @@
       try {
         bytes = decodeAudioBytes(String(segment.audio_base64 || ""));
       } catch (error) {
-        if (token === Number(state.fieldAudioToken || 0)) setText("field-speech-note", "The local audio could not be decoded. The text is shown above.");
+        if (token === Number(state.fieldAudioToken || 0)) {
+          setText("field-speech-note", "The local audio could not be decoded. The text is shown above.");
+          finish("error");
+        }
         return;
       }
       const blob = new Blob([bytes], { type: String(segment.mime || "audio/wav") });
@@ -108,7 +128,10 @@
         if (finished) return;
         finished = true;
         cleanup();
-        if (token === Number(state.fieldAudioToken || 0)) setText("field-speech-note", "The local audio could not play. The text is shown above.");
+        if (token === Number(state.fieldAudioToken || 0)) {
+          setText("field-speech-note", "The local audio could not play. The text is shown above.");
+          finish("error");
+        }
       });
       const played = audio.play();
       if (played && typeof played.catch === "function") {
@@ -116,7 +139,10 @@
           if (finished) return;
           finished = true;
           cleanup();
-          if (token === Number(state.fieldAudioToken || 0)) setText("field-speech-note", "Audio is ready, but the browser blocked automatic playback. Press Read aloud again.");
+          if (token === Number(state.fieldAudioToken || 0)) {
+            setText("field-speech-note", "Audio is ready, but the browser blocked automatic playback. Press Read aloud again.");
+            finish("error");
+          }
         });
       }
     };
@@ -1195,26 +1221,30 @@
     }
   };
 
-  const requestFieldSpeech = async (payload, autoPlay) => {
+  const requestFieldSpeech = async (payload, autoPlay, onDone) => {
     if (autoPlay) fieldStopAudio();
     const audioToken = Number(state.fieldAudioToken || 0);
     const speechToken = Number(state.fieldSpeechToken || 0);
+    const finish = (reason) => {
+      if (typeof onDone === "function") onDone(reason);
+    };
     const data = await request("/api/field-mode/speech", { method: "POST", body: payload, timeout: 120000 });
     if (audioToken !== Number(state.fieldAudioToken || 0) || speechToken !== Number(state.fieldSpeechToken || 0)) {
+      finish("cancelled");
       return data;
     }
     const segments = Array.isArray(data.segments) ? data.segments.filter((segment) => segment && segment.audio_base64) : [];
     if (data.ok && data.available && segments.length) {
       if (autoPlay) {
         setText("field-speech-note", "Playing with local speech…");
-        playFieldAudioSegments(segments);
+        playFieldAudioSegments(segments, finish);
       } else {
         setText("field-speech-note", "Local speech is ready.");
       }
     } else if (data.ok && data.available && data.audio_base64) {
       if (autoPlay) {
         setText("field-speech-note", "Playing with local speech…");
-        playFieldAudio(data.audio_base64, data.mime);
+        playFieldAudio(data.audio_base64, data.mime, finish);
       } else {
         setText("field-speech-note", "Local speech is ready.");
       }

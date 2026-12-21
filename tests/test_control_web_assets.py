@@ -607,6 +607,51 @@ class ChatHomeAndGameAssetTests(unittest.TestCase):
             self.assertIn(f"const {function_name}", self.script)
         self.assertIn("masteryInPercent", self.script)
 
+    def test_learning_upgrade_ui_markers_and_local_speech(self) -> None:
+        for marker in (
+            'id="onboard-region"',
+            'id="onboard-units"',
+            'id="onboard-emergency-number"',
+            'id="learn-quick-start"',
+            'id="learn-quick-start-options"',
+            'id="lesson-worked-example-box"',
+            'id="lesson-glossary"',
+            'id="lesson-local-note"',
+            'id="lesson-read-btn"',
+            'id="lesson-read-status"',
+            'id="lesson-sources"',
+            'id="lesson-field-task-done"',
+        ):
+            with self.subTest(marker=marker):
+                self.assertIn(marker, self.index)
+        for endpoint in ("/api/learning/quick-start", "/api/field-mode/speech"):
+            self.assertIn(endpoint, self.script)
+        for marker in (
+            "renderQuickStart",
+            "startQuickStart",
+            "masteryStateLabel",
+            "stopLessonReadAloud",
+            "requestFieldSpeech({ text }, true, onFinished)",
+            "rescue-box",
+            "learningFields",
+            "...preferences, ...learningFields",
+            "I am not sure yet",
+            "See mission complete",
+            "result.completed && result.model_answer",
+            "Open official source: ",
+        ):
+            with self.subTest(marker=marker):
+                self.assertIn(marker, self.script)
+        self.assertNotIn('aria-label="Read this lesson aloud"', self.index)
+        onboarding_block = self.script.split("const submitOnboarding = async", 1)[1].split(
+            "const bindOnboarding = ", 1
+        )[0]
+        self.assertNotIn("Promise.all", onboarding_block)
+        self.assertLess(
+            onboarding_block.index("/api/system"),
+            onboarding_block.index("/api/learning/profile"),
+        )
+
     def test_followup_print_and_mobile_styles_exist(self) -> None:
         for marker in (
             "@media print",

@@ -49,6 +49,7 @@ DOC_ASSETS = (
     "CONTROL_CENTER.md",
     "PHONE_FIELD_CHECKLIST.md",
     "MODEL_PROOF.md",
+    "MODEL_KITS.md",
     "FIELD_PACK.md",
     "COMMAND_BACKUP.md",
     "SAFETY_EVAL.md",

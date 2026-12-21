@@ -49,7 +49,8 @@
     ["agriculture", "Agriculture & food"],
     ["homesteading", "Homesteading & water"],
     ["security", "Security & planning"],
-    ["other", "Something else"]
+    ["other", "Something else"],
+    ["not_sure", "I am not sure yet"]
   ];
 
   const state = {
@@ -620,6 +621,7 @@
 
   const setActiveView = (view) => {
     const selected = VIEW_META[view] ? view : "home";
+    if (selected !== "learn" && typeof stopLessonReadAloud === "function") stopLessonReadAloud("");
     state.activeView = selected;
     document.querySelectorAll(".nav-button").forEach((button) => {
       if (button.dataset.view === selected) button.setAttribute("aria-current", "page");
@@ -1086,6 +1088,14 @@
         ...GOAL_OPTIONS
       ];
       const questionGoals = questions.find((item) => item && item.id === "goals");
+      if (!chosen.size) {
+        const defaults = questionGoals && (questionGoals.default !== undefined ? questionGoals.default : questionGoals.default_value);
+        const list = Array.isArray(defaults) ? defaults : (defaults ? [defaults] : ["not_sure"]);
+        list.forEach((item) => {
+          const value = typeof item === "string" ? item : (item && (item.value || item.id)) || "";
+          if (value) chosen.add(String(value));
+        });
+      }
       const fromQuestion = questionGoals && Array.isArray(questionGoals.choices) ? questionGoals.choices : [];
       const seen = new Set();
       const merged = [];
@@ -1162,6 +1172,9 @@
     }
     setValue("onboard-style", prefs.style || questionDefault(learningQuestions(data), "style") || "mixed");
     setValue("onboard-local-context", prefs.local_context || "");
+    setValue("onboard-region", prefs.region || questionDefault(learningQuestions(data), "region") || "");
+    setValue("onboard-units", prefs.units || questionDefault(learningQuestions(data), "units") || "metric");
+    setValue("onboard-emergency-number", prefs.emergency_number || questionDefault(learningQuestions(data), "emergency_number") || "");
     state.onboardingPopulated = true;
     const close = byId("onboarding-close");
     if (close) close.hidden = state.firstRun;
@@ -1224,7 +1237,12 @@
       style: byId("onboard-style") ? byId("onboard-style").value : "mixed",
       local_context: byId("onboard-local-context") ? byId("onboard-local-context").value.trim() : ""
     };
-    return { limits, preferences, learning: { ...preferences } };
+    const learningFields = {
+      region: byId("onboard-region") ? byId("onboard-region").value.trim() : "",
+      units: byId("onboard-units") ? byId("onboard-units").value : "metric",
+      emergency_number: byId("onboard-emergency-number") ? byId("onboard-emergency-number").value.trim() : ""
+    };
+    return { limits, preferences, learning: { ...preferences, ...learningFields } };
   };
 
   const validateOnboarding = (payload) => {
@@ -1267,18 +1285,18 @@
         state.firstRun = false;
         state.profile = result.profile || state.profile || { limits: payload.limits, preferences: payload.preferences, completed: true };
       } else {
-        const [sysResult, learnResult] = await Promise.all([
-          request("/api/system", {
-            method: "POST",
-            body: { limits: payload.limits, preferences: payload.preferences },
-            timeout: 60000
-          }),
-          request("/api/learning/profile", {
-            method: "POST",
-            body: payload.learning,
-            timeout: 60000
-          })
-        ]);
+        // Save system limits first, then the learning profile. This order keeps
+        // the shared learning fields from the older system snapshot.
+        const sysResult = await request("/api/system", {
+          method: "POST",
+          body: { limits: payload.limits, preferences: payload.preferences },
+          timeout: 60000
+        });
+        const learnResult = await request("/api/learning/profile", {
+          method: "POST",
+          body: payload.learning,
+          timeout: 60000
+        });
         state.profile = sysResult.profile || state.profile || { limits: payload.limits, preferences: payload.preferences, completed: true };
         if (learnResult && learnResult.profile) {
           if (!state.learning) state.learning = {};

@@ -19,8 +19,20 @@
       (p.level || 1) + (p.level_title ? " · " + p.level_title : "")
     );
     setText("learn-streak", (p.streak_days || 0) + (Number(p.streak_days || 0) === 1 ? " day" : " days"));
+    const streakNode = byId("learn-streak");
+    if (streakNode && Number(p.streak_grace_remaining || 0) > 0) {
+      streakNode.title = "One missed day can be bridged without losing your streak.";
+    }
     const due = Array.isArray(p.due_reviews) ? p.due_reviews.length : Number(p.due_reviews || 0);
     setText("learn-due", Number.isFinite(due) ? due : 0);
+  };
+
+  const masteryStateLabel = (row) => {
+    if (row && row.mastery_label) return String(row.mastery_label);
+    const raw = String((row && row.mastery_state) || "").toLowerCase();
+    const labels = { new: "New", practiced: "Practiced", mastered: "Mastered", due: "Due for review" };
+    if (labels[raw]) return labels[raw];
+    return Number(row && row.mastery) > 0 ? "Practiced" : "New";
   };
 
   const populateDomainSelect = (domains) => {
@@ -50,14 +62,17 @@
     plan.forEach((item, index) => {
       const mastery = Math.max(0, Math.min(100, masteryInPercent(item.mastery))) / 100;
       const reasons = Array.isArray(item.reasons) ? item.reasons : [];
+      const stateLabel = masteryStateLabel(item);
+      const opportunities = Number(item.opportunities || 0);
+      const target = Number(item.opportunities_target || 7);
       const itemNode = make("article", { className: "plan-item", dataset: { topicId: String(item.topic_id || "") } });
       itemNode.appendChild(
         make("div", { className: "plan-top" }, [
           make("div", {}, [
             make("strong", { text: item.title || item.topic_id || "Topic" }),
-            make("div", { className: "plan-meta", text: [item.domain || "topic", "mastery " + Math.round(mastery * 100) + "%"].join(" · ") })
+            make("div", { className: "plan-meta", text: [item.domain || "topic", stateLabel, "mastery " + Math.round(mastery * 100) + "%", opportunities + " of " + target + " practice chances"].join(" · ") })
           ]),
-          make("span", { className: "badge " + (item.status === "review" || item.due ? "warn" : "info"), text: item.due ? "Review due" : (item.status || "ready") })
+          make("span", { className: "badge " + (item.due || item.mastery_state === "due" || item.status === "review" ? "warn" : "info"), text: item.due || item.mastery_state === "due" ? "Due for review" : stateLabel })
         ])
       );
       if (reasons.length) {
@@ -261,8 +276,13 @@
       }).filter((item) => item.key) : [];
       const next = row.next_review || row.due_at || row.next_review_at || "";
       const attempts = row.attempts !== undefined ? row.attempts : row.games_played !== undefined ? row.games_played : row.sessions;
+      const stateLabel = masteryStateLabel(row);
+      const opportunities = Number(row.opportunities || 0);
+      const target = Number(row.opportunities_target || 7);
       const detail = [
+        stateLabel,
         "mastery " + masteryPercent + "%",
+        target ? opportunities + " of " + target + " practice chances" : "",
         row.xp !== undefined ? Number(row.xp) + " XP" : "",
         attempts !== undefined ? Number(attempts) + " attempt" + (Number(attempts) === 1 ? "" : "s") : "",
         next ? "next review " + formatTime(next) : ""
@@ -465,6 +485,68 @@
     return "";
   };
 
+  const renderQuickStart = (info) => {
+    const box = byId("learn-quick-start-options");
+    const section = byId("learn-quick-start");
+    if (!box) {
+      if (section) section.hidden = true;
+      return;
+    }
+    clearNode(box);
+    const options = Array.isArray(info && info.quick_start_options) ? info.quick_start_options : [];
+    if (!options.length) {
+      if (section) section.hidden = true;
+      return;
+    }
+    if (section) section.hidden = false;
+    options.forEach((option) => {
+      if (!option || typeof option !== "object" || !option.id) return;
+      box.appendChild(
+        make("button", {
+          type: "button",
+          className: "button small secondary quick-start-button",
+          text: String(option.label || option.id),
+          title: String(option.summary || ""),
+          on: { click: () => startQuickStart(String(option.id)) }
+        })
+      );
+    });
+  };
+
+  const startQuickStart = async (goal) => {
+    setError("lesson-error", "");
+    const note = byId("learn-quick-start-note");
+    if (note) note.textContent = "Starting your 5-minute mission…";
+    const buttons = document.querySelectorAll("#learn-quick-start-options button");
+    buttons.forEach((button) => { button.disabled = true; });
+    try {
+      const data = await request("/api/learning/quick-start", {
+        method: "POST",
+        body: { goal: goal || "not_sure" },
+        timeout: 120000
+      });
+      const session = extractSession(data);
+      if (!session) throw new Error("The learning service returned no lesson.");
+      state.lesson = session.lesson;
+      state.stepIndex = 0;
+      state.advanceReady = null;
+      state.lessonComplete = false;
+      state.lastAnswer = null;
+      if (session.progress) updateLearnStats(progressFrom(session.progress));
+      if (note) note.textContent = "Short mission ready. Take it one step at a time.";
+      renderLesson();
+      const card = document.querySelector(".lesson-card");
+      if (card && card.scrollIntoView) card.scrollIntoView({ behavior: "smooth", block: "start" });
+    } catch (error) {
+      const message = friendlyApiError(error, "The short mission could not start.");
+      if (note) note.textContent = "";
+      setError("lesson-error", message);
+      toast(message, true);
+    } finally {
+      buttons.forEach((button) => { button.disabled = false; });
+    }
+  };
+
   const renderLearning = (data) => {
     const info = data || {};
     state.learning = info;
@@ -485,6 +567,9 @@
     if (goals.length) summaryParts.push("Goals: " + goals.map(goalLabel).join(", "));
     if (selectedTopics.length) summaryParts.push("Starter topics: " + selectedTopics.length);
     if (custom) summaryParts.push("Your topics: " + custom);
+    if (prefs.region) summaryParts.push("Region: " + String(prefs.region));
+    if (prefs.units) summaryParts.push("Units: " + String(prefs.units));
+    if (prefs.emergency_number) summaryParts.push("Emergency number: " + String(prefs.emergency_number));
     if (!summaryParts.length) summaryParts.push("Your path starts with safety and practical basics. Add topics any time.");
     setText("learn-profile-summary", summaryParts.join(" · "));
     if (info.personality) {
@@ -516,6 +601,7 @@
     populatePracticeControls(info);
     renderCustomTopics(info);
     renderResumeCard(info.active_lesson);
+    renderQuickStart(info);
     const plan = info.plan || [];
     renderPlan(plan);
     setText("overview-plan-count", plan.length ? plan.length + " topics ready" : "");
@@ -569,7 +655,21 @@
     }
   };
 
+  const stopLessonReadAloud = (status) => {
+    state.lessonReadToken = Number(state.lessonReadToken || 0) + 1;
+    if (typeof fieldStopAudio === "function") fieldStopAudio();
+    state.lessonReading = false;
+    state.lessonReadBusy = false;
+    const btn = byId("lesson-read-btn");
+    if (btn) {
+      btn.textContent = "Read aloud";
+      btn.setAttribute("aria-pressed", "false");
+    }
+    setText("lesson-read-status", status || "");
+  };
+
   const showLessonEmpty = () => {
+    stopLessonReadAloud("");
     const empty = byId("lesson-empty");
     const view = byId("lesson-view");
     if (empty) empty.hidden = false;
@@ -669,6 +769,11 @@
     }
   };
 
+  const safeSourceUrl = (value) => {
+    const url = String(value || "").trim();
+    return /^https?:\/\//i.test(url) ? url : "";
+  };
+
   const renderLessonExtras = (lesson) => {
     const fieldBox = byId("lesson-field-task");
     const task = lesson && lesson.field_task && typeof lesson.field_task === "object" ? lesson.field_task : null;
@@ -698,6 +803,55 @@
         taskSafety.forEach((note) => safetyList.appendChild(make("li", { text: String(note) })));
       }
     }
+    const doneBox = byId("lesson-field-task-done");
+    if (doneBox && state.fieldTaskLessonId !== String((lesson && lesson.lesson_id) || (lesson && lesson.id) || "")) {
+      doneBox.checked = false;
+      state.fieldTaskLessonId = String((lesson && lesson.lesson_id) || (lesson && lesson.id) || "");
+    }
+
+    const localNote = byId("lesson-local-note");
+    const localText = String((lesson && lesson.local_note) || "");
+    if (localNote) {
+      localNote.textContent = localText;
+      localNote.hidden = !localText;
+    }
+
+    const workedBox = byId("lesson-worked-example-box");
+    const worked = lesson && lesson.worked_example && typeof lesson.worked_example === "object" ? lesson.worked_example : null;
+    if (workedBox) workedBox.hidden = !worked;
+    if (worked) {
+      setText("lesson-worked-title", String(worked.title || "Worked example"));
+      setText("lesson-worked-prompt", String(worked.prompt || ""));
+      const thinking = byId("lesson-worked-thinking");
+      if (thinking) {
+        clearNode(thinking);
+        (Array.isArray(worked.thinking) ? worked.thinking : []).forEach((step) => thinking.appendChild(make("li", { text: String(step) })));
+      }
+      const workedAnswer = byId("lesson-worked-answer");
+      if (workedAnswer) {
+        workedAnswer.textContent = String(worked.answer || "");
+        workedAnswer.hidden = !String(worked.answer || "").trim();
+      }
+      const takeaway = byId("lesson-worked-takeaway");
+      if (takeaway) {
+        takeaway.textContent = worked.takeaway ? "Takeaway: " + String(worked.takeaway) : "";
+        takeaway.hidden = !String(worked.takeaway || "").trim();
+      }
+    }
+
+    const glossaryBox = byId("lesson-glossary-box");
+    const glossary = Array.isArray(lesson && lesson.glossary) ? lesson.glossary : [];
+    if (glossaryBox) glossaryBox.hidden = !glossary.length;
+    const glossaryList = byId("lesson-glossary");
+    if (glossaryList) {
+      clearNode(glossaryList);
+      glossary.forEach((entry) => {
+        if (!entry || typeof entry !== "object") return;
+        glossaryList.appendChild(make("dt", { text: String(entry.term || "") }));
+        glossaryList.appendChild(make("dd", { text: String(entry.definition || "") }));
+      });
+    }
+
     const sourcesBox = byId("lesson-sources-box");
     const sources = Array.isArray(lesson && lesson.sources) ? lesson.sources : [];
     if (sourcesBox) sourcesBox.hidden = !sources.length;
@@ -708,9 +862,39 @@
         if (typeof source === "string") {
           sourcesList.appendChild(make("li", { text: source }));
         } else if (source && typeof source === "object") {
+          const card = make("li", { className: "source-card" });
           const title = String(source.title || source.name || "Source");
           const detail = String(source.detail || "");
-          sourcesList.appendChild(make("li", {}, [make("strong", { text: title }), detail ? make("span", { text: " — " + detail }) : null]));
+          card.appendChild(make("strong", { text: title }));
+          if (detail) card.appendChild(make("p", { className: "source-detail", text: detail }));
+          const meta = [
+            source.publisher ? String(source.publisher) : "",
+            source.section ? String(source.section) : "",
+            source.edition ? String(source.edition) : ""
+          ].filter(Boolean);
+          if (meta.length) card.appendChild(make("p", { className: "muted small", text: meta.join(" · ") }));
+          const url = safeSourceUrl(source.url);
+          if (url) {
+            card.appendChild(
+              make("a", {
+                className: "source-link",
+                href: url,
+                target: "_blank",
+                rel: "noopener noreferrer",
+                "aria-label": "Open official source: " + title,
+                text: "Open official source"
+              })
+            );
+          }
+          if (source.license) card.appendChild(make("p", { className: "muted small", text: "Licence: " + String(source.license) }));
+          const dates = [
+            source.checked_at ? "Checked " + String(source.checked_at) : "",
+            source.review_at ? "Review due " + String(source.review_at) : ""
+          ].filter(Boolean).join(" · ");
+          if (dates) card.appendChild(make("p", { className: "muted small", text: dates }));
+          if (source.attribution) card.appendChild(make("p", { className: "muted small", text: "Credit: " + String(source.attribution) }));
+          if (source.local_note) card.appendChild(make("p", { className: "muted small", text: String(source.local_note) }));
+          sourcesList.appendChild(card);
         }
       });
     }
@@ -718,6 +902,7 @@
 
   const renderLesson = () => {
     const lesson = state.lesson;
+    stopLessonReadAloud("");
     if (!lesson) {
       showLessonEmpty();
       return;
@@ -733,7 +918,18 @@
     const domainInfo = domainsFrom(state.onboarding || (state.learning && state.learning.domains)).find((item) => String(item.id || item) === String(lesson.domain));
     setText("lesson-domain", (domainInfo && (domainInfo.name || domainInfo.id)) || String(lesson.domain || "Topic").replace(/_/g, " "));
     const source = String(lesson.source_kind || "");
-    setText("lesson-source", source.includes("offline") ? "Offline lesson bank" : source.includes("ai") ? "Local AI lesson" : "Interactive lesson");
+    setText(
+      "lesson-source",
+      source.includes("quick-start")
+        ? "5-minute start mission"
+        : source.includes("offline")
+          ? "Offline lesson bank"
+          : source.includes("ai")
+            ? "Local AI lesson"
+            : "Interactive lesson"
+    );
+    const readBtn = byId("lesson-read-btn");
+    if (readBtn) readBtn.hidden = false;
     setText("lesson-minutes", lesson.estimated_minutes ? lesson.estimated_minutes + " min" : "");
     setText("lesson-level", "Level " + (lesson.level || 1));
     const templateName = String(lesson.game_title || lesson.game_template || lesson.template || "").replace(/-/g, " ");
@@ -784,7 +980,24 @@
     else text += ".";
     if (level) text += " Level " + level + ".";
     if (progress.streak_days) text += " Streak: " + progress.streak_days + " day(s).";
+    if (last.mastery_label) text += " Mastery: " + String(last.mastery_label) + ".";
+    if (last.mastery_state === "mastered") text += " You reached Mastered.";
+    else if (last.mastery_state === "practiced") text += " Come back after a day for a delayed review to reach Mastered.";
     setText("lesson-final-text", text);
+  };
+
+  const CHOICE_STEP_TYPES = [
+    "multiple_choice",
+    "scenario_choice",
+    "true_false",
+    "branching_scenario",
+    "spot_mistake",
+    "manual_lookup"
+  ];
+  const STEP_TYPE_HINTS = {
+    spot_mistake: "Find the choice that breaks the safe habit.",
+    branching_scenario: "Pick the safest next branch.",
+    manual_lookup: "Use the source cards and the field task to find the safe step."
   };
 
   const renderChoiceInput = (checkpoint) => {
@@ -1054,8 +1267,11 @@
     const input = byId("lesson-input");
     if (input) clearNode(input);
     const type = String(checkpoint.type || "multiple_choice");
-    if (["multiple_choice", "scenario_choice", "true_false"].includes(type)) {
+    if (CHOICE_STEP_TYPES.includes(type)) {
       renderChoiceInput(checkpoint);
+      if (input && STEP_TYPE_HINTS[type]) {
+        input.appendChild(make("p", { className: "game-help", text: STEP_TYPE_HINTS[type] }));
+      }
     } else if (type === "order") {
       const options = Array.isArray(checkpoint.options) ? checkpoint.options.map(String) : [];
       state.orderCurrent = options.slice();
@@ -1143,7 +1359,7 @@
 
   const readResponse = (checkpoint) => {
     const type = String(checkpoint.type || "multiple_choice");
-    if (["multiple_choice", "scenario_choice", "true_false"].includes(type)) {
+    if (CHOICE_STEP_TYPES.includes(type)) {
       const selected = document.querySelector("#lesson-input input[name=lesson-choice]:checked");
       return selected ? selected.value : "";
     }
@@ -1180,6 +1396,31 @@
     feedback.appendChild(make("strong", { text: title + (result.xp_awarded ? " · +" + result.xp_awarded + " XP" : "") }));
     if (result.feedback) feedback.appendChild(make("p", { text: String(result.feedback) }));
     if (result.explanation) feedback.appendChild(make("p", { text: String(result.explanation) }));
+    if (result.model_answer) {
+      feedback.appendChild(
+        make("div", { className: "model-answer-box" }, [
+          make("strong", { text: "One strong answer" }),
+          make("p", { text: String(result.model_answer) }),
+          make("p", { className: "muted small", text: "Your own clear words are fine too. Compare the main idea, a safe check and a stop rule." })
+        ])
+      );
+    }
+    const rescue = result.rescue && typeof result.rescue === "object" ? result.rescue : null;
+    const rescueWorked = rescue && rescue.worked_example && typeof rescue.worked_example === "object" ? rescue.worked_example : null;
+    if (rescueWorked) {
+      const box = make("div", { className: "rescue-box" });
+      box.appendChild(make("strong", { text: String(rescue.title || "Try the worked example") }));
+      if (rescueWorked.title) box.appendChild(make("h3", { text: String(rescueWorked.title) }));
+      if (rescueWorked.prompt) box.appendChild(make("p", { text: String(rescueWorked.prompt) }));
+      const thinking = Array.isArray(rescueWorked.thinking) ? rescueWorked.thinking : [];
+      if (thinking.length) {
+        box.appendChild(make("h4", { text: "Think it through" }));
+        box.appendChild(make("ol", { className: "check-list" }, thinking.map((item) => make("li", { text: String(item) }))));
+      }
+      if (rescueWorked.answer) box.appendChild(make("p", { className: "worked-answer", text: String(rescueWorked.answer) }));
+      if (rescueWorked.takeaway) box.appendChild(make("p", { className: "muted small", text: "Takeaway: " + String(rescueWorked.takeaway) }));
+      feedback.appendChild(box);
+    }
     if (!result.correct && result.hint) {
       const hint = byId("lesson-hint");
       if (hint) {
@@ -1246,10 +1487,17 @@
       }
       if (result.correct) {
         showFeedback(result);
-        if (result.completed || state.stepIndex >= checkpoints.length - 1) {
+        const finished = result.completed || state.stepIndex >= checkpoints.length - 1;
+        if (finished) {
           state.lessonComplete = true;
-          state.advanceReady = null;
-          renderLesson();
+          if (result.completed && result.model_answer) {
+            // Keep the final teach-back model answer visible until the learner continues.
+            state.advanceReady = checkpoints.length;
+            if (submit) submit.textContent = "See mission complete";
+          } else {
+            state.advanceReady = null;
+            renderLesson();
+          }
         } else {
           const next = Number.isInteger(result.next_step) ? result.next_step : state.stepIndex + 1;
           state.advanceReady = next;
@@ -1261,7 +1509,13 @@
     } catch (error) {
       setError("lesson-error", friendlyApiError(error, "The answer could not be checked."));
     } finally {
-      setBusy(submit, false, "Checking…", state.advanceReady !== null ? "Next checkpoint" : "Submit answer");
+      const doneLabel =
+        state.lessonComplete && state.advanceReady !== null
+          ? "See mission complete"
+          : state.advanceReady !== null
+            ? "Next checkpoint"
+            : "Submit answer";
+      setBusy(submit, false, "Checking…", doneLabel);
     }
   };
 
@@ -1364,6 +1618,76 @@
       if (hint && checkpoint) {
         hint.textContent = checkpoint.hint || "Read the prompt again and choose the safest small step.";
         hint.hidden = false;
+      }
+    });
+    const readBtn = byId("lesson-read-btn");
+    if (readBtn) readBtn.addEventListener("click", async () => {
+      const setReading = (active) => {
+        readBtn.textContent = active ? "Stop reading" : "Read aloud";
+        readBtn.setAttribute("aria-pressed", active ? "true" : "false");
+      };
+      if (state.lessonReading || state.lessonReadBusy) {
+        stopLessonReadAloud("Reading stopped.");
+        return;
+      }
+      const lesson = state.lesson;
+      if (!lesson) return;
+      const checkpoints = checkpointsFor(lesson);
+      const showingFinal = state.lessonComplete && state.advanceReady === null;
+      const checkpoint = showingFinal ? null : checkpoints[state.stepIndex];
+      const parts = [String(lesson.title || "Learning mission"), String(lesson.hook || "")];
+      if (checkpoint) {
+        parts.push(String(checkpoint.prompt || ""));
+        const options = Array.isArray(checkpoint.options) ? checkpoint.options : [];
+        if (options.length) parts.push("Choices: " + options.map(String).join("; "));
+      } else {
+        const finalText = byId("lesson-final-text");
+        if (finalText) parts.push(String(finalText.textContent || ""));
+      }
+      const text = parts.filter(Boolean).join(". ").slice(0, 3000);
+      if (!text) return;
+      if (typeof requestFieldSpeech !== "function") {
+        setText("lesson-read-status", "Local speech is not available. The lesson text is shown above.");
+        return;
+      }
+      const token = Number(state.lessonReadToken || 0) + 1;
+      state.lessonReadToken = token;
+      state.lessonReadBusy = true;
+      setReading(true);
+      let callbackFired = false;
+      const onFinished = (reason) => {
+        if (token !== Number(state.lessonReadToken || 0)) return;
+        callbackFired = true;
+        state.lessonReading = false;
+        state.lessonReadBusy = false;
+        setReading(false);
+        if (reason === "ended") setText("lesson-read-status", "Finished reading.");
+        else if (reason === "error") setText("lesson-read-status", "The local audio could not play. The lesson text is shown above.");
+        else setText("lesson-read-status", "");
+      };
+      setText("lesson-read-status", "Preparing local speech…");
+      try {
+        const data = await requestFieldSpeech({ text }, true, onFinished);
+        if (token !== Number(state.lessonReadToken || 0) || callbackFired) return;
+        if (data && data.ok && data.available && (data.audio_base64 || (Array.isArray(data.segments) && data.segments.length))) {
+          state.lessonReading = true;
+          state.lessonReadBusy = false;
+          setText("lesson-read-status", "Playing with local speech.");
+        } else {
+          state.lessonReading = false;
+          state.lessonReadBusy = false;
+          setReading(false);
+          setText(
+            "lesson-read-status",
+            String((data && (data.detail || data.reason)) || "Local speech is not available. The lesson text is shown above.")
+          );
+        }
+      } catch (error) {
+        if (token !== Number(state.lessonReadToken || 0)) return;
+        state.lessonReading = false;
+        state.lessonReadBusy = false;
+        setReading(false);
+        setText("lesson-read-status", friendlyApiError(error, "Local speech could not be prepared."));
       }
     });
     const nextBtn = byId("lesson-next");

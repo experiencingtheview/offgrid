@@ -217,7 +217,8 @@ or an environment variable, never a normal argument. See
 [docs/RUNTIME_UPDATE.md](docs/RUNTIME_UPDATE.md),
 [docs/WHATS_NEW.md](docs/WHATS_NEW.md),
 [docs/COMMAND_BACKUP.md](docs/COMMAND_BACKUP.md),
-[docs/SAFETY_EVAL.md](docs/SAFETY_EVAL.md), and
+[docs/SAFETY_EVAL.md](docs/SAFETY_EVAL.md),
+[docs/MODEL_KITS.md](docs/MODEL_KITS.md), and
 [docs/REAL_DEVICE_PROOF.md](docs/REAL_DEVICE_PROOF.md) for the phone hub
 real-device checklist, and [docs/PHONE_FIELD_CHECKLIST.md](docs/PHONE_FIELD_CHECKLIST.md)
 for the real-phone Field page checklist. To measure task quality with a real
@@ -737,6 +738,7 @@ Anything on an OpenAI-compatible local endpoint works: llama.cpp, Ollama, LM Stu
 | `qwen2.5-coder:14b` | ~9 GB | 20 GB | noticeably better review and multi-file reasoning |
 | `Qwen3.6-35B-A3B` (Q4_K_M) | ~20.5 GB | 32 GB | 35B total with ~3B active (MoE), Apache-2.0; strong high-end option |
 | `Qwen3-Next-80B-A3B` (Q4_K_M) | ~48.4 GB | 64 GB min / 96 GB recommended | opt-in 80B total with ~3B active (MoE), Apache-2.0; needs a fast SSD and a high-RAM machine |
+| `muse-glimmer-1.5` (Ollama, **High-tier candidate only**) | ~19 GB | 24 GB GPU or 32 GB RAM | parked High kit / small-server-room candidate: 30B, text and images, up to 1M-token context, Apache-2.0; **not** for phone/Pi/small tiers and **not** promised in any kit until testing on the exact hardware at a fitting context with measured power passes; see [docs/MODEL_KITS.md](docs/MODEL_KITS.md) |
 
 To run the Mellum model directly instead of through the bundle:
 
@@ -747,6 +749,15 @@ llama-server -hf JetBrains/Mellum2.1-12B-A2.5B-Thinking-GGUF:Q4_K_M --port 8080 
 The full-bundle builder names these `0.5b`, `3b`, `7b`, `12b`, `14b`, `35b` and `80b`; `7b` remains its default. The browser first-run setup defaults to `0.5b` and offers `3b`. The `12b` option is JetBrains Mellum2.1 Thinking, an 8.1 GB MoE with 2.5B active parameters that is tuned for agentic coding: it explores a codebase, edits files and checks its own changes, and its ~10 GB working set fits a 16 GB laptop or a 12 GB GPU that cannot hold the 35B. The 35B model is a real, downloadable Qwen3.6 MoE model, not a renamed 7B: it needs a 32 GB machine and a fast disk, and it will be slower on CPU-only hardware. The **80B option is explicit opt-in**: it is not selected automatically, needs at least 64 GB RAM (96 GB recommended) and about 50 GB free, and is much slower when the machine has to page weights from disk.
 
 Coder-tuned models are strongly preferred: they follow tool schemas and JSON instructions much better than general chat models. On a CPU-only laptop expect roughly 5–12 tokens/second for the smaller models — a multi-step run takes a minute or two, not seconds. An 80B model can be far slower and disk-bound on a machine below its RAM recommendation.
+
+**Muse Glimmer 1.5 is a parked High-tier candidate, not a bundled download.** It is not one of the `0.5b`–`80b` bundle choices and setup never selects it. It is for the High kit / small-server-room tier only, not for the phone/Pi/Broke Boy tier; keep small tiers on small models. A local trial through OffGrid CLI or Studio can use an Ollama loopback endpoint:
+
+```console
+ollama run muse-glimmer-1.5
+offgrid models add Glimmer --url http://127.0.0.1:11434/v1 --model-id muse-glimmer-1.5
+```
+
+The Command Center cannot use an external Ollama endpoint yet. See [docs/MODEL_KITS.md](docs/MODEL_KITS.md) for the full specification, hardware gates, integration notes and exact sale test steps. Do not promise it in any kit for sale until it passes tests on the exact hardware being sold, at a context length that fits, with power draw measured in watts.
 
 ### Models larger than RAM
 

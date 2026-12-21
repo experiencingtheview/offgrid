@@ -251,6 +251,12 @@
               <div class="button-row wrap next-game-actions">
                 <button id="learn-practice-weak" type="button" class="button small secondary">Practice weak games</button>
               </div>
+              <section id="learn-quick-start" class="quick-start-box" aria-labelledby="learn-quick-start-heading">
+                <h3 id="learn-quick-start-heading">New here? Start with 5 minutes</h3>
+                <p class="muted small">No experience needed. Pick one short mission. You can change your path later.</p>
+                <div id="learn-quick-start-options" class="quick-start-options"></div>
+                <p id="learn-quick-start-note" class="muted small" role="status" aria-live="polite"></p>
+              </section>
               <div id="learn-plan-list" class="plan-list" aria-live="polite"></div>
 
               <details class="tool-section" id="learn-progress-panel">
@@ -389,11 +395,14 @@
                     <span id="lesson-game" class="chip"></span>
                     <span id="lesson-minutes" class="chip"></span>
                     <span id="lesson-level" class="chip"></span>
+                    <button id="lesson-read-btn" type="button" class="button small secondary" aria-pressed="false">Read aloud</button>
+                    <span id="lesson-read-status" class="muted small" role="status" aria-live="polite"></span>
                   </div>
                 </div>
                 <div class="progress-track" aria-hidden="true"><div id="lesson-progress" class="progress-fill"></div></div>
                 <p id="lesson-step-count" class="muted small"></p>
                 <p id="lesson-hook" class="lesson-hook"></p>
+                <p id="lesson-local-note" class="local-note small" hidden></p>
                 <details class="plain-details">
                   <summary>Read story</summary>
                   <p id="lesson-story" class="lesson-story"></p>
@@ -408,12 +417,26 @@
                     <ul id="lesson-safety" class="check-list warning-list"></ul>
                   </div>
                 </div>
+                <details id="lesson-worked-example-box" class="worked-example-box" hidden>
+                  <summary>Worked example</summary>
+                  <h3 id="lesson-worked-title">Worked example</h3>
+                  <p id="lesson-worked-prompt"></p>
+                  <h4>Think it through</h4>
+                  <ol id="lesson-worked-thinking" class="check-list"></ol>
+                  <p id="lesson-worked-answer" class="worked-answer"></p>
+                  <p id="lesson-worked-takeaway" class="muted small"></p>
+                </details>
+                <details id="lesson-glossary-box" class="glossary-box" hidden>
+                  <summary>Plain-word glossary</summary>
+                  <dl id="lesson-glossary" class="glossary-list"></dl>
+                </details>
                 <details id="lesson-field-task" class="field-task-box" hidden>
                   <summary>Practice in the real world</summary>
                   <h2 id="lesson-field-task-title">Field task</h2>
                   <p id="lesson-field-task-summary" class="muted"></p>
                   <h3>Steps</h3>
                   <ol id="lesson-field-task-steps" class="check-list"></ol>
+                  <label class="check-line field-task-done"><input id="lesson-field-task-done" type="checkbox"> I tried this safe step and noted what happened.</label>
                   <div id="lesson-field-task-tools-box" hidden>
                     <h3>Tools and materials</h3>
                     <ul id="lesson-field-task-tools" class="check-list"></ul>
@@ -424,8 +447,9 @@
                   </div>
                 </details>
                 <details id="lesson-sources-box" class="sources-box" hidden>
-                  <summary>Sources</summary>
-                  <ul id="lesson-sources" class="plain-list"></ul>
+                  <summary>Sources and further reading</summary>
+                  <p class="muted small">These offline source cards keep the publisher, edition, licence and check date. Links open official pages when you have a connection.</p>
+                  <ul id="lesson-sources" class="plain-list source-cards"></ul>
                 </details>
                 <div id="lesson-final" class="final-panel" hidden>
                   <h2 id="lesson-final-title">Mission complete</h2>
@@ -1548,6 +1572,22 @@
           </select>
           <label for="onboard-local-context">Your situation <span class="muted">(optional, private, local only)</span></label>
           <textarea id="onboard-local-context" rows="2" maxlength="1000" placeholder="example: small apartment, bike commute, solar battery, want to grow food"></textarea>
+          <div class="form-row">
+            <div>
+              <label for="onboard-region">Region or country <span class="muted">(optional)</span></label>
+              <input id="onboard-region" type="text" maxlength="80" autocomplete="country-name" placeholder="example: Kenya, Canada, UK">
+            </div>
+            <div>
+              <label for="onboard-units">Preferred units</label>
+              <select id="onboard-units">
+                <option value="metric">Metric</option>
+                <option value="imperial">Imperial</option>
+              </select>
+            </div>
+          </div>
+          <label for="onboard-emergency-number">Local emergency number <span class="muted">(optional, private, local only)</span></label>
+          <input id="onboard-emergency-number" type="text" maxlength="24" inputmode="tel" autocomplete="off" placeholder="example: 911, 112, 000">
+          <span class="muted small">OffGrid shows this as a reminder. It never calls or sends it anywhere.</span>
         </fieldset>
         <p id="onboarding-error" class="error" role="alert" hidden></p>
         <div class="button-row modal-actions">

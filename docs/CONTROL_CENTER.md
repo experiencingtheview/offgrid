@@ -99,10 +99,12 @@ first aid, navigation, radio, energy, repairs, and more. **Topics are not
 limited**: type any subject in **Add any topic** and it joins your path.
 
 On first start (and in the Learn settings) it asks what you want to learn,
-which topics matter most, whether the path should follow OffGrid's
-recommendation or your own order, your experience, session length, preferred
-style, local context such as your tools, land, or project, and an optional
-project. The priority engine then builds your mission path from your own data:
+including a friendly **I am not sure yet** goal, which topics matter most,
+whether the path should follow OffGrid's recommendation or your own order,
+your experience, session length, preferred style, local context such as your
+tools or land, an optional region, preferred units, an optional local
+emergency number, and an optional project. These fields stay local. The
+priority engine then builds your mission path from your own data:
 
 - your goals, local context, and project;
 - topic risk and essential-skills weight;
@@ -112,9 +114,29 @@ project. The priority engine then builds your mission path from your own data:
 - recent or in-progress topics;
 - your pinned or chosen order.
 
-Each topic in the path shows its score, mastery, and the reasons it is there.
-When you choose **User order**, your listed topics come first. Topics are never
-permanently hidden; reorder, add, or revisit any topic at any time.
+Each topic in the path shows its mastery state (**New**, **Practiced**,
+**Mastered**, or **Due for review**), mastery percent, practice chances, and
+the reasons it is there. When you choose **User order**, your listed topics
+come first. Topics are never permanently hidden; reorder, add, or revisit any
+topic at any time.
+
+**Zero-knowledge start.** The Learn page has a **New here? Start with 5
+minutes** box. Pick a goal such as staying ready at home, coding, growing food,
+or **I am not sure yet**. OffGrid starts a 5-minute beginner mission with a
+spot-the-mistake step, a manual-lookup step, a branching safe-choice scenario,
+a teach-back step, and a final challenge. No prior knowledge or model is
+needed; the same choice is available from `POST /api/learning/quick-start`.
+The first mission is always a short win, not a placement test.
+
+**Mastery that lasts.** Mastery is not granted after one lucky lesson. Each
+topic tracks practice chances toward a target of seven, and Mastery requires a
+delayed review pass at least 24 hours after the first completion, a mastery
+score of at least 0.5, and at most one missed attempt on that review. Until
+then the topic stays **Practiced** and mastery is capped below Mastered.
+After a topic is Mastered, its scheduled review date later changes the state
+to **Due for review**; a good review returns it to Mastered. A due review with
+more than one missed attempt returns the topic to **Practiced**, does not
+raise its mastery score, and schedules another review the next day.
 
 **Projects.** You can choose a practical project or a project template, such
 as fixing a generator or setting up rainwater. OffGrid maps the project to
@@ -122,18 +144,41 @@ useful topics, boosts those topics in your path, and shows the project steps
 and linked lessons. You can change or clear the project at any time. Projects
 are stored with your learning profile.
 
-**Field tasks and teach-back.** Each lesson has a practical field task or
-checklist with safety notes. Starter topics have curated tasks, and custom
-topics get a safe general task. The task includes steps, tools, safety points,
-and sources when available. Lessons can include a **teach-back** step where
-you explain the key idea in your own words. Teach-back is not graded by
-keyword; any reasonable answer is accepted and you get feedback and a rubric.
+**Field tasks, worked examples and teach-back.** Each lesson has a practical
+field task or checklist with safety notes and a self-check line. Starter
+topics have curated tasks, and custom topics get a safe general task. Lessons
+show a short **Worked example** before practice and a plain-word **Glossary**
+of key terms. Lessons can include a **teach-back** step where you explain the
+key idea in your own words. Teach-back is not graded by keyword; any
+reasonable answer is accepted, and you get feedback, a rubric and a short
+**One strong answer** model to compare with (your own clear words are fine).
+After a second wrong try, OffGrid reveals the explanation and a worked-example
+rescue so a learner can see the reasoning instead of guessing.
 
-**Spaced review and sources.** Weak answers and missed concepts return sooner
-in the review schedule, and strong answers return later. Each lesson can show
-short source notes. When you start a lesson, the Command Center can attach
-matching citations from your own imported manuals. Only allowed sources are
-kept; invented citations from the AI are dropped.
+**Source cards and licences.** Every starter topic maps to verified source
+cards with a publisher, section, edition, official URL, licence note,
+attribution, check date, review date and a local-rules caveat. The source
+registry is offline metadata only; OffGrid never fetches these pages at
+runtime. Source links open only `http` or `https` pages in a new tab. When you
+start a lesson, the Command Center can also attach matching citations from
+your own imported manuals. Only allowed sources are kept; invented citations
+from the AI are dropped. Custom topics get an honest OffGrid practice scaffold
+instead of a made-up citation. Licences differ by source (for example U.S.
+federal public-domain works, CC BY-NC-SA open books, NHS Open Government
+Licence and copyrighted association pages), so the card keeps the licence and
+attribution note for each item and OffGrid writes its own short summaries.
+
+**Read aloud and local context.** A **Read aloud** button sends the lesson
+title, current prompt and choices to OffGrid's local speech endpoint
+(`/api/field-mode/speech`) and plays the local audio when an offline speech
+engine is installed. It never uses a browser or cloud speech service and says
+so when local speech is not available. Lessons also show a short local-context
+note using your saved region, units and emergency number, with the reminder
+that local manuals, rules and emergency services come first.
+
+**Spaced review.** Weak answers and missed concepts return sooner in the
+review schedule, and strong answers return later. Reviews can be started or
+postponed by one day from the planner.
 
 **Topic progress and review planner.** A progress panel shows per-topic
 mastery, XP, weak spots, and next review. You can mark a weak spot fixed. The
@@ -155,16 +200,27 @@ using your profile, level, style, local context, and past mistakes. If the
 model is not running, the lesson request fails, or the AI output is invalid or
 unsafe, the game falls back to a built-in offline lesson bank and clearly
 labels the lesson as an offline fallback. The game still works with no model.
+Generated lessons must use only allowed sources, copy their citation details
+exactly, and include safety limits; unsafe output falls back to the verified
+offline lesson bank.
 
 Each lesson has a story, a hook, objectives, safety notes, interactive steps,
-a final challenge, and a reward. Step types include multiple choice, true or
-false, fill in the blank, put the steps in order, scenario choice, code,
-planning, reflection, and teach-back. You get hints, feedback, and
+a worked example, a glossary, a final challenge, and a reward. Step types
+include multiple choice, true or
+false, fill in the blank, put the steps in order, scenario choice, branching
+scenario, spot the mistake, manual lookup,
+code, planning, reflection, and teach-back. You get hints, feedback, and
 explanations. Wrong answers let you try again instead of ending the lesson.
 Completing lessons earns XP, levels, badges, mastery, streaks, and
-spaced-review dates. Progress is saved after every answer. You can export
-your learning data, reset progress while keeping your profile and custom
-topics, or delete all learning data after an explicit confirmation.
+spaced-review dates. Progress is saved after every answer.
+
+**Forgiving streaks and fair XP.** The streak gives one grace day: missing one
+calendar day does not reset the streak, and the grace refills after a longer
+break. Repeating the same topic on the same day still gives practice but
+reduces that repeat lesson's XP so easy repeats cannot farm the bar. Duplicate
+answers on a completed step always give zero XP. You can export your learning
+data, reset progress while keeping your profile and custom topics, or delete
+all learning data after an explicit confirmation.
 
 Lessons about high-risk subjects (electrical work, fire, mechanical pressure,
 first aid, foraging, water treatment) teach principles, safety, and decisions,
@@ -488,6 +544,16 @@ checks that the model answers. Nothing is downloaded or started automatically.
 The section also records the date and file name of the last successful
 Command Center backup and shows a reminder when there is no backup yet or the
 last one is more than seven days old.
+
+**High-tier planning candidate (not bundled).** Meta's Muse Glimmer 1.5 is a
+parked candidate for a High kit or small-server-room machine only. It is not
+in the embedded model catalog, never downloads or starts by itself, and must
+not be promised in any kit until it passes exact-hardware tests at a fitting
+context with power draw measured in watts. Small tiers stay on small models.
+The Command Center cannot route to an external Ollama server today; a trial
+uses OffGrid CLI/Studio named endpoints. See [MODEL_KITS.md](MODEL_KITS.md) for
+the specification, hardware gates, integration points and exact sale test
+steps.
 
 Model downloads can run as a background job with progress, a **Cancel
 download** button, and **Clean partial downloads** cleanup. Cancel takes effect
