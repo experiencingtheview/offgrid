@@ -245,7 +245,7 @@ offgrid guardian [status|setup|run|override|thresholds|on|off]  freeze and leak 
 offgrid power [add|list|log|status|service|config|autostart|manual-stop]  generator hours, fuel trend, safe autostart
 offgrid voice [status|enable|disable|listen|command|say]  local wake word and five offline voice commands
 offgrid convoy [create|invite|join|status|share|send|inbox|revoke|leave]  paired rigs share alerts and location
-offgrid parts [add|list|show|search|remove|export|export-all|import]  salvaged parts library with safety flags
+offgrid parts [add|list|show|search|remove|export|export-all|import|recycling]  salvaged parts library with safety flags and recycling guidance
 offgrid repair [start|answer|show|list|close]    guided offline repair with safety stops and manual citations
 ```
 

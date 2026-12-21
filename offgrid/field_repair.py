@@ -29,6 +29,14 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from .field_log import FieldLogError, record as log_record
+from .field_recycling import (
+    RULESET_ID,
+    detect_hazard_ids,
+    format_options,
+    recycling_guidance,
+    repair_options,
+    source_records,
+)
 from .manuals import ManualError, Manuals
 from .path_safety import is_link_like
 from .private_state import (
@@ -1036,7 +1044,39 @@ def build_plan(
     base["tree"] = tree_name
     base["photo"] = dict(photo) if photo else None
     base["photo_note"] = _photo_note(photo or {})
+    if base.get("stop"):
+        _attach_scavenging(
+            base,
+            kind="stop",
+            item=item,
+            text=f"{item} {leaf.get('reason', '')}",
+        )
+    else:
+        _attach_scavenging(
+            base,
+            kind=tree_name,
+            item=item,
+            text=f"{item} {leaf.get('title', '')} {leaf.get('summary', '')} {leaf.get('manual_terms', '')}",
+        )
     return base
+
+
+def _attach_scavenging(
+    card: Dict[str, Any], *, kind: str, item: str, text: str
+) -> Dict[str, Any]:
+    """Add reuse, salvage, recycle and buy-new branches plus provenance."""
+    hazard_ids = detect_hazard_ids(text)
+    item_text = _clean(item, 160)
+    guidance = recycling_guidance(hazard_ids, item=item_text)
+    options = repair_options(kind, hazard_ids=hazard_ids, item=item_text)
+    card["scavenging_options"] = options
+    card["recycling"] = guidance
+    card["provenance"] = {
+        "ruleset": RULESET_ID,
+        "hazard_ids": hazard_ids,
+        "sources": source_records(source_id["id"] for source_id in guidance["sources"]),
+    }
+    return card
 
 
 def _stop_card(card: Mapping[str, Any]) -> Dict[str, Any]:
@@ -1055,7 +1095,7 @@ def _stop_card(card: Mapping[str, Any]) -> Dict[str, Any]:
 
 
 def _outside_scope(item: str, symptom: str) -> Dict[str, Any]:
-    return {
+    card = {
         "stop": False,
         "outside_scope": True,
         "title": "Outside my safe repair scope",
@@ -1079,6 +1119,13 @@ def _outside_scope(item: str, symptom: str) -> Dict[str, Any]:
         "item": _clean(item, 160),
         "symptom": _clean(symptom, 200),
     }
+    _attach_scavenging(
+        card,
+        kind="unknown",
+        item=item,
+        text=f"{item} {symptom}",
+    )
+    return card
 
 
 # ---------------------------------------------------------------------------
@@ -1235,6 +1282,12 @@ def start(
         if stop is not None:
             card = _stop_card(stop)
             card.update({"item": clean_item, "tree": tree_name})
+            _attach_scavenging(
+                card,
+                kind="stop",
+                item=clean_item,
+                text=f"{combined} {stop.get('reason', '')}",
+            )
             session.update({"status": "stopped", "result": card})
             result = {"ok": True, "session_id": session["id"], "status": "stop", **card}
             _log(root, "alert", f"Repair stopped for safety: {clean_item}", card["reason"])
@@ -1400,6 +1453,7 @@ def format_result(result: Mapping[str, Any]) -> str:
                 lines.append(f"  - {item}")
             lines.append("")
         lines.append("No repair steps are given because this repair is not safe to do yourself.")
+        _append_scavenging(lines, result)
         return "\n".join(lines).rstrip() + "\n"
     if result.get("outside_scope"):
         lines.append("OUTSIDE MY SAFE REPAIR SCOPE")
@@ -1407,6 +1461,7 @@ def format_result(result: Mapping[str, Any]) -> str:
         lines.append(str(result.get("reason") or ""))
         for item in result.get("help") or []:
             lines.append(f"  - {item}")
+        _append_scavenging(lines, result)
         return "\n".join(lines).rstrip() + "\n"
     if result.get("status") == "question" or result.get("question"):
         if result.get("session_id"):
@@ -1460,11 +1515,51 @@ def format_result(result: Mapping[str, Any]) -> str:
                 lines.append(f"    \"{cite['snippet']}\"")
     else:
         lines.append("From your saved manuals: " + str(result.get("citation_note") or NO_MANUAL_NOTE))
+    _append_scavenging(lines, result)
     lines.append("")
     lines.append(
         "This is a simple first plan, not a full service manual. Use your product manual for exact torque, parts, and procedures."
     )
     return "\n".join(lines).rstrip() + "\n"
+
+
+def _append_scavenging(lines: List[str], result: Mapping[str, Any]) -> None:
+    """Append scavenging options, recycling guidance and provenance."""
+    options = list(result.get("scavenging_options") or [])
+    if options:
+        lines.append("")
+        lines.extend(format_options(options))
+    guidance = result.get("recycling")
+    if isinstance(guidance, Mapping):
+        lines.append("")
+        lines.append("Recycling guidance:")
+        local = guidance.get("local_rules")
+        if isinstance(local, Mapping) and local.get("note"):
+            lines.append(f"  Local rules: {local['note']}")
+            for question in local.get("questions") or []:
+                lines.append(f"    Ask: {question}")
+        for label, key in (
+            ("Sorting", "sorting"),
+            ("Decontamination", "decontamination"),
+            ("When disposal is the correct answer", "disposal_is_correct"),
+        ):
+            rows = list(guidance.get(key) or [])
+            if rows:
+                lines.append(f"  {label}:")
+                for row in rows:
+                    lines.append(f"    - {row}")
+    provenance = result.get("provenance")
+    if isinstance(provenance, Mapping):
+        hazard_ids = list(provenance.get("hazard_ids") or [])
+        if hazard_ids:
+            lines.append("  Hazard topics found: " + ", ".join(str(x) for x in hazard_ids))
+        lines.append(f"  Hazard ruleset: {provenance.get('ruleset', '')}")
+        for source in provenance.get("sources") or []:
+            if isinstance(source, Mapping):
+                lines.append(
+                    f"  Hazard source: {source.get('publisher')}, {source.get('title')} "
+                    f"({source.get('url')})"
+                )
 
 
 # ---------------------------------------------------------------------------

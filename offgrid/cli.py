@@ -64,7 +64,7 @@ OffGrid - a free, offline, multi-agent coding team on your own machine.
   offgrid power [add|list|log|status|service|config|autostart|manual-stop]  generator run hours, fuel trend and safe autostart
   offgrid voice [status|enable|disable|listen|command|say]  offline voice control with a local wake word and five commands
   offgrid convoy [create|invite|join|status|share|send|inbox|revoke|leave]  share alerts and location with paired rigs over Meshtastic
-  offgrid parts [add|list|show|search|remove|export|export-all|import]  scavenger's parts library with photos and safety flags
+  offgrid parts [add|list|show|search|remove|export|export-all|import|recycling]  scavenger's parts library with photos, safety flags and recycling guidance
   offgrid repair [start|answer|show|list|close]     guided offline repair from a description or photo, with manual citations
   offgrid whats-new [--version V] [--limit N]               show recent changes from the local changelog
   offgrid safety-eval [--json] [--endpoint URL]     safety and hidden-instruction checks
@@ -1937,7 +1937,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_common(convoy)
 
     parts = subparsers.add_parser(
-        "parts", help="catalog salvaged parts with photos, specs, uses and safety flags"
+        "parts", help="catalog salvaged parts with photos, specs, uses, safety flags and recycling guidance"
     )
     _field_parts.add_arguments(parts)
     add_common(parts)

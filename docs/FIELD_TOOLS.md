@@ -262,15 +262,31 @@ offgrid parts export 1a2b3c4d --out share/cap.json
 offgrid parts export-all --out share/parts.json
 offgrid parts import share/cap.json
 offgrid parts remove 1a2b3c4d --yes
+offgrid parts recycling 1a2b3c4d
+offgrid parts recycling
 ```
 
-- **Hazardous salvage is flagged first** in plain words with handling lines.
-  Built-in rules cover lithium batteries, capacitors and mains appliances, CRT
-  screens, fuel and gas containers, compressed gas, asbestos, lead paint,
-  mercury, smoke detectors, sharps, mold or contamination, mains voltage and
-  unknown liquids or chemicals. You can add your own flag with `--hazard`.
-- An item that matches no rule is not silently green: it shows "Not assessed.
-  Check it over before you trust it."
+- **Hazardous salvage is flagged first** in plain words. Every flag carries
+  the same complete safe path (schema v2): what the hazard is, how to spot it,
+  protective equipment, what to do, cleaning, testing, storage, a do-not-use
+  line, proper disposal, recycling sorting and the official sources. Built-in
+  rules cover lithium batteries, capacitors and mains appliances, refrigerant
+  systems, CRT screens, e-waste, fuel and gas containers, compressed gas,
+  asbestos, lead paint, mercury, smoke detectors, sharps, mold or
+  contamination, mains voltage and unknown liquids or chemicals. You can add
+  your own flag with `--hazard`; it gets the same full safe path.
+- An item that matches no rule is not silently green: it shows a full
+  "Not assessed. Check it over before you trust it." caution with recognize,
+  gear, cleaning, testing, storage, do-not-use and disposal lines.
+- **Sources and provenance**: hazard claims name an official publisher (EPA,
+  OSHA, CDC/NIOSH, NRC, CPSC) with title and URL. Entries store
+  `hazard_schema`, `ruleset`, `hazard_sources` and `recycling` guidance;
+  exports carry the same provenance and imports check hazards again locally.
+  No numeric thresholds or local rules are invented.
+- **Recycling guidance** (`offgrid parts recycling [ID]`): sorting, safe
+  decontamination, when disposal is the correct answer, and questions to ask
+  your local solid waste agency or household hazardous waste site. OffGrid
+  does not know your local rules and says so.
 - **Photos** are copied into `.offgrid/field/parts/photos/`. They are never
   uploaded. Export puts metadata into the exact `--out` file you name; add
   `--with-photos` to include photo data.
@@ -301,6 +317,14 @@ offgrid repair close SESSION_ID
   airbags, sealed refrigerant, structural or height work, medical devices,
   mold, asbestos or lead, water near electrical parts, and compressed gas
   return a STOP card with no steps, tools or parts.
+- **Scavenging and recycling options**: every plan, stop card and
+  outside-scope card lists four branches: reuse the repaired item, salvage
+  usable parts, recycle or dispose properly, and buy a replacement. Each
+  branch has a safety line, safe procedure, get-help lines and sources.
+  On a stop card the reuse and salvage branches say not to reuse or salvage.
+  The recycle branch carries sorting, decontamination, local-rule questions
+  and the disposal-is-correct guidance. Results record provenance: the
+  ruleset, detected hazard topics and official source URLs.
 - **Manual citations**: the plan searches your imported Library manuals and
   shows the real manual title with page or line and a short quote. If no saved
   manual matches, it says so and tells you to follow your product manual.
@@ -314,7 +338,7 @@ The focused tests run with:
 python3 -m unittest tests.test_field_health tests.test_field_digest \
   tests.test_field_guardian tests.test_field_safe_update tests.test_field_power \
   tests.test_field_voice tests.test_field_convoy tests.test_field_parts \
-  tests.test_field_repair tests.test_field_cli
+  tests.test_field_repair tests.test_field_cli tests.test_field_recycling
 ```
 
 All sensor, valve, generator, convoy and voice behavior in these tests uses
