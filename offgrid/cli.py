@@ -57,6 +57,15 @@ OffGrid - a free, offline, multi-agent coding team on your own machine.
   offgrid field-pack [build|verify|describe|list|install|update|sign|keygen|rollback]  build, sign, update, roll back or install a USB field pack
   offgrid command-backup [create|inspect|preview|restore|drill|cleanup-drills]  encrypted Command Center backup, restore, restore drill and drill cleanup
   offgrid runtime [status|check|rollback|install|download|combined]  inspect, download, check, replace, combine or roll back a private runtime
+  offgrid update [check|apply|rollback] PACK        one safe update: check, verify signature, install, and roll back on failure
+  offgrid health [check|record-tests]               one honest 0-100 health score with the top three fixes
+  offgrid digest [show|review|record]               what OffGrid did while you were gone, with a reviewable record
+  offgrid guardian [status|setup|run|override|thresholds|on|off]  freeze and water leak alerts with optional valve shutoff
+  offgrid power [add|list|log|status|service|config|autostart|manual-stop]  generator run hours, fuel trend and safe autostart
+  offgrid voice [status|enable|disable|listen|command|say]  offline voice control with a local wake word and five commands
+  offgrid convoy [create|invite|join|status|share|send|inbox|revoke|leave]  share alerts and location with paired rigs over Meshtastic
+  offgrid parts [add|list|show|search|remove|export|export-all|import]  scavenger's parts library with photos and safety flags
+  offgrid repair [start|answer|show|list|close]     guided offline repair from a description or photo, with manual citations
   offgrid whats-new [--version V] [--limit N]               show recent changes from the local changelog
   offgrid safety-eval [--json] [--endpoint URL]     safety and hidden-instruction checks
   offgrid memory [list|search|insights|add|forget|review|reject|forgive|rejected] what it remembers
@@ -1874,6 +1883,70 @@ def build_parser() -> argparse.ArgumentParser:
     )
     improve.add_argument("--json", action="store_true", help="machine-readable output")
     add_common(improve)
+
+    # Round-two field follow-ups (items 1-9).  Each module owns its arguments
+    # and output so the features stay in separate files.
+    from . import field_convoy as _field_convoy
+    from . import field_digest as _field_digest
+    from . import field_guardian as _field_guardian
+    from . import field_health as _field_health
+    from . import field_parts as _field_parts
+    from . import field_power as _field_power
+    from . import field_repair as _field_repair
+    from . import field_voice as _field_voice
+    from . import safe_update as _safe_update
+
+    update = subparsers.add_parser(
+        "update", help="check, verify, apply or roll back a signed update pack"
+    )
+    _safe_update.add_arguments(update)
+
+    health = subparsers.add_parser(
+        "health", help="one honest 0-100 health score and the top three fixes"
+    )
+    _field_health.add_arguments(health)
+    add_common(health)
+
+    digest = subparsers.add_parser(
+        "digest", help="what OffGrid did while you were gone, with a reviewable record"
+    )
+    _field_digest.add_arguments(digest)
+    add_common(digest)
+
+    guardian = subparsers.add_parser(
+        "guardian", help="freeze and water leak alerts with optional valve shutoff"
+    )
+    _field_guardian.add_arguments(guardian)
+    add_common(guardian)
+
+    power = subparsers.add_parser(
+        "power", help="generator run hours, fuel trend, service reminders and safe autostart"
+    )
+    _field_power.add_arguments(power)
+
+    voice = subparsers.add_parser(
+        "voice", help="offline voice control with a local wake word and five commands"
+    )
+    _field_voice.add_arguments(voice)
+    add_common(voice)
+
+    convoy = subparsers.add_parser(
+        "convoy", help="share alerts and location with paired rigs over Meshtastic"
+    )
+    _field_convoy.add_arguments(convoy)
+    add_common(convoy)
+
+    parts = subparsers.add_parser(
+        "parts", help="catalog salvaged parts with photos, specs, uses and safety flags"
+    )
+    _field_parts.add_arguments(parts)
+    add_common(parts)
+
+    repair = subparsers.add_parser(
+        "repair", help="guided offline repair with safety stops and saved manual citations"
+    )
+    _field_repair.add_arguments(repair)
+    add_common(repair)
 
     return parser
 
@@ -8682,6 +8755,60 @@ def cmd_safety_eval(args: argparse.Namespace) -> int:
     return safety_suite.main(argv)
 
 
+def cmd_update(args: argparse.Namespace) -> int:
+    from . import safe_update
+
+    return safe_update.handle_cli(args)
+
+
+def cmd_health(args: argparse.Namespace) -> int:
+    from . import field_health
+
+    return field_health.handle_cli(args)
+
+
+def cmd_digest(args: argparse.Namespace) -> int:
+    from . import field_digest
+
+    return field_digest.handle_cli(args)
+
+
+def cmd_guardian(args: argparse.Namespace) -> int:
+    from . import field_guardian
+
+    return field_guardian.handle_cli(args)
+
+
+def cmd_power(args: argparse.Namespace) -> int:
+    from . import field_power
+
+    return field_power.handle_cli(args)
+
+
+def cmd_voice(args: argparse.Namespace) -> int:
+    from . import field_voice
+
+    return field_voice.handle_cli(args)
+
+
+def cmd_convoy(args: argparse.Namespace) -> int:
+    from . import field_convoy
+
+    return field_convoy.handle_cli(args)
+
+
+def cmd_parts(args: argparse.Namespace) -> int:
+    from . import field_parts
+
+    return field_parts.handle_cli(args)
+
+
+def cmd_repair(args: argparse.Namespace) -> int:
+    from . import field_repair
+
+    return field_repair.handle_cli(args)
+
+
 COMMANDS = {
     "run": cmd_run,
     "chat": cmd_chat,
@@ -8704,6 +8831,15 @@ COMMANDS = {
     "field-pack": cmd_field_pack,
     "command-backup": cmd_command_backup,
     "runtime": cmd_runtime,
+    "update": cmd_update,
+    "health": cmd_health,
+    "digest": cmd_digest,
+    "guardian": cmd_guardian,
+    "power": cmd_power,
+    "voice": cmd_voice,
+    "convoy": cmd_convoy,
+    "parts": cmd_parts,
+    "repair": cmd_repair,
     "whats-new": cmd_whats_new,
     "safety-eval": cmd_safety_eval,
     "config": cmd_config,
