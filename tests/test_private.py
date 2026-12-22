@@ -141,7 +141,7 @@ class WindowsPrivateAclTests(unittest.TestCase):
             ensure_private_dir(child)
             self.assertIs(windows_acl_owner_only(child), True)
             child_file = child / "undo.json"
-            child_file.write_text("{}", encoding="utf-8")
+            write_private_text(child_file, "{}\n")
             self.assertIs(windows_acl_owner_only(child_file), True)
 
     def test_existing_loose_state_directory_is_detected_and_hardened(self):
