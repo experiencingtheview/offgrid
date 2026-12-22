@@ -2027,8 +2027,8 @@ def build_parser() -> argparse.ArgumentParser:
     power_plan.add_argument("--battery-wh", type=float, default=None, help="battery capacity in watt-hours (you enter)")
     power_plan.add_argument("--battery-ah", type=float, default=None, help="battery capacity in amp-hours (you enter)")
     power_plan.add_argument("--battery-v", type=float, default=None, help="battery voltage (you enter)")
-    power_plan.add_argument("--dod", type=float, default=None, help="depth of discharge percent (default is a labelled 50%)")
-    power_plan.add_argument("--loss", type=float, default=None, help="system loss percent (default is a labelled 15%)")
+    power_plan.add_argument("--dod", type=float, default=None, help="depth of discharge percent (default is a labelled 50%%)")
+    power_plan.add_argument("--loss", type=float, default=None, help="system loss percent (default is a labelled 15%%)")
     power_plan.add_argument(
         "--load",
         action="append",

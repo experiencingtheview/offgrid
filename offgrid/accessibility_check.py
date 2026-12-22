@@ -41,6 +41,7 @@ def audit_accessibility(root: Any = ".") -> Dict[str, Any]:
     shell_js = _read(hub / "js" / "render" / "shell.js")
     alerts_js = _read(hub / "js" / "model" / "alerts.js")
 
+    polite_live_regions = index.count('aria-live="polite"')
     checks = [
         {
             "id": "skip_link",
@@ -51,8 +52,8 @@ def audit_accessibility(root: Any = ".") -> Dict[str, Any]:
         {
             "id": "live_regions",
             "label": "Live status regions",
-            "ok": index.count('aria-live="polite"') >= 3,
-            "detail": f"{index.count('aria-live=\"polite\"')} polite live regions announce status changes.",
+            "ok": polite_live_regions >= 3,
+            "detail": f"{polite_live_regions} polite live regions announce status changes.",
         },
         {
             "id": "accessible_names",

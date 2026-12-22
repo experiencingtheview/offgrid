@@ -212,7 +212,13 @@ def run_diagnostics(
     if str(output or "").strip():
         command += ["--out", str(Path(output).expanduser())]
     try:
-        completed = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+        completed = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=timeout,
+        )
     except (OSError, subprocess.SubprocessError) as exc:
         raise DoctorBagError(f"Could not run the Doctor's Bag helper: {exc}") from None
     try:

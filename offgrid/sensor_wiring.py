@@ -293,6 +293,7 @@ def simulator_reference(
             [node, "--input-type=module", "-e", script],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             timeout=timeout,
             check=False,
         )

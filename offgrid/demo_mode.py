@@ -159,6 +159,7 @@ def run_demo_mode(
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
+            encoding="utf-8",
         )
         ready = _wait_for_demo(info["url"], timeout=wait_seconds)
         if not ready:
@@ -197,7 +198,7 @@ def run_demo_mode(
         out("  Demo stopped. Your real RV Hub data was not touched.")
         return 0
     except OSError as exc:
-        out(f"  Could not start the demo: {exc}")
+        out(f"  Could not start the demo with Node: {exc}")
         return 1
 
 
