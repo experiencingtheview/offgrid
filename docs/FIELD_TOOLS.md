@@ -1,4 +1,4 @@
-# Field tools: update, health, digest, guardian, power, voice, convoy, parts, repair, round-five, round-seven, round-eight and round-nine tools
+# Field tools: update, health, digest, guardian, power, voice, convoy, parts, repair, round-five, round-seven, round-eight, round-nine and round-ten tools
 
 The first nine tools are the round-two field set. The scavenging upgrades in
 sections 8 and 9 add safety and recycling depth. Sections 10 to 19 add the ten
@@ -1410,6 +1410,179 @@ offgrid town-run stop-done STOP_ID
   into floodwater. This is not an emergency response tool; call local
   emergency services for emergencies. Sources: NWS, Ready.gov.
 
+## 45. Mesh Internet From Nothing: `offgrid mesh-internet`
+
+Local mesh keys, routes, store-and-forward bundles and abuse controls, built
+first in the round-ten Tier 2 queue.
+
+```console
+offgrid mesh-internet configure "Block mesh" --mode store_and_forward --max-hops 4
+offgrid mesh-internet key-create "Sam"
+offgrid mesh-internet peer-add --name "Relay" --role relay --key-id KEY_ID --consent
+offgrid mesh-internet route-add library --via PEER_ID --hops 2
+offgrid mesh-internet bundle-publish "Seed list" --body "Tomato and bean seeds at the hall." --peer PEER_ID
+offgrid mesh-internet report-add --bundle BUNDLE_ID --reporter Sam --reason spam --category spam
+```
+
+- Local access keys use `ogm-` random values. OffGrid returns a new key once,
+  stores only a salted PBKDF2 hash and never logs or shows it again. Peer
+  records need explicit consent. Revoking or blocking a peer disables routes
+  through that peer and keeps all records; blocking quarantines that peer's
+  bundles. Nothing is deleted.
+- Routes are local relay plans. Bundles need an active route to a named target.
+  Per-peer quotas limit bundle floods. Reports are owner actions; they suggest
+  blocking and, for malware or illegal content, reporting to CISA and local
+  authorities. OffGrid never forwards suspect content.
+- `status` can show Convoy radio pairing from an earlier round. It reports the
+  convoy name and marks the channel key as `[hidden]`; the raw key is never
+  printed or written to mesh state.
+- OffGrid has no internet gateway, radio driver, anonymity service or security
+  audit. There are no prices or cloud calls. Use strong unique keys, keep
+  device software updated, use WPA3 Personal or WPA2 AES only, disable remote
+  management, WPS and UPnP, and keep admin access physical. For immediate
+  danger call local emergency services; report cyber incidents, phishing,
+  malware and vulnerabilities to CISA. Sources: CISA, FTC.
+
+## 46. Garden That Feeds You: `offgrid garden`
+
+Owner-entered harvest forecast and preservation safety planner.
+
+```console
+offgrid garden add-planting "Green beans" --planted 2026-05-01 --days 70 --window-days 7
+offgrid garden forecast --as-of 2026-07-05
+offgrid garden harvest-add --planting PLANTING_ID --quantity 5 --unit lb
+offgrid garden harvest-summary
+offgrid garden preserve-plan --produce "Green beans" --method can --acidity low --equipment pressure_canner --tested-recipe
+```
+
+- Harvest dates come only from the owner-entered planting date, days to
+  maturity and window. There is no crop database, weather feed or soil sensor.
+  Harvest totals are grouped by unit and have no prices. A planting with a
+  logged harvest is marked `harvested` and is not reported overdue. Record
+  limits refuse a new write instead of dropping old records.
+- Canning low-acid food is allowed only with a pressure canner and a tested
+  recipe. A boiling water canner, water bath or electric multi-cooker for
+  low-acid food is refused with a botulism warning. Unknown acidity is refused.
+  High-acid canning needs a tested recipe and a water bath or pressure canner.
+  The steps include boiling home-canned tomatoes and all low-acid home-canned
+  foods for 10 minutes below 1,000 feet, with 1 extra minute per 1,000 feet of
+  elevation, and never tasting suspect food.
+- Freezing gives warnings for cooling food promptly, refrigerating leftovers
+  within 2 hours (1 hour above 90 F), keeping the freezer at 0 F or below,
+  keeping doors closed during an outage, and discarding food above 40 F for
+  2 hours or when in doubt.
+- Drying, root cellaring and fermenting need a tested recipe. Unsupported
+  methods are refused. Never eat leaking, bulging, swollen or damaged cans or
+  jars, or food that spurts, foams, looks or smells bad. For signs of botulism
+  such as trouble swallowing or breathing, blurred vision or weakness, call
+  local emergency services at once. Sources: CDC, USDA FSIS, NWS, Ready.gov,
+  EPA.
+
+## 47. Swarm Mapping and Coordination: `offgrid swarm`
+
+Local team grid mapping first, then sequential and coordinated task plans.
+
+```console
+offgrid swarm map-create "Oak Street" --cols 4 --rows 4
+offgrid swarm cell-mark MAP_ID --row 0 --col 1 --cell-status hazard --label "Downed wire"
+offgrid swarm task-add --map MAP_ID --label "Check porch" --row 1 --col 1 --priority 3
+offgrid swarm unit-add "Sam" --role searcher --consent
+offgrid swarm plan-sequential --map MAP_ID --unit UNIT_ID
+offgrid swarm plan-coordinated --map MAP_ID --units UNIT_A,UNIT_B
+offgrid swarm task-complete TASK_ID --unit UNIT_ID --outcome done
+```
+
+- Mapping comes first: a rectangular grid with cell states (unknown, searched,
+  cleared, needs_help, hazard, safe, blocked) and markers. Tasks cannot target a
+  hazard or blocked cell.
+- Units are people or phones, not drones or robots. Each unit needs explicit
+  consent. Revoking consent releases that unit's active tasks back to open;
+  restoring consent needs consent again. Nothing is deleted.
+- Sequential mode allows one active task per map; the next call waits until
+  the active task is finished or released. Coordinated mode gives each
+  consenting available unit one task, never assigns the same task or cell to two
+  units, skips busy units, never assigns a cell that already has an in-progress
+  task, and reports conflicts. Tasks end as done, blocked or
+  needs_help; needs_help marks the cell and shows the stop-and-get-help alert.
+- OffGrid does not control hardware, track live locations, call emergency
+  services or guarantee a rescue. Real searches are led by trained emergency
+  responders. Never enter floodwater, downed lines, smoke, fire, gas or unsafe
+  structures. Sources: Ready.gov, NWS, CDC, Red Cross, MedlinePlus, OSHA.
+
+## 48. Guardian Overwatch MVP: `offgrid overwatch`
+
+Consent-based check-in beacons, inactivity windows and last-known place labels.
+
+```console
+offgrid overwatch person-add "Pat" --consent --interval 60 --grace 15 --contact Sam --last-known Kitchen
+offgrid overwatch beacon PERSON_ID --location "Kitchen table"
+offgrid overwatch check
+offgrid overwatch last-known PERSON_ID
+offgrid overwatch contact-plan PERSON_ID
+offgrid overwatch drone-note
+```
+
+- A person needs explicit consent. Revoking consent stops monitoring and keeps
+  the record and history; restoring it needs consent again. Beacons update
+  `last_beacon_at` and an optional owner-entered place label. OffGrid uses no
+  GPS, no live tracking and no automatic calls or messages. A real person must
+  check on the contact.
+- `check` reports `ok`, `inactivity_watch` after the interval, and `overdue`
+  after the interval plus grace. Watch and overdue alerts include the hazard,
+  how to spot it, a safe procedure, a stop-and-get-help line and sources, and
+  report `messages_sent: 0`. A missed beacon does not prove an emergency.
+- **Drone later, legal now**: this MVP does not control drones. `drone-note`
+  gives FAA legal notes: register drones 250 grams (0.55 pounds) or more, take
+  TRUST and carry proof, stay in visual line of sight or use a co-located
+  observer, give way to aircraft, get FAA authorization in controlled airspace,
+  fly at or below 400 feet in Class G, broadcast Remote ID when required, and
+  never endanger people or airspace. Work flights need Part 107 and flying more
+  than one drone at once needs a waiver. Check local privacy laws. Any
+  `drone-command` request is refused; call local emergency services for an
+  emergency.
+- `radio_status` can show Convoy pairing from an earlier round with the channel
+  hidden. For a fall, trouble breathing, chest pain or sudden confusion, call
+  local emergency services and do not wait for an app. Sources: Ready.gov, CDC,
+  MedlinePlus, Poison Help, NWS, FAA, FCC.
+
+## 49. Wi-Fi Sensing Research Track: `offgrid wifi-sensing`
+
+Research notebook for calibration logs, unverified events and false-alarm honesty.
+
+```console
+offgrid wifi-sensing study-enable "Living room" --space "Living room" --consent
+offgrid wifi-sensing calibrate --study STUDY_ID --label empty --baseline 1 --variance 0.2 --samples 5
+offgrid wifi-sensing calibration-status --study STUDY_ID
+offgrid wifi-sensing event-log --study STUDY_ID --kind motion --observed 0.8 --threshold 0.5
+offgrid wifi-sensing feedback --event EVENT_ID --outcome false_alarm
+offgrid wifi-sensing summary --study STUDY_ID
+offgrid wifi-sensing claims-check --text "fall monitor"
+```
+
+- OffGrid does **not** access Wi-Fi radios, capture CSI, change firmware, control
+  routers or detect people. Readings and events are owner-entered or injected
+  notes only. This is not a working sensor.
+- A study needs explicit consent for the people in the space. Disabling it
+  stops calibration and event logging, and restoring it needs consent again.
+  At least three calibration runs is an owner-set minimum, not proof of
+  accuracy. Every event is marked unverified. False-alarm rate comes only from
+  owner feedback (`real` or `false_alarm`; `unsure` is excluded) and does not
+  validate the system.
+- No medical claims: motion and presence research only. A fall, breathing,
+  heart, vital, sleep, seizure, diagnosis or medical request is refused before
+  anything is   stored, with a plain statement that OffGrid does not detect
+  medical conditions and cannot replace a medical device or emergency call.
+  Matching uses whole words, so ordinary words such as rainfall, falling,
+  healthy or hearth are not treated as medical claims.
+- Wi-Fi sensing can reveal occupancy and movement. Get consent, use no cameras
+  or microphones, and keep data local and unencrypted. NIST describes Wi-Fi
+  sensing as active research and standards work, not a diagnosis. The FCC
+  requires wireless devices to meet RF exposure guidelines; SAR limit is
+  1.6 W/kg averaged over 1 g at or below 6 GHz, with power density above
+  6 GHz. For a fall, breathing trouble or emergency, call local emergency
+  services and check on the person; do not wait for Wi-Fi data. Sources: NIST,
+  FCC, CDC, MedlinePlus, Ready.gov.
+
 ## Tests and limits
 
 The focused tests run with:
@@ -1432,7 +1605,10 @@ python3 -m unittest tests.test_field_health tests.test_field_digest \
   tests.test_field_shade tests.test_field_graywater tests.test_field_tracks \
   tests.test_field_shelter tests.test_field_meds tests.test_field_commons \
   tests.test_field_roof tests.test_field_dowsing tests.test_field_explorer \
-  tests.test_field_townrun tests.test_field_round9_cli
+  tests.test_field_townrun tests.test_field_round9_cli \
+  tests.test_field_meshnet tests.test_field_garden tests.test_field_swarm \
+  tests.test_field_overwatch tests.test_field_wifisense \
+  tests.test_field_round10_cli
 ```
 
 All sensor, valve, generator, convoy, voice, weather, greenhouse, livestock,
@@ -1451,4 +1627,11 @@ approximate, `graywater` does not know your local rules, `meds` sends no
 reminders or orders, `commons` does not inspect food, `water-witch` makes no
 dowsing claim or water guarantee, `explorer` is not a babysitter or location
 tracker, and `town-run` uses a heuristic over owner-entered grid points with no
-maps, traffic or road data.
+maps, traffic or road data. The round-ten tools add these limits: `mesh-internet`
+has no internet gateway or radio driver and cannot verify peers or filter every
+message; `garden` uses owner-entered maturity days and is not a tested recipe;
+`swarm` controls no drone, robot or live tracking and does not guarantee a
+rescue; `overwatch` is not a medical alert device, fall detector or GPS tracker,
+sends no messages, and has no drone control in this MVP; and `wifi-sensing` has
+no radio or CSI access, never detects people, gives no medical or fall claims,
+and reports false-alarm rates from owner feedback only.

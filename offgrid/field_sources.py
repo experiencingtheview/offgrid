@@ -54,6 +54,11 @@ OFFICIAL_HOSTS = (
     "usfa.fema.gov",
     "fda.gov",
     "usgs.gov",
+    "cisa.gov",
+    "ftc.gov",
+    "faa.gov",
+    "fcc.gov",
+    "nist.gov",
 )
 
 FIELD_SOURCES: Dict[str, Dict[str, str]] = {
@@ -880,14 +885,188 @@ ROUND9_SOURCES: Dict[str, Dict[str, str]] = {
     },
 }
 
-# Round-five, round-seven, round-eight and round-nine tools may cite the older
-# verified hazard sources too.
+# Tier 2 phone-hub follow-ups: mesh internet, garden harvest/preservation,
+# swarm mapping and coordination, Guardian Overwatch and Wi-Fi sensing
+# research.  These sources are verified official pages.
+ROUND10_SOURCES: Dict[str, Dict[str, str]] = {
+    "cisa-home-wifi": {
+        "publisher": "Cybersecurity and Infrastructure Security Agency (CISA)",
+        "title": "Module 5: Securing Your Home Wi-Fi",
+        "url": "https://www.cisa.gov/audiences/high-risk-communities/projectupskill/module5",
+        "supports": (
+            "Change the router login username and password, check for router "
+            "firmware updates, change the default SSID to a name without "
+            "personal information, change the Wi-Fi password using 5 to 7 "
+            "unrelated words totaling at least 16 characters and do not reuse "
+            "it, and use WPA3 Personal or WPA2 AES encryption. Disable remote "
+            "management, Wi-Fi Protected Setup and Universal Plug and Play, "
+            "keep the router in a secure physical location, and use a guest "
+            "Wi-Fi network for guests and smart-home devices when possible."
+        ),
+    },
+    "cisa-home-network": {
+        "publisher": "Cybersecurity and Infrastructure Security Agency (CISA)",
+        "title": "Home Network Security",
+        "url": "https://www.cisa.gov/news-events/news/home-network-security",
+        "supports": (
+            "Update software regularly, change default login usernames and "
+            "passwords, use strong and unique passwords, install a firewall, "
+            "and use the strongest encryption protocol available, currently "
+            "WPA3 Personal or WPA2 AES for home Wi-Fi."
+        ),
+    },
+    "cisa-report-incident": {
+        "publisher": "Cybersecurity and Infrastructure Security Agency (CISA)",
+        "title": "Reporting a Cyber Incident",
+        "url": "https://www.cisa.gov/reporting-cyber-incident",
+        "supports": (
+            "CISA provides secure means for constituents and partners to "
+            "report incidents, phishing attempts, malware and vulnerabilities."
+        ),
+    },
+    "cisa-dos": {
+        "publisher": "Cybersecurity and Infrastructure Security Agency (CISA)",
+        "title": "Understanding Denial-of-Service Attacks",
+        "url": "https://www.cisa.gov/tips/ST04-015",
+        "supports": (
+            "A denial-of-service attack floods a network with traffic so it "
+            "cannot respond to legitimate requests; install and maintain "
+            "antivirus software, install a firewall and restrict traffic, and "
+            "create a disaster recovery plan for mitigation and recovery."
+        ),
+    },
+    "cdc-botulism-home-canning": {
+        "publisher": "Centers for Disease Control and Prevention (CDC)",
+        "title": "Home-Canned Foods",
+        "url": "https://www.cdc.gov/botulism/prevention/home-canned-foods.html",
+        "supports": (
+            "You cannot see, smell or taste the botulism toxin, and a small "
+            "taste can be deadly. Low-acid foods have a pH higher than 4.6 and "
+            "include fresh vegetables, figs, meats, poultry, fish, seafood and "
+            "some tomatoes; pressure canning is the only recommended method "
+            "for low-acid foods. Do not use a boiling water canner or an "
+            "electric multi-cooker even if it has a canning button. Follow "
+            "current USDA guide recipes, check the pressure canner gauge, "
+            "label and date jars, store in a clean cool dark place (best "
+            "quality 50 F to 70 F; do not store above 95 F), boil home-canned "
+            "tomatoes and all low-acid home-canned foods for 10 minutes below "
+            "1,000 feet with 1 extra minute for each 1,000 feet of elevation, "
+            "and throw out any container that is leaking, bulging, swollen, "
+            "damaged, cracked or abnormal, or whose contents spurt, foam, or "
+            "are discolored, moldy or smell bad. Never taste food to see if "
+            "it is safe."
+        ),
+    },
+    "fsis-botulism": {
+        "publisher": "USDA Food Safety and Inspection Service (FSIS)",
+        "title": "Clostridium botulinum & Botulism",
+        "url": "https://www.fsis.usda.gov/food-safety/foodborne-illness-and-disease/illnesses-and-pathogens/botulism",
+        "supports": (
+            "Botulism is a life-threatening illness caused by a potent "
+            "neurotoxin produced during growth of Clostridium botulinum. "
+            "C. botulinum cannot grow below pH 4.6, so acidic foods such as "
+            "most fruits, tomatoes and pickles can be processed in a water "
+            "bath canner, while higher-pH foods such as most vegetables and "
+            "meats must be processed under pressure. Discard swollen, gassy "
+            "or spoiled canned foods, boil home-processed low-acid canned "
+            "foods for 10 minutes before serving (add 1 minute for each 1,000 "
+            "feet of elevation), and refrigerate leftovers within 2 hours "
+            "after cooking (1 hour if the temperature is above 90 F)."
+        ),
+    },
+    "fsis-shelf-stable": {
+        "publisher": "USDA Food Safety and Inspection Service (FSIS)",
+        "title": "Shelf-Stable Food Safety",
+        "url": "https://www.fsis.usda.gov/food-safety/safe-food-handling-and-preparation/food-safety-basics/shelf-stable-food",
+        "supports": (
+            "Store canned foods and other shelf-stable products in a cool, dry "
+            "place, never above or beside the stove, under the sink, or in a "
+            "damp garage or basement. Temperatures below 85 F are best. Do not "
+            "use bulging, rusted, leaking or deeply dented cans, and refrigerate "
+            "unused portions in clean containers after opening."
+        ),
+    },
+    "faa-recreational-flyers": {
+        "publisher": "Federal Aviation Administration (FAA)",
+        "title": "Recreational Flyers & Community-Based Organizations",
+        "url": "https://www.faa.gov/uas/recreational_flyers",
+        "supports": (
+            "Recreational drone flyers must register drones weighing 250 grams "
+            "(0.55 pounds) or more, take and carry proof of The Recreational "
+            "UAS Safety Test (TRUST), keep the drone within visual line of "
+            "sight or use a co-located visual observer, give way to and not "
+            "interfere with other aircraft, get FAA authorization in "
+            "controlled airspace, fly at or below 400 feet in Class G "
+            "airspace, broadcast Remote ID when required, and never endanger "
+            "the national airspace system."
+        ),
+    },
+    "faa-drones": {
+        "publisher": "Federal Aviation Administration (FAA)",
+        "title": "What To Know About Drones",
+        "url": "https://www.faa.gov/newsroom/what-know-about-drones",
+        "supports": (
+            "Recreational flyers must take a basic safety knowledge test, fly "
+            "below 400 feet, keep the drone in sight, avoid all other aircraft "
+            "and not cause a hazard to people or property. Flying for work or "
+            "business needs a remote pilot certificate and Part 107 rules. "
+            "A pilot needs a waiver to fly more than one drone at the same "
+            "time. Drones over about half a pound must be registered with the "
+            "FAA and marked outside with the registration number."
+        ),
+    },
+    "fcc-rf-safety": {
+        "publisher": "Federal Communications Commission (FCC)",
+        "title": "Wireless Devices and Health Concerns",
+        "url": "https://www.fcc.gov/consumers/guides/wireless-devices-and-health-concerns",
+        "supports": (
+            "Since 1996 the FCC has required wireless communications devices "
+            "sold in the United States to meet its RF exposure guidelines. "
+            "For devices operating at or below 6 GHz, the allowable FCC SAR "
+            "limit is 1.6 watts per kilogram averaged over one gram of tissue; "
+            "above 6 GHz, power density is the relevant limit. The closer a "
+            "wireless device is to the body, the more energy is absorbed. "
+            "According to the FDA and WHO, there is no consistent or credible "
+            "scientific evidence of health problems from cell phone RF "
+            "exposure at or below the FCC limits."
+        ),
+    },
+    "nist-wifi-sensing": {
+        "publisher": "National Institute of Standards and Technology (NIST)",
+        "title": "IEEE 802.11bf: Enabling the Widespread Adoption of Wi-Fi Sensing",
+        "url": "https://www.nist.gov/publications/ieee-80211bf-enabling-widespread-adoption-wi-fi-sensing",
+        "supports": (
+            "Wi-Fi sensing is an active area of research and development. "
+            "The IEEE 802.11bf amendment defines a WLAN sensing procedure in "
+            "license-exempt bands below 7 GHz to support applications such as "
+            "user presence detection, environment monitoring in smart "
+            "buildings and remote wellness monitoring. It is a research and "
+            "standards effort, not a diagnosis or a medical device."
+        ),
+    },
+    "ftc-wireless-network": {
+        "publisher": "Federal Trade Commission (FTC)",
+        "title": "How To Secure Your Home Wi-Fi Network",
+        "url": "https://consumer.ftc.gov/articles/0013-securing-your-wireless-network",
+        "supports": (
+            "Change the router default administrative username, password and "
+            "network name to something unique. Enable WPA2 or WPA3 "
+            "encryption. WPA and WEP are outdated and not secure; if the "
+            "router has no WPA2 or WPA3 option, update its software or "
+            "consider a new router."
+        ),
+    },
+}
+
+# Round-five through round-ten tools may cite the older verified hazard
+# sources too.
 SOURCES: Dict[str, Dict[str, str]] = {}
 SOURCES.update(_HAZARD_SOURCES)
 SOURCES.update(FIELD_SOURCES)
 SOURCES.update(ROUND7_SOURCES)
 SOURCES.update(ROUND8_SOURCES)
 SOURCES.update(ROUND9_SOURCES)
+SOURCES.update(ROUND10_SOURCES)
 
 
 def source_record(source_id: str) -> Dict[str, str]:
@@ -930,6 +1109,7 @@ __all__ = [
     "ROUND7_SOURCES",
     "ROUND8_SOURCES",
     "ROUND9_SOURCES",
+    "ROUND10_SOURCES",
     "SOURCES",
     "source_line",
     "source_record",
