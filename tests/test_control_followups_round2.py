@@ -1624,13 +1624,12 @@ class ModelHealthAndSupportBundleTests(FollowupCase):
         self.assertIn("https://localhost:11434/v1", masked_unix)
         self.assertIn("<masked path>", masked_unix)
         self.assertNotIn("notes", masked_unix)
-        windows_path = "C:" + "\\" + "Users" + "\\" + "Zach" + "\\secret.txt"
         masked_windows = _mask(
-            "URL http://127.0.0.1:11434/v1 · " + windows_path,
+            "URL http://127.0.0.1:11434/v1 · C:\\Users\\alice\\secret.txt",
             self.root,
         )
         self.assertIn("http://127.0.0.1:11434/v1", masked_windows)
-        self.assertNotIn("Zach", masked_windows)
+        self.assertNotIn("alice", masked_windows)
         self.assertIn("<masked path>", masked_windows)
         self.assertEqual(
             _mask("https://localhost:11434/v1", self.root),

@@ -4,8 +4,8 @@ The Security Center reports local posture findings.  This module turns the
 safe, local ones into previewed actions:
 
 * tighten POSIX permission bits or Windows owner-only ACLs on known private
-  OffGrid files and folders (Windows uses ``icacls`` and saves the previous
-  owner and DACL for undo);
+  OffGrid files and folders (Windows rebuilds the DACL with the Windows
+  security API and saves the previous owner and DACL for undo);
 * revoke one paired hub device, stale devices, or all paired devices;
 * rotate local hub access by revoking every paired device and clearing every
   pending pairing code in the local hub access store;
@@ -938,7 +938,7 @@ class SecurityActions:
             )
             if self._is_windows():
                 action["hint"] = (
-                    "This uses icacls to remove inherited and extra access, saves the "
+                    "This rebuilds the Windows DACL to remove inherited and extra access, saves the "
                     "previous owner and access control list for undo, and keeps only your account."
                 )
         return action
