@@ -487,6 +487,33 @@ def _harden_windows_descendants(root: Path) -> None:
                 tighten_windows_acl(candidate, verify_first=True)
 
 
+_SDDL_SID_ALIASES = {
+    "SY": "S-1-5-18",
+    "LS": "S-1-5-19",
+    "NS": "S-1-5-20",
+    "BA": "S-1-5-32-544",
+    "BU": "S-1-5-32-545",
+    "WD": "S-1-1-0",
+    "AU": "S-1-5-11",
+}
+
+
+def _sddl_trustee_matches(trustee: str, sid: str) -> bool:
+    """Match an SDDL trustee name or alias against a full SID string."""
+    name = trustee.strip().upper()
+    target = sid.strip().upper()
+    if name == target:
+        return True
+    if _SDDL_SID_ALIASES.get(name) == target:
+        return True
+    # Windows renders the machine's built-in accounts with aliases LA/LG.
+    if name == "LA" and target.startswith("S-1-5-21-") and target.endswith("-500"):
+        return True
+    if name == "LG" and target.startswith("S-1-5-21-") and target.endswith("-501"):
+        return True
+    return False
+
+
 def _sddl_owner_only(sddl: str, sid: str) -> Optional[bool]:
     if not sddl.startswith("D:"):
         return None
@@ -499,7 +526,6 @@ def _sddl_owner_only(sddl: str, sid: str) -> Optional[bool]:
     aces = _ACE_RE.findall(dacl[start:])
     if not aces:
         return False
-    target = sid.strip().upper()
     allowed = False
     for ace in aces:
         fields = ace.split(";")
@@ -509,7 +535,7 @@ def _sddl_owner_only(sddl: str, sid: str) -> Optional[bool]:
         if ace_type not in ("A", "OA", "D", "OD"):
             return None
         trustee = fields[5].strip().upper()
-        if trustee != target:
+        if not _sddl_trustee_matches(trustee, sid):
             return False
         if ace_type in ("A", "OA"):
             allowed = True

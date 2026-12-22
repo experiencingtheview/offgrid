@@ -9,6 +9,7 @@ from unittest import mock
 from offgrid.memory import MemoryStore
 from offgrid.private import (
     _sddl_from_save_text,
+    _sddl_owner_only,
     _windows_identity,
     _windows_owner_sid,
     append_private_text,
@@ -255,6 +256,13 @@ class WindowsPrivateAclTests(unittest.TestCase):
             self.assertIsNone(windows_acl_snapshot(link))
             self.assertFalse(tighten_windows_acl(link))
             self.assertIsNone(validate_windows_acl_snapshot({"version": 2}))
+
+    def test_sddl_owner_only_accepts_builtin_account_aliases(self):
+        runner_admin = "S-1-5-21-1326781838-1725453237-3268527573-500"
+        self.assertIs(_sddl_owner_only("D:PAI(A;OICI;FA;;;LA)", runner_admin), True)
+        other = "S-1-5-21-1326781838-1725453237-3268527573-1001"
+        self.assertIs(_sddl_owner_only("D:PAI(A;OICI;FA;;;LA)", other), False)
+        self.assertIs(_sddl_owner_only("D:P(A;;FA;;;BA)", "S-1-5-32-544"), True)
 
 
 if __name__ == "__main__":
