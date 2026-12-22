@@ -2847,14 +2847,14 @@ class SecurityActions:
             entry.get("content_b64") is not None for entry in snapshot["entries"]
         ):
             for entry in snapshot["entries"]:
-                if entry.get("kind") != "directory":
-                    continue
+                # Audit writes during undo can re-harden state files as well as
+                # folders. Restore every saved Windows ACL snapshot.
                 rel = entry.get("path")
                 content = entry.get("content_b64")
                 if not isinstance(rel, str) or content is None:
                     continue
                 path = self._target_path(rel)
-                if _is_symlink(path) or not path.is_dir():
+                if _is_symlink(path) or not path.exists():
                     continue
                 try:
                     data = self._decode_windows_acl_snapshot(content)

@@ -290,6 +290,13 @@ class OverwatchTests(unittest.TestCase):
         self.assertFalse(status["radio"]["paired"])
         _safety_complete(self, status["safety"])
 
+    def test_duplicate_person_names_need_an_id(self) -> None:
+        first = self._person()["person"]["id"]
+        self._person()
+        with self.assertRaises(OverwatchError):
+            self.overwatch.person_show("Maya")
+        self.assertEqual(self.overwatch.person_show(first)["id"], first)
+
     def test_module_has_no_network_imports(self) -> None:
         text = (Path(__file__).resolve().parent.parent / "offgrid" / "field_overwatch.py").read_text(encoding="utf-8")
         for needle in ("import socket", "import urllib", "import requests", "from urllib", "from http", "import http.client"):

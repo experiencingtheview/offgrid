@@ -170,11 +170,30 @@ def _load_state(root: Path) -> Dict[str, Any]:
     state = _empty_state()
     if not isinstance(raw, Mapping) or raw.get("version") != SCHEMA_VERSION:
         return state
-    for key in ("plantings", "harvests", "plans"):
-        rows = raw.get(key) if isinstance(raw.get(key), list) else []
-        # Keep every stored row on load. New writes refuse at the cap instead
-        # of silently dropping old records.
-        state[key] = [dict(row) for row in rows if isinstance(row, Mapping)]
+    plantings = raw.get("plantings") if isinstance(raw.get("plantings"), list) else []
+    harvests = raw.get("harvests") if isinstance(raw.get("harvests"), list) else []
+    plans = raw.get("plans") if isinstance(raw.get("plans"), list) else []
+    # Keep every stored row on load, but normalize fields that later code
+    # converts to numbers. New writes refuse at the cap instead of dropping.
+    for row in plantings:
+        if isinstance(row, Mapping):
+            cleaned = _clean_planting(row)
+            if cleaned is not None:
+                state["plantings"].append(cleaned)
+    for row in harvests:
+        if not isinstance(row, Mapping):
+            continue
+        item = dict(row)
+        try:
+            item["quantity"] = float(item.get("quantity") or 0.0)
+        except (TypeError, ValueError):
+            item["quantity"] = 0.0
+        state["harvests"].append(item)
+    for row in plans:
+        if isinstance(row, Mapping):
+            cleaned = _clean_plan(row)
+            if cleaned is not None:
+                state["plans"].append(cleaned)
     return state
 
 
@@ -421,12 +440,6 @@ def _preserve_method_safety(method: str) -> Dict[str, Any]:
     return _general_safety()
 
 
-def _method_safety(method: str) -> Dict[str, Any]:
-    if method == "freeze":
-        return _freeze_safety()
-    return _preserve_method_safety(method)
-
-
 def _refusal(
     hazard: str,
     *,
@@ -448,21 +461,47 @@ def _refusal(
 
 def _norm_equipment(value: Any) -> str:
     text = _clean(value, 200).lower().replace("-", "_").replace(" ", "_")
-    return re.sub(r"_+", "_", text)
+    return re.sub(r"_+", "_", text).strip("_")
+
+
+def _equipment_phrases(value: Any) -> List[str]:
+    """Split equipment text into positive phrases; drop negated items."""
+    text = _clean(value, 200).lower()
+    phrases: List[str] = []
+    for piece in re.split(r"[;,]", text):
+        for part in re.split(r"\b(?:and|or|with|plus)\b", piece):
+            words = re.sub(r"[^a-z0-9]+", " ", part).split()
+            if not words:
+                continue
+            if any(
+                word in ("no", "not", "without", "never", "absent", "missing")
+                for word in words
+            ):
+                continue
+            phrases.append("_" + "_".join(words) + "_")
+    return phrases
 
 
 def _clean_planting(raw: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
     name = _clean(raw.get("name"), MAX_NAME)
     if not name or not raw.get("id"):
         return None
+    try:
+        days = int(str(raw.get("days_to_maturity") or 0).strip())
+    except (TypeError, ValueError):
+        days = 0
+    try:
+        window = int(str(raw.get("window_days") or 0).strip())
+    except (TypeError, ValueError):
+        window = 0
     return {
         "id": str(raw.get("id")),
         "name": name,
         "variety": _clean(raw.get("variety"), MAX_NAME),
         "bed": _clean(raw.get("bed"), MAX_NAME),
         "planted_date": _clean(raw.get("planted_date"), 20),
-        "days_to_maturity": int(raw.get("days_to_maturity") or 0),
-        "window_days": int(raw.get("window_days") or 0),
+        "days_to_maturity": days,
+        "window_days": window,
         "note": _clean(raw.get("note"), MAX_TEXT),
         "created_at": _clean(raw.get("created_at"), 40),
     }
@@ -692,7 +731,10 @@ class GardenPlanner:
         by_planting: Dict[str, Dict[str, Any]] = {}
         for row in rows:
             unit = str(row.get("unit") or "lb")
-            qty = float(row.get("quantity") or 0.0)
+            try:
+                qty = float(row.get("quantity") or 0.0)
+            except (TypeError, ValueError):
+                qty = 0.0
             by_unit[unit] = round(by_unit.get(unit, 0.0) + qty, 2)
             key = str(row.get("planting_id") or row.get("name") or "")
             entry = by_planting.setdefault(
@@ -728,9 +770,31 @@ class GardenPlanner:
         if not isinstance(tested_recipe, bool):
             raise GardenError("tested_recipe must be true or false")
         equip = _norm_equipment(equipment)
-        has_pressure = "pressure_canner" in equip or "pressure_can" in equip
-        has_water_bath = any(word in equip for word in ("boiling_water", "water_bath", "waterbath"))
-        has_multicooker = "multicooker" in equip or "multi_cooker" in equip or "electric_cooker" in equip
+        phrases = _equipment_phrases(equipment)
+
+        def _has_words(*groups: Sequence[str]) -> bool:
+            for phrase in phrases:
+                if any(
+                    all(f"_{word}_" in phrase for word in group) for group in groups
+                ):
+                    return True
+            return False
+
+        has_pressure = _has_words(
+            ("pressure", "canner"),
+            ("pressure", "can"),
+            ("pressure", "canning"),
+        )
+        has_water_bath = _has_words(
+            ("boiling", "water"),
+            ("water", "bath"),
+            ("waterbath",),
+        )
+        has_multicooker = _has_words(
+            ("multicooker",),
+            ("multi", "cooker"),
+            ("electric", "cooker"),
+        )
         now = self._now()
         state = self._load()
         plan_id = uuid.uuid4().hex[:10]
@@ -770,7 +834,7 @@ class GardenPlanner:
                     source_ids=("cdc-botulism-home-canning", "fsis-botulism"),
                 )
             elif clean_acidity == "low":
-                if has_multicooker or has_water_bath or (equip and not has_pressure):
+                if not has_pressure and (has_multicooker or has_water_bath or equip):
                     refusal = _refusal(
                         "Low-acid food cannot be water-bath or multi-cooker canned",
                         why=(
@@ -875,7 +939,7 @@ class GardenPlanner:
                     ]
                     warnings = [_can_low_safety()]
             else:  # high acid
-                if has_multicooker:
+                if has_multicooker and not (has_water_bath or has_pressure):
                     refusal = _refusal(
                         "Electric multi-cooker not safe for canning",
                         why=(

@@ -346,6 +346,10 @@ class SwarmTests(unittest.TestCase):
         self.assertEqual(other.task_show(task["id"])["label"], "Check shed")
         self.assertTrue((self.root / ".offgrid" / "field" / "swarm.json").is_file())
 
+    def test_fractional_whole_numbers_are_refused(self) -> None:
+        with self.assertRaises(SwarmError):
+            self.planner.map_create("Oak", cols=2.5)
+
     def test_module_has_no_network_imports(self) -> None:
         text = (Path(__file__).resolve().parent.parent / "offgrid" / "field_swarm.py").read_text(encoding="utf-8")
         for needle in ("import socket", "import urllib", "import requests", "from urllib", "import http.client"):

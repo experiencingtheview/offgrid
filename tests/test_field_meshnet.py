@@ -8,6 +8,7 @@ import json
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from unittest import mock
 from pathlib import Path
 
 from offgrid import cli
@@ -306,6 +307,41 @@ class MeshNetTests(unittest.TestCase):
         self.assertEqual(status["counts"]["bundles"], 1)
         self.assertTrue(fresh.verify_key(key["key_id"], key["access_key"]))
         self.assertEqual(len(fresh.list_routes()), 1)
+
+    def test_peer_reconsent_and_rekey_restore_activity(self) -> None:
+        key = self.net.create_key("Sender key")
+        peer = self.net.add_peer(
+            "Sender", role="reader", key_id=key["key_id"], consent=True
+        )["peer"]
+        self.net.revoke_key(key["key_id"])
+        self.assertFalse(self.net.show_peer(peer["id"])["active"])
+        with self.assertRaises(MeshNetRefused):
+            self.net.peer_reconsent(peer["id"], consent=True)
+        new_key = self.net.create_key("Sender key two")
+        restored = self.net.peer_reconsent(
+            peer["id"], consent=True, key_id=new_key["key_id"]
+        )
+        self.assertTrue(restored["peer"]["active"])
+        self.assertEqual(restored["peer"]["key_id"], new_key["key_id"])
+        with self.assertRaises(MeshNetRefused):
+            self.net.peer_reconsent(peer["id"], consent=False)
+
+    def test_relay_rejects_same_peer_twice(self) -> None:
+        self.net.configure("Test mesh", max_hops=2)
+        sender = self._peer("Sender")
+        relay = self._peer("Relay")
+        bundle = self._bundle(sender)
+        self.net.relay_bundle(bundle["id"], via_peer=relay["id"])
+        with self.assertRaises(MeshNetRefused):
+            self.net.relay_bundle(bundle["id"], via_peer=relay["id"])
+
+    def test_route_limit_is_enforced(self) -> None:
+        peer = self._peer("Relay")
+        with mock.patch("offgrid.field_meshnet.MAX_ROUTES", 2):
+            self.net.add_route("one", via_peer=peer["id"])
+            self.net.add_route("two", via_peer=peer["id"])
+            with self.assertRaises(MeshNetError):
+                self.net.add_route("three", via_peer=peer["id"])
 
     def test_no_network_imports(self) -> None:
         text = Path("offgrid/field_meshnet.py").read_text(encoding="utf-8")

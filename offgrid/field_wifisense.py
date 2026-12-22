@@ -46,8 +46,10 @@ SCHEMA_VERSION = 1
 MAX_NAME = 120
 MAX_NOTE = 500
 MAX_TEXT = 2000
+MAX_STUDIES = 1000
 MAX_STUDY_EVENTS = 100000
 MAX_CALIBRATIONS = 100000
+MAX_FEEDBACK = 100000
 MAX_VALUE = 10000.0
 MIN_CALIBRATION_RUNS = 3
 
@@ -88,20 +90,43 @@ MEDICAL_TERMS: Tuple[str, ...] = (
     "fall",
     "falls",
     "fallen",
+    "fall detection",
+    "fall detector",
+    "fall monitor",
+    "fall risk",
+    "falling detection",
+    "falling detector",
     "breathing",
     "breath",
     "apnea",
     "heart",
+    "heartbeat",
     "pulse",
     "vital",
     "vitals",
+    "blood pressure",
+    "blood oxygen",
+    "oxygen",
+    "saturation",
     "sleep",
     "seizure",
+    "stroke",
+    "cancer",
+    "diabetes",
+    "asthma",
+    "copd",
+    "respiratory",
+    "illness",
     "diagnose",
     "diagnosis",
     "disease",
     "medical",
+    "medication",
+    "medicine",
+    "patient",
     "health",
+    "health care",
+    "healthcare",
     "health emergency",
 )
 
@@ -174,6 +199,8 @@ def _number(value: Any, label: str, minimum: float, maximum: float) -> float:
 
 def _whole(value: Any, label: str, minimum: int, maximum: int) -> int:
     if isinstance(value, bool):
+        raise WifiSenseError(f"{label} must be a whole number")
+    if isinstance(value, float) and not value.is_integer():
         raise WifiSenseError(f"{label} must be a whole number")
     try:
         number = int(value)
@@ -358,6 +385,7 @@ def _normalize_study(raw: Any) -> Optional[Dict[str, Any]]:
         row = _normalize_calibration(item)
         if row is not None:
             calibrations.append(row)
+    calibrations = calibrations[-MAX_CALIBRATIONS:]
     return {
         "id": _clean(raw.get("id"), 40) or uuid.uuid4().hex[:10],
         "name": name,
@@ -438,9 +466,9 @@ def _normalize_state(raw: Any) -> Dict[str, Any]:
             feedback.append(row)
     return {
         "version": SCHEMA_VERSION,
-        "studies": studies,
-        "events": events,
-        "feedback": feedback,
+        "studies": studies[-MAX_STUDIES:],
+        "events": events[-MAX_STUDY_EVENTS:],
+        "feedback": feedback[-MAX_FEEDBACK:],
     }
 
 
@@ -768,6 +796,8 @@ class WifiSenseLab:
             "note": _clean(note, MAX_NOTE),
             "at": now,
         }
+        if len(self._state["feedback"]) >= MAX_FEEDBACK:
+            raise WifiSenseError("this workspace has reached its feedback record limit")
         self._state["feedback"].append(row)
         self._save()
         self._log(

@@ -247,6 +247,20 @@ class WifiSenseTests(unittest.TestCase):
         self.assertIn("does not detect falls", LIMITS.lower())
         self.assertEqual(len(self.lab.sources()), 5)
 
+    def test_claims_check_catches_common_medical_phrases(self) -> None:
+        for phrase in (
+            "blood pressure monitoring",
+            "falling detection",
+            "healthcare monitoring",
+            "oxygen saturation",
+            "heartbeat tracking",
+        ):
+            with self.subTest(phrase=phrase):
+                result = self.lab.claims_check(phrase)
+                self.assertTrue(result["medical_claim"])
+                self.assertFalse(result["allowed"])
+        self.assertTrue(self.lab.claims_check("rainfall sensor notes")["allowed"])
+
     def test_persistence_across_instances(self) -> None:
         sid = self._study()["id"]
         self._calibrate_three(sid)

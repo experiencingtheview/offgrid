@@ -1428,7 +1428,9 @@ offgrid mesh-internet report-add --bundle BUNDLE_ID --reporter Sam --reason spam
   stores only a salted PBKDF2 hash and never logs or shows it again. Peer
   records need explicit consent. Revoking or blocking a peer disables routes
   through that peer and keeps all records; blocking quarantines that peer's
-  bundles. Nothing is deleted.
+  bundles. Nothing is deleted. Unblock first, then use `peer-reconsent
+  --consent` to record new consent; pass `--key-id` with a new key if the old
+  key was revoked.
 - Routes are local relay plans. Bundles need an active route to a named target.
   Per-peer quotas limit bundle floods. Reports are owner actions; they suggest
   blocking and, for malware or illegal content, reporting to CISA and local

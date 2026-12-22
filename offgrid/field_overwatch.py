@@ -131,7 +131,23 @@ def _load_state(root: Path) -> Dict[str, Any]:
     if not isinstance(raw, Mapping) or raw.get("version") != SCHEMA_VERSION:
         return state
     people = raw.get("people") if isinstance(raw.get("people"), list) else []
-    state["people"] = [dict(row) for row in people if isinstance(row, Mapping)][:MAX_PEOPLE]
+    rows: List[Dict[str, Any]] = []
+    for person in people:
+        if not isinstance(person, Mapping):
+            continue
+        row = dict(person)
+        for key, default in (("interval_minutes", 60), ("grace_minutes", 15)):
+            raw_value = row.get(key)
+            if raw_value is None:
+                raw_value = default
+            try:
+                row[key] = int(raw_value)
+            except (TypeError, ValueError):
+                row[key] = default
+        if not isinstance(row.get("history"), list):
+            row["history"] = []
+        rows.append(row)
+    state["people"] = rows[:MAX_PEOPLE]
     return state
 
 
@@ -270,9 +286,17 @@ class Overwatch:
                 if person.get("id") == ident:
                     return person
             lowered = ident.casefold()
-            for person in state["people"]:
-                if str(person.get("name", "")).casefold() == lowered:
-                    return person
+            matches = [
+                person
+                for person in state["people"]
+                if str(person.get("name", "")).casefold() == lowered
+            ]
+            if len(matches) == 1:
+                return matches[0]
+            if len(matches) > 1:
+                raise OverwatchError(
+                    "more than one person has that name; use the person id from person-list"
+                )
         raise OverwatchError("no Overwatch person matches that id or name")
 
     def _active(self, state: Mapping[str, Any], person_ref: Any) -> Dict[str, Any]:

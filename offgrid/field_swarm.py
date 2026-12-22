@@ -115,6 +115,8 @@ def _require_text(value: Any, label: str, limit: int = MAX_TEXT) -> str:
 def _whole(value: Any, label: str, minimum: int, maximum: int) -> int:
     if isinstance(value, bool):
         raise SwarmError(f"{label} must be a whole number from {minimum} to {maximum}")
+    if isinstance(value, float) and not value.is_integer():
+        raise SwarmError(f"{label} must be a whole number from {minimum} to {maximum}")
     try:
         number = int(value)
     except (TypeError, ValueError):
@@ -158,8 +160,16 @@ def _load_state(root: Path) -> Dict[str, Any]:
         item["markers"] = [
             dict(row) for row in (item.get("markers") or []) if isinstance(row, Mapping)
         ][-MAX_MARKERS:]
-        item["cols"] = int(item.get("cols") or 8)
-        item["rows"] = int(item.get("rows") or 8)
+        try:
+            cols = int(item.get("cols") or 8)
+        except (TypeError, ValueError):
+            cols = 8
+        try:
+            rows = int(item.get("rows") or 8)
+        except (TypeError, ValueError):
+            rows = 8
+        item["cols"] = max(1, min(50, cols))
+        item["rows"] = max(1, min(50, rows))
     return state
 
 

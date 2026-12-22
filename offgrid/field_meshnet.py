@@ -42,6 +42,8 @@ MAX_NOTE = 500
 MAX_HOPS = 8
 MAX_BUNDLES = 500
 MAX_REPORTS = 500
+MAX_KEYS = 1000
+MAX_PEERS = 1000
 MAX_ROUTES = 200
 MAX_RELAYS = 8
 
@@ -220,6 +222,8 @@ def _whole(value: Any, label: str, minimum: int, maximum: int) -> int:
     try:
         if isinstance(value, bool):
             raise ValueError
+        if isinstance(value, float) and not value.is_integer():
+            raise ValueError
         number = int(value)
     except (TypeError, ValueError):
         raise MeshNetError(f"{label} must be a whole number") from None
@@ -379,6 +383,8 @@ class MeshNet:
         clean_label = _clean(label, MAX_NAME)
         clean_id = _clean(key_id, 40) or ("key-" + uuid.uuid4().hex[:8])
         state = self._load()
+        if len(state["keys"]) >= MAX_KEYS:
+            raise MeshNetError(f"the key list is full ({MAX_KEYS}); keep using existing keys")
         if any(str(row.get("key_id", "")).lower() == clean_id.lower() for row in state["keys"]):
             raise MeshNetError("a key with that id already exists")
         access_key = "ogm-" + secrets.token_urlsafe(24)
@@ -440,6 +446,8 @@ class MeshNet:
             iterations = int(row.get("iterations", KEY_ITERATIONS))
         except (TypeError, ValueError):
             return False
+        if not salt or not expected or iterations < 1 or iterations > 2000000:
+            return False
         digest = hashlib.pbkdf2_hmac("sha256", key_text.encode("utf-8"), salt, iterations)
         return hmac.compare_digest(digest, expected)
 
@@ -494,6 +502,8 @@ class MeshNet:
                 + _consent_safety()["safe_procedure"]
             )
         state = self._load()
+        if len(state["peers"]) >= MAX_PEERS:
+            raise MeshNetError(f"the peer list is full ({MAX_PEERS}); keep using existing peers")
         existing = self._peer_row(state, clean_name)
         if existing is not None:
             raise MeshNetError("a peer with that name already exists")
@@ -625,6 +635,57 @@ class MeshNet:
             "note": "Consent stays off and quarantined bundles stay quarantined. Ask again for consent and re-enable routes only when it is safe.",
         }
 
+    def peer_reconsent(
+        self, peer_ref: Any, *, consent: Any = False, key_id: Any = ""
+    ) -> Dict[str, Any]:
+        if not _as_bool(consent):
+            raise MeshNetRefused(
+                "Restoring peer consent needs explicit consent again. Ask the person first and pass --consent. "
+                + _consent_safety()["safe_procedure"]
+            )
+        state = self._load()
+        peer = self._peer_row(state, peer_ref)
+        if peer is None:
+            raise MeshNetError("peer not found")
+        if peer.get("blocked"):
+            raise MeshNetRefused("Unblock the peer before restoring consent.")
+        key_text = _clean(key_id, 40)
+        if key_text:
+            key_row = self._key_row(state, key_text)
+            if key_row is None:
+                raise MeshNetError("key id not found")
+            if key_row.get("revoked"):
+                raise MeshNetRefused("That access key is revoked. Create a new key first.")
+            key_text = str(key_row.get("key_id"))
+        elif peer.get("key_revoked"):
+            raise MeshNetRefused(
+                "The peer's access key is revoked. Create a new key and pass --key-id."
+            )
+        now = self._now()
+        for row in state["peers"]:
+            if row.get("id") == peer["id"]:
+                row["consent"] = True
+                row["trusted"] = True
+                row["revoked"] = False
+                if key_text:
+                    row["key_id"] = key_text
+                    row["key_revoked"] = False
+                row["reconsented_at"] = now
+        self._save(state)
+        updated = self.show_peer(peer["id"])
+        self._log(
+            "decision",
+            "Mesh peer consent restored",
+            f"{peer['name']} consented again.",
+            {"peer_id": peer["id"]},
+        )
+        return {
+            "ok": True,
+            "peer": updated,
+            "message": "Consent recorded again. Re-enable routes only when it is safe.",
+            "safety": _consent_safety(),
+        }
+
     def set_quota(self, peer_ref: Any, *, max_bundles: Any = 10, window_hours: Any = 24) -> Dict[str, Any]:
         max_count = _whole(max_bundles, "max bundles", 1, 100)
         hours = _whole(window_hours, "window hours", 1, 168)
@@ -652,6 +713,8 @@ class MeshNet:
         if not dest:
             raise MeshNetError("give the route a destination name")
         state = self._load()
+        if len(state["routes"]) >= MAX_ROUTES:
+            raise MeshNetError(f"the route list is full ({MAX_ROUTES}); keep using existing routes")
         network = state.get("network") or {"max_hops": 4}
         hop_count = _whole(hops, "hops", 1, MAX_HOPS)
         if hop_count > int(network.get("max_hops", 4)):
@@ -854,8 +917,18 @@ class MeshNet:
         if peer.get("id") == bundle.get("from_peer"):
             raise MeshNetError("the sender cannot be the relay peer for its own bundle")
         relays = bundle.get("relays") if isinstance(bundle.get("relays"), list) else []
-        if len(relays) >= MAX_RELAYS:
-            raise MeshNetRefused("This bundle has reached the relay hop limit.")
+        network = state.get("network") or {"max_hops": MAX_HOPS}
+        try:
+            hop_limit = max(1, min(MAX_RELAYS, int(network.get("max_hops", MAX_HOPS))))
+        except (TypeError, ValueError):
+            hop_limit = MAX_RELAYS
+        if len(relays) >= hop_limit:
+            raise MeshNetRefused("This bundle has reached the network hop limit.")
+        if any(
+            isinstance(relay, Mapping) and relay.get("via_peer") == peer["id"]
+            for relay in relays
+        ):
+            raise MeshNetRefused("This peer already relayed this bundle.")
         for row in state["bundles"]:
             if row.get("id") == bundle["id"]:
                 row.setdefault("relays", []).append({"via_peer": peer["id"], "via_peer_name": peer["name"], "at": self._now()})
@@ -1083,7 +1156,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         default="status",
         choices=(
             "configure", "status", "key-create", "key-list", "key-verify", "key-revoke",
-            "peer-add", "peer-list", "peer-show", "peer-revoke", "peer-block", "peer-unblock",
+            "peer-add", "peer-list", "peer-show", "peer-revoke", "peer-reconsent", "peer-block", "peer-unblock",
             "quota-set", "route-add", "route-list", "route-disable",
             "bundle-publish", "bundle-list", "bundle-show", "relay-bundle",
             "bundle-quarantine", "bundle-unquarantine", "report-add", "reports",
@@ -1184,6 +1257,14 @@ def handle_cli(args: argparse.Namespace) -> int:
         if action == "peer-revoke":
             data = net.revoke_peer(peer_ref, reason=getattr(args, "reason", ""))
             return emit(data, f"Peer consent revoked. Routes disabled: {data['routes_disabled']}.")
+        if action == "peer-reconsent":
+            key_id = str(getattr(args, "key_id", "") or "").strip()
+            data = net.peer_reconsent(
+                peer_ref,
+                consent=bool(getattr(args, "consent", False)),
+                key_id=key_id,
+            )
+            return emit(data, data["message"])
         if action == "peer-block":
             data = net.block_peer(peer_ref, reason=getattr(args, "reason", ""))
             return emit(data, f"Peer blocked. Routes disabled: {data['routes_disabled']}; bundles quarantined: {data['bundles_quarantined']}.")

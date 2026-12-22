@@ -258,6 +258,23 @@ class GardenTests(unittest.TestCase):
         self.assertEqual(len(other.list_plans()), 1)
         self.assertEqual(other.status()["privacy_note"], PRIVACY_NOTE)
 
+    def test_equipment_negation_and_extra_canners(self) -> None:
+        with self.assertRaises(GardenRefused):
+            self.planner.plan_preservation(
+                "Green beans", "can", acidity="low", tested_recipe=True,
+                equipment="no pressure canner",
+            )
+        allowed = self.planner.plan_preservation(
+            "Green beans", "can", acidity="low", tested_recipe=True,
+            equipment="pressure canner and water bath canner",
+        )["plan"]
+        self.assertTrue(allowed["allowed"])
+        allowed_again = self.planner.plan_preservation(
+            "Peaches", "can", acidity="high", tested_recipe=True,
+            equipment="no electric multicooker, water bath canner",
+        )["plan"]
+        self.assertTrue(allowed_again["allowed"])
+
     def test_no_network_imports(self) -> None:
         text = Path(__file__).resolve().parent.parent.joinpath("offgrid", "field_garden.py").read_text(encoding="utf-8")
         for needle in ("import urllib", "import requests", "import socket", "import http.client", "from urllib", "from http"):

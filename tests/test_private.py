@@ -225,6 +225,19 @@ class WindowsPrivateAclTests(unittest.TestCase):
             self.assertEqual(after_state, before_state)
             self.assertEqual(after_profile, before_profile)
 
+    def test_ensure_private_dir_hardens_again_after_restore(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / ".offgrid"
+            state.mkdir()
+            before = windows_acl_snapshot(state)
+            self.assertIsNotNone(before)
+            ensure_private_dir(state)
+            self.assertIs(windows_acl_owner_only(state), True)
+            self.assertIs(restore_windows_acl(state, before), True)
+            self.assertIs(windows_acl_owner_only(state), False)
+            ensure_private_dir(state)
+            self.assertIs(windows_acl_owner_only(state), True)
+
     def test_snapshot_helpers_refuse_missing_links_and_bad_data(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
