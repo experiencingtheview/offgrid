@@ -37,6 +37,7 @@ LOCAL_ENDPOINT_ACTIVE_DESCRIPTION = (
     "model proof do not cover it."
 )
 _CONFIG_ERROR_CACHE_TTL = 5.0
+_CONFIG_ERROR_CACHE_LIMIT = 32
 _config_error_cache: Dict[Tuple[str, str], Tuple[float, str]] = {}
 _config_error_lock = threading.Lock()
 
@@ -88,6 +89,15 @@ def local_endpoint_config_error(settings: Mapping[str, Any]) -> str:
         with _config_error_lock:
             # Cache failures only: a cached success could hide a DNS change.
             if error:
+                for stale_key, (expiry, _detail) in list(_config_error_cache.items()):
+                    if expiry <= now:
+                        _config_error_cache.pop(stale_key, None)
+                if key not in _config_error_cache and len(_config_error_cache) >= _CONFIG_ERROR_CACHE_LIMIT:
+                    oldest = min(
+                        _config_error_cache,
+                        key=lambda item: _config_error_cache[item][0],
+                    )
+                    _config_error_cache.pop(oldest, None)
                 _config_error_cache[key] = (now + _CONFIG_ERROR_CACHE_TTL, error)
             else:
                 _config_error_cache.pop(key, None)
