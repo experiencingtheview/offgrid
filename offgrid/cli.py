@@ -91,6 +91,16 @@ OffGrid - a free, offline, multi-agent coding team on your own machine.
   offgrid telepathy [share|position|send-status|send-pin|send-town|receive|peers|pins|flush|inbox|outbox|status|sources]  mesh positions, status and pins with store-and-forward and honest last-heard times
   offgrid blackout [share|press|resolve|post|board|receive|flush|drill-start|drill-end|drill-status|peers|status|safety|sources]  neighborhood blackout board over the same mesh kit, with drills
   offgrid house-heal [detect|reroute|guide|step-done|swap-add|verify|show|list|status|safety|sources]  detect-reroute-guide-verify home recovery with photo-verified swaps
+  offgrid shelter [create|material-add|plan|check|verify|show|list|status|safety|sources]  scavenged emergency shelter planner with structural safety checks
+  offgrid shade [sun|shadow|design|list|show|status|safety|sources]  sun-path and passive cooling shade designer
+  offgrid graywater [source-add|source-list|source-show|use-add|use-list|use-show|status|rules|safety|sources]  safe gray water reuse planner with local rule notes
+  offgrid tracks [identify|catalog|show|photo-add|observations|safety|sources]  animal track and sign possible-match guide
+  offgrid meds [add|list|show|take|forecast|storage|status|safety|sources]  local medication schedule, supply forecast and storage warnings
+  offgrid commons [unit-add|unit-list|unit-show|temp|power-out|power-back|item-add|item-list|item-show|take|status|safety|sources]  community fridge/freezer inventory and food-safety log
+  offgrid roof [start|observe|photo-add|check|verify|show|list|status|safety|sources]  roof and leak inspection log with fall and electrical safety
+  offgrid water-witch [site-add|site-list|site-show|assess|dowsing-note|status|safety|sources]  honest groundwater clues without dowsing claims
+  offgrid explorer [setup-child|enable-child|disable-child|children|child-show|child-view|quest-add|quest-start|quest-list|quest-show|quest-tick|quest-approve|parent-note|parent-log|status|safety|sources]  parent-visible kid-safe quest log
+  offgrid town-run [home-set|stop-add|stop-list|stop-show|stop-done|plan|status|safety|sources]  local errand stop planner with a nearest-neighbor heuristic
   offgrid whats-new [--version V] [--limit N]               show recent changes from the local changelog
   offgrid safety-eval [--json] [--endpoint URL]     safety and hidden-instruction checks
   offgrid memory [list|search|insights|add|forget|review|reject|forgive|rejected] what it remembers
@@ -2131,6 +2141,69 @@ def build_parser() -> argparse.ArgumentParser:
         "house-heal", help="detect-reroute-guide-verify home recovery with photo-verified swaps"
     )
     _field_househeal.add_arguments(house_heal)
+
+    # Round-nine follow-ups (items 1-10).  Each module owns its own
+    # --workspace and --json arguments.
+    from . import field_commons as _field_commons
+    from . import field_dowsing as _field_dowsing
+    from . import field_explorer as _field_explorer
+    from . import field_graywater as _field_graywater
+    from . import field_meds as _field_meds
+    from . import field_roof as _field_roof
+    from . import field_shade as _field_shade
+    from . import field_shelter as _field_shelter
+    from . import field_townrun as _field_townrun
+    from . import field_tracks as _field_tracks
+
+    shelter = subparsers.add_parser(
+        "shelter", help="scavenged emergency shelter planner with structural safety checks"
+    )
+    _field_shelter.add_arguments(shelter)
+
+    shade = subparsers.add_parser(
+        "shade", help="sun-path and passive cooling shade designer"
+    )
+    _field_shade.add_arguments(shade)
+
+    graywater = subparsers.add_parser(
+        "graywater", help="safe gray water reuse planner with local rule notes"
+    )
+    _field_graywater.add_arguments(graywater)
+
+    tracks = subparsers.add_parser(
+        "tracks", help="animal track and sign possible-match guide"
+    )
+    _field_tracks.add_arguments(tracks)
+
+    meds = subparsers.add_parser(
+        "meds", help="local medication schedule, supply forecast and storage warnings"
+    )
+    _field_meds.add_arguments(meds)
+
+    commons = subparsers.add_parser(
+        "commons", help="community fridge/freezer inventory and food-safety log"
+    )
+    _field_commons.add_arguments(commons)
+
+    roof = subparsers.add_parser(
+        "roof", help="roof and leak inspection log with fall and electrical safety"
+    )
+    _field_roof.add_arguments(roof)
+
+    water_witch = subparsers.add_parser(
+        "water-witch", help="honest groundwater clues without dowsing claims"
+    )
+    _field_dowsing.add_arguments(water_witch)
+
+    explorer = subparsers.add_parser(
+        "explorer", help="parent-visible kid-safe quest log"
+    )
+    _field_explorer.add_arguments(explorer)
+
+    town_run = subparsers.add_parser(
+        "town-run", help="local errand stop planner with a nearest-neighbor heuristic"
+    )
+    _field_townrun.add_arguments(town_run)
 
     return parser
 
@@ -9143,6 +9216,66 @@ def cmd_house_heal(args: argparse.Namespace) -> int:
     return field_househeal.handle_cli(args)
 
 
+def cmd_shelter(args: argparse.Namespace) -> int:
+    from . import field_shelter
+
+    return field_shelter.handle_cli(args)
+
+
+def cmd_shade(args: argparse.Namespace) -> int:
+    from . import field_shade
+
+    return field_shade.handle_cli(args)
+
+
+def cmd_graywater(args: argparse.Namespace) -> int:
+    from . import field_graywater
+
+    return field_graywater.handle_cli(args)
+
+
+def cmd_tracks(args: argparse.Namespace) -> int:
+    from . import field_tracks
+
+    return field_tracks.handle_cli(args)
+
+
+def cmd_meds(args: argparse.Namespace) -> int:
+    from . import field_meds
+
+    return field_meds.handle_cli(args)
+
+
+def cmd_commons(args: argparse.Namespace) -> int:
+    from . import field_commons
+
+    return field_commons.handle_cli(args)
+
+
+def cmd_roof(args: argparse.Namespace) -> int:
+    from . import field_roof
+
+    return field_roof.handle_cli(args)
+
+
+def cmd_water_witch(args: argparse.Namespace) -> int:
+    from . import field_dowsing
+
+    return field_dowsing.handle_cli(args)
+
+
+def cmd_explorer(args: argparse.Namespace) -> int:
+    from . import field_explorer
+
+    return field_explorer.handle_cli(args)
+
+
+def cmd_town_run(args: argparse.Namespace) -> int:
+    from . import field_townrun
+
+    return field_townrun.handle_cli(args)
+
+
 COMMANDS = {
     "run": cmd_run,
     "chat": cmd_chat,
@@ -9199,6 +9332,16 @@ COMMANDS = {
     "telepathy": cmd_telepathy,
     "blackout": cmd_blackout,
     "house-heal": cmd_house_heal,
+    "shelter": cmd_shelter,
+    "shade": cmd_shade,
+    "graywater": cmd_graywater,
+    "tracks": cmd_tracks,
+    "meds": cmd_meds,
+    "commons": cmd_commons,
+    "roof": cmd_roof,
+    "water-witch": cmd_water_witch,
+    "explorer": cmd_explorer,
+    "town-run": cmd_town_run,
     "whats-new": cmd_whats_new,
     "safety-eval": cmd_safety_eval,
     "config": cmd_config,
