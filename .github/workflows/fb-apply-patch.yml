@@ -1,0 +1,23 @@
+name: Temp branch patch transport
+on:
+  push:
+    branches: [freebuff/328480353111c5d4dd7eccfe]
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 1
+      - name: Apply patch and push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git apply --whitespace=nowarn .fb-patch.diff
+          git rm -q .fb-patch.diff
+          git rm -q .github/workflows/fb-apply-patch.yml
+          git add -A
+          git commit -q -m "Complete reconciled branch content from local commit"
+          git push origin HEAD:freebuff/328480353111c5d4dd7eccfe
