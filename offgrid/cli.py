@@ -86,6 +86,11 @@ OffGrid - a free, offline, multi-agent coding team on your own machine.
   offgrid quiet [enable|disable|schedule|override|clear-override|status|check|sources]  quiet hours for non-urgent OffGrid notices only
   offgrid first-aid [list|start|next|previous|repeat|stop|status|listen|sources]  hands-free sourced first aid voice coach
   offgrid sleep [dream-add|dream-list|dream-show|dream-search|sleep-add|sleep-list|summary|coach|habits|sources]  local dream journal and sleep coach
+  offgrid angel [setup|enable|disable|add-signal|signals|observe|checks|check|acknowledge|alerts|status|safety|sources]  consent-based baseline monitor with multi-signal check before escalation
+  offgrid land-time [enable|disable|capture|list|show|search|voice-search|cycle|status|sources]  local NPU-tagged land events with routine cycling and metadata voice search
+  offgrid telepathy [share|position|send-status|send-pin|send-town|receive|peers|pins|flush|inbox|outbox|status|sources]  mesh positions, status and pins with store-and-forward and honest last-heard times
+  offgrid blackout [share|press|resolve|post|board|receive|flush|drill-start|drill-end|drill-status|peers|status|safety|sources]  neighborhood blackout board over the same mesh kit, with drills
+  offgrid house-heal [detect|reroute|guide|step-done|swap-add|verify|show|list|status|safety|sources]  detect-reroute-guide-verify home recovery with photo-verified swaps
   offgrid whats-new [--version V] [--limit N]               show recent changes from the local changelog
   offgrid safety-eval [--json] [--endpoint URL]     safety and hidden-instruction checks
   offgrid memory [list|search|insights|add|forget|review|reject|forgive|rejected] what it remembers
@@ -2093,6 +2098,39 @@ def build_parser() -> argparse.ArgumentParser:
         "sleep", help="local dream journal and sleep coach"
     )
     _field_sleep.add_arguments(sleep)
+
+    # Round-eight phone-hub follow-ups (items 6, 8, 4, 7, 5).  Each module
+    # owns its own --workspace and --json arguments.
+    from . import field_angel as _field_angel
+    from . import field_blackout as _field_blackout
+    from . import field_househeal as _field_househeal
+    from . import field_landtime as _field_landtime
+    from . import field_telepathy as _field_telepathy
+
+    angel = subparsers.add_parser(
+        "angel", help="consent-based baseline monitor with multi-signal check before escalation"
+    )
+    _field_angel.add_arguments(angel)
+
+    land_time = subparsers.add_parser(
+        "land-time", help="local NPU-tagged land events with routine cycling and metadata voice search"
+    )
+    _field_landtime.add_arguments(land_time)
+
+    telepathy = subparsers.add_parser(
+        "telepathy", help="mesh positions, status and pins with store-and-forward and honest last-heard times"
+    )
+    _field_telepathy.add_arguments(telepathy)
+
+    blackout = subparsers.add_parser(
+        "blackout", help="neighborhood blackout board over the same mesh kit, with drills"
+    )
+    _field_blackout.add_arguments(blackout)
+
+    house_heal = subparsers.add_parser(
+        "house-heal", help="detect-reroute-guide-verify home recovery with photo-verified swaps"
+    )
+    _field_househeal.add_arguments(house_heal)
 
     return parser
 
@@ -9075,6 +9113,36 @@ def cmd_sleep(args: argparse.Namespace) -> int:
     return field_sleep.handle_cli(args)
 
 
+def cmd_angel(args: argparse.Namespace) -> int:
+    from . import field_angel
+
+    return field_angel.handle_cli(args)
+
+
+def cmd_land_time(args: argparse.Namespace) -> int:
+    from . import field_landtime
+
+    return field_landtime.handle_cli(args)
+
+
+def cmd_telepathy(args: argparse.Namespace) -> int:
+    from . import field_telepathy
+
+    return field_telepathy.handle_cli(args)
+
+
+def cmd_blackout(args: argparse.Namespace) -> int:
+    from . import field_blackout
+
+    return field_blackout.handle_cli(args)
+
+
+def cmd_house_heal(args: argparse.Namespace) -> int:
+    from . import field_househeal
+
+    return field_househeal.handle_cli(args)
+
+
 COMMANDS = {
     "run": cmd_run,
     "chat": cmd_chat,
@@ -9126,6 +9194,11 @@ COMMANDS = {
     "quiet": cmd_quiet,
     "first-aid": cmd_first_aid,
     "sleep": cmd_sleep,
+    "angel": cmd_angel,
+    "land-time": cmd_land_time,
+    "telepathy": cmd_telepathy,
+    "blackout": cmd_blackout,
+    "house-heal": cmd_house_heal,
     "whats-new": cmd_whats_new,
     "safety-eval": cmd_safety_eval,
     "config": cmd_config,

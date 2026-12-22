@@ -1,4 +1,4 @@
-# Field tools: update, health, digest, guardian, power, voice, convoy, parts, repair, round-five and round-seven tools
+# Field tools: update, health, digest, guardian, power, voice, convoy, parts, repair, round-five, round-seven and round-eight tools
 
 The first nine tools are the round-two field set. The scavenging upgrades in
 sections 8 and 9 add safety and recycling depth. Sections 10 to 19 add the ten
@@ -7,7 +7,9 @@ vault, livestock guard, seed ledger, workshop spotter, camp planner and story
 keeper. Sections 20 to 29 add the ten round-seven field tools: night sky,
 soil doctor, sound library, emergency water, survival coach, market day,
 vehicle parts interchange, quiet hours, first aid voice coach and sleep
-journal.
+journal. Sections 30 to 34 add the five round-eight phone-hub tools:
+Guardian Angel, Time Machine for Your Land, Convoy Telepathy, Blackout Town
+Square and House That Heals Itself.
 
 These tools help a person run an off-grid rig without a cloud account.
 Everything stays on this machine. There is no sign-in, no API key, no telemetry,
@@ -929,6 +931,213 @@ offgrid sleep habits
 - **Not a diagnosis**: this is general guidance, not medical advice or a
   medical record.
 
+## 30. Grandma's Guardian Angel: `offgrid angel`
+
+A consent-based local companion monitor with routine baseline learning,
+multi-signal agreement and a gentle voice check before any escalation.
+
+```console
+offgrid angel setup --person Grandma --consent --contacts "Jane 555-0100, Sam 555-0101"
+offgrid angel add-signal --signal hall_motion --kind motion --zone hall
+offgrid angel add-signal --signal front_door --kind door --zone hall
+offgrid angel observe --signal hall_motion --active yes --routine yes --at 2026-12-20T10:00:00Z
+offgrid angel observe --signal hall_motion --active yes --routine no --at 2026-12-21T02:05:00Z
+offgrid angel observe --signal front_door --active yes --routine no --at 2026-12-21T02:05:30Z
+offgrid angel check
+offgrid angel acknowledge --check-id CHECK_ID
+offgrid angel disable
+```
+
+- **Consent and privacy**: setup and monitoring need explicit consent, and
+  `disable` revokes it. Signals are event metadata only. No images or audio
+  are stored. Data stays local and unencrypted, so keep the device private.
+- **No private-space cameras**: a camera signal in a private zone (bathroom,
+  bedroom, toilet, shower, dressing area, restroom) is refused. A camera in a
+  shared zone is a metadata event only and stores no image. OffGrid does not
+  run a camera model or claim fall detection.
+- **Baseline learning**: routine samples build an hour-of-day baseline. It
+  needs at least five routine samples per signal and a routine-active sample in
+  the same 2-hour bucket. An unknown baseline never raises an alert.
+- **Multi-signal agreement**: one unusual signal gives a notice only. Two or
+  more distinct unusual signals within the agreement window open a gentle
+  voice check. A local speaker callback speaks it; with no local voice the
+  tool says so honestly.
+- **Before escalation**: the check waits for its grace period. Acknowledging
+  that the person is okay cancels escalation.   After the grace period, OffGrid
+  marks the check for a person to call and lists the contacts you saved with
+  `--contacts`. It sends no messages automatically and never claims anyone was
+  contacted. If the person is not okay, call them and call local emergency
+  services when needed.
+- **Limits**: this is a helper, not a medical alert or emergency service.
+  Falls are common and serious for older adults, and falls can be prevented;
+  talk with a doctor about fall risk (CDC). Keep a family communication plan
+  (Ready.gov). Sources: CDC, MedlinePlus, Ready.gov, CDC CO guidance.
+
+## 31. Time Machine for Your Land: `offgrid land-time`
+
+Local event capture with on-device NPU tagging hooks, routine event cycling
+and voice search over metadata only.
+
+```console
+offgrid land-time enable --consent
+offgrid land-time capture "Dawn rain" --place "east field" --tag rain --routine yes
+offgrid land-time capture "Gate open" --media gate.jpg --tag gate
+offgrid land-time search rain
+offgrid land-time voice-search --heard "east field"
+offgrid land-time cycle --keep 100
+offgrid land-time list --include-archived
+offgrid land-time disable
+```
+
+- **At capture**: a local NPU tagger callback labels an event when one is set
+  up. With no tagger, the event is saved with an honest unavailable message and
+  only owner tags. Nothing goes to the cloud. No real NPU was tested, and
+  OffGrid makes no face or identity claims.
+- **Media copies**: owner media is copied into `.offgrid/field/landtime/media/`
+  with SHA-256. The original is untouched.
+- **Routine cycling**: after capture, old routine events are moved from the
+  active list into `.offgrid/field/landtime/archive.jsonl`. If the active list
+  reaches its 2,000-event cap, the oldest metadata is also appended to that
+  archive before the list is trimmed, so no event is dropped. Non-routine
+  events stay active. Archived metadata and owner media are never deleted.
+- **Voice search**: a local speech recognizer callback provides the query, or
+  you type the heard words. No local recognizer gives an honest message. The
+  search reads event metadata only; it never opens or uploads media.
+- **Consent**: capture is off by default and needs explicit consent; `disable`
+  revokes it.
+
+## 32. Convoy Telepathy: `offgrid telepathy`
+
+Mesh positions, short status and pins over the existing convoy pairing and
+radio kit, with store-and-forward and an honest last-heard display.
+
+```console
+offgrid convoy create "Camp Convoy"
+offgrid telepathy share position --on --consent
+offgrid telepathy share status --on --consent
+offgrid telepathy share pin --on --consent
+offgrid telepathy position --lat 40.0 --lon -105.0
+offgrid telepathy send-status "At the north gate" --state ok
+offgrid telepathy send-pin "Water point" --lat 40.01 --lon -105.01 --note "hand pump"
+offgrid telepathy receive
+offgrid telepathy peers
+offgrid telepathy pins
+offgrid telepathy flush
+offgrid telepathy status
+# Two local rigs can use one shared radio file for testing or a local bridge:
+offgrid telepathy position --lat 40.0 --lon -105.0 --radio /path/radio.jsonl
+```
+
+- **Same kit**: Telepathy reuses the `offgrid convoy` pairing, channel key,
+  encrypt-then-MAC envelope and local radio transport. It does not create a
+  second pairing or new crypto. This rig must be in a convoy first. Messages use
+  `tp-` envelope kinds so they do not collide with convoy alerts and location.
+  The default local radio file is inside the workspace; `--radio PATH` lets two
+  paired workspaces share one radio file for a local test or bridge.
+- **Consent and shares**: position, status, pin and town sharing start off.
+  Turning one on needs `--consent`; turning it off needs no consent.
+- **Store-and-forward**: if the radio is unavailable, a message is saved in the
+  local outbox and can be sent later with `flush`. A peer that receives a new
+  message relays it up to three hops. Duplicate message IDs are ignored, relay
+  loops stop at the hop limit, and bad MACs, tampering and replays are rejected.
+- **Honest last-heard**: `last heard` is the last valid radio packet received
+  from that rig, not live location. Times show `just now`, `N min ago` or
+  `unknown`, and stale times add `- may be old` after 5 minutes. OffGrid never
+  predicts or extrapolates a position. Coverage depends on radios in range;
+  delivery is not promised.
+- **Pins**: a pin is a peer report with a last-heard time and is marked
+  `verified by OffGrid: no`. OffGrid did not verify the place or pin.
+
+## 33. Blackout Town Square: `offgrid blackout`
+
+A neighborhood blackout board on the same mesh kit, with a one-button blackout
+report and practice drills.
+
+```console
+offgrid convoy create "Oak Street"
+offgrid blackout share --on --consent
+offgrid blackout press --text "Power out on Oak Street" --need water
+offgrid blackout post --event offer --text "Hot soup at 12 Oak"
+offgrid blackout receive
+offgrid blackout board
+offgrid blackout drill-start "Fall drill" --scenario "two hour outage"
+offgrid blackout post --event status --text "drill check" --drill
+offgrid blackout drill-end
+offgrid blackout resolve
+offgrid blackout safety
+# Shared local radio file for multi-rig testing or a local bridge:
+offgrid blackout board --radio /path/radio.jsonl
+```
+
+- **Same kit**: Town Square builds on `offgrid telepathy` and the existing
+  convoy pairing and radio. Town sharing starts off and needs `--consent` to
+  turn on. A post is a neighbor report, not verified by OffGrid and not an
+  emergency service. False alarms waste neighbors' time.
+- **Blackout button**: `press` records and sends one blackout report with
+  optional text, needs and offers, and marks the blackout active on this rig.
+  `resolve` sends a resolved notice and clears it. If the radio is offline, the
+  post is queued for store-and-forward and the message says so. `flush` retries
+  queued posts and updates this rig's board entry to sent when it goes out.
+  `--radio PATH` uses one shared local radio file between paired workspaces.
+- **Board**: `board` merges this rig's posts with neighbor posts, with honest
+  last-heard times and `verified by OffGrid: no`. Drill posts are hidden unless
+  `--include-drill` is given. No live or predicted claims are shown.
+- **Drills**: `drill-start` tags drill traffic and shows a drill warning.
+  `drill-end` saves the drill summary to history; history is never deleted.
+  During a drill, real blackout, need, offer and help reports are refused so
+  practice traffic cannot mix with real requests. End the drill first.
+- **Safety**: keep the fridge and freezer closed, throw out food at 40 F for
+  two hours or more, use generators only outdoors at least 20 feet from doors,
+  windows and attached garages, plug appliances directly and never into a wall
+  outlet or house wiring, use an electrician for a transfer switch, and keep
+  working CO detectors on every level. Never burn a gas stove or oven for
+  heat. Stay away from downed lines and never walk or drive into floodwater.
+  Call local emergency services for fire, a downed line, a medical emergency or
+  suspected CO poisoning. Sources: Ready.gov, American Red Cross, CDC, CPSC.
+
+## 34. House That Heals Itself: `offgrid house-heal`
+
+Detect, reroute, guide and verify a home fault, with photo-recorded parts swaps.
+
+```console
+offgrid house-heal detect "Power is out" --zone kitchen
+offgrid house-heal reroute --incident INCIDENT_ID --option generator
+offgrid house-heal guide --incident INCIDENT_ID
+offgrid house-heal step-done --incident INCIDENT_ID --step 1
+offgrid house-heal swap-add --incident INCIDENT_ID --name "Battery module" --before before.jpg --after after.jpg --confirm
+offgrid house-heal verify --incident INCIDENT_ID --checks-confirmed --swap-id SWAP_ID
+offgrid house-heal list
+offgrid house-heal safety
+```
+
+- **Detect**: gas, CO, fire and smoke are critical stop-and-get-help hazards.
+  The only steps are to get everyone out, call local emergency services or the
+  utility from a safe place, use no flames or switches, and wait for
+  professionals. Electrical faults also stop for a qualified electrician or
+  utility. OffGrid never gives DIY gas or mains wiring steps.
+- **Reroute**: safe choices include battery power for critical loads, an
+  outdoor generator at least 20 feet from doors, windows and attached garages
+  with appliances plugged directly into it, stored water, or a warming or
+  cooling center. Unsafe choices such as backfeed, plug-into-wall, gas oven
+  heat, charcoal indoors or bypass are refused. OffGrid does not perform
+  physical switching or rerouting; it records the plan.
+- **Guide**: ordered owner steps with safety and stop lines. Each step can be
+  marked done. Steps never include backfeeding, bypassing safety devices or
+  gas or mains work. Stop if conditions worsen or you are unsure.
+- **Photo-verified swaps**: `swap-add` copies and hashes a before photo and an
+  after photo, leaving originals untouched. Two paths with the same photo
+  contents are refused. The swap is `photo-verified` only when both photos are
+  recorded and the owner confirms with `--confirm` that the after photo shows
+  the new part. OffGrid does not analyze photos and does not judge whether the
+  work is safe.
+- **Verify**: owner checks are recorded, not a safety certification. All guide
+  steps must be marked done, and a safe reroute must be recorded first for every
+  fault except gas, CO, fire and smoke. Gas, CO, fire, smoke and electrical
+  incidents also need a qualified professional sign-off before they can be
+  marked owner-verified. A repair with a swap needs a photo-verified swap. The
+  status is `verified_owner_recorded`.
+- **Safety sources**: Ready.gov, American Red Cross, CDC, CPSC, USFA and OSHA.
+
 ## Tests and limits
 
 The focused tests run with:
@@ -945,14 +1154,19 @@ python3 -m unittest tests.test_field_health tests.test_field_digest \
   tests.test_field_sky tests.test_field_soil tests.test_field_sound \
   tests.test_field_water tests.test_field_survival tests.test_field_market \
   tests.test_field_interchange tests.test_field_quiet tests.test_field_first_aid \
-  tests.test_field_sleep tests.test_field_round7_cli
+  tests.test_field_sleep tests.test_field_round7_cli \
+  tests.test_field_angel tests.test_field_landtime tests.test_field_telepathy \
+  tests.test_field_blackout tests.test_field_househeal tests.test_field_round8_cli
 ```
 
 All sensor, valve, generator, convoy, voice, weather, greenhouse, livestock,
-camp, sky, soil, sound, water, survival, quiet-hours, first aid and sleep
-behavior in these tests uses simulators and injected callbacks. No real
-hardware has been tested. None of these tools replaces a fuse, breaker,
-thermostat, smoke alarm, carbon-monoxide alarm, veterinarian, qualified
-technician, or local emergency services. The medical vault has not had an
-independent security audit. First aid steps are general guidance and are not a
-substitute for hands-on training or a dispatcher.
+camp, sky, soil, sound, water, survival, quiet-hours, first aid, sleep,
+Guardian Angel, land-time, mesh, blackout-board and house-recovery behavior in
+these tests uses simulators and injected callbacks. No real hardware, NPU,
+camera, microphone or radio has been tested. None of these tools replaces a
+fuse, breaker, thermostat, smoke alarm, carbon-monoxide alarm, veterinarian,
+qualified technician, electrician, utility, or local emergency services. The
+medical vault has not had an independent security audit. First aid steps are
+general guidance and are not a substitute for hands-on training or a
+dispatcher. House recovery records owner steps and photos; it does not inspect
+or certify work.

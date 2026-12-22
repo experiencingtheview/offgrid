@@ -354,6 +354,14 @@ class Convoy:
             failure_prefix="the convoy state could not be saved",
         )
 
+    def radio_pairing(self) -> Dict[str, Any]:
+        """Return a copy of the pairing state for trusted helpers in this package.
+
+        Callers must not print or log the channel key.  This public accessor
+        keeps radio helpers such as Convoy Telepathy off the private loader.
+        """
+        return self._load()
+
     def _require_convoy(self, state: Mapping[str, Any]) -> Dict[str, Any]:
         convoy = state.get("convoy")
         if not isinstance(convoy, dict):
