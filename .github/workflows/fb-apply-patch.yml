@@ -11,14 +11,48 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           fetch-depth: 1
-      - name: Apply patch and push
+      - name: Build tree via API
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          set -euo pipefail
           sed -i 's/^ diff --git/diff --git/' .fb-patch.diff
           git apply --whitespace=nowarn .fb-patch.diff
-          git rm -qf .fb-patch.diff
-          git rm -q .github/workflows/fb-apply-patch.yml
-          git add -A
-          git commit -q -m "Complete reconciled branch content from local commit"
-          git push origin HEAD:freebuff/328480353111c5d4dd7eccfe
+          python3 - "$GH_TOKEN" "$REPO" <<'PY'
+          import base64, json, subprocess, sys, urllib.request
+          token, repo = sys.argv[1], sys.argv[2]
+          def api(path, body):
+              req = urllib.request.Request(
+                  f"https://api.github.com/repos/{repo}{path}",
+                  data=json.dumps(body).encode(),
+                  method="POST",
+                  headers={
+                      "Authorization": f"Bearer {token}",
+                      "Accept": "application/vnd.github+json",
+                      "Content-Type": "application/json",
+                  },
+              )
+              with urllib.request.urlopen(req) as resp:
+                  return json.load(resp)
+          files = [
+              "offgrid/security_actions.py",
+              "scripts/termux_hub.sh",
+              "tests/test_control_followups_round2.py",
+              "tests/test_control_local_endpoint.py",
+              "tests/test_field_pack.py",
+          ]
+          base = subprocess.check_output(
+              ["git", "rev-parse", "HEAD^{tree}"], text=True
+          ).strip()
+          entries = []
+          for f in files:
+              data = base64.b64encode(open(f, "rb").read()).decode()
+              blob = api("/git/blobs", {"content": data, "encoding": "base64"})
+              mode = "100755" if f.endswith(".sh") else "100644"
+              entries.append({"path": f, "mode": mode, "type": "blob", "sha": blob["sha"]})
+          for p in [".fb-patch.diff", ".github/workflows/fb-apply-patch.yml"]:
+              entries.append({"path": p, "mode": "100644", "type": "blob", "sha": None})
+          tree = api("/git/trees", {"base_tree": base, "tree": entries})
+          print("NEW_TREE", tree["sha"])
+          PY
