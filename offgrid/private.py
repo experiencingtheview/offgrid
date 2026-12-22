@@ -86,7 +86,12 @@ def _align_windows_token_owner(sid: str) -> None:
     with _WINDOWS_LOCK:
         if _WINDOWS_TOKEN_OWNER_ALIGNED:
             return
-        _WINDOWS_TOKEN_OWNER_ALIGNED = True
+
+    def _mark_aligned() -> None:
+        global _WINDOWS_TOKEN_OWNER_ALIGNED
+        with _WINDOWS_LOCK:
+            _WINDOWS_TOKEN_OWNER_ALIGNED = True
+
     try:
         import ctypes
         from ctypes import wintypes
@@ -115,8 +120,6 @@ def _align_windows_token_owner(sid: str) -> None:
             ctypes.POINTER(wintypes.LPWSTR),
         ]
         advapi32.ConvertSidToStringSidW.restype = wintypes.BOOL
-        advapi32.GetLengthSid.argtypes = [ctypes.c_void_p]
-        advapi32.GetLengthSid.restype = wintypes.DWORD
         advapi32.LookupPrivilegeValueW.argtypes = [
             wintypes.LPCWSTR,
             wintypes.LPCWSTR,
@@ -182,6 +185,7 @@ def _align_windows_token_owner(sid: str) -> None:
                         ) and text.value:
                             try:
                                 if text.value.strip().upper() == sid.strip().upper():
+                                    _mark_aligned()
                                     return
                             finally:
                                 kernel32.LocalFree(text)
@@ -194,17 +198,22 @@ def _align_windows_token_owner(sid: str) -> None:
                     privileges.PrivilegeCount = 1
                     privileges.Privileges.Luid = luid
                     privileges.Privileges.Attributes = 0x00000002
-                    advapi32.AdjustTokenPrivileges(
+                    ctypes.set_last_error(0)
+                    adjusted = advapi32.AdjustTokenPrivileges(
                         token, False, ctypes.byref(privileges), 0, None, None
                     )
-                    enabled.append(luid)
+                    # ERROR_NOT_ALL_ASSIGNED means the privilege was not held.
+                    if adjusted and ctypes.get_last_error() != 1300:
+                        enabled.append(luid)
                 owner_value = ctypes.c_void_p(psid.value)
-                advapi32.SetTokenInformation(
+                if not advapi32.SetTokenInformation(
                     token,
                     4,
                     ctypes.byref(owner_value),
                     ctypes.sizeof(ctypes.c_void_p),
-                )
+                ):
+                    return
+                _mark_aligned()
                 for luid in enabled:
                     privileges = _TokenPrivileges()
                     privileges.PrivilegeCount = 1

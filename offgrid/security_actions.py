@@ -2842,7 +2842,7 @@ class SecurityActions:
             "detail": f"restored {len(restored)} workspace file(s)",
         }
 
-    def _reapply_saved_directory_modes(self, snapshot: Dict[str, Any]) -> None:
+    def _reapply_saved_modes(self, snapshot: Dict[str, Any]) -> None:
         if snapshot.get("action") == "tighten_permissions" and any(
             entry.get("content_b64") is not None for entry in snapshot["entries"]
         ):
@@ -2904,7 +2904,7 @@ class SecurityActions:
             try:
                 self._append_audit("undone", action, True, summary, undo_id)
             finally:
-                self._reapply_saved_directory_modes(snapshot)
+                self._reapply_saved_modes(snapshot)
             return {
                 "ok": True,
                 "undo_id": undo_id,
