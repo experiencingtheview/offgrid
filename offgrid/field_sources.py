@@ -667,11 +667,57 @@ ROUND7_SOURCES: Dict[str, Dict[str, str]] = {
     },
 }
 
-# Round-five and round-seven tools may cite the older verified hazard sources too.
+# Round-eight phone-hub follow-ups: older-adult falls, power outages and safe
+# generator use.  Only claims visible on the official pages are recorded.
+ROUND8_SOURCES: Dict[str, Dict[str, str]] = {
+    "cdc-older-adult-falls": {
+        "publisher": "Centers for Disease Control and Prevention (CDC)",
+        "title": "About Older Adult Fall Prevention",
+        "url": "https://www.cdc.gov/falls/about/index.html",
+        "supports": (
+            "Falls can be prevented. Falls among adults 65 and older are the "
+            "leading cause of injury death for that group, and emergency "
+            "departments recorded about 4.5 million visits for older adult "
+            "falls in 2024. Talk with a doctor about fall risk and prevention."
+        ),
+    },
+    "ready-power-outages": {
+        "publisher": "Ready.gov (FEMA)",
+        "title": "Power Outages",
+        "url": "https://www.ready.gov/power-outages",
+        "supports": (
+            "Keep freezers and refrigerators closed. Use generators only "
+            "outdoors and at least 20 feet away from windows, doors and attached "
+            "garages. Do not use a gas stove or oven to heat your home because "
+            "of carbon monoxide and fire risk. Install working carbon monoxide "
+            "detectors on every level. Throw out food exposed to 40 F or higher "
+            "for two hours or more."
+        ),
+    },
+    "redcross-generator-safety": {
+        "publisher": "American Red Cross",
+        "title": "Generator Safety",
+        "url": "https://www.redcross.org/get-help/how-to-prepare-for-emergencies/types-of-emergencies/power-outage/safe-generator-use.html",
+        "supports": (
+            "The primary generator hazards are carbon monoxide poisoning, "
+            "electric shock or electrocution, and fire. Keep the generator dry "
+            "and do not touch it with wet hands. Plug appliances directly into "
+            "the generator with heavy-duty extension cords; never try to power "
+            "house wiring by plugging the generator into a wall outlet. For a "
+            "permanent house connection, have an electrician install a power "
+            "transfer switch in accordance with the National Electrical Code "
+            "and local codes. Turn off and cool the generator before refueling."
+        ),
+    },
+}
+
+# Round-five, round-seven and round-eight tools may cite the older verified
+# hazard sources too.
 SOURCES: Dict[str, Dict[str, str]] = {}
 SOURCES.update(_HAZARD_SOURCES)
 SOURCES.update(FIELD_SOURCES)
 SOURCES.update(ROUND7_SOURCES)
+SOURCES.update(ROUND8_SOURCES)
 
 
 def source_record(source_id: str) -> Dict[str, str]:
@@ -712,6 +758,7 @@ __all__ = [
     "FIELD_SOURCES",
     "OFFICIAL_HOSTS",
     "ROUND7_SOURCES",
+    "ROUND8_SOURCES",
     "SOURCES",
     "source_line",
     "source_record",

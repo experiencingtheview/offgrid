@@ -310,6 +310,31 @@ never downloads a TLE; ISS passes need a local TLE file. The market tool has no
 price database, checkout, payment or publishing; you type your own label price.
 See [docs/FIELD_TOOLS.md](docs/FIELD_TOOLS.md).
 
+## Round-eight phone-hub field tools
+
+Five more local, offline tools follow the phone-hub plan. They stay free and
+local, with no account, API key, telemetry or cloud. No earlier tool is
+replaced.
+
+```console
+offgrid angel [setup|enable|disable|add-signal|signals|observe|checks|check|acknowledge|alerts|status|safety|sources]  consent-based baseline monitor with a gentle voice check before escalation
+offgrid land-time [enable|disable|capture|list|show|search|voice-search|cycle|status|sources]  local NPU-tagged land events with routine cycling and metadata voice search
+offgrid telepathy [share|position|send-status|send-pin|send-town|receive|peers|pins|flush|inbox|outbox|status|sources]  mesh positions, status and pins with store-and-forward and honest last-heard times
+offgrid blackout [share|press|resolve|post|board|receive|flush|drill-start|drill-end|drill-status|peers|status|safety|sources]  neighborhood blackout board on the same mesh kit, with drills
+offgrid house-heal [detect|reroute|guide|step-done|swap-add|verify|show|list|status|safety|sources]  detect-reroute-guide-verify home recovery with photo-verified swaps
+```
+
+Guardian Angel refuses cameras in private spaces and needs consent. It never
+claims to call anyone; after the gentle voice check and grace period it marks a
+person to call. Land-time uses an injected local NPU tagger or says none is set
+up, and archived routine events are never deleted. Telepathy and Blackout reuse
+the existing convoy pairing and radio, show honest last-heard times, and do not
+promise delivery. Blackout real reports are blocked during drills. House-heal
+stops for gas, CO, fire, smoke and electrical hazards, refuses backfeed, and
+records a photo swap as verified only when both photos are hashed and the owner
+confirms. No real NPU, camera, microphone or radio hardware is tested. See
+[docs/FIELD_TOOLS.md](docs/FIELD_TOOLS.md).
+
 ## Property and rig control
 
 The same team can read a property's sensors and gauges and, when you explicitly

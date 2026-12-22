@@ -10,6 +10,7 @@ import os
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+from datetime import datetime, timezone
 from pathlib import Path
 
 from offgrid import field_tool_ledger
@@ -93,7 +94,10 @@ class ToolLedgerTests(unittest.TestCase):
         self.ledger.lend(level["id"], "Jo", due_date="2026-12-22")
         overdue = self.ledger.overdue(today="2026-12-21")
         self.assertEqual([tool["name"] for tool in overdue], ["Ladder"])
-        self.assertEqual(self.ledger.status()["overdue"], 1)
+        fixed = ToolLedger(
+            self.root, clock=lambda: datetime(2026, 12, 21, tzinfo=timezone.utc).timestamp()
+        )
+        self.assertEqual(fixed.status()["overdue"], 1)
         # A returned tool is never overdue.
         self.ledger.return_tool(ladder["id"])
         self.assertEqual(self.ledger.overdue(today="2026-12-21"), [])
