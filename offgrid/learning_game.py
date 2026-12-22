@@ -709,6 +709,8 @@ def _normalize_source_item(item: Any) -> Optional[Dict[str, Any]]:
             ("checked_at", 40),
             ("review_at", 40),
             ("local_note", 300),
+            ("region", 40),
+            ("region_label", 40),
         ):
             raw_value = item.get(key)
             if not isinstance(raw_value, str) or not raw_value.strip():
@@ -719,6 +721,9 @@ def _normalize_source_item(item: Any) -> Optional[Dict[str, Any]]:
                 cleaned = ""
             if cleaned:
                 out[key] = cleaned
+        if isinstance(item.get("us_only"), bool):
+            out["us_only"] = item["us_only"]
+
         url = _safe_source_url(item.get("url"))
         if url:
             out["url"] = url

@@ -699,7 +699,7 @@ STUDY_GUIDES["survival-vehicle-rv-safety"] = _g(
     3,
     [
         "Vehicles and RVs have fuel and exhaust risks that a house does not. Carbon monoxide is invisible and odorless. Never run a generator, charcoal grill or unvented fuel heater inside a vehicle, RV or tent. Keep vents clear, install a carbon monoxide alarm and test it.",
-        "If the CO alarm sounds, get everyone outside into fresh air and call emergency services; do not search for the leak and do not re-enter until responders give permission. If you smell propane (often a rotten-egg odor), avoid flames, sparks, switches and phones, get everyone out and call the propane supplier or 911 from a safe distance. Shut the tank valve only if it is safe to do so.",
+        "If the CO alarm sounds, get everyone outside into fresh air and call emergency services; do not search for the leak and do not re-enter until responders give permission. If you smell propane (often a rotten-egg odor), avoid flames, sparks, switches and phones, get everyone out and call the propane supplier or your local emergency number (911 in the U.S.) from a safe distance. Shut the tank valve only if it is safe to do so.",
     ],
     [
         ("carbon monoxide alarm", "A device that sounds when carbon monoxide gas is present. Get outside to fresh air, call emergency services and do not re-enter until responders say it is safe."),
@@ -710,7 +710,7 @@ STUDY_GUIDES["survival-vehicle-rv-safety"] = _g(
     [
         ("What should you do when a CO alarm sounds?", "Get everyone outside into fresh air, call emergency services and do not re-enter until responders say it is safe."),
         ("What should you never run inside a vehicle or RV?", "Generators, charcoal grills or unvented fuel heaters."),
-        ("What should you do first if you smell propane inside an RV?", "Do not touch switches or phones. Get everyone outside, then call the propane supplier or 911 from a safe distance."),
+        ("What should you do first if you smell propane inside an RV?", "Do not touch switches or phones. Get everyone outside, then call the propane supplier or your local emergency number (911 in the U.S.) from a safe distance."),
         ("Should you search for a propane leak yourself?", "No. Leave without creating a spark and call from a safe distance. Shut the tank valve only if it is safe to do so."),
     ],
     (
@@ -728,7 +728,7 @@ STUDY_GUIDES["survival-vehicle-rv-safety"] = _g(
         "Install and test a carbon monoxide alarm and keep vents clear.",
         "CO alarm: get everyone outside to fresh air, call emergency services, no re-entry until responders say so.",
         "Propane smell: no flames, sparks, switches or phones; get everyone out.",
-        "Call the propane supplier or 911 from a safe distance; shut the tank only if safe.",
+        "Call the propane supplier or your local emergency number (911 in the U.S.) from a safe distance; shut the tank only if safe.",
     ],
 )
 
@@ -846,7 +846,7 @@ LEVEL_SELF_TESTS: Dict[int, Dict[str, Any]] = {
         "questions": _qa([
             ("How much water does Ready.gov advise storing per person per day?", "At least one gallon per person per day for several days, for drinking and sanitation."),
             ("What do you do when a CO alarm sounds in an RV?", "Get everyone outside to fresh air, call emergency services and do not re-enter until responders say it is safe."),
-            ("What do you do first if you smell propane in an RV?", "Avoid flames, sparks, switches and phones; get everyone out; call the propane supplier or 911 from a safe distance."),
+            ("What do you do first if you smell propane in an RV?", "Avoid flames, sparks, switches and phones; get everyone out; call the propane supplier or your local emergency number (911 in the U.S.) from a safe distance."),
             ("What makes a group drill safe?", "Daylight, a known area, supervision, a phone with signal and an agreed stop signal."),
             ("What should a teach-back include?", "The main idea in plain words, one safe action and when to stop and call for qualified help."),
         ]),

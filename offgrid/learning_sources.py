@@ -32,6 +32,30 @@ _LOCAL_NOTE = (
 )
 
 
+def _infer_region(publisher: str, url: str) -> str:
+    """Infer a broad region label for a source card."""
+    text = f"{publisher} {url}".lower()
+    uk_markers = (
+        "uk ", "(uk)", "gov.uk", "nhs", "met office", "royal horticultural",
+        "health and safety executive", "national cyber security centre",
+        "food standards agency", "department for transport", "home office",
+        "ofcom", "extension foundation" if False else "",
+    )
+    if any(marker and marker in text for marker in uk_markers):
+        return "United Kingdom"
+    if "wrap.org" in text or "recyclenow.com" in text:
+        return "United Kingdom"
+    if "mountain.rescue.org.uk" in text:
+        return "United Kingdom"
+    if "gardenorganic" in text or "garden organic" in text:
+        return "United Kingdom"
+    if "world health organization" in text or "who.int" in text:
+        return "Global"
+    if "python software foundation" in text or "git-scm.com" in text:
+        return "Global"
+    return "U.S."
+
+
 def _card(
     ident: str,
     title: str,
@@ -45,7 +69,9 @@ def _card(
     edition: str = "Current online edition",
     local_note: str = _LOCAL_NOTE,
     topics: Optional[List[str]] = None,
+    region: Optional[str] = None,
 ) -> Dict[str, Any]:
+    resolved_region = region or _infer_region(publisher, url)
     return {
         "id": ident,
         "title": title,
@@ -60,6 +86,9 @@ def _card(
         "review_at": REVIEW_AT,
         "local_note": local_note,
         "topics": list(topics or []),
+        "region": resolved_region,
+        "us_only": resolved_region == "U.S.",
+        "region_label": "U.S.-only" if resolved_region == "U.S." else resolved_region,
     }
 
 
@@ -142,7 +171,13 @@ SOURCE_CARDS: List[Dict[str, Any]] = [
         "Emergency preparedness index",
         _PUBLIC_DOMAIN_US,
         _ATTRIBUTION_US,
-        topics=["planning-emergency"],
+        topics=[
+            "planning-emergency",
+            "survival-priorities",
+            "survival-group-drill",
+            "survival-kits-and-checklists",
+            "survival-study-capstone",
+        ],
     ),
     _card(
         "cdc-healthy-water",
@@ -507,7 +542,7 @@ SOURCE_CARDS: List[Dict[str, Any]] = [
         "fcc-radio",
         "Emergency Communications",
         "Federal Communications Commission (FCC)",
-        "Emergency alerting, public-safety communications and 911 resources.",
+        "Emergency alerting, public-safety communications and 911 (U.S.) resources.",
         "https://www.fcc.gov/general/emergency-communications",
         "Emergency communications and alerting guides",
         _PUBLIC_DOMAIN_US,
@@ -1068,7 +1103,7 @@ SOURCE_CARDS: List[Dict[str, Any]] = [
             "UK guidance for England. Check your local rules, home equipment "
             "manual and emergency services before high-risk work."
         ),
-        topics=["fire-safety"],
+        topics=["fire-safety", "survival-fire-basics", "survival-vehicle-rv-safety"],
     ),
     _card(
         "hse-work-equipment",
@@ -1088,6 +1123,7 @@ SOURCE_CARDS: List[Dict[str, Any]] = [
             "mechanical-fasteners",
             "toolcraft-care",
             "toolcraft-choosing-tools",
+            "survival-tools-knife-safety",
         ],
     ),
     _card(
@@ -1183,6 +1219,9 @@ SOURCE_CARDS: List[Dict[str, Any]] = [
             "weather-clouds-fronts",
             "weather-severe-safety",
             "weather-observation-log",
+            "survival-weather-awareness",
+            "survival-exposure-protection",
+            "survival-clothing-layering",
         ],
     ),
     _card(
@@ -1203,6 +1242,9 @@ SOURCE_CARDS: List[Dict[str, Any]] = [
             "planning-emergency-kit",
             "planning-communication-drills",
             "planning-continuity-review",
+            "survival-priorities",
+            "survival-kits-and-checklists",
+            "survival-shelter-emergency",
         ],
     ),
     _card(
@@ -1259,6 +1301,122 @@ SOURCE_CARDS: List[Dict[str, Any]] = [
             "repair-cords-and-casings",
         ],
     ),
+    # Non-U.S. partner cards added for topics that previously had only U.S. links.
+    _card(
+        "recyclenow-recycling",
+        "Recycle Now",
+        "WRAP (UK charity)",
+        "UK recycling campaign: what can be recycled at home, local rules, "
+        "contamination and how to find your local recycling service.",
+        "https://www.recyclenow.com/how-to-recycle",
+        "Recycle Now home and how-to-recycle guides",
+        "WRAP/Recycle Now text is copyrighted; link to the page and write "
+        "OffGrid's own summary with credit.",
+        "Credit WRAP and Recycle Now and link to recyclenow.com.",
+        local_note=(
+            "UK recycling guidance. Local collection rules differ, so check "
+            "your own recycling provider first."
+        ),
+        topics=[
+            "recycling-reduce-reuse-recycle",
+            "scavenging-material-sorting",
+            "recycling-disposal-right-answer",
+        ],
+    ),
+    _card(
+        "rhs-gardening-advice",
+        "Gardening advice",
+        "Royal Horticultural Society (RHS, UK)",
+        "UK gardening advice hub: growing, soil, composting, pests, weather "
+        "and seasonal tasks.",
+        "https://www.rhs.org.uk/advice",
+        "RHS advice hub",
+        "© Royal Horticultural Society. Personal study and attribution only; "
+        "do not copy or republish text.",
+        "Credit the Royal Horticultural Society (RHS) and link to rhs.org.uk.",
+        local_note=(
+            "UK gardening guidance. Check your local climate, rules and "
+            "extension advice before acting."
+        ),
+        topics=[
+            "agriculture-soil-basics",
+            "agriculture-composting",
+            "food-preservation",
+            "animal-care-basics",
+            "repair-decision",
+            "textiles-mending",
+            "survival-tools-knife-safety",
+        ],
+    ),
+    _card(
+        "mrew-stay-safe",
+        "Stay safe in the mountains",
+        "Mountain Rescue England and Wales (MREW)",
+        "Outdoor safety: planning, kit, weather, navigation, signaling and "
+        "what to do if you get lost.",
+        "https://www.mountain.rescue.org.uk/safety",
+        "Stay safe page and Fact File 6",
+        "Mountain Rescue England and Wales material is copyrighted; link to "
+        "the page and write OffGrid's own summary with credit.",
+        "Credit Mountain Rescue England and Wales and link to mountain.rescue.org.uk.",
+        local_note=(
+            "UK mountain safety guidance. Check your local terrain, weather "
+            "forecast and emergency services before going out."
+        ),
+        topics=[
+            "survival-signaling",
+            "survival-navigation-route",
+            "survival-first-five-minutes",
+            "survival-group-drill",
+            "survival-study-capstone",
+        ],
+    ),
+    _card(
+        "fsa-safe-foraging",
+        "Guidance for safe foraging",
+        "UK Food Standards Agency (FSA)",
+        "Safe foraging: identify plants with certainty, avoid polluted sites, "
+        "wash harvests and cook foraged food thoroughly.",
+        "https://www.food.gov.uk/safety-hygiene/guidance-for-safe-foraging",
+        "Guidance for safe foraging (whole page)",
+        "Crown copyright. Usually available under the Open Government Licence v3.0; check the page for exceptions, logos and third-party items.",
+        "Credit the UK Food Standards Agency and link to food.gov.uk.",
+        local_note=(
+            "UK foraging guidance. Check local rules and never eat wild food "
+            "without certain identification."
+        ),
+        topics=["survival-food-foraging-limits"],
+    ),
+    _card(
+        "nhs-hand-hygiene",
+        "How to wash your hands",
+        "National Health Service (UK)",
+        "Handwashing steps, when to wash and how long to wash for.",
+        "https://www.nhs.uk/live-well/best-way-to-wash-your-hands/",
+        "How to wash your hands",
+        "NHS website content is generally available under the Open Government "
+        "Licence v3.0 with conditions; credit NHS and link to the page.",
+        "Credit NHS and link to nhs.uk. Do not use NHS logos.",
+        local_note=(
+            "UK hygiene guidance. Check your local public-health advice."
+        ),
+        topics=["survival-hygiene-sanitation"],
+    ),
+    _card(
+        "metoffice-cold-weather-driving",
+        "Cold weather and driving",
+        "UK Met Office",
+        "Winter driving checks, emergency kit and what to do if you break down.",
+        "https://weather.metoffice.gov.uk/warnings-and-advice/seasonal-advice/travel/cold-weather-and-driving",
+        "Cold weather and driving",
+        "Crown copyright. Usually available under the Open Government Licence v3.0; check the page for exceptions, logos and third-party items.",
+        "Credit the UK Met Office and link to metoffice.gov.uk.",
+        local_note=(
+            "UK weather and driving guidance. Check your local forecast, "
+            "road rules and emergency services."
+        ),
+        topics=["survival-vehicle-breakdown"],
+    ),
 ]
 
 # The registry is keyed by topic id for fast, deterministic lookup.
@@ -1285,8 +1443,8 @@ def sources_for_topic(topic_id: Optional[str]) -> List[Dict[str, Any]]:
     cards = SOURCE_BY_TOPIC.get(ident) or []
     if not cards:
         return []
-    # Cap at five cards per topic so every lesson stays easy to read.
-    return [_strip_topic_list(card) for card in cards[:5]]
+    # Cap at six cards per topic so every lesson stays easy to read.
+    return [_strip_topic_list(card) for card in cards[:6]]
 
 
 def all_source_cards() -> List[Dict[str, Any]]:

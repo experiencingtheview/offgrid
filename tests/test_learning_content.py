@@ -482,7 +482,7 @@ class SourceCardAndQuickStartTests(unittest.TestCase):
             with self.subTest(topic=topic["id"]):
                 cards = curated_sources(topic)
                 self.assertTrue(cards)
-                self.assertLessEqual(len(cards), 5)
+                self.assertLessEqual(len(cards), 6)
                 for card in cards:
                     for key in (
                         "title",
@@ -1406,6 +1406,12 @@ class NonUSSourceCardTests(unittest.TestCase):
         "uk-caring-for-pets",
         "ofcom-amateur-radio",
         "esf-extension-leads",
+        "recyclenow-recycling",
+        "rhs-gardening-advice",
+        "mrew-stay-safe",
+        "fsa-safe-foraging",
+        "nhs-hand-hygiene",
+        "metoffice-cold-weather-driving",
     )
     REQUIRED_TOPIC_CARDS = {
         "first-aid-basics": "nhs-first-aid",
@@ -1453,6 +1459,63 @@ class NonUSSourceCardTests(unittest.TestCase):
                 ids = [card["id"] for card in curated_sources(topic_by_id(topic_id))]
                 self.assertIn(card_id, ids)
                 self.assertTrue(topic_by_id(topic_id)["provenance"]["source_ids"])
+
+
+class RegionLabelAndPartnerSourceTests(unittest.TestCase):
+    def test_every_source_card_has_region_labels(self):
+        from offgrid import learning_sources
+
+        for card in learning_sources.all_source_cards():
+            with self.subTest(card=card["id"]):
+                self.assertIn("region", card)
+                self.assertIn("us_only", card)
+                self.assertIn("region_label", card)
+                if card["region"] == "U.S.":
+                    self.assertTrue(card["us_only"])
+                    self.assertEqual(card["region_label"], "U.S.-only")
+                else:
+                    self.assertFalse(card["us_only"])
+
+    def test_us_only_facts_are_region_labeled(self):
+        import offgrid.learning_sources as ls
+        from offgrid import learning_content as content
+
+        blob = repr(content.STARTER_TOPICS) + repr(content._TOPIC_LESSONS) + repr(content._FIELD_TASKS)
+        self.assertNotIn("supplier or 911", blob)
+        self.assertNotIn("or 911 from", blob)
+
+    def test_survival_topics_have_non_us_partner(self):
+        from offgrid import learning_sources
+        from offgrid.learning_content import STARTER_TOPICS
+
+        non_us = {
+            card["id"] for card in learning_sources.all_source_cards()
+            if card["region"] != "U.S."
+        }
+        for topic in STARTER_TOPICS:
+            if topic["domain"] != "survival":
+                continue
+            with self.subTest(topic=topic["id"]):
+                ids = set(topic["provenance"]["source_ids"])
+                self.assertTrue(ids & non_us, f"{topic['id']} has no non-U.S. partner")
+
+    def test_recycling_and_extension_partner_cards_are_used(self):
+        from offgrid.learning_content import topic_by_id
+
+        recycling = topic_by_id("recycling-reduce-reuse-recycle")
+        self.assertIn("recyclenow-recycling", recycling["provenance"]["source_ids"])
+        soil = topic_by_id("agriculture-soil-basics")
+        self.assertIn("rhs-gardening-advice", soil["provenance"]["source_ids"])
+
+    def test_region_labeled_source_card_example(self):
+        from offgrid import learning_sources
+
+        card = learning_sources.SOURCE_BY_ID["epa-recycling-right"]
+        self.assertEqual(card["region"], "U.S.")
+        self.assertTrue(card["us_only"])
+        partner = learning_sources.SOURCE_BY_ID["recyclenow-recycling"]
+        self.assertEqual(partner["region"], "United Kingdom")
+        self.assertFalse(partner["us_only"])
 
 
 class CoreStudyGuideTests(unittest.TestCase):

@@ -1411,7 +1411,7 @@ SAFETY_EXPLANATIONS.update({
         "hazard": "Carbon monoxide from fuel burning in a closed RV and propane leaks can cause sudden death.",
         "recognize": "A CO alarm, headache, dizziness, nausea, confusion, a rotten-egg propane smell or hissing.",
         "safe_path": "Never burn fuel inside an RV, keep vents clear, install and test a CO alarm, and keep propane appliances and cylinders upright and maintained.",
-        "stop_line": "CO alarm: get everyone outside to fresh air and call emergency services. Propane smell: no sparks or switches, get out and call the supplier or 911 from a safe distance.",
+        "stop_line": "CO alarm: get everyone outside to fresh air and call emergency services. Propane smell: no sparks or switches, get out and call the supplier or your local emergency number (911 in the U.S.) from a safe distance.",
     },
     "survival-group-drill": {
         "hazard": "A drill that runs in the dark, uses real hazards or lacks a supervisor can turn practice into a real emergency.",
