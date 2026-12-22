@@ -175,19 +175,14 @@ def tighten_windows_acl(path: Path, *, verify_first: bool = True) -> bool:
     if verify_first and windows_acl_owner_only(path) is True:
         _mark_windows_private(path)
         return True
-    name, sid = _windows_identity()
-    if not name:
+    _name, sid = _windows_identity()
+    if not sid:
         return False
-    icacls = _windows_tool("icacls.exe")
-    owner_sid = _windows_owner_sid(path)
-    if sid and owner_sid and owner_sid.strip().upper() != sid.strip().upper():
-        # Full control lets this account take ownership; without it another
-        # owner could still change the DACL even when every ACE names us.
-        _run_windows_tool([icacls, str(path), "/setowner", name])
     # icacls /inheritance:r only removes inherited ACEs.  On runner images
     # where the parent drive has no auto-inherited flag, other accounts can
     # be explicit ACEs that /grant:r leaves behind.  Set the exact DACL
-    # instead so only this account is allowed.
+    # instead so only this account is allowed; this also gives this account
+    # WRITE_OWNER before the owner is changed to it.
     if not _set_windows_owner_only_dacl(path, sid, stat.S_ISDIR(info.st_mode)):
         return False
     if windows_acl_owner_only(path) is not True:
@@ -316,7 +311,7 @@ def _set_windows_owner_only_dacl(path: Path, sid: str, directory: bool) -> bool:
         return False
     ctypes, wintypes, advapi32, kernel32 = libraries
     ace = f"(A;OICI;FA;;;{sid})" if directory else f"(A;;FA;;;{sid})"
-    sddl = "D:P" + ace
+    sddl = f"O:{sid}D:P" + ace
     descriptor = ctypes.c_void_p()
     if not advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
         sddl, 1, ctypes.byref(descriptor), None
@@ -324,6 +319,12 @@ def _set_windows_owner_only_dacl(path: Path, sid: str, directory: bool) -> bool:
         return False
     try:
         if not descriptor.value:
+            return False
+        owner = ctypes.c_void_p()
+        owner_defaulted = wintypes.BOOL()
+        if not advapi32.GetSecurityDescriptorOwner(
+            descriptor, ctypes.byref(owner), ctypes.byref(owner_defaulted)
+        ):
             return False
         present = wintypes.BOOL()
         dacl = ctypes.c_void_p()
@@ -336,6 +337,16 @@ def _set_windows_owner_only_dacl(path: Path, sid: str, directory: bool) -> bool:
             return False
         result = advapi32.SetNamedSecurityInfoW(
             str(path), 1, 0x00000004 | 0x80000000, None, None, dacl, None
+        )
+        if result != 0:
+            return False
+        current = _windows_owner_sid(path)
+        if current and current.strip().upper() == sid.strip().upper():
+            return True
+        if not owner.value:
+            return False
+        result = advapi32.SetNamedSecurityInfoW(
+            str(path), 1, 0x00000001, owner, None, None, None
         )
         return result == 0
     finally:
