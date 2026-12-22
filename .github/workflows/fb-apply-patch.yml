@@ -17,7 +17,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           sed -i 's/^ diff --git/diff --git/' .fb-patch.diff
           git apply --whitespace=nowarn .fb-patch.diff
-          git rm -q .fb-patch.diff
+          git rm -qf .fb-patch.diff
           git rm -q .github/workflows/fb-apply-patch.yml
           git add -A
           git commit -q -m "Complete reconciled branch content from local commit"
