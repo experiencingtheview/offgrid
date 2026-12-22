@@ -60,7 +60,7 @@ jobs:
   windows_test:
     name: Full test suite on Windows (Python ${{ matrix.python-version }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
