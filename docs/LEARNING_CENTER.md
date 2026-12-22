@@ -361,6 +361,24 @@ New source cards added for this work: `epa-recycling-right`,
 `epa-mold-cleanup`, `cdc-mold-cleanup`, `cdc-bleach-safety` and
 `cpsc-extension-cords`.
 
+## Core study guides and self-tests
+
+All 117 topics in the catalog now carry a `study_guide`: the 43 Survival
+and Scavenging/Repair topics plus the other 74 topics across coding, water,
+shelter, fire, first aid, mechanical, electrical, energy, agriculture, food,
+navigation, radio, toolcraft, animal care, textiles, weather, security and
+planning. Each guide has the same shape as Survival: objectives, overview,
+key terms, active-recall questions, a scenario check, common mistakes, a
+one-page checklist, a hands-on drill, spaced-review prompts, a payoff, safety
+lines with a stop line and provenance that points to the verified source
+cards. `learning_content.core_study_guide(topic_id)` returns a copy for one
+of the 74 core topics, or `None` for another domain, and
+`learning_content.core_level_self_tests()` returns four level self-tests
+(levels 0 to 3) whose topic lists cover all 74 core topics, with questions,
+answers, a task and a payoff. `survival_study_guide` and
+`scavenging_study_guide` return `None` for topics outside their own domains.
+The guides are local text and print offline.
+
 ## Where the content lives
 
 * `offgrid/learning_content.py` - core catalog, curated lesson bank, field
@@ -379,6 +397,10 @@ New source cards added for this work: `epa-recycling-right`,
   cards and four-part safety explanations for 55 topics.
 * `offgrid/learning_recycling_study.py` - study guides for all 24 Scavenging and
   Repair topics, the four Scavenging level self-tests and the attach helpers.
+* `offgrid/learning_core_study.py` - study guides for the other 74 core topics,
+  the four core level self-tests and the attach helpers.
+* `offgrid/learning_core_guides_a.py` to `offgrid/learning_core_guides_d.py` -
+  guide source data for the 74 core topics, grouped by domain.
 * `offgrid/learning_sources.py` - verified source cards, glossary and helpers
   to attach source cards and glossary terms to added content.
 * `tests/test_learning_content.py` - schema, ladder, provenance, safety,

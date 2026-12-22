@@ -1455,5 +1455,186 @@ class NonUSSourceCardTests(unittest.TestCase):
                 self.assertTrue(topic_by_id(topic_id)["provenance"]["source_ids"])
 
 
+class CoreStudyGuideTests(unittest.TestCase):
+    CORE_DOMAINS = (
+        "coding",
+        "water",
+        "shelter",
+        "fire",
+        "first_aid",
+        "mechanical",
+        "electrical",
+        "energy",
+        "agriculture",
+        "food",
+        "navigation",
+        "radio",
+        "toolcraft",
+        "animal_care",
+        "textiles",
+        "weather",
+        "security",
+        "planning",
+    )
+    PLACEHOLDERS = (
+        "lorem ipsum",
+        "todo",
+        "tbd",
+        "placeholder",
+        "coming soon",
+        "sample text",
+        "insert here",
+        "xxx",
+    )
+
+    def _core_ids(self):
+        return [
+            topic["id"]
+            for topic in STARTER_TOPICS
+            if topic["domain"] not in ("survival", "scavenging", "repair")
+        ]
+
+    def test_every_core_topic_has_a_complete_study_guide(self):
+        from offgrid import learning_sources
+
+        ids = self._core_ids()
+        self.assertEqual(len(ids), 74)
+        self.assertTrue({t["domain"] for t in STARTER_TOPICS} >= set(self.CORE_DOMAINS))
+        for topic_id in ids:
+            with self.subTest(topic=topic_id):
+                topic = topic_by_id(topic_id)
+                guide = topic["study_guide"]
+                self.assertEqual(guide["topic_id"], topic_id)
+                self.assertEqual(guide["level"], topic["ladder_level"])
+                self.assertEqual(guide["stage"], topic["stage"])
+                self.assertGreaterEqual(len(guide["objectives"]), 3)
+                self.assertGreaterEqual(len(guide["overview"]), 2)
+                for paragraph in guide["overview"]:
+                    self.assertGreater(len(paragraph.split()), 15)
+                self.assertGreaterEqual(len(guide["key_terms"]), 3)
+                for entry in guide["key_terms"]:
+                    self.assertTrue(entry["term"])
+                    self.assertGreater(len(entry["definition"].split()), 5)
+                self.assertGreaterEqual(len(guide["recall"]), 4)
+                for pair in guide["recall"]:
+                    self.assertTrue(pair["question"].endswith("?"))
+                    self.assertTrue(pair["answer"])
+                scenario = guide["scenario"]
+                self.assertTrue(scenario["prompt"])
+                self.assertTrue(scenario["answer"])
+                self.assertTrue(scenario["explanation"])
+                self.assertGreaterEqual(len(guide["common_mistakes"]), 3)
+                self.assertGreaterEqual(len(guide["summary_checklist"]), 4)
+                drill = guide["drill"]
+                self.assertTrue(drill["title"])
+                self.assertGreaterEqual(len(drill["steps"]), 3)
+                self.assertGreaterEqual(len(drill["tools"]), 2)
+                self.assertGreaterEqual(len(guide["spaced_review"]), 2)
+                self.assertIn("you can", guide["payoff"].lower())
+                self.assertTrue(guide["source_ids"])
+                self.assertEqual(guide["provenance"]["standard"], "traceable-source")
+                self.assertEqual(guide["provenance"]["source_ids"], guide["source_ids"])
+                for card_id in guide["source_ids"]:
+                    self.assertIn(card_id, learning_sources.SOURCE_BY_ID)
+                self.assertEqual(guide["safety_explanation"], topic["safety_explanation"])
+                self.assertEqual(
+                    set(guide["safety_explanation"]),
+                    {"hazard", "recognize", "safe_path", "stop_line"},
+                )
+                self.assertTrue(guide["safety"])
+                self.assertTrue(
+                    any("stop" in line.lower() for line in guide["safety"])
+                )
+                self.assertIn(
+                    "stop",
+                    " ".join(guide["safety"]).lower(),
+                    f"{topic_id} has no stop line in guide safety",
+                )
+
+    def test_core_lessons_and_quick_starts_expose_the_study_guide(self):
+        for topic_id in self._core_ids():
+            with self.subTest(topic=topic_id):
+                topic = topic_by_id(topic_id)
+                for lesson in (fallback_lesson(topic), quick_start_lesson(topic)):
+                    guide = lesson["study_guide"]
+                    self.assertEqual(guide["topic_id"], topic_id)
+                    self.assertGreaterEqual(len(guide["recall"]), 4)
+                    self.assertEqual(guide["source_ids"], topic["provenance"]["source_ids"])
+
+    def test_core_level_self_tests_cover_every_level_with_payoffs(self):
+        from offgrid.learning_content import core_level_self_tests
+
+        tests = core_level_self_tests()
+        self.assertEqual([item["level"] for item in tests], [0, 1, 2, 3])
+        covered = set()
+        for item in tests:
+            with self.subTest(level=item["level"]):
+                self.assertTrue(item["title"])
+                self.assertGreaterEqual(len(item["questions"]), 4)
+                for pair in item["questions"]:
+                    self.assertTrue(pair["question"].endswith("?"))
+                    self.assertTrue(pair["answer"])
+                self.assertTrue(item["task"])
+                self.assertIn("you can", item["payoff"].lower())
+                self.assertTrue(item["topics"])
+                for topic_id in item["topics"]:
+                    self.assertEqual(topic_by_id(topic_id)["ladder_level"], item["level"])
+                    covered.add(topic_id)
+        self.assertEqual(covered, set(self._core_ids()))
+        copies = core_level_self_tests()
+        copies[0]["title"] = "changed"
+        self.assertNotEqual(core_level_self_tests()[0]["title"], "changed")
+
+    def test_core_study_guides_have_no_placeholders_or_double_punctuation(self):
+        import re as _re
+
+        from offgrid.learning_content import core_study_guide
+
+        banned = (
+            "eat the mushroom",
+            "make a bomb",
+            "strip the live wire",
+            "open the breaker panel",
+            "chest compressions",
+            "tourniquet",
+            "dose of",
+            "milligrams",
+        )
+        bad = _re.compile(r"\?\?|\?\.|!\.|\.\?|:\?")
+
+        def strings(value):
+            if isinstance(value, dict):
+                for item in value.values():
+                    yield from strings(item)
+            elif isinstance(value, (list, tuple)):
+                for item in value:
+                    yield from strings(item)
+            elif isinstance(value, str):
+                yield value
+
+        for topic_id in self._core_ids():
+            with self.subTest(topic=topic_id):
+                guide = core_study_guide(topic_id)
+                self.assertIsNotNone(guide)
+                blob = repr(guide).lower()
+                for marker in self.PLACEHOLDERS:
+                    self.assertNotIn(marker, blob, f"{topic_id} has {marker!r}")
+                for phrase in banned:
+                    self.assertNotIn(phrase, blob, f"{topic_id} has {phrase!r}")
+                for text in strings(guide):
+                    self.assertIsNone(bad.search(text), text)
+        self.assertIsNone(core_study_guide("survival-priorities"))
+        self.assertIsNone(core_study_guide("scavenging-safe-salvage"))
+        self.assertEqual(
+            core_study_guide("coding-first-steps"),
+            core_study_guide("coding-first-steps"),
+        )
+
+    def test_all_catalog_topics_have_a_study_guide(self):
+        missing = [t["id"] for t in STARTER_TOPICS if not t.get("study_guide")]
+        self.assertEqual(missing, [])
+        self.assertEqual(len(STARTER_TOPICS), 117)
+
+
 if __name__ == "__main__":
     unittest.main()

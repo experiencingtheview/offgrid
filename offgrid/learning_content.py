@@ -3258,7 +3258,9 @@ _SURVIVAL_STUDY_GUIDES_ATTACHED = _survival_study.attach_study_guides(
 def survival_study_guide(topic_id: str) -> Optional[Dict[str, Any]]:
     """Return a safe copy of one attached Survival study guide, or None."""
     topic = topic_by_id(str(topic_id or ""))
-    guide = (topic or {}).get("study_guide")
+    if not topic or str(topic.get("domain") or "") != "survival":
+        return None
+    guide = topic.get("study_guide")
     if not isinstance(guide, dict) or not guide:
         return None
     return copy.deepcopy(guide)
@@ -3691,11 +3693,20 @@ def attach_legacy_safety_explanations(topics: Sequence[Dict[str, Any]]) -> Dict[
 
 _LEGACY_SAFETY_ATTACHED = attach_legacy_safety_explanations(STARTER_TOPICS)
 
+# Study guides and self-tests for every other Learning Center topic.
+from . import learning_core_study as _core_study  # noqa: E402
+
+_CORE_STUDY_GUIDES_ATTACHED = _core_study.attach_study_guides(
+    STARTER_TOPICS, _FIELD_TASKS, _TOPIC_LESSONS
+)
+
 
 def scavenging_study_guide(topic_id: str) -> Optional[Dict[str, Any]]:
     """Return a safe copy of one Scavenging or Repair study guide, or None."""
     topic = topic_by_id(str(topic_id or ""))
-    guide = (topic or {}).get("study_guide")
+    if not topic or str(topic.get("domain") or "") not in ("scavenging", "repair"):
+        return None
+    guide = topic.get("study_guide")
     if not isinstance(guide, dict) or not guide:
         return None
     return copy.deepcopy(guide)
@@ -3709,3 +3720,19 @@ def scavenging_level_self_tests() -> List[Dict[str, Any]]:
 def recycling_hazard_guides() -> Dict[str, Dict[str, Any]]:
     """Return safe copies of the nine recycling and salvage hazard cards."""
     return _recycling_study.hazard_guides()
+
+
+def core_study_guide(topic_id: str) -> Optional[Dict[str, Any]]:
+    """Return a safe copy of one core topic study guide, or None."""
+    topic = topic_by_id(str(topic_id or ""))
+    if not topic or str(topic.get("domain") or "") in ("survival", "scavenging", "repair"):
+        return None
+    guide = topic.get("study_guide")
+    if not isinstance(guide, dict) or not guide:
+        return None
+    return copy.deepcopy(guide)
+
+
+def core_level_self_tests() -> List[Dict[str, Any]]:
+    """Return the four core level self-tests in level order."""
+    return _core_study.self_tests()
