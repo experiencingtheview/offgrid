@@ -486,6 +486,7 @@ STARTER_TOPICS: List[Dict[str, Any]] = [
         safety=[
             "Wear gloves and eye protection; do not open unknown batteries, capacitors or pressurized containers.",
             "Ask the owner before taking anything and obey local disposal rules.",
+            "Stop and get help from a qualified professional or local emergency service if anything is outside this lesson's safe beginner scope.",
         ],
     ),
     _topic(
@@ -497,6 +498,11 @@ STARTER_TOPICS: List[Dict[str, Any]] = [
         "low",
         3,
         ["wood", "metal", "fasteners", "label", "dry"],
+        safety=[
+            "Wear gloves for sharp edges and keep unknown liquids, batteries and tanks out of the pile.",
+            "Wash hands after sorting and before eating.",
+            "Stop and get help from a qualified professional or local emergency service if anything is outside this lesson's safe beginner scope.",
+        ],
         prerequisites=["scavenging-safe-salvage"],
     ),
     _topic(
@@ -748,6 +754,10 @@ STARTER_TOPICS: List[Dict[str, Any]] = [
         "medium",
         4,
         ["diagnose", "cost", "safety", "parts", "test"],
+        safety=[
+            "Unplug or switch off the item and let it cool before inspecting it. Do not open mains wiring or sealed pressure parts.",
+            "Stop and get help from a qualified professional or local emergency service if anything is outside this lesson's safe beginner scope.",
+        ],
         prerequisites=["toolcraft-care"],
     ),
     _topic(
@@ -2061,6 +2071,11 @@ _DOMAIN_SCAFFOLDS: Dict[str, tuple] = {
 }
 
 
+def _bare_title(title: Any) -> str:
+    """Remove trailing sentence punctuation so templated sentences stay clean."""
+    return str(title or "").strip().rstrip("?.!").strip()
+
+
 def _custom_fill(domain: str, title: str) -> tuple:
     low = title.lower()
     if domain == "coding":
@@ -2075,7 +2090,7 @@ def _custom_fill(domain: str, title: str) -> tuple:
 
 
 def _custom_content(topic: Dict[str, Any]) -> Dict[str, Any]:
-    title = str(topic.get("title") or "").strip()
+    title = _bare_title(topic.get("title") or "")
     low = title.lower()
     domain = str(topic.get("domain") or "custom")
     summary = str(topic.get("summary") or "").strip()
@@ -2107,7 +2122,7 @@ def _custom_content(topic: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _style_step(content: Dict[str, Any], topic: Dict[str, Any], chosen_style: str, domain: str) -> Dict[str, Any]:
-    title = str(topic["title"])
+    title = _bare_title(topic["title"])
     low = title.lower()
     keywords = [str(k).lower() for k in (topic.get("keywords") or []) if str(k).strip()]
     if not keywords:
@@ -2173,7 +2188,7 @@ def _quiz_wrong_options(steps: Sequence[Dict[str, Any]]) -> List[str]:
 
 
 def _match_step(topic: Dict[str, Any], content: Dict[str, Any], level: int, experience: str) -> Dict[str, Any]:
-    title = str(topic["title"])
+    title = _bare_title(topic["title"])
     pairs: List[Dict[str, str]] = []
     seen_left = set()
     seen_right = set()
@@ -2226,7 +2241,7 @@ def _match_step(topic: Dict[str, Any], content: Dict[str, Any], level: int, expe
 
 
 def _sort_step(topic: Dict[str, Any], content: Dict[str, Any], level: int, experience: str) -> Dict[str, Any]:
-    title = str(topic["title"])
+    title = _bare_title(topic["title"])
     buckets = ["Safe choice", "Risky shortcut", "Ask for help"]
     items: List[Dict[str, str]] = []
     seen = set()
@@ -2282,7 +2297,7 @@ def _sort_step(topic: Dict[str, Any], content: Dict[str, Any], level: int, exper
 
 
 def _build_step(topic: Dict[str, Any], content: Dict[str, Any], level: int, experience: str) -> Dict[str, Any]:
-    title = str(topic["title"])
+    title = _bare_title(topic["title"])
     order = [str(item) for item in (content.get("order") or []) if str(item).strip()]
     if len(order) < 2:
         for raw in content.get("steps") or []:
@@ -2380,7 +2395,7 @@ def _build_rich_lesson(
     style: str = "mixed",
 ) -> Dict[str, Any]:
     profile = profile if isinstance(profile, dict) else {}
-    title = str(topic["title"])
+    title = _bare_title(topic["title"])
     domain = str(topic.get("domain") or "custom")
     if domain not in DOMAINS:
         domain = "custom"
@@ -2566,6 +2581,8 @@ def _build_rich_lesson(
             "checked_at": str((topic.get("provenance") or {}).get("checked_at") or learning_sources.CHECKED_AT),
             "review_at": str((topic.get("provenance") or {}).get("review_at") or learning_sources.REVIEW_AT),
         },
+        "study_guide": copy.deepcopy(topic.get("study_guide") or {}),
+        "safety_explanation": copy.deepcopy(topic.get("safety_explanation") or {}),
         "source_kind": "offline-bank",
     }
 
@@ -2901,7 +2918,7 @@ def curated_sources(topic: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 
 def _custom_field_task(topic: Dict[str, Any]) -> Dict[str, Any]:
-    title = str(topic.get("title") or "this topic").strip()
+    title = _bare_title(topic.get("title") or "this topic")
     low = title.lower()
     domain = str(topic.get("domain") or "custom")
     steps = [
@@ -2982,7 +2999,7 @@ def _worked_example(
     field_task: Dict[str, Any],
 ) -> Dict[str, Any]:
     """Build a short, safe worked example from curated lesson parts."""
-    title = str(topic.get("title") or "this skill").strip()
+    title = _bare_title(topic.get("title") or "this skill")
     steps = [str(item) for item in field_task.get("steps") or [] if str(item).strip()]
     first_step = steps[0] if steps else f"Read the safety notes for {title.lower()} first."
     principle_one = str(principles[0]) if principles else "Start with the smallest safe step."
@@ -3054,7 +3071,7 @@ def quick_start_lesson(
 ) -> Dict[str, Any]:
     """Build a 5-minute zero-knowledge mission with guided support steps."""
     base = _build_rich_lesson(topic, profile, mastery, style)
-    title = str(topic.get("title") or "a useful skill").strip()
+    title = _bare_title(topic.get("title") or "a useful skill")
     safety = list(base.get("safety") or [])
     field_task = copy.deepcopy(base.get("field_task") or {})
     task_steps = [str(item) for item in field_task.get("steps") or [] if str(item).strip()]
@@ -3200,6 +3217,8 @@ def quick_start_lesson(
         "review_prompts": list(base.get("review_prompts") or []),
         "source_ids": list(base.get("source_ids") or []),
         "provenance": copy.deepcopy(base.get("provenance") or {}),
+        "study_guide": copy.deepcopy(base.get("study_guide") or topic.get("study_guide") or {}),
+        "safety_explanation": copy.deepcopy(topic.get("safety_explanation") or base.get("safety_explanation") or {}),
         "source_kind": "offline-bank",
     }
 
@@ -3227,3 +3246,466 @@ _curriculum.apply_to_topics(
         for topic_id, lesson in _TOPIC_LESSONS.items()
     },
 )
+
+# Survival flagship: attach a complete study guide to every Survival topic.
+from . import learning_survival_study as _survival_study  # noqa: E402
+
+_SURVIVAL_STUDY_GUIDES_ATTACHED = _survival_study.attach_study_guides(
+    STARTER_TOPICS, _FIELD_TASKS, _TOPIC_LESSONS
+)
+
+
+def survival_study_guide(topic_id: str) -> Optional[Dict[str, Any]]:
+    """Return a safe copy of one attached Survival study guide, or None."""
+    topic = topic_by_id(str(topic_id or ""))
+    guide = (topic or {}).get("study_guide")
+    if not isinstance(guide, dict) or not guide:
+        return None
+    return copy.deepcopy(guide)
+
+
+def survival_level_self_tests() -> List[Dict[str, Any]]:
+    """Return the four Survival level self-tests in level order."""
+    return _survival_study.self_tests()
+
+
+# Scavenging, recycling and repair: safety explanations, study guides and hazards.
+from . import learning_recycling_study as _recycling_study  # noqa: E402
+
+_RECYCLING_CONTENT_ATTACHED = _recycling_study.attach_recycling_content(
+    STARTER_TOPICS, _FIELD_TASKS, _TOPIC_LESSONS
+)
+
+
+# Four-part safety explanations for the older topics outside scavenging and
+# repair: hazard, recognize, safe path and a clear stop line.
+LEGACY_SAFETY_EXPLANATIONS: Dict[str, Dict[str, str]] = {
+    # Coding
+    "coding-first-steps": {
+        "hazard": "A wrong command or a script that writes to the wrong folder can overwrite real files or expose private data.",
+        "recognize": "You see paths you do not recognize, a warning about deleting or overwriting, or code that reads secrets or network data.",
+        "safe_path": "Work in a scratch folder with copies, run small steps, read each error and keep changes where you can undo them.",
+        "stop_line": "Stop and get a qualified programmer or the file owner before running code that deletes data, touches accounts, money or other people's systems.",
+    },
+    "coding-debugging": {
+        "hazard": "Changing many things at once hides the real fault and can turn a small bug into lost work.",
+        "recognize": "You cannot explain the last change, the error message changed after several edits, or you are guessing without reading the error.",
+        "safe_path": "Keep a known-good copy, change one line, test it once, and write down what happened before the next guess.",
+        "stop_line": "Stop and ask for help when a fix touches data you cannot restore, shared systems or anything you do not understand.",
+    },
+    "coding-functions-tests": {
+        "hazard": "A function with a hidden fault can give wrong results or corrupt files in every place that uses it.",
+        "recognize": "Tests pass only for the easy case, inputs like zero, empty text or huge numbers crash it, and there are no checks at all.",
+        "safe_path": "Write small functions, test normal and edge cases with dummy data, and compare output with a hand-worked answer.",
+        "stop_line": "Stop and get review from a qualified programmer before using untested code on important data or real accounts.",
+    },
+    "coding-version-control": {
+        "hazard": "An overwritten file or a lost history can erase good work and make rollback impossible.",
+        "recognize": "No known-good copy exists, you changed files without checking the difference, or you are about to force a write over history.",
+        "safe_path": "Commit or copy a known-good state first, make one change, review the difference, and keep the old copy until the new one is tested.",
+        "stop_line": "Stop and ask the repository owner before rewriting shared history, deleting branches or touching files you did not make.",
+    },
+    "coding-local-automation": {
+        "hazard": "An automation with a bad path or no backup can move, overwrite or delete many files in one run.",
+        "recognize": "The script deletes or moves files, runs without a dry run, or writes outside its own folder.",
+        "safe_path": "Copy files first, test on dummy data, add a dry-run list and a confirmation step, and keep the change small.",
+        "stop_line": "Stop and get the file owner's help before running an automation on important data or any destructive action.",
+    },
+    # Water
+    "water-purification": {
+        "hazard": "Untreated water can carry germs that cause serious illness; wrong treatment leaves them alive.",
+        "recognize": "Water is cloudy, has a smell or came from an unknown source, or the boil time or dose is a guess.",
+        "safe_path": "Use local health guidance for a full rolling boil or approved disinfection, keep clean and dirty containers apart, and store treated water covered.",
+        "stop_line": "Stop and call your local health department when you suspect chemical contamination, the source is unknown, or someone becomes ill.",
+    },
+    "water-boiling-disinfection": {
+        "hazard": "Boiling kills germs but does not remove chemicals or fuel; unsupported guesses can leave water unsafe.",
+        "recognize": "The water smells of fuel or chemicals, looks oily or colored, or your boil or dose time comes from memory.",
+        "safe_path": "Treat unknown water as unsafe, follow local public-health boiling or disinfection guidance, keep treated water covered and label it.",
+        "stop_line": "Stop and call your local health department for chemical contamination or unusual water, and get medical help if someone becomes ill.",
+    },
+    "water-filtration-storage": {
+        "hazard": "A filter that does not match the germs present, or dirty storage, can make water look clean but stay unsafe.",
+        "recognize": "The filter label does not list the germ you are worried about, the filter is past its rated life, or stored water is uncovered or touched by dirty hands.",
+        "safe_path": "Match the filter to the germs it claims to remove, pre-filter cloudy water, follow the maker's instruction and store clean water in a clean covered container.",
+        "stop_line": "Stop and use a health-approved source or call local health services if water is cloudy after filtering, the filter is damaged, or the source is unknown.",
+    },
+    "water-source-emergency-plan": {
+        "hazard": "A household can run out of safe water fast, and an untested source can carry germs or chemicals.",
+        "recognize": "No stored water plan, no known safe source, or you plan to use a pond, roof runoff or old container without testing or treatment.",
+        "safe_path": "List a safe stored supply, a backup source and a treatment method, store water in clean covered containers and follow local health advice.",
+        "stop_line": "Stop and call your local health department before using an unknown source for drinking, or if someone becomes ill.",
+    },
+    # Fire
+    "fire-safety": {
+        "hazard": "Flames, sparks and smoke can spread fast, burn people and poison air in a closed space.",
+        "recognize": "Dry grass, fuel, paper or tents near the flame, indoor use without ventilation, or no way to put out the fire.",
+        "safe_path": "Use a clear, ventilated outdoor spot with water or an extinguisher ready and a person watching until the fire is cold.",
+        "stop_line": "Stop and call the fire department if a fire grows beyond a small controlled flame; never leave a fire unattended.",
+    },
+    "fire-cooking-safety": {
+        "hazard": "Cooking fires, hot oil and carbon monoxide from fuel stoves start fast and can kill in a closed space.",
+        "recognize": "Pot handles over the edge, cloth or paper near the burner, a fuel stove indoors or in a tent, or no one watching.",
+        "safe_path": "Use fuel stoves and grills outdoors only with clearance and wind protection, turn pot handles in and watch until the stove is cold.",
+        "stop_line": "Stop and call the fire department if a fire grows beyond a small pan fire; get out, stay out and never fight a larger fire yourself.",
+    },
+    "fire-smoke-alarms-extinguishers": {
+        "hazard": "A dead alarm or a late call lets fire and smoke trap people; an extinguisher can be the wrong tool for a fast fire.",
+        "recognize": "A chirping or missing alarm, an alarm older than 10 years, smoke you cannot explain, or a fire bigger than a small pan.",
+        "safe_path": "Install alarms in each sleeping area and every level, test them monthly, replace them on schedule and use an extinguisher only if trained and you have a clear exit.",
+        "stop_line": "Stop and call emergency services for any fire or smoke you cannot explain; leave first and never go back inside for things.",
+    },
+    "fire-wildfire-preparedness": {
+        "hazard": "Dry fuel near a home can feed a fast wildfire; smoke, wind and embers make staying late deadly.",
+        "recognize": "Red flag warnings, dry grass and leaves near walls, ash in the air, or official evacuation orders.",
+        "safe_path": "Clear dry fuel near walls and vents, make an evacuation plan, take your kit and follow local fire bans.",
+        "stop_line": "Stop and follow official evacuation orders; leave early, call emergency services and never fight a wildfire yourself.",
+    },
+    # First aid
+    "first-aid-basics": {
+        "hazard": "Unsafe scenes hurt helpers, and delay in calling emergency services can cost a life.",
+        "recognize": "Danger like traffic, fire, live power or deep water near the person, or serious bleeding, breathing trouble or unresponsiveness.",
+        "safe_path": "Check the scene for danger, call emergency services early, use gloves or a barrier, press on serious bleeding and keep the person calm and warm.",
+        "stop_line": "Stop and call local emergency services for serious injury, bleeding, breathing trouble or unresponsiveness; this lesson is not medical training.",
+    },
+    "first-aid-bleeding-wounds": {
+        "hazard": "Serious bleeding can be fatal in minutes, and blood can carry infection to the helper.",
+        "recognize": "Blood that spurts or will not stop after firm pressure, deep or wide wounds, and a pale or confused person.",
+        "safe_path": "Call emergency services early, use gloves or a barrier, press hard directly on the wound and keep the person calm and warm.",
+        "stop_line": "Stop and call local emergency services for serious bleeding or a deep wound, and get qualified help when unsure.",
+    },
+    "first-aid-breathing-emergency": {
+        "hazard": "Someone who is unresponsive or not breathing normally can lose oxygen in minutes, and wrong care can cause harm.",
+        "recognize": "No response, no normal breathing, gasping, blue lips or a person who cannot be woken.",
+        "safe_path": "Call emergency services at once, put the phone on speaker, follow the dispatcher's instructions and stay with the person until help arrives.",
+        "stop_line": "Stop and call local emergency services immediately for unresponsiveness or abnormal breathing; this is not a substitute for certified training.",
+    },
+    "first-aid-kit-training-plan": {
+        "hazard": "An out-of-date kit or untrained hands can fail in a real emergency.",
+        "recognize": "Missing or expired supplies, no emergency numbers posted, or no one in the household trained in first aid.",
+        "safe_path": "Build a simple kit, check expiry dates, save emergency numbers and plan a certified first aid class for the household.",
+        "stop_line": "Stop and call local emergency services for a real emergency and follow dispatcher instructions; get qualified training before giving care beyond your skills.",
+    },
+    # Energy
+    "energy-battery-basics": {
+        "hazard": "Short circuits, wrong chargers and damaged cells can overheat, catch fire or release harmful gas.",
+        "recognize": "Swollen, hot, wet, cracked or smelling batteries, unmatched voltage, and bare wires touching together.",
+        "safe_path": "Match voltage and chemistry, use the specified charger and fuse, keep cells dry and cool and connect one circuit at a time.",
+        "stop_line": "Stop and get help from a qualified technician or battery recycler for a swollen, hot, wet or damaged battery or any mains charging.",
+    },
+    "energy-solar-basics": {
+        "hazard": "Panels make dangerous voltage in daylight, and wrong sizing or wiring can shock or burn.",
+        "recognize": "Panels in sun while wiring, unknown voltage, unmatched connectors, or a plan that touches a building circuit.",
+        "safe_path": "Plan on paper first, cover panels while wiring, use rated connectors and test one low-voltage circuit before adding parts.",
+        "stop_line": "Stop and get a qualified solar installer or electrician for any fixed building wiring, permits or uncertain sizing.",
+    },
+    "energy-charge-controller-fusing": {
+        "hazard": "An unfused or wrongly rated charge controller can overheat wires and start a fire.",
+        "recognize": "No fuse or breaker, a wire too thin for the current, a hot cable or a controller not rated for your panel voltage.",
+        "safe_path": "Size wires and fuses to the current, connect the controller in the maker's order, keep it dry and ventilated, and test with a meter.",
+        "stop_line": "Stop and get a qualified electrician or solar installer for mains wiring, hot or damaged parts, or any rating you cannot confirm.",
+    },
+    "energy-power-audit": {
+        "hazard": "A power plan based on guesses can overload wiring, batteries or an inverter.",
+        "recognize": "Loads listed without measuring, wires or fuses chosen by guess, or a plan touching a breaker panel, mains or roof.",
+        "safe_path": "Measure daily use from labels and a meter, plan on paper, keep low-voltage work separate and verify each figure.",
+        "stop_line": "Stop and call a qualified electrician or solar installer if your plan touches mains, a breaker panel, an inverter or roof work.",
+    },
+    # Agriculture
+    "agriculture-soil-basics": {
+        "hazard": "Dirty soil, treated wood, unknown fill or sharp debris can hurt hands, spread germs and contaminate food.",
+        "recognize": "Unknown soil or fill, broken glass or metal in the bed, bare hands, or a dump site.",
+        "safe_path": "Wear gloves, use clean known soil and compost, test for lead near old buildings and wash hands after working.",
+        "stop_line": "Stop and get local extension or environmental health advice before using soil of unknown origin or near an old building.",
+    },
+    "agriculture-seed-starting": {
+        "hazard": "Contaminated trays, mold and treated seed can spread germs or harm people and pets.",
+        "recognize": "Moldy trays or soil, seeds labeled as treated, and pets or children near the seed shelf.",
+        "safe_path": "Use clean containers and light seed mix, keep moisture steady and label trays, then wash hands after handling seeds.",
+        "stop_line": "Stop and get local extension advice before starting treated seed or seed from unknown origin, and keep all seed out of reach of children and pets.",
+    },
+    "agriculture-composting": {
+        "hazard": "Compost can harbor mold, germs and sharp bits, and the wrong scraps bring pests, smells and risky pathogens.",
+        "recognize": "Meat, oils or pet waste in the bin, fumes from a hot pile, mold, or pests around the bin.",
+        "safe_path": "Balance greens and browns, keep the pile damp and aerated, use gloves, wash hands and keep meat, oils and pet waste out.",
+        "stop_line": "Stop and get local extension help if the pile is moldy, has pests or is too hot to handle, and never compost meat or pet waste.",
+    },
+    "agriculture-crop-rotation": {
+        "hazard": "Long-handled tools, poor water access and plants that cause skin or allergy reactions can lead to injury.",
+        "recognize": "Tools left on paths, water far from beds, bare hands in unknown plants, or repeated crop failure in one family.",
+        "safe_path": "Group crops by family, rotate beds, keep paths clear, provide safe water access and plant pollinator-friendly flowers.",
+        "stop_line": "Stop and get local extension advice for unfamiliar plants, chemical treatments or heavy soil work that exceeds your tools.",
+    },
+    "agriculture-seed-saving-records": {
+        "hazard": "Moldy seed, cross-pollination or seed from sick plants can spread disease and waste a season.",
+        "recognize": "Damp or moldy seed, plants with disease or pests, seed without a crop name or date, or unknown varieties.",
+        "safe_path": "Log the season, save seed only from healthy open-pollinated crops, dry it fully and label containers with crop, date and source.",
+        "stop_line": "Stop and get local extension or seed-packet advice before saving or swapping seed from sick plants or unknown varieties.",
+    },
+    # Food
+    "food-preservation": {
+        "hazard": "Wrong methods or temperatures can grow deadly germs that do not change the look, smell or taste of food.",
+        "recognize": "Untested recipes, swollen, leaking or odd-smelling jars, and food left out at room temperature.",
+        "safe_path": "Use tested recipes and current local canning or drying guidance, clean containers, label dates and batches, and discard suspicious jars.",
+        "stop_line": "Stop and discard any jar that is swollen, leaking or smells odd; call local health advice if unsure and get medical help if someone becomes ill.",
+    },
+    "food-pantry-planning": {
+        "hazard": "Old, damp or opened goods can spoil and attract pests, and a surprise shortage leaves a household without meals.",
+        "recognize": "No dates on packages, damp packages or pests, and a plan that ignores what is already stored.",
+        "safe_path": "Plan meals from what you have, rotate oldest first, store dry goods sealed and keep the pantry dry and cool.",
+        "stop_line": "Stop and discard swollen, leaking or odd-smelling cans and jars, and get local health advice if pests or mold spread.",
+    },
+    "food-safe-handling": {
+        "hazard": "Germs spread from raw food and dirty hands to ready food and cause illness.",
+        "recognize": "Raw meat near ready food, unwashed hands, food left out too long or not cooked to a safe temperature.",
+        "safe_path": "Clean hands and surfaces, separate raw and ready food, cook to a safe temperature with a thermometer and chill promptly.",
+        "stop_line": "Stop and do not eat food left out too long; get medical advice for severe stomach illness or illness in a high-risk person.",
+    },
+    "food-storage-waste-audit": {
+        "hazard": "Hidden waste, spoiled food and overbuying can leave a household short in an emergency.",
+        "recognize": "No meal plan, unlabeled leftovers, cans that are swollen, leaking or dented, and food thrown out each week.",
+        "safe_path": "Plan two weeks of meals, rotate oldest first, keep a simple use-up list and store food within tested guidance.",
+        "stop_line": "Stop and discard any swollen, leaking or odd-smelling can or jar; get medical advice if someone becomes ill after eating stored food.",
+    },
+    # Navigation
+    "navigation-map-compass": {
+        "hazard": "Getting lost can lead to injury, dehydration and exposure, especially when light or weather changes.",
+        "recognize": "You cannot match the map to the ground, landmarks do not line up, or you are walking without a route plan.",
+        "safe_path": "Tell someone your route and return time, orient the map, set a bearing, count distance and check landmarks as you go.",
+        "stop_line": "Stop and check your position when you cannot match the map; turn back before dark, bad weather or when unsure and call for help.",
+    },
+    "navigation-pace-distance": {
+        "hazard": "Wrong pace counting or map scale can send you off route and into unsafe ground.",
+        "recognize": "Your paced distance does not match the scale, landmarks are missing, or you are counting on rough or steep ground without a check.",
+        "safe_path": "Count paces over a known distance, use the map scale and check progress against landmarks on simple local paths.",
+        "stop_line": "Stop and recheck your position if landmarks do not match; turn back before dark or bad weather and call for help.",
+    },
+    "navigation-terrain-offline-maps": {
+        "hazard": "Steep ground, cliffs and flood channels can injure or trap walkers, and a dead phone leaves no map.",
+        "recognize": "Contour lines packed close together, cliffs or creek beds on the route, low cloud, or no paper map backup.",
+        "safe_path": "Read contours to picture hills and valleys, keep a paper map and compass backup, tell someone your plan and stay on safe ground.",
+        "stop_line": "Stop and turn back when visibility drops, the ground becomes steep, or a phone map is your only plan.",
+    },
+    "navigation-route-drill": {
+        "hazard": "A walk without a route plan, forecast check or turn-back time can turn into an emergency.",
+        "recognize": "No shared route, no forecast check, fading light, worsening weather or injury on the walk.",
+        "safe_path": "Share the route and return time, check the forecast, carry the Ten Essentials and walk a short well-marked local path with checkpoints.",
+        "stop_line": "Stop and turn back if weather, injury or fading light becomes a risk, and call for help if you cannot reach a safe place.",
+    },
+    # Radio
+    "radio-basics": {
+        "hazard": "Transmitting without the right license or on the wrong channel can break the law and block emergency traffic.",
+        "recognize": "You do not know the channel plan or license rules, or you are about to talk on an emergency frequency for routine chat.",
+        "safe_path": "Learn the channel plan and license rules first, listen before talking, use a call sign and keep emergency frequencies clear.",
+        "stop_line": "Stop and check local radio licensing rules, or ask a qualified operator, before using any frequency you do not know.",
+    },
+    "radio-weather-alerts": {
+        "hazard": "Missing an official alert or ignoring it can leave a household in severe weather without time to move.",
+        "recognize": "The radio is off, the battery is dead, the alert tone sounds, or the warning covers your area.",
+        "safe_path": "Keep a NOAA Weather Radio or local broadcast on with backup batteries, listen for alerts and act on official instructions.",
+        "stop_line": "Stop and follow official National Weather Service alerts and local emergency instructions before any outdoor plan, and move to safety when a warning sounds.",
+    },
+    "radio-licensing-channels": {
+        "hazard": "Using a radio service without the required license or on a forbidden frequency can lead to fines and interference.",
+        "recognize": "You do not know whether the service needs a license, the channel plan is unclear, or someone asks you to use an emergency channel.",
+        "safe_path": "Check local licensing rules and allowed frequencies, use the correct service and keep emergency channels clear for real emergencies.",
+        "stop_line": "Stop and check local radio licensing rules before transmitting on any channel you are not sure you may use.",
+    },
+    "radio-net-practice": {
+        "hazard": "Unclear or off-protocol calls can block net traffic and delay emergency messages.",
+        "recognize": "You talk over others, skip your call sign, use an emergency channel for chat, or ignore net control.",
+        "safe_path": "Follow local licensing rules and the net controller's instructions, give a clear short check-in with your call sign and keep emergency traffic clear.",
+        "stop_line": "Stop transmitting when net control asks or when emergency traffic is on the air, and keep emergency channels clear.",
+    },
+    # Toolcraft
+    "toolcraft-care": {
+        "hazard": "A dull, loose or cracked tool can slip and cut, and rusted or damaged parts can fail under load.",
+        "recognize": "Cracked handles, loose heads, heavy rust, a blade that catches instead of cutting, or tools stored damp.",
+        "safe_path": "Keep tools dry, sharpen as needed, oil pivots, check handles and store edges protected in a dry place.",
+        "stop_line": "Stop and replace or get qualified help for a cracked, loose or damaged tool, and never use a broken tool on a job.",
+    },
+    "toolcraft-choosing-tools": {
+        "hazard": "The wrong tool or one used on the wrong material can slip, shatter or injure the user.",
+        "recognize": "A tool that does not fit the screw or nut, a tool used beyond its size, or one with a loose or cracked handle.",
+        "safe_path": "Pick the right size and type for the job, check the handle and head, secure the work and keep cut strokes away from your body.",
+        "stop_line": "Stop and get the correct tool or ask a qualified person rather than forcing a tool that does not fit.",
+    },
+    "toolcraft-sharpening-edges": {
+        "hazard": "Sharpening sends small metal pieces and sparks and can cut fingers badly.",
+        "recognize": "No eye protection, a blade moving toward your hand, a crack in the stone or file, or a tool not secured.",
+        "safe_path": "Wear eye protection, secure the tool, sharpen away from your body with steady light strokes and check the edge by eye.",
+        "stop_line": "Stop and get qualified help for power sharpeners, a cracked stone or blade, or any cut that will not stop with pressure.",
+    },
+    "toolcraft-workshop-storage": {
+        "hazard": "Cluttered, damp or unlabeled storage causes cuts, falls and rusty tools.",
+        "recognize": "Tools on the floor, damp walls, unlabeled containers and sharp items in reach of children.",
+        "safe_path": "Set up a dry, labeled tool wall, hang heavy tools low, store sharp edges covered and keep paths clear.",
+        "stop_line": "Stop and fix unstable shelves or unlabeled sharp items before using the space; get help for heavy shelf mounting.",
+    },
+    # Animal care
+    "animal-care-basics": {
+        "hazard": "Scared or sick animals can bite or kick, and wrong food or dirty water makes them ill.",
+        "recognize": "A sick or scared animal, wrong feed for the species, dirty water or a damaged shelter.",
+        "safe_path": "Provide clean water, shelter and species-appropriate food, handle calmly and use a barrier when an animal is hurt or afraid.",
+        "stop_line": "Stop and call a veterinarian for injury, poisoning, breathing trouble or sudden behavior change, and use caution with sick or scared animals.",
+    },
+    "animal-care-water-feed": {
+        "hazard": "Dirty water, moldy feed or wrong amounts can sicken animals and spread germs to people.",
+        "recognize": "Slime or smell in water, mold or pests in feed, spilled or old feed, and animals not drinking or eating.",
+        "safe_path": "Clean and refill water daily, store feed dry and sealed, feed the right amount for the species and wash hands after handling.",
+        "stop_line": "Stop and call a veterinarian if an animal stops eating or drinking or looks ill, and do not use moldy or pest-damaged feed.",
+    },
+    "animal-care-health-observation": {
+        "hazard": "Sick animals can spread disease to other animals and to people, and early signs are easy to miss.",
+        "recognize": "Changes in eating, drinking, movement or behavior, and signs of injury or unusual discharge.",
+        "safe_path": "Observe animals daily from a safe distance, record changes, use gloves for sick animals and separate new or ill animals.",
+        "stop_line": "Stop and call a veterinarian for breathing trouble, sudden behavior change, injury, poisoning or signs of disease, and wear gloves for sick animals.",
+    },
+    "animal-care-disaster-plan": {
+        "hazard": "Animals left without a plan in a disaster can be injured, lost or abandoned.",
+        "recognize": "No carrier or evacuation plan, no supplies set aside, and no safe place to move animals when a warning comes.",
+        "safe_path": "Make a plan for carriers, feed and water, records and a safe place, and practice moving animals calmly.",
+        "stop_line": "Stop and follow official evacuation orders; never enter a hazard to reach an animal, and call emergency services for danger to life.",
+    },
+    # Textiles
+    "textiles-mending": {
+        "hazard": "Needles, pins and scissors cause small cuts and eye injuries, and weak stitches can fail under load.",
+        "recognize": "Sharp tools on the work surface, poor light, a patch that pulls out, or a repair on a safety strap.",
+        "safe_path": "Use good light, pin the patch, keep needles and scissors away from fingers and store them in a closed container.",
+        "stop_line": "Stop and replace the item or get a qualified repair if a repair is for a safety strap or load-bearing gear.",
+    },
+    "textiles-basic-stitches": {
+        "hazard": "Needles, pins and scissors can cut fingers or the eye, and weak stitches can pull out.",
+        "recognize": "Needles left loose on a chair, poor light, pins held in the mouth, or a button stitch that is loose.",
+        "safe_path": "Use good light and a needle holder, keep pins in a cushion and store sharp tools in a closed container.",
+        "stop_line": "Stop and get qualified help when a repair needs a machine, leather work or structural safety stitching.",
+    },
+    "textiles-gear-repair": {
+        "hazard": "A repair on a strap or rope can fail under load and cause a fall; needles and scissors can cut.",
+        "recognize": "Frayed or cut straps, a repair on a climbing or lifting item, and uneven or loose stitches.",
+        "safe_path": "Patch small rips in tarps and packs, reinforce with strong thread and light even stitches, and test with a light load first.",
+        "stop_line": "Stop and replace the item if the repair is for climbing, lifting people or any safety-critical load; do not trust a home stitch there.",
+    },
+    "textiles-care-and-reproofing": {
+        "hazard": "Cleaning chemicals and proofing products can harm skin, eyes and lungs, and heat near them can ignite fumes.",
+        "recognize": "Unventilated space, mixing cleaners, unlabeled bottles, products near a flame, or a care label you have not read.",
+        "safe_path": "Follow the care label and maker's reproofing method, work in a ventilated space, wear gloves and keep products away from children and flames.",
+        "stop_line": "Stop and get advice from the maker or a qualified cleaner if a product label is unclear, if you must mix chemicals, or if a flame is nearby.",
+    },
+    # Weather
+    "weather-reading": {
+        "hazard": "Lightning, flash floods, severe wind and extreme temperatures can hurt or kill people outdoors.",
+        "recognize": "Dark towering clouds, a sudden wind shift, dropping pressure, thunder, or the official forecast warning of severe weather.",
+        "safe_path": "Compare the official forecast with clouds, wind and pressure trends, and plan extra time and shelter with a safety margin.",
+        "stop_line": "Stop and move to a safe place when thunder, lightning, flooding or a severe warning arrives, and call emergency services for danger to life.",
+    },
+    "weather-clouds-fronts": {
+        "hazard": "Reading sky signs alone can miss a fast storm, and a wrong guess can leave you outdoors in danger.",
+        "recognize": "Tall dark clouds, a sharp cold wind shift, a falling pressure trend, or an official warning you have not checked.",
+        "safe_path": "Use clouds, fronts and pressure as clues beside the official forecast and keep a safe shelter plan in mind.",
+        "stop_line": "Stop and follow the official forecast and warnings over your own sky reading, and move to safety if weather turns severe.",
+    },
+    "weather-severe-safety": {
+        "hazard": "Lightning, flood water, severe wind and extreme heat or cold can kill within minutes.",
+        "recognize": "Thunder, rising or moving water, trees and loose objects bending in wind, or a warning for your area.",
+        "safe_path": "When thunder roars go indoors to a substantial building or hard-topped vehicle, stay out of flood water and wait for official all-clear advice.",
+        "stop_line": "Stop and follow official evacuation orders and emergency instructions; never walk or drive into flood water and call emergency services for danger to life.",
+    },
+    "weather-observation-log": {
+        "hazard": "Going outside in severe weather to take a reading can put you in danger.",
+        "recognize": "Thunder, flood water, severe wind, and an official warning that says stay indoors.",
+        "safe_path": "Record cloud, wind, temperature and pressure notes from a safe place and compare them with the official forecast.",
+        "stop_line": "Stop and stay in a safe place during lightning, flood water or severe wind, and follow official warnings over your own observations.",
+    },
+    # Planning
+    "planning-emergency": {
+        "hazard": "Without a written plan, a household can separate, miss contacts or run out of safe supplies.",
+        "recognize": "No listed contacts or meeting point, no stored water or food plan, and no plan for medication or communication.",
+        "safe_path": "Write contacts, meeting points, water and food needs, medication and a simple communication plan, and share it with the household.",
+        "stop_line": "Stop and follow official emergency instructions when an emergency happens, and call emergency services for danger to life.",
+    },
+    "planning-emergency-kit": {
+        "hazard": "An expired, missing or unsafe kit fails when it is needed most.",
+        "recognize": "Expired food or medicine, swollen or dented cans, no water plan, and a kit you have not checked on a set date.",
+        "safe_path": "Choose supplies for the household, store safe water and food, follow local health advice and refresh the kit on a set date.",
+        "stop_line": "Stop and discard swollen, dented or leaking cans and expired items, and get local health advice for water or medicine storage you are unsure of.",
+    },
+    "planning-communication-drills": {
+        "hazard": "A contact plan that is never practiced can fail in a real emergency, and entering a hazard to reach a meeting point is dangerous.",
+        "recognize": "No out-of-area contact, no practice in the last year, and no plan for someone who is injured.",
+        "safe_path": "Write contacts and meeting places, choose an out-of-area contact, practice twice a year and keep the plan in the kit.",
+        "stop_line": "Stop and do not enter a hazard to reach a meeting point; stay put and call emergency services if someone is injured.",
+    },
+    "planning-continuity-review": {
+        "hazard": "Storing fuel indoors or running a fuel generator inside can cause fire or deadly carbon monoxide.",
+        "recognize": "Fuel cans inside the home, a generator near a door or window, and no two-week plan for medicine or power loss.",
+        "safe_path": "Plan water, food, power, medicine and money for two weeks, store fuel by local rules, run generators outdoors and review the gaps.",
+        "stop_line": "Stop and follow official advice for power cuts and evacuations; never store fuel indoors or run a fuel generator in any enclosed space.",
+    },
+    # Security
+    "security-digital-privacy": {
+        "hazard": "Weak keys, stale software and exposed networks let one lost device or breach expose private data.",
+        "recognize": "Reused passwords, no updates, open network services and no backup before a change.",
+        "safe_path": "Use strong private keys, update software, limit network exposure and keep an offline backup before changes.",
+        "stop_line": "Stop and get qualified security help before changes that touch accounts, keys or networks you do not fully understand.",
+    },
+    "security-authorized-testing": {
+        "hazard": "Testing systems without permission breaks the law and can disrupt services people depend on.",
+        "recognize": "No written permission, an unclear scope, or a test touching public or emergency systems.",
+        "safe_path": "Test only systems you own or have written permission to test, agree the scope in writing and report findings privately.",
+        "stop_line": "Stop and get written permission or qualified legal advice before testing any system you do not own; never disrupt public or emergency systems.",
+    },
+    "security-accounts-backups": {
+        "hazard": "Shared keys, lost recovery codes and untested backups can leave accounts and data unrecoverable.",
+        "recognize": "Keys shared in chats or photos, no two-factor, no recovery codes, and a backup you have never restored.",
+        "safe_path": "Use unique passphrases, two-factor authentication, offline recovery codes and a backup you test by restoring it.",
+        "stop_line": "Stop and get qualified help for a suspected breach or account change on a system you do not own.",
+    },
+    "security-incident-response": {
+        "hazard": "A lost device or hacked account can expose private data fast, and fighting back can destroy evidence or escalate harm.",
+        "recognize": "A missing device, unexpected logins or password changes, unknown money transfers or strange messages.",
+        "safe_path": "Contain the problem by changing passwords and disconnecting, report to the service and local authorities, recover from a clean backup and write down lessons.",
+        "stop_line": "Stop and do not investigate or counter-attack an intruder; get a qualified security professional for a real breach and call local authorities.",
+    },
+}
+
+def attach_legacy_safety_explanations(topics: Sequence[Dict[str, Any]]) -> Dict[str, int]:
+    """Attach four-part safety explanations and a stop line to older topics."""
+    counts = {"safety_explanations": 0, "stop_lines": 0}
+    for topic in topics:
+        topic_id = str(topic.get("id") or "")
+        if topic.get("safety_explanation"):
+            continue
+        explanation = LEGACY_SAFETY_EXPLANATIONS.get(topic_id)
+        if not explanation:
+            continue
+        topic["safety_explanation"] = copy.deepcopy(explanation)
+        counts["safety_explanations"] += 1
+        safety = [str(item) for item in (topic.get("safety") or []) if str(item).strip()]
+        if not any("stop" in line.lower() for line in safety):
+            safety.append(str(explanation["stop_line"]))
+            counts["stop_lines"] += 1
+        topic["safety"] = safety
+    return counts
+
+
+_LEGACY_SAFETY_ATTACHED = attach_legacy_safety_explanations(STARTER_TOPICS)
+
+
+def scavenging_study_guide(topic_id: str) -> Optional[Dict[str, Any]]:
+    """Return a safe copy of one Scavenging or Repair study guide, or None."""
+    topic = topic_by_id(str(topic_id or ""))
+    guide = (topic or {}).get("study_guide")
+    if not isinstance(guide, dict) or not guide:
+        return None
+    return copy.deepcopy(guide)
+
+
+def scavenging_level_self_tests() -> List[Dict[str, Any]]:
+    """Return the four Scavenging ladder self-tests in level order."""
+    return _recycling_study.self_tests()
+
+
+def recycling_hazard_guides() -> Dict[str, Dict[str, Any]]:
+    """Return safe copies of the nine recycling and salvage hazard cards."""
+    return _recycling_study.hazard_guides()

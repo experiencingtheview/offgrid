@@ -23,6 +23,8 @@ from . import learning_data_a as _batch_a
 from . import learning_data_b as _batch_b
 from . import learning_data_c as _batch_c
 from . import learning_data_d as _batch_d
+from . import learning_recycling_data as _batch_r
+from . import learning_survival_data as _batch_s
 
 LADDER_STAGES: List[Dict[str, Any]] = [
     {
@@ -72,7 +74,7 @@ STOP_AND_GET_HELP = (
 PROVENANCE_STANDARD = "traceable-source"
 CUSTOM_STANDARD = "general-guidance"
 
-_BATCHES = (_batch_a, _batch_b, _batch_c, _batch_d)
+_BATCHES = (_batch_a, _batch_b, _batch_c, _batch_d, _batch_r, _batch_s)
 
 
 def _cur(
@@ -472,6 +474,12 @@ _NEW_LADDER: Dict[str, tuple] = {
     "agriculture-seed-saving-records": (3, ["agriculture-crop-rotation", "agriculture-seed-starting"], "Next: Compare this season's records with next season's plan before ordering seed."),
 }
 
+# Survival flagship ladder positions, prerequisites and next steps.
+_NEW_LADDER.update(_batch_s.LADDER)
+
+# Scavenging, recycling and safe reuse ladder positions, prerequisites and next steps.
+_NEW_LADDER.update(_batch_r.LADDER)
+
 
 def _collect(attr: str, empty: type) -> Any:
     if empty is dict:
@@ -517,6 +525,15 @@ SOURCE_TOPIC_ADDITIONS: Dict[str, List[str]] = {}
 for _topic_id, _entry in CURRICULUM.items():
     for _card_id in _entry.get("source_ids") or []:
         SOURCE_TOPIC_ADDITIONS.setdefault(str(_card_id), []).append(_topic_id)
+
+# Extra card-to-topic links from the Survival and Recycling modules
+# (for existing topics that gain new verified source cards).
+for _extension in (_batch_s, _batch_r):
+    for _card_id, _topic_ids in _extension.SOURCE_TOPIC_ADDITIONS.items():
+        bucket = SOURCE_TOPIC_ADDITIONS.setdefault(str(_card_id), [])
+        for _topic_id in _topic_ids:
+            if _topic_id not in bucket:
+                bucket.append(_topic_id)
 
 
 def stage_name(level: int) -> str:

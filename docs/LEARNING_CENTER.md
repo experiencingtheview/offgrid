@@ -183,6 +183,184 @@ New terms added with this work include whetstone, bevel, series circuit,
 parallel circuit, continuity, pace count, contour line, smoke alarm and
 others. Text is short, direct and written for a beginner.
 
+## Survival flagship study guide
+
+Survival is a flagship domain: 19 topics across four ladder levels, each with
+one complete study guide a zero-experience learner can start today and study
+through to well versed. The catalog has 117 topics in total (35 original + 82
+added).
+
+| Level | Topics |
+| --- | --- |
+| Level 0 - First win | `survival-priorities`, `survival-first-five-minutes` |
+| Level 1 - Beginner | `survival-signaling`, `survival-shelter-emergency`, `survival-water-finding`, `survival-fire-basics`, `survival-clothing-layering`, `survival-tools-knife-safety` |
+| Level 2 - Intermediate | `survival-exposure-protection`, `survival-navigation-route`, `survival-weather-awareness`, `survival-food-foraging-limits`, `survival-hygiene-sanitation`, `survival-first-aid-response`, `survival-vehicle-breakdown` |
+| Level 3 - Advanced | `survival-group-drill`, `survival-kits-and-checklists`, `survival-vehicle-rv-safety`, `survival-study-capstone` |
+
+Every Survival topic carries a `study_guide` (also on `fallback_lesson` and
+`quick_start_lesson`). Each guide has: objectives, a plain-language overview,
+defined key terms, active-recall questions with answers, a scenario check
+("what do you do first when ..."), common mistakes, a one-page summary
+checklist, a hands-on drill with cheap tools, spaced-review prompts, a
+"you can now ..." payoff, the next step, safety lines and provenance
+(`source_ids`, checked and review dates). `learning_content.survival_study_guide(topic_id)`
+returns a copy, and `learning_content.survival_level_self_tests()` returns the
+four level self-tests (each with questions and answers, a task and a payoff).
+Everything is local text, so it can be shown offline or printed.
+
+### Verified Survival facts used
+
+* Rule of threes: the U.S. Air Force Arctic Survival School teaches 3 hours
+  shelter, 3 days water, 3 weeks food; Oregon State Emergency Management adds
+  3 seconds without blood and 3 minutes without air. The guides say plainly
+  that published versions differ, treat the numbers as rough guideposts and
+  put air and severe bleeding first.
+* Campfire: Smokey Bear / US Forest Service - at least 15 feet from tents and
+  gear, 10-foot cleared area, no flammable liquid, never unattended, and
+  drown, stir, drown, feel with the back of your hand until cold.
+* Water: CDC - full rolling boil for 1 minute, or 3 minutes above 6,500 feet;
+  boiling does not remove fuel or chemicals.
+* Hygiene: Leave No Trace / USDA Forest Service - cathole 6 to 8 inches deep,
+  200 feet from water, camp and trails; wash hands at least 20 seconds.
+* First aid: direct pressure with a barrier, scene safety, call emergency
+  services and follow the dispatcher. No CPR ratios, drug doses or tourniquet
+  steps.
+* Weather: NWS - a substantial building or hard-topped vehicle is safe in
+  thunder; wait 30 minutes after the last thunder; never walk or drive through
+  flood water.
+* Vehicle: NWS / Ready.gov - stay with the vehicle in snow when no safe
+  building is visible; run the engine about 10 minutes per hour with a window
+  cracked and the exhaust pipe clear.
+* CO and propane: CPSC - CO alarm means get outside to fresh air, call
+  emergency services and do not re-enter until responders say it is safe.
+  PERC - propane smell means no flames, sparks, switches or phones, get out and
+  call the supplier or 911 from a safe distance; shut the tank only if safe.
+* Food: USDA FSIS and university extension - never eat wild plants or
+  mushrooms without certain local expert identification; apps are not reliable.
+* Kits: Ready.gov - at least one gallon of water per person per day for
+  several days; review kits at least once a year; discard swollen, dented or
+  corroded cans.
+
+New source cards added for this work: `osu-rule-of-threes`,
+`usaf-rule-of-threes`, `smokey-campfire`, `lnt-waste`, `perc-propane`,
+`fema-winter`, `fs-lost`, `msu-foraging` and `ready-car`. They sit beside
+existing cards such as `ready-plan`, `nws-safety`, `cpsc-co`,
+`cdc-healthy-water`, `ready-kit`, `fsis-food-safety`,
+`medlineplus-first-aid`, `nhs-first-aid`, `redcross-prepare` and the
+navigation and weather cards. The source lookup keeps up to five cards per
+topic.
+
+Non-U.S. source cards were added so topics that relied only on U.S. federal
+or U.S. charity pages also cite an authoritative source from another country:
+`uk-fire-safety-home`, `hse-work-equipment`, `think-cycle-safety`,
+`ncsc-top-tips`, `fsa-food-safety-home`, `rhs-composting`, `rhs-crop-rotation`,
+`metoffice-weather-warnings`, `uk-prepare-emergencies`, `uk-caring-for-pets`,
+`ofcom-amateur-radio` and `esf-extension-leads`. They sit beside the existing
+`nhs-first-aid` and `who-water` cards. Local rules and emergency numbers still
+take priority.
+
+Safety scope stays conservative: recognition, prevention and stabilization
+only, with explicit stop-and-get-help lines, no advanced medical procedures, no
+wild-food identification and no risky beginner tasks. Practice drills are
+run in daylight, supervised, in a known area and stop at once for real danger.
+
+## Scavenging, recycling and safe reuse
+
+Scavenging now carries a full recycling and reuse ladder: 19 Scavenging topics
+plus 5 Repair topics. Sixteen topics are new: 15 in Scavenging (including the
+recycling topics) and one in Repair.
+
+| Level | Scavenging and recycling topics |
+| --- | --- |
+| Level 0 | `scavenging-safe-salvage`, `scavenging-identify-materials`, `recycling-reduce-reuse-recycle` |
+| Level 1 | `scavenging-material-sorting`, `scavenging-clean-decontaminate`, `scavenging-test-before-reuse`, `scavenging-sort-and-store`, `scavenging-hazard-walkaway` |
+| Level 2 | `scavenging-tool-and-fastener-rescue`, `scavenging-hazard-batteries`, `scavenging-hazard-capacitors-refrigerants`, `scavenging-hazard-building-materials`, `scavenging-hazard-chemicals-tanks-mold`, `scavenging-hazard-e-waste`, `scavenging-reuse-pathways`, `recycling-disposal-right-answer` |
+| Level 3 | `scavenging-upcycling-project`, `scavenging-upcycle-plan`, `scavenging-recycling-capstone` |
+
+The ladder covers identifying materials, sorting, cleaning and
+decontamination, testing before reuse, storage, reuse, repair and upcycle
+paths, and when recycling or disposal is the right answer. Repair adds
+`repair-cords-and-casings` (Level 1).
+
+### Four-part safety-explanation standard
+
+Every lesson in scavenging, recycling, repair, mechanical, electrical, shelter
+and survival now carries a `safety_explanation` with four parts:
+
+* `hazard` - what can hurt you and why, in plain words.
+* `recognize` - the signs that tell you the hazard is present.
+* `safe_path` - how to do the task safely at this level, if a safe way exists.
+* `stop_line` - the clear limit where a beginner must stop and get a
+  professional or proper disposal.
+
+The same object is on the topic, on `fallback_lesson` and on
+`quick_start_lesson`, and inside each study guide (55 topics in the six
+domains). `learning_content.recycling_hazard_guides()` returns nine hazard
+cards: lithium batteries, capacitors, refrigerants, lead paint, asbestos, fuel
+and chemical containers, pressurized tanks, mold and e-waste. No lesson just
+says "don't do this": each hazard names the danger and either a safe path or
+the reason no safe beginner path exists.
+
+### Scavenging study guides and self-tests
+
+All 24 Scavenging and Repair topics carry a `study_guide` in the same format as
+Survival: objectives, overview, key terms, active-recall questions, a
+"reuse, recycle, or walk away, and why?" scenario, common mistakes, a
+one-page checklist, a drill with safe practice materials, spaced-review
+prompts, a payoff, safety lines and provenance.
+`learning_content.scavenging_study_guide(topic_id)` returns a copy and
+`learning_content.scavenging_level_self_tests()` returns four level
+self-tests covering every Scavenging topic.
+
+Verified facts and where guidance differs:
+
+* Waste hierarchy (EPA): reduce and reuse first, then recycle and compost,
+then disposal. When in doubt, throw it out; wishful recycling can spoil a
+whole load.
+* Recycling rules (EPA): check local accepted lists; keep items clean, dry and
+loose; keep food, liquids, plastic bags, cords, hose and string lights out.
+Local programs set their own lists and may differ.
+* Batteries (EPA): never in trash or recycling; tape terminals or bag each
+battery; swollen, cracked, leaking or hot batteries go apart from good ones in
+non-flammable material (plastic container with sand, cat litter or
+vermiculite), then to household hazardous waste. Do not press, charge or open
+them.
+* Capacitors (OSHA 1910.333 / 1910.147): stored energy must be discharged and
+treated as energized; beginners never open microwaves, power supplies or AC
+units and never discharge a capacitor themselves.
+* Refrigerants (EPA Section 608): knowingly venting refrigerant during service,
+repair or disposal is prohibited; keep the circuit sealed and use retailer
+take-back, municipal pickup or a qualified technician.
+* Lead paint (EPA): pre-1978 homes may have it; assume lead, test with a
+certified inspector, wipe dust with damp cloths, never dry sand or scrape, and
+use a certified lead-safe renovator for paint work.
+* Asbestos (EPA): you cannot tell by looking; leave suspect pipe wrap,
+insulation, ceiling texture, tiles and shingles intact; never dust, sweep,
+vacuum, cut or break them; use an accredited professional.
+* Mold (EPA / CDC): small areas under about 10 square feet can usually be
+cleaned yourself with detergent and water, full drying, gloves, eye protection,
+an N95 respirator and fresh air; porous moldy items are discarded; large or
+hidden mold needs a professional; never mix bleach with ammonia.
+* Chemicals and cylinders (EPA / PERC / 49 CFR 173.301): read label words,
+never mix products, never reuse containers for food or water, never refill or
+use a damaged, rusty or fire-damaged cylinder, and never puncture or trash
+one; use household hazardous waste or the supplier.
+* E-waste (EPA): reuse or repair first; delete personal data; remove batteries
+where the maker says they do; CRT funnel glass contains lead and stays whole
+for a certified recycler (R2 or e-Stewards).
+* Cords and plugs (CPSC / USFA): replace damaged cords, do not tape them, do
+not run cords under rugs or doorways and never force a three-prong plug into a
+two-slot outlet.
+
+New source cards added for this work: `epa-recycling-right`,
+`epa-waste-hierarchy`, `epa-recycling-faq`, `epa-li-ion-batteries`,
+`epa-damaged-batteries`, `epa-electronics-recycling`, `epa-crts`,
+`osha-stored-energy`, `osha-lockout-tagout`, `epa-section608-venting`,
+`epa-appliance-disposal`, `epa-lead-safe-diy`, `epa-asbestos-home`,
+`epa-household-hazardous-waste`, `perc-propane-cylinders`, `ecfr-173-301`,
+`epa-mold-cleanup`, `cdc-mold-cleanup`, `cdc-bleach-safety` and
+`cpsc-extension-cords`.
+
 ## Where the content lives
 
 * `offgrid/learning_content.py` - core catalog, curated lesson bank, field
@@ -191,10 +369,20 @@ others. Text is short, direct and written for a beginner.
   records for every topic, merge helpers and provenance attachment.
 * `offgrid/learning_data_a.py` to `offgrid/learning_data_d.py` - the 51 added
   topics, lessons, field tasks and glossary terms, grouped by domain batch.
+* `offgrid/learning_survival_data.py` - the 15 added Survival topics, their
+  ladder positions, curriculum, lessons, field tasks, glossary terms and
+  source-card links.
+* `offgrid/learning_survival_study.py` - study guides for all 19 Survival
+  topics, the four level self-tests and the attach helpers.
+* `offgrid/learning_recycling_data.py` - the 16 added Scavenging, recycling and
+  Repair topics, curriculum, lessons, field tasks, glossary terms, nine hazard
+  cards and four-part safety explanations for 55 topics.
+* `offgrid/learning_recycling_study.py` - study guides for all 24 Scavenging and
+  Repair topics, the four Scavenging level self-tests and the attach helpers.
 * `offgrid/learning_sources.py` - verified source cards, glossary and helpers
   to attach source cards and glossary terms to added content.
-* `tests/test_learning_content.py` - schema, ladder, provenance, safety and
-  engagement tests.
+* `tests/test_learning_content.py` - schema, ladder, provenance, safety,
+  Survival and Scavenging study-guide, hazard and engagement tests.
 * `tests/test_learning_game.py`, `tests/test_learning_projects.py`,
   `tests/test_learning_flow.py`, `tests/test_learn.py` - learning loop,
   projects, spaced review and memory tests.

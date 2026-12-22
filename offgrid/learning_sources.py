@@ -612,6 +612,653 @@ SOURCE_CARDS: List[Dict[str, Any]] = [
             "repair-decision",
         ],
     ),
+    _card(
+        "osu-rule-of-threes",
+        "Rule of 3's",
+        "Oregon State University Emergency Management",
+        "A one-page poster ranking survival priorities, from seconds without blood to weeks without food.",
+        "https://emergency.oregonstate.edu/sites/emergency.oregonstate.edu/files/12-15_rule_of_3s-portrait.pdf",
+        "Rule of 3's poster",
+        "Oregon State University material is copyrighted; link to the page and "
+        "summarize the idea in OffGrid's own words with credit.",
+        "Credit Oregon State University Emergency Management and link to the source.",
+        local_note=(
+            "U.S. university guidance and a memory aid only. Check local "
+            "emergency-management advice and emergency numbers."
+        ),
+        topics=[],
+    ),
+    _card(
+        "usaf-rule-of-threes",
+        "Rule of Threes",
+        "U.S. Air Force Arctic Survival School (AETC)",
+        "Survival fact sheet on the rule of threes: shelter, water and food priorities.",
+        "https://www.torch.aetc.af.mil/About/Fact-Sheets/Display/Article/364742/rule-of-threes",
+        "Fact sheet: Rule of Threes",
+        _PUBLIC_DOMAIN_US,
+        _ATTRIBUTION_US,
+        local_note=(
+            "U.S. military survival training guidance. Published numbers are "
+            "rough guideposts; check local conditions and emergency services."
+        ),
+        topics=[],
+    ),
+    _card(
+        "smokey-campfire",
+        "Campfire Safety",
+        "Ad Council and US Forest Service (Smokey Bear)",
+        "How to pick a campfire site, keep it clear and put it out cold.",
+        "https://smokeybear.com/en/prevention-how-tos/campfire-safety",
+        "Campfire safety",
+        "Smokey Bear campaign material is copyrighted; link to the page and "
+        "write OffGrid's own summary with credit.",
+        "Credit Smokey Bear, the Ad Council and US Forest Service; link to smokeybear.com.",
+        local_note=(
+            "U.S. wildfire-prevention guidance. Check local burn bans and "
+            "campground fire rules before lighting any fire."
+        ),
+        topics=[],
+    ),
+    _card(
+        "lnt-waste",
+        "Dispose of Waste Properly",
+        "Leave No Trace Center for Outdoor Ethics",
+        "Cathole depth and distance, packing out trash and keeping water clean.",
+        "https://lnt.org/why/7-principles/dispose-of-waste-properly/",
+        "Principle 3: Dispose of Waste Properly",
+        "Leave No Trace text and images are copyrighted; link to the page and "
+        "write OffGrid's own summary with credit.",
+        "Credit Leave No Trace and link to lnt.org.",
+        local_note=(
+            "Outdoor ethics guidance. Follow local land-manager rules, which "
+            "may require packing out all waste in some areas."
+        ),
+        topics=[],
+    ),
+    _card(
+        "perc-propane",
+        "Important Propane Safety Information",
+        "Propane Education & Research Council (PERC)",
+        "Propane leak warning signs and safe response steps.",
+        "https://propane.com/safety/important-propane-safety-information",
+        "Propane safety",
+        "PERC material is copyrighted; link to the page and write OffGrid's "
+        "own summary with credit.",
+        "Credit PERC and link to propane.com.",
+        local_note=(
+            "U.S. propane-industry safety guidance. Follow your local supplier's "
+            "instructions and local emergency procedures."
+        ),
+        topics=[],
+    ),
+    _card(
+        "fema-winter",
+        "3 Ways to Stay Safe and Warm in Winter",
+        "Federal Emergency Management Agency (FEMA)",
+        "Winter layering, home heating safety and cold-weather readiness.",
+        "https://www.fema.gov/blog/3-ways-stay-safe-and-warm-winter",
+        "Winter safety blog",
+        _PUBLIC_DOMAIN_US,
+        _ATTRIBUTION_US,
+        local_note=(
+            "U.S. federal guidance. Check local winter weather warnings and "
+            "emergency services."
+        ),
+        topics=[],
+    ),
+    _card(
+        "fs-lost",
+        "If You Get Lost",
+        "USDA Forest Service",
+        "What to do when lost: stop, think, stay put when safe and signal.",
+        "https://www.fs.usda.gov/visit/know-before-you-go/if-you-get-lost",
+        "Know Before You Go: If You Get Lost",
+        _PUBLIC_DOMAIN_US,
+        _ATTRIBUTION_US,
+        local_note=(
+            "U.S. forest guidance. Check local trail rules, maps and emergency "
+            "numbers before you go."
+        ),
+        topics=[],
+    ),
+    _card(
+        "msu-foraging",
+        "Forage for Wild Edible Plants with Care for Unique Foods",
+        "Mississippi State University Extension Service",
+        "Why wild edible plants need expert identification and caution with look-alikes.",
+        "https://extension.msstate.edu/news/feature-story/2026/forage-wild-edible-plants-care-for-unique-foods",
+        "Extension feature story on foraging",
+        "Extension articles are copyrighted by the university; link to the page "
+        "and credit the university and author.",
+        "Credit Mississippi State University Extension Service and link to the page.",
+        local_note=(
+            "Regional U.S. extension guidance. Check local extension experts and "
+            "never eat wild food without certain identification."
+        ),
+        topics=[],
+    ),
+    _card(
+        "ready-car",
+        "Car Safety",
+        "Ready.gov (FEMA)",
+        "Vehicle emergency kit and what to do when stranded or broken down.",
+        "https://www.ready.gov/car",
+        "Car safety",
+        _PUBLIC_DOMAIN_US,
+        _ATTRIBUTION_US,
+        local_note=(
+            "U.S. federal guidance. Check local road, weather and emergency "
+            "rules before travel."
+        ),
+        topics=[],
+    ),
+    _card(
+        "epa-recycling-right",
+        "What You Can Do to Improve the Recycling Rate",
+        "U.S. Environmental Protection Agency (EPA)",
+        "Recycling-right habits: check local rules, keep items clean and dry, keep tanglers out.",
+        "https://www.epa.gov/circulareconomy/what-you-can-do-improve-recycling-rate",
+        "Recycling right tips",
+        _PUBLIC_DOMAIN_US,
+        _ATTRIBUTION_US,
+        local_note=(
+            "U.S. federal guidance. Local recycling programs set their own "
+            "accepted list, so check local rules first."
+        ),
+        topics=[],
+    ),
+    _card(
+        "epa-waste-hierarchy",
+        "Sustainable Materials Management: Non-Hazardous Materials and Waste Management Hierarchy",
+        "U.S. Environmental Protection Agency (EPA)",
+        "The waste hierarchy: reduce and reuse first, then recycle and compost, then disposal.",
+        "https://www.epa.gov/smm/sustainable-materials-management-non-hazardous-materials-and-waste-management-hierarchy",
+        "Waste management hierarchy",
+        _PUBLIC_DOMAIN_US,
+        _ATTRIBUTION_US,
+        local_note=(
+            "U.S. federal guidance. Follow local recycling and disposal rules "
+            "for the final choice."
+        ),
+        topics=[],
+    ),
+    _card(
+        "epa-recycling-faq",
+        "Frequent Questions on Recycling",
+        "U.S. Environmental Protection Agency (EPA)",
+        "Why only accepted items belong in the bin, how contamination hurts recycling and how to check local options.",
+        "https://www.epa.gov/recycle/frequent-questions-about-recycling",
+        "Frequent questions on recycling",
+        _PUBLIC_DOMAIN_US,
+        _ATTRIBUTION_US,
+        local_note=(
+            "U.S. federal guidance. Local programs may accept different items; "
+            "confirm with the local recycling provider."
+        ),
+        topics=[],
+    ),
+    _card(
+        "epa-li-ion-batteries",
+        "Frequent Questions on Lithium-Ion Batteries",
+        "U.S. Environmental Protection Agency (EPA)",
+        "Why lithium-ion batteries must stay out of trash and recycling bins, and how to tape terminals and recycle them.",
+        "https://www.epa.gov/recycle/frequent-questions-lithium-ion-batteries",
+        "Frequent questions on lithium-ion batteries",
+        _PUBLIC_DOMAIN_US,
+        _ATTRIBUTION_US,
+        local_note=(
+            "U.S. federal guidance. Use local battery-recycling or household "
+            "hazardous waste collection points."
+        ),
+        topics=[],
+    ),
+    _card(
+        "epa-damaged-batteries",
+        "Battery Collection Tip Sheet: End-of-Life Household Small Format Damaged and Defective Batteries",
+        "U.S. Environmental Protection Agency (EPA)",
+        "How to handle damaged or swollen household batteries: separate, insulate terminals, use non-flammable storage and take to collection.",
+        "https://www.epa.gov/electronics-batteries-management/battery-collection-tip-sheet-end-life-household-small-format",
+        "Damaged and defective battery collection tip sheet",
+        _PUBLIC_DOMAIN_US,
+        _ATTRIBUTION_US,
+        local_note=(
+            "U.S. federal guidance. Confirm with local household hazardous "
+            "waste collection before bringing damaged batteries."
+        ),
+        topics=[],
+    ),
+    _card(
+        "epa-electronics-recycling",
+        "Electronics Donation and Recycling",
+        "U.S. Environmental Protection Agency (EPA)",
+        "How to donate or recycle electronics: delete personal data, remove batteries and use certified recyclers.",
+        "https://www.epa.gov/recycle/electronics-donation-and-recycling",
+        "Electronics donation and recycling",
+        _PUBLIC_DOMAIN_US,
+        _ATTRIBUTION_US,
+        local_note=(
+            "U.S. federal guidance. Local programs and certified recyclers set "
+            "what they accept; check local options."
+        ),
+        topics=[],
+    ),
+    _card(
+        "epa-crts",
+        "Cathode Ray Tubes (CRTs)",
+        "U.S. Environmental Protection Agency (EPA)",
+        "Why old CRT televisions and monitors need careful reuse, repair or recycling: lead in the funnel glass.",
+        "https://www.epa.gov/hw/cathode-ray-tubes-crts",
+        "Cathode ray tubes (CRTs)",
+        _PUBLIC_DOMAIN_US,
+        _ATTRIBUTION_US,
+        local_note=(
+            "U.S. federal guidance. Use local certified electronics recyclers "
+            "or collection events for CRTs."
+        ),
+        topics=[],
+    ),
+    _card(
+        "osha-stored-energy",
+        "1910.333 - Selection and use of work practices",
+        "Occupational Safety and Health Administration (OSHA)",
+        "Stored energy rule: capacitors must be discharged and treated as energized until proven safe.",
+        "https://www.osha.gov/laws-regs/regulations/standardnumber/1910/1910.333",
+        "1910.333(b)(2)(ii)(C) stored electric energy",
+        _PUBLIC_DOMAIN_US,
+        _ATTRIBUTION_US,
+        local_note=(
+            "U.S. workplace rule for qualified workers. Beginners must "
+            "treat capacitors as energized and stop; check local rules and "
+            "use a qualified local technician."
+        ),
+        topics=[],
+    ),
+    _card(
+        "osha-lockout-tagout",
+        "1910.147 - The control of hazardous energy (lockout/tagout)",
+        "Occupational Safety and Health Administration (OSHA)",
+        "Stored and residual energy, such as capacitors, must be relieved or restrained before service.",
+        "https://www.osha.gov/laws-regs/regulations/standardnumber/1910/1910.147",
+        "1910.147(d)(5) stored energy",
+        _PUBLIC_DOMAIN_US,
+        _ATTRIBUTION_US,
+        local_note=(
+            "U.S. workplace rule for trained workers. Follow local rules "
+            "and use a qualified technician for stored-energy work."
+        ),
+        topics=[],
+    ),
+    _card(
+        "epa-section608-venting",
+        "Stationary Refrigeration - Prohibition on Venting Refrigerants",
+        "U.S. Environmental Protection Agency (EPA)",
+        "Clean Air Act Section 608 prohibits knowingly venting refrigerants during service, repair or disposal.",
+        "https://www.epa.gov/section608/prohibition-venting-refrigerants",
+        "Prohibition on venting refrigerants",
+        _PUBLIC_DOMAIN_US,
+        _ATTRIBUTION_US,
+        local_note=(
+            "U.S. federal rule. Local rules and your appliance manual also "
+            "apply; use a qualified technician."
+        ),
+        topics=[],
+    ),
+    _card(
+        "epa-appliance-disposal",
+        "Appliance Disposal",
+        "U.S. Environmental Protection Agency (EPA)",
+        "How to dispose of refrigerators, freezers and air conditioners: recover refrigerant and recycle the metal.",
+        "https://www.epa.gov/section608/appliance-disposal",
+        "Appliance disposal",
+        _PUBLIC_DOMAIN_US,
+        _ATTRIBUTION_US,
+        local_note=(
+            "U.S. federal guidance. Local pick-up, retailer take-back and "
+            "scrap rules vary; check local options."
+        ),
+        topics=[],
+    ),
+    _card(
+        "epa-lead-safe-diy",
+        "Lead-Safe Renovations for DIYers",
+        "U.S. Environmental Protection Agency (EPA)",
+        "Lead-based paint in pre-1978 homes: assume lead, test, contain dust and hire certified help for renovation.",
+        "https://www.epa.gov/lead/lead-safe-renovations-diyers",
+        "Lead-safe renovations for DIYers",
+        _PUBLIC_DOMAIN_US,
+        _ATTRIBUTION_US,
+        local_note=(
+            "U.S. federal guidance. Local health departments and certified "
+            "inspectors can confirm lead hazards in your area."
+        ),
+        topics=[],
+    ),
+    _card(
+        "epa-asbestos-home",
+        "Protect Your Family from Exposures to Asbestos",
+        "U.S. Environmental Protection Agency (EPA)",
+        "How to recognize, leave alone and safely manage materials that may contain asbestos.",
+        "https://www.epa.gov/asbestos/protect-your-family-exposures-asbestos",
+        "Protect your family from exposures to asbestos",
+        _PUBLIC_DOMAIN_US,
+        _ATTRIBUTION_US,
+        local_note=(
+            "U.S. federal guidance. Local rules list licensed asbestos "
+            "professionals; use one for sampling or removal."
+        ),
+        topics=[],
+    ),
+    _card(
+        "epa-household-hazardous-waste",
+        "Household Hazardous Waste and Demolition",
+        "U.S. Environmental Protection Agency (EPA)",
+        "Why household hazardous waste never goes down the drain, on the ground or into storm sewers, and how to find collection.",
+        "https://www.epa.gov/large-scale-residential-demolition/household-hazardous-waste-and-demolition",
+        "Household hazardous waste and demolition",
+        _PUBLIC_DOMAIN_US,
+        _ATTRIBUTION_US,
+        local_note=(
+            "U.S. federal guidance. State and local household hazardous waste "
+            "rules and collection sites vary; check local options."
+        ),
+        topics=[],
+    ),
+    _card(
+        "perc-propane-cylinders",
+        "Safety Guide for Portable Propane Cylinders",
+        "Propane Education & Research Council (PERC)",
+        "Propane cylinder transport, inspection and disposal: keep upright, never use damaged cylinders, never trash them.",
+        "https://propane.com/safety/safety-guide-for-portable-propane-cylinders",
+        "Safety guide for portable propane cylinders",
+        "PERC material is copyrighted; link to the page and write OffGrid's own summary with credit.",
+        "Credit PERC and link to propane.com.",
+        local_note=(
+            "U.S. propane-industry guidance. Follow local retailer and "
+            "household hazardous waste rules for disposal."
+        ),
+        topics=[],
+    ),
+    _card(
+        "ecfr-173-301",
+        "49 CFR 173.301 - General requirements for shipment of compressed gases in cylinders",
+        "U.S. Pipeline and Hazardous Materials Safety Administration (PHMSA), eCFR",
+        "Damaged, leaking, bulged or corroded cylinders may not be refilled; repair and requalification follow rules.",
+        "https://www.ecfr.gov/current/title-49/section-173.301",
+        "49 CFR 173.301 general cylinder requirements",
+        _PUBLIC_DOMAIN_US,
+        _ATTRIBUTION_US,
+        local_note=(
+            "U.S. transport rule. Local suppliers and hazardous waste "
+            "programs handle cylinder take-back; ask before moving one."
+        ),
+        topics=[],
+    ),
+    _card(
+        "epa-mold-cleanup",
+        "Mold Cleanup in Your Home",
+        "U.S. Environmental Protection Agency (EPA)",
+        "Mold cleanup basics: fix moisture, dry within 24 to 48 hours, clean small areas and when to get help.",
+        "https://www.epa.gov/mold/mold-cleanup-your-home",
+        "Mold cleanup in your home",
+        _PUBLIC_DOMAIN_US,
+        _ATTRIBUTION_US,
+        local_note=(
+            "U.S. federal guidance. Local health or housing services can "
+            "advise on large or hidden mold problems."
+        ),
+        topics=[],
+    ),
+    _card(
+        "cdc-mold-cleanup",
+        "Mold Clean Up Guidelines and Recommendations",
+        "Centers for Disease Control and Prevention (CDC)",
+        "Mold cleanup protection: N95 respirator, gloves, eye protection, fresh air and never mixing cleaners.",
+        "https://www.cdc.gov/mold-health/about/clean-up.html",
+        "Mold clean up guidelines",
+        _PUBLIC_DOMAIN_US,
+        _ATTRIBUTION_US,
+        local_note=(
+            "U.S. federal guidance. People with health concerns should "
+            "consult a local health professional before cleanup."
+        ),
+        topics=[],
+    ),
+    _card(
+        "cdc-bleach-safety",
+        "How to Safely Clean and Sanitize with Bleach",
+        "Centers for Disease Control and Prevention (CDC)",
+        "Never mix bleach with ammonia or other cleaners; wear gloves and eye protection and ventilate.",
+        "https://www.cdc.gov/natural-disasters/safety/how-to-safely-clean-and-sanitize-with-bleach.html",
+        "How to safely clean and sanitize with bleach",
+        _PUBLIC_DOMAIN_US,
+        _ATTRIBUTION_US,
+        local_note=(
+            "U.S. federal guidance. Follow product labels and local "
+            "health advice for cleaning products."
+        ),
+        topics=[],
+    ),
+    _card(
+        "cpsc-extension-cords",
+        "Household Extension Cords Can Cause Fires",
+        "Consumer Product Safety Commission (CPSC)",
+        "Damaged cords, hot plugs and overloaded extension cords: signs to spot and why to replace, not tape, damaged cords.",
+        "https://www.cpsc.gov/s3fs-public/5032.pdf",
+        "Household extension cords can cause fires",
+        _PUBLIC_DOMAIN_US,
+        _ATTRIBUTION_US,
+        local_note=(
+            "U.S. federal guidance. Local electrical codes and a qualified "
+            "electrician govern fixed wiring."
+        ),
+        topics=[],
+    ),
+    # Non-U.S. authoritative sources, added beside the U.S. cards so topics
+    # that only had U.S. links also cite a source from another country.
+    _card(
+        "uk-fire-safety-home",
+        "Fire safety in the home (accessible version)",
+        "UK Home Office (GOV.UK)",
+        "Home fire safety: smoke alarms, common fire causes such as cooking, a safe escape plan and a bedtime check.",
+        "https://www.gov.uk/government/publications/make-your-home-safe-from-fire/fire-safety-in-the-home-accessible-version",
+        "Contents: smoke alarms, preventing fires, escape plan, bedtime check",
+        "Crown copyright. Usually available under the Open Government Licence v3.0; check the page for exceptions, logos and third-party items.",
+        "Credit the UK Home Office and link to GOV.UK.",
+        local_note=(
+            "UK guidance for England. Check your local rules, home equipment "
+            "manual and emergency services before high-risk work."
+        ),
+        topics=["fire-safety"],
+    ),
+    _card(
+        "hse-work-equipment",
+        "Using work equipment safely",
+        "UK Health and Safety Executive (HSE)",
+        "Brief guide to safe work equipment: suitable equipment, maintenance, inspection, guarding and operator training.",
+        "https://www.hse.gov.uk/pubns/indg229.htm",
+        "Brief guide INDG229 (whole leaflet)",
+        "Crown copyright. Usually available under the Open Government Licence v3.0; check the page for exceptions, logos and third-party items.",
+        "Credit the UK Health and Safety Executive and link to HSE.gov.uk.",
+        local_note=(
+            "UK guidance written for workplaces. Check your local rules, tool "
+            "manual and emergency services before high-risk work."
+        ),
+        topics=[
+            "mechanical-tool-safety",
+            "mechanical-fasteners",
+            "toolcraft-care",
+            "toolcraft-choosing-tools",
+        ],
+    ),
+    _card(
+        "think-cycle-safety",
+        "Cycle safety",
+        "UK Department for Transport (THINK!)",
+        "Cycle safety advice for cyclists and drivers: staying alert, road position, signalling, lights and road conditions.",
+        "https://www.think.gov.uk/cycle-safety",
+        "Advice for cyclists and drivers",
+        "Crown copyright. Usually available under the Open Government Licence v3.0; check the page for exceptions, logos and third-party items.",
+        "Credit the UK Department for Transport (THINK!) and link to think.gov.uk.",
+        local_note=(
+            "UK road safety guidance. Check your local traffic rules, cycle "
+            "manual and emergency services before riding."
+        ),
+        topics=["mechanical-bicycle"],
+    ),
+    _card(
+        "ncsc-top-tips",
+        "Top tips for staying secure online",
+        "UK National Cyber Security Centre (NCSC)",
+        "Simple steps to protect accounts, devices and data: strong separate passwords, two-factor authentication, updates and backups.",
+        "https://www.ncsc.gov.uk/collection/top-tips-for-staying-secure-online",
+        "Protect your accounts, devices and data",
+        "Crown copyright. Usually available under the Open Government Licence v3.0; check the page for exceptions, logos and third-party items.",
+        "Credit the UK National Cyber Security Centre and link to ncsc.gov.uk.",
+        local_note=(
+            "UK government guidance for the public. Check your local rules, "
+            "device settings and recovery options before changes."
+        ),
+        topics=["security-digital-privacy"],
+    ),
+    _card(
+        "fsa-food-safety-home",
+        "Food safety and hygiene at home",
+        "UK Food Standards Agency (FSA)",
+        "Home food safety: cleaning, cooking, chilling and avoiding cross-contamination to prevent food poisoning.",
+        "https://www.food.gov.uk/food-safety-and-hygiene/food-safety-and-hygiene-at-home",
+        "Food safety at home: cleaning, cooking, cross-contamination and chilling",
+        "Crown copyright. Usually available under the Open Government Licence v3.0; check the page for exceptions, logos and third-party items.",
+        "Credit the UK Food Standards Agency and link to food.gov.uk.",
+        local_note=(
+            "UK food safety guidance. Check your local food safety advice, "
+            "product labels and health services before preserving food."
+        ),
+        topics=["food-preservation", "food-pantry-planning"],
+    ),
+    _card(
+        "rhs-composting",
+        "Composting",
+        "Royal Horticultural Society (RHS, UK)",
+        "Home composting: mixing green and brown waste, bin placement, turning, when compost is ready and problem solving.",
+        "https://www.rhs.org.uk/soil-composts-mulches/composting",
+        "RHS Advice Guide: why make compost, how to compost, problem solving",
+        "© Royal Horticultural Society. Personal study and attribution only; do not copy or republish text.",
+        "Credit the Royal Horticultural Society (RHS) and link to rhs.org.uk.",
+        local_note=(
+            "UK gardening guidance. Check your local rules and gardening "
+            "advice for pests, water use and compostable materials."
+        ),
+        topics=["agriculture-composting"],
+    ),
+    _card(
+        "rhs-crop-rotation",
+        "Crop rotation",
+        "Royal Horticultural Society (RHS, UK)",
+        "Crop rotation: grow vegetable families on a different part of the plot each year to reduce pests and diseases and balance soil nutrients.",
+        "https://www.rhs.org.uk/vegetables/crop-rotation",
+        "RHS Advice Guide: benefits of crop rotation and how to plan it",
+        "© Royal Horticultural Society. Personal study and attribution only; do not copy or republish text.",
+        "Credit the Royal Horticultural Society (RHS) and link to rhs.org.uk.",
+        local_note=(
+            "UK gardening guidance. Check your local rules and gardening "
+            "advice for crop families, seed sources and soil conditions."
+        ),
+        topics=["agriculture-crop-rotation"],
+    ),
+    _card(
+        "metoffice-weather-warnings",
+        "Weather warnings guide",
+        "UK Met Office",
+        "How the UK National Severe Weather Warning Service works, what warning colours mean and what to do before and during severe weather.",
+        "https://weather.metoffice.gov.uk/guides/warnings",
+        "Weather warnings guide: warning service, colours and impact tables",
+        "Crown copyright. Usually available under the Open Government Licence v3.0; check the page for exceptions, logos and third-party items.",
+        "Credit the UK Met Office and link to metoffice.gov.uk.",
+        local_note=(
+            "UK weather warning service. Check your local official forecast, "
+            "warnings and emergency services for your country."
+        ),
+        topics=[
+            "weather-reading",
+            "weather-clouds-fronts",
+            "weather-severe-safety",
+            "weather-observation-log",
+        ],
+    ),
+    _card(
+        "uk-prepare-emergencies",
+        "Get prepared for emergencies",
+        "UK Cabinet Office (GOV.UK Prepare)",
+        "Simple steps to prepare a household for emergencies and disruption: check what you already have, build supplies and make a plan.",
+        "https://prepare.campaign.gov.uk/get-prepared-for-emergencies",
+        "Get prepared for emergencies: Be Ready checklist and basic steps",
+        "Crown copyright. Usually available under the Open Government Licence v3.0; check the page for exceptions, logos and third-party items.",
+        "Credit the UK Cabinet Office (GOV.UK Prepare) and link to the page.",
+        local_note=(
+            "UK emergency preparation guidance. Check your local emergency "
+            "numbers, rules and official alerts for your country."
+        ),
+        topics=[
+            "planning-emergency",
+            "planning-emergency-kit",
+            "planning-communication-drills",
+            "planning-continuity-review",
+        ],
+    ),
+    _card(
+        "uk-caring-for-pets",
+        "Caring for pets",
+        "UK Government (GOV.UK)",
+        "Basic duties of pet care: proper diet and fresh water, suitable living space, keeping animals with or away from others as needed, and protection from pain and disease.",
+        "https://www.gov.uk/caring-for-pets",
+        "How to care for your pet",
+        "Crown copyright. Usually available under the Open Government Licence v3.0; check the page for exceptions, logos and third-party items.",
+        "Credit the UK Government and link to GOV.UK.",
+        local_note=(
+            "UK animal welfare guidance. Check your local animal welfare rules "
+            "and a local veterinarian for health problems."
+        ),
+        topics=[
+            "animal-care-basics",
+            "animal-care-water-feed",
+            "animal-care-health-observation",
+            "animal-care-disaster-plan",
+        ],
+    ),
+    _card(
+        "ofcom-amateur-radio",
+        "Amateur radio",
+        "Ofcom (UK)",
+        "Amateur radio in the UK: what it is, licence levels, applying for or amending a licence and guidance for licensees.",
+        "https://www.ofcom.org.uk/amateur-radio",
+        "Amateur radio landing page and licensee guidance links",
+        "Crown copyright. Usually available under the Open Government Licence v3.0; check the page for exceptions, logos and third-party items.",
+        "Credit Ofcom and link to ofcom.org.uk.",
+        local_note=(
+            "UK radio licensing guidance. Check your local licensing rules and "
+            "allowed frequencies before transmitting."
+        ),
+        topics=["radio-basics", "radio-licensing-channels", "radio-net-practice"],
+    ),
+    _card(
+        "esf-extension-leads",
+        "Extension leads, cable reels and block adaptors",
+        "Electrical Safety First (UK charity)",
+        "Extension lead and cable reel safety: current ratings, thermal cut-outs, safe loading and when not to use a damaged lead.",
+        "https://www.electricalsafetyfirst.org.uk/safety-advice/home-and-people/house-maintenance/extension-leads-cable-reels-and-block-adaptors",
+        "Extension leads, cable reels and block adaptors: usage and safety",
+        "© Electrical Safety First (UK charity). Personal study and attribution only; do not copy or republish text.",
+        "Credit Electrical Safety First and link to electricalsafetyfirst.org.uk.",
+        local_note=(
+            "UK electrical safety guidance. Check your local electrical rules, "
+            "plug type and a qualified electrician for fixed wiring."
+        ),
+        topics=[
+            "electrical-safety",
+            "electrical-multimeter",
+            "repair-cords-and-casings",
+        ],
+    ),
 ]
 
 # The registry is keyed by topic id for fast, deterministic lookup.
@@ -638,8 +1285,8 @@ def sources_for_topic(topic_id: Optional[str]) -> List[Dict[str, Any]]:
     cards = SOURCE_BY_TOPIC.get(ident) or []
     if not cards:
         return []
-    # Cap at three cards per topic so every lesson stays easy to read.
-    return [_strip_topic_list(card) for card in cards[:3]]
+    # Cap at five cards per topic so every lesson stays easy to read.
+    return [_strip_topic_list(card) for card in cards[:5]]
 
 
 def all_source_cards() -> List[Dict[str, Any]]:

@@ -760,7 +760,10 @@ def _allowed_sources_for(
     extras = _normalize_context_sources(raw)
     out: List[Dict[str, str]] = []
     seen = set()
-    for item in base + extras:
+    # Keep room for provided context sources so a longer curated list does not
+    # push the learner's own manuals and notes out of the lesson.
+    base_limit = max(1, MAX_SOURCES - len(extras)) if extras else MAX_SOURCES
+    for item in base[:base_limit] + extras:
         key = (item["title"].casefold(), item["detail"].casefold())
         if key in seen:
             continue
@@ -1835,7 +1838,7 @@ def _validate_lesson(
         for item in curated
         if (item["title"].casefold(), item["detail"].casefold()) not in present_keys
     ]
-    allowed = (curated_missing + allowed)[:MAX_SOURCES]
+    allowed = (allowed + curated_missing)[:MAX_SOURCES]
     if source_kind in ("offline-bank", "offline-fallback"):
         final_sources = copy.deepcopy(allowed)
     else:
@@ -2157,7 +2160,7 @@ def _ensure_interactive_lesson(
         if game_type in content.INTERACTIVE_GAME_TYPES and game_type not in step_types():
             install(content.make_game_step(game_type, topic, profile, mastery))
     if "teach_back" not in step_types():
-        title = str(topic.get("title") or "this topic")
+        title = content._bare_title(topic.get("title") or "this topic")
         install({
             "id": f"step-{len(steps) + 1}",
             "type": "teach_back",

@@ -65,7 +65,7 @@ EXTRA_TOPICS: List[Dict[str, Any]] = [
         "Use the maker's manual, match exact part numbers and choose safe substitutes only when they meet the same limits.",
         "The right part and the right manual prevent repeat failures and unsafe fixes.",
         "medium", 3, ["manual", "part-number", "rating", "substitute", "match"],
-        ["Use only parts rated for the same voltage, load and material. Do not substitute parts in mains, gas or pressure equipment; ask a qualified person."],
+        ["Use only parts rated for the same voltage, load and material. Do not substitute parts in mains, gas or pressure equipment; ask a qualified person.", "Stop and get help from a qualified professional or local emergency service if anything is outside this lesson's safe beginner scope."],
         ["repair-troubleshooting"],
     ),
     _topic(
