@@ -335,6 +335,40 @@ records a photo swap as verified only when both photos are hashed and the owner
 confirms. No real NPU, camera, microphone or radio hardware is tested. See
 [docs/FIELD_TOOLS.md](docs/FIELD_TOOLS.md).
 
+## Round-nine field follow-ups
+
+Ten more local, offline field tools extend the same set. Priority item 4,
+Emergency Shelter Builder, was built first. They stay free and local, with no
+account, API key, telemetry or cloud. No earlier tool is replaced and no
+learning content is included.
+
+```console
+offgrid shade [sun|shadow|design|list|show|status|safety|sources]  sun-path and passive cooling shade designer
+offgrid graywater [source-add|source-list|source-show|use-add|use-list|use-show|status|rules|safety|sources]  safe gray water reuse planner with local rule notes
+offgrid tracks [identify|catalog|show|photo-add|observations|safety|sources]  animal track and sign possible-match guide
+offgrid shelter [create|material-add|plan|check|verify|show|list|status|safety|sources]  scavenged emergency shelter planner with structural safety checks
+offgrid meds [add|list|show|take|forecast|storage|status|safety|sources]  local medication schedule, supply forecast and storage warnings
+offgrid commons [unit-add|unit-list|unit-show|temp|power-out|power-back|item-add|item-list|item-show|take|status|safety|sources]  community fridge/freezer inventory and food-safety log
+offgrid roof [start|observe|photo-add|check|verify|show|list|status|safety|sources]  roof and leak inspection log with fall and electrical safety
+offgrid water-witch [site-add|site-list|site-show|assess|dowsing-note|status|safety|sources]  honest groundwater clues without dowsing claims
+offgrid explorer [setup-child|enable-child|disable-child|children|child-show|child-view|quest-add|quest-start|quest-list|quest-show|quest-tick|quest-approve|parent-note|parent-log|status|safety|sources]  parent-visible kid-safe quest log
+offgrid town-run [home-set|stop-add|stop-list|stop-show|stop-done|plan|status|safety|sources]  local errand stop planner with a nearest-neighbor heuristic
+```
+
+Shelter plans use scavenged materials for temporary weather protection only and
+never certify a safe room or structural safety. Shade positions are approximate
+and offline. Graywater does not know your local rules and excludes kitchen,
+dishwasher and toilet water. Tracks gives possible matches only and never
+approaches wildlife. Meds sends no reminders and orders no refills. Commons has
+no prices or payments and does not inspect food. Roof records owner
+observations, stops for water near electricity, smoke or structural danger,
+and never certifies a roof. Water-witch uses real USGS landscape clues and
+states plainly that dowsing has no proven scientific basis. Explorer needs
+explicit parent consent, has parent-approved quest checklists and no learning
+content, location tracking or chat. Town-run is a heuristic over owner-entered
+grid points with no maps, traffic or road data. See
+[docs/FIELD_TOOLS.md](docs/FIELD_TOOLS.md).
+
 ## Property and rig control
 
 The same team can read a property's sensors and gauges and, when you explicitly

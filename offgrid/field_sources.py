@@ -52,6 +52,8 @@ OFFICIAL_HOSTS = (
     "phmsa.dot.gov",
     "bar.ca.gov",
     "usfa.fema.gov",
+    "fda.gov",
+    "usgs.gov",
 )
 
 FIELD_SOURCES: Dict[str, Dict[str, str]] = {
@@ -711,13 +713,181 @@ ROUND8_SOURCES: Dict[str, Dict[str, str]] = {
     },
 }
 
-# Round-five, round-seven and round-eight tools may cite the older verified
-# hazard sources too.
+# Round-nine follow-ups: shelter, gray water, wildlife, food storage,
+# medication storage, ladder/roof safety, groundwater clues and child safety.
+ROUND9_SOURCES: Dict[str, Dict[str, str]] = {
+    "ready-shelter": {
+        "publisher": "Ready.gov (FEMA)",
+        "title": "Shelter",
+        "url": "https://www.ready.gov/shelter",
+        "supports": (
+            "Sheltering in place means staying where you are to avoid "
+            "uncertainty outside; stay informed, follow local authorities, "
+            "and manage water and food supplies during extended sheltering."
+        ),
+    },
+    "ready-tornadoes": {
+        "publisher": "Ready.gov (FEMA)",
+        "title": "Tornadoes",
+        "url": "https://www.ready.gov/tornadoes",
+        "supports": (
+            "A safe room built using FEMA criteria or a storm shelter built to "
+            "ICC 500 standards gives the best protection from tornadoes. The "
+            "next best protection is a small, interior, windowless room or "
+            "basement on the lowest level of a sturdy building. Stay away from "
+            "windows, doors and outside walls, and watch out for flying debris."
+        ),
+    },
+    "epa-graywater-reuse": {
+        "publisher": "U.S. Environmental Protection Agency (EPA)",
+        "title": "WaterSense at Work, Section 8: Onsite Alternative Water Sources",
+        "url": "https://www.epa.gov/system/files/documents/2023-05/ws-commercial-watersense-at-work_Section_8_Alternative_Water.pdf",
+        "supports": (
+            "Gray water is wastewater from lavatory sinks, laundries and "
+            "bathing; it never contains toilet or urinal wastewater and "
+            "excludes kitchen sinks. Health and safety concerns must be "
+            "considered. Treated gray water should be used within 24 hours of "
+            "collection because it can foster bacteria and pathogens; for "
+            "irrigation it should be applied below the surface and never on "
+            "plants intended for human consumption or sprayed through "
+            "sprinklers where it could be inhaled. Consult local health "
+            "department officials first about regulations."
+        ),
+    },
+    "cdc-rabies": {
+        "publisher": "Centers for Disease Control and Prevention (CDC)",
+        "title": "Rabies Prevention and Control",
+        "url": "https://www.cdc.gov/rabies/prevention/index.html",
+        "supports": (
+            "The best way to avoid rabies in the U.S. is to keep your distance "
+            "from wildlife. Never approach animals that appear injured, sick or "
+            "dead, especially animals usually active at night seen during the "
+            "day, such as bats and raccoons. Raccoons, skunks, bats and foxes "
+            "are common rabid animals. Call animal control for help. Wash bites "
+            "or scratches with soap and water and seek medical care urgently."
+        ),
+    },
+    "fda-medication-storage": {
+        "publisher": "U.S. Food and Drug Administration (FDA)",
+        "title": "5 Medication Safety Tips for Older Adults",
+        "url": "https://www.fda.gov/consumers/consumer-updates/5-medication-safety-tips-older-adults",
+        "supports": (
+            "Most medicines are best stored up and away, in a cool, dry place. "
+            "Avoid exposing medicines to extreme high or low temperatures, such "
+            "as leaving them in a car in summer or winter. Some medicines must "
+            "be stored in the refrigerator. Keep medicines up and away from "
+            "children. Medicines stored improperly may not work as well or may "
+            "cause harm, even if not expired. Talk with a pharmacist or health "
+            "care professional about storage and how to take medicines."
+        ),
+    },
+    "fda-expiration-dates": {
+        "publisher": "U.S. Food and Drug Administration (FDA)",
+        "title": "Expiration Dates - Questions and Answers",
+        "url": "https://www.fda.gov/drugs/pharmaceutical-quality-resources/expiration-dates-questions-and-answers",
+        "supports": (
+            "Drug expiration dates reflect the time period during which the "
+            "product is known to remain stable and retains its strength, "
+            "quality and purity when stored according to its labeled storage "
+            "conditions."
+        ),
+    },
+    "fsis-food-safety": {
+        "publisher": "U.S. Department of Agriculture (USDA), Food Safety and Inspection Service",
+        "title": "Keep Your Food Safe During Emergencies: Power Outages, Floods & Fires",
+        "url": "https://www.fsis.usda.gov/food-safety/food-defense-and-emergency-response/emergency-preparedness/keep-your-food-safe-during",
+        "supports": (
+            "Keep an appliance thermometer in the refrigerator and freezer. "
+            "The refrigerator should be at 40 F or below and the freezer at 0 F "
+            "or below. During a power outage keep doors closed: the refrigerator "
+            "keeps food safe for up to 4 hours, a full freezer about 48 hours and "
+            "a half-full freezer about 24 hours. Transfer food to a cooler with "
+            "ice to keep it at 40 F or below. Foods held above 40 F for more "
+            "than 2 hours should not be consumed."
+        ),
+    },
+    "osha-ladders-1910-23": {
+        "publisher": "Occupational Safety and Health Administration (OSHA)",
+        "title": "1910.23 Ladders",
+        "url": "https://www.osha.gov/laws-regs/regulations/standardnumber/1910/1910.23",
+        "supports": (
+            "Ladders are inspected before initial use in each work shift to "
+            "identify visible defects that could cause injury. Any ladder with "
+            "structural or other defects is tagged dangerous and removed from "
+            "service until repaired or replaced. Each worker faces the ladder "
+            "when climbing up or down."
+        ),
+    },
+    "osha-fall-protection-1910-28": {
+        "publisher": "Occupational Safety and Health Administration (OSHA)",
+        "title": "1910.28 Duty to have fall protection and falling object protection",
+        "url": "https://www.osha.gov/laws-regs/regulations/standardnumber/1910/1910.28",
+        "supports": (
+            "Fall protection such as guardrail, safety net, travel restraint or "
+            "personal fall arrest systems is required for work on low-slope "
+            "roofs near unprotected edges. Residential roofs four feet or more "
+            "above a lower level need guardrail, safety net or personal fall "
+            "protection."
+        ),
+    },
+    "usgs-water-dowsing": {
+        "publisher": "U.S. Geological Survey (USGS)",
+        "title": "Water Dowsing",
+        "url": "https://www.usgs.gov/water-science-school/science/water-dowsing",
+        "supports": (
+            "Water dowsing uses a forked stick, rod, pendulum or similar device "
+            "to locate underground water; case histories may seem convincing, "
+            "but scientific examination presents a very different picture. "
+            "Some water exists underground almost everywhere, which explains "
+            "why many dowsers appear successful. Locating groundwater "
+            "accurately as to depth, quantity and quality requires hydrologic, "
+            "geologic and geophysical techniques and thorough testing."
+        ),
+    },
+    "usgs-locate-groundwater": {
+        "publisher": "U.S. Geological Survey (USGS)",
+        "title": "How Do Hydrologists Locate Groundwater?",
+        "url": "https://www.usgs.gov/water-science-school/science/how-do-hydrologists-locate-groundwater",
+        "supports": (
+            "Shallow groundwater is more likely under valleys than hills; springs, "
+            "seeps, swamps and lakes show some groundwater but not necessarily a "
+            "large quantity or usable quality; in arid regions water-loving "
+            "plants such as cottonwoods or willows indicate shallow to moderate "
+            "depth; records of wells already drilled are of great value; a "
+            "thoroughly tested geologic and hydrologic study is needed."
+        ),
+    },
+    "ready-kids": {
+        "publisher": "Ready.gov (FEMA)",
+        "title": "Ready Kids",
+        "url": "https://www.ready.gov/kids",
+        "supports": (
+            "Disasters can happen anywhere and everyone in the family can help "
+            "prepare. Ready Kids provides tools for kids, teens, parents and "
+            "caregivers to prepare before, during and after disasters."
+        ),
+    },
+    "ready-kids-plan": {
+        "publisher": "Ready.gov (FEMA)",
+        "title": "Make a Plan",
+        "url": "https://www.ready.gov/kids/make-a-plan",
+        "supports": (
+            "Families may not be together when a disaster strikes, so know how "
+            "you will contact one another and reconnect if separated. Pick the "
+            "same out-of-town contact for each family member, choose a safe "
+            "family meeting place, and practice the plan together."
+        ),
+    },
+}
+
+# Round-five, round-seven, round-eight and round-nine tools may cite the older
+# verified hazard sources too.
 SOURCES: Dict[str, Dict[str, str]] = {}
 SOURCES.update(_HAZARD_SOURCES)
 SOURCES.update(FIELD_SOURCES)
 SOURCES.update(ROUND7_SOURCES)
 SOURCES.update(ROUND8_SOURCES)
+SOURCES.update(ROUND9_SOURCES)
 
 
 def source_record(source_id: str) -> Dict[str, str]:
@@ -759,6 +929,7 @@ __all__ = [
     "OFFICIAL_HOSTS",
     "ROUND7_SOURCES",
     "ROUND8_SOURCES",
+    "ROUND9_SOURCES",
     "SOURCES",
     "source_line",
     "source_record",

@@ -1,4 +1,4 @@
-# Field tools: update, health, digest, guardian, power, voice, convoy, parts, repair, round-five, round-seven and round-eight tools
+# Field tools: update, health, digest, guardian, power, voice, convoy, parts, repair, round-five, round-seven, round-eight and round-nine tools
 
 The first nine tools are the round-two field set. The scavenging upgrades in
 sections 8 and 9 add safety and recycling depth. Sections 10 to 19 add the ten
@@ -1138,6 +1138,278 @@ offgrid house-heal safety
   status is `verified_owner_recorded`.
 - **Safety sources**: Ready.gov, American Red Cross, CDC, CPSC, USFA and OSHA.
 
+## 35. Shade & Shelter Designer: `offgrid shade`
+
+Approximate offline sun position, shadow length and passive cooling design.
+
+```console
+offgrid shade sun --lat 40 --lon -105 --date 2026-06-21 --time 19:00
+offgrid shade shadow --lat 40 --lon -105 --date 2026-06-21 --time 16:00 --height-ft 8 --utc-offset -6
+offgrid shade design "South porch" --lat 40 --lon -105 --opening south --overhang-ft 2
+offgrid shade list
+offgrid shade safety
+```
+
+- Sun position uses a simple solar formula (declination and hour angle), with
+  no weather feed, cloud data or site survey. It is for shade planning only,
+  not navigation or solar-panel engineering. Night returns `is_day: false` and
+  a zero sun shadow. `--time` is local clock time. The default
+  `--utc-offset 0` treats it as UTC, so add your zone offset for other places.
+  `design` always evaluates summer and winter at local solar noon
+  (`12:00 - longitude / 15 + utc offset`), not at clock noon, and reports that
+  time as `solar_noon_local`.
+- Designs compare summer and winter noon sun and give general passive cooling
+  tips: shade west and south openings, use cross-ventilation when safe, close
+  shades during hot days, and never use a fuel generator or stove indoors.
+- Safety covers heat illness risk, higher-risk people, never leaving people or
+  pets in parked cars, and safe cold-weather heating. Sources: NWS, Ready.gov.
+
+## 36. Gray Water Guardian: `offgrid graywater`
+
+Safe reuse planner for gray water, with local-rule honesty.
+
+```console
+offgrid graywater source-add "Shower" --kind shower --gallons 20
+offgrid graywater use-add --source SOURCE_ID --use subsurface_irrigation --days-stored 0.5 --local-checked
+offgrid graywater rules
+offgrid graywater status
+```
+
+- Gray water comes from showers, bathtubs, bathroom sinks, laundry and
+  dehumidifiers. Toilet water is blackwater, and kitchen sink and dishwasher
+  water are excluded from gray water. Unknown sources are blocked from reuse.
+- Drinking, edible gardens, above-ground spray and toilet flushing are always
+  refused. Subsurface irrigation and ornamental use require a recorded local
+  rule check. Ornamental use needs at least filtration. Untreated water stored
+  more than 24 hours is refused, following the EPA reuse guidance.
+- `rules` states clearly that OffGrid does not know your state or local rules
+  or plumbing code, that rules vary, and that you must check the local health
+  department or building authority. Nothing here is a permit or approval.
+  Sources: EPA WaterSense, CDC, Ready.gov, NWS.
+
+## 37. Animal Track & Sign ID: `offgrid tracks`
+
+Offline comparison of observed tracks and sign with a local field guide.
+
+```console
+offgrid tracks catalog
+offgrid tracks identify --toes 5 --claws yes --size-in 2.0
+offgrid tracks identify --habitat "woods" --scat "berries" --sign "scratch marks"
+offgrid tracks photo-add --label "Muddy bank print" --photo print.jpg
+offgrid tracks safety
+```
+
+- The local catalog has 13 common North American animals with track shape,
+  toes, claws, size range, gaits, scat, signs, habitat and safety notes.
+- Results are **possible matches only**. OffGrid does not see the track, cannot
+  confirm the animal, and does not analyze photos. Photos are copied and
+  hashed as owner references only.
+- Wildlife safety: keep distance, never approach sick, injured or dead wildlife
+  or animals active at night seen during the day, call animal control, and wash
+  bites or scratches with soap and water then seek medical care urgently.
+  Sources: CDC rabies, Ready.gov, MedlinePlus.
+
+## 38. Emergency Shelter Builder: `offgrid shelter`
+
+Plan a temporary scavenged-material shelter and record owner safety checks.
+
+```console
+offgrid shelter create "Tarp lean-to" --exposure wind --occupants 2 --zone yard
+offgrid shelter material-add --shelter SHELTER_ID --name "Tarp" --kind tarp --quantity 1
+offgrid shelter plan --shelter SHELTER_ID
+offgrid shelter check --shelter SHELTER_ID --key materials_inspected --pass
+offgrid shelter verify --shelter SHELTER_ID --owner-confirmed
+```
+
+- **Build order priority**: this was the first round-nine tool built.
+- A scavenged lean-to or tarp shelter is temporary weather protection only.
+  It is never a tornado, hurricane or earthquake safe room. OffGrid cannot
+  certify structural safety or calculate load ratings. For high wind or
+  tornado warnings, go to a small interior windowless room on the lowest level
+  of a sturdy building, or a FEMA safe room or ICC 500 storm shelter.
+- Material hazards: sheet metal has sharp edges and must never be overhead
+  unsecured; blocks and bricks are heavy and must not be stacked overhead or
+  above sleep areas; wood and pallets bring splinters and nails, and treated
+  wood must not be cut or burned casually; tarp and rope bring wind uplift and
+  strangulation loops. Inspect unknown materials for rot, nails, sharp edges,
+  contamination and insects.
+- Flood exposure warns to move to higher ground and never enter floodwater.
+  Cold and heat exposures warn about safe heating and cooling. Never use a gas
+  stove, oven, charcoal grill or generator indoors for heat. Generators stay
+  outdoors at least 20 feet from doors, windows and attached garages and are
+  never plugged into house wiring.
+- Verification needs all owner checklist keys passed plus `--owner-confirmed`.
+  Success is `owner_recorded_ready` and says OffGrid did not inspect the site
+  and cannot certify it. Sources: Ready.gov, Red Cross, CDC, CPSC, NWS.
+
+## 39. Medication Reminder & Refill Prophet: `offgrid meds`
+
+Local medicine list, supply forecast and storage warnings.
+
+```console
+offgrid meds add "Blood pressure" --times-per-day 2 --quantity 10 --lead-days 7 --storage refrigerate
+offgrid meds take MED_ID --amount 1
+offgrid meds forecast --today 2026-12-22
+offgrid meds storage
+offgrid meds safety
+```
+
+- Tracks only what the owner enters: dose text, times per day, quantity and
+  optional refill and expiry dates. Forecast days left = quantity divided by
+  the owner-entered daily rate, rounded down, with the run-out date marked as
+  an estimate. Low supply compares days left with the owner's lead days.
+- Alerts cover low supply, refill soon, expired, expires within a 30-day
+  planning window, and storage. Storage warnings follow FDA guidance: keep
+  medicines up and away from children in a cool dry place, avoid car heat and
+  cold, refrigerate or freeze only as labeled, and ask a pharmacist about any
+  expired or improperly stored medicine.
+- OffGrid does not give medical advice, does not tell you to stop or change a
+  dose, does not order refills, and sends no messages or reminders. Talk to a
+  pharmacist or clinician. For suspected poisoning call Poison Help; for severe
+  symptoms call local emergency services. Medication data is sensitive, stays
+  local and unencrypted, and is never uploaded. Sources: FDA, Poison Help,
+  MedlinePlus.
+
+## 40. Community Fridge/Freezer Commons: `offgrid commons`
+
+Shared fridge, freezer and pantry inventory with temperature and outage logs.
+
+```console
+offgrid commons unit-add "Church fridge" --kind fridge --location hall
+offgrid commons temp UNIT_ID --temp 42
+offgrid commons power-out UNIT_ID
+offgrid commons power-back UNIT_ID --hours 5 --half-full
+offgrid commons item-add --unit UNIT_ID --name "Soup" --quantity 5
+offgrid commons take --item ITEM_ID --who Sam --quantity 1
+```
+
+- Safe temperatures: refrigerator at 40 F or below and freezer at 0 F or
+  below. Logging a higher temperature raises a sourced warning.
+- During a power outage: keep doors closed. Fridge food is safe up to 4 hours.
+  A full freezer holds about 48 hours and a half-full freezer about 24 hours.
+  Food held above 40 F for more than 2 hours should not be eaten. When in
+  doubt, throw it out. Use appliance thermometers in both units.
+- Inventory and claims keep a history; taking food reduces quantity and records
+  who took it. There are no prices, money, checkout or payments. OffGrid does
+  not inspect food and cannot guarantee it is safe. Commons data stays local
+  and unencrypted. Call the local health department for local rules or
+  foodborne illness concerns, and emergency services for severe symptoms.
+  Sources: USDA FSIS, Ready.gov, CDC, NWS.
+
+## 41. Roof & Leak Inspector: `offgrid roof`
+
+Owner roof and leak log with ladder, fall and electrical stop lines.
+
+```console
+offgrid roof start "After storm" --areas roof,gutters,attic --weather dry --access ground
+offgrid roof observe --inspection INSPECTION_ID --area roof --observation "missing shingles"
+offgrid roof photo-add --inspection INSPECTION_ID --photo roof.jpg --area roof
+offgrid roof safety
+offgrid roof verify --inspection INSPECTION_ID --owner-confirmed
+```
+
+- Start warnings steer you off the roof in wet, icy, snowy or storm weather.
+  Ladder access raises a ladder and fall warning. Check ladders before use,
+  remove defective ladders, face the ladder when climbing, and use fall
+  protection near unprotected roof edges. Stay away from power lines.
+- Water near electrical wiring, a sparking outlet, smoke, burning, a sagging
+  or bowed ceiling or suspected collapse is an urgent stop-and-get-help
+  hazard. Do not touch water near electricity. Stay out and call a qualified
+  electrician or local emergency services. If there is smoke or burning, get
+  everyone out and call emergency services.
+- Photos are copied and hashed with no image analysis. OffGrid cannot see the
+  roof or judge structural safety. Verification requires every checklist item,
+  owner confirmation and no urgent hazard, and is labeled
+  `owner_recorded_checked`, never certified. Any later observation, photo or
+  checklist change clears an earlier verification so it must be redone. Hire
+  a qualified roofer for roof
+  work or any height or electrical danger. Sources: OSHA ladder and fall
+  protection rules, CDC, NWS, Ready.gov, Red Cross, MedlinePlus, USFA.
+
+## 42. Water Witching Honest Edition: `offgrid water-witch`
+
+Track real landscape groundwater clues and state the dowsing limits plainly.
+
+```console
+offgrid water-witch site-add "Lower field" --terrain valley --plants cottonwood --surface spring --wells "old well"
+offgrid water-witch assess SITE_ID
+offgrid water-witch dowsing-note
+offgrid water-witch safety
+```
+
+- OffGrid does not use or score water witching, dowsing or pendulums. The
+  `dowsing-note` action states that dowsing has no proven scientific basis and
+  gives no guarantee of water at any spot. Apparent case histories are often
+  explained by shallow groundwater being common in many places.
+- The site clue notebook records only real indicators from USGS guidance:
+  valleys and low ground are more likely than hills to hold shallow
+  groundwater; springs, seeps, swamps and lakes show some groundwater but not
+  necessarily large quantity or usable quality; water-loving plants such as
+  cottonwoods or willows in arid regions suggest shallow to moderate water;
+  and existing well records are valuable. A clue count is a clue tally only,
+  never a probability or drilling recommendation.
+- Locating depth, quantity and quality needs hydrologic, geologic and
+  geophysical study and testing. Hire a qualified well driller or hydrologist
+  and call the local utility locate service before any digging. Never drink
+  untreated groundwater; test it and treat it if unsure. Sources: USGS, CDC,
+  Ready.gov.
+
+## 43. Child Explorer Mode: `offgrid explorer`
+
+Parent-consented, parent-visible local quest log for kids.
+
+```console
+offgrid explorer setup-child "Mia" --age-band 6-8 --parent Sam --consent --boundaries "Stay in the yard"
+offgrid explorer quest-add --child CHILD_ID --title "Leaf hunt" --step-text "Find three leaves" --step-text "Put them back" --parent Sam
+offgrid explorer quest-tick QUEST_ID --step 1
+offgrid explorer quest-approve QUEST_ID --parent Sam
+offgrid explorer child-view CHILD_ID
+offgrid explorer parent-log --child CHILD_ID
+```
+
+- A parent or guardian must give explicit consent with `--consent` to set up a
+  child. Disabling a child keeps all records and revokes active quests.
+  Re-enabling needs consent again.
+- Quests are short local activity checklists, parent-written or generic
+  observation prompts. There is no curriculum, lesson, quiz, chat, ads,
+  location tracking, external link or contact with strangers.
+- A quest is not done until every step is ticked and a parent approves it with
+  a parent label. Parent notes and the parent log are visible only in the
+  parent view; the child view excludes parent notes and other children. The
+  local parent label is not a secure login. OffGrid is not a babysitter or
+  location tracker; a parent must supervise and set boundaries.
+- Safety covers a family meeting place and emergency contacts, trusted adults,
+  calling local emergency services, avoiding wildlife, water, tools, roads,
+  fires and unknown people, heat and cold, untreated water and poison help.
+  Child names and notes stay local and unencrypted. Sources: Ready.gov, NWS,
+  CDC, Poison Help, MedlinePlus.
+
+## 44. Town Run Optimizer: `offgrid town-run`
+
+Local errand list and nearest-neighbor stop order from owner-entered positions.
+
+```console
+offgrid town-run home-set "Home" --x 0 --y 0
+offgrid town-run stop-add "Store" --x 3 --y 0 --minutes 10 --window-close 17:00
+offgrid town-run stop-add "Post office" --x 1 --y 1 --minutes 5
+offgrid town-run plan --start 09:00 --max-minutes 120
+offgrid town-run stop-done STOP_ID
+```
+
+- OffGrid has no maps, traffic feed, road data or GPS. Coordinates are
+  owner-entered grid points, not real road distances. The plan is a
+  nearest-neighbor heuristic, not a guaranteed fastest or shortest route.
+- Stops can carry a priority from 1 to 5, a service time, and an optional
+  same-day time   window. A stop must finish its service time before the window closes, not
+  only arrive before it. Arrival and departure times are clock estimates from
+  owner-entered minutes and distance, not traffic predictions. Stops that
+  cannot fit within `--max-minutes` or their window go to `unscheduled` with a
+  reason. Done stops are skipped but kept in history.
+- There are no prices, fuel costs, store inventory, checkout or payments.
+  Park before using the device. Check weather and roads; never walk or drive
+  into floodwater. This is not an emergency response tool; call local
+  emergency services for emergencies. Sources: NWS, Ready.gov.
+
 ## Tests and limits
 
 The focused tests run with:
@@ -1156,7 +1428,11 @@ python3 -m unittest tests.test_field_health tests.test_field_digest \
   tests.test_field_interchange tests.test_field_quiet tests.test_field_first_aid \
   tests.test_field_sleep tests.test_field_round7_cli \
   tests.test_field_angel tests.test_field_landtime tests.test_field_telepathy \
-  tests.test_field_blackout tests.test_field_househeal tests.test_field_round8_cli
+  tests.test_field_blackout tests.test_field_househeal tests.test_field_round8_cli \
+  tests.test_field_shade tests.test_field_graywater tests.test_field_tracks \
+  tests.test_field_shelter tests.test_field_meds tests.test_field_commons \
+  tests.test_field_roof tests.test_field_dowsing tests.test_field_explorer \
+  tests.test_field_townrun tests.test_field_round9_cli
 ```
 
 All sensor, valve, generator, convoy, voice, weather, greenhouse, livestock,
@@ -1169,4 +1445,10 @@ qualified technician, electrician, utility, or local emergency services. The
 medical vault has not had an independent security audit. First aid steps are
 general guidance and are not a substitute for hands-on training or a
 dispatcher. House recovery records owner steps and photos; it does not inspect
-or certify work.
+or certify work. The round-nine tools record owner observations and photos;
+`shelter` and `roof` do not inspect or certify a site, `shade` positions are
+approximate, `graywater` does not know your local rules, `meds` sends no
+reminders or orders, `commons` does not inspect food, `water-witch` makes no
+dowsing claim or water guarantee, `explorer` is not a babysitter or location
+tracker, and `town-run` uses a heuristic over owner-entered grid points with no
+maps, traffic or road data.
