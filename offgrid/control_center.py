@@ -29,18 +29,12 @@ from .coding_workbench import CodingWorkbench, CodingWorkbenchError
 from .control_local_model import (
     LOCAL_ENDPOINT_FIELDS,
     apply_local_endpoint_update,
+    clean_local_endpoint_settings,
+    default_local_endpoint_settings,
     local_endpoint_active,
-    local_endpoint_change_event,
     local_endpoint_description,
-    local_endpoint_failure_detail,
     local_endpoint_public_payload,
     run_local_endpoint_check,
-)
-from .control_peer_settings import (
-    PeerSettingsError,
-    clean_peer_settings,
-    load_peer_settings,
-    save_peer_settings,
 )
 from .local_endpoint import (
     LocalEndpointError,
@@ -1136,17 +1130,71 @@ class ControlCenterApp:
         return self._error(409, message)
 
     # -- peer model settings -------------------------------------------
+    def _peer_settings_path(self) -> Path:
+        return self.root / ".offgrid" / "command-center" / "peer-settings.json"
+
+    @staticmethod
+    def _default_peer_settings() -> Dict[str, Any]:
+        settings: Dict[str, Any] = {
+            "allow_peer": False,
+            "mode": "embedded",
+            "peer_name": "",
+        }
+        settings.update(default_local_endpoint_settings())
+        return settings
+
     def _clean_peer_settings(self, raw: Any) -> Dict[str, Any]:
-        return clean_peer_settings(raw)
+        settings = self._default_peer_settings()
+        if not isinstance(raw, Mapping):
+            return settings
+        allow = raw.get("allow_peer")
+        if isinstance(allow, bool):
+            settings["allow_peer"] = allow
+        mode = str(raw.get("mode") or "embedded").strip().lower()
+        if mode in ("embedded", "auto", "peer"):
+            settings["mode"] = mode
+        name = raw.get("peer_name")
+        if isinstance(name, str):
+            cleaned_name = name.strip()
+            if len(cleaned_name) <= 80 and not any(
+                ord(ch) < 32 or ord(ch) == 127 for ch in cleaned_name
+            ):
+                settings["peer_name"] = cleaned_name
+        settings.update(clean_local_endpoint_settings(raw))
+        return settings
 
     def _load_peer_settings(self) -> Dict[str, Any]:
-        return load_peer_settings(self.root)
+        path = self._peer_settings_path()
+        for guard in (self.root / ".offgrid", path.parent):
+            try:
+                if is_link_like(guard):
+                    return self._default_peer_settings()
+            except OSError:
+                return self._default_peer_settings()
+        try:
+            if is_link_like(path) or not path.is_file():
+                return self._default_peer_settings()
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, UnicodeError):
+            return self._default_peer_settings()
+        return self._clean_peer_settings(raw)
 
     def _save_peer_settings(self, settings: Dict[str, Any]) -> None:
-        try:
-            save_peer_settings(self.root, settings)
-        except PeerSettingsError as exc:
-            raise RequestError(str(exc)) from None
+        state_dir = self.root / ".offgrid" / "command-center"
+        for guard in (self.root / ".offgrid", state_dir):
+            if is_link_like(guard):
+                raise RequestError("the command center state folder must not be a symlink or junction")
+            if guard.exists() and not guard.is_dir():
+                raise RequestError("the command center state path is not a folder")
+        path = self._peer_settings_path()
+        if is_link_like(path) or path.is_dir():
+            raise RequestError("the peer settings file is not a regular file")
+        ensure_private_dir(state_dir)
+        write_private_text(
+            path,
+            json.dumps(settings, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        )
+        harden_file(path)
 
     def _fleet_registry(self) -> Any:
         try:
@@ -1192,13 +1240,6 @@ class ControlCenterApp:
         timeout = getattr(self.config, "request_timeout", None)
         return LoopbackEndpointProvider(url, model, request_timeout=timeout)
 
-    def _active_route_for_settings(self, settings: Mapping[str, Any]) -> str:
-        if local_endpoint_active(settings):
-            return "local_endpoint"
-        if self._peer_routing_active(settings):
-            return "peer_router"
-        return "embedded"
-
     def _peer_status_payload(self) -> Dict[str, Any]:
         settings = self._load_peer_settings()
         local_payload = local_endpoint_public_payload(settings)
@@ -1218,7 +1259,11 @@ class ControlCenterApp:
             error = _safe_message(exc, 200)
         if local_enabled:
             description = local_endpoint_description(local_enabled, local_error)
-        active_route = self._active_route_for_settings(settings)
+        active_route = "embedded"
+        if local_enabled:
+            active_route = "local_endpoint"
+        elif self._peer_routing_active(settings):
+            active_route = "peer_router"
         return {
             "ok": True,
             "settings": settings,
@@ -4420,9 +4465,7 @@ class ControlCenterApp:
             raise RequestError("unknown peer setting: " + ", ".join(unknown))
         if not body:
             raise RequestError("no peer settings were changed")
-        previous = dict(self._load_peer_settings())
-        previous_route = self._active_route_for_settings(previous)
-        updated = dict(previous)
+        updated = dict(self._load_peer_settings())
         if "allow_peer" in body:
             if not isinstance(body.get("allow_peer"), bool):
                 raise RequestError("allow_peer must be true or false")
@@ -4458,26 +4501,13 @@ class ControlCenterApp:
         if updated.get("mode") in ("auto", "peer") and not updated.get("allow_peer"):
             raise RequestError("allow_peer=true is required before choosing auto or peer mode")
         self._save_peer_settings(updated)
-        new_route = self._active_route_for_settings(updated)
-        event = local_endpoint_change_event(previous, updated, previous_route, new_route)
-        if event:
-            self._activity_log_record("endpoint", event[0], event[1])
         return 200, self._peer_status_payload()
 
     def _post_model_local_endpoint_check(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
         try:
             result = run_local_endpoint_check(body)
         except LocalEndpointError as exc:
-            self._activity_log_record(
-                "endpoint", "Loopback endpoint check failed", str(exc)
-            )
             raise RequestError(str(exc)) from None
-        if not result.get("ok"):
-            self._activity_log_record(
-                "endpoint",
-                "Loopback endpoint check failed",
-                local_endpoint_failure_detail(result),
-            )
         return 200, result
 
     # -- learning -------------------------------------------------------

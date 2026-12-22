@@ -844,3 +844,41 @@ def source_summary_for_topic(topic: Dict[str, Any]) -> List[Dict[str, Any]]:
             }
         ]
     return sources_for_topic(str(topic.get("id") or ""))
+
+
+def attach_topics(mapping: Dict[str, List[str]]) -> None:
+    """Attach added topic ids to existing verified source cards."""
+    for card_id, topic_ids in (mapping or {}).items():
+        card = SOURCE_BY_ID.get(str(card_id))
+        if card is None:
+            continue
+        for topic_id in topic_ids or []:
+            ident = str(topic_id or "").strip()
+            if not ident:
+                continue
+            if ident not in card["topics"]:
+                card["topics"].append(ident)
+            bucket = SOURCE_BY_TOPIC.setdefault(ident, [])
+            if card not in bucket:
+                bucket.append(card)
+
+
+def attach_glossary(
+    terms: List[Dict[str, str]],
+    topic_glossary: Dict[str, List[str]],
+) -> None:
+    """Add extra glossary terms and per-topic term maps from curriculum data."""
+    known = {entry["term"].casefold() for entry in GLOSSARY}
+    for raw in terms or []:
+        term = str((raw or {}).get("term") or "").strip()
+        definition = str((raw or {}).get("definition") or "").strip()
+        if not term or not definition or term.casefold() in known:
+            continue
+        entry = {"term": term, "definition": definition}
+        GLOSSARY.append(entry)
+        GLOSSARY_BY_TERM[term.casefold()] = entry
+        known.add(term.casefold())
+    for topic_id, labels in (topic_glossary or {}).items():
+        clean = [str(label).strip() for label in (labels or []) if str(label).strip()]
+        if clean:
+            TOPIC_GLOSSARY[str(topic_id)] = clean

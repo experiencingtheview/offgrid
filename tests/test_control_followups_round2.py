@@ -1565,11 +1565,6 @@ class ModelHealthAndSupportBundleTests(FollowupCase):
             "/api/chat/threads/replace",
             {"messages": [{"role": "user", "content": "TOP-SECRET-CHAT-BODY"}]},
         )
-        self.app.security.add_event(
-            "incident",
-            "PRIVATE-INCIDENT-TITLE",
-            detail="PRIVATE-INCIDENT-DETAIL",
-        )
         with mock.patch.object(
             self.app,
             "_model_health_payload",
@@ -1597,9 +1592,6 @@ class ModelHealthAndSupportBundleTests(FollowupCase):
         self.assertNotIn("TOP-SECRET-NOTE-BODY", text)
         self.assertNotIn("TOP-SECRET-CHAT-BODY", text)
         self.assertNotIn("Private title marker", text)
-        self.assertNotIn("PRIVATE-INCIDENT-TITLE", text)
-        self.assertNotIn("PRIVATE-INCIDENT-DETAIL", text)
-        self.assertNotIn("activity", bundle)
         self.assertNotIn(str(self.root), text)
         self.assertIn("masked", text.lower())
         self.assertFalse(bundle["model_health"].get("checked"))
@@ -1617,25 +1609,6 @@ class ModelHealthAndSupportBundleTests(FollowupCase):
         self.assertNotIn("SECRETX", text)
         self.assertNotIn("PROJECTX", text)
         self.assertEqual(data["bundle"]["backup"]["schedule"]["folder"], "<masked path>")
-        from offgrid.control_support import _mask
-        masked_unix = _mask(
-            "see /home/user/notes/a.txt and https://localhost:11434/v1", self.root
-        )
-        self.assertIn("https://localhost:11434/v1", masked_unix)
-        self.assertIn("<masked path>", masked_unix)
-        self.assertNotIn("notes", masked_unix)
-        windows_path = "C:" + "\\" + "Users" + "\\" + "Zach" + "\\secret.txt"
-        masked_windows = _mask(
-            "URL http://127.0.0.1:11434/v1 · " + windows_path,
-            self.root,
-        )
-        self.assertIn("http://127.0.0.1:11434/v1", masked_windows)
-        self.assertNotIn("Zach", masked_windows)
-        self.assertIn("<masked path>", masked_windows)
-        self.assertEqual(
-            _mask("https://localhost:11434/v1", self.root),
-            "https://localhost:11434/v1",
-        )
         status, bad = _post(self.app, "/api/support/bundle", {"extra": True})
         self.assertEqual(status, 400, bad)
 

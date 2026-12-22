@@ -9,7 +9,6 @@ telemetry is used.
 
 from __future__ import annotations
 
-import difflib
 import ipaddress
 import json
 import socket
@@ -18,7 +17,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from .lan_http import LanAddress, ResolvedLanUrl, pinned_http_opener
 from .models import Completion, Message
@@ -395,16 +394,6 @@ class LoopbackEndpointProvider:
             raise ProviderError(str(exc)) from None
 
 
-def _listed_model_name(raw: Any) -> str:
-    """Return a bounded safe model name from an endpoint listing, or empty."""
-    if not isinstance(raw, str):
-        return ""
-    try:
-        return validate_loopback_model(raw)
-    except LocalEndpointError:
-        return ""
-
-
 def _model_is_listed(models: Sequence[str], model: str) -> bool:
     if model in models:
         return True
@@ -415,87 +404,6 @@ def _model_is_listed(models: Sequence[str], model: str) -> bool:
     return False
 
 
-def _model_parts(name: str) -> Tuple[str, str]:
-    """Split a model name into a normalized base family and explicit tag."""
-    value = name.strip().lower()
-    base = value
-    tag = ""
-    if ":" in value:
-        base, tag = value.rsplit(":", 1)
-    if tag == "latest":
-        tag = ""
-    family = base.replace("_", "-").replace(" ", "-")
-    return family, tag
-
-
-def _model_family(name: str) -> str:
-    return _model_parts(name)[0]
-
-
-def _model_suggestions(
-    models: Sequence[str], model: str, limit: int = 5
-) -> List[str]:
-    """Return bounded close model-name matches for a missing model."""
-    target = model.strip().lower()
-    target_family, target_tag = _model_parts(target)
-    if not target_family:
-        return []
-    ranked: List[Tuple[int, float, int, str]] = []
-    for index, raw_name in enumerate(models[:200]):
-        name = str(raw_name).strip()
-        if not name:
-            continue
-        lower = name.lower()
-        family, tag = _model_parts(lower)
-        if lower == target or (family == target_family and tag == target_tag):
-            rank = 0
-            score = 1.0
-        elif target_tag and tag and target_tag != tag:
-            # Different explicit tags can mean a different size or quantisation.
-            continue
-        elif target_family in family or family in target_family:
-            rank = 1
-            score = difflib.SequenceMatcher(None, target_family, family).ratio()
-        else:
-            score = difflib.SequenceMatcher(None, target_family, family).ratio()
-            if score < 0.72:
-                continue
-            rank = 2
-        ranked.append((rank, -score, index, name))
-    ranked.sort()
-    out: List[str] = []
-    seen = set()
-    for _rank, _score, _index, name in ranked:
-        key = name.lower()
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append(name)
-        if len(out) >= max(1, limit):
-            break
-    return out
-
-
-def loopback_check_result(
-    endpoint_safe: str, model: str = "", *, checked_at: str = ""
-) -> Dict[str, Any]:
-    """Return the stable shape for a loopback endpoint check result."""
-    return {
-        "ok": False,
-        "reachable": False,
-        "endpoint_safe": str(endpoint_safe or ""),
-        "model": str(model or ""),
-        "model_checked": bool(model),
-        "model_found": False if model else None,
-        "models": [],
-        "model_count": 0,
-        "suggestions": [],
-        "message": "",
-        "error": "",
-        "checked_at": checked_at,
-    }
-
-
 def check_loopback_endpoint(
     raw_url: Any, raw_model: Any = "", *, timeout: float = 5.0
 ) -> Dict[str, Any]:
@@ -504,11 +412,18 @@ def check_loopback_endpoint(
     model = ""
     if raw_model is not None and str(raw_model).strip():
         model = validate_loopback_model(raw_model)
-    result = loopback_check_result(
-        target.url,
-        model,
-        checked_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-    )
+    result: Dict[str, Any] = {
+        "ok": True,
+        "reachable": False,
+        "endpoint_safe": target.url,
+        "model": model,
+        "model_checked": bool(model),
+        "model_found": False if model else None,
+        "models": [],
+        "model_count": 0,
+        "message": "",
+        "error": "",
+    }
     url = f"{target.url}/models"
     try:
         request = urllib.request.Request(
@@ -530,16 +445,13 @@ def check_loopback_endpoint(
         if not isinstance(raw_entries, list):
             raise ProviderError("the loopback endpoint did not return a model list")
         models: List[str] = []
-        seen_models = set()
         for item in raw_entries:
             if isinstance(item, dict):
                 name = item.get("id") or item.get("name") or item.get("model")
             else:
                 name = item
-            cleaned = _listed_model_name(name)
-            if cleaned and cleaned not in seen_models:
-                seen_models.add(cleaned)
-                models.append(cleaned)
+            if isinstance(name, str) and name.strip() and name.strip() not in models:
+                models.append(name.strip())
     except ProviderError as exc:
         result["error"] = str(exc)
         result["message"] = "The loopback endpoint could not be checked."
@@ -563,7 +475,6 @@ def check_loopback_endpoint(
         result["error"] = f"the loopback endpoint connection failed ({exc})"
         result["message"] = "The loopback endpoint could not be checked."
         return result
-    result["ok"] = True
     result["reachable"] = True
     result["models"] = models[:50]
     result["model_count"] = len(models)
@@ -575,7 +486,6 @@ def check_loopback_endpoint(
                 "The loopback endpoint answered and lists " + model + "."
             )
         else:
-            result["suggestions"] = _model_suggestions(models, model)
             result["message"] = (
                 "The loopback endpoint answered, but it does not list " + model + "."
             )
@@ -590,7 +500,6 @@ __all__ = [
     "LocalEndpointError",
     "LoopbackEndpointProvider",
     "check_loopback_endpoint",
-    "loopback_check_result",
     "normalize_loopback_endpoint",
     "resolve_loopback_endpoint",
     "validate_loopback_model",

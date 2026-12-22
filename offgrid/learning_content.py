@@ -119,6 +119,16 @@ GENERAL_SAFETY = (
     "real work."
 )
 
+SAFETY_CRITICAL_DOMAINS_FOR_GUIDANCE = (
+    "first_aid",
+    "electrical",
+    "fire",
+    "survival",
+    "mechanical",
+    "water",
+    "food",
+)
+
 
 class LearningContentError(ValueError):
     """A topic or lesson input could not be accepted."""
@@ -821,6 +831,29 @@ def all_topics(custom_topics: Optional[Sequence[Dict[str, Any]]] = None) -> List
         topic.setdefault("estimated_minutes", 12)
         topic["id"] = ident
         topic["custom"] = True
+        topic.setdefault("ladder_level", 0)
+        topic.setdefault("stage", "Level 0: First win")
+        topic.setdefault("safety_critical", topic.get("domain") in ("first_aid", "electrical", "fire", "survival", "mechanical", "water", "food"))
+        topic.setdefault("curriculum", {
+            "stage": 0,
+            "stage_name": "Level 0: First win",
+            "prerequisites": list(topic.get("prerequisites") or []),
+            "level_goal": str(topic.get("summary") or f"Take one safe first step in {topic['title']}."),
+            "objectives": [f"Describe the main idea of {topic['title']} in your own words."],
+            "practice": f"Safe starter task for {topic['title']}",
+            "check": f"Explain one safe first step for {topic['title']}.",
+            "project": f"Practice one small safe step in {topic['title']} and note the result.",
+            "payoff": f"You can take one safe first step in {topic['title']}.",
+            "review_prompts": [f"What is one safe rule for {topic['title']}?", "What is your stop rule before you practice again?"],
+            "next_step": "Ask for qualified help before anything risky.",
+        })
+        if not topic.get("provenance"):
+            topic["provenance"] = {
+                "standard": "general-guidance",
+                "source_ids": ["offgrid-practice-scaffold"],
+                "checked_at": learning_sources.CHECKED_AT,
+                "review_at": learning_sources.REVIEW_AT,
+            }
         if not topic.get("safety"):
             topic["safety"] = safety_guidance(topic)
         seen.add(ident)
@@ -929,6 +962,28 @@ def make_custom_topic(
         "prerequisites": [],
         "estimated_minutes": 12,
         "custom": True,
+        "ladder_level": 0,
+        "stage": "Level 0: First win",
+        "safety_critical": domain_id in ("first_aid", "electrical", "fire", "survival", "mechanical", "water", "food"),
+        "provenance": {
+            "standard": "general-guidance",
+            "source_ids": ["offgrid-practice-scaffold"],
+            "checked_at": learning_sources.CHECKED_AT,
+            "review_at": learning_sources.REVIEW_AT,
+        },
+        "curriculum": {
+            "stage": 0,
+            "stage_name": "Level 0: First win",
+            "prerequisites": [],
+            "level_goal": f"Take one safe first step in {clean_title}.",
+            "objectives": [f"Describe the main idea of {clean_title} in your own words."],
+            "practice": f"Safe starter task for {clean_title}",
+            "check": f"Explain one safe first step for {clean_title}.",
+            "project": f"Practice one small safe step in {clean_title} and note the result.",
+            "payoff": f"You can take one safe first step in {clean_title}.",
+            "review_prompts": [f"What is one safe rule for {clean_title}?", "What is your stop rule before you practice again?"],
+            "next_step": "Ask for qualified help before anything risky.",
+        },
     }
     topic["safety"] = safety_guidance(topic)
     return topic
@@ -993,6 +1048,10 @@ def safety_guidance(topic: Dict[str, Any]) -> List[str]:
         notes += [
             "Provide clean water and safe handling; call a veterinarian for injury, poisoning or sudden illness.",
         ]
+    if domain in SAFETY_CRITICAL_DOMAINS_FOR_GUIDANCE:
+        notes.append(
+            "Stop and get help from a qualified professional or local emergency service if anything is outside this lesson's safe beginner scope."
+        )
     if topic.get("risk") == "high" and len(notes) == 1:
         notes.append(
             "This is a higher-risk topic: practice with an experienced mentor, use protective equipment and stop when unsure."
@@ -1050,6 +1109,40 @@ _DOMAIN_SCENES = {
         "A simple written plan can turn a stressful hour into a set of small useful steps.",
     ),
 }
+_DOMAIN_SCENES.update({
+    "navigation": (
+        "The trail forks in low cloud and the phone has no signal.",
+        "You have a paper map, a compass and a written route. Careful checks beat fast guesses.",
+    ),
+    "energy": (
+        "A small solar panel and a battery sit beside a radio that keeps going flat.",
+        "You want honest numbers and safe limits before connecting anything.",
+    ),
+    "radio": (
+        "An evening neighborhood net is about to start on the local channel.",
+        "You have a handheld radio, spare batteries and a short message to pass.",
+    ),
+    "toolcraft": (
+        "A dull, damp hand tool sits on the bench beside a job that needs it.",
+        "A few minutes of care will make the tool safer, faster and longer lasting.",
+    ),
+    "animal_care": (
+        "A neighbor asks you to watch calm animals with written instructions on the table.",
+        "Clean water, steady routines and calm handling keep the animals healthy.",
+    ),
+    "textiles": (
+        "A torn pocket and a ripped tarp wait beside a needle, thread and patched cloth.",
+        "Small strong stitches can add years of use to clothes and gear.",
+    ),
+    "weather": (
+        "Dark clouds build while the group gets ready for a long walk.",
+        "A forecast, a sky check and a clear turn-back time matter more than a gadget.",
+    ),
+    "repair": (
+        "A favorite tool makes a new noise and you have basic tools and time to look.",
+        "Good repair starts with diagnosis and ends with a careful, safe test.",
+    ),
+})
 _DEFAULT_SCENE = (
     "A neighbor asks for help with a practical task and gives you time to plan.",
     "You have basic tools, a notebook and a choice: rush ahead or learn the safe way first.",
@@ -2388,6 +2481,8 @@ def _build_rich_lesson(
         "xp": 15,
     })
     sources = curated_sources(topic)
+    source_ids = [str(card.get("id")) for card in sources if card.get("id")]
+    curriculum = topic.get("curriculum") if isinstance(topic.get("curriculum"), dict) else {}
     field_task = field_task_for_topic(topic)
     field_task["sources"] = copy.deepcopy(sources)
     worked_example = _worked_example(topic, principles, safety, field_task)
@@ -2408,6 +2503,19 @@ def _build_rich_lesson(
         "hint": "Use two or three short sentences. Any clear wording is fine.",
         "xp": 15,
     })
+    payoff = str(curriculum.get("payoff") or f"You can now do one small safe step in {title.lower()}.")
+    review_prompts = [str(item).strip() for item in (curriculum.get("review_prompts") or []) if str(item).strip()]
+    for fallback_prompt in (
+        f"Explain one safe rule from {title.lower()} in your own words.",
+        f"What is your stop rule before you practice {title.lower()} again?",
+    ):
+        if len(review_prompts) >= 2:
+            break
+        if fallback_prompt not in review_prompts:
+            review_prompts.append(fallback_prompt)
+    for index, step in enumerate(steps, start=1):
+        step["id"] = f"step-{index}"
+        step.setdefault("source_ids", list(source_ids))
     final_challenge = copy.deepcopy(content.get("final") or _final(
         f"Final challenge: which plan fits {title.lower()} best?",
         "Check the risks, practice a small step and ask for qualified help when needed",
@@ -2447,6 +2555,17 @@ def _build_rich_lesson(
         "game_title": template["title"],
         "game_types": list(dict.fromkeys(replaced_types)),
         "experience": experience,
+        "ladder_level": int(topic.get("ladder_level") or 0),
+        "stage": str(topic.get("stage") or ""),
+        "payoff": payoff,
+        "review_prompts": review_prompts,
+        "source_ids": list(source_ids),
+        "provenance": {
+            "standard": str((topic.get("provenance") or {}).get("standard") or "traceable-source"),
+            "source_ids": list(source_ids),
+            "checked_at": str((topic.get("provenance") or {}).get("checked_at") or learning_sources.CHECKED_AT),
+            "review_at": str((topic.get("provenance") or {}).get("review_at") or learning_sources.REVIEW_AT),
+        },
         "source_kind": "offline-bank",
     }
 
@@ -3029,6 +3148,8 @@ def quick_start_lesson(
     )
     final_challenge["xp"] = 0
     final_challenge["id"] = "final"
+    for step in steps:
+        step["source_ids"] = list(base.get("source_ids") or [])
     total_xp = sum(int(step.get("xp") or 0) for step in steps) + 25
     return {
         "schema": SCHEMA_VERSION,
@@ -3073,5 +3194,36 @@ def quick_start_lesson(
         ),
         "experience": "beginner",
         "quick_start": True,
+        "ladder_level": int(base.get("ladder_level") or 0),
+        "stage": str(base.get("stage") or ""),
+        "payoff": str(base.get("payoff") or f"You can now take one safe first step in {title.lower()}."),
+        "review_prompts": list(base.get("review_prompts") or []),
+        "source_ids": list(base.get("source_ids") or []),
+        "provenance": copy.deepcopy(base.get("provenance") or {}),
         "source_kind": "offline-bank",
     }
+
+
+# ---------------------------------------------------------------------------
+# Curriculum ladder extension: verified Level 0 to Advanced content
+# ---------------------------------------------------------------------------
+from . import learning_curriculum as _curriculum  # noqa: E402
+
+_KNOWN_STARTER_IDS = {topic["id"] for topic in STARTER_TOPICS}
+for _extra_topic in _curriculum.EXTRA_TOPICS:
+    if _extra_topic["id"] in _KNOWN_STARTER_IDS:
+        continue
+    STARTER_TOPICS.append(_extra_topic)
+    _KNOWN_STARTER_IDS.add(_extra_topic["id"])
+_TOPIC_LESSONS.update(_curriculum.EXTRA_LESSONS)
+_FIELD_TASKS.update(_curriculum.EXTRA_FIELD_TASKS)
+learning_sources.attach_topics(_curriculum.SOURCE_TOPIC_ADDITIONS)
+learning_sources.attach_glossary(_curriculum.EXTRA_GLOSSARY, _curriculum.EXTRA_TOPIC_GLOSSARY)
+_curriculum.apply_to_topics(
+    STARTER_TOPICS,
+    learning_sources,
+    {
+        topic_id: list((lesson or {}).get("objectives") or [])
+        for topic_id, lesson in _TOPIC_LESSONS.items()
+    },
+)

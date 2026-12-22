@@ -35,12 +35,6 @@ let noteReadFails = false;
 let noteConflict = false;
 let fieldModeFails = false;
 const confirmMessages = [];
-let selectedTextarea = null;
-const fallbackCopiedTexts = [];
-let execCommandCalls = 0;
-let execCommandResult = true;
-let holdNextLocalCheck = false;
-let releaseHeldLocalCheck = null;
 
 const makeElement = (tag = "div", id = "") => {
   const element = {
@@ -137,7 +131,6 @@ const makeElement = (tag = "div", id = "") => {
   };
   element.scrollIntoView = () => {};
   element.focus = () => {};
-  element.select = () => { selectedTextarea = element; };
   element.remove = () => {
     if (element.parentNode && typeof element.parentNode.removeChild === "function") {
       element.parentNode.removeChild(element);
@@ -189,14 +182,6 @@ const document = {
     }
     return [];
   },
-  execCommand(command) {
-    execCommandCalls += 1;
-    if (command === "copy" && selectedTextarea) {
-      fallbackCopiedTexts.push(String(selectedTextarea.value || ""));
-      return execCommandResult;
-    }
-    return false;
-  },
 };
 
 const navField = makeElement("button");
@@ -223,9 +208,6 @@ navSecurity.dataset.view = "security";
 const navHub = makeElement("button");
 navHub.className = "nav-button";
 navHub.dataset.view = "hub";
-const navControl = makeElement("button");
-navControl.className = "nav-button";
-navControl.dataset.view = "control";
 
 const makeSelect = (id, values, selected) => {
   const select = makeElement("select", id);
@@ -400,17 +382,9 @@ const codingRenamePosts = [];
 const codingDeletePosts = [];
 const modelRemovePosts = [];
 const peerSettingsPosts = [];
-let peerSettingsGets = 0;
 let peerSettingsFail = "";
 const localCheckPosts = [];
 const copiedTexts = [];
-const fakeNavigator = {
-  clipboard: {
-    writeText: async (text) => {
-      copiedTexts.push(String(text || ""));
-    },
-  },
-};
 let peerSettingsData = {
   ok: true,
   allow_peer: false,
@@ -822,7 +796,6 @@ const fetch = async (url, options = {}) => {
   } else if (url === "/api/model/proof") {
     data = { ok: true, fit_card: null, card: null };
   } else if (url === "/api/model/peers") {
-    peerSettingsGets += 1;
     data = JSON.parse(JSON.stringify(peerSettingsData));
   } else if (url === "/api/model/local-endpoint/check" && method === "POST") {
     localCheckPosts.push(body);
@@ -836,30 +809,17 @@ const fetch = async (url, options = {}) => {
         text: async () => JSON.stringify(data),
       };
     }
-    const checkModel = String(body.local_endpoint_model || "");
-    const checkFound = checkModel === "muse-glimmer-1.5" || checkModel === "muse-glimmer-1.5:latest";
-    const checkSuggestions = !checkModel || checkFound ? [] : ["muse-glimmer-1.5:latest"];
-    if (holdNextLocalCheck) {
-      holdNextLocalCheck = false;
-      await new Promise((resolve) => { releaseHeldLocalCheck = resolve; });
-    }
     data = {
       ok: true,
       reachable: true,
-      endpoint_safe: String(body.local_endpoint_url || "").replace(/\/+$/, ""),
-      model: checkModel,
-      model_checked: Boolean(checkModel),
-      model_found: checkFound,
+      endpoint_safe: String(body.local_endpoint_url || ""),
+      model: String(body.local_endpoint_model || ""),
+      model_checked: Boolean(body.local_endpoint_model),
+      model_found: body.local_endpoint_model === "muse-glimmer-1.5",
       models: ["muse-glimmer-1.5:latest", "other-model"],
       model_count: 2,
-      suggestions: checkSuggestions,
-      message: checkModel
-        ? (checkFound
-          ? "The loopback endpoint answered and lists " + checkModel + "."
-          : "The loopback endpoint answered, but it does not list " + checkModel + ".")
-        : "The loopback endpoint answered.",
+      message: "The loopback endpoint answered and lists " + String(body.local_endpoint_model || "") + ".",
       error: "",
-      checked_at: "2026-12-21T12:00:00Z",
     };
   } else if (url === "/api/model/peer-settings" && method === "POST") {
     peerSettingsPosts.push(body);
@@ -1141,7 +1101,13 @@ vm.runInNewContext(source, {
       this.type = String((options && options.type) || "");
     }
   },
-  navigator: fakeNavigator,
+  navigator: {
+    clipboard: {
+      writeText: async (text) => {
+        copiedTexts.push(String(text || ""));
+      },
+    },
+  },
   URL: {
     createObjectURL: (blob) => {
       lastDownloadBlob = blob;
@@ -1787,8 +1753,6 @@ assert.equal(localEnabled.checked, false);
 assert.equal(peerAllow.disabled, false);
 assert.match(document.getElementById("local-endpoint-status").textContent, /Off/);
 assert.equal(peerOverride.hidden, true);
-assert.match(document.getElementById("control-route-value").textContent, /Embedded local model/);
-assert.match(document.getElementById("control-route-note").textContent, /Loaded on demand/);
 peerSettingsData.last_source = { kind: "local_endpoint", name: "muse-glimmer-1.5" };
 localEnabled.checked = true;
 await trigger(localEnabled, "change");
@@ -1825,8 +1789,6 @@ assert.match(
   document.getElementById("chip-model").textContent,
   /Model: loopback endpoint · muse-glimmer-1.5 \(external\)/,
 );
-assert.match(document.getElementById("control-route-value").textContent, /Loopback endpoint \(external\)/);
-assert.match(document.getElementById("control-route-note").textContent, /muse-glimmer-1\.5 · not covered by embedded guard or proof/);
 await trigger(document.getElementById("local-endpoint-check"), "click");
 assert.equal(localCheckPosts.length, 1);
 assert.deepEqual(localCheckPosts[0], {
@@ -1835,104 +1797,11 @@ assert.deepEqual(localCheckPosts[0], {
 });
 assert.match(
   document.getElementById("local-endpoint-check-note").textContent,
-  /lists muse-glimmer-1\.5\. · Model listed: muse-glimmer-1\.5 · 2 model\(s\) listed · Last checked: /,
+  /lists muse-glimmer-1\.5\. · Model listed: muse-glimmer-1\.5 · 2 model\(s\) listed/,
 );
-assert.equal(document.getElementById("local-endpoint-use").hidden, false);
-assert.equal(document.getElementById("local-endpoint-models-toggle").hidden, false);
-assert.equal(document.getElementById("local-endpoint-models").hidden, true);
-assert.equal(buttonsIn(document.getElementById("local-endpoint-models")).length, 0);
-
-// The last check result stays through navigation until a field changes.
-await trigger(navHome, "click");
-await trigger(navSystem, "click");
-await settle(20);
-assert.match(
-  document.getElementById("local-endpoint-check-note").textContent,
-  /lists muse-glimmer-1\.5\. · Model listed: muse-glimmer-1\.5 · 2 model\(s\) listed · Last checked: /,
-);
-
-// A check for unsaved fields is cleared when refresh restores saved fields.
-localUrl.value = "http://127.0.0.1:11436/v1";
-await trigger(document.getElementById("local-endpoint-check"), "click");
-assert.match(document.getElementById("local-endpoint-check-note").textContent, /lists muse-glimmer-1\.5/);
-assert.equal(document.getElementById("local-endpoint-use").hidden, false);
-await trigger(navHome, "click");
-await trigger(navSystem, "click");
-await settle(20);
-assert.equal(localUrl.value, "http://127.0.0.1:11434/v1");
-assert.equal(document.getElementById("local-endpoint-check-note").textContent, "");
-assert.equal(document.getElementById("local-endpoint-use").hidden, true);
-
-// A check that returns after a field edit does not show a stale result.
-localUrl.value = "http://127.0.0.1:11437/v1";
-holdNextLocalCheck = true;
-releaseHeldLocalCheck = null;
-const pendingCheckClick = document.getElementById("local-endpoint-check").dispatch("click");
-await settle(4);
-assert.equal(holdNextLocalCheck, false);
-assert.equal(typeof releaseHeldLocalCheck, "function");
-localUrl.value = "http://127.0.0.1:11436/v1";
-await trigger(localUrl, "input");
-releaseHeldLocalCheck();
-await pendingCheckClick;
-await settle(6);
-assert.equal(document.getElementById("local-endpoint-check-note").textContent, "");
-assert.equal(document.getElementById("local-endpoint-use").hidden, true);
-assert.equal(document.getElementById("local-endpoint-check").disabled, false);
-localUrl.value = "http://127.0.0.1:11434/v1";
-
-await trigger(document.getElementById("local-endpoint-check"), "click");
-assert.match(document.getElementById("local-endpoint-check-note").textContent, /Model listed: muse-glimmer-1\.5/);
-
-// Show models on demand and let the user pick one instead of typing it.
-const modelsBox = document.getElementById("local-endpoint-models");
-await trigger(document.getElementById("local-endpoint-models-toggle"), "click");
-assert.equal(document.getElementById("local-endpoint-models").hidden, false);
-assert.match(document.getElementById("local-endpoint-models-toggle").textContent, /Hide models/);
-assert.equal(buttonsIn(modelsBox).length, 2);
-await trigger(document.getElementById("local-endpoint-models-toggle"), "click");
-assert.equal(document.getElementById("local-endpoint-models").hidden, true);
-assert.equal(buttonsIn(modelsBox).length, 0);
-await trigger(document.getElementById("local-endpoint-models-toggle"), "click");
-assert.equal(document.getElementById("local-endpoint-models").hidden, false);
-assert.equal(buttonsIn(modelsBox).length, 2);
-assert.ok(textOf(modelsBox).includes("muse-glimmer-1.5:latest"));
-assert.ok(textOf(modelsBox).includes("other-model"));
-const pickModel = findButton(modelsBox, "muse-glimmer-1.5:latest");
-assert.ok(pickModel);
-await trigger(pickModel, "click");
-assert.equal(localModel.value, "muse-glimmer-1.5:latest");
-assert.match(document.getElementById("local-endpoint-check-note").textContent, /Selected model name: muse-glimmer-1\.5:latest/);
-assert.equal(document.getElementById("local-endpoint-models-toggle").hidden, true);
-assert.equal(document.getElementById("local-endpoint-use").hidden, true);
-
-// Use this endpoint fills the checked values and turns on the checkbox.
-localUrl.value = "http://127.0.0.1:11434/v1/";
-await trigger(document.getElementById("local-endpoint-check"), "click");
-assert.equal(localCheckPosts[localCheckPosts.length - 1].local_endpoint_model, "muse-glimmer-1.5:latest");
-assert.match(document.getElementById("local-endpoint-check-note").textContent, /Model listed: muse-glimmer-1\.5:latest/);
-assert.equal(document.getElementById("local-endpoint-use").hidden, false);
-localEnabled.checked = false;
-await trigger(localEnabled, "change");
-await trigger(document.getElementById("local-endpoint-use"), "click");
-assert.equal(localEnabled.checked, true);
-assert.equal(localUrl.value, "http://127.0.0.1:11434/v1");
-assert.equal(localModel.value, "muse-glimmer-1.5:latest");
-assert.match(document.getElementById("local-endpoint-status").textContent, /Endpoint selected\. Save loopback endpoint settings to turn it on\./);
-assert.equal(peerAllow.disabled, true);
-
-// A missing model name shows close matches and hides the Use button.
-localModel.value = "muse-glimmer-1.6";
-await trigger(document.getElementById("local-endpoint-check"), "click");
-assert.match(document.getElementById("local-endpoint-check-note").textContent, /Model not listed: muse-glimmer-1\.6/);
-assert.match(document.getElementById("local-endpoint-check-note").textContent, /Close matches: muse-glimmer-1\.5:latest/);
-assert.equal(document.getElementById("local-endpoint-use").hidden, true);
-localModel.value = "muse-glimmer-1.5";
 localUrl.value = "http://127.0.0.1:11435/v1";
 await trigger(localUrl, "input");
 assert.equal(document.getElementById("local-endpoint-check-note").textContent, "");
-assert.equal(document.getElementById("local-endpoint-use").hidden, true);
-assert.equal(document.getElementById("local-endpoint-models-toggle").hidden, true);
 localUrl.value = "http://127.0.0.1:11434/v1";
 document.getElementById("local-endpoint-setup-unix").textContent =
   "OLLAMA_HOST=127.0.0.1:11434 ollama serve";
@@ -1947,22 +1816,6 @@ assert.equal(copiedTexts[0], "OLLAMA_HOST=127.0.0.1:11434 ollama serve");
 assert.equal(copiedTexts[1], "$env:OLLAMA_HOST=\"127.0.0.1:11434\"; ollama serve");
 assert.equal(copiedTexts[2], "ollama pull muse-glimmer-1.5");
 assert.match(document.getElementById("local-endpoint-copy-note").textContent, /Pull command copied/);
-// Copy fallback when navigator.clipboard is missing uses the textarea path.
-fakeNavigator.clipboard = undefined;
-execCommandCalls = 0;
-execCommandResult = true;
-fallbackCopiedTexts.length = 0;
-await trigger(document.getElementById("local-endpoint-copy-pull"), "click");
-assert.equal(execCommandCalls, 1);
-assert.deepEqual(fallbackCopiedTexts, ["ollama pull muse-glimmer-1.5"]);
-assert.match(document.getElementById("local-endpoint-copy-note").textContent, /Pull command copied/);
-assert.ok(!document.body.children.some((child) => child.tagName === "TEXTAREA"));
-fakeNavigator.clipboard = {
-  writeText: async (text) => {
-    copiedTexts.push(String(text || ""));
-  },
-};
-execCommandResult = false;
 assert.equal(peerOverride.hidden, false);
 assert.equal(peerAllow.disabled, true);
 const peerForm = document.getElementById("peer-form");
@@ -1986,8 +1839,6 @@ peerSettingsData.local_endpoint = {
 await trigger(navSystem, "click");
 assert.match(document.getElementById("chat-route-note").textContent, /needs attention: the loopback endpoint host must be/);
 assert.match(document.getElementById("model-pill").textContent, /Model: loopback endpoint · needs attention \(external\) · not guarded/);
-assert.match(document.getElementById("control-route-value").textContent, /Loopback endpoint · needs attention/);
-assert.match(document.getElementById("control-route-note").textContent, /not covered by embedded guard or proof/);
 localEnabled.checked = false;
 await trigger(localEnabled, "change");
 assert.equal(peerAllow.disabled, false);
@@ -1997,43 +1848,6 @@ assert.equal(peerSettingsPosts.length, 3);
 assert.deepEqual(peerSettingsPosts[2], { local_endpoint_enabled: false });
 assert.match(document.getElementById("chat-route-note").textContent, /Model route: embedded local model/);
 assert.doesNotMatch(document.getElementById("model-pill").textContent, /loopback endpoint/i);
-assert.match(document.getElementById("control-route-value").textContent, /Embedded local model/);
-assert.match(document.getElementById("control-route-note").textContent, /Loaded on demand/);
-
-// Refresh reloads peer settings and updates the Control route card and chat note.
-await trigger(navControl, "click");
-await settle(40);
-assert.match(document.getElementById("control-route-value").textContent, /Embedded local model/);
-peerSettingsData = {
-  ...peerSettingsData,
-  local_endpoint_enabled: true,
-  local_endpoint_url: "http://127.0.0.1:11434/v1",
-  local_endpoint_model: "muse-glimmer-1.5",
-  local_endpoint_error: "",
-  active_route: "local_endpoint",
-  description: "Loopback local-model endpoint is active.",
-  local_endpoint: {
-    enabled: true,
-    active: true,
-    url: "http://127.0.0.1:11434/v1",
-    model: "muse-glimmer-1.5",
-    error: "",
-    limits: [],
-  },
-};
-const peerGetsBeforeRefresh = peerSettingsGets;
-await trigger(document.getElementById("refresh-view"), "click");
-await settle(60);
-assert.ok(peerSettingsGets > peerGetsBeforeRefresh, "Refresh did not reload peer settings");
-assert.match(document.getElementById("control-route-value").textContent, /Loopback endpoint \(external\)/);
-assert.match(document.getElementById("control-route-note").textContent, /muse-glimmer-1\.5/);
-assert.match(document.getElementById("chat-route-note").textContent, /Loopback endpoint: muse-glimmer-1\.5/);
-peerSettingsData.local_endpoint_enabled = false;
-peerSettingsData.local_endpoint_url = "";
-peerSettingsData.local_endpoint_model = "";
-peerSettingsData.active_route = "embedded";
-peerSettingsData.description = "model router: mode=embedded, LAN peer use off";
-peerSettingsData.local_endpoint = { enabled: false, active: false, url: "", model: "", error: "", limits: [] };
 await trigger(document.getElementById("system-readiness-run"), "click");
 assert.equal(readinessCalls.length, 1);
 assert.ok(textOf(document.getElementById("system-readiness-list")).includes("Limits are saved."));
