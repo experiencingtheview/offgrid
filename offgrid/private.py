@@ -33,6 +33,7 @@ _WINDOWS_LOCK = threading.Lock()
 _WINDOWS_HARDENED: Set[Tuple[str, int, int]] = set()
 _WINDOWS_IDENTITY: Optional[Tuple[Optional[str], Optional[str]]] = None
 _WINDOWS_IDENTITY_LOADED = False
+_WINDOWS_TOKEN_OWNER_ALIGNED = False
 
 
 def _harden_private_dir(path: Path) -> None:
@@ -68,6 +69,156 @@ def _run_windows_tool(argv: list, timeout: int = 15) -> Optional[subprocess.Comp
         )
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
+
+
+def _align_windows_token_owner(sid: str) -> None:
+    """Make new objects created by this process default to *sid* as owner.
+
+    An elevated or service process can get a token whose default owner is
+    BUILTIN\\Administrators.  A file written directly into a protected state
+    folder would then be owned by that group, not by the current account.
+    Align the token owner once, best effort, so new private files stay
+    owner-only.
+    """
+    global _WINDOWS_TOKEN_OWNER_ALIGNED
+    if os.name != "nt" or not sid:
+        return
+    with _WINDOWS_LOCK:
+        if _WINDOWS_TOKEN_OWNER_ALIGNED:
+            return
+        _WINDOWS_TOKEN_OWNER_ALIGNED = True
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _Luid(ctypes.Structure):
+            _fields_ = [("LowPart", wintypes.DWORD), ("HighPart", wintypes.LONG)]
+
+        class _LuidAndAttributes(ctypes.Structure):
+            _fields_ = [("Luid", _Luid), ("Attributes", wintypes.DWORD)]
+
+        class _TokenPrivileges(ctypes.Structure):
+            _fields_ = [
+                ("PrivilegeCount", wintypes.DWORD),
+                ("Privileges", _LuidAndAttributes),
+            ]
+
+        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        advapi32.ConvertStringSidToSidW.argtypes = [
+            wintypes.LPCWSTR,
+            ctypes.POINTER(ctypes.c_void_p),
+        ]
+        advapi32.ConvertStringSidToSidW.restype = wintypes.BOOL
+        advapi32.ConvertSidToStringSidW.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(wintypes.LPWSTR),
+        ]
+        advapi32.ConvertSidToStringSidW.restype = wintypes.BOOL
+        advapi32.GetLengthSid.argtypes = [ctypes.c_void_p]
+        advapi32.GetLengthSid.restype = wintypes.DWORD
+        advapi32.LookupPrivilegeValueW.argtypes = [
+            wintypes.LPCWSTR,
+            wintypes.LPCWSTR,
+            ctypes.POINTER(_Luid),
+        ]
+        advapi32.LookupPrivilegeValueW.restype = wintypes.BOOL
+        advapi32.AdjustTokenPrivileges.argtypes = [
+            wintypes.HANDLE,
+            wintypes.BOOL,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+        ]
+        advapi32.AdjustTokenPrivileges.restype = wintypes.BOOL
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        advapi32.OpenProcessToken.argtypes = [
+            wintypes.HANDLE,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.HANDLE),
+        ]
+        advapi32.OpenProcessToken.restype = wintypes.BOOL
+        advapi32.GetTokenInformation.argtypes = [
+            wintypes.HANDLE,
+            ctypes.c_int,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        advapi32.GetTokenInformation.restype = wintypes.BOOL
+        advapi32.SetTokenInformation.argtypes = [
+            wintypes.HANDLE,
+            ctypes.c_int,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+        ]
+        advapi32.SetTokenInformation.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+        kernel32.LocalFree.restype = ctypes.c_void_p
+        psid = ctypes.c_void_p()
+        if not advapi32.ConvertStringSidToSidW(sid, ctypes.byref(psid)) or not psid.value:
+            return
+        try:
+            token = wintypes.HANDLE()
+            access = 0x0008 | 0x0020 | 0x0080
+            if not advapi32.OpenProcessToken(
+                kernel32.GetCurrentProcess(), access, ctypes.byref(token)
+            ):
+                return
+            try:
+                buffer = ctypes.create_string_buffer(256)
+                needed = wintypes.DWORD()
+                if advapi32.GetTokenInformation(
+                    token, 4, buffer, 256, ctypes.byref(needed)
+                ):
+                    current = ctypes.c_void_p.from_buffer(buffer).value
+                    if current:
+                        text = wintypes.LPWSTR()
+                        if advapi32.ConvertSidToStringSidW(
+                            current, ctypes.byref(text)
+                        ) and text.value:
+                            try:
+                                if text.value.strip().upper() == sid.strip().upper():
+                                    return
+                            finally:
+                                kernel32.LocalFree(text)
+                enabled = []
+                for name in ("SeRestorePrivilege", "SeTakeOwnershipPrivilege"):
+                    luid = _Luid()
+                    if not advapi32.LookupPrivilegeValueW(None, name, ctypes.byref(luid)):
+                        continue
+                    privileges = _TokenPrivileges()
+                    privileges.PrivilegeCount = 1
+                    privileges.Privileges.Luid = luid
+                    privileges.Privileges.Attributes = 0x00000002
+                    advapi32.AdjustTokenPrivileges(
+                        token, False, ctypes.byref(privileges), 0, None, None
+                    )
+                    enabled.append(luid)
+                owner_value = ctypes.c_void_p(psid.value)
+                advapi32.SetTokenInformation(
+                    token,
+                    4,
+                    ctypes.byref(owner_value),
+                    ctypes.sizeof(ctypes.c_void_p),
+                )
+                for luid in enabled:
+                    privileges = _TokenPrivileges()
+                    privileges.PrivilegeCount = 1
+                    privileges.Privileges.Luid = luid
+                    privileges.Privileges.Attributes = 0
+                    advapi32.AdjustTokenPrivileges(
+                        token, False, ctypes.byref(privileges), 0, None, None
+                    )
+            finally:
+                kernel32.CloseHandle(token)
+        finally:
+            kernel32.LocalFree(psid)
+    except Exception:
+        return
 
 
 def _windows_identity() -> Tuple[Optional[str], Optional[str]]:
@@ -240,6 +391,8 @@ def _set_windows_owner_only_acl(path: Path, sid: str, is_directory: bool) -> boo
                 result = advapi32.SetNamedSecurityInfoW(
                     str(path), 1, 0x00000004 | protection, None, None, dacl, None
                 )
+        if result == 0:
+            _align_windows_token_owner(sid)
         return result == 0
     finally:
         if descriptor.value:

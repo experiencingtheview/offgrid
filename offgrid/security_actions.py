@@ -2846,15 +2846,21 @@ class SecurityActions:
         if snapshot.get("action") == "tighten_permissions" and any(
             entry.get("content_b64") is not None for entry in snapshot["entries"]
         ):
+            # Writing the audit entry can harden a folder and its private
+            # children again.  Put back every saved ACL, for folders and
+            # files alike, so undo returns the exact earlier state.
             for entry in snapshot["entries"]:
-                if entry.get("kind") != "directory":
-                    continue
                 rel = entry.get("path")
                 content = entry.get("content_b64")
                 if not isinstance(rel, str) or content is None:
                     continue
                 path = self._target_path(rel)
-                if _is_symlink(path) or not path.is_dir():
+                if _is_symlink(path):
+                    continue
+                if entry.get("kind") == "directory":
+                    if not path.is_dir():
+                        continue
+                elif not path.is_file():
                     continue
                 try:
                     data = self._decode_windows_acl_snapshot(content)
