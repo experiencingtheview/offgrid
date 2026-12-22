@@ -369,6 +369,35 @@ content, location tracking or chat. Town-run is a heuristic over owner-entered
 grid points with no maps, traffic or road data. See
 [docs/FIELD_TOOLS.md](docs/FIELD_TOOLS.md).
 
+## Round-ten Tier 2 phone-hub follow-ups
+
+Five more local, offline tools follow the Tier 2 phone-hub plan, in build order:
+Mesh Internet, Garden, Swarm, Guardian Overwatch MVP and Wi-Fi Sensing
+research. They stay free and local, with no account, API key, telemetry or
+cloud. No earlier tool is replaced and no duplicate tool is added.
+
+```console
+offgrid mesh-internet [configure|status|key-create|key-list|key-verify|key-revoke|peer-add|peer-list|peer-show|peer-revoke|peer-block|peer-unblock|quota-set|route-add|route-list|route-disable|bundle-publish|bundle-list|bundle-show|relay-bundle|bundle-quarantine|bundle-unquarantine|report-add|reports|safety|sources]  local mesh keys, routes, bundles and abuse controls
+offgrid garden [add-planting|planting-list|planting-show|forecast|harvest-add|harvest-list|harvest-summary|preserve-plan|preserve-list|preserve-show|status|safety|sources]  harvest forecast and preservation safety planner
+offgrid swarm [map-create|map-list|map-show|cell-mark|marker-add|unit-add|unit-list|unit-show|unit-revoke|unit-reconsent|task-add|task-list|task-show|plan-sequential|plan-coordinated|task-complete|task-release|status|safety|sources]  local team mapping, sequential and coordinated task planner
+offgrid overwatch [person-add|person-list|person-show|person-revoke|person-reconsent|beacon|check|last-known|contact-set|contact-plan|status|drone-note|drone-command|safety|sources]  consent-based check-in, inactivity and last-known log with drone legal notes
+offgrid wifi-sensing [study-enable|study-disable|study-reconsent|study-list|study-show|calibrate|calibration-status|event-log|event-list|event-show|feedback|summary|claims-check|research-note|status|safety|sources]  Wi-Fi sensing research notebook with calibration and false-alarm honesty
+```
+
+Mesh-internet keeps local access keys only as salted PBKDF2 hashes, returns a
+new key once, needs peer consent, disables routes and quarantines bundles on
+block, and hides the Convoy channel key. Garden uses owner-entered days to
+maturity, refuses boiling water canning or electric multi-cookers for low-acid
+food, and requires tested recipes. Swarm maps a grid first, then plans one task
+at a time or coordinates consenting people with no duplicate tasks or cells; it
+controls no drone or robot and does no live tracking. Overwatch records
+consent-based beacons, inactivity windows and owner-entered last-known labels,
+sends no messages, and gives FAA drone legal notes while refusing drone
+commands in this MVP. Wi-Fi-sensing is a research notebook only: no radio or
+CSI access, owner-entered calibration, unverified events, false-alarm rate from
+owner feedback only, and strict refusal of medical or fall claims. See
+[docs/FIELD_TOOLS.md](docs/FIELD_TOOLS.md).
+
 ## Property and rig control
 
 The same team can read a property's sensors and gauges and, when you explicitly

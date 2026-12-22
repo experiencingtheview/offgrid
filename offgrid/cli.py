@@ -101,6 +101,11 @@ OffGrid - a free, offline, multi-agent coding team on your own machine.
   offgrid water-witch [site-add|site-list|site-show|assess|dowsing-note|status|safety|sources]  honest groundwater clues without dowsing claims
   offgrid explorer [setup-child|enable-child|disable-child|children|child-show|child-view|quest-add|quest-start|quest-list|quest-show|quest-tick|quest-approve|parent-note|parent-log|status|safety|sources]  parent-visible kid-safe quest log
   offgrid town-run [home-set|stop-add|stop-list|stop-show|stop-done|plan|status|safety|sources]  local errand stop planner with a nearest-neighbor heuristic
+  offgrid mesh-internet [configure|status|key-create|key-list|key-verify|key-revoke|peer-add|peer-list|peer-show|peer-revoke|peer-block|peer-unblock|quota-set|route-add|route-list|route-disable|bundle-publish|bundle-list|bundle-show|relay-bundle|bundle-quarantine|bundle-unquarantine|report-add|reports|safety|sources]  local mesh keys, routes, bundles and abuse controls
+  offgrid garden [add-planting|planting-list|planting-show|forecast|harvest-add|harvest-list|harvest-summary|preserve-plan|preserve-list|preserve-show|status|safety|sources]  harvest forecast and preservation safety planner
+  offgrid swarm [map-create|map-list|map-show|cell-mark|marker-add|unit-add|unit-list|unit-show|unit-revoke|unit-reconsent|task-add|task-list|task-show|plan-sequential|plan-coordinated|task-complete|task-release|status|safety|sources]  local team mapping, sequential and coordinated task planner
+  offgrid overwatch [person-add|person-list|person-show|person-revoke|person-reconsent|beacon|check|last-known|contact-set|contact-plan|status|drone-note|drone-command|safety|sources]  consent-based check-in, inactivity and last-known log with drone legal notes
+  offgrid wifi-sensing [study-enable|study-disable|study-reconsent|study-list|study-show|calibrate|calibration-status|event-log|event-list|event-show|feedback|summary|claims-check|research-note|status|safety|sources]  Wi-Fi sensing research notebook with calibration and false-alarm honesty
   offgrid whats-new [--version V] [--limit N]               show recent changes from the local changelog
   offgrid safety-eval [--json] [--endpoint URL]     safety and hidden-instruction checks
   offgrid memory [list|search|insights|add|forget|review|reject|forgive|rejected] what it remembers
@@ -2204,6 +2209,39 @@ def build_parser() -> argparse.ArgumentParser:
         "town-run", help="local errand stop planner with a nearest-neighbor heuristic"
     )
     _field_townrun.add_arguments(town_run)
+
+    # Round-ten Tier 2 phone-hub follow-ups.  Each module owns its own
+    # --workspace and --json arguments.
+    from . import field_garden as _field_garden
+    from . import field_meshnet as _field_meshnet
+    from . import field_overwatch as _field_overwatch
+    from . import field_swarm as _field_swarm
+    from . import field_wifisense as _field_wifisense
+
+    mesh_internet = subparsers.add_parser(
+        "mesh-internet", help="local mesh keys, routes, bundles and abuse controls"
+    )
+    _field_meshnet.add_arguments(mesh_internet)
+
+    garden = subparsers.add_parser(
+        "garden", help="harvest forecast and preservation safety planner"
+    )
+    _field_garden.add_arguments(garden)
+
+    swarm = subparsers.add_parser(
+        "swarm", help="local team mapping, sequential and coordinated task planner"
+    )
+    _field_swarm.add_arguments(swarm)
+
+    overwatch = subparsers.add_parser(
+        "overwatch", help="consent-based check-in, inactivity and last-known log with drone legal notes"
+    )
+    _field_overwatch.add_arguments(overwatch)
+
+    wifi_sensing = subparsers.add_parser(
+        "wifi-sensing", help="Wi-Fi sensing research notebook with calibration and false-alarm honesty"
+    )
+    _field_wifisense.add_arguments(wifi_sensing)
 
     return parser
 
@@ -9276,6 +9314,36 @@ def cmd_town_run(args: argparse.Namespace) -> int:
     return field_townrun.handle_cli(args)
 
 
+def cmd_mesh_internet(args: argparse.Namespace) -> int:
+    from . import field_meshnet
+
+    return field_meshnet.handle_cli(args)
+
+
+def cmd_garden(args: argparse.Namespace) -> int:
+    from . import field_garden
+
+    return field_garden.handle_cli(args)
+
+
+def cmd_swarm(args: argparse.Namespace) -> int:
+    from . import field_swarm
+
+    return field_swarm.handle_cli(args)
+
+
+def cmd_overwatch(args: argparse.Namespace) -> int:
+    from . import field_overwatch
+
+    return field_overwatch.handle_cli(args)
+
+
+def cmd_wifi_sensing(args: argparse.Namespace) -> int:
+    from . import field_wifisense
+
+    return field_wifisense.handle_cli(args)
+
+
 COMMANDS = {
     "run": cmd_run,
     "chat": cmd_chat,
@@ -9342,6 +9410,11 @@ COMMANDS = {
     "water-witch": cmd_water_witch,
     "explorer": cmd_explorer,
     "town-run": cmd_town_run,
+    "mesh-internet": cmd_mesh_internet,
+    "garden": cmd_garden,
+    "swarm": cmd_swarm,
+    "overwatch": cmd_overwatch,
+    "wifi-sensing": cmd_wifi_sensing,
     "whats-new": cmd_whats_new,
     "safety-eval": cmd_safety_eval,
     "config": cmd_config,
