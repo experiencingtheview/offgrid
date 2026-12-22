@@ -145,6 +145,14 @@ def _forget_windows_private(path: Path) -> None:
         _WINDOWS_HARDENED.discard(key)
 
 
+def _is_marked_windows_private(path: Path) -> bool:
+    key = _windows_path_key(path)
+    if key is None:
+        return False
+    with _WINDOWS_LOCK:
+        return key in _WINDOWS_HARDENED
+
+
 def tighten_windows_acl(path: Path, *, verify_first: bool = True) -> bool:
     """Give one existing private file or folder an owner-only Windows DACL.
 
@@ -176,21 +184,11 @@ def tighten_windows_acl(path: Path, *, verify_first: bool = True) -> bool:
         # Full control lets this account take ownership; without it another
         # owner could still change the DACL even when every ACE names us.
         _run_windows_tool([icacls, str(path), "/setowner", name])
-    # Python 3.15 creates ``mkdir(mode=0o700)`` folders with a protected DACL
-    # that still allows SYSTEM, Administrators and Owner Rights.  A plain
-    # /inheritance:r does not remove those explicit ACEs, so reset to the
-    # parent ACL first and then keep only this account.
-    reset = _run_windows_tool([icacls, str(path), "/reset"])
-    if reset is None or reset.returncode != 0:
-        return False
-    if stat.S_ISDIR(info.st_mode):
-        grant_spec = f"{name}:(OI)(CI)F"
-    else:
-        grant_spec = f"{name}:F"
-    grant = _run_windows_tool(
-        [icacls, str(path), "/inheritance:r", "/grant:r", grant_spec]
-    )
-    if grant is None or grant.returncode != 0:
+    # icacls /inheritance:r only removes inherited ACEs.  On runner images
+    # where the parent drive has no auto-inherited flag, other accounts can
+    # be explicit ACEs that /grant:r leaves behind.  Set the exact DACL
+    # instead so only this account is allowed.
+    if not _set_windows_owner_only_dacl(path, sid, stat.S_ISDIR(info.st_mode)):
         return False
     if windows_acl_owner_only(path) is not True:
         return False
@@ -232,8 +230,13 @@ def _ensure_windows_state_dir(path: Path, state_root: Path) -> Path:
     # mode-based DACL from mkdir(mode=0o700).
     state_root.mkdir(parents=True, exist_ok=True)
     root_ok = False
+    root_changed = False
     if state_root.is_dir():
+        root_before = windows_acl_owner_only(state_root) is True
+        root_marked = _is_marked_windows_private(state_root)
         root_ok = _harden_windows_state_dir(state_root, verify_first=root_existed)
+        root_changed = root_ok and not root_before and not root_marked
+    path_changed = False
     if path != state_root:
         path.mkdir(parents=True, exist_ok=True)
         for item in reversed(chain):
@@ -241,10 +244,18 @@ def _ensure_windows_state_dir(path: Path, state_root: Path) -> Path:
                 continue
             if item in pre_existing:
                 if item.is_dir():
-                    _harden_windows_state_dir(item, verify_first=True)
+                    before = windows_acl_owner_only(item) is True
+                    marked = _is_marked_windows_private(item)
+                    ok = _harden_windows_state_dir(item, verify_first=True)
+                    if ok and not before and not marked:
+                        path_changed = True
             elif root_ok and item.is_dir():
                 # A new folder under the protected root inherits its ACL.
                 _mark_windows_private(item)
+    if root_changed:
+        _harden_windows_descendants(state_root)
+    elif path_changed:
+        _harden_windows_descendants(path)
     return path
 
 
@@ -294,6 +305,59 @@ def _read_windows_sddl(path: Path) -> Optional[str]:
             temporary.unlink()
         except OSError:
             pass
+
+
+def _set_windows_owner_only_dacl(path: Path, sid: str, directory: bool) -> bool:
+    """Set one exact protected DACL that allows only *sid*."""
+    if os.name != "nt":
+        return False
+    libraries = _windows_security_libraries()
+    if libraries is None:
+        return False
+    ctypes, wintypes, advapi32, kernel32 = libraries
+    ace = f"(A;OICI;FA;;;{sid})" if directory else f"(A;;FA;;;{sid})"
+    sddl = "D:P" + ace
+    descriptor = ctypes.c_void_p()
+    if not advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        sddl, 1, ctypes.byref(descriptor), None
+    ):
+        return False
+    try:
+        if not descriptor.value:
+            return False
+        present = wintypes.BOOL()
+        dacl = ctypes.c_void_p()
+        defaulted = wintypes.BOOL()
+        if not advapi32.GetSecurityDescriptorDacl(
+            descriptor, ctypes.byref(present), ctypes.byref(dacl), ctypes.byref(defaulted)
+        ):
+            return False
+        if not present.value:
+            return False
+        result = advapi32.SetNamedSecurityInfoW(
+            str(path), 1, 0x00000004 | 0x80000000, None, None, dacl, None
+        )
+        return result == 0
+    finally:
+        if descriptor.value:
+            kernel32.LocalFree(descriptor)
+
+
+def _harden_windows_descendants(root: Path) -> None:
+    """Fix existing state children whose explicit ACEs survived a parent fix."""
+    if os.name != "nt" or _is_windows_link(root) or not root.is_dir():
+        return
+    for directory, dirnames, filenames in os.walk(root, topdown=True, followlinks=False):
+        current = Path(directory)
+        dirnames[:] = [
+            name for name in dirnames if not _is_windows_link(current / name)
+        ]
+        for name in list(dirnames) + list(filenames):
+            candidate = current / name
+            if _is_windows_link(candidate):
+                continue
+            if windows_acl_owner_only(candidate) is not True:
+                tighten_windows_acl(candidate, verify_first=True)
 
 
 def _sddl_owner_only(sddl: str, sid: str) -> Optional[bool]:
@@ -640,7 +704,9 @@ def restore_windows_acl(path: Path, snapshot: Mapping[str, Any]) -> bool:
                 )
         if result != 0:
             return False
-        _forget_windows_private(path)
+        # Keep the restored ACL until an explicit tighten action, so routine
+        # state writes after undo do not immediately override the restore.
+        _mark_windows_private(path)
         return True
     finally:
         if descriptor.value:
@@ -706,6 +772,11 @@ def harden_file(path: Path, mode: int = 0o600) -> None:
     On Windows, private files inherit the protected ACL of their ``.offgrid``
     state directory, so no per-file chmod is needed here.
     """
+    if os.name == "nt":
+        path = Path(path)
+        if _state_root(path) is not None:
+            tighten_windows_acl(path)
+        return
     if os.name != "posix":
         return
     try:
