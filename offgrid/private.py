@@ -3,7 +3,7 @@
 Session logs, memory, security history and connection baselines live under
 ``.offgrid``. On POSIX systems the directory is made ``0700`` and files are
 created or hardened to ``0600``. On Windows, state directories under
-``.offgrid`` get an owner-only DACL through ``icacls`` where available, and
+``.offgrid`` get an owner-only DACL rebuilt with the Windows security API, and
 child files inherit it. The same owner-only rule can be applied to an existing
 private file or folder, and the previous owner and DACL can be saved and
 restored for a reversible security action. The chmod calls are best-effort on
@@ -168,34 +168,82 @@ def tighten_windows_acl(path: Path, *, verify_first: bool = True) -> bool:
         _mark_windows_private(path)
         return True
     name, sid = _windows_identity()
-    if not name:
+    if not name or not sid:
         return False
-    icacls = _windows_tool("icacls.exe")
-    owner_sid = _windows_owner_sid(path)
-    if sid and owner_sid and owner_sid.strip().upper() != sid.strip().upper():
-        # Full control lets this account take ownership; without it another
-        # owner could still change the DACL even when every ACE names us.
-        _run_windows_tool([icacls, str(path), "/setowner", name])
-    # Python 3.15 creates ``mkdir(mode=0o700)`` folders with a protected DACL
-    # that still allows SYSTEM, Administrators and Owner Rights.  A plain
-    # /inheritance:r does not remove those explicit ACEs, so reset to the
-    # parent ACL first and then keep only this account.
-    reset = _run_windows_tool([icacls, str(path), "/reset"])
-    if reset is None or reset.returncode != 0:
-        return False
-    if stat.S_ISDIR(info.st_mode):
-        grant_spec = f"{name}:(OI)(CI)F"
-    else:
-        grant_spec = f"{name}:F"
-    grant = _run_windows_tool(
-        [icacls, str(path), "/inheritance:r", "/grant:r", grant_spec]
-    )
-    if grant is None or grant.returncode != 0:
+    # Do not rely on icacls /reset or /inheritance:r here.  Some Windows images
+    # (including GitHub-hosted runners) copy a parent DACL as explicit ACEs
+    # without the inherited flag, so /reset can copy them back as explicit
+    # entries and /inheritance:r then leaves them in place.  Rebuild a
+    # protected DACL that contains only this account instead.
+    if not _set_windows_owner_only_acl(path, sid, stat.S_ISDIR(info.st_mode)):
         return False
     if windows_acl_owner_only(path) is not True:
         return False
     _mark_windows_private(path)
     return True
+
+
+def _windows_owner_only_sddl(sid: str, is_directory: bool) -> str:
+    """Return the protected owner-only SDDL for *sid*."""
+    if is_directory:
+        return f"O:{sid}D:P(A;OICI;FA;;;{sid})"
+    return f"O:{sid}D:P(A;;FA;;;{sid})"
+
+
+def _set_windows_owner_only_acl(path: Path, sid: str, is_directory: bool) -> bool:
+    """Replace the owner and DACL with one protected ACE for *sid*."""
+    if os.name != "nt":
+        return False
+    libraries = _windows_security_libraries()
+    if libraries is None:
+        return False
+    ctypes, wintypes, advapi32, kernel32 = libraries
+    sddl = _windows_owner_only_sddl(sid, is_directory)
+    descriptor = ctypes.c_void_p()
+    if not advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        sddl, 1, ctypes.byref(descriptor), None
+    ):
+        return False
+    try:
+        if not descriptor.value:
+            return False
+        owner = ctypes.c_void_p()
+        owner_defaulted = wintypes.BOOL()
+        if not advapi32.GetSecurityDescriptorOwner(
+            descriptor, ctypes.byref(owner), ctypes.byref(owner_defaulted)
+        ) or not owner.value:
+            return False
+        present = wintypes.BOOL()
+        dacl = ctypes.c_void_p()
+        dacl_defaulted = wintypes.BOOL()
+        if not advapi32.GetSecurityDescriptorDacl(
+            descriptor,
+            ctypes.byref(present),
+            ctypes.byref(dacl),
+            ctypes.byref(dacl_defaulted),
+        ) or not present.value or not dacl.value:
+            return False
+        protection = 0x80000000
+        flags = 0x00000001 | 0x00000004 | protection
+        result = advapi32.SetNamedSecurityInfoW(
+            str(path), 1, flags, owner, None, dacl, None
+        )
+        if result != 0:
+            # A previous owner may be another account.  If this account already
+            # owns the path, setting the DACL alone avoids needing restore
+            # privileges while still removing every extra ACE.
+            current_owner = _windows_owner_sid(path)
+            if (
+                current_owner
+                and current_owner.strip().upper() == sid.strip().upper()
+            ):
+                result = advapi32.SetNamedSecurityInfoW(
+                    str(path), 1, 0x00000004 | protection, None, None, dacl, None
+                )
+        return result == 0
+    finally:
+        if descriptor.value:
+            kernel32.LocalFree(descriptor)
 
 
 def _harden_windows_state_dir(path: Path, *, verify_first: bool = False) -> bool:
