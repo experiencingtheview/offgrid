@@ -100,6 +100,16 @@ OffGrid - a free, offline, multi-agent coding team on your own machine.
   offgrid memory-lane add-place|add-story|list|show|export|status  private local places and stories
   offgrid solar-array-builder new|add-panel|build|list|show  mismatched panel grouping with cold Voc checks
   offgrid offgrid-census status|enable|revoke|submit|report|export  anonymous opt-in local-only coarse census
+  offgrid elder-fall-watch configure|revoke|check-in|event|resolve|watch|status|history  privacy-first fall watch, no private-space cameras
+  offgrid microgrid-fairness new|add-member|record|statement|status|list  shared solar metering and fair allocation
+  offgrid annual-audit start|done|status|history  annual backups, batteries, sensors, skills, and legacy checks
+  offgrid dust-storm configure|record|watch|status|history  local dust-storm trend warning from your readings
+  offgrid seed-vault add-lot|test|withdraw|list|status  local seed lots, viability tests, and safe sharing checks
+  offgrid rainwater-quality assess|history|status  local roof rainwater test screen, never certifies drinking water
+  offgrid workshop-air assess|history|status  workshop dust and fume ventilation and PPE screen
+  offgrid fishing-foraging check-rules|log|list|status  local harvest log with local-rules awareness
+  offgrid vehicle-escape plan|history|status  safe winch and jacking recovery steps
+  offgrid story-lesson draft|review|list|show|export|status  story lesson drafts with a named safety review
   offgrid models [list|names|add|remove|rename]      list or name local models
   offgrid agents                                    show the team roster
   offgrid devices [list|read|set|diagnose]            sensors, gauges, lights and relays
@@ -2206,11 +2216,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     from . import round6_cli
     from . import round10_cli
+    from . import round12_cli
     from . import round14_cli
     from . import round15_cli
 
     round6_cli.add_parsers(subparsers, add_common)
     round10_cli.add_parsers(subparsers, add_common)
+    round12_cli.add_parsers(subparsers, add_common)
     round14_cli.add_parsers(subparsers, add_common)
     round15_cli.add_parsers(subparsers, add_common)
     return parser
@@ -9930,11 +9942,13 @@ COMMANDS = {
 
 from . import round6_cli as _round6_cli
 from . import round10_cli as _round10_cli
+from . import round12_cli as _round12_cli
 from . import round14_cli as _round14_cli
 from . import round15_cli as _round15_cli
 
 COMMANDS.update(_round6_cli.HANDLERS)
 COMMANDS.update(_round10_cli.HANDLERS)
+COMMANDS.update(_round12_cli.HANDLERS)
 COMMANDS.update(_round14_cli.HANDLERS)
 COMMANDS.update(_round15_cli.HANDLERS)
 

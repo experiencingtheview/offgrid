@@ -747,7 +747,46 @@ python3 -m offgrid rig-watcher status
   round ten is built as new modules that reuse existing safety, alert,
   evacuation, and voice modules.
 
-See [docs/ROUND_TEN.md](docs/ROUND_TEN.md),
+### Round twelve follow-ups
+
+- `elder-fall-watch` is Elder Fall Watch: privacy-first check-ins and fall
+  events with explicit consent, non-camera sensors only, refused cameras and
+  microphones everywhere (especially private spaces), one local alert per
+  missed check-in, and safe fall response steps. A missed check-in is unknown,
+  never fine.
+- `microgrid-fairness` is Microgrid Fairness Engine: local shared solar
+  metering and fair allocation by equal, shares, metered use, or contribution,
+  capped at each member's own use and shared fairly when unused. No payments,
+  no hardware control, not legal or utility advice.
+- `annual-audit` is Annual System Audit: a yearly local checklist for backups,
+  batteries, sensors, skills, and legacy with progress, a 365-day due date,
+  and an overdue flag. OffGrid tests no hardware and deletes nothing.
+- `dust-storm` is Dust Storm Guardian: local visibility, wind, and PM2.5
+  readings with custom limits, stale readings over 180 minutes marked unknown,
+  one local alert per reading and level, home and NWS vehicle steps. It is not
+  an official dust storm warning.
+- `seed-vault` is Community Seed Vault: local seed lots, germination tests,
+  low-viability and retest flags, treated seed never shared, and shared
+  withdrawals gated by a current https local-rules check.
+- `rainwater-quality` is Roof Rainwater Quality Tester: a local screen of lab
+  results and roof details with clear verdicts. It never certifies drinking
+  water, gives no treatment doses, and asks for local health department advice.
+- `workshop-air` is Workshop Dust & Fume Guard: local ventilation and PPE
+  screens that refuse mixing cleaners and enclosed fume work, put local exhaust
+  first, and reject dust masks for fumes. It does not measure air.
+- `fishing-foraging` is Fishing & Foraging Log: local harvest notes that need
+  a current dated https local-rules check per place, refuse kept foraging
+  without a confident ID, and remind you about advisories.
+- `vehicle-escape` is Vehicle Escape & Recovery Coach: safe jacking and winch
+  steps behind a safety gate, never under a jack-only vehicle, rated points
+  only, dampener and clear zone for winching, and an emergency get-out for
+  moving water.
+- `story-lesson` is Story-to-Lesson Converter: local lesson drafts built only
+  from the story's own sentences with hazard words matched to safety cards,
+  blocked from export until a named reviewer confirms the safety review.
+
+See [docs/ROUND_TWELVE.md](docs/ROUND_TWELVE.md),
+[docs/ROUND_TEN.md](docs/ROUND_TEN.md),
 [docs/ROUND_FIFTEEN.md](docs/ROUND_FIFTEEN.md),
 [docs/ROUND_FOURTEEN.md](docs/ROUND_FOURTEEN.md), [docs/ROUND_SIX.md](docs/ROUND_SIX.md), [docs/ROUND_THREE.md](docs/ROUND_THREE.md), [docs/DATA_SAFETY.md](docs/DATA_SAFETY.md),
 [docs/POWER_PLANNER.md](docs/POWER_PLANNER.md),
