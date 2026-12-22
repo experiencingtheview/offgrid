@@ -9,6 +9,7 @@ from unittest import mock
 from offgrid.memory import MemoryStore
 from offgrid.private import (
     _sddl_from_save_text,
+    _sddl_owner_only,
     _windows_owner_only_sddl,
     _windows_identity,
     _windows_owner_sid,
@@ -55,6 +56,11 @@ class WindowsSaveTextTests(unittest.TestCase):
             "D:NO_ACCESS_CONTROL",
         )
         self.assertIsNone(_sddl_from_save_text("C:\\state\r\n"))
+
+    def test_local_administrator_alias_matches_current_account_sid(self):
+        sddl = "D:P(A;OICI;FA;;;LA)"
+        self.assertIs(_sddl_owner_only(sddl, "S-1-5-21-1-2-3-500"), True)
+        self.assertIs(_sddl_owner_only(sddl, "S-1-5-21-1-2-3-1001"), False)
 
 
 class WindowsOwnerOnlySddlTests(unittest.TestCase):

@@ -344,6 +344,17 @@ def _read_windows_sddl(path: Path) -> Optional[str]:
             pass
 
 
+def _sddl_trustee_is_account(trustee: str, sid: str) -> bool:
+    """Return True when an SDDL trustee names the account *sid*."""
+    trust = trustee.strip().upper()
+    target = sid.strip().upper()
+    if trust == target:
+        return True
+    # icacls /save renders the local Administrator account SID (RID 500) with
+    # the SDDL alias "LA" instead of the full SID string.
+    return trust == "LA" and target.endswith("-500")
+
+
 def _sddl_owner_only(sddl: str, sid: str) -> Optional[bool]:
     if not sddl.startswith("D:"):
         return None
@@ -366,7 +377,7 @@ def _sddl_owner_only(sddl: str, sid: str) -> Optional[bool]:
         if ace_type not in ("A", "OA", "D", "OD"):
             return None
         trustee = fields[5].strip().upper()
-        if trustee != target:
+        if not _sddl_trustee_is_account(trustee, target):
             return False
         if ace_type in ("A", "OA"):
             allowed = True
