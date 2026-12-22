@@ -247,7 +247,7 @@ def _set_windows_owner_only_acl(path: Path, sid: str, is_directory: bool) -> boo
 
 
 def _harden_windows_state_dir(path: Path, *, verify_first: bool = False) -> bool:
-    """Best-effort owner-only DACL for one Windows state directory."""
+    """Best-effort owner-only DACL for one Windows state folder or file."""
     if os.name != "nt":
         return False
     path = Path(path)
@@ -260,6 +260,36 @@ def _harden_windows_state_dir(path: Path, *, verify_first: bool = False) -> bool
         if key in _WINDOWS_HARDENED:
             return True
     return tighten_windows_acl(path, verify_first=verify_first)
+
+
+def _windows_is_hardened(path: Path) -> bool:
+    key = _windows_path_key(path)
+    if key is None:
+        return False
+    with _WINDOWS_LOCK:
+        return key in _WINDOWS_HARDENED
+
+
+def _harden_windows_tree(directory: Path) -> None:
+    """Tighten every existing entry below a previously loose state folder."""
+    if _is_windows_link(directory):
+        return
+    try:
+        children = list(directory.iterdir())
+    except OSError:
+        return
+    for child in children:
+        if _is_windows_link(child):
+            continue
+        try:
+            info = child.lstat()
+        except OSError:
+            continue
+        if stat.S_ISDIR(info.st_mode):
+            _harden_windows_state_dir(child, verify_first=True)
+            _harden_windows_tree(child)
+        elif stat.S_ISREG(info.st_mode):
+            _harden_windows_state_dir(child, verify_first=True)
 
 
 def _ensure_windows_state_dir(path: Path, state_root: Path) -> Path:
@@ -275,13 +305,17 @@ def _ensure_windows_state_dir(path: Path, state_root: Path) -> Path:
     except OSError:
         pre_existing = set()
     root_existed = state_root in pre_existing
-    # Create the state root first and protect it, so new child directories
-    # inherit the owner-only ACL instead of getting a protected, permissive
-    # mode-based DACL from mkdir(mode=0o700).
+    root_was_hardened = _windows_is_hardened(state_root)
+    # Create the state root first and protect it before any child exists, so
+    # new children start from the protected owner-only parent.
     state_root.mkdir(parents=True, exist_ok=True)
     root_ok = False
     if state_root.is_dir():
         root_ok = _harden_windows_state_dir(state_root, verify_first=root_existed)
+        if root_ok and root_existed and not root_was_hardened:
+            # A folder that was loose before may already hold private files
+            # with explicit or inherited grants.  Tighten them too.
+            _harden_windows_tree(state_root)
     if path != state_root:
         path.mkdir(parents=True, exist_ok=True)
         for item in reversed(chain):
@@ -289,10 +323,17 @@ def _ensure_windows_state_dir(path: Path, state_root: Path) -> Path:
                 continue
             if item in pre_existing:
                 if item.is_dir():
-                    _harden_windows_state_dir(item, verify_first=True)
-            elif root_ok and item.is_dir():
-                # A new folder under the protected root inherits its ACL.
-                _mark_windows_private(item)
+                    was_hardened = _windows_is_hardened(item)
+                    if (
+                        _harden_windows_state_dir(item, verify_first=True)
+                        and not was_hardened
+                    ):
+                        _harden_windows_tree(item)
+            elif item.is_dir():
+                # Set the owner and ACL on every new folder explicitly.  Do
+                # not depend on inheritance alone: the default owner of a new
+                # object can be an administrator group on elevated accounts.
+                _harden_windows_state_dir(item, verify_first=False)
     return path
 
 
@@ -762,9 +803,18 @@ def ensure_private_dir(path: Path) -> Path:
 def harden_file(path: Path, mode: int = 0o600) -> None:
     """Make an existing file owner-only on POSIX; ignore unsupported systems.
 
-    On Windows, private files inherit the protected ACL of their ``.offgrid``
-    state directory, so no per-file chmod is needed here.
+    On Windows, private files under ``.offgrid`` get an explicit owner-only
+    owner and DACL instead of relying on inheritance alone.
     """
+    if os.name == "nt":
+        path = Path(path)
+        if _state_root(path) is not None:
+            try:
+                if path.exists() and not _is_windows_link(path):
+                    _harden_windows_state_dir(path, verify_first=False)
+            except OSError:
+                pass
+        return
     if os.name != "posix":
         return
     try:
