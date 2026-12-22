@@ -785,7 +785,32 @@ python3 -m offgrid rig-watcher status
   from the story's own sentences with hazard words matched to safety cards,
   blocked from export until a named reviewer confirms the safety review.
 
-See [docs/ROUND_TWELVE.md](docs/ROUND_TWELVE.md),
+### Wow Tier 2, part 1
+
+- `user-clone` is Clone of the User: any person can be set up locally with
+  explicit consent. Every answer is labeled as an AI clone, quotes only that
+  person's own saved recordings, and shows a `[rec-N]` citation for each quote.
+  If nothing matches, it says so and invents nothing. Revoking stops new
+  recordings and answers but keeps saved records.
+- `predict-breakdown` is Predict the Breakdown: a plain rule-based risk score
+  from your equipment age, service interval, repairs, recent symptoms, and
+  runtime records, with `LOW`, `MEDIUM`, and `HIGH` levels and safe next steps.
+  It reads no sensors and is not a certified prediction.
+- `drone-delivery` is Drone Delivery: pad-to-pad first, staged, and gated on a
+  current https rules check. Stage one is an empty visual-line-of-sight
+  flight; a package flight needs a passed stage one. Overflight of people,
+  beyond-visual-line-of-sight flight, and night without lights are refused. It
+  plans only and does not fly or request airspace authorization.
+- `camp-pack` is Camp Packs Itself: a local packing sequencer, verification,
+  and interlocks. It gives the next item, refuses an item until its
+  prerequisites are packed, and reports `READY TO LEAVE` only when all checks
+  pass. It packs nothing and controls no hardware.
+- `rig-spotter` is Rig Spotter: guidance-first spotting steps and a low
+  clearance check. Without a spotter it says to get out and look or wait. It
+  makes no autonomous driving claim and controls no vehicle.
+
+See [docs/WOW_TIER_TWO.md](docs/WOW_TIER_TWO.md),
+[docs/ROUND_TWELVE.md](docs/ROUND_TWELVE.md),
 [docs/ROUND_TEN.md](docs/ROUND_TEN.md),
 [docs/ROUND_FIFTEEN.md](docs/ROUND_FIFTEEN.md),
 [docs/ROUND_FOURTEEN.md](docs/ROUND_FOURTEEN.md), [docs/ROUND_SIX.md](docs/ROUND_SIX.md), [docs/ROUND_THREE.md](docs/ROUND_THREE.md), [docs/DATA_SAFETY.md](docs/DATA_SAFETY.md),

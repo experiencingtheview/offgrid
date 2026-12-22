@@ -847,6 +847,69 @@ SAFETY_CARDS: Dict[str, Dict[str, Any]] = {
             {"authority": "U.S. Cybersecurity and Infrastructure Security Agency", "title": "4 Things You Can Do To Keep Yourself Cyber Safe", "url": "https://www.cisa.gov/news-events/news/4-things-you-can-do-keep-yourself-cyber-safe", "checked_on": CHECKED_ON},
         ],
     },
+    "user_clone": {
+        "id": "user_clone",
+        "title": "AI clone of a person, consent, and recordings",
+        "why": "A clone can put words in a person's mouth, expose private recordings, or be used to trick family and friends. Voice or video clones also drive real scams, and recordings may need permission from everyone in them.",
+        "recognize": [
+            "A clone is set up without the person's clear, recorded consent",
+            "An answer has no citation to the person's own recordings, or mixes in another person's words",
+            "The clone is not clearly labeled as an AI clone, or someone asks it for money, codes, or private details",
+        ],
+        "safe_procedure": [
+            "Ask the person first and record their explicit consent. Any person can revoke at any time, and revoking stops new answers and recordings.",
+            "Answer only from that person's saved recordings, quote their exact words, and show a citation for each quote. If nothing matches, say so and do not invent an answer.",
+            "Always label every answer as an AI clone, not the real person. Keep recordings local and private, and never upload or share them.",
+            "Do not use a clone for money, passwords, consent, medical, legal, or emergency decisions. Call the real person to confirm anything important.",
+        ],
+        "stop_line": "STOP AND GET HELP: if a clone is used to ask for money, codes, or personal details, hang up or close the app and call the real person on a number you already know. Never set up a clone without the person's consent. This is not legal advice; check current local recording and privacy rules.",
+        "sources": [
+            {"authority": "U.S. National Institute of Standards and Technology", "title": "AI Risk Management Framework", "url": "https://www.nist.gov/itl/ai-risk-management-framework", "checked_on": CHECKED_ON},
+            {"authority": "U.S. Federal Trade Commission", "title": "Scammers use AI voice cloning: hear a sound like a family friend asking for money", "url": "https://consumer.ftc.gov/articles/scammers-use-ai-voice-cloning-hear-sounds-family-friend-ask-money", "checked_on": CHECKED_ON},
+        ],
+    },
+    "drone_delivery": {
+        "id": "drone_delivery",
+        "title": "Small drone delivery and airspace rules",
+        "why": "A dropped or drifting drone can cut people, hit vehicles or power lines, and start fires. Flying over people, beyond visual line of sight, in controlled airspace without authorization, or at night without lights can break FAA rules and local privacy rules.",
+        "recognize": [
+            "The route flies over people, a road, or a crowd, or you cannot see the drone at all times",
+            "Controlled airspace or a temporary flight restriction is nearby, or the rules check is stale",
+            "Wind is strong, the package is too heavy or loose, or the battery cannot cover the round trip with reserve",
+        ],
+        "safe_procedure": [
+            "Start with an empty pad-to-pad flight within visual line of sight. Record the real result, and fly a package only after stage one passes.",
+            "Check current FAA Part 107 or local drone rules and airspace before every flight. Get FAA authorization for controlled airspace yourself; OffGrid does not request it.",
+            "Keep people and animals clear of both pads and the route. Never fly over people or drop a package where people may walk.",
+            "Check props, battery, payload latch, and wind limits before takeoff. Keep the drone in sight, and land at once if people or aircraft come near.",
+        ],
+        "stop_line": "STOP AND GET HELP: do not fly over people, near emergency response, or beyond visual line of sight. If the drone drifts toward people, roads, or power lines, climb or hold clear if you can and land in a safe open place. This is not legal advice or a flight clearance; follow FAA Part 107 and local rules.",
+        "sources": [
+            {"authority": "U.S. Federal Aviation Administration", "title": "Small Unmanned Aircraft Rule (Part 107)", "url": "https://www.faa.gov/uas/commercial_operators/part_107", "checked_on": CHECKED_ON},
+            {"authority": "U.S. Federal Aviation Administration", "title": "Commercial Operators", "url": "https://www.faa.gov/uas/commercial_operators", "checked_on": CHECKED_ON},
+        ],
+    },
+    "rig_spotter": {
+        "id": "rig_spotter",
+        "title": "Spotter guidance, backing, and low clearances",
+        "why": "A large rig has blind spots and wide tail swing. Many backover deaths happen to people standing directly behind a vehicle, and awnings, antennas, and roof gear hit low branches, wires, or canopies.",
+        "recognize": [
+            "The driver cannot see the spotter, or nobody is spotting",
+            "A low branch, wire, canopy, or bridge has less clearance than the rig height plus one foot",
+            "The rig is turning near a curb, post, wall, or people on foot",
+        ],
+        "safe_procedure": [
+            "Use a spotter outside the vehicle. Agree on STOP, SLOW, and GO signals before the driver moves, and stop at once on STOP or if the spotter is not visible.",
+            "The spotter stays out of the path of travel and never stands directly behind or in front of the vehicle.",
+            "The driver stays responsible. Driver-assist cameras and sensors do not replace looking and a spotter, and OffGrid never drives the vehicle.",
+            "Walk the route first and check clearance against your measured rig height. Do not enter if the margin is under one foot.",
+        ],
+        "stop_line": "STOP AND GET HELP: stop at once if you lose sight of the spotter, hear STOP, or hear or feel contact. For a low clearance, do not enter; use another route or ask the site staff. This guidance replaces no driver training and makes no autonomous driving claim.",
+        "sources": [
+            {"authority": "U.S. National Highway Traffic Safety Administration", "title": "Driver Assistance Technologies", "url": "https://www.nhtsa.gov/equipment/driver-assistance-technologies", "checked_on": CHECKED_ON},
+            {"authority": "U.S. National Highway Traffic Safety Administration", "title": "Automated Vehicles Safety", "url": "https://www.nhtsa.gov/technology-innovation/automated-vehicles-safety", "checked_on": CHECKED_ON},
+        ],
+    },
 }
 
 CARD_ALIASES = {
@@ -901,6 +964,14 @@ CARD_ALIASES = {
     "forage": "foraging",
     "audit": "annual_audit",
     "yearly": "annual_audit",
+    "clone": "user_clone",
+    "user_clone": "user_clone",
+    "ai_clone": "user_clone",
+    "drone": "drone_delivery",
+    "drone_delivery": "drone_delivery",
+    "spotter": "rig_spotter",
+    "rig_spotter": "rig_spotter",
+    "backing": "rig_spotter",
 }
 
 
