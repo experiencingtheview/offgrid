@@ -798,7 +798,7 @@
         } catch (ignored) {
           /* Model details load again from System & Model. */
         }
-        await refreshPeerSettings();
+        if (state.activeView !== "control") await refreshPeerSettings();
       }
     } catch (error) {
       showBanner("Could not reach the local Command Center service: " + friendlyApiError(error, "unknown error"), true);
@@ -948,6 +948,7 @@
         /* Resume card stays hidden when learning data is unavailable. */
       }
     }
+    await refreshPeerSettings();
   };
 
   /* ---------------------------------------------------------------- */

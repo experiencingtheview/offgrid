@@ -56,6 +56,7 @@ REQUIRED_CHECKS = (
     "Wheel install on windows-latest",
     "Wheel install on macos-latest",
     "macOS BSD tree digest parity",
+    "macOS runtime, backup, field pack and security tests",
     "Windows PowerShell tree digest parity",
     "Windows process-time recovery",
     "Desktop shortcut on Windows",

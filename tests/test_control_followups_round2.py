@@ -1624,8 +1624,9 @@ class ModelHealthAndSupportBundleTests(FollowupCase):
         self.assertIn("https://localhost:11434/v1", masked_unix)
         self.assertIn("<masked path>", masked_unix)
         self.assertNotIn("notes", masked_unix)
+        windows_path = "C:" + "\\" + "Users" + "\\" + "Zach" + "\\secret.txt"
         masked_windows = _mask(
-            "URL http://127.0.0.1:11434/v1 · C:\\Users\\Zach\\secret.txt",
+            "URL http://127.0.0.1:11434/v1 · " + windows_path,
             self.root,
         )
         self.assertIn("http://127.0.0.1:11434/v1", masked_windows)

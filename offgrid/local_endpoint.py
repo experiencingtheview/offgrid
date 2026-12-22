@@ -395,6 +395,16 @@ class LoopbackEndpointProvider:
             raise ProviderError(str(exc)) from None
 
 
+def _listed_model_name(raw: Any) -> str:
+    """Return a bounded safe model name from an endpoint listing, or empty."""
+    if not isinstance(raw, str):
+        return ""
+    try:
+        return validate_loopback_model(raw)
+    except LocalEndpointError:
+        return ""
+
+
 def _model_is_listed(models: Sequence[str], model: str) -> bool:
     if model in models:
         return True
@@ -520,13 +530,16 @@ def check_loopback_endpoint(
         if not isinstance(raw_entries, list):
             raise ProviderError("the loopback endpoint did not return a model list")
         models: List[str] = []
+        seen_models = set()
         for item in raw_entries:
             if isinstance(item, dict):
                 name = item.get("id") or item.get("name") or item.get("model")
             else:
                 name = item
-            if isinstance(name, str) and name.strip() and name.strip() not in models:
-                models.append(name.strip())
+            cleaned = _listed_model_name(name)
+            if cleaned and cleaned not in seen_models:
+                seen_models.add(cleaned)
+                models.append(cleaned)
     except ProviderError as exc:
         result["error"] = str(exc)
         result["message"] = "The loopback endpoint could not be checked."
