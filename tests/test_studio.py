@@ -1,3 +1,4 @@
+import errno
 import gzip
 import hashlib
 import http.client
@@ -763,6 +764,67 @@ class StudioTrainingRunnerTests(unittest.TestCase):
         second = self.runner.training_run()
         self.assertEqual(second["last"]["pruned_reports"], 1)
         self.assertIn("Removed 1 old report", second["message"])
+
+    def test_training_run_does_not_collide_with_its_own_flock_on_macos(self):
+        from offgrid import training as training_module
+
+        self.runner.training_setup(
+            {
+                "software_paths": ["."],
+                "hardware": False,
+                "run_tests": False,
+                "model_summary": False,
+            }
+        )
+        fake = types.SimpleNamespace(
+            LOCK_EX=2,
+            LOCK_NB=4,
+            LOCK_UN=8,
+            flock=mock.Mock(),
+            lockf=mock.Mock(side_effect=OSError(errno.EAGAIN, "lock busy")),
+        )
+        with mock.patch.object(
+            training_module, "_lock_families_shared", return_value=True
+        ), mock.patch.object(training_module, "_fcntl", fake):
+            result = self.runner.training_run()
+        self.assertTrue(result["last"]["healthy"], result["last"])
+        flock_ops = [call.args[1] for call in fake.flock.call_args_list]
+        self.assertIn(fake.LOCK_EX | fake.LOCK_NB, flock_ops)
+        self.assertIn(fake.LOCK_UN, flock_ops)
+        fake.lockf.assert_not_called()
+
+    def test_training_lock_is_isolated_per_workspace(self):
+        from offgrid.training import TrainingLock, training_paths
+
+        setup = {
+            "software_paths": ["."],
+            "hardware": False,
+            "run_tests": False,
+            "model_summary": False,
+        }
+        self.runner.training_setup(setup)
+        with tempfile.TemporaryDirectory() as other_tmp:
+            other_root = Path(other_tmp)
+            (other_root / "app.py").write_text("value = 2\n", encoding="utf-8")
+            other_config = Config(
+                workspace=str(other_root),
+                memory=True,
+                color=False,
+                verbose=0,
+                command_policy="deny",
+            )
+            other_runner = StudioRunner(other_config, Workspace(str(other_root)))
+            other_runner.training_setup(setup)
+            first_lock = training_paths(self.root, self.config).lock
+            second_lock = training_paths(other_root, other_config).lock
+            self.assertNotEqual(first_lock, second_lock)
+            holder = TrainingLock(first_lock)
+            holder.acquire("first test workspace")
+            try:
+                result = other_runner.training_run()
+            finally:
+                holder.release()
+            self.assertTrue(result["last"]["healthy"], result["last"])
 
     def test_setup_rejects_non_boolean_values_and_escaping_paths(self):
         with self.assertRaises(StudioError):
