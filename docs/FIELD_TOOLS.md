@@ -1585,6 +1585,101 @@ offgrid wifi-sensing claims-check --text "fall monitor"
   services and check on the person; do not wait for Wi-Fi data. Sources: NIST,
   FCC, CDC, MedlinePlus, Ready.gov.
 
+## Round-eleven Tier 2 continuations
+
+These post-MVP follow-ups extend the five round-ten tools. They stay local and
+offline, add no account, API key, telemetry, cloud call, upload, price,
+checkout, hardware control or deletion, and reuse the verified sources already
+listed for those tools.
+
+### Mesh Internet: delivery receipts and failover report
+
+```console
+offgrid mesh-internet receipt-add BUNDLE_ID --peer PEER --status delivered|failed --note "handed over"
+offgrid mesh-internet failover
+offgrid mesh-internet failover Library
+```
+
+- `receipt-add` records an owner-entered receipt on a bundle that has a
+destination. Status is `delivered` or `failed`. A quarantined bundle cannot get
+a receipt, and only an active consented peer can confirm delivery. OffGrid
+does not send the bundle or verify delivery; an unconfirmed bundle stays
+`unconfirmed`. Receipts are kept and capped per bundle, never deleted.
+- `failover` lists active and inactive routes with the reason each inactive
+route is down, active consented peers, and bundles with no active route
+(except quarantined or already delivered bundles). OffGrid does not reroute
+automatically. Add a route through an active consented peer or wait for consent
+again.
+- Safety uses the same route and abuse blocks as round ten: do not ask a
+stranger to relay private data, keep hop counts small, and report threats or
+illegal content to local authorities or CISA.
+
+### Garden: succession planting plan
+
+```console
+offgrid garden succession-plan "Green beans" --start 2026-05-01 --days 60 --interval-days 14 --rounds 4 --window-days 7 --as-of 2026-07-01
+```
+
+- Builds 1 to 24 staggered rounds from an owner-entered start date, days to
+  maturity, interval, window and optional as-of date. Each round shows its
+  planting date, harvest window, status (`scheduled`, `soon`, `due_now` or
+  `window_passed`) and how many days its harvest window overlaps the previous
+  round. It stores nothing and is a planning aid, not a crop calendar or
+  tested planting guide. Check local frost, heat and weather yourself.
+- Uses the same sourced harvest and preservation safety block as the round-ten
+  garden tool, including botulism, heat, cold, flood and power-outage hazards.
+
+### Swarm: local handoff brief
+
+```console
+offgrid swarm brief MAP_ID
+```
+
+- Prints one map's cell counts, open tasks in priority order, in-progress
+  assignments with unit names, hazard or blocked cells, needs-help cells,
+  consenting available units and markers. Open tasks in hazard or blocked cells
+  are flagged and listed in `open_hazard_task_ids`. It reads state only and
+  changes nothing.
+- The brief is local only. OffGrid sends no messages, tracks no live locations
+  and controls no drones or robots. Emergency services lead real searches.
+
+### Guardian Overwatch: plan review and drill
+
+```console
+offgrid overwatch review
+offgrid overwatch review Pat
+offgrid overwatch drill Pat --now 2026-07-01T12:00:00+00:00
+```
+
+- `review` checks each profile for revoked consent, missing trusted contact,
+  missing meeting place, missing last-known label, no beacon yet and late
+  check-in. Late check-ins get the same stop-and-get-help alert as `check`.
+  Nothing is sent and a gap is not proof of danger.
+- `drill` simulates one check at a chosen ISO time for an active consented
+  person. It reports the status and any simulated alert, marks
+  `state_changed: false` and `messages_sent: 0`, and writes nothing. A revoked
+  profile must give consent again before a drill.
+- Drone control remains unimplemented; `drone-note` and the `drone-command`
+  refusal are unchanged.
+
+### Wi-Fi sensing: calibration drift and study report
+
+```console
+offgrid wifi-sensing drift-check --study STUDY_ID --tolerance 0.25
+offgrid wifi-sensing report --study STUDY_ID
+offgrid wifi-sensing report --study STUDY_ID --tolerance 0.25
+```
+
+- `drift-check` compares owner-entered calibration baselines and variances
+  across runs. At least two runs are needed. A spread above the owner-set
+  tolerance (default 0.25) gives a `drift_cue`; otherwise it reports
+  `within_owner_tolerance`. This is not an accuracy standard or radio
+  measurement. Events remain unverified.
+- `report` combines calibration readiness, the drift cue, event and feedback
+  counts, and the false-alarm rate from owner feedback only (unsure is
+  excluded). It always reports `verified: false`, `medical_claims: false` and
+  no radio or CSI access, and keeps the medical-claim refusal unchanged.
+
 ## Tests and limits
 
 The focused tests run with:
@@ -1610,7 +1705,7 @@ python3 -m unittest tests.test_field_health tests.test_field_digest \
   tests.test_field_townrun tests.test_field_round9_cli \
   tests.test_field_meshnet tests.test_field_garden tests.test_field_swarm \
   tests.test_field_overwatch tests.test_field_wifisense \
-  tests.test_field_round10_cli
+  tests.test_field_round10_cli tests.test_field_round11
 ```
 
 All sensor, valve, generator, convoy, voice, weather, greenhouse, livestock,

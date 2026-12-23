@@ -52,6 +52,7 @@ MAX_CALIBRATIONS = 100000
 MAX_FEEDBACK = 100000
 MAX_VALUE = 10000.0
 MIN_CALIBRATION_RUNS = 3
+DEFAULT_DRIFT_TOLERANCE = 0.25
 
 SOURCE_IDS: Tuple[str, ...] = (
     "nist-wifi-sensing",
@@ -147,6 +148,8 @@ _ACTIONS = (
     "event-show",
     "feedback",
     "summary",
+    "drift-check",
+    "report",
     "claims-check",
     "research-note",
     "status",
@@ -547,6 +550,10 @@ class WifiSenseLab:
         clean_name = _clean(name, MAX_NAME)
         if not clean_name:
             raise WifiSenseError("give the study a short name")
+        clean_space = _clean(space, MAX_NAME)
+        clean_note = _clean(note, MAX_NOTE)
+        if _found_terms(" ".join((clean_name, clean_space, clean_note))):
+            raise WifiSenseRefused(MEDICAL_REFUSAL, _medical_refusal_safety())
         if not _as_bool(consent):
             raise WifiSenseRefused(
                 "Wi-Fi sensing needs explicit consent from people in the space. Add consent to enable a study.",
@@ -556,10 +563,10 @@ class WifiSenseLab:
         study = {
             "id": uuid.uuid4().hex[:10],
             "name": clean_name,
-            "space": _clean(space, MAX_NAME),
+            "space": clean_space,
             "consent": True,
             "enabled": True,
-            "note": _clean(note, MAX_NOTE),
+            "note": clean_note,
             "created_at": now,
             "calibrations": [],
         }
@@ -853,6 +860,128 @@ class WifiSenseLab:
             "note": _SUMMARY_NOTE,
         }
 
+    def calibration_drift(
+        self, study_id: Any, *, tolerance: Any = DEFAULT_DRIFT_TOLERANCE
+    ) -> Dict[str, Any]:
+        """Compare owner-entered calibration runs against an owner-set tolerance."""
+        study = self._find_study(study_id)
+        tol = _number(tolerance, "tolerance", 0.0, MAX_VALUE)
+        runs = [dict(item) for item in study["calibrations"]]
+        base: Dict[str, Any] = {
+            "ok": True,
+            "study_id": study["id"],
+            "study_name": study["name"],
+            "runs": len(runs),
+            "tolerance": tol,
+            "sufficient": len(runs) >= 2,
+            "baseline_min": None,
+            "baseline_max": None,
+            "baseline_spread": None,
+            "variance_min": None,
+            "variance_max": None,
+            "variance_spread": None,
+            "baseline_drift": False,
+            "variance_drift": False,
+            "drift_suspected": False,
+            "drift_status": "not_enough_runs",
+            "latest": None,
+            "unverified": True,
+            "verified": False,
+            "medical_claims": False,
+            "safety": _general_safety(),
+        }
+        if len(runs) < 2:
+            base["note"] = (
+                _CALIBRATION_NOTE
+                + " Add at least two calibration runs to compare drift. Values are "
+                "owner-entered only, not radio measurements."
+            )
+            return base
+        baselines: List[float] = []
+        variances: List[float] = []
+        for item in runs:
+            try:
+                baselines.append(float(item.get("baseline") or 0.0))
+            except (TypeError, ValueError):
+                baselines.append(0.0)
+            try:
+                variances.append(float(item.get("variance") or 0.0))
+            except (TypeError, ValueError):
+                variances.append(0.0)
+        b_min = round(min(baselines), 4)
+        b_max = round(max(baselines), 4)
+        v_min = round(min(variances), 4)
+        v_max = round(max(variances), 4)
+        b_spread = round(b_max - b_min, 4)
+        v_spread = round(v_max - v_min, 4)
+        b_drift = b_spread > tol
+        v_drift = v_spread > tol
+        drift = b_drift or v_drift
+        latest = runs[-1]
+        base.update(
+            {
+                "baseline_min": b_min,
+                "baseline_max": b_max,
+                "baseline_spread": b_spread,
+                "variance_min": v_min,
+                "variance_max": v_max,
+                "variance_spread": v_spread,
+                "baseline_drift": b_drift,
+                "variance_drift": v_drift,
+                "drift_suspected": drift,
+                "drift_status": "drift_cue" if drift else "within_owner_tolerance",
+                "latest": {
+                    "id": latest.get("id", ""),
+                    "label": latest.get("label", ""),
+                    "baseline": latest.get("baseline", 0.0),
+                    "variance": latest.get("variance", 0.0),
+                    "at": latest.get("at", ""),
+                },
+                "note": (
+                    "Drift cue only, using your owner-set tolerance. A drift cue means "
+                    "the calibration notes changed; it does not prove or disprove "
+                    "detection accuracy. "
+                    + _CALIBRATION_NOTE
+                    + " Readings remain unverified and owner-entered."
+                ),
+            }
+        )
+        return base
+
+    def report(
+        self, study_id: Any, *, tolerance: Any = DEFAULT_DRIFT_TOLERANCE
+    ) -> Dict[str, Any]:
+        """Return an honest local report for one study."""
+        study = self._find_study(study_id)
+        summary = self.summary(study["id"])
+        drift = self.calibration_drift(study["id"], tolerance=tolerance)
+        count = len(study["calibrations"])
+        return {
+            "ok": True,
+            "study_id": study["id"],
+            "name": study["name"],
+            "space": study.get("space", ""),
+            "enabled": bool(study.get("enabled")),
+            "consent": bool(study.get("consent")),
+            "calibration_count": count,
+            "calibration_ready": count >= MIN_CALIBRATION_RUNS,
+            "drift": drift,
+            "events": summary["events"],
+            "unreviewed": summary["unreviewed"],
+            "real": summary["real"],
+            "false_alarm": summary["false_alarm"],
+            "unsure": summary["unsure"],
+            "decided": summary["decided"],
+            "false_alarm_rate": summary["false_alarm_rate"],
+            "false_alarm_note": _SUMMARY_NOTE,
+            "medical_claims": False,
+            "verified": False,
+            "claim": "Research report only. Owner-entered notes; no radio or CSI access; no medical claims.",
+            "note": _SUMMARY_NOTE + " " + _CALIBRATION_NOTE,
+            "limits": LIMITS,
+            "safety": _general_safety(),
+        }
+
     # -- research notes ----------------------------------------------------
     def claims_check(self, text: Any) -> Dict[str, Any]:
         clean = _clean(text, MAX_TEXT)
@@ -966,6 +1095,65 @@ def format_summary(summary: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _safety_lines(block: Mapping[str, Any]) -> List[str]:
+    if not isinstance(block, Mapping) or not block.get("safe_procedure"):
+        return []
+    lines: List[str] = []
+    if block.get("why"):
+        lines.append("Safety: " + str(block.get("why", "")))
+    if block.get("recognize"):
+        lines.append("Recognize: " + str(block.get("recognize", "")))
+    lines.append("Safe procedure: " + str(block.get("safe_procedure", "")))
+    lines.append("Stop and get help: " + str(block.get("stop_and_get_help", "")))
+    for row in block.get("sources") or []:
+        if isinstance(row, Mapping):
+            lines.append(f"Source: {row.get('publisher', '')}, {row.get('title', '')} ({row.get('url', '')})")
+    return lines
+
+
+def format_drift(drift: Mapping[str, Any]) -> str:
+    lines = [
+        f"Calibration drift check for {drift.get('study_name', '')} ({drift.get('study_id', '')}): "
+        f"{drift.get('drift_status', '')}",
+        f"  Runs: {drift.get('runs', 0)}; owner-set tolerance: {drift.get('tolerance', 0)}",
+    ]
+    if drift.get("sufficient"):
+        lines.append(
+            f"  Baseline spread: {drift.get('baseline_spread')} (min {drift.get('baseline_min')}, max {drift.get('baseline_max')})"
+        )
+        lines.append(
+            f"  Variance spread: {drift.get('variance_spread')} (min {drift.get('variance_min')}, max {drift.get('variance_max')})"
+        )
+        if drift.get("drift_suspected"):
+            lines.append("  Drift cue: calibration notes changed beyond your tolerance. Readings stay unverified.")
+    lines.append(f"  Verified: no  Medical claims: no  {drift.get('note', '')}")
+    lines.extend(_safety_lines(drift.get("safety") or {}))
+    return "\n".join(lines)
+
+
+def format_report(data: Mapping[str, Any]) -> str:
+    drift = data.get("drift") if isinstance(data.get("drift"), Mapping) else {}
+    rate = data.get("false_alarm_rate")
+    rate_text = "not enough feedback" if rate is None else f"{rate * 100:.2f}%"
+    lines = [
+        f"Wi-Fi sensing research report: {data.get('name', '')} [{data.get('study_id', '')}]"
+        + (f" space={data.get('space', '')}" if data.get("space") else ""),
+        f"  Enabled: {'yes' if data.get('enabled') else 'no'}  Consent: {'yes' if data.get('consent') else 'no'}",
+        f"  Calibration: {data.get('calibration_count', 0)} runs; owner minimum met: "
+        f"{'yes' if data.get('calibration_ready') else 'no'}",
+        f"  Drift cue: {drift.get('drift_status', 'not_enough_runs')} "
+        f"(baseline spread {drift.get('baseline_spread')}, variance spread {drift.get('variance_spread')}, "
+        f"owner tolerance {drift.get('tolerance')})",
+        f"  Events: {data.get('events', 0)}; unreviewed: {data.get('unreviewed', 0)}; real: {data.get('real', 0)}; "
+        f"false alarm: {data.get('false_alarm', 0)}; unsure: {data.get('unsure', 0)}",
+        f"  False-alarm rate (owner feedback only): {rate_text}",
+        "  Verified: no  Medical claims: no  No Wi-Fi radio or CSI access.",
+        f"  {data.get('note', '')}",
+    ]
+    lines.extend(_safety_lines(data.get("safety") or {}))
+    return "\n".join(lines)
+
+
 def _print_json(payload: Any) -> None:
     print(json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False))
 
@@ -1020,6 +1208,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--classification", default="detected", help="event classification: detected or not_detected")
     parser.add_argument("--event", default="", help="event id")
     parser.add_argument("--outcome", default="unsure", help="feedback outcome: real, false_alarm or unsure")
+    parser.add_argument("--tolerance", type=float, default=DEFAULT_DRIFT_TOLERANCE, help="owner-set drift tolerance (default 0.25)")
     parser.add_argument("--text", default="", help="claim or note text to check")
     parser.add_argument("--reason", default="", help="reason for disabling a study")
     parser.add_argument("--note", default="", help="short note")
@@ -1046,6 +1235,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--classification", default="detected", help="event classification: detected or not_detected")
     parser.add_argument("--event", default="", help="event id")
     parser.add_argument("--outcome", default="unsure", help="feedback outcome: real, false_alarm or unsure")
+    parser.add_argument("--tolerance", type=float, default=DEFAULT_DRIFT_TOLERANCE, help="owner-set drift tolerance (default 0.25)")
     parser.add_argument("--text", default="", help="claim or note text to check")
     parser.add_argument("--reason", default="", help="reason for disabling a study")
     parser.add_argument("--note", default="", help="short note")
@@ -1202,6 +1392,22 @@ def handle_cli(args: argparse.Namespace) -> int:
                 _print_json({"ok": True, **data})
             else:
                 print(format_summary(data))
+            return 0
+        if action == "drift-check":
+            ref = str(getattr(args, "study", "") or "").strip() or value
+            data = lab.calibration_drift(ref, tolerance=getattr(args, "tolerance", DEFAULT_DRIFT_TOLERANCE))
+            if as_json:
+                _print_json({"ok": True, **data})
+            else:
+                print(format_drift(data))
+            return 0
+        if action == "report":
+            ref = str(getattr(args, "study", "") or "").strip() or value
+            data = lab.report(ref, tolerance=getattr(args, "tolerance", DEFAULT_DRIFT_TOLERANCE))
+            if as_json:
+                _print_json(data)
+            else:
+                print(format_report(data))
             return 0
         if action == "claims-check":
             text = str(getattr(args, "text", "") or "").strip() or value

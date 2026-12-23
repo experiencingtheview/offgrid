@@ -682,6 +682,91 @@ class GardenPlanner:
             "limits": LIMITS,
         }
 
+    def succession_plan(
+        self,
+        name: Any,
+        start_date: Any,
+        *,
+        days_to_maturity: Any,
+        interval_days: Any = 14,
+        rounds: Any = 4,
+        window_days: Any = 7,
+        variety: Any = "",
+        bed: Any = "",
+        as_of: Any = None,
+        note: Any = "",
+    ) -> Dict[str, Any]:
+        """Build a staggered planting schedule from owner-entered maturity days."""
+        clean_name = _require_text(name, "planting name", MAX_NAME)
+        start = _parse_date(start_date, "start date")
+        days = _whole(days_to_maturity, "days to maturity", 1, 730)
+        interval = _whole(interval_days, "interval days", 1, 365)
+        round_count = _whole(rounds, "rounds", 1, 24)
+        window = _whole(window_days, "window days", 0, 60)
+        today = _parse_date(as_of, "as of date") if _clean(as_of) else self._today()
+        schedule: List[Dict[str, Any]] = []
+        previous_earliest: Optional[date] = None
+        previous_latest: Optional[date] = None
+        try:
+            for index in range(round_count):
+                planted = start + timedelta(days=interval * index)
+                earliest = planted + timedelta(days=days)
+                latest = earliest + timedelta(days=window)
+                days_until = (earliest - today).days
+                if today > latest:
+                    status = "window_passed"
+                elif earliest <= today <= latest:
+                    status = "due_now"
+                elif days_until <= 30:
+                    status = "soon"
+                else:
+                    status = "scheduled"
+                overlap_days = 0
+                if previous_earliest is not None and previous_latest is not None:
+                    overlap_end = min(latest, previous_latest)
+                    overlap_start = max(earliest, previous_earliest)
+                    if overlap_end >= overlap_start:
+                        overlap_days = (overlap_end - overlap_start).days + 1
+                schedule.append(
+                    {
+                        "round": index + 1,
+                        "planted_date": planted.isoformat(),
+                        "earliest": earliest.isoformat(),
+                        "latest": latest.isoformat(),
+                        "days_until": days_until,
+                        "status": status,
+                        "overlap_with_previous_days": overlap_days,
+                    }
+                )
+                previous_earliest = earliest
+                previous_latest = latest
+        except OverflowError:
+            raise GardenError(
+                "succession dates are out of range; choose an earlier start date or fewer rounds"
+            ) from None
+        return {
+            "ok": True,
+            "name": clean_name,
+            "variety": _clean(variety, MAX_NAME),
+            "bed": _clean(bed, MAX_NAME),
+            "owner_note": _clean(note, MAX_TEXT),
+            "start_date": start.isoformat(),
+            "interval_days": interval,
+            "rounds_requested": round_count,
+            "days_to_maturity": days,
+            "window_days": window,
+            "as_of": today.isoformat(),
+            "rounds": schedule,
+            "has_overlap": any(row["overlap_with_previous_days"] > 0 for row in schedule),
+            "note": (
+                "Dates are estimates from owner-entered maturity days and a chosen "
+                "interval. They are a planning aid, not a crop calendar. Check local "
+                "frost, heat and weather yourself."
+            ),
+            "safety": _general_safety(),
+            "limits": LIMITS,
+        }
+
     # -- harvests ----------------------------------------------------------
     def log_harvest(
         self,
@@ -1194,6 +1279,33 @@ class GardenPlanner:
         lines.append("  " + str(data.get("note", "")))
         return "\n".join(lines)
 
+    def format_succession(self, data: Mapping[str, Any]) -> str:
+        lines = [
+            f"Succession plan for {data.get('name', '')} from {data.get('start_date', '')}: "
+            f"{len(data.get('rounds') or [])} round(s), every {data.get('interval_days', 0)} day(s), "
+            f"{data.get('days_to_maturity', 0)} day(s) to maturity."
+        ]
+        for row in data.get("rounds") or []:
+            overlap = row.get("overlap_with_previous_days", 0)
+            lines.append(
+                f"  {row['round']}. plant {row['planted_date']}  harvest window {row['earliest']} to {row['latest']} "
+                f"({row['status']}" + (f", overlaps previous by {overlap} day(s)" if overlap else "") + ")"
+            )
+        lines.append(str(data.get("note", "")))
+        lines.append("Limits: " + str(data.get("limits", LIMITS)))
+        safety = data.get("safety")
+        if isinstance(safety, Mapping) and safety.get("why"):
+            lines.append("Safety: " + str(safety.get("why", "")))
+            lines.append("Recognize: " + str(safety.get("recognize", "")))
+            lines.append("Safe procedure: " + str(safety.get("safe_procedure", "")))
+            lines.append("Stop and get help: " + str(safety.get("stop_and_get_help", "")))
+            for source in safety.get("sources") or []:
+                if isinstance(source, Mapping):
+                    lines.append(
+                        f"Source: {source.get('publisher', '')}, {source.get('title', '')} ({source.get('url', '')})"
+                    )
+        return "\n".join(lines)
+
     def format_plan(self, plan: Mapping[str, Any]) -> str:
         lines = [f"Preservation plan {plan.get('id', '')}: {plan.get('method')} {plan.get('produce')}"]
         lines.append(f"  Allowed: {'yes, with warnings' if plan.get('allowed') else 'NO'}")
@@ -1221,6 +1333,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
             "planting-list",
             "planting-show",
             "forecast",
+            "succession-plan",
             "harvest-add",
             "harvest-list",
             "harvest-summary",
@@ -1237,6 +1350,9 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--planting", default="", help="planting id or name")
     parser.add_argument("--name", default="", help="planting name")
     parser.add_argument("--planted", default="", help="planting date YYYY-MM-DD")
+    parser.add_argument("--start", default="", help="start date for succession-plan YYYY-MM-DD")
+    parser.add_argument("--interval-days", dest="interval_days", type=int, default=14, help="days between succession rounds (default 14)")
+    parser.add_argument("--rounds", type=int, default=4, help="number of succession rounds (1-24, default 4)")
     parser.add_argument("--days", type=int, default=0, help="owner-entered days to maturity")
     parser.add_argument("--window-days", dest="window_days", type=int, default=7, help="harvest window in days")
     parser.add_argument("--variety", default="", help="variety")
@@ -1344,6 +1460,32 @@ def handle_cli(args: argparse.Namespace) -> int:
                 _print_json(data)
             else:
                 print(planner.format_forecast(data))
+            return 0
+        if action == "succession-plan":
+            name = _clean(getattr(args, "name", ""), MAX_NAME) or value
+            start = str(getattr(args, "start", "") or "").strip() or str(getattr(args, "planted", "") or "").strip()
+            if not name or not start or not getattr(args, "days", 0):
+                return _fail(
+                    'Use: offgrid garden succession-plan "Green beans" --start 2026-05-01 --days 60 --interval-days 14 --rounds 4',
+                    as_json,
+                    2,
+                )
+            data = planner.succession_plan(
+                name,
+                start,
+                days_to_maturity=getattr(args, "days", 0),
+                interval_days=getattr(args, "interval_days", 14),
+                rounds=getattr(args, "rounds", 4),
+                window_days=getattr(args, "window_days", 7),
+                variety=getattr(args, "variety", ""),
+                bed=getattr(args, "bed", ""),
+                as_of=getattr(args, "as_of", ""),
+                note=getattr(args, "note", ""),
+            )
+            if as_json:
+                _print_json(data)
+            else:
+                print(planner.format_succession(data))
             return 0
         if action == "harvest-add":
             ref = getattr(args, "planting", "") or value

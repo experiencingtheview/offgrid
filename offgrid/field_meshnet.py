@@ -46,10 +46,12 @@ MAX_KEYS = 1000
 MAX_PEERS = 1000
 MAX_ROUTES = 200
 MAX_RELAYS = 8
+MAX_RECEIPTS_PER_BUNDLE = 50
 
 MODES = ("store_and_forward", "local_library", "relay_plan")
 ROLES = ("reader", "source", "relay")
 CATEGORIES = ("spam", "harassment", "malware", "phishing", "illegal", "other")
+RECEIPT_STATUSES = ("delivered", "failed")
 
 LIMITS = (
     "OffGrid has no internet gateway, no radio hardware driver, no anonymity "
@@ -207,6 +209,10 @@ class MeshNetError(ValueError):
 class MeshNetRefused(MeshNetError):
     """An action was refused by consent, routing or abuse rules."""
 
+    def __init__(self, message: str, *, safety: Optional[Mapping[str, Any]] = None) -> None:
+        super().__init__(message)
+        self.safety = dict(safety) if isinstance(safety, Mapping) else {}
+
 
 _WS_RE = re.compile(r"\s+")
 
@@ -291,6 +297,13 @@ def _normalize_state(raw: Any) -> Dict[str, Any]:
         rows = raw.get(table)
         if isinstance(rows, list):
             state[table] = [copy.deepcopy(row) for row in rows if isinstance(row, Mapping)]
+    for bundle in state["bundles"]:
+        receipts = bundle.get("receipts")
+        bundle["receipts"] = (
+            [copy.deepcopy(row) for row in receipts if isinstance(row, Mapping)]
+            if isinstance(receipts, list)
+            else []
+        )
     return state
 
 
@@ -742,8 +755,7 @@ class MeshNet:
         self._log("action", "Mesh route added", f"{dest} via {peer['name']} ({hop_count} hops).", {"route_id": route["id"]})
         return {"ok": True, "route": copy.deepcopy(route), "active": True}
 
-    def list_routes(self) -> List[Dict[str, Any]]:
-        state = self._load()
+    def _route_rows(self, state: Mapping[str, Any]) -> List[Dict[str, Any]]:
         out = []
         for route in state["routes"]:
             row = copy.deepcopy(route)
@@ -763,6 +775,9 @@ class MeshNet:
             row["via_peer_name"] = peer.get("name", "") if peer else ""
             out.append(row)
         return out
+
+    def list_routes(self) -> List[Dict[str, Any]]:
+        return self._route_rows(self._load())
 
     def disable_route(self, route_ref: Any, *, disabled: bool = True) -> Dict[str, Any]:
         state = self._load()
@@ -936,6 +951,90 @@ class MeshNet:
         self._log("action", "Mesh bundle relayed", f"{bundle['title']} via {peer['name']}.", {"bundle_id": bundle["id"], "peer_id": peer["id"]})
         return {"ok": True, "bundle_id": bundle["id"], "relay": {"via_peer": peer["id"], "via_peer_name": peer["name"]}, "relay_count": len(relays)}
 
+    @staticmethod
+    def _delivery_status(bundle: Mapping[str, Any]) -> str:
+        """Return the latest owner-recorded receipt status, or unconfirmed."""
+        if bundle.get("quarantined"):
+            return "quarantined"
+        receipts = bundle.get("receipts")
+        if not isinstance(receipts, list) or not receipts:
+            return "unconfirmed"
+        last = receipts[-1]
+        if isinstance(last, Mapping) and last.get("status") in RECEIPT_STATUSES:
+            return str(last["status"])
+        return "unconfirmed"
+
+    def add_receipt(
+        self,
+        bundle_ref: Any,
+        peer_ref: Any,
+        *,
+        status: Any = "delivered",
+        note: Any = "",
+    ) -> Dict[str, Any]:
+        status_text = _clean(status, 20).lower() or "delivered"
+        if status_text not in RECEIPT_STATUSES:
+            raise MeshNetError("receipt status must be one of: " + ", ".join(RECEIPT_STATUSES))
+        state = self._load()
+        bundle = _find(state["bundles"], bundle_ref)
+        if bundle is None:
+            raise MeshNetError("bundle not found")
+        if bundle.get("quarantined"):
+            raise MeshNetRefused(
+                "A quarantined bundle cannot get a delivery receipt. "
+                + _abuse_safety()["safe_procedure"],
+                safety=_abuse_safety(),
+            )
+        if not _clean(bundle.get("to_peer"), MAX_NAME):
+            raise MeshNetError("this bundle is local only and has no destination")
+        peer = self._peer_row(state, peer_ref)
+        if peer is None:
+            raise MeshNetError("peer not found")
+        if status_text == "delivered" and not self._peer_active(peer):
+            raise MeshNetRefused(
+                "Only an active consented peer can confirm delivery. "
+                + _route_safety()["safe_procedure"],
+                safety=_route_safety(),
+            )
+        for row in state["bundles"]:
+            if row.get("id") != bundle["id"]:
+                continue
+            receipts = row.get("receipts") if isinstance(row.get("receipts"), list) else []
+            if len(receipts) >= MAX_RECEIPTS_PER_BUNDLE:
+                raise MeshNetError(
+                    f"this bundle already has the maximum {MAX_RECEIPTS_PER_BUNDLE} delivery receipts"
+                )
+            receipt = {
+                "id": uuid.uuid4().hex[:10],
+                "via_peer": peer["id"],
+                "via_peer_name": peer["name"],
+                "status": status_text,
+                "note": _clean(note, MAX_NOTE),
+                "at": self._now(),
+            }
+            receipts.append(receipt)
+            row["receipts"] = receipts
+            break
+        delivery = status_text
+        self._save(state)
+        self._log(
+            "action",
+            "Mesh delivery receipt recorded",
+            f"{bundle['title']} via {peer['name']}: {status_text} (owner-entered).",
+            {"bundle_id": bundle["id"], "peer_id": peer["id"], "status": status_text},
+        )
+        return {
+            "ok": True,
+            "bundle_id": bundle["id"],
+            "receipt": copy.deepcopy(receipt),
+            "delivery_status": delivery,
+            "note": (
+                "Owner-entered receipt only. OffGrid did not send the bundle or "
+                "verify delivery."
+            ),
+            "safety": _general_safety(),
+        }
+
     def quarantine_bundle(self, bundle_ref: Any, *, reason: Any = "") -> Dict[str, Any]:
         state = self._load()
         bundle = _find(state["bundles"], bundle_ref)
@@ -961,6 +1060,89 @@ class MeshNet:
         self._save(state)
         self._log("decision", "Mesh bundle unquarantined by owner", bundle.get("title", ""), {"bundle_id": bundle["id"]})
         return {"ok": True, "bundle_id": bundle["id"], "quarantined": False}
+
+    def failover_report(self, destination: Any = "") -> Dict[str, Any]:
+        """Show active and inactive routes plus bundles that have no active route."""
+        state = self._load()
+        target = _clean(destination, MAX_NAME).casefold()
+        routes = self._route_rows(state)
+
+        def route_matches(route: Mapping[str, Any]) -> bool:
+            if not target:
+                return True
+            dest = str(route.get("destination", "")).casefold()
+            return dest == target or dest in ("all", "broadcast")
+
+        active_routes = [
+            {
+                "id": row.get("id", ""),
+                "destination": row.get("destination", ""),
+                "via_peer": row.get("via_peer", ""),
+                "via_peer_name": row.get("via_peer_name", ""),
+                "hops": row.get("hops", 1),
+            }
+            for row in routes
+            if row.get("active") and route_matches(row)
+        ]
+        inactive_routes = [
+            {
+                "id": row.get("id", ""),
+                "destination": row.get("destination", ""),
+                "via_peer": row.get("via_peer", ""),
+                "via_peer_name": row.get("via_peer_name", ""),
+                "hops": row.get("hops", 1),
+                "reason_if_inactive": row.get("reason_if_inactive", ""),
+            }
+            for row in routes
+            if not row.get("active") and route_matches(row)
+        ]
+        active_peers = [
+            {"id": row.get("id", ""), "name": row.get("name", ""), "role": row.get("role", "")}
+            for row in state["peers"]
+            if self._peer_active(row)
+        ]
+        stuck_bundles: List[Dict[str, Any]] = []
+        for bundle in state["bundles"]:
+            if bundle.get("quarantined"):
+                continue
+            to_peer = _clean(bundle.get("to_peer"), MAX_NAME)
+            if not to_peer or (target and to_peer.casefold() != target):
+                continue
+            delivery = self._delivery_status(bundle)
+            if delivery == "delivered":
+                continue
+            if self._has_active_route(state, to_peer):
+                continue
+            stuck_bundles.append(
+                {
+                    "id": bundle.get("id", ""),
+                    "title": bundle.get("title", ""),
+                    "to_peer": to_peer,
+                    "created_at": bundle.get("created_at", ""),
+                    "delivery_status": delivery,
+                }
+            )
+        return {
+            "ok": True,
+            "destination": target,
+            "active_routes": active_routes,
+            "inactive_routes": inactive_routes,
+            "active_peers": active_peers,
+            "stuck_bundles": stuck_bundles,
+            "summary": {
+                "active_routes": len(active_routes),
+                "inactive_routes": len(inactive_routes),
+                "active_peers": len(active_peers),
+                "stuck_bundles": len(stuck_bundles),
+            },
+            "message": (
+                "OffGrid does not reroute automatically. Add a new route through "
+                "an active consented peer or wait for consent again. Keep "
+                "failed bundles and receipts; nothing was deleted."
+            ),
+            "note": "Failover report is local only. OffGrid sent nothing.",
+            "safety": _route_safety(),
+        }
 
     # -- abuse reports ----------------------------------------------------
     def report_add(
@@ -1074,6 +1256,17 @@ class MeshNet:
                 "routes": len(state["routes"]),
                 "active_routes": sum(1 for row in state["routes"] if self._route_active(state, row)),
                 "bundles": len(state["bundles"]),
+                "receipts": sum(
+                    len(row.get("receipts") or [])
+                    for row in state["bundles"]
+                    if isinstance(row.get("receipts"), list)
+                ),
+                "delivered_bundles": sum(
+                    1 for row in state["bundles"] if self._delivery_status(row) == "delivered"
+                ),
+                "failed_bundles": sum(
+                    1 for row in state["bundles"] if self._delivery_status(row) == "failed"
+                ),
                 "reports": len(state["reports"]),
             },
             "abuse": self.abuse_summary(),
@@ -1140,12 +1333,63 @@ class MeshNet:
         lines = [
             f"Bundle {row.get('title', '')} [{row.get('id', '')}] from {row.get('from_peer_name', row.get('from_peer', ''))} "
             f"to {row.get('to_peer', '') or 'local only'} at {row.get('created_at', '')}",
-            f"  Quarantined: {'yes' if row.get('quarantined') else 'no'}; relays: {len(row.get('relays') or [])}",
+            f"  Quarantined: {'yes' if row.get('quarantined') else 'no'}; relays: {len(row.get('relays') or [])}; "
+            f"delivery: {self._delivery_status(row)} (owner-entered receipts: {len(row.get('receipts') or [])})",
             f"  {row.get('body', '')}",
         ]
         if row.get("quarantined"):
             lines.append("  Do not forward this bundle. Safety: " + _abuse_safety()["safe_procedure"])
         return "\n".join(lines)
+
+    def format_failover(self, data: Mapping[str, Any]) -> str:
+        summary = data.get("summary") or {}
+        lines = [
+            "Mesh route failover report"
+            + (f" for {data.get('destination')}" if data.get("destination") else "")
+            + ": "
+            f"{summary.get('active_routes', 0)} active route(s), "
+            f"{summary.get('inactive_routes', 0)} inactive route(s), "
+            f"{summary.get('active_peers', 0)} active peer(s), "
+            f"{summary.get('stuck_bundles', 0)} stuck bundle(s)."
+        ]
+        for row in data.get("active_routes") or []:
+            lines.append(
+                f"  Active route: {row.get('destination', '')} via {row.get('via_peer_name', row.get('via_peer', ''))} "
+                f"[{row.get('id', '')}] hops={row.get('hops', 1)}"
+            )
+        for row in data.get("inactive_routes") or []:
+            lines.append(
+                f"  Inactive route: {row.get('destination', '')} via {row.get('via_peer_name', row.get('via_peer', ''))} "
+                f"[{row.get('id', '')}]: {row.get('reason_if_inactive', 'inactive')}"
+            )
+        for row in data.get("active_peers") or []:
+            lines.append(f"  Active peer: {row.get('name', '')} [{row.get('id', '')}] role={row.get('role', '')}")
+        for row in data.get("stuck_bundles") or []:
+            lines.append(
+                f"  Stuck bundle: {row.get('title', '')} [{row.get('id', '')}] to {row.get('to_peer', '')} "
+                f"delivery={row.get('delivery_status', 'unconfirmed')}"
+            )
+        lines.append(str(data.get("message", "")))
+        lines.append(str(data.get("note", "")))
+        safety_text = _safety_text(data.get("safety") or {})
+        if safety_text:
+            lines.append(safety_text)
+        return "\n".join(lines)
+
+
+def _safety_text(block: Mapping[str, Any]) -> str:
+    if not isinstance(block, Mapping) or not block.get("why"):
+        return ""
+    lines = [
+        "Safety: " + str(block.get("why", "")),
+        "Recognize: " + str(block.get("recognize", "")),
+        "Safe procedure: " + str(block.get("safe_procedure", "")),
+        "Stop and get help: " + str(block.get("stop_and_get_help", "")),
+    ]
+    for row in block.get("sources") or []:
+        if isinstance(row, Mapping):
+            lines.append(f"Source: {row.get('publisher', '')}, {row.get('title', '')} ({row.get('url', '')})")
+    return "\n".join(lines)
 
 
 # -- CLI ------------------------------------------------------------------
@@ -1157,8 +1401,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         choices=(
             "configure", "status", "key-create", "key-list", "key-verify", "key-revoke",
             "peer-add", "peer-list", "peer-show", "peer-revoke", "peer-reconsent", "peer-block", "peer-unblock",
-            "quota-set", "route-add", "route-list", "route-disable",
-            "bundle-publish", "bundle-list", "bundle-show", "relay-bundle",
+            "quota-set", "route-add", "route-list", "route-disable", "failover",
+            "bundle-publish", "bundle-list", "bundle-show", "relay-bundle", "receipt-add",
             "bundle-quarantine", "bundle-unquarantine", "report-add", "reports",
             "safety", "sources",
         ),
@@ -1187,6 +1431,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--reporter", default="", help="who is reporting")
     parser.add_argument("--reason", default="", help="reason for a report, block or revoke")
     parser.add_argument("--category", default="other", help="report category: spam, harassment, malware, phishing, illegal or other")
+    parser.add_argument("--status", default="delivered", help="receipt status: delivered or failed")
     parser.add_argument("--bundle", default="", help="bundle id or title")
     parser.add_argument("--consent", action="store_true", help="explicit peer consent")
     parser.add_argument("--undo", action="store_true", help="re-enable a disabled route")
@@ -1299,6 +1544,30 @@ def handle_cli(args: argparse.Namespace) -> int:
         if action == "relay-bundle":
             data = net.relay_bundle(bundle_ref, via_peer=via_ref or peer_ref)
             return emit(data, f"Bundle {data['bundle_id']} relayed via {data['relay']['via_peer_name']} (relay {data['relay_count']}).")
+        if action == "receipt-add":
+            receipt_bundle = str(getattr(args, "bundle", "") or "").strip() or value
+            receipt_peer = str(getattr(args, "peer", "") or "").strip()
+            if not receipt_bundle or not receipt_peer:
+                raise MeshNetError("receipt-add needs a bundle and a peer")
+            data = net.add_receipt(
+                receipt_bundle,
+                receipt_peer,
+                status=getattr(args, "status", "delivered"),
+                note=getattr(args, "note", ""),
+            )
+            receipt = data["receipt"]
+            text = (
+                f"Receipt {receipt['id']} recorded for bundle {data['bundle_id']} via {receipt['via_peer_name']}: "
+                f"{receipt['status']} (delivery: {data['delivery_status']}).\n{data['note']}"
+            )
+            safety_text = _safety_text(data.get("safety") or {})
+            if safety_text:
+                text += "\n" + safety_text
+            return emit(data, text)
+        if action == "failover":
+            dest = str(getattr(args, "destination", "") or "").strip() or str(getattr(args, "name", "")).strip() or value
+            data = net.failover_report(dest)
+            return emit(data, net.format_failover(data))
         if action == "bundle-quarantine":
             data = net.quarantine_bundle(bundle_ref, reason=getattr(args, "reason", ""))
             return emit(data, f"Bundle {data['bundle_id']} quarantined. It is kept but cannot be relayed.")
@@ -1321,8 +1590,9 @@ def handle_cli(args: argparse.Namespace) -> int:
             return emit({"ok": True, "sources": rows}, "\n".join(f"{r['id']}: {r['publisher']}, {r['title']} ({r['url']})" for r in rows))
         raise MeshNetError("unknown action")
     except MeshNetRefused as exc:
+        safety = getattr(exc, "safety", None) or _abuse_safety()
         if getattr(args, "json", False):
-            _print_json({"ok": False, "refused": True, "error": str(exc), "safety": _abuse_safety()})
+            _print_json({"ok": False, "refused": True, "error": str(exc), "safety": safety})
         else:
             print("Refused: " + str(exc))
         return 1

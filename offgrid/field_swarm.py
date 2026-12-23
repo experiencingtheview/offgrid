@@ -496,6 +496,112 @@ class SwarmPlanner:
         state = self._load()
         return self._map_view(self._find_map(state, ref))
 
+    def brief(self, map_ref: Any) -> Dict[str, Any]:
+        """Return a local, printable handoff brief for one map."""
+        state = self._load()
+        map_row = self._find_map(state, map_ref)
+        view = self._map_view(map_row)
+        map_id = map_row["id"]
+        units_by_id = {
+            str(unit.get("id")): unit for unit in state["units"] if unit.get("id")
+        }
+
+        def task_row(task: Mapping[str, Any]) -> Dict[str, Any]:
+            r = int(task.get("row") or 0)
+            c = int(task.get("col") or 0)
+            unit = units_by_id.get(str(task.get("assigned_unit") or ""))
+            return {
+                "id": task.get("id", ""),
+                "label": task.get("label", ""),
+                "row": r,
+                "col": c,
+                "priority": task.get("priority", 1),
+                "role": task.get("role", ""),
+                "status": task.get("status", "open"),
+                "minutes": task.get("minutes", 10.0),
+                "note": task.get("note", ""),
+                "assigned_unit": task.get("assigned_unit", ""),
+                "assigned_unit_name": unit.get("name", "") if isinstance(unit, Mapping) else "",
+                "hazard_cell": self._cell_status(map_row, r, c) in ("hazard", "blocked"),
+            }
+
+        map_tasks = [task for task in state["tasks"] if task.get("map_id") == map_id]
+        ordered = sorted(map_tasks, key=self._task_key)
+        open_tasks = [task_row(task) for task in ordered if task.get("status") == "open"]
+        active_tasks = [
+            task_row(task) for task in ordered if task.get("status") == "in_progress"
+        ]
+        hazard_cells: List[Dict[str, Any]] = []
+        needs_help_cells: List[Dict[str, Any]] = []
+        cells = map_row.get("cells") if isinstance(map_row.get("cells"), Mapping) else {}
+        for cell in cells.values():
+            if not isinstance(cell, Mapping):
+                continue
+            status = str(cell.get("status") or "unknown")
+            if status in ("hazard", "blocked"):
+                hazard_cells.append(
+                    {
+                        "row": int(cell.get("row") or 0),
+                        "col": int(cell.get("col") or 0),
+                        "status": status,
+                        "label": cell.get("label", ""),
+                        "note": cell.get("note", ""),
+                    }
+                )
+            elif status == "needs_help":
+                needs_help_cells.append(
+                    {
+                        "row": int(cell.get("row") or 0),
+                        "col": int(cell.get("col") or 0),
+                        "status": status,
+                        "label": cell.get("label", ""),
+                        "note": cell.get("note", ""),
+                    }
+                )
+        hazard_cells.sort(key=lambda row: (row["row"], row["col"]))
+        needs_help_cells.sort(key=lambda row: (row["row"], row["col"]))
+        consenting_units = sorted(
+            (
+                {"id": unit.get("id", ""), "name": unit.get("name", ""), "role": unit.get("role", "")}
+                for unit in state["units"]
+                if unit.get("consent")
+                and not unit.get("revoked")
+                and unit.get("available", True)
+            ),
+            key=lambda row: str(row["name"]).casefold(),
+        )
+        status_counts: Dict[str, int] = {status: 0 for status in TASK_STATUSES}
+        for task in map_tasks:
+            status = str(task.get("status") or "")
+            if status in status_counts:
+                status_counts[status] += 1
+        return {
+            "ok": True,
+            "map_id": map_id,
+            "name": map_row.get("name", ""),
+            "rows": map_row.get("rows", 0),
+            "cols": map_row.get("cols", 0),
+            "cell_size": map_row.get("cell_size", 0),
+            "unit_label": map_row.get("unit_label", "grid units"),
+            "cell_counts": view["counts"],
+            "hazard_cells": hazard_cells,
+            "needs_help_cells": needs_help_cells,
+            "open_tasks": open_tasks,
+            "active_tasks": active_tasks,
+            "consenting_units": consenting_units,
+            "markers": view["markers"],
+            "task_counts": status_counts,
+            "open_hazard_task_ids": [row["id"] for row in open_tasks if row["hazard_cell"]],
+            "as_of": self._now(),
+            "note": (
+                "Local brief only. OffGrid does not send messages, track live "
+                "locations or control drones. Confirm each person is safe and "
+                "consenting before they move."
+            ),
+            "limits": LIMITS,
+            "safety": _general_safety(),
+        }
+
     def cell_mark(
         self,
         map_ref: Any,
@@ -1129,6 +1235,74 @@ class SwarmPlanner:
         lines.append("Limits: " + LIMITS)
         return "\n".join(lines)
 
+    def format_brief(self, data: Mapping[str, Any]) -> str:
+        lines = [
+            f"Swarm brief: {data.get('name', '')} [{data.get('map_id', '')}] "
+            f"{data.get('rows', 0)}x{data.get('cols', 0)} cells, {data.get('cell_size', 0)} "
+            f"{data.get('unit_label', 'grid units')} each."
+        ]
+        counts = data.get("cell_counts") or {}
+        lines.append("Cells: " + ", ".join(f"{key}={value}" for key, value in counts.items()))
+        lines.append("Open tasks:")
+        open_tasks = data.get("open_tasks") or []
+        if not open_tasks:
+            lines.append("  None")
+        for row in open_tasks:
+            role = f" role={row['role']}" if row.get("role") else ""
+            warning = " [HAZARD CELL - do not assign]" if row.get("hazard_cell") else ""
+            lines.append(
+                f"  - P{row.get('priority', 1)} {row.get('label', '')} [{row.get('id', '')}] "
+                f"at {row.get('row')},{row.get('col')}{role}{warning}"
+            )
+        lines.append("In progress:")
+        active = data.get("active_tasks") or []
+        if not active:
+            lines.append("  None")
+        for row in active:
+            who = row.get("assigned_unit_name") or row.get("assigned_unit") or "unassigned"
+            lines.append(
+                f"  - {who} -> {row.get('label', '')} [{row.get('id', '')}] at {row.get('row')},{row.get('col')}"
+            )
+        lines.append("Hazard or blocked cells:")
+        hazards = data.get("hazard_cells") or []
+        if not hazards:
+            lines.append("  None marked")
+        for row in hazards:
+            lines.append(
+                f"  - {row.get('status', 'hazard')} at {row.get('row')},{row.get('col')}: "
+                f"{row.get('label', '') or row.get('note', '')}"
+            )
+        if data.get("needs_help_cells"):
+            lines.append("Needs help cells (call local emergency services from a safe place):")
+            for row in data["needs_help_cells"]:
+                lines.append(f"  - {row.get('row')},{row.get('col')}: {row.get('note', '') or row.get('label', '')}")
+        lines.append("Consenting available units:")
+        units = data.get("consenting_units") or []
+        if not units:
+            lines.append("  None")
+        for row in units:
+            lines.append(f"  - {row.get('name', '')} [{row.get('id', '')}] role={row.get('role', '')}")
+        if data.get("markers"):
+            lines.append("Markers:")
+            for marker in data["markers"]:
+                lines.append(
+                    f"  - {marker.get('kind', 'note')} at {marker.get('row')},{marker.get('col')}: {marker.get('label', '')}"
+                )
+        lines.append(str(data.get("note", "")))
+        lines.append("Limits: " + str(data.get("limits", LIMITS)))
+        safety = data.get("safety")
+        if isinstance(safety, Mapping) and safety.get("why"):
+            lines.append("Safety: " + str(safety.get("why", "")))
+            lines.append("Recognize: " + str(safety.get("recognize", "")))
+            lines.append("Safe procedure: " + str(safety.get("safe_procedure", "")))
+            lines.append("Stop and get help: " + str(safety.get("stop_and_get_help", "")))
+            for source in safety.get("sources") or []:
+                if isinstance(source, Mapping):
+                    lines.append(
+                        f"Source: {source.get('publisher', '')}, {source.get('title', '')} ({source.get('url', '')})"
+                    )
+        return "\n".join(lines)
+
     def format_status(self, data: Mapping[str, Any]) -> str:
         counts = data.get("task_counts") or {}
         return (
@@ -1147,6 +1321,7 @@ ACTIONS = (
     "map-create",
     "map-list",
     "map-show",
+    "brief",
     "cell-mark",
     "marker-add",
     "unit-add",
@@ -1297,6 +1472,16 @@ def handle_cli(args: argparse.Namespace) -> int:
                 _print_json({"ok": True, "map": data, **data})
             else:
                 print(planner.format_map(data))
+            return 0
+        if action == "brief":
+            ref = str(getattr(args, "map_ref", "") or "").strip() or value
+            if not ref:
+                return _fail("Use: offgrid swarm brief MAP_ID", as_json, 2)
+            data = planner.brief(ref)
+            if as_json:
+                _print_json({"ok": True, **data})
+            else:
+                print(planner.format_brief(data))
             return 0
         if action == "cell-mark":
             ref = str(getattr(args, "map_ref", "") or "").strip() or value

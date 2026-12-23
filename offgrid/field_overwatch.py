@@ -247,6 +247,22 @@ def _drone_safety() -> Dict[str, Any]:
     )
 
 
+def _safety_text(block: Mapping[str, Any]) -> str:
+    if not isinstance(block, Mapping) or not block.get("safe_procedure"):
+        return ""
+    lines: List[str] = []
+    if block.get("why"):
+        lines.append("Safety: " + str(block.get("why", "")))
+    if block.get("recognize"):
+        lines.append("Recognize: " + str(block.get("recognize", "")))
+    lines.append("Safe procedure: " + str(block.get("safe_procedure", "")))
+    lines.append("Stop and get help: " + str(block.get("stop_and_get_help", "")))
+    for row in block.get("sources") or []:
+        if isinstance(row, Mapping):
+            lines.append(f"Source: {row.get('publisher', '')}, {row.get('title', '')} ({row.get('url', '')})")
+    return "\n".join(lines)
+
+
 class Overwatch:
     """Local consent-based beacon and inactivity records."""
 
@@ -548,30 +564,16 @@ class Overwatch:
             if not person.get("active") or not person.get("consent"):
                 continue
             checked += 1
-            has_beacon = bool(person.get("last_beacon_at"))
-            base_text = person.get("last_beacon_at") or person.get("created_at") or now_stamp
-            base_seconds = parse_iso_stamp(base_text)
-            if base_seconds is None:
-                base_seconds = now_seconds
-            elapsed = round(max(0.0, (now_seconds - base_seconds) / 60.0), 1)
-            interval = int(person.get("interval_minutes") or 60)
-            grace = int(person.get("grace_minutes") or 0)
-            if elapsed > interval + grace:
-                status = "overdue"
-            elif elapsed > interval:
-                status = "inactivity_watch"
-            elif has_beacon:
-                status = "ok"
-            else:
-                status = "no_beacon"
+            computed = self._status_for_person(person, now_seconds, now_stamp)
+            status = computed["status"]
             people_rows.append(
                 {
                     "person_id": person["id"],
                     "name": person["name"],
                     "status": status,
-                    "elapsed_minutes": elapsed,
-                    "interval_minutes": interval,
-                    "grace_minutes": grace,
+                    "elapsed_minutes": computed["elapsed_minutes"],
+                    "interval_minutes": computed["interval_minutes"],
+                    "grace_minutes": computed["grace_minutes"],
                     "last_beacon_at": person.get("last_beacon_at", ""),
                     "last_known": person.get("last_known", ""),
                     "last_known_at": person.get("last_known_at", ""),
@@ -579,19 +581,7 @@ class Overwatch:
             )
             if status in ("inactivity_watch", "overdue"):
                 block = self._check_safety(person, status)
-                alerts.append(
-                    {
-                        "person_id": person["id"],
-                        "type": f"check_in_{status}",
-                        "level": "critical" if status == "overdue" else "warning",
-                        "status": status,
-                        "why": block["why"],
-                        "recognize": block["recognize"],
-                        "safe_procedure": block["safe_procedure"],
-                        "stop_and_get_help": block["stop_and_get_help"],
-                        "sources": block["sources"],
-                    }
-                )
+                alerts.append(self._alert_row(person, status, block))
         if alerts:
             self._log(
                 "alert",
@@ -611,6 +601,157 @@ class Overwatch:
                 "services if there is danger."
             ),
             "safety": self.safety(),
+        }
+
+    @staticmethod
+    def _alert_row(
+        person: Mapping[str, Any], status: str, block: Mapping[str, Any]
+    ) -> Dict[str, Any]:
+        return {
+            "person_id": person["id"],
+            "type": f"check_in_{status}",
+            "level": "critical" if status == "overdue" else "warning",
+            "status": status,
+            "why": block["why"],
+            "recognize": block["recognize"],
+            "safe_procedure": block["safe_procedure"],
+            "stop_and_get_help": block["stop_and_get_help"],
+            "sources": block["sources"],
+        }
+
+    def _status_for_person(
+        self, person: Mapping[str, Any], now_seconds: float, now_stamp: str
+    ) -> Dict[str, Any]:
+        has_beacon = bool(person.get("last_beacon_at"))
+        base_text = person.get("last_beacon_at") or person.get("created_at") or now_stamp
+        base_seconds = parse_iso_stamp(base_text)
+        if base_seconds is None:
+            base_seconds = now_seconds
+        elapsed = round(max(0.0, (now_seconds - base_seconds) / 60.0), 1)
+        interval = int(person.get("interval_minutes") or 60)
+        grace = int(person.get("grace_minutes") or 0)
+        if elapsed > interval + grace:
+            status = "overdue"
+        elif elapsed > interval:
+            status = "inactivity_watch"
+        elif has_beacon:
+            status = "ok"
+        else:
+            status = "no_beacon"
+        return {
+            "status": status,
+            "elapsed_minutes": elapsed,
+            "interval_minutes": interval,
+            "grace_minutes": grace,
+        }
+
+    def review(self, person_ref: Any = "") -> Dict[str, Any]:
+        """Review each check-in plan for missing steps and late check-ins."""
+        state = self._load()
+        now_stamp = _stamp_or_clock("", self.clock, "review time")
+        now_seconds = parse_iso_stamp(now_stamp)
+        if now_seconds is None:
+            raise OverwatchError("review time could not be read")
+        if _clean(person_ref, 64):
+            people = [self._find(state, person_ref)]
+        else:
+            people = list(state["people"])
+        rows: List[Dict[str, Any]] = []
+        alerts: List[Dict[str, Any]] = []
+        for person in people:
+            active = bool(person.get("active") and person.get("consent"))
+            computed = self._status_for_person(person, now_seconds, now_stamp)
+            status = computed["status"] if active else "stopped"
+            gaps: List[str] = []
+            if not active:
+                gaps.append("consent_revoked")
+            else:
+                if not _clean(person.get("contact_label"), MAX_NAME):
+                    gaps.append("contact_missing")
+                if not _clean(person.get("meeting_place"), MAX_TEXT):
+                    gaps.append("meeting_place_missing")
+                if not _clean(person.get("last_known"), MAX_TEXT):
+                    gaps.append("last_known_missing")
+                if not person.get("last_beacon_at"):
+                    gaps.append("no_beacon_yet")
+                if status in ("inactivity_watch", "overdue"):
+                    gaps.append("check_in_late")
+            row = {
+                "person_id": person["id"],
+                "name": person["name"],
+                "active": active,
+                "consent": bool(person.get("consent")),
+                "status": status,
+                "elapsed_minutes": computed["elapsed_minutes"],
+                "interval_minutes": computed["interval_minutes"],
+                "grace_minutes": computed["grace_minutes"],
+                "last_beacon_at": person.get("last_beacon_at", ""),
+                "last_known": person.get("last_known", ""),
+                "contact_label": person.get("contact_label", ""),
+                "meeting_place": person.get("meeting_place", ""),
+                "contact_ready": bool(
+                    _clean(person.get("contact_label"), MAX_NAME)
+                    and _clean(person.get("meeting_place"), MAX_TEXT)
+                ),
+                "gaps": gaps,
+                "ready": bool(active and not gaps),
+            }
+            rows.append(row)
+            if active and status in ("inactivity_watch", "overdue"):
+                block = self._check_safety(person, status)
+                alerts.append(self._alert_row(person, status, block))
+        return {
+            "ok": True,
+            "now": now_stamp,
+            "checked": sum(1 for row in rows if row["active"]),
+            "reviewed": len(rows),
+            "ready": sum(1 for row in rows if row["ready"]),
+            "needs_attention": sum(1 for row in rows if not row["ready"]),
+            "people": rows,
+            "alerts": alerts,
+            "messages_sent": 0,
+            "note": (
+                "Plan review is local only. OffGrid contacted no one. Gaps are "
+                "owner-entered checks, not proof of safety or danger."
+            ),
+            "safety": self.safety(),
+        }
+
+    def drill(self, person_ref: Any, *, now: Any = None) -> Dict[str, Any]:
+        """Simulate one check-in check at a chosen time without changing state."""
+        state = self._load()
+        person = self._active(state, person_ref)
+        now_stamp = _stamp_or_clock(now, self.clock, "drill time")
+        now_seconds = parse_iso_stamp(now_stamp)
+        if now_seconds is None:
+            raise OverwatchError("drill time could not be read")
+        computed = self._status_for_person(person, now_seconds, now_stamp)
+        status = computed["status"]
+        alert: Optional[Dict[str, Any]] = None
+        safety_block: Mapping[str, Any] = self.safety()
+        if status in ("inactivity_watch", "overdue"):
+            block = self._check_safety(person, status)
+            safety_block = block
+            alert = self._alert_row(person, status, block)
+        return {
+            "ok": True,
+            "drill": True,
+            "state_changed": False,
+            "messages_sent": 0,
+            "person_id": person["id"],
+            "name": person["name"],
+            "at": now_stamp,
+            "status": status,
+            "would_alert": alert is not None,
+            "elapsed_minutes": computed["elapsed_minutes"],
+            "interval_minutes": computed["interval_minutes"],
+            "grace_minutes": computed["grace_minutes"],
+            "simulated_alert": alert,
+            "message": (
+                "Drill only. No beacon, alert or contact was recorded or sent."
+            ),
+            "note": "A drill uses a chosen time and changes nothing.",
+            "safety": dict(safety_block),
         }
 
     # -- drone later legal ------------------------------------------------
@@ -742,6 +883,56 @@ class Overwatch:
             f"  OffGrid sends no messages."
         )
 
+    def format_review(self, data: Mapping[str, Any]) -> str:
+        lines = [
+            f"Overwatch plan review at {data.get('now', '')}: "
+            f"{data.get('ready', 0)} ready, {data.get('needs_attention', 0)} need attention."
+        ]
+        if not data.get("people"):
+            lines.append("No Overwatch people saved.")
+        for row in data.get("people") or []:
+            gaps = ", ".join(row.get("gaps") or []) or "none"
+            lines.append(
+                f"- {row.get('name', '')} [{row.get('person_id', '')}]: {row.get('status', '')} "
+                f"({row.get('elapsed_minutes', 0)} min since check-in); ready={'yes' if row.get('ready') else 'no'}; gaps: {gaps}"
+            )
+            lines.append(
+                f"  Contact: {row.get('contact_label') or 'not set'}; meeting place: {row.get('meeting_place') or 'not set'}"
+            )
+        alerts = data.get("alerts") or []
+        for alert in alerts:
+            lines.append(f"Alert [{alert.get('level', 'warning')}]: {alert.get('safe_procedure', '')}")
+            safety_text = _safety_text(alert)
+            if safety_text:
+                lines.append(safety_text)
+        if not alerts:
+            safety_text = _safety_text(data.get("safety") or {})
+            if safety_text:
+                lines.append(safety_text)
+        lines.append(str(data.get("note", "")))
+        lines.append("OffGrid messages sent: 0")
+        return "\n".join(lines)
+
+    def format_drill(self, data: Mapping[str, Any]) -> str:
+        lines = [
+            f"DRILL ONLY for {data.get('name', '')} at {data.get('at', '')}: {data.get('status', '')}",
+            f"Elapsed: {data.get('elapsed_minutes', 0)} min; interval {data.get('interval_minutes', 0)} + grace {data.get('grace_minutes', 0)}; "
+            f"would alert: {'yes' if data.get('would_alert') else 'no'}",
+            str(data.get("message", "")),
+        ]
+        alert = data.get("simulated_alert")
+        if isinstance(alert, Mapping):
+            lines.append("Simulated alert safety: " + str(alert.get("safe_procedure", "")))
+            safety_text = _safety_text(alert)
+            if safety_text:
+                lines.append(safety_text)
+        else:
+            safety_text = _safety_text(data.get("safety") or {})
+            if safety_text:
+                lines.append(safety_text)
+        lines.append("OffGrid messages sent: 0; state changed: no")
+        return "\n".join(lines)
+
     def format_status(self, data: Mapping[str, Any]) -> str:
         lines = [
             "Guardian Overwatch MVP (local check-ins only)",
@@ -767,6 +958,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
             "person-reconsent",
             "beacon",
             "check",
+            "review",
+            "drill",
             "last-known",
             "contact-set",
             "contact-plan",
@@ -897,6 +1090,23 @@ def handle_cli(args: argparse.Namespace) -> int:
                     print("Stop and get help: " + alert["stop_and_get_help"])
                 print("OffGrid messages sent: 0")
             return 1 if result["alerts"] else 0
+        if action == "review":
+            result = overwatch.review(person_ref)
+            if as_json:
+                _print_json(result)
+            else:
+                print(overwatch.format_review(result))
+            return 0
+        if action == "drill":
+            if not person_ref:
+                raise OverwatchError("drill needs a person id or name")
+            now = _clean(getattr(args, "now", ""), 60)
+            result = overwatch.drill(person_ref, now=now or None)
+            if as_json:
+                _print_json(result)
+            else:
+                print(overwatch.format_drill(result))
+            return 0
         if action == "last-known":
             result = overwatch.last_known(person_ref)
             if as_json:

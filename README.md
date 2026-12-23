@@ -377,11 +377,11 @@ research. They stay free and local, with no account, API key, telemetry or
 cloud. No earlier tool is replaced and no duplicate tool is added.
 
 ```console
-offgrid mesh-internet [configure|status|key-create|key-list|key-verify|key-revoke|peer-add|peer-list|peer-show|peer-revoke|peer-block|peer-unblock|quota-set|route-add|route-list|route-disable|bundle-publish|bundle-list|bundle-show|relay-bundle|bundle-quarantine|bundle-unquarantine|report-add|reports|safety|sources]  local mesh keys, routes, bundles and abuse controls
-offgrid garden [add-planting|planting-list|planting-show|forecast|harvest-add|harvest-list|harvest-summary|preserve-plan|preserve-list|preserve-show|status|safety|sources]  harvest forecast and preservation safety planner
-offgrid swarm [map-create|map-list|map-show|cell-mark|marker-add|unit-add|unit-list|unit-show|unit-revoke|unit-reconsent|task-add|task-list|task-show|plan-sequential|plan-coordinated|task-complete|task-release|status|safety|sources]  local team mapping, sequential and coordinated task planner
-offgrid overwatch [person-add|person-list|person-show|person-revoke|person-reconsent|beacon|check|last-known|contact-set|contact-plan|status|drone-note|drone-command|safety|sources]  consent-based check-in, inactivity and last-known log with drone legal notes
-offgrid wifi-sensing [study-enable|study-disable|study-reconsent|study-list|study-show|calibrate|calibration-status|event-log|event-list|event-show|feedback|summary|claims-check|research-note|status|safety|sources]  Wi-Fi sensing research notebook with calibration and false-alarm honesty
+offgrid mesh-internet [configure|status|key-create|key-list|key-verify|key-revoke|peer-add|peer-list|peer-show|peer-revoke|peer-reconsent|peer-block|peer-unblock|quota-set|route-add|route-list|route-disable|failover|bundle-publish|bundle-list|bundle-show|relay-bundle|receipt-add|bundle-quarantine|bundle-unquarantine|report-add|reports|safety|sources]  local mesh keys, routes, bundles and abuse controls
+offgrid garden [add-planting|planting-list|planting-show|forecast|succession-plan|harvest-add|harvest-list|harvest-summary|preserve-plan|preserve-list|preserve-show|status|safety|sources]  harvest forecast and preservation safety planner
+offgrid swarm [map-create|map-list|map-show|brief|cell-mark|marker-add|unit-add|unit-list|unit-show|unit-revoke|unit-reconsent|task-add|task-list|task-show|plan-sequential|plan-coordinated|task-complete|task-release|status|safety|sources]  local team mapping, sequential and coordinated task planner
+offgrid overwatch [person-add|person-list|person-show|person-revoke|person-reconsent|beacon|check|review|drill|last-known|contact-set|contact-plan|status|drone-note|drone-command|safety|sources]  consent-based check-in, inactivity and last-known log with drone legal notes
+offgrid wifi-sensing [study-enable|study-disable|study-reconsent|study-list|study-show|calibrate|calibration-status|event-log|event-list|event-show|feedback|summary|drift-check|report|claims-check|research-note|status|safety|sources]  Wi-Fi sensing research notebook with calibration and false-alarm honesty
 ```
 
 Mesh-internet keeps local access keys only as salted PBKDF2 hashes, returns a
@@ -396,6 +396,35 @@ sends no messages, and gives FAA drone legal notes while refusing drone
 commands in this MVP. Wi-Fi-sensing is a research notebook only: no radio or
 CSI access, owner-entered calibration, unverified events, false-alarm rate from
 owner feedback only, and strict refusal of medical or fall claims. See
+[docs/FIELD_TOOLS.md](docs/FIELD_TOOLS.md).
+
+## Round-eleven Tier 2 continuations
+
+Post-MVP local follow-ups extend the five Round-ten Tier 2 tools. They add no
+account, API key, telemetry, cloud call, upload, price, checkout, hardware
+control or deletion.
+
+```console
+offgrid mesh-internet failover [DESTINATION]
+offgrid mesh-internet receipt-add BUNDLE_ID --peer PEER --status delivered|failed
+offgrid garden succession-plan "Green beans" --start 2026-05-01 --days 60 --interval-days 14 --rounds 4
+offgrid swarm brief MAP_ID
+offgrid overwatch review [PERSON]
+offgrid overwatch drill PERSON --now 2026-07-01T12:00:00+00:00
+offgrid wifi-sensing drift-check --study STUDY_ID --tolerance 0.25
+offgrid wifi-sensing report --study STUDY_ID
+```
+
+Mesh-internet records owner-entered delivery receipts and reports active and
+inactive routes, active consented peers and stuck bundles without rerouting
+automatically. Garden plans staggered succession rounds from owner-entered
+maturity days and shows harvest-window overlaps. Swarm prints a local handoff
+brief of open and active tasks, hazard or blocked cells, needs-help cells,
+consenting units and markers. Overwatch reviews each plan for missing steps
+and late check-ins, and drills a check at a chosen time without changing state
+or sending messages. Wi-Fi-sensing compares owner-entered calibration runs
+against an owner-set tolerance and gives an unverified local report with a
+false-alarm rate from owner feedback only. See
 [docs/FIELD_TOOLS.md](docs/FIELD_TOOLS.md).
 
 ## Property and rig control
