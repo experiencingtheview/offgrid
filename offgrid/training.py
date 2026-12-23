@@ -22,6 +22,7 @@ import re
 import secrets
 import signal
 import subprocess
+import sys
 import threading
 import time
 from dataclasses import asdict, dataclass, field, replace
@@ -313,20 +314,43 @@ def _open_lock_file(path: Path) -> int:
         raise TrainingError(f"could not open training lock {path}: {exc}") from None
 
 
+_SHARED_LOCK_PLATFORMS = (
+    "darwin",
+    "ios",
+    "freebsd",
+    "openbsd",
+    "netbsd",
+    "dragonfly",
+)
+
+
+def _lock_families_shared(platform_name: str) -> bool:
+    """Return True when flock and fcntl/lockf use one per-file lock table.
+
+    Linux keeps the two lock families in separate spaces. macOS and the BSDs
+    keep both in one table, so a process that holds flock cannot also take
+    lockf: the second call sees its own lock and fails with EAGAIN.
+    """
+    return str(platform_name or "").strip().lower().startswith(
+        _SHARED_LOCK_PLATFORMS
+    )
+
+
 def _take_os_lock(descriptor: int) -> str:
     if _fcntl is not None:
-        # flock is the primary lock.  lockf is layered on top because record
-        # locks and BSD locks have different behavior on some network/overlay
-        # filesystems; requiring both prevents a false free result there.
         _fcntl.flock(descriptor, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
-        if hasattr(_fcntl, "lockf"):
+        if hasattr(_fcntl, "lockf") and not _lock_families_shared(sys.platform):
+            # On Linux, lockf is layered on top because record locks and BSD
+            # locks have different behavior on some network/overlay
+            # filesystems; requiring both prevents a false free result there.
             try:
                 os.lseek(descriptor, 0, os.SEEK_SET)
                 _fcntl.lockf(descriptor, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
             except OSError:
                 _fcntl.flock(descriptor, _fcntl.LOCK_UN)
                 raise
-        return "posix"
+            return "posix-lockf"
+        return "posix-flock"
     if _msvcrt is not None:
         try:
             if os.fstat(descriptor).st_size == 0:
@@ -343,8 +367,8 @@ def _take_os_lock(descriptor: int) -> str:
 
 
 def _release_os_lock(descriptor: int, kind: str) -> None:
-    if kind == "posix" and _fcntl is not None:
-        if hasattr(_fcntl, "lockf"):
+    if kind in ("posix-flock", "posix-lockf") and _fcntl is not None:
+        if kind == "posix-lockf" and hasattr(_fcntl, "lockf"):
             try:
                 os.lseek(descriptor, 0, os.SEEK_SET)
                 _fcntl.lockf(descriptor, _fcntl.LOCK_UN)
