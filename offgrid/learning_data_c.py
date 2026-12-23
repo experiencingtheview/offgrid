@@ -99,7 +99,7 @@ EXTRA_TOPICS = [
         ["source", "storage", "rotation", "household", "plan"],
         [
             "Use bottled, boiled or properly treated water when tap water may be unsafe. Follow local public-health advice before using any new source.",
-            "Never drink water you suspect is contaminated with fuel, toxic chemicals or radioactive material; treatment will not make it safe.",
+            "Use bottled water from a safe source if you suspect fuel, toxic chemicals or radioactive material; never drink contaminated water because treatment will not make it safe.",
             "Stop and call your local health department or emergency services if you cannot find safe water or someone shows signs of illness.",
         ],
         ["water-filtration-storage"],
@@ -232,7 +232,7 @@ EXTRA_TOPICS = [
         ["plan", "salvage", "cut", "join", "test"],
         [
             "Wear eye and hand protection, check every piece for cracks or hidden fixings and cut away from your body.",
-            "Do not use salvaged material for safety-critical repairs, pressure, load-bearing or food-contact uses unless it is known safe.",
+            "Use salvaged material only for low-risk projects unless it is known safe; do not use it for safety-critical repairs, pressure, load-bearing or food-contact uses.",
             "Stop and get qualified help if a task needs welding, mains power, power tools beyond your skill or a risky cut.",
         ],
         ["scavenging-tool-and-fastener-rescue"],

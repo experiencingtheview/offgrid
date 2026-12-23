@@ -543,8 +543,8 @@ STARTER_TOPICS: List[Dict[str, Any]] = [
         4,
         ["wind", "rain", "insulation", "ground", "ventilation"],
         safety=[
-            "Do not enter unstable structures or stay near dead branches or flood channels.",
-            "Never use a fuel-burning heater or stove inside a closed shelter.",
+            "Choose open, stable ground away from dead branches and flood channels; do not enter unstable structures.",
+            "Keep fuel-burning heaters and stoves outside closed shelters and use insulation, dry layers and ventilation for warmth.",
         ],
         prerequisites=["survival-priorities"],
     ),
@@ -686,7 +686,7 @@ STARTER_TOPICS: List[Dict[str, Any]] = [
         ["voltage", "chemistry", "charger", "fuse", "cool"],
         safety=[
             "Use only the specified charger and fuse; stop using swollen, hot, wet or damaged batteries.",
-            "Do not short battery terminals or connect mismatched batteries in parallel.",
+            "Connect batteries one at a time with matched voltage and chemistry; never short battery terminals or connect mismatched batteries in parallel.",
         ],
         prerequisites=["electrical-safety"],
     ),
@@ -762,7 +762,7 @@ STARTER_TOPICS: List[Dict[str, Any]] = [
         ["tested-recipe", "clean", "label", "date", "discard"],
         safety=[
             "Use tested recipes and up-to-date local canning or drying guidance; discard swollen, leaking or odd-smelling jars.",
-            "Do not taste food that has been left at unsafe temperatures.",
+            "Discard food left at unsafe temperatures and do not taste it.",
         ],
     ),
     _topic(
@@ -1140,7 +1140,7 @@ def safety_guidance(topic: Dict[str, Any]) -> List[str]:
         term in low for term in ("water", "forage", "mushroom", "canning", "preserv", "pesticide", "chemical")
     ):
         notes += [
-            "Do not eat unidentified plants, mushrooms or spoiled food. Treat unknown water as unsafe until it is properly purified.",
+            "Eat only identified plants and mushrooms, discard spoiled food and treat unknown water as unsafe until it is properly purified.",
             "Use tested recipes or local public-health guidance; wash hands, keep clean and dirty containers apart and wear PPE for chemicals.",
         ]
     if domain in ("survival", "shelter", "navigation", "weather") or any(
@@ -1386,7 +1386,7 @@ _TOPIC_LESSONS.update({
         "story": "The path ahead is foggy, the group is tired and the phone shows no signal. Calm decisions matter more than speed.",
         "hook": "When everything feels urgent, what really comes first?",
         "objectives": [
-            "Stop and avoid new danger before acting.",
+            "Stop, check for danger and move to safety before acting.",
             "Rank shelter, water, warmth and signaling.",
             "Make a clear plan and tell someone before moving.",
         ],
@@ -1926,7 +1926,7 @@ _TOPIC_LESSONS.update({
         "hook": "What turns curiosity into responsible security work?",
         "objectives": [
             "Get clear written permission and define scope before testing.",
-            "Avoid disruption to public, emergency or third-party systems.",
+            "Limit tests to the written scope and keep public and emergency systems untouched.",
             "Report findings privately and safely.",
         ],
         "steps": [
@@ -2734,7 +2734,7 @@ _FIELD_TASKS: Dict[str, Dict[str, Any]] = {
     "survival-priorities": {
         "title": "Make a group stop-and-check card",
         "steps": [
-            "Write the first three priorities: avoid danger, shelter, call for help.",
+            "Write the first three priorities: move to safety, shelter, call for help.",
             "Add a reminder to stop and breathe before moving.",
             "Share the card with someone before the next trip.",
         ],
@@ -3351,12 +3351,8 @@ _curriculum.apply_to_topics(
     },
 )
 
-# Survival flagship: attach a complete study guide to every Survival topic.
+# Survival flagship study guide module.
 from . import learning_survival_study as _survival_study  # noqa: E402
-
-_SURVIVAL_STUDY_GUIDES_ATTACHED = _survival_study.attach_study_guides(
-    STARTER_TOPICS, _FIELD_TASKS, _TOPIC_LESSONS
-)
 
 
 def survival_study_guide(topic_id: str) -> Optional[Dict[str, Any]]:
@@ -3796,6 +3792,12 @@ def attach_legacy_safety_explanations(topics: Sequence[Dict[str, Any]]) -> Dict[
 
 
 _LEGACY_SAFETY_ATTACHED = attach_legacy_safety_explanations(STARTER_TOPICS)
+
+# Attach Survival study guides after safety explanations exist so each guide
+# carries the same four-part explanation as its topic.
+_SURVIVAL_STUDY_GUIDES_ATTACHED = _survival_study.attach_study_guides(
+    STARTER_TOPICS, _FIELD_TASKS, _TOPIC_LESSONS
+)
 
 # Study guides and self-tests for every other Learning Center topic.
 from . import learning_core_study as _core_study  # noqa: E402

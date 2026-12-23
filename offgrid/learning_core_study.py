@@ -186,6 +186,7 @@ def attach_study_guides(
         stop_line = str(explanation.get("stop_line") or "").strip()
         if stop_line and not any("stop" in line.lower() for line in safety):
             safety.append(stop_line)
+        topic["safety"] = list(safety)
         guide["safety"] = safety
         guide["safety_explanation"] = copy.deepcopy(explanation)
         guide["source_ids"] = [

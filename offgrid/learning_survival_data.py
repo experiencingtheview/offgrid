@@ -67,8 +67,8 @@ SURVIVAL_TOPICS: List[Dict[str, Any]] = [
         5,
         ["shelter", "ground", "wind", "rain", "ventilation"],
         safety=[
-            "Do not shelter under dead trees, on flood channels or in unstable structures.",
-            "Never burn fuel, charcoal or a stove inside a closed shelter or tent; carbon monoxide can kill.",
+            "Choose high, level ground clear of dead trees, flood channels and unstable structures; do not shelter in them.",
+            "Keep fuel, charcoal and stoves outside closed shelters and tents; use insulation and dry layers for warmth because carbon monoxide can kill.",
             "Stop and get qualified help if you cannot get warm, dry and safe.",
         ],
         prerequisites=["survival-priorities"],
@@ -116,7 +116,7 @@ SURVIVAL_TOPICS: List[Dict[str, Any]] = [
         ["layers", "wool", "shell", "dry", "cover"],
         safety=[
             "Watch for shivering, confusion and drowsiness; move to warmth and call emergency services for suspected hypothermia.",
-            "Never wait in wet clothes, and do not use alcohol to warm up.",
+            "Change into dry layers and warm up with food, warm drinks and shelter; never wait in wet clothes or use alcohol to warm up.",
             "Stop and get qualified help if you cannot get dry and warm.",
         ],
         prerequisites=["survival-priorities"],
@@ -133,7 +133,7 @@ SURVIVAL_TOPICS: List[Dict[str, Any]] = [
         safety=[
             "Cut away from your body and keep hands behind the cutting edge. Close and sheath a knife before walking.",
             "Check local knife rules before carrying one in public or on park land.",
-            "Do not use a damaged or loose tool; stop and get help for any deep cut or stuck blade.",
+            "Replace or repair damaged or loose tools before use; stop and get help for any deep cut or stuck blade.",
         ],
         prerequisites=["survival-priorities"],
         estimated_minutes=9,
@@ -179,7 +179,7 @@ SURVIVAL_TOPICS: List[Dict[str, Any]] = [
         4,
         ["food", "cook", "forage", "expert", "label"],
         safety=[
-            "Do not eat wild plants, berries or mushrooms unless a local expert has identified them. Identification apps are not enough.",
+            "Eat wild plants, berries or mushrooms only when a local expert has identified them; if in doubt, leave them and eat stored food. Identification apps are not enough.",
             "Cook with a fuel stove outdoors only and keep raw and cooked food apart. Discard food left in the danger zone too long.",
             "If someone eats a wild plant or mushroom, call poison control or local emergency services at once.",
         ],
@@ -259,7 +259,7 @@ SURVIVAL_TOPICS: List[Dict[str, Any]] = [
         5,
         ["rv", "propane", "carbon monoxide", "alarm", "fresh air"],
         safety=[
-            "Never run a generator, charcoal grill or fuel-burning heater inside an RV, vehicle, garage or tent. Carbon monoxide is invisible and odorless.",
+            "Run generators, charcoal grills and fuel-burning heaters outdoors only, away from windows, doors and vents; never use them inside an RV, vehicle, garage or tent because carbon monoxide is invisible and odorless.",
             "If a CO alarm sounds, get everyone outside to fresh air and call emergency services. Do not re-enter until responders say it is safe (CPSC).",
             "If you smell propane, make no flames or sparks, do not operate switches or phones, get everyone out, shut the tank valve only if safe, and call your propane supplier or your local emergency number (911 in the U.S.) from a safe distance (PERC).",
         ],

@@ -200,7 +200,7 @@ STUDY_GUIDES["survival-exposure-protection"] = _g(
         "Keep spare socks, hat and gloves dry.",
         "Insulate from the ground.",
         "Watch for shivering plus confusion, stumbling or drowsiness: stop, warm up and call emergency services.",
-        "Never give alcohol to a cold person and never burn fuel in a closed shelter.",
+        "Warm a cold person with dry layers, warm drinks and shelter, and keep combustion outdoors.",
     ],
 )
 
@@ -274,7 +274,7 @@ STUDY_GUIDES["survival-shelter-emergency"] = _g(
         "Block wind and rain with a tarp, sheet or natural cover.",
         "Put dry insulation between you and the ground.",
         "Leave a vent open for fresh air.",
-        "Never burn fuel inside a closed shelter; keep combustion outside.",
+        "Keep combustion outside closed shelters; never burn fuel inside.",
     ],
 )
 
@@ -310,7 +310,7 @@ STUDY_GUIDES["survival-water-finding"] = _g(
         "Treat unknown water as unsafe until treated.",
         "Strain cloudy water through a clean cloth first.",
         "Boil clear water at a full rolling boil for 1 minute (3 minutes above 6,500 feet).",
-        "Do not drink water that smells like fuel or chemicals; find another source.",
+        "Find another source if water smells like fuel or chemicals; do not drink it.",
         "Store treated water covered and labeled in clean containers.",
     ],
 )
@@ -350,7 +350,7 @@ STUDY_GUIDES["survival-fire-basics"] = _g(
     [
         "Check local burn rules and wind before lighting anything.",
         "Keep the fire at least 15 feet from tents and gear, with a 10-foot cleared area and no low branches.",
-        "Never use flammable liquids and never leave the fire unattended.",
+        "Keep the fire small, stay with it until it is out and cold, and never use flammable liquids or leave a fire unattended.",
         "Keep water and a shovel ready.",
         "Put it out cold: drown, stir, drown, feel with the back of your hand.",
     ],
@@ -424,7 +424,7 @@ STUDY_GUIDES["survival-tools-knife-safety"] = _g(
     [
         "Inspect the handle, lock and blade before every use.",
         "Cut away from your body and keep hands clear of the edge.",
-        "Never use a damaged or loose knife.",
+        "Check that the knife is sharp, locked and undamaged before use; replace or repair damaged or loose knives.",
         "Close and sheath the knife before moving or storing.",
         "Clean, dry and store it, and follow local knife laws.",
     ],
@@ -503,7 +503,7 @@ STUDY_GUIDES["survival-weather-awareness"] = _g(
         "Set a turn-back time and pick a shelter option on the route.",
         "When thunder roars, go indoors or into a hard-topped vehicle.",
         "Wait at least 30 minutes after the last thunder before going outside.",
-        "Never walk or drive through flood water.",
+        "Turn around at flood water and move to higher ground; never walk or drive through it.",
     ],
 )
 
@@ -538,7 +538,7 @@ STUDY_GUIDES["survival-food-foraging-limits"] = _g(
     [
         "Keep shelf-stable food your household already eats.",
         "Cook outdoors with a fuel stove and keep raw and cooked food apart.",
-        "Never eat wild plants or mushrooms without local expert identification.",
+        "Eat wild plants or mushrooms only after a local expert identifies them; otherwise eat stored food.",
         "Call poison control or emergency services if someone eats a suspect plant or mushroom.",
         "Use the oldest safe food first and replace expired items.",
     ],
@@ -724,7 +724,7 @@ STUDY_GUIDES["survival-vehicle-rv-safety"] = _g(
         "Running a generator, grill or unvented heater inside an enclosed RV or vehicle.",
     ],
     [
-        "Never burn fuel in an enclosed vehicle or RV.",
+        "Keep fuel-burning heaters, generators and grills outside the vehicle or RV; use safe heating and a working CO alarm inside.",
         "Install and test a carbon monoxide alarm and keep vents clear.",
         "CO alarm: get everyone outside to fresh air, call emergency services, no re-entry until responders say so.",
         "Propane smell: no flames, sparks, switches or phones; get everyone out.",
@@ -889,6 +889,7 @@ def attach_study_guides(
         guide["level"] = int(topic.get("ladder_level") or base.get("level") or 0)
         guide["stage"] = str(topic.get("stage") or "")
         guide["safety"] = [str(item) for item in (topic.get("safety") or [])]
+        guide["safety_explanation"] = copy.deepcopy(topic.get("safety_explanation") or {})
         guide["source_ids"] = [str(card_id) for card_id in ((topic.get("provenance") or {}).get("source_ids") or [])]
         guide["provenance"] = copy.deepcopy(topic.get("provenance") or {})
         topic["study_guide"] = guide

@@ -328,7 +328,7 @@ GUIDES["water-source-emergency-plan"] = (
         "Store at least one gallon per person per day for several days.",
         "Write a rotation schedule and label containers.",
         "Keep a backup source and treatment method.",
-        "Never drink water with fuel or toxic chemicals; call the health department.",
+        "Use bottled water from a safe source when water may contain fuel or toxic chemicals, and call the health department.",
     ],
 )
 
@@ -435,7 +435,7 @@ GUIDES["shelter-indoor-emergency"] = (
         "Keep a battery or hand-crank radio for updates.",
         "Know how to close one safe room if ordered.",
         "Take your kit and use the official safe route if you leave.",
-        "Never enter flood water or smoke; call for help when someone is in danger.",
+        "Take a safe route away from flood water and smoke; call for help when someone is in danger.",
     ],
 )
 
@@ -614,7 +614,7 @@ GUIDES["fire-wildfire-preparedness"] = (
         "Follow local fire bans and spark rules.",
         "Write an evacuation card with kit location, route and contacts.",
         "Leave early when officials warn or order evacuation.",
-        "Never fight a wildfire yourself or climb on a roof.",
+        "Leave early, call emergency services and leave firefighting and roof work to qualified people.",
     ],
 )
 

@@ -463,7 +463,7 @@ GUIDES["animal-care-basics"] = (
         "Use calm, predictable handling and a barrier for sick or scared animals.",
         "Follow the owner's routine and keep a vet number handy.",
         "Call a veterinarian for injury, poisoning, breathing trouble or behavior change.",
-        "Never guess a food amount or medicine dose.",
+        "Ask the owner or a veterinarian for the right food amount and medicine dose.",
     ],
 )
 

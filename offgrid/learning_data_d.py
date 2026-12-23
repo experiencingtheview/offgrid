@@ -116,7 +116,7 @@ EXTRA_TOPICS: List[Dict[str, Any]] = [
         ["inventory", "two-weeks", "rotate", "waste", "meal"],
         safety=[
             "Discard any can or jar that is swollen, leaking, dented or odd-smelling; use tested storage guidance.",
-            "Do not taste food that was left at unsafe temperatures; seek medical advice if someone becomes ill.",
+            "Discard food left at unsafe temperatures and do not taste it; seek medical advice if someone becomes ill.",
         ],
         prerequisites=["food-preservation"],
     ),
@@ -145,7 +145,7 @@ EXTRA_TOPICS: List[Dict[str, Any]] = [
         4,
         ["lost-device", "contain", "report", "recover", "incident"],
         safety=[
-            "Do not investigate or counter-attack an intruder; preserve evidence and report to the service and local authorities.",
+            "Preserve evidence and report the incident to the service and local authorities; do not investigate or counter-attack an intruder.",
             "Keep private data private and ask a qualified security professional for a real breach.",
         ],
         prerequisites=["security-accounts-backups", "security-authorized-testing"],
@@ -208,7 +208,7 @@ EXTRA_TOPICS: List[Dict[str, Any]] = [
         ["script", "function", "test", "backup", "automation"],
         safety=[
             "Work on a copy of your files and test on dummy data before running anything important.",
-            "Do not automate destructive actions such as deleting files without a backup and a clear confirmation step.",
+            "Add a backup and a clear confirmation step before any automation that deletes files; do not automate destructive actions without both.",
         ],
         prerequisites=["coding-functions-tests", "coding-version-control"],
         estimated_minutes=15,
@@ -224,7 +224,7 @@ EXTRA_TOPICS: List[Dict[str, Any]] = [
         ["seed", "open-pollinated", "record", "season", "label"],
         safety=[
             "Use clean, dry containers and label seed with crop, date and source; follow local extension and seed-packet guidance.",
-            "Do not save or swap seed from sick plants or mystery varieties without expert advice.",
+            "Save seed only from healthy, labeled plants and get local expert advice before saving or swapping seed from unknown varieties.",
         ],
         prerequisites=["agriculture-crop-rotation", "agriculture-seed-starting"],
     ),

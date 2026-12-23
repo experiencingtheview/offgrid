@@ -538,7 +538,7 @@ EXTRA_LESSONS: Dict[str, Dict[str, Any]] = {
         "objectives": [
             "Name a safe shelter during thunder and lightning.",
             "Know the 30-minute wait after the last thunder.",
-            "Avoid flood water and follow official warnings.",
+            "Move to higher ground and follow official warnings.",
         ],
         "steps": [
             _mc("In the severe weather lesson, what is the safe shelter when thunder is in the area?", ["A substantial building or a hard-topped metal vehicle with windows closed", "Under a tall isolated tree", "A small open-sided garden shed"], "A substantial building or a hard-topped metal vehicle with windows closed", "The National Weather Service says no place outside is safe in a thunderstorm; substantial buildings and hard-topped vehicles give the best protection.", "Pick the option with walls, wiring or metal around you."),
@@ -830,7 +830,7 @@ EXTRA_FIELD_TASKS: Dict[str, Dict[str, Any]] = {
         "title": "Make a thunder-and-flood safety card",
         "steps": [
             "Write the rule: when thunder roars, go indoors, and wait 30 minutes after the last thunder.",
-            "Add the flood rule: never walk or drive into flood water, turn around.",
+            "Add the flood rule: turn around at flood water and never walk or drive into it.",
             "Mark the nearest substantial building and hard-topped vehicle on your regular routes.",
         ],
         "tools": ["Index card", "Pen", "Local map"],

@@ -308,7 +308,7 @@ STUDY_GUIDES["scavenging-hazard-walkaway"] = _g(
         "Stop at a distance and keep others away.",
         "Name the hazard and look for the recognize signs.",
         "Use only the safe path for that hazard and your level.",
-        "Never touch, open, puncture, burn or carry a leaking or unknown item.",
+        "Leave leaking or unknown items untouched, keep others away and call local authorities or a professional.",
         "Call household hazardous waste, the supplier or emergency services for stop-line items.",
     ],
 )
@@ -384,7 +384,7 @@ STUDY_GUIDES["scavenging-hazard-batteries"] = _g(
         "Tape terminals or bag each battery separately.",
         "Inspect for swelling, cracks, leaks or heat.",
         "Store damaged batteries apart in non-flammable material until collection.",
-        "Never open, cut, crush or charge a damaged battery; call household hazardous waste for a fire risk.",
+        "Keep a damaged battery away from flammables in non-flammable storage and call household hazardous waste for a fire risk; do not open, cut, crush or charge it.",
     ],
 )
 
@@ -417,8 +417,8 @@ STUDY_GUIDES["scavenging-hazard-capacitors-refrigerants"] = _g(
     ],
     [
         "Treat capacitors as energized even after unplugging.",
-        "Never open a sealed unit or touch a circuit board.",
-        "Never cut, bend or puncture refrigerant lines.",
+        "Keep sealed units closed and leave circuit boards untouched; use a qualified technician or retailer take-back.",
+        "Keep refrigerant lines sealed and intact; use retailer take-back, municipal bulky pickup or a qualified technician.",
         "Keep appliances whole for take-back, municipal pickup or a qualified technician.",
         "Call a qualified technician or proper collection program for disposal.",
     ],
@@ -454,7 +454,7 @@ STUDY_GUIDES["scavenging-hazard-building-materials"] = _g(
     [
         "Assume lead paint in pre-1978 homes and test with a certified inspector.",
         "Treat crumbling old materials as possible asbestos.",
-        "Do not sand, scrape, sweep, vacuum, cut or break suspect materials.",
+        "Leave suspect materials intact and call a trained asbestos or lead professional; do not sand, scrape, sweep, vacuum, cut or break them.",
         "Clean paint dust with damp cloths only.",
         "Hire certified lead-safe or asbestos professionals for renovation, sampling or removal.",
     ],
@@ -490,8 +490,8 @@ STUDY_GUIDES["scavenging-hazard-chemicals-tanks-mold"] = _g(
     ],
     [
         "Read labels and never open, smell or mix unknown products.",
-        "Never reuse chemical or fuel containers for food or water.",
-        "Never refill, puncture, burn or trash a cylinder; use supplier take-back or household hazardous waste.",
+        "Use only clean food-grade containers for food and water; recycle chemical and fuel containers at household hazardous waste.",
+        "Use supplier take-back or household hazardous waste for cylinders; never refill, puncture, burn or trash them.",
         "Clean only small mold areas with gloves, eye protection, an N95 respirator and fresh air.",
         "Discard porous moldy items and hire a professional for large or hidden mold.",
     ],

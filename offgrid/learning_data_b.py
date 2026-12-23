@@ -97,7 +97,7 @@ EXTRA_TOPICS: List[Dict[str, Any]] = [
         "Plan water, food, power, medicine and money for two weeks, then review the gaps with your household.",
         "Two weeks of thought turns a short outage from a crisis into a calm routine.",
         "low", 3, ["two-week", "review", "gap", "power", "household"],
-        ["Do not store fuel indoors or run fuel generators inside. Check local rules for storage and follow official advice for power cuts and evacuations."],
+        ["Store fuel outdoors and run fuel generators outside; follow local rules for storage and official advice for power cuts and evacuations."],
         ["planning-communication-drills"],
     ),
     _topic(
@@ -106,7 +106,7 @@ EXTRA_TOPICS: List[Dict[str, Any]] = [
         "Carbon monoxide is invisible and can kill in a closed room, so safe habits come first.",
         "high", 5, ["heat", "carbon-monoxide", "vent", "alarm", "outdoors"],
         [
-            "Never run a generator, charcoal grill or fuel-burning heater inside a home, garage, basement, tent or other enclosed space.",
+            "Run generators, charcoal grills and fuel-burning heaters outdoors only, away from doors, windows and vents; never use them in a home, garage, basement, tent or other enclosed space.",
             "Carbon monoxide is invisible and odorless. If an alarm sounds or someone has headache, dizziness, nausea or confusion, move everyone to fresh air and call emergency services; do not re-enter until responders say it is safe.",
             "Stop and call a qualified technician or emergency services for any heating fault, gas smell or alarm you cannot explain.",
         ],
@@ -527,7 +527,7 @@ EXTRA_FIELD_TASKS: Dict[str, Dict[str, Any]] = {
         "steps": [
             "Write where you get official instructions and two safe evacuation routes.",
             "List what you need to close one safe room if officials order shelter in place.",
-            "Add the rule: never enter flood water or smoke on foot or by car.",
+            "Add the rule: leave flood water and smoke by a safe route and call for help.",
         ],
         "tools": ["Paper", "Local map", "Marker"],
     },

@@ -63,7 +63,7 @@ RECYCLING_TOPICS: List[Dict[str, Any]] = [
         4,
         ["material", "metal", "wood", "glass", "plastic", "fabric"],
         safety=list(_STOP) + [
-            "Do not open, smell, puncture or carry away unknown containers, batteries, tanks or dusty material.",
+            "Leave unknown containers, batteries, tanks and dusty material untouched; do not open, smell, puncture or carry them away.",
             "Wear gloves for dirty items and wash hands after sorting.",
         ],
         estimated_minutes=10,
@@ -79,7 +79,7 @@ RECYCLING_TOPICS: List[Dict[str, Any]] = [
         ["waste hierarchy", "recycling", "contamination", "tangler", "local rules"],
         safety=list(_STOP) + [
             "Check local recycling rules before placing anything in a bin.",
-            "Never put batteries, fuel, chemicals or pressurized containers in a recycling bin.",
+            "Take batteries, fuel, chemicals and pressurized containers to household hazardous waste or a battery recycler; never put them in a recycling bin.",
         ],
         estimated_minutes=8,
     ),
@@ -93,7 +93,7 @@ RECYCLING_TOPICS: List[Dict[str, Any]] = [
         4,
         ["soap", "water", "porous", "mold", "gloves", "goggles", "ventilation"],
         safety=list(_STOP) + [
-            "Do not mix cleaning products. Never mix bleach with ammonia or any other cleaner.",
+            "Use one cleaner at a time in fresh air and never mix cleaning products; bleach with ammonia or any other cleaner can make toxic gas.",
             "Wear gloves, eye protection and an N95 respirator when mold or heavy dust may be present.",
         ],
         prerequisites=["scavenging-identify-materials"],
@@ -109,7 +109,7 @@ RECYCLING_TOPICS: List[Dict[str, Any]] = [
         5,
         ["inspect", "cord", "plug", "damage", "test", "low-voltage"],
         safety=list(_STOP) + [
-            "Unplug before inspecting. Do not open mains-powered cases or repair damaged cords with tape.",
+            "Unplug before inspecting and replace damaged cords with the correct part; do not open mains-powered cases or repair damaged cords with tape.",
             "Test only low-voltage items with a meter you have checked on a known source.",
         ],
         prerequisites=["scavenging-material-sorting"],
@@ -141,7 +141,7 @@ RECYCLING_TOPICS: List[Dict[str, Any]] = [
         5,
         ["hazard", "walk away", "battery", "asbestos", "mold", "refrigerant", "propane"],
         safety=list(_STOP) + [
-            "Never open, puncture, burn, smell or carry away an unknown container, battery, tank or appliance part.",
+            "Leave unknown containers, batteries, tanks and appliance parts untouched; never open, puncture, burn, smell or carry them away.",
             "If an item is damaged, leaking, swollen, dusty or unlabeled, do not touch it; keep others away and call local authorities or a professional.",
         ],
         prerequisites=["scavenging-safe-salvage"],
@@ -189,7 +189,7 @@ RECYCLING_TOPICS: List[Dict[str, Any]] = [
         5,
         ["capacitor", "stored energy", "refrigerant", "venting", "appliance", "qualified technician"],
         safety=list(_STOP) + [
-            "Do not open microwaves, power supplies, air conditioners, fridges or other sealed units that may hold capacitors or refrigerant.",
+            "Keep microwaves, power supplies, air conditioners, fridges and other sealed units closed and use a qualified technician or retailer take-back; do not open them because they may hold capacitors or refrigerant.",
             "Do not cut, bend or puncture refrigerant lines. Use retailer take-back, municipal bulky pickup or a qualified technician.",
         ],
         prerequisites=["scavenging-hazard-walkaway", "electrical-safety"],
@@ -206,7 +206,7 @@ RECYCLING_TOPICS: List[Dict[str, Any]] = [
         ["lead paint", "1978", "asbestos", "dust", "HEPA", "certified renovator"],
         safety=list(_STOP) + [
             "Homes built before 1978 may have lead paint. Assume lead until a certified inspector tests it; never dry sand, scrape or sweep old paint.",
-            "Treat crumbling insulation, pipe wrap, ceiling texture and old shingles as possible asbestos. Do not touch, break, cut, sweep or vacuum it with a normal vacuum.",
+            "Treat crumbling insulation, pipe wrap, ceiling texture and old shingles as possible asbestos, leave it in place and call a trained professional; do not touch, break, cut, sweep or vacuum it with a normal vacuum.",
         ],
         prerequisites=["scavenging-hazard-walkaway"],
         estimated_minutes=15,
@@ -222,7 +222,7 @@ RECYCLING_TOPICS: List[Dict[str, Any]] = [
         ["household hazardous waste", "propane", "pressurized cylinder", "mold", "label", "ventilation"],
         safety=list(_STOP) + [
             "Never open, smell, empty, burn or reuse an unknown or fuel container for food or water. Take it to household hazardous waste.",
-            "Never use a damaged, rusty or fire-damaged cylinder, never refill a single-use one and never puncture or trash it. Clean only small mold areas with PPE and fresh air.",
+            "Take damaged, rusty or fire-damaged cylinders to a qualified supplier or household hazardous waste; never refill a single-use cylinder or puncture or trash it. Clean only small mold areas with PPE and fresh air.",
         ],
         prerequisites=["scavenging-hazard-walkaway"],
         estimated_minutes=15,
@@ -237,7 +237,7 @@ RECYCLING_TOPICS: List[Dict[str, Any]] = [
         5,
         ["e-waste", "CRT", "lead", "certified recycler", "data", "donation"],
         safety=list(_STOP) + [
-            "Do not break, crush or open screens, CRTs or sealed battery cases; never burn e-waste.",
+            "Take screens, CRTs, sealed battery cases and other e-waste to a certified electronics recycler; do not break, crush, open or burn them.",
             "Remove batteries where the maker says they come out, delete personal data and use a certified electronics recycler.",
         ],
         prerequisites=["scavenging-hazard-walkaway"],
@@ -253,8 +253,8 @@ RECYCLING_TOPICS: List[Dict[str, Any]] = [
         4,
         ["reuse", "repair", "upcycle", "recycle", "walk away", "original use"],
         safety=list(_STOP) + [
-            "Do not store food or water in containers that held chemicals, fuel or unknown liquids.",
-            "Do not reuse heat-resistant, electrical or load-bearing items outside what their maker intended.",
+            "Use only clean, food-grade containers for food and water; never store food or water in containers that held chemicals, fuel or unknown liquids.",
+            "Reuse heat-resistant, electrical and load-bearing items only for their maker's intended job; recycle or dispose of them when they cannot be used safely.",
         ],
         prerequisites=["scavenging-material-sorting", "scavenging-test-before-reuse"],
         estimated_minutes=12,
@@ -732,7 +732,7 @@ RECYCLING_LESSONS.update({
         "objectives": [
             "Choose donate, repair or certified recycling for electronics.",
             "Remove personal data and batteries before recycling where possible.",
-            "Never break, crush or burn screens, CRTs or battery cases.",
+            "Keep screens, CRTs and battery cases whole and send them to a certified electronics recycler.",
         ],
         "steps": [
             _mc("What does EPA say about old CRT televisions and monitors?", ["They contain lead in the glass and should be reused, repaired or sent to a certified recycler, never broken", "They are ordinary trash once the cord is cut", "They are safe to smash for the metal frame"], "They contain lead in the glass and should be reused, repaired or sent to a certified recycler, never broken", "EPA says CRT funnel glass contains lead and CRTs need careful reuse or repair, then recycling. Never break the glass.", "Think lead in the glass."),
@@ -749,7 +749,7 @@ RECYCLING_LESSONS.update({
         "hook": "Which found items can safely go back into a food or water job?",
         "objectives": [
             "Choose the safest path: reuse for the original job, repair, upcycle, recycle or disposal.",
-            "Never use chemical or fuel containers for food or water.",
+            "Use only clean food-grade containers for food and water, and recycle chemical or fuel containers safely.",
             "Keep heat, load, pressure and electrical uses to what the item was made for.",
         ],
         "steps": [
@@ -1410,8 +1410,8 @@ SAFETY_EXPLANATIONS.update({
     "survival-vehicle-rv-safety": {
         "hazard": "Carbon monoxide from fuel burning in a closed RV and propane leaks can cause sudden death.",
         "recognize": "A CO alarm, headache, dizziness, nausea, confusion, a rotten-egg propane smell or hissing.",
-        "safe_path": "Never burn fuel inside an RV, keep vents clear, install and test a CO alarm, and keep propane appliances and cylinders upright and maintained.",
-        "stop_line": "CO alarm: get everyone outside to fresh air and call emergency services. Propane smell: no sparks or switches, get out and call the supplier or your local emergency number (911 in the U.S.) from a safe distance.",
+        "safe_path": "Keep combustion outside the RV, keep vents clear, install and test a CO alarm, and keep propane appliances and cylinders upright and maintained.",
+        "stop_line": "Stop: for a CO alarm, get everyone outside to fresh air and call emergency services; for a propane smell, avoid flames, sparks, switches and phones, get everyone out and call the supplier or your local emergency number (911 in the U.S.) from a safe distance.",
     },
     "survival-group-drill": {
         "hazard": "A drill that runs in the dark, uses real hazards or lacks a supervisor can turn practice into a real emergency.",

@@ -161,6 +161,9 @@ The source registry has a `checked_at` date of 2026-12-21 and a review date of
   energy content stays at low-voltage, unplugged practice and sends mains and
   fixed wiring to a qualified electrician. Fire content teaches prevention,
   alarms, escape and extinguisher limits, not building fires indoors.
+* Every topic and its study guide carry the same four-part
+  `safety_explanation`: hazard, recognition, safe path and stop line. Safety
+  lines pair each limit with a safe action; a bare "don't" is not enough.
 * Every field task includes the general safety line: "This is educational
   practice, not certified trade, medical, legal or drone-operation advice.
   Follow local rules and use qualified help for real work."

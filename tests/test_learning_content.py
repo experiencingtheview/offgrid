@@ -112,7 +112,7 @@ class CatalogTests(unittest.TestCase):
         self.assertIn("qualified electrician", notes)
         self.assertIn("live mains", notes)
         mushroom = make_custom_topic("Wild mushroom foraging", "Find edible mushrooms")
-        self.assertIn("do not eat unidentified", " ".join(safety_guidance(mushroom)).lower())
+        self.assertIn("eat only identified plants and mushrooms", " ".join(safety_guidance(mushroom)).lower())
         fire = topic_by_id("fire-safety")
         fire_notes = " ".join(safety_guidance(fire)).lower()
         self.assertIn("never leave a flame", fire_notes)
@@ -915,6 +915,12 @@ class SurvivalStudyGuideTests(unittest.TestCase):
                 self.assertEqual(guide["provenance"]["source_ids"], guide["source_ids"])
                 for card_id in guide["source_ids"]:
                     self.assertIn(card_id, learning_sources.SOURCE_BY_ID)
+                self.assertEqual(guide["safety_explanation"], topic["safety_explanation"])
+                self.assertEqual(
+                    set(guide["safety_explanation"]),
+                    {"hazard", "recognize", "safe_path", "stop_line"},
+                )
+                self.assertIn("stop", guide["safety_explanation"]["stop_line"].lower())
                 self.assertTrue(guide["safety"])
                 self.assertIn("stop and get help", " ".join(guide["safety"]).lower())
 
@@ -1781,6 +1787,7 @@ class CoreStudyGuideTests(unittest.TestCase):
                     set(guide["safety_explanation"]),
                     {"hazard", "recognize", "safe_path", "stop_line"},
                 )
+                self.assertIn("stop", guide["safety_explanation"]["stop_line"].lower())
                 self.assertTrue(guide["safety"])
                 self.assertTrue(
                     any("stop" in line.lower() for line in guide["safety"])
@@ -1874,6 +1881,79 @@ class CoreStudyGuideTests(unittest.TestCase):
         missing = [t["id"] for t in STARTER_TOPICS if not t.get("study_guide")]
         self.assertEqual(missing, [])
         self.assertEqual(len(STARTER_TOPICS), 117)
+
+    def test_all_catalog_guides_share_four_part_safety_without_bare_prohibitions(self):
+        import re
+
+        required = {"hazard", "recognize", "safe_path", "stop_line"}
+        negative_start = re.compile(r"^(?:do not|don't|never|must not|avoid)\b", re.I)
+        positive_action = re.compile(
+            r"\b(?:add|ask|assume|avoid|block|boil|bring|build|call|carry|change|"
+            r"check|chill|choose|clean|clear|close|connect|contact|cover|discard|"
+            r"disconnect|drain|dry|eat|filter|find|follow|get|give|hold|insulate|keep|"
+            r"know|label|leave|light|list|lock|mark|move|note|open|pack|pick|place|"
+            r"plan|practice|practise|preserve|press|provide|put|read|remove|replace|"
+            r"report|return|run|seal|secure|seek|separate|shut|signal|start|stay|"
+            r"stop|store|take|tape|tell|test\w*|tie|treat|turn|unplug|use|walk|wash|"
+            r"watch|wear|work|write)\b",
+            re.I,
+        )
+
+        def has_bare_prohibition(line):
+            for chunk in str(line).split(":"):
+                clauses = [
+                    part.strip()
+                    for part in re.split(r";|(?<=[.!?])\s+", chunk)
+                    if part.strip()
+                ]
+                negative_clauses = [
+                    clause for clause in clauses if negative_start.match(clause)
+                ]
+                if not negative_clauses:
+                    continue
+                if any("instead" in clause.lower() for clause in negative_clauses):
+                    continue
+                if any(
+                    not negative_start.match(clause)
+                    and positive_action.search(clause)
+                    for clause in clauses
+                ):
+                    continue
+                return True
+            return False
+
+        counted = 0
+        for topic in STARTER_TOPICS:
+            with self.subTest(topic=topic["id"]):
+                guide = topic["study_guide"]
+                explanation = guide["safety_explanation"]
+                self.assertEqual(explanation, topic["safety_explanation"])
+                self.assertEqual(set(explanation), required)
+                for key in required:
+                    self.assertGreater(len(str(explanation[key]).split()), 5)
+                self.assertIn("stop", explanation["stop_line"].lower())
+                for source, lines in (
+                    ("topic", topic.get("safety") or []),
+                    ("guide", guide.get("safety") or []),
+                ):
+                    self.assertTrue(lines)
+                    self.assertTrue(
+                        any("stop" in str(line).lower() for line in lines)
+                    )
+                    for line in lines:
+                        self.assertFalse(
+                            has_bare_prohibition(line), f"{source}: {line}"
+                        )
+                self.assertEqual(guide["safety"], topic["safety"])
+                instructions = list(guide.get("objectives") or [])
+                instructions += list(guide.get("summary_checklist") or [])
+                instructions += list((guide.get("drill") or {}).get("steps") or [])
+                for line in instructions:
+                    self.assertFalse(
+                        has_bare_prohibition(line), f"instruction: {line}"
+                    )
+                counted += 1
+        self.assertEqual(counted, 117)
 
 
 if __name__ == "__main__":

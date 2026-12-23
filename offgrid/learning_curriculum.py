@@ -443,7 +443,7 @@ _NEW_LADDER: Dict[str, tuple] = {
     "planning-communication-drills": (2, ["planning-emergency-kit"], "Next: Two-week continuity and review."),
     "planning-continuity-review": (3, ["planning-communication-drills"], "Next: Review the plan with your household every year and update the kit."),
     "shelter-heating-carbon-monoxide": (1, ["survival-shelter"], "Next: Shelter in place or evacuate."),
-    "shelter-indoor-emergency": (2, ["shelter-heating-carbon-monoxide"], "Next: Low-cost weatherproofing."),
+    "shelter-indoor-emergency": (2, ["shelter-heating-carbon-monoxide"], "Next: Low-cost weatherproofing, to stop drafts and keep heat in."),
     "shelter-weatherproofing": (3, ["shelter-indoor-emergency"], "Next: Recheck weatherproofing each season and fix only safe, low-level items."),
     "fire-cooking-safety": (1, ["fire-safety"], "Next: Smoke alarms and extinguisher limits."),
     "fire-smoke-alarms-extinguishers": (2, ["fire-cooking-safety"], "Next: Wildfire readiness around the home."),
