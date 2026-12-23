@@ -1396,6 +1396,47 @@ class LegacySafetyExplanationTests(unittest.TestCase):
         self.assertEqual(missing, [])
 
 
+NEW_PARTNER_CARD_IDS = (
+    "os-compass-guide",
+    "os-map-reading",
+    "os-measuring-distance",
+    "os-route-planning",
+    "bmc-navigation-techniques",
+    "est-solar-panels",
+    "est-battery-storage",
+    "yourhome-batteries",
+    "sa-home-energy-audit",
+    "hse-batteries-safe",
+    "hse-gs38-test-equipment",
+    "esf-usb-chargers",
+    "ncsc-penetration-testing",
+    "ncsc-backups",
+    "ncsc-incident-management",
+    "uk-emergency-alerts",
+    "rhs-sowing-vegetable-seeds",
+    "rhs-seed-collecting-storing",
+    "rhs-sharpening-tools",
+    "rhs-cleaning-tools",
+    "hse-maintenance-work-equipment",
+    "hse-inspection-work-equipment",
+    "restart-fixing-tips",
+    "oxfam-visible-mending",
+    "bmc-waterproof-care",
+    "recyclenow-clothing-textiles",
+    "govuk-asbestos",
+    "govuk-lead",
+    "govuk-lpg",
+    "govuk-hazardous-waste",
+    "govuk-batteries-electrical-waste",
+    "govuk-weee-classify",
+    "govuk-recovering-ods",
+    "recyclenow-electricals",
+    "recyclenow-batteries",
+    "nhsinform-damp-mould",
+    "recycleyourelectricals-repair",
+)
+
+
 class NonUSSourceCardTests(unittest.TestCase):
     NON_US_CARD_IDS = (
         "nhs-first-aid",
@@ -1424,7 +1465,7 @@ class NonUSSourceCardTests(unittest.TestCase):
         "est-draught-proofing",
         "lfhw-good-food-habits",
         "uk-be-ready-water",
-    )
+    ) + NEW_PARTNER_CARD_IDS
     REQUIRED_TOPIC_CARDS = {
         "first-aid-basics": "nhs-first-aid",
         "water-purification": "who-water",
@@ -1482,7 +1523,7 @@ class NonUSSourceCardTests(unittest.TestCase):
                 self.assertIn(card_id, ids)
                 self.assertTrue(topic_by_id(topic_id)["provenance"]["source_ids"])
 
-    def test_fire_water_shelter_and_food_topics_have_non_us_partner(self):
+    def test_all_topics_have_non_us_partner_in_provenance(self):
         from offgrid import learning_sources
 
         non_us = {
@@ -1499,10 +1540,159 @@ class NonUSSourceCardTests(unittest.TestCase):
         remaining = [
             topic["id"]
             for topic in STARTER_TOPICS
-            if topic["domain"] not in ("fire", "water", "shelter", "food")
-            and not (set(topic["provenance"]["source_ids"]) & non_us)
+            if not (set(topic["provenance"]["source_ids"]) & non_us)
         ]
-        self.assertEqual(len(remaining), 41)
+        self.assertEqual(remaining, [])
+
+
+class RemainingTopicsPartnerCoverageTests(unittest.TestCase):
+    """Regression: the other 41 topics now cite a non-U.S. partner too."""
+
+    NEW_PARTNER_TOPIC_CARDS = {
+        "scavenging-safe-salvage": "hse-inspection-work-equipment",
+        "energy-battery-basics": "est-battery-storage",
+        "energy-solar-basics": "est-solar-panels",
+        "agriculture-seed-starting": "rhs-sowing-vegetable-seeds",
+        "navigation-map-compass": "os-compass-guide",
+        "security-authorized-testing": "ncsc-penetration-testing",
+        "radio-weather-alerts": "uk-emergency-alerts",
+        "navigation-pace-distance": "os-measuring-distance",
+        "navigation-terrain-offline-maps": "os-map-reading",
+        "navigation-route-drill": "os-route-planning",
+        "textiles-basic-stitches": "oxfam-visible-mending",
+        "textiles-gear-repair": "oxfam-visible-mending",
+        "textiles-care-and-reproofing": "bmc-waterproof-care",
+        "repair-troubleshooting": "restart-fixing-tips",
+        "repair-parts-manuals": "hse-maintenance-work-equipment",
+        "repair-maintenance-log": "hse-maintenance-work-equipment",
+        "toolcraft-sharpening-edges": "rhs-sharpening-tools",
+        "toolcraft-workshop-storage": "rhs-cleaning-tools",
+        "scavenging-tool-and-fastener-rescue": "hse-inspection-work-equipment",
+        "scavenging-upcycling-project": "recyclenow-electricals",
+        "electrical-low-voltage-circuits": "hse-gs38-test-equipment",
+        "electrical-troubleshooting-low-voltage": "hse-gs38-test-equipment",
+        "energy-charge-controller-fusing": "est-battery-storage",
+        "energy-power-audit": "sa-home-energy-audit",
+        "security-accounts-backups": "ncsc-backups",
+        "security-incident-response": "ncsc-incident-management",
+        "mechanical-troubleshooting": "hse-maintenance-work-equipment",
+        "agriculture-seed-saving-records": "rhs-seed-collecting-storing",
+        "scavenging-identify-materials": "recyclenow-electricals",
+        "scavenging-clean-decontaminate": "nhsinform-damp-mould",
+        "scavenging-test-before-reuse": "hse-gs38-test-equipment",
+        "scavenging-sort-and-store": "govuk-hazardous-waste",
+        "scavenging-hazard-walkaway": "govuk-hazardous-waste",
+        "scavenging-hazard-batteries": "govuk-batteries-electrical-waste",
+        "scavenging-hazard-capacitors-refrigerants": "govuk-recovering-ods",
+        "scavenging-hazard-building-materials": "govuk-asbestos",
+        "scavenging-hazard-chemicals-tanks-mold": "govuk-lpg",
+        "scavenging-hazard-e-waste": "govuk-weee-classify",
+        "scavenging-reuse-pathways": "recycleyourelectricals-repair",
+        "scavenging-upcycle-plan": "recycleyourelectricals-repair",
+        "scavenging-recycling-capstone": "recyclenow-recycling",
+    }
+    def test_all_117_topics_have_visible_non_us_partner(self):
+        covered = 0
+        for topic in STARTER_TOPICS:
+            with self.subTest(topic=topic["id"]):
+                visible = curated_sources(topic)
+                self.assertLessEqual(len(visible), 6)
+                self.assertTrue(
+                    any(card["region"] != "U.S." for card in visible),
+                    f"{topic['id']} has no visible non-U.S. partner",
+                )
+                covered += 1
+        self.assertEqual(covered, 117)
+
+    def test_previous_41_topics_include_expected_partner_card(self):
+        self.assertEqual(len(self.NEW_PARTNER_TOPIC_CARDS), 41)
+        for topic_id, card_id in self.NEW_PARTNER_TOPIC_CARDS.items():
+            with self.subTest(topic=topic_id):
+                ids = [card["id"] for card in curated_sources(topic_by_id(topic_id))]
+                self.assertIn(card_id, ids)
+
+    def test_new_partner_cards_are_verified_used_and_region_labeled(self):
+        from offgrid import learning_sources
+
+        self.assertEqual(len(NEW_PARTNER_CARD_IDS), 37)
+        self.assertEqual(len(learning_sources.SOURCE_CARDS), 130)
+        self.assertEqual(
+            sum(
+                1
+                for card in learning_sources.SOURCE_CARDS
+                if card["region"] == "U.S."
+            ),
+            65,
+        )
+        for card in learning_sources.SOURCE_CARDS:
+            self.assertTrue(card["topics"], f"{card['id']} is unused")
+        for card_id in NEW_PARTNER_CARD_IDS:
+            with self.subTest(card=card_id):
+                card = learning_sources.SOURCE_BY_ID[card_id]
+                self.assertIn(card["region"], ("United Kingdom", "Australia"))
+                self.assertFalse(card["us_only"])
+                self.assertEqual(card["region_label"], card["region"])
+                self.assertTrue(card["url"].startswith("https://"))
+                host = card["url"].split("/")[2].lower()
+                self.assertFalse(host.endswith(".gov"))
+                self.assertIn("local", card["local_note"].lower())
+
+    def test_new_batch_only_touches_previously_uncovered_topics(self):
+        from offgrid import learning_sources
+
+        uncovered = set(self.NEW_PARTNER_TOPIC_CARDS)
+        self.assertEqual(len(uncovered), 41)
+        for card_id in NEW_PARTNER_CARD_IDS:
+            with self.subTest(card=card_id):
+                topics = set(learning_sources.SOURCE_BY_ID[card_id]["topics"])
+                self.assertTrue(topics)
+                extra = sorted(topics - uncovered)
+                self.assertEqual(extra, [], f"{card_id} touches covered topics")
+        expected_existing = {
+            "ncsc-top-tips": [
+                "security-digital-privacy",
+                "security-accounts-backups",
+            ],
+            "metoffice-weather-warnings": [
+                "weather-reading",
+                "weather-clouds-fronts",
+                "weather-severe-safety",
+                "weather-observation-log",
+                "survival-weather-awareness",
+                "survival-exposure-protection",
+                "survival-clothing-layering",
+                "radio-weather-alerts",
+            ],
+            "hse-work-equipment": [
+                "mechanical-tool-safety",
+                "mechanical-fasteners",
+                "toolcraft-care",
+                "toolcraft-choosing-tools",
+                "survival-tools-knife-safety",
+                "toolcraft-sharpening-edges",
+                "toolcraft-workshop-storage",
+                "repair-parts-manuals",
+                "repair-maintenance-log",
+                "mechanical-troubleshooting",
+                "scavenging-safe-salvage",
+                "scavenging-tool-and-fastener-rescue",
+            ],
+            "recyclenow-recycling": [
+                "recycling-reduce-reuse-recycle",
+                "scavenging-material-sorting",
+                "recycling-disposal-right-answer",
+                "scavenging-identify-materials",
+                "scavenging-reuse-pathways",
+                "scavenging-upcycle-plan",
+                "scavenging-upcycling-project",
+                "scavenging-recycling-capstone",
+            ],
+        }
+        for card_id, expected in expected_existing.items():
+            with self.subTest(card=card_id):
+                self.assertEqual(
+                    learning_sources.SOURCE_BY_ID[card_id]["topics"], expected
+                )
 
 
 class RegionLabelAndPartnerSourceTests(unittest.TestCase):

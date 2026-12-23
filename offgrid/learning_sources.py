@@ -47,6 +47,23 @@ def _infer_region(publisher: str, url: str) -> str:
         return "United Kingdom"
     if "mountain.rescue.org.uk" in text:
         return "United Kingdom"
+    if any(
+        marker in text
+        for marker in (
+            "ordnancesurvey",
+            "ordnance survey",
+            "thebmc",
+            "british mountaineering council",
+            "ramblers",
+            "oxfam",
+            "restartproject",
+            "restart project",
+            "nhsinform",
+            "recycleyourelectricals",
+            "recycle your electricals",
+        )
+    ):
+        return "United Kingdom"
     if "gardenorganic" in text or "garden organic" in text:
         return "United Kingdom"
     if "energysavingtrust" in text or "energy saving trust" in text:
@@ -1134,6 +1151,13 @@ SOURCE_CARDS: List[Dict[str, Any]] = [
             "toolcraft-care",
             "toolcraft-choosing-tools",
             "survival-tools-knife-safety",
+            "toolcraft-sharpening-edges",
+            "toolcraft-workshop-storage",
+            "repair-parts-manuals",
+            "repair-maintenance-log",
+            "mechanical-troubleshooting",
+            "scavenging-safe-salvage",
+            "scavenging-tool-and-fastener-rescue",
         ],
     ),
     _card(
@@ -1164,7 +1188,7 @@ SOURCE_CARDS: List[Dict[str, Any]] = [
             "UK government guidance for the public. Check your local rules, "
             "device settings and recovery options before changes."
         ),
-        topics=["security-digital-privacy"],
+        topics=["security-digital-privacy", "security-accounts-backups"],
     ),
     _card(
         "fsa-food-safety-home",
@@ -1232,6 +1256,7 @@ SOURCE_CARDS: List[Dict[str, Any]] = [
             "survival-weather-awareness",
             "survival-exposure-protection",
             "survival-clothing-layering",
+            "radio-weather-alerts",
         ],
     ),
     _card(
@@ -1332,6 +1357,11 @@ SOURCE_CARDS: List[Dict[str, Any]] = [
             "recycling-reduce-reuse-recycle",
             "scavenging-material-sorting",
             "recycling-disposal-right-answer",
+            "scavenging-identify-materials",
+            "scavenging-reuse-pathways",
+            "scavenging-upcycle-plan",
+            "scavenging-upcycling-project",
+            "scavenging-recycling-capstone",
         ],
     ),
     _card(
@@ -1519,6 +1549,678 @@ SOURCE_CARDS: List[Dict[str, Any]] = [
             "health advice and emergency services."
         ),
         topics=["water-source-emergency-plan"],
+    ),
+    # Non-U.S. partner cards added for the remaining 41 topics across
+    # scavenging, energy, navigation, security, textiles, repair, agriculture,
+    # electrical, toolcraft, radio and mechanical. Each link was checked live
+    # before it was added; the cards stay beside the U.S. sources so readers
+    # outside the United States can compare guidance from their own country.
+    _card(
+        "os-compass-guide",
+        "How to Use a Compass: A Step-by-Step Guide",
+        "Ordnance Survey (OS GetOutside, UK)",
+        "Compass basics: lining up points on the map, setting grid north, adjusting for magnetic variation and following a bearing on the ground.",
+        "https://getoutside.ordnancesurvey.co.uk/guides/a-beginners-guide-to-using-a-compass",
+        "How to use a compass: quick steps and step-by-step guide",
+        "© Ordnance Survey Limited. Personal study and attribution only; do not copy or republish text or map extracts.",
+        "Credit Ordnance Survey and link to ordnancesurvey.co.uk.",
+        local_note=(
+            "UK map and compass guidance. Check your local map, magnetic "
+            "variation and land rules before walking."
+        ),
+        topics=[
+            "navigation-map-compass",
+            "navigation-terrain-offline-maps",
+        ],
+    ),
+    _card(
+        "os-map-reading",
+        "Map reading made easy",
+        "Ordnance Survey (UK)",
+        "Beginner map reading: compass points, map symbols, scale, measuring distance and matching the map to the ground.",
+        "https://www.ordnancesurvey.co.uk/documents/resources/map-reading-made-easy.pdf",
+        "Map reading made easy (whole booklet)",
+        "© Ordnance Survey Limited. Personal study and attribution only; do not copy or republish text or map extracts.",
+        "Credit Ordnance Survey and link to ordnancesurvey.co.uk.",
+        local_note=(
+            "UK map reading guidance. Check your local map symbols, scale "
+            "and access rules before planning a walk."
+        ),
+        topics=[
+            "navigation-map-compass",
+            "navigation-terrain-offline-maps",
+            "navigation-pace-distance",
+        ],
+    ),
+    _card(
+        "os-measuring-distance",
+        "An Advanced Guide to Measuring Distance",
+        "Ordnance Survey (OS GetOutside, UK)",
+        "Turning map distance into ground distance with pacing and timing, and adjusting for slopes and rough ground.",
+        "https://getoutside.ordnancesurvey.co.uk/guides/advanced-guide-measuring-distance/",
+        "Pacing and timing sections",
+        "© Ordnance Survey Limited. Personal study and attribution only; do not copy or republish text or map extracts.",
+        "Credit Ordnance Survey and link to ordnancesurvey.co.uk.",
+        local_note=(
+            "UK navigation guidance. Check your local map, terrain and "
+            "weather before walking."
+        ),
+        topics=[
+            "navigation-map-compass",
+            "navigation-pace-distance",
+            "navigation-route-drill",
+        ],
+    ),
+    _card(
+        "os-route-planning",
+        "Planning a walking route in 5 easy steps",
+        "Ordnance Survey (OS GetOutside, UK)",
+        "Route planning steps: choosing paths and quiet roads, plotting the route on a map, estimating distance and checking the plan.",
+        "https://getoutside.ordnancesurvey.co.uk/guides/planning-a-walking-route-in-5-easy-steps",
+        "Planning a walking route in 5 easy steps",
+        "© Ordnance Survey Limited. Personal study and attribution only; do not copy or republish text or map extracts.",
+        "Credit Ordnance Survey and link to ordnancesurvey.co.uk.",
+        local_note=(
+            "UK walking guidance. Check your local access rules, weather "
+            "and emergency services before walking."
+        ),
+        topics=["navigation-route-drill"],
+    ),
+    _card(
+        "bmc-navigation-techniques",
+        "Navigation: a few navigation techniques",
+        "British Mountaineering Council (BMC, UK)",
+        "Walking on a compass bearing, estimating distance by pacing and timing, contouring and planning bearings for tricky ground.",
+        "https://www.thebmc.co.uk/en/navigation-a-few-navigation-techniques",
+        "Walking on a bearing, estimating distance and advance bearings",
+        "British Mountaineering Council text and images are copyrighted; link to the page and write OffGrid's own summary with credit.",
+        "Credit the British Mountaineering Council and link to thebmc.co.uk.",
+        local_note=(
+            "UK hill and mountain guidance. Check your local terrain, weather "
+            "forecast and emergency services before going out."
+        ),
+        topics=[
+            "navigation-map-compass",
+            "navigation-pace-distance",
+            "navigation-terrain-offline-maps",
+            "navigation-route-drill",
+        ],
+    ),
+    _card(
+        "est-solar-panels",
+        "Solar panels",
+        "Energy Saving Trust (UK charity)",
+        "How rooftop solar panels work, what affects output such as shading and roof direction, and how battery storage changes the plan.",
+        "https://energysavingtrust.org.uk/advice/solar-panels",
+        "Solar panels: how they work, best use and battery storage",
+        "© Energy Saving Trust. Personal study and attribution only; do not copy or republish text.",
+        "Credit Energy Saving Trust and link to energysavingtrust.org.uk.",
+        local_note=(
+            "UK energy advice. Check your local rules, installer "
+            "qualifications and electrical codes before any solar work."
+        ),
+        topics=[
+            "energy-solar-basics",
+            "energy-charge-controller-fusing",
+            "energy-power-audit",
+        ],
+    ),
+    _card(
+        "est-battery-storage",
+        "Battery storage",
+        "Energy Saving Trust (UK charity)",
+        "How home battery storage works with solar panels or cheap tariffs, and what to weigh before choosing a battery.",
+        "https://energysavingtrust.org.uk/advice/battery-storage",
+        "Battery storage: how it works and what to consider",
+        "© Energy Saving Trust. Personal study and attribution only; do not copy or republish text.",
+        "Credit Energy Saving Trust and link to energysavingtrust.org.uk.",
+        local_note=(
+            "UK energy advice. Check your local rules, product manual and "
+            "a qualified installer before battery work."
+        ),
+        topics=[
+            "energy-battery-basics",
+            "energy-solar-basics",
+            "energy-charge-controller-fusing",
+        ],
+    ),
+    _card(
+        "yourhome-batteries",
+        "Batteries",
+        "Australian Government (YourHome)",
+        "Battery types, installation and maintenance checks, and safe disposal and recycling for home energy storage.",
+        "https://www.yourhome.gov.au/energy/batteries",
+        "Key points, types of batteries, installation and maintenance, safe disposal and recycling",
+        "Australian Government material; link to the page and summarize in OffGrid's own words with credit. Check the page for copyright terms.",
+        "Credit the Australian Government YourHome guide and link to yourhome.gov.au.",
+        local_note=(
+            "Australian energy guidance. Check your local electrical rules, "
+            "product manual and a qualified installer before battery work."
+        ),
+        topics=[
+            "energy-battery-basics",
+            "energy-solar-basics",
+            "energy-charge-controller-fusing",
+        ],
+    ),
+    _card(
+        "sa-home-energy-audit",
+        "Audit your home energy use",
+        "Government of South Australia (SA.GOV.AU)",
+        "A manual home energy audit walk-through: heating, cooling, hot water, lighting and appliances, with a short checklist for each area.",
+        "https://www.sa.gov.au/topics/energy-and-environment/using-saving-energy/home-energy-audits/do-a-home-energy-audit",
+        "Audit your home energy use: manual audits",
+        "© Government of South Australia. Personal study and attribution only; check the page for copyright terms.",
+        "Credit the Government of South Australia and link to sa.gov.au.",
+        local_note=(
+            "South Australian energy guidance. Check your local energy "
+            "advice and tariffs for your own home."
+        ),
+        topics=["energy-power-audit"],
+    ),
+    _card(
+        "hse-batteries-safe",
+        "Using electric storage batteries safely (INDG139)",
+        "UK Health and Safety Executive (HSE)",
+        "Safe battery work: eye protection, keeping metal objects and ignition sources away, correct charging areas and correct connection order.",
+        "https://www.hse.gov.uk/PUBNS/indg139.pdf",
+        "Work safely checklist and charging guidance (INDG139)",
+        "Crown copyright. Usually available under the Open Government Licence v3.0; check the page for exceptions, logos and third-party items.",
+        "Credit the UK Health and Safety Executive and link to HSE.gov.uk.",
+        local_note=(
+            "UK workplace battery guidance. Check your local rules, battery "
+            "manual and a qualified technician for large battery systems."
+        ),
+        topics=[
+            "energy-battery-basics",
+            "electrical-low-voltage-circuits",
+            "electrical-troubleshooting-low-voltage",
+        ],
+    ),
+    _card(
+        "hse-gs38-test-equipment",
+        "Electrical test equipment for use on low voltage electrical systems (GS38)",
+        "UK Health and Safety Executive (HSE)",
+        "Choosing and using test equipment on low-voltage systems: insulated probes and leads, fused leads, correct meter function and checking the instrument before use.",
+        "https://www.hse.gov.uk/pubns/books/gs38.htm",
+        "GS38 (Fourth edition): selecting and using test equipment",
+        "Crown copyright. Usually available under the Open Government Licence v3.0; check the page for exceptions, logos and third-party items.",
+        "Credit the UK Health and Safety Executive and link to HSE.gov.uk.",
+        local_note=(
+            "UK electrical testing guidance for low-voltage systems. "
+            "Beginners stay on unplugged battery circuits; check local "
+            "rules and use a qualified electrician for fixed wiring."
+        ),
+        topics=[
+            "electrical-low-voltage-circuits",
+            "electrical-troubleshooting-low-voltage",
+            "scavenging-test-before-reuse",
+        ],
+    ),
+    _card(
+        "esf-usb-chargers",
+        "USB chargers: usage and safety",
+        "Electrical Safety First (UK charity)",
+        "Buying and using USB chargers safely: reputable sellers, correct voltage and current ratings, keeping chargers cool and dry, and unplugging after charging.",
+        "https://www.electricalsafetyfirst.org.uk/safety-advice/products-and-appliances/gadgets-entertainment/usb-chargers/",
+        "Buying a USB charger and using a USB charger safely",
+        "© Electrical Safety First (UK charity). Personal study and attribution only; do not copy or republish text.",
+        "Credit Electrical Safety First and link to electricalsafetyfirst.org.uk.",
+        local_note=(
+            "UK electrical safety guidance. Check your local plug type, "
+            "charger manual and a qualified electrician for fixed wiring."
+        ),
+        topics=[
+            "electrical-low-voltage-circuits",
+            "electrical-troubleshooting-low-voltage",
+        ],
+    ),
+    _card(
+        "ncsc-penetration-testing",
+        "Penetration testing",
+        "UK National Cyber Security Centre (NCSC)",
+        "What penetration testing covers, how to scope an authorised test and what a model test engagement includes.",
+        "https://www.ncsc.gov.uk/guidance/penetration-testing",
+        "Guidance: penetration testing",
+        "Crown copyright. Usually available under the Open Government Licence v3.0; check the page for exceptions, logos and third-party items.",
+        "Credit the UK National Cyber Security Centre and link to ncsc.gov.uk.",
+        local_note=(
+            "UK cyber security guidance. Get written permission first and "
+            "check your local computer-misuse law before testing."
+        ),
+        topics=["security-authorized-testing"],
+    ),
+    _card(
+        "ncsc-backups",
+        "Backing up your data",
+        "UK National Cyber Security Centre (NCSC)",
+        "Why backups matter, online and offline backup options, and keeping the backup separate from the device it protects.",
+        "https://www.ncsc.gov.uk/collection/small-organisations-guide-to-cyber-security/backing-up-your-data",
+        "Small organisations guide: backing up your data",
+        "Crown copyright. Usually available under the Open Government Licence v3.0; check the page for exceptions, logos and third-party items.",
+        "Credit the UK National Cyber Security Centre and link to ncsc.gov.uk.",
+        local_note=(
+            "UK cyber security guidance. Check your local rules and test "
+            "your own restore before you rely on a backup."
+        ),
+        topics=[
+            "security-accounts-backups",
+            "security-incident-response",
+        ],
+    ),
+    _card(
+        "ncsc-incident-management",
+        "Incident management",
+        "UK National Cyber Security Centre (NCSC)",
+        "How to plan for, detect, respond to and recover from a cyber incident, including an incident response plan and key contacts.",
+        "https://www.ncsc.gov.uk/collection/incident-management",
+        "Incident management guidance collection",
+        "Crown copyright. Usually available under the Open Government Licence v3.0; check the page for exceptions, logos and third-party items.",
+        "Credit the UK National Cyber Security Centre and link to ncsc.gov.uk.",
+        local_note=(
+            "UK cyber security guidance. Check your local reporting routes "
+            "and bank or service contacts for a real incident."
+        ),
+        topics=[
+            "security-incident-response",
+            "security-accounts-backups",
+        ],
+    ),
+    _card(
+        "uk-emergency-alerts",
+        "About Emergency Alerts",
+        "UK Cabinet Office (GOV.UK)",
+        "How the UK Emergency Alerts system sends warning and advice to phones in a life-threatening emergency, and how to check an alert is genuine.",
+        "https://www.gov.uk/alerts",
+        "About Emergency Alerts: reasons for alerts and checking a message",
+        "Crown copyright. Usually available under the Open Government Licence v3.0; check the page for exceptions, logos and third-party items.",
+        "Credit the UK Cabinet Office and link to GOV.UK.",
+        local_note=(
+            "UK emergency alert service. Check your local official alert "
+            "system and emergency services for your country."
+        ),
+        topics=["radio-weather-alerts"],
+    ),
+    _card(
+        "rhs-sowing-vegetable-seeds",
+        "Sowing vegetable seeds",
+        "Royal Horticultural Society (RHS, UK)",
+        "Planning, timing, sowing methods, thinning and aftercare for vegetable seeds sown outdoors.",
+        "https://www.rhs.org.uk/vegetables/seeds-sowing",
+        "Sowing vegetable seeds: how to sow and aftercare",
+        "© Royal Horticultural Society. Personal study and attribution only; do not copy or republish text.",
+        "Credit the Royal Horticultural Society (RHS) and link to rhs.org.uk.",
+        local_note=(
+            "UK gardening guidance. Check your local climate, seed packet "
+            "and garden rules before sowing."
+        ),
+        topics=[
+            "agriculture-seed-starting",
+            "agriculture-seed-saving-records",
+        ],
+    ),
+    _card(
+        "rhs-seed-collecting-storing",
+        "Seed: collecting and storing",
+        "Royal Horticultural Society (RHS, UK)",
+        "When and how to collect ripe seed, dry and label it, and store it in paper packets in an airtight container in cool, dry conditions.",
+        "https://www.rhs.org.uk/propagation/seed-collecting-storing",
+        "Seed: collecting and storing (quick facts and steps)",
+        "© Royal Horticultural Society. Personal study and attribution only; do not copy or republish text.",
+        "Credit the Royal Horticultural Society (RHS) and link to rhs.org.uk.",
+        local_note=(
+            "UK gardening guidance. Check your local climate, seed rules "
+            "and garden conditions before saving seed."
+        ),
+        topics=[
+            "agriculture-seed-saving-records",
+            "agriculture-seed-starting",
+        ],
+    ),
+    _card(
+        "rhs-sharpening-tools",
+        "Sharpening hand tools",
+        "Royal Horticultural Society (RHS, UK)",
+        "Types of sharpening tools such as whetstones, diamond tools, steels and files, and how to sharpen cutting and cultivation tools safely.",
+        "https://www.rhs.org.uk/garden-jobs/sharpening-tools",
+        "Sharpening hand tools: types of sharpening tools and method",
+        "© Royal Horticultural Society. Personal study and attribution only; do not copy or republish text.",
+        "Credit the Royal Horticultural Society (RHS) and link to rhs.org.uk.",
+        local_note=(
+            "UK gardening guidance. Check your local rules, tool manual "
+            "and maker's instructions before sharpening."
+        ),
+        topics=[
+            "toolcraft-sharpening-edges",
+            "toolcraft-workshop-storage",
+        ],
+    ),
+    _card(
+        "rhs-cleaning-tools",
+        "Cleaning hand tools",
+        "Royal Horticultural Society (RHS, UK)",
+        "Cleaning, drying, oiling and storing hand tools to slow rust and keep wooden handles sound, and cleaning cutting blades.",
+        "https://www.rhs.org.uk/garden-jobs/cleaning-tools",
+        "Cleaning hand tools: cultivation tools, cutting tools and storage",
+        "© Royal Horticultural Society. Personal study and attribution only; do not copy or republish text.",
+        "Credit the Royal Horticultural Society (RHS) and link to rhs.org.uk.",
+        local_note=(
+            "UK gardening guidance. Check your local rules, tool manual "
+            "and maker's instructions before cleaning or storing tools."
+        ),
+        topics=[
+            "toolcraft-workshop-storage",
+            "toolcraft-sharpening-edges",
+        ],
+    ),
+    _card(
+        "hse-maintenance-work-equipment",
+        "Maintenance of work equipment",
+        "UK Health and Safety Executive (HSE)",
+        "Why equipment maintenance matters: planned checks, using the manufacturer's instructions, safe isolation and reporting damaged or faulty equipment.",
+        "https://www.hse.gov.uk/work-equipment-machinery/maintenance.htm",
+        "Maintenance of work equipment: why it matters and actions to reduce risk",
+        "Crown copyright. Usually available under the Open Government Licence v3.0; check the page for exceptions, logos and third-party items.",
+        "Credit the UK Health and Safety Executive and link to HSE.gov.uk.",
+        local_note=(
+            "UK workplace guidance. Check your local rules, equipment "
+            "manual and a qualified technician for real repairs."
+        ),
+        topics=[
+            "repair-troubleshooting",
+            "repair-parts-manuals",
+            "repair-maintenance-log",
+            "mechanical-troubleshooting",
+        ],
+    ),
+    _card(
+        "hse-inspection-work-equipment",
+        "Inspection of work equipment",
+        "UK Health and Safety Executive (HSE)",
+        "What an inspection checks, when a quick pre-use visual check is enough, when formal inspection is needed and how to record it.",
+        "https://www.hse.gov.uk/work-equipment-machinery/inspection.htm",
+        "Inspection of work equipment: purpose, frequency and records",
+        "Crown copyright. Usually available under the Open Government Licence v3.0; check the page for exceptions, logos and third-party items.",
+        "Credit the UK Health and Safety Executive and link to HSE.gov.uk.",
+        local_note=(
+            "UK workplace guidance. Check your local rules, equipment "
+            "manual and a qualified technician for real repairs."
+        ),
+        topics=[
+            "repair-maintenance-log",
+            "mechanical-troubleshooting",
+            "scavenging-safe-salvage",
+            "scavenging-tool-and-fastener-rescue",
+        ],
+    ),
+    _card(
+        "restart-fixing-tips",
+        "Top tips: fixing cameras, laptops, printers and smartphones",
+        "The Restart Project (UK charity)",
+        "First checks for common device faults, such as a weak battery, a full memory card, overheating or a slow startup, before seeking repair help.",
+        "https://therestartproject.org/top-tips-fixing-cameras-laptops-printers-mobiles",
+        "Top tips by device type, with links to the Restarters repair wiki",
+        "© The Restart Project. Personal study and attribution only; link to the page and write OffGrid's own summary with credit.",
+        "Credit The Restart Project and link to therestartproject.org.",
+        local_note=(
+            "UK community repair guidance. Check your local repair event "
+            "or repair shop and the device manual before opening anything."
+        ),
+        topics=["repair-troubleshooting"],
+    ),
+    _card(
+        "oxfam-visible-mending",
+        "Guide to Visible Mending Ideas & Techniques",
+        "Oxfam GB (UK charity)",
+        "Visible mending for worn or damaged clothes: patching, small even stitches and ways to make repairs last.",
+        "https://www.oxfam.org.uk/oxfam-in-action/oxfam-blog/guide-to-visible-mending-techniques-ideas",
+        "Guide to visible mending techniques and ideas",
+        "© Oxfam GB. Personal study and attribution only; link to the page and write OffGrid's own summary with credit.",
+        "Credit Oxfam GB and link to oxfam.org.uk.",
+        local_note=(
+            "UK clothes-repair guidance. Check your local textile recycling "
+            "rules and the garment care label."
+        ),
+        topics=[
+            "textiles-basic-stitches",
+            "textiles-gear-repair",
+            "textiles-care-and-reproofing",
+        ],
+    ),
+    _card(
+        "bmc-waterproof-care",
+        "Tech skills: caring for waterproofs",
+        "British Mountaineering Council (BMC, UK)",
+        "Washing waterproof clothing with a suitable product, checking the care label, reactivating the water-repellent finish with heat and when to reproof.",
+        "https://services.thebmc.co.uk/tech-skills-caring-for-waterproofs",
+        "Tech skills: caring for waterproofs",
+        "British Mountaineering Council text and images are copyrighted; link to the page and write OffGrid's own summary with credit.",
+        "Credit the British Mountaineering Council and link to thebmc.co.uk.",
+        local_note=(
+            "UK outdoor gear guidance. Always follow the garment care label "
+            "and check local product rules."
+        ),
+        topics=[
+            "textiles-care-and-reproofing",
+            "textiles-gear-repair",
+        ],
+    ),
+    _card(
+        "recyclenow-clothing-textiles",
+        "Clothing and textiles",
+        "WRAP / Recycle Now (UK)",
+        "Keeping clothes and textiles in use, recycling them at local points and where to find local clothing and textile recycling.",
+        "https://www.recyclenow.com/recycle-an-item/clothing-textiles",
+        "Clothing and textiles: recycle at home, recycle out of home and local locator",
+        "WRAP/Recycle Now text is copyrighted; link to the page and write OffGrid's own summary with credit.",
+        "Credit WRAP and Recycle Now and link to recyclenow.com.",
+        local_note=(
+            "UK clothing and textile recycling guidance. Check your own "
+            "local collection rules first."
+        ),
+        topics=[
+            "textiles-care-and-reproofing",
+            "textiles-basic-stitches",
+            "textiles-gear-repair",
+        ],
+    ),
+    _card(
+        "govuk-asbestos",
+        "Asbestos",
+        "UK Health Security Agency (GOV.UK)",
+        "Where asbestos is found, its health effects and what to do if you find it in a building: do not repair or remove it yourself and get advice from the local council.",
+        "https://www.gov.uk/chemical-risks-to-human-health/asbestos",
+        "Asbestos: uses, in everyday life, what to do if you find it",
+        "Crown copyright. Usually available under the Open Government Licence v3.0; check the page for exceptions, logos and third-party items.",
+        "Credit the UK Health Security Agency and link to GOV.UK.",
+        local_note=(
+            "UK health guidance. Asbestos may be in homes built before "
+            "2000; check your local council advice and use trained help."
+        ),
+        topics=[
+            "scavenging-hazard-building-materials",
+            "scavenging-hazard-walkaway",
+        ],
+    ),
+    _card(
+        "govuk-lead",
+        "Lead",
+        "UK Health Security Agency (GOV.UK)",
+        "Sources of lead such as old lead paint, lead flashing and lead-acid batteries, health effects, and when to contact the local council for disposal advice.",
+        "https://www.gov.uk/chemical-risks-to-human-health/lead",
+        "Lead: uses of lead, lead in paint, exposure risks and disposal",
+        "Crown copyright. Usually available under the Open Government Licence v3.0; check the page for exceptions, logos and third-party items.",
+        "Credit the UK Health Security Agency and link to GOV.UK.",
+        local_note=(
+            "UK health guidance. Check your local council hazardous waste "
+            "advice and keep old painted surfaces intact."
+        ),
+        topics=["scavenging-hazard-building-materials"],
+    ),
+    _card(
+        "govuk-lpg",
+        "Liquefied petroleum gas (LPG)",
+        "UK Health Security Agency (GOV.UK)",
+        "LPG uses and health effects, storing cylinders upright in a ventilated place away from ignition, and returning unwanted cylinders to the supplier.",
+        "https://www.gov.uk/chemical-risks-to-human-health/liquefied-petroleum-gas-lpg",
+        "LPG: uses, exposure, storing and disposing of cylinders",
+        "Crown copyright. Usually available under the Open Government Licence v3.0; check the page for exceptions, logos and third-party items.",
+        "Credit the UK Health Security Agency and link to GOV.UK.",
+        local_note=(
+            "UK health guidance. Check your local gas supplier and "
+            "hazardous waste rules before moving a cylinder."
+        ),
+        topics=["scavenging-hazard-chemicals-tanks-mold"],
+    ),
+    _card(
+        "govuk-hazardous-waste",
+        "Hazardous waste",
+        "UK Environment Agency and Defra (GOV.UK)",
+        "What counts as hazardous waste, such as asbestos, chemicals, batteries, solvents, oils and equipment containing ozone-depleting substances, and the duty of care for handling it.",
+        "https://www.gov.uk/dispose-hazardous-waste",
+        "Hazardous waste: overview and duty of care",
+        "Crown copyright. Usually available under the Open Government Licence v3.0; check the page for exceptions, logos and third-party items.",
+        "Credit the UK Environment Agency and Defra and link to GOV.UK.",
+        local_note=(
+            "UK waste guidance for England. Check your local council "
+            "hazardous waste collection rules before disposing of anything."
+        ),
+        topics=[
+            "scavenging-hazard-walkaway",
+            "scavenging-sort-and-store",
+            "scavenging-identify-materials",
+            "scavenging-recycling-capstone",
+        ],
+    ),
+    _card(
+        "govuk-batteries-electrical-waste",
+        "Consumer products: recycling batteries and electrical waste",
+        "UK Office for Product Safety and Standards (GOV.UK)",
+        "How to recycle household batteries and electrical products: look for the crossed-out wheelie bin symbol, tape lithium battery terminals and use collection points.",
+        "https://www.gov.uk/guidance/consumer-products-recycling-batteries-and-electrical-waste",
+        "Recycling batteries and recycling electrical products",
+        "Crown copyright. Usually available under the Open Government Licence v3.0; check the page for exceptions, logos and third-party items.",
+        "Credit the UK Office for Product Safety and Standards and link to GOV.UK.",
+        local_note=(
+            "UK consumer waste guidance. Check your local collection point "
+            "and rules before taking batteries or electricals."
+        ),
+        topics=[
+            "scavenging-hazard-batteries",
+            "scavenging-hazard-e-waste",
+            "scavenging-sort-and-store",
+            "scavenging-test-before-reuse",
+            "scavenging-upcycle-plan",
+        ],
+    ),
+    _card(
+        "govuk-weee-classify",
+        "Waste electrical and electronic equipment (WEEE): how to classify",
+        "UK Environment Agency and Defra (GOV.UK)",
+        "Hazardous parts in waste electricals, including capacitors, batteries, coolants and cathode ray tubes, and when items must go to a permitted recycling route.",
+        "https://www.gov.uk/guidance/waste-electrical-and-electronic-equipment-weee-how-to-classify",
+        "Hazardous substances in waste electricals; fridges, freezers and air-conditioning units",
+        "Crown copyright. Usually available under the Open Government Licence v3.0; check the page for exceptions, logos and third-party items.",
+        "Credit the UK Environment Agency and Defra and link to GOV.UK.",
+        local_note=(
+            "UK waste guidance. Check your local council or recycling "
+            "centre rules before handling electrical or cooling equipment."
+        ),
+        topics=[
+            "scavenging-hazard-capacitors-refrigerants",
+            "scavenging-hazard-e-waste",
+        ],
+    ),
+    _card(
+        "govuk-recovering-ods",
+        "Recovering ODS from equipment",
+        "UK Environment Agency and Defra (GOV.UK)",
+        "Ozone-depleting substances in refrigeration, air-conditioning and heat-pump equipment must be recovered by a qualified technician and sent to a licensed facility.",
+        "https://www.gov.uk/guidance/recovering-ods-from-equipment",
+        "Recovering ODS from equipment: who can recover it and how",
+        "Crown copyright. Usually available under the Open Government Licence v3.0; check the page for exceptions, logos and third-party items.",
+        "Credit the UK Environment Agency and Defra and link to GOV.UK.",
+        local_note=(
+            "UK waste guidance. Keep refrigerant circuits sealed, check "
+            "local rules and leave recovery to a qualified technician."
+        ),
+        topics=["scavenging-hazard-capacitors-refrigerants"],
+    ),
+    _card(
+        "recyclenow-electricals",
+        "Electrical items",
+        "WRAP / Recycle Now (UK)",
+        "Which electrical items can be recycled, what counts as waste electrical equipment and where to find local recycling points.",
+        "https://www.recyclenow.com/recycle-an-item/electrical-items",
+        "Electrical items: recycle at home, recycle out of home and accepted items",
+        "WRAP/Recycle Now text is copyrighted; link to the page and write OffGrid's own summary with credit.",
+        "Credit WRAP and Recycle Now and link to recyclenow.com.",
+        local_note=(
+            "UK electrical recycling guidance. Check your own local "
+            "collection rules and recycling points first."
+        ),
+        topics=[
+            "scavenging-hazard-e-waste",
+            "scavenging-test-before-reuse",
+            "scavenging-identify-materials",
+            "scavenging-reuse-pathways",
+            "scavenging-upcycling-project",
+        ],
+    ),
+    _card(
+        "recyclenow-batteries",
+        "Batteries",
+        "WRAP / Recycle Now (UK)",
+        "Which household and battery-pack batteries can be recycled, where to take them and how to find local battery collection points.",
+        "https://www.recyclenow.com/recycle-an-item/batteries",
+        "Batteries: recycle at home, recycle out of home and accepted types",
+        "WRAP/Recycle Now text is copyrighted; link to the page and write OffGrid's own summary with credit.",
+        "Credit WRAP and Recycle Now and link to recyclenow.com.",
+        local_note=(
+            "UK battery recycling guidance. Check your own local "
+            "collection rules and recycling points first."
+        ),
+        topics=[
+            "scavenging-hazard-batteries",
+            "scavenging-sort-and-store",
+        ],
+    ),
+    _card(
+        "nhsinform-damp-mould",
+        "Damp and mould indoors",
+        "NHS inform (NHS Scotland)",
+        "Health effects of damp and mould, who is most sensitive, finding the source of moisture and cleaning small mould patches safely with gloves, a face mask and ventilation.",
+        "https://www.nhsinform.scot/healthy-living/indoor-health/damp-and-mould-indoors",
+        "Damp and mould indoors: health effects and how to remove damp or mould",
+        "NHS inform content is copyrighted; link to the page and write OffGrid's own summary with credit. Check the page for terms.",
+        "Credit NHS inform and link to nhsinform.scot. Do not use NHS logos.",
+        local_note=(
+            "Scottish health guidance. Check your local public-health "
+            "advice and housing service for damp or mould problems."
+        ),
+        topics=[
+            "scavenging-clean-decontaminate",
+            "scavenging-hazard-chemicals-tanks-mold",
+        ],
+    ),
+    _card(
+        "recycleyourelectricals-repair",
+        "Repair electronics",
+        "Recycle Your Electricals (UK campaign)",
+        "Why repairing electricals saves money and waste, and how to find a repair option near you or a repair directory.",
+        "https://recycleyourelectricals.org.uk/repair-electronics/",
+        "Repair electronics: fix electronics near me",
+        "© Material Focus / Recycle Your Electricals. Personal study and attribution only; link to the page and write OffGrid's own summary with credit.",
+        "Credit Recycle Your Electricals and link to recycleyourelectricals.org.uk.",
+        local_note=(
+            "UK electrical reuse guidance. Check your local repair options "
+            "and the product manual before opening a device."
+        ),
+        topics=[
+            "scavenging-reuse-pathways",
+            "scavenging-upcycling-project",
+            "scavenging-upcycle-plan",
+        ],
     ),
 ]
 

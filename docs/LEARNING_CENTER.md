@@ -263,9 +263,28 @@ or U.S. charity pages also cite an authoritative source from another country:
 `recyclenow-recycling`, `rhs-gardening-advice`, `nsw-rfs-prepare-home`,
 `nhs-keep-warm`, `nhs-carbon-monoxide`, `est-draught-proofing`,
 `lfhw-good-food-habits` and `uk-be-ready-water`.
-They sit beside the existing `nhs-first-aid` and `who-water` cards. All fire,
-water, shelter and food topics now cite a non-U.S. partner. Local rules and
-emergency numbers still take priority.
+
+A second batch of non-U.S. partner cards covers the remaining 41 topics:
+`os-compass-guide`, `os-map-reading`, `os-measuring-distance`,
+`os-route-planning`, `bmc-navigation-techniques`, `est-solar-panels`,
+`est-battery-storage`, `yourhome-batteries`, `sa-home-energy-audit`,
+`hse-batteries-safe`, `hse-gs38-test-equipment`, `esf-usb-chargers`,
+`ncsc-penetration-testing`, `ncsc-backups`, `ncsc-incident-management`,
+`uk-emergency-alerts`, `rhs-sowing-vegetable-seeds`,
+`rhs-seed-collecting-storing`, `rhs-sharpening-tools`, `rhs-cleaning-tools`,
+`hse-maintenance-work-equipment`, `hse-inspection-work-equipment`,
+`restart-fixing-tips`, `oxfam-visible-mending`, `bmc-waterproof-care`,
+`recyclenow-clothing-textiles`, `govuk-asbestos`, `govuk-lead`, `govuk-lpg`,
+`govuk-hazardous-waste`, `govuk-batteries-electrical-waste`,
+`govuk-weee-classify`, `govuk-recovering-ods`, `recyclenow-electricals`,
+`recyclenow-batteries`, `nhsinform-damp-mould` and
+`recycleyourelectricals-repair`.
+
+All 117 topics now cite at least one non-U.S. partner. The 130 source cards
+are 65 U.S., 59 United Kingdom, 3 Global and 3 Australia, and every card is
+attached to at least one topic. The source lookup keeps up to six cards per
+topic. They sit beside the existing `nhs-first-aid` and `who-water` cards.
+Local rules and emergency numbers still take priority.
 
 Safety scope stays conservative: recognition, prevention and stabilization
 only, with explicit stop-and-get-help lines, no advanced medical procedures, no
