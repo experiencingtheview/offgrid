@@ -43,12 +43,16 @@ def _infer_region(publisher: str, url: str) -> str:
     )
     if any(marker and marker in text for marker in uk_markers):
         return "United Kingdom"
-    if "wrap.org" in text or "recyclenow.com" in text:
+    if "wrap.org" in text or "recyclenow.com" in text or "lovefoodhatewaste" in text:
         return "United Kingdom"
     if "mountain.rescue.org.uk" in text:
         return "United Kingdom"
     if "gardenorganic" in text or "garden organic" in text:
         return "United Kingdom"
+    if "energysavingtrust" in text or "energy saving trust" in text:
+        return "United Kingdom"
+    if "australia" in text or ".gov.au" in text or "rfs.nsw" in text:
+        return "Australia"
     if "world health organization" in text or "who.int" in text:
         return "Global"
     if "python software foundation" in text or "git-scm.com" in text:
@@ -211,7 +215,7 @@ SOURCE_CARDS: List[Dict[str, Any]] = [
         "CC BY-NC-SA 3.0 IGO for most WHO content; check each page's "
         "copyright notice before reuse.",
         "Credit the World Health Organization and link to the original page.",
-        topics=["water-purification"],
+        topics=["water-purification", "water-source-emergency-plan"],
     ),
     _card(
         "nws-safety",
@@ -1103,7 +1107,13 @@ SOURCE_CARDS: List[Dict[str, Any]] = [
             "UK guidance for England. Check your local rules, home equipment "
             "manual and emergency services before high-risk work."
         ),
-        topics=["fire-safety", "survival-fire-basics", "survival-vehicle-rv-safety"],
+        topics=[
+            "fire-safety",
+            "survival-fire-basics",
+            "survival-vehicle-rv-safety",
+            "fire-cooking-safety",
+            "fire-smoke-alarms-extinguishers",
+        ],
     ),
     _card(
         "hse-work-equipment",
@@ -1169,7 +1179,7 @@ SOURCE_CARDS: List[Dict[str, Any]] = [
             "UK food safety guidance. Check your local food safety advice, "
             "product labels and health services before preserving food."
         ),
-        topics=["food-preservation", "food-pantry-planning"],
+        topics=["food-preservation", "food-pantry-planning", "food-safe-handling"],
     ),
     _card(
         "rhs-composting",
@@ -1245,6 +1255,7 @@ SOURCE_CARDS: List[Dict[str, Any]] = [
             "survival-priorities",
             "survival-kits-and-checklists",
             "survival-shelter-emergency",
+            "shelter-indoor-emergency",
         ],
     ),
     _card(
@@ -1416,6 +1427,98 @@ SOURCE_CARDS: List[Dict[str, Any]] = [
             "road rules and emergency services."
         ),
         topics=["survival-vehicle-breakdown"],
+    ),
+    _card(
+        "nsw-rfs-prepare-home",
+        "Prepare your home for bush fire",
+        "NSW Rural Fire Service (Australia)",
+        "Prepare a home for bush fire: clear gutters and dry fuel, keep access and water supplies ready, and make a survival plan.",
+        "https://www.rfs.nsw.gov.au/plan-and-prepare/prepare-your-property",
+        "Prepare your home",
+        "© State of New South Wales (NSW Rural Fire Service). Personal study and attribution only; do not copy or republish text.",
+        "Credit the NSW Rural Fire Service and link to rfs.nsw.gov.au.",
+        local_note=(
+            "Australian bush fire guidance. Check your local fire authority, "
+            "fire danger ratings and emergency services."
+        ),
+        topics=["fire-wildfire-preparedness"],
+    ),
+    _card(
+        "nhs-keep-warm",
+        "Winter vaccinations and winter health",
+        "National Health Service (UK)",
+        "Winter warmth advice: heating homes to a comfortable temperature, staying warm safely and checking on others.",
+        "https://www.nhs.uk/live-well/seasonal-health/keep-warm-keep-well",
+        "Keep warm and get help with heating",
+        "NHS website content is generally available under the Open Government "
+        "Licence v3.0 with conditions; credit NHS and link to the page.",
+        "Credit NHS and link to nhs.uk. Do not use NHS logos.",
+        local_note=(
+            "UK cold-weather health guidance. Check your local weather "
+            "warnings and health advice."
+        ),
+        topics=["survival-shelter"],
+    ),
+    _card(
+        "nhs-carbon-monoxide",
+        "Carbon monoxide poisoning",
+        "National Health Service (UK)",
+        "Carbon monoxide poisoning: sources, symptoms and when to get urgent help.",
+        "https://www.nhs.uk/conditions/carbon-monoxide-poisoning",
+        "Overview, symptoms and urgent advice",
+        "NHS website content is generally available under the Open Government "
+        "Licence v3.0 with conditions; credit NHS and link to the page.",
+        "Credit NHS and link to nhs.uk. Do not use NHS logos.",
+        local_note=(
+            "UK health guidance. Check your local gas safety rules and "
+            "emergency services."
+        ),
+        topics=["shelter-heating-carbon-monoxide"],
+    ),
+    _card(
+        "est-draught-proofing",
+        "Draught proofing",
+        "Energy Saving Trust (UK charity)",
+        "Draught proofing: sealing gaps around doors, windows and floors to keep heat in without blocking ventilation.",
+        "https://energysavingtrust.org.uk/advice/draught-proofing/",
+        "Draught proofing advice",
+        "© Energy Saving Trust. Personal study and attribution only; do not copy or republish text.",
+        "Credit Energy Saving Trust and link to energysavingtrust.org.uk.",
+        local_note=(
+            "UK energy advice. Check your local building rules and keep "
+            "ventilation clear."
+        ),
+        topics=["shelter-weatherproofing"],
+    ),
+    _card(
+        "lfhw-good-food-habits",
+        "Good food habits",
+        "Love Food Hate Waste (WRAP, UK)",
+        "Food storage and planning habits: store food correctly, check fridge temperature and use food before it goes to waste.",
+        "https://www.lovefoodhatewaste.com/good-food-habits",
+        "Good food habits",
+        "WRAP/Love Food Hate Waste text is copyrighted; link to the page and write OffGrid's own summary with credit.",
+        "Credit WRAP and Love Food Hate Waste and link to lovefoodhatewaste.com.",
+        local_note=(
+            "UK food storage guidance. Check your local food safety advice "
+            "and product labels."
+        ),
+        topics=["food-storage-waste-audit"],
+    ),
+    _card(
+        "uk-be-ready-water",
+        "Water supply interruptions or outages",
+        "UK Cabinet Office (GOV.UK Be Ready)",
+        "Household water outage planning: stored water amounts, safe alternative sources, treatment and who to contact.",
+        "https://beready.campaign.gov.uk/be-informed-about-hazards/water-supply-interruptions-or-outages",
+        "Actions to take to prepare for water outages",
+        "Crown copyright. Usually available under the Open Government Licence v3.0; check the page for exceptions, logos and third-party items.",
+        "Credit the UK Cabinet Office (GOV.UK Be Ready) and link to the page.",
+        local_note=(
+            "UK water outage guidance. Check your local water supplier, "
+            "health advice and emergency services."
+        ),
+        topics=["water-source-emergency-plan"],
     ),
 ]
 

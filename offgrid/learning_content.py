@@ -46,6 +46,109 @@ INTERACTIVE_GAME_TYPES = ("match", "sort", "build", "order", "scenario_choice")
 STYLES = ("mixed", "story", "puzzle", "hands-on", "code")
 RISK_LEVELS = ("low", "medium", "high")
 
+# U.S.-only facts carry a region label in lessons and study guides.  The
+# source cards already carry a region field; this keeps the prose honest for
+# readers outside the United States too.
+_US_AGENCY_RE = re.compile(
+    r"\b(NWS|CDC|USFA|EPA|OSHA|FDA|FSIS|USDA|Ready\.gov|CPSC|FEMA|NOAA|NPS|USGS|FCC|ARRL|NREL|NIST|CISA|NHTSA|National Weather Service)\b"
+)
+_US_THRESHOLD_RE = re.compile(
+    r"("
+    r"30[- ]minute (?:wait|rule)"
+    r"|30 minutes? after the last (?:sound of )?thunder"
+    r"|rolling boil (?:for )?(?:1|one) minute"
+    r"|(?:1|one) minute at a full rolling boil"
+    r"|full rolling boil for (?:1|one) minute"
+    r"|3 minutes above 6,500 feet"
+    r"|6,500 feet.*?(?:3 minutes|three minutes)"
+    r"|(?:one|1) gallon.*?per person per day"
+    r"|10 years from (?:the )?(?:date it was )?manufactur"
+    r"|manufactur\w*.*?10 years"
+    r"|alarm.*?10[- ]years?|10[- ]years?.*?alarm"
+    r"|smoke.*?10[- ]year|10[- ]year.*?(?:alarm|smoke|date)"
+    r"|\btest\w*\b.*?\b(?:monthly|each month|once a month)\b"
+    r"|\b(?:alarm|smoke)\b.*?\b(?:monthly|each month|once a month)\b"
+    r"|\b(?:monthly|each month|once a month)\b.*?\b(?:alarm|smoke|test)\b"
+    r"|at least once a month"
+    r"|once a year"
+    r"|each year.*?(?:kit|review|replace|expired|checklist)|(?:kit|review|replace|expired|checklist).*?each year"
+    r"|yearly.*?(?:kit|review|replace|expired|checklist)|(?:kit|review|replace|expired|checklist).*?yearly"
+    r"|\b20 seconds\b"
+    r"|6 to 8 inches"
+    r"|\b200 feet\b"
+    r"|10 minutes per hour"
+    r"|\b40 F\b|\b165 F\b"
+    r"|10 square feet"
+    r"|pre-1978"
+    r"|24 to 48 hours"
+    r"|\b15 feet\b"
+    r"|10-foot (?:cleared )?area"
+    r")",
+    re.IGNORECASE,
+)
+_US_LABEL_SKIP_KEYS = frozenset(
+    {
+        "id",
+        "topic_id",
+        "domain",
+        "stage",
+        "prerequisites",
+        "source_ids",
+        "url",
+        "path",
+        "checked_at",
+        "review_at",
+        "term",
+        "key",
+        "name",
+        "title",
+        "provenance",
+    }
+)
+
+
+def _label_us_only_fact_text(text: str) -> str:
+    """Add a U.S. region label to one U.S.-only fact when needed."""
+    if not isinstance(text, str) or not text or "U.S." in text:
+        return text
+    if _US_AGENCY_RE.search(text):
+        def _replace(match: re.Match[str]) -> str:
+            start, end = match.span()
+            before = text[start - 1] if start else ""
+            after = text[end] if end < len(text) else ""
+            if before == "(" and after == ")":
+                return match.group(0) + ", U.S."
+            return match.group(0) + " (U.S.)"
+
+        return _US_AGENCY_RE.sub(_replace, text)
+    if _US_THRESHOLD_RE.search(text):
+        stripped = text.rstrip()
+        if stripped.endswith((".", "?", "!")):
+            return stripped[:-1] + " (U.S. guidance)" + stripped[-1]
+        return stripped + " (U.S. guidance)"
+    return text
+
+
+def _label_us_only_facts(value: Any, key: Optional[str] = None) -> Any:
+    """Walk a content tree and label U.S.-only fact text in place."""
+    if isinstance(value, dict):
+        for item_key in list(value):
+            if item_key in _US_LABEL_SKIP_KEYS:
+                continue
+            value[item_key] = _label_us_only_facts(value[item_key], item_key)
+        return value
+    if isinstance(value, list):
+        for index, item in enumerate(value):
+            if isinstance(item, str):
+                value[index] = _label_us_only_fact_text(item)
+            else:
+                value[index] = _label_us_only_facts(item, key)
+        return value
+    if isinstance(value, str) and key not in _US_LABEL_SKIP_KEYS:
+        return _label_us_only_fact_text(value)
+    return value
+
+
 GAME_TEMPLATES = (
     {
         "id": "puzzle-path",
@@ -2989,7 +3092,7 @@ def fallback_lesson(
     """Build a deterministic interactive lesson when no model is available."""
     if not isinstance(topic, dict) or not topic.get("title"):
         raise LearningContentError("a topic with a title is required")
-    return _build_rich_lesson(topic, profile, mastery, style)
+    return _label_us_only_facts(_build_rich_lesson(topic, profile, mastery, style))
 
 
 def _worked_example(
@@ -3168,7 +3271,7 @@ def quick_start_lesson(
     for step in steps:
         step["source_ids"] = list(base.get("source_ids") or [])
     total_xp = sum(int(step.get("xp") or 0) for step in steps) + 25
-    return {
+    lesson = {
         "schema": SCHEMA_VERSION,
         "id": f"quickstart-{topic.get('id', _slugify(title))}",
         "topic_id": str(topic.get("id") or _slugify(title)),
@@ -3221,6 +3324,7 @@ def quick_start_lesson(
         "safety_explanation": copy.deepcopy(topic.get("safety_explanation") or base.get("safety_explanation") or {}),
         "source_kind": "offline-bank",
     }
+    return _label_us_only_facts(lesson)
 
 
 # ---------------------------------------------------------------------------
@@ -3268,7 +3372,7 @@ def survival_study_guide(topic_id: str) -> Optional[Dict[str, Any]]:
 
 def survival_level_self_tests() -> List[Dict[str, Any]]:
     """Return the four Survival level self-tests in level order."""
-    return _survival_study.self_tests()
+    return _label_us_only_facts(copy.deepcopy(_survival_study.self_tests()))
 
 
 # Scavenging, recycling and repair: safety explanations, study guides and hazards.
@@ -3700,6 +3804,12 @@ _CORE_STUDY_GUIDES_ATTACHED = _core_study.attach_study_guides(
     STARTER_TOPICS, _FIELD_TASKS, _TOPIC_LESSONS
 )
 
+# Label U.S.-only facts in lesson text, field tasks and attached study guides.
+_label_us_only_facts(STARTER_TOPICS)
+_label_us_only_facts(_TOPIC_LESSONS)
+_label_us_only_facts(_FIELD_TASKS)
+_label_us_only_facts(learning_sources.GLOSSARY)
+
 
 def scavenging_study_guide(topic_id: str) -> Optional[Dict[str, Any]]:
     """Return a safe copy of one Scavenging or Repair study guide, or None."""
@@ -3714,12 +3824,12 @@ def scavenging_study_guide(topic_id: str) -> Optional[Dict[str, Any]]:
 
 def scavenging_level_self_tests() -> List[Dict[str, Any]]:
     """Return the four Scavenging ladder self-tests in level order."""
-    return _recycling_study.self_tests()
+    return _label_us_only_facts(copy.deepcopy(_recycling_study.self_tests()))
 
 
 def recycling_hazard_guides() -> Dict[str, Dict[str, Any]]:
     """Return safe copies of the nine recycling and salvage hazard cards."""
-    return _recycling_study.hazard_guides()
+    return _label_us_only_facts(copy.deepcopy(_recycling_study.hazard_guides()))
 
 
 def core_study_guide(topic_id: str) -> Optional[Dict[str, Any]]:
@@ -3735,4 +3845,4 @@ def core_study_guide(topic_id: str) -> Optional[Dict[str, Any]]:
 
 def core_level_self_tests() -> List[Dict[str, Any]]:
     """Return the four core level self-tests in level order."""
-    return _core_study.self_tests()
+    return _label_us_only_facts(copy.deepcopy(_core_study.self_tests()))

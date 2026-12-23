@@ -1412,6 +1412,12 @@ class NonUSSourceCardTests(unittest.TestCase):
         "fsa-safe-foraging",
         "nhs-hand-hygiene",
         "metoffice-cold-weather-driving",
+        "nsw-rfs-prepare-home",
+        "nhs-keep-warm",
+        "nhs-carbon-monoxide",
+        "est-draught-proofing",
+        "lfhw-good-food-habits",
+        "uk-be-ready-water",
     )
     REQUIRED_TOPIC_CARDS = {
         "first-aid-basics": "nhs-first-aid",
@@ -1428,6 +1434,16 @@ class NonUSSourceCardTests(unittest.TestCase):
         "animal-care-basics": "uk-caring-for-pets",
         "radio-basics": "ofcom-amateur-radio",
         "electrical-safety": "esf-extension-leads",
+        "fire-cooking-safety": "uk-fire-safety-home",
+        "fire-smoke-alarms-extinguishers": "uk-fire-safety-home",
+        "fire-wildfire-preparedness": "nsw-rfs-prepare-home",
+        "water-source-emergency-plan": "uk-be-ready-water",
+        "survival-shelter": "nhs-keep-warm",
+        "shelter-heating-carbon-monoxide": "nhs-carbon-monoxide",
+        "shelter-indoor-emergency": "uk-prepare-emergencies",
+        "shelter-weatherproofing": "est-draught-proofing",
+        "food-safe-handling": "fsa-food-safety-home",
+        "food-storage-waste-audit": "lfhw-good-food-habits",
     }
 
     def test_non_us_source_cards_are_verified_and_used(self):
@@ -1459,6 +1475,28 @@ class NonUSSourceCardTests(unittest.TestCase):
                 ids = [card["id"] for card in curated_sources(topic_by_id(topic_id))]
                 self.assertIn(card_id, ids)
                 self.assertTrue(topic_by_id(topic_id)["provenance"]["source_ids"])
+
+    def test_fire_water_shelter_and_food_topics_have_non_us_partner(self):
+        from offgrid import learning_sources
+
+        non_us = {
+            card["id"]
+            for card in learning_sources.all_source_cards()
+            if card["region"] != "U.S."
+        }
+        for topic in STARTER_TOPICS:
+            if topic["domain"] not in ("fire", "water", "shelter", "food"):
+                continue
+            with self.subTest(topic=topic["id"]):
+                ids = set(topic["provenance"]["source_ids"])
+                self.assertTrue(ids & non_us, f"{topic['id']} has no non-U.S. partner")
+        remaining = [
+            topic["id"]
+            for topic in STARTER_TOPICS
+            if topic["domain"] not in ("fire", "water", "shelter", "food")
+            and not (set(topic["provenance"]["source_ids"]) & non_us)
+        ]
+        self.assertEqual(len(remaining), 41)
 
 
 class RegionLabelAndPartnerSourceTests(unittest.TestCase):
@@ -1506,6 +1544,145 @@ class RegionLabelAndPartnerSourceTests(unittest.TestCase):
         self.assertIn("recyclenow-recycling", recycling["provenance"]["source_ids"])
         soil = topic_by_id("agriculture-soil-basics")
         self.assertIn("rhs-gardening-advice", soil["provenance"]["source_ids"])
+
+    def test_us_rules_and_numbers_are_labeled_in_lessons_and_guides(self):
+        import re
+
+        agencies = re.compile(
+            r"\b(NWS|CDC|USFA|EPA|OSHA|FDA|FSIS|USDA|Ready\.gov|CPSC|FEMA|NOAA|NPS|USGS|FCC|ARRL|NREL|NIST|CISA|NHTSA|National Weather Service)\b"
+        )
+        thresholds = (
+            r"30[- ]minute (?:wait|rule)",
+            r"30 minutes? after the last (?:sound of )?thunder",
+            r"rolling boil (?:for )?(?:1|one) minute",
+            r"(?:1|one) minute at a full rolling boil",
+            r"full rolling boil for (?:1|one) minute",
+            r"3 minutes above 6,500 feet",
+            r"(?:one|1) gallon.*?per person per day",
+            r"10 years from (?:the )?(?:date it was )?manufactur",
+            r"manufactur\w*.*?10 years",
+            r"alarm.*?10[- ]years?|10[- ]years?.*?alarm",
+            r"smoke.*?10[- ]year|10[- ]year.*?(?:alarm|smoke|date)",
+            r"\btest\w*\b.*?\b(?:monthly|each month|once a month)\b",
+            r"\b(?:alarm|smoke)\b.*?\b(?:monthly|each month|once a month)\b",
+            r"\b(?:monthly|each month|once a month)\b.*?\b(?:alarm|smoke|test)\b",
+            r"at least once a month",
+            r"once a year",
+            r"each year.*?(?:kit|review|replace|expired|checklist)|(?:kit|review|replace|expired|checklist).*?each year",
+            r"yearly.*?(?:kit|review|replace|expired|checklist)|(?:kit|review|replace|expired|checklist).*?yearly",
+            r"\b20 seconds\b",
+            r"6 to 8 inches",
+            r"\b200 feet\b",
+            r"10 minutes per hour",
+            r"\b40 F\b",
+            r"10 square feet",
+            r"pre-1978",
+            r"24 to 48 hours",
+            r"\b15 feet\b",
+            r"10-foot (?:cleared )?area",
+        )
+        skip_keys = {
+            "term",
+            "title",
+            "id",
+            "topic_id",
+            "source_ids",
+            "provenance",
+            "url",
+            "checked_at",
+            "review_at",
+            "path",
+            "name",
+            "key",
+        }
+
+        def walk(value, key=None):
+            if isinstance(value, dict):
+                if "region" in value and "us_only" in value:
+                    return
+                for item_key, item in value.items():
+                    if item_key in skip_keys:
+                        continue
+                    yield from walk(item, item_key)
+            elif isinstance(value, (list, tuple)):
+                for item in value:
+                    yield from walk(item, key)
+            elif isinstance(value, str):
+                yield value
+
+        checked = 0
+        for topic in STARTER_TOPICS:
+            blobs = [topic, fallback_lesson(topic), quick_start_lesson(topic)]
+            if topic.get("study_guide"):
+                blobs.append(topic["study_guide"])
+            for blob in blobs:
+                for text in walk(blob):
+                    checked += 1
+                    if "U.S." in text:
+                        continue
+                    if agencies.search(text) or any(
+                        re.search(pattern, text, re.I) for pattern in thresholds
+                    ):
+                        self.fail(
+                            f"{topic['id']} has an unlabeled U.S. fact: {text[:160]}"
+                        )
+        self.assertGreater(checked, 1000)
+
+    def test_key_us_thresholds_are_explicitly_labeled(self):
+        for topic_id, needle in (
+            ("fire-smoke-alarms-extinguishers", "(USFA, U.S.)"),
+            ("water-boiling-disinfection", "CDC (U.S.)"),
+            ("survival-weather-awareness", "(NWS, U.S.)"),
+            ("scavenging-hazard-e-waste", "EPA (U.S.)"),
+            ("weather-severe-safety", "30 minutes after the last thunder (U.S. guidance)"),
+            ("survival-hygiene-sanitation", "6 to 8 inches deep and at least 200 feet from water, camp and trails (U.S. guidance)"),
+            ("food-safe-handling", "40 F (4 C) or below (U.S. guidance)"),
+            ("fire-smoke-alarms-extinguishers", "At least once a month (U.S. guidance)"),
+            ("fire-smoke-alarms-extinguishers", "Test them monthly with the test button (U.S. guidance)"),
+            ("weather-severe-safety", "Know the 30-minute wait after the last thunder (U.S. guidance)"),
+            ("survival-weather-awareness", "At least 30 minutes after the last sound of thunder (U.S. guidance)"),
+            ("survival-group-drill", "then a 30-minute wait (U.S. guidance)"),
+            ("survival-kits-and-checklists", "At least once a year, and whenever your household needs change. Replace expired food and medicine (U.S. guidance)"),
+            ("survival-kits-and-checklists", "Store at least 1 gallon of water per person per day for several days, check food, lights, radio, medicines and first aid at least yearly and keep printed checklists (U.S. guidance)"),
+            ("planning-emergency-kit", "set a review date each year. Replace expired items and discard any can that is swollen, dented or leaking. Follow local health advice for water and medicine storage you are unsure of (U.S. guidance)"),
+            ("radio-weather-alerts", "National Weather Service (U.S.)"),
+        ):
+            with self.subTest(topic=topic_id, needle=needle):
+                topic = topic_by_id(topic_id)
+                blob = (
+                    repr(topic)
+                    + repr(fallback_lesson(topic))
+                    + repr(quick_start_lesson(topic))
+                )
+                self.assertIn(needle, blob)
+
+    def test_self_tests_hazard_guides_and_repeat_calls_stay_labeled(self):
+        from offgrid.learning_content import (
+            core_level_self_tests,
+            recycling_hazard_guides,
+            scavenging_level_self_tests,
+            survival_level_self_tests,
+        )
+
+        survival_blob = repr(survival_level_self_tests())
+        self.assertIn("FEMA (U.S.)", survival_blob)
+        self.assertIn("30 minutes after the last thunder (U.S. guidance)", survival_blob)
+        core_blob = repr(core_level_self_tests())
+        self.assertIn("10 years from the manufacture date (U.S. guidance)", core_blob)
+        hazard_blob = repr(recycling_hazard_guides())
+        self.assertIn("EPA (U.S.)", hazard_blob)
+        self.assertIn("U.S.", hazard_blob)
+        self.assertNotIn("(U.S.) (U.S.)", repr(scavenging_level_self_tests()))
+        for call in (fallback_lesson, quick_start_lesson):
+            topic = topic_by_id("fire-smoke-alarms-extinguishers")
+            first = call(topic)
+            second = call(topic)
+            self.assertEqual(first, second)
+            blob = repr(second)
+            self.assertNotIn("(U.S.) (U.S.)", blob)
+            self.assertNotIn("(U.S. guidance) (U.S. guidance)", blob)
+        self.assertEqual(recycling_hazard_guides(), recycling_hazard_guides())
+        self.assertEqual(survival_level_self_tests(), survival_level_self_tests())
 
     def test_region_labeled_source_card_example(self):
         from offgrid import learning_sources

@@ -247,7 +247,7 @@ New source cards added for this work: `osu-rule-of-threes`,
 existing cards such as `ready-plan`, `nws-safety`, `cpsc-co`,
 `cdc-healthy-water`, `ready-kit`, `fsis-food-safety`,
 `medlineplus-first-aid`, `nhs-first-aid`, `redcross-prepare` and the
-navigation and weather cards. The source lookup keeps up to five cards per
+navigation and weather cards. The source lookup keeps up to six cards per
 topic.
 
 Non-U.S. source cards were added so topics that relied only on U.S. federal
@@ -255,9 +255,14 @@ or U.S. charity pages also cite an authoritative source from another country:
 `uk-fire-safety-home`, `hse-work-equipment`, `think-cycle-safety`,
 `ncsc-top-tips`, `fsa-food-safety-home`, `rhs-composting`, `rhs-crop-rotation`,
 `metoffice-weather-warnings`, `uk-prepare-emergencies`, `uk-caring-for-pets`,
-`ofcom-amateur-radio` and `esf-extension-leads`. They sit beside the existing
-`nhs-first-aid` and `who-water` cards. Local rules and emergency numbers still
-take priority.
+`ofcom-amateur-radio`, `esf-extension-leads`, `mrew-stay-safe`,
+`fsa-safe-foraging`, `nhs-hand-hygiene`, `metoffice-cold-weather-driving`,
+`recyclenow-recycling`, `rhs-gardening-advice`, `nsw-rfs-prepare-home`,
+`nhs-keep-warm`, `nhs-carbon-monoxide`, `est-draught-proofing`,
+`lfhw-good-food-habits` and `uk-be-ready-water`.
+They sit beside the existing `nhs-first-aid` and `who-water` cards. All fire,
+water, shelter and food topics now cite a non-U.S. partner. Local rules and
+emergency numbers still take priority.
 
 Safety scope stays conservative: recognition, prevention and stabilization
 only, with explicit stop-and-get-help lines, no advanced medical procedures, no
