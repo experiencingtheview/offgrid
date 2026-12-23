@@ -13,7 +13,7 @@ library, so it does not need OpenSSL.
 
 | Section | Files |
 | --- | --- |
-| `state` | Small safe files in `.offgrid/command-center/`: `profile.json`, `learning.json`, `security-events.json`, `drones.json`, `drone-log.jsonl`, `model-proof.json`, `field-mode.json`, and similar known state files |
+| `state` | Small safe files in `.offgrid/command-center/`: `profile.json`, `learning.json`, `security-events.json`, `drones.json`, `drone-log.jsonl`, `model-proof.json`, `field-mode.json`, `peer-settings.json`, and similar known state files |
 | `guides` | Files in `.offgrid/guides/`, including `<guide>.progress.json` sidecars |
 | `projects` | Small regular files under `projects/` |
 | `library` | Files under `<library>/notes/` and `<library>/manuals/`; the default library is `offgrid-library` |
@@ -21,6 +21,13 @@ library, so it does not need OpenSSL.
 The library folder is read from `OFFGRID_LIBRARY` or `config.json`, like the
 rest of OffGrid. It must stay inside the workspace. A library folder outside
 the workspace is not backed up, and a library section is not restored into one.
+
+The saved Command Center loopback local-model endpoint and LAN peer settings in
+`.offgrid/command-center/peer-settings.json` (`allow_peer`, `mode`, `peer_name`,
+`local_endpoint_enabled`, `local_endpoint_url`, `local_endpoint_model`) are
+small state files. They are included in every backup and restored with the
+rest of Command Center state. They hold no API key or password. The external
+model server and its models are not in the backup.
 
 ## What stays out
 

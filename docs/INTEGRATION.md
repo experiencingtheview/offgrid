@@ -1,0 +1,500 @@
+# Integration gate log
+
+Date: 2026-12-21
+Main before this batch: `588317f`
+
+This log records the integration gate for parallel work. A batch can land only
+when an independent review finds no open blocker, every fix has a regression
+test, the full test suite is green, and the push path is recorded.
+
+## Active batch — review fixes on main
+
+Base: `588317f`
+State: reviewed and full suite green; lands in this batch's commit on `main`.
+Independent review: `bb304e9..588317f` plus the pending branch below.
+
+Fixed with regression tests:
+
+1. **Control refresh updates the Chat route card.** Refresh now reloads
+   `/api/model/peers`, and opening Control reloads it too. Regression test in
+   `tests/control_field_commands.mjs` clicks Refresh on Control after an
+   external settings change and checks the route card, note, and chat note.
+2. **Bounded, terminal-safe endpoint model names.** `GET /v1/models` results
+   accept only names that pass the 160-character, no-whitespace, no-control
+   rule, and duplicates are dropped. CLI human output strips terminal controls
+   and bounds untrusted text. Regression tests in
+   `tests/test_control_local_endpoint.py` and `tests/test_command_cli.py`.
+3. **Lazy model picker buttons.** Hidden model-picker buttons are built only
+   while the list is open and cleared when it closes. Regression test in
+   `tests/control_field_commands.mjs`.
+4. **Private-data guard fixture.** An earlier test wrote a literal Windows
+   user-profile path, which the private-data guard flags. The test now builds
+   the path from parts; `tests/test_private_data_guard.py` covers the rule.
+5. **CI ruleset drift.** The `macOS runtime, backup, field pack and security
+   tests` workflow job was missing from `REQUIRED_CHECKS`. Added it to
+   `scripts/apply_tests_ruleset.py`; the drift test in `tests/test_ci_ruleset.py`
+   covers it. The live GitHub ruleset still needs an owner run of
+   `scripts/apply_tests_ruleset.py` with an administration token.
+6. **Pinned full-bundle fixture health check.** Fixture builds ran the runtime
+   startup check on pinned, hash-verified inputs, which fails on Windows for
+   the synthetic Python fixture. Pinned inputs now skip the startup check, as
+   the pinned llama input already did. The fixture build test in
+   `tests/test_reproducible_fullbundle.py` now fails if the health check is
+   called for pinned inputs.
+7. **Studio rejection drain.** Error responses that close the socket now drain
+   a bounded unread request body first. Closing with unread data can send TCP
+   RST on Windows and hide the 403/415 response from the client. The drain is
+   bounded by `MAX_BODY`, reads only data already waiting for up to 0.1s, and
+   resets its body-read state on each HTTP/1.1 keep-alive request. Regression
+   test in `tests/test_studio.py` sends an accepted JSON POST and then a
+   rejected plain-text POST over one connection.
+
+Checks for this batch:
+
+- Focused Python tests: 68 passed for the review fixes; 32 passed for the CI
+  ruleset, full-bundle, and private-data guard tests; 9 passed for the
+  private-data guard and model-health fixture tests; 2 Studio tests passed and
+  `tests.test_studio` ran 101 tests, OK with 1 skipped, after the keep-alive
+  drain fix.
+- `node tests/control_field_commands.mjs`: `CONTROL_FIELD_COMMANDS_OK`.
+- `node scripts/control_browser_check.mjs`: `CONTROL_BROWSER_CHECK_OK`.
+- Full Python suite: `python scripts/run_tests_parallel.py --jobs 8 --verbose`
+  ran 3,404 tests in 8/8 passing shards, OK with 216 skipped, exit 0.
+- `python -m py_compile`, `node --check`, and `git diff --check`: passed.
+
+## Pending GitHub-visible branch
+
+- Branch: `origin/freebuff/a6912b725c084e5b4b362b69` (`369c952`, local branch
+  has the same commit).
+- Scope: 1 commit, 74 files, +37,233/-189, including 17 new modules and 19 new
+  test files for the local-first homestead feature set.
+- Base: `83d42e5` (Nov 9); 133 commits behind current `main`.
+- Conflict files against current `main` (14): `CHANGELOG.md`, `MANIFEST.in`,
+  `README.md`, `SECURITY.md`, `docs/TROUBLESHOOTING.md`, `offgrid/agents.py`,
+  `offgrid/cli.py`, `offgrid/config.py`, `offgrid/fleet.py`,
+  `offgrid/library.py`, `offgrid/memory.py`, `offgrid/prompt.py`,
+  `offgrid/voice.py`, `pyproject.toml`.
+- Gate decision: **BLOCKED — do not merge as one batch.** Port unique features
+  onto current `main` in small batches. Fix each blocker before its batch
+  lands, with a regression test per fix:
+  1. High: `offgrid/hub.py` HTTP client keeps the default `ProxyHandler`, so
+     bearer tokens and envelopes can leave through proxy environment variables.
+     Use `ProxyHandler({})` and test with a proxy trap.
+  2. High: `offgrid/keyrotation.py` changes credentials before saving the new
+     generation; a mid-rotation failure can leave partial state. Preflight or
+     stage writes, fail closed, and test an injected failure.
+  3. High/Medium: `offgrid/pairing.py` has no connection cap or socket timeout.
+     Add a bounded connection limit and timeout, then test idle connections.
+  4. Medium: `offgrid/evidence.py` re-share deletes the whole export folder,
+     including unrelated files added later. Delete only recorded files or
+     refuse extra files, and test the extra-file case.
+  5. Medium: unauthenticated `/pair/info` exposes hostname, device count, and
+     footage-sharing state. Return minimal pre-auth data and test it.
+  6. Medium: `offgrid/hub.py` relay fan-out can create one worker executor per
+     concurrent receive. Use a shared bounded delivery path and test thread
+     bounds on low-power hardware.
+  7. Low/docs: `offgrid/meshcrypto.py` says "in transit and at rest" while
+     stored hub payloads are decrypted in `hub.db`. Correct that wording and
+     list all opt-in network paths in `SECURITY.md` and `README.md`.
+
+Suggested port batches (full suite green after each):
+
+1. Standalone local tools and docs: `greenhouse`, `road_survey`, `meshcrypto`,
+   `notices`, `quickstart`, `welcome`, starter guides.
+2. Local evidence and field tools: `evidence`, `camera`, `voice_call`, `idle`,
+   `homestead`, `home_cli`, and CLI wiring.
+3. Learning and network features: `lesson_scan`, `lesson_research`, `memory`
+   and `library` integration, `hub`, `pairing`, `keyrotation`, and their docs.
+
+## Incoming export queue — B, C, D, E (Dec 22 checkpoint)
+
+Checkpoint started at `origin/main` `58083d8`. During this check, `origin/main`
+moved to `59ff7d7` (C's Learning Center branch) before B landed. That is out
+of order: C's baseline commit `b2d3f6b` deletes or reverts main work. Required
+operational order is now:
+
+1. **Repair main** with a forward commit that keeps C's Learning content and
+   restores the main work `b2d3f6b` removed.
+2. **B — CI fix** (first incoming bundle), ported onto repaired `origin/main`.
+3. **D — rounds** (field-tool export), ported after B.
+4. **E — rounds/Wow** (PR #30), ported last.
+
+C's Learning content is already in main; do not re-apply C. Each later bundle
+starts from fresh `origin/main` after the previous bundle is pushed and its
+Tests workflow is green. Never combine bundles. Never force-push. Never merge
+a bundle while a required check fails.
+
+### Repair prepared locally (Dec 23) — base 8054589
+
+After this checkpoint, `origin/main` moved to `8054589` (PR #29 merged; it
+also contains C's Learning Center content from `59ff7d7`). Local branch
+`integrate/repair-main` is based on `8054589`. It keeps C's Learning Center
+content and the B/PR #29 fixes and tests, and restores the main files, fixes,
+tests, and this log from `58083d8` that `b2d3f6b` removed or reverted.
+
+Restored from `58083d8`: `docs/INTEGRATION.md`,
+`offgrid/control_peer_settings.py`, `offgrid/web/control/control-local.js`,
+the control page scripts and cards, Control Center and CLI files, the Studio
+rejection body drain, loopback endpoint validation and suggestions, the
+onboarding topic assertion, control docs, and the deleted tests.
+
+Kept from PR #29 (`8054589`): Windows private DACL rebuild and ACL restore,
+`MAX_LISTED_MODELS = 200`, `_CONFIG_ERROR_CACHE_LIMIT = 32`, the URL-pinned
+health check, macOS training lock tests, field-pack and private tests, and the
+ruleset macOS check. `tests/test_integration_repair.py` guards the restored
+paths, wiring, CRLF launchers, macOS ruleset check, Learning content, and the
+PR #29 fixes.
+
+Main's red `Full test suite on Windows (Python 3.12)` check failed in
+`tests/test_control_sections.py`:
+`HubSectionTests.test_guard_events_and_wall_status_in_overview` asserted
+`assertNotIn("2486", json.dumps(overview))`, but the live guard timestamp
+`1798039635.92486` contains `"2486"`. The wall PIN did not leak. This branch
+freezes the guard clock, checks the wall fields directly, and adds
+`test_wall_pin_not_exposed_when_guard_timestamp_contains_pin_digits` as a
+deterministic regression test.
+
+- State: **COMMITTED LOCALLY — NOT PUSHED.**
+- Gate on the repair commit: full Python suite passed 8/8 shards
+  (`python scripts/run_tests_parallel.py --jobs 8 --verbose`), 3,460 tests,
+  216 skipped, exit 0. Focused gate passed (64 tests, 3 skipped); private
+  data guard clean; `node --check` and `node tests/control_field_commands.mjs`
+  passed; `node scripts/control_browser_check.mjs --timeout 120000` passed
+  (the default 45s timeout timed out twice on this Windows host); whitespace
+  check clean.
+- Push path: review, fast-forward `main` to `integrate/repair-main`, and
+  `git push origin main` (no force). Wait for the Tests workflow to pass
+  before the next bundle. PR #29 merged at `8054589` has the red Windows
+  3.12 check fixed here and three cancelled macOS jobs; CI must pass on the
+  pushed repair before the next merge.
+- C's branch moved past `59ff7d7` to `719f54c` (4 commits); it is red and
+  unreviewed and is not merged here. Port any later C work separately.
+- PR #30 (E) is open at `f0b6f2e` with one failed check and no human review.
+  D's candidate `batch-e-green` is at `4aa4321` with one failed check and no
+  PR. Both stay unmerged.
+
+### Order and current state (Dec 22 checkpoint — historical)
+
+The items below record the Dec 22 checkpoint. The base 8054589 repair note
+above supersedes their current status.
+
+0. **Repair main (urgent; before any incoming bundle).**
+   - `origin/main` is `59ff7d7`: C's four Learning commits landed ahead of B.
+     Its first commit `b2d3f6b` imported a stale cloud baseline, so main now
+     deletes or reverts work from `58083d8`:
+     - deletes `docs/INTEGRATION.md`, `offgrid/control_peer_settings.py`,
+       `offgrid/web/control/control-local.js` (3 deleted paths);
+     - removes the macOS job from `scripts/apply_tests_ruleset.py`
+       `REQUIRED_CHECKS`;
+     - reverts `offgrid/local_endpoint.py` model-name validation and
+       suggestions, `offgrid/studio.py` rejection body drain and keep-alive
+       reset, and the pinned-input health-check test in
+       `tests/test_reproducible_fullbundle.py`;
+     - removes tests from `tests/test_control_followups_round2.py`,
+       `tests/test_control_local_endpoint.py`, `tests/test_command_cli.py`,
+       `tests/control_field_commands.mjs` and `scripts/control_browser_check.mjs`.
+   - Action: thread C should push one forward repair commit on top of `59ff7d7`
+     (normal push, no force-push, no history rewrite) that keeps the Learning
+     Center content and restores the deleted files, main fixes and tests. Add
+     a regression test for each restored behavior. If Zach repairs instead,
+     build `integrate/repair-main` from `origin/main`, restore the listed
+     paths and hunks, keep C's learning additions, and run the full gate.
+   - Do not start B, D or E until this repair is pushed and its Tests run is
+     green.
+
+1. **B — CI fix (first incoming bundle; unblocks CI).**
+   - Ref: `origin/freebuff/328480353111c5d4dd7eccfe`, PR #29, head
+     `dd4c070`, base `58083d8`; 10 commits, 12 files, +289/-58.
+   - Port note: against current `origin/main` (`59ff7d7`), `git merge-tree`
+     conflicts in `tests/test_control_followups_round2.py` and
+     `tests/test_control_local_endpoint.py`; `offgrid/local_endpoint.py` and
+     `offgrid/control_local_model.py` auto-merge. Rebase or port B after the
+     repair and keep both sides' fixes and tests.
+   - State: **HOLD — red at this checkpoint.** The latest Tests run on
+     `dd4c070` failed 5 checks: Full test suite on Windows (Python 3.9,
+     3.10, 3.12), macOS runtime, backup, field pack and security tests, and
+     Command Center real-browser check. Linux full suite (3.9, 3.10, 3.12),
+     package, secret scan, private data guard and most other jobs passed.
+     Some jobs were cancelled.
+   - Files: `SECURITY.md`, `docs/TROUBLESHOOTING.md`,
+     `offgrid/control_local_model.py`, `offgrid/local_endpoint.py`,
+     `offgrid/private.py`, `offgrid/security_actions.py`,
+     `scripts/benchmark_site_download.mjs`, `scripts/termux_hub.sh`, and
+     `tests/test_control_followups_round2.py`,
+     `tests/test_control_local_endpoint.py`, `tests/test_field_pack.py`,
+     `tests/test_private.py`.
+   - History: 5 temp transport commits add and then remove `.fb-patch.diff`
+     and `.github/workflows/fb-apply-patch.yml`; the net tree has neither.
+     Use a squash merge so only the net diff enters `main` history.
+
+2. **C — Learning (already landed out of order; repair required).**
+   - Ref: `origin/freebuff/offgrid-learning-center-curriculum-depth`, head
+     `59ff7d7`, base `58083d8`; 4 commits, 51 files, +14,385/-2,223. Adds
+     `docs/LEARNING_CENTER.md`, `offgrid/learning_curriculum.py`,
+     `learning_core_*`, `learning_data_*`, recycling/survival study data, and
+     expands `learning_content.py`/`learning_game.py`.
+   - State: **LANDED OUT OF ORDER — baseline regression on main.** The first
+     commit `b2d3f6b` ("Import cloud workspace baseline before Learning Center
+     fix sweeps") put the regressions listed in item 0 onto `origin/main` at
+     `59ff7d7`. Main's Tests run is queued, not green. No force-push: repair
+     with a forward commit.
+   - Do not re-apply C from its branch after the repair; that would restore
+     the stale baseline again.
+
+3. **D — rounds (third).**
+   - Candidate ref: latest is
+     `origin/freebuff/offgrid-feature-follow-ups-batch-e-green` (head
+     `c356ab9`), 9 commits, 116 files (+110 new, 6 modified), +73,330/-3,
+     signed commits. Base `58083d8`. Adds 52 `offgrid/field_*.py` modules,
+     `offgrid/safe_update.py`, `docs/FIELD_TOOLS.md` and 56 new test files;
+     modifies `offgrid/cli.py` (49 new `cmd_*` handlers), `pyproject.toml`,
+     `README.md`, `CHANGELOG.md`, `tests/test_field_pack.py`, and adds fake
+     test keys to `.gitleaks.toml`. The `-signed` branch (head `b65b7a5`) is
+     older and lacks the `.gitleaks.toml` allowlist; refresh to the latest
+     head before applying.
+   - The older `origin/freebuff/offgrid-feature-follow-ups-batch-e` branch
+     (`451c100`, depends on `main`; 7 commits, 114 files) is superseded; it
+     lacks the stale `test_field_pack` fix. Do not merge it or more than one
+     of these refs.
+   - Label check: this field-tool rounds export is the D candidate. PR #30
+     below carries the Wow work and is treated as E. Confirm ownership with
+     the thread before applying.
+   - Port note: against current `origin/main` (`59ff7d7`), `git merge-tree`
+     conflicts in `CHANGELOG.md`; `offgrid/cli.py` auto-merges. It was based
+     on `58083d8`, so port it onto repaired main after B. Tests are queued,
+     not green.
+
+4. **E — rounds/Wow (last).**
+   - Ref: PR #30, `origin/freebuff/offgrid-product-follow-ups-implementation`,
+     head `f68f19d`, base `58083d8`; 10 commits (including one merge of
+     `main`), 182 files (+164 new, 18 modified), +41,625/-28. Adds 84
+     modules, 16 docs and 57 test files; modifies `offgrid/cli.py`,
+     `pyproject.toml`, `README.md`, `CHANGELOG.md`, `offgrid/easy.py`,
+     `offgrid/setup_wizard.py`, `offgrid/web/setup.html/js` and 11 `rv-hub`
+     files.
+   - State: PR #30 is open; Tests are queued at the checkpoint. The PR body
+     says the full suite was not run, so the local gate must run it before
+     merge. Against current `origin/main` (`59ff7d7`), `git merge-tree`
+     conflicts in `CHANGELOG.md`; `offgrid/cli.py` auto-merges.
+   - Port note: E was based on `58083d8`. Merging it with D's candidate
+     conflicts in `CHANGELOG.md`, `offgrid/cli.py` and `pyproject.toml`
+     (`README.md` auto-merges). Port E last onto repaired main plus D; keep
+     both command sets and both doc sections.
+   - Do not merge `origin/freebuff/log-fetch-tmp` (adds
+     `.github/workflows/fb-fetch-log.yml`; diagnostic only), and keep the
+     blocked homestead branch (`origin/freebuff/a6912b725...`) out of this
+     queue.
+
+### Conflict risks
+
+C is already in main; the C rows below compare against current `origin/main`
+(`59ff7d7`) and assume the repair commit restores the lost main work.
+
+| Pair | Risk | Files to watch | Handling |
+| --- | --- | --- | --- |
+| B with C/main | Blocked (measured) | Conflicts in `tests/test_control_followups_round2.py` and `tests/test_control_local_endpoint.py`; C also reverted B/main files (`local_endpoint.py`, `control_local_model.py`, `studio.py`, `apply_tests_ruleset.py`) | Repair main first; port B onto repaired main; keep both sides' fixes and tests |
+| B with D | Low | `tests/test_field_pack.py` has the same 2-line `keep_previous=False` fix in both; merge-tree clean at old base | Verify after B; no conflict expected |
+| B with E | None now | No shared files; merge-tree clean at old base | Verify after B, D and repair |
+| C/main with D | Medium (measured) | `CHANGELOG.md` conflicts; `offgrid/cli.py` auto-merges; C also edits Control Center files | Port D on top of repaired main after B |
+| C/main with E | Medium (measured) | `CHANGELOG.md` conflicts; `offgrid/cli.py` auto-merges; E edits setup and RV Hub files | Port E on top of repaired main after D |
+| D with E | High (measured) | `CHANGELOG.md`, `offgrid/cli.py`, `pyproject.toml` conflict in `git merge-tree`; `README.md` auto-merges; both add CLI commands | Port E on top of D; keep both command sets and both doc sections |
+
+Measure conflicts when each export arrives:
+`git diff --name-only origin/main...<ref>` and
+`git merge-tree --write-tree --name-only origin/main <ref>`.
+
+### Laptop checklist (Zach)
+
+Run these commands from the repository root in Git Bash. Use Python 3.9+ and
+Node 24. Do the main repair first, then apply one incoming bundle at a time
+in the order B, D, E (C is already in main).
+
+Before the queue and before each bundle:
+
+```bash
+git status --short                 # must be empty
+git fetch origin
+git switch main
+git merge --ff-only origin/main    # never force
+git merge-base --is-ancestor origin/main HEAD   # local main contains origin/main
+```
+
+Make a local safety ref before the repair:
+`git branch backup/pre-exports main`. If the tree is not clean, or local
+`main` does not contain `origin/main`, stop. If local `main` is ahead of
+`origin/main`, the extra commits must be docs-only gate-log commits: push them
+first with `git push origin main`, or include them in the repair push. Never
+force.
+
+**Step 0 — repair main (before B):**
+
+1. `git fetch origin && git switch main && git merge --ff-only origin/main`,
+   then `git switch -c integrate/repair-main`.
+2. Restore the deletions and reverts from `58083d8` while keeping C's
+   Learning Center content. Start with
+   `git diff --name-status 58083d8..origin/main` and
+   `git diff 58083d8..origin/main`. Required: `docs/INTEGRATION.md`,
+   `offgrid/control_peer_settings.py`,
+   `offgrid/web/control/control-local.js`, the macOS check in
+   `scripts/apply_tests_ruleset.py`, the Studio rejection drain and keep-alive
+   reset, the `offgrid/local_endpoint.py` model-name validation and
+   suggestions, the `tests/test_reproducible_fullbundle.py` patch, and the
+   tests deleted from the five test files in item 0.
+3. Add a regression test for each restored fix. Run the C repair tests and
+   the required gates below. Commit one repair commit.
+4. `git switch main && git merge --ff-only integrate/repair-main && git push
+   origin main`. Wait for the Tests workflow on that commit to pass before B.
+
+For each incoming bundle X (B, D, E):
+
+1. Start a throwaway integration branch off clean `main`:
+   `git switch -c integrate/<X> main`
+2. Inspect the export before applying:
+   - Branch: `git diff --stat main...<ref>` and
+     `git diff --name-only main...<ref>`.
+   - Git bundle: `git bundle verify <file>` and
+     `git bundle list-heads <file>`.
+   - Patch: `git apply --check <patch>`.
+   - Stop on temp files (`.fb-patch.diff`, `.github/workflows/fb-*.yml`),
+     unexpected files, private paths or secrets.
+3. Apply the net diff as one commit:
+   - Branch: `git merge --squash <ref>`. B:
+     `origin/freebuff/328480353111c5d4dd7eccfe`. D:
+     `origin/freebuff/offgrid-feature-follow-ups-batch-e-green` (head
+     `c356ab9`; refresh to latest). E:
+     `origin/freebuff/offgrid-product-follow-ups-implementation`.
+   - Git bundle: fetch it into a local ref, then
+     `git merge --squash <local-ref>`.
+   - Patch: `git apply <patch>` or `git am <mbox>`.
+4. Resolve conflicts before testing. Port the bundle change onto current
+   `main`. Keep current main behavior and tests. Keep both doc sections in
+   order. Do not delete a test to make a merge pass. Check whitespace with
+   `git diff --check` and `git diff --cached --check` after staging. If the
+   conflict is unclear, abort and stop the queue:
+   `git restore --source=HEAD --staged --worktree .` then
+   `git switch main && git branch -D integrate/<X>`.
+5. Stage and review the change: `git add -A`, then
+   `git diff --cached --stat`. Confirm it matches the export and has no
+   transport or temp files.
+6. Run focused tests, then the required gates.
+   - C repair: `python -m unittest tests.test_learning_content tests.test_learning_flow tests.test_learning_game tests.test_learning_projects tests.test_control_center_docs tests.test_control_web_assets tests.test_studio tests.test_reproducible_fullbundle tests.test_ci_ruleset -v`
+   - B: `python -m unittest tests.test_private tests.test_control_local_endpoint tests.test_control_followups_round2 tests.test_field_pack tests.test_security_actions tests.test_site_benchmark -v`
+   - D: `python -m unittest discover -s tests -t . -p "test_field*.py" -v`
+   - E: `python -m unittest tests.test_wow_tier2_tools tests.test_wow_tier2_cli tests.test_wow_tier2_gate -v`
+   - Required gates for every bundle:
+     - Full Python suite:
+       `python scripts/run_tests_parallel.py --jobs 8 --verbose`. Must show
+       all 8 shards passed and exit 0. Do not hide the exit code with a pipe.
+     - Private data guard: `python scripts/private_data_guard.py`
+     - JS/Control checks if JS, HTML or CSS changed:
+       `node tests/control_field_commands.mjs`, `node --check <changed .js>`,
+       and `node scripts/control_browser_check.mjs` (needs Chrome; CI passes
+       `--browser "$OFFGRID_BROWSER"`).
+     - CI workflow or ruleset changed:
+       `python -m unittest tests.test_ci_ruleset -v`
+   - If a browser check fails once, rerun it once on the same tree. If it
+     fails again, treat it as real and stop.
+7. Commit one bundle:
+   `git commit -m "Integrate <B/D/E>: <summary> (source <sha>)"`.
+8. Move `main` forward and push:
+   ```bash
+   git switch main
+   git merge --ff-only integrate/<X>
+   git push origin main
+   ```
+   Never use `--force`, `--force-with-lease` or `+main`. If the push is
+   rejected, do not force. Run `git fetch origin`. If `origin/main` moved,
+   redo the bundle on the new `origin/main`. If GitHub requires a pull
+   request, push the integration branch and open a PR; merge only after all
+   required checks pass.
+9. Verify before the next bundle:
+   - `git ls-remote origin refs/heads/main` equals local `git rev-parse HEAD`.
+   - The Tests workflow for that SHA is green on GitHub. If CI fails, stop
+     the queue. Fix forward with a small commit and a regression test, rerun
+     the full suite, and push normally. Do not start the next bundle.
+   - `git branch -d integrate/<X>`; record the SHA and CI result.
+
+### B hold point (Dec 22 checkpoint — historical)
+
+This records the Dec 22 hold. PR #29 later merged at `8054589`; its merge run
+still has one red Windows 3.12 check and three cancelled macOS jobs.
+
+B is the first incoming bundle, but two holds remain. PR #29 head `dd4c070`
+is red at this checkpoint (five failing checks). Its base is still `58083d8`,
+so after the main repair B must be ported onto repaired main; expect the two
+test-file conflicts in the table. Do not merge B until thread B fixes land,
+the port passes the full suite, and the Tests workflow passes on the pushed
+head. Use a squash port so the temp transport commits stay out of `main`
+history. If Zach fixes B locally instead, add a regression test per fix,
+rerun the full suite, and push the fixed head. B's net tree must not include
+`.fb-patch.diff` or `.github/workflows/fb-apply-patch.yml`.
+
+### Export mapping and arrival checks
+
+All three non-B exports arrived during the Dec 22 check: the Learning Center
+branch for C (now on `origin/main` at `59ff7d7`), the field-tool rounds
+branches (D candidate), and PR #30 (rounds/Wow, E). Before applying:
+
+- Confirm with each thread that the ref matches its letter. The D candidate
+  is inferred from its field-tool rounds content; PR #30 contains the Wow
+  work.
+- Record the ref and head SHA, and confirm its base with `git merge-base`.
+- Run `git diff --name-only origin/main...<ref>` and look for deletions as
+  well as conflicts. A clean merge can still regress, as C showed.
+- Repair main first, then apply in the fixed order B, D, E. Do not move E
+  ahead of D unless Zach explicitly reorders, because E's large CLI and docs
+  change would then need a second port.
+
+## Local-only branches
+
+These branches are not on `origin`. None are approved to merge.
+
+- Patch-equivalent to `main`: `badge-aggregate-test`, `badge-post-tests`,
+  `badge-sqlite-tests`, `badge-stale`, `node-badge-tests`,
+  `ref-condition-test`, `schedule-tests`, `first-run-setup`, `setup-wizard`.
+- Stale or superseded snapshots: `ci/windows-easy-bootstrap` (one obsolete
+  portable zip/ruleset commit), `freebuff/apply-remaining-repository-security-settings`,
+  `freebuff/test-stability`, `freebuff/verify-3f71d01`,
+  `freebuff/ccc76d09686af7517ca03532` (workflow changes already in `main` in
+  newer form), and `dependabot/github_actions/github-actions-72bae3d27f`
+  (refresh action bumps through Dependabot instead of merging).
+- Merged ancestor: `freebuff/wall-phone`.
+
+## Conflict log
+
+Rows below record the Dec 22 checkpoint; the base 8054589 repair note above
+supersedes their state.
+
+| Source | Visibility | State | Conflicts with main | Action |
+| --- | --- | --- | --- | --- |
+| `main` batch `588317f` follow-up fixes | GitHub-visible after push | Reviewed; 3,404 tests pass | None | Commit and push |
+| `origin/freebuff/a6912b725c084e5b4b362b69` | GitHub-visible | Blocked; 1 commit, 133 behind | 14 files listed above | Port in 3 small batches; fix 7 blockers |
+| 9 local badge/setup branches | Local-only | Patch-equivalent | None | Ignore or delete |
+| 6 local stale/dependabot branches | Local-only | Superseded | High/medium | Do not merge; refresh Dependabot separately |
+| Threads D/E/C follow-up queue (Dec 21 check) | Not present in this workspace or on `origin` at check time | Queued elsewhere | Unknown until a branch or patch arrives | Review each batch on arrival; never merge a combined big batch. Thread C recurring review sweep is still pending in thread C and was not sent from here. |
+| B CI fix (PR #29, Dec 22) | GitHub-visible | Blocked; head `dd4c070` red; base `58083d8` | Against new main: conflicts in 2 test files; clean with E | Repair main, then port B first; fix failing Windows/macOS/browser checks |
+| C Learning (`offgrid-learning-center-curriculum-depth`, Dec 22) | GitHub-visible; landed on `origin/main` | `origin/main` at `59ff7d7`; baseline `b2d3f6b` deletes/reverts main work | Deletes 3 main files, drops macOS ruleset check, studio drain, endpoint validation and tests | Forward repair commit on main before B; no force-push; do not re-apply C |
+| D rounds candidate (`batch-e-green`, Dec 22) | GitHub-visible | Head `c356ab9`; signed branch `b65b7a5` is older; Tests queued; base `58083d8` | Conflicts in `CHANGELOG.md` vs current main; clean with B; conflicts with E in `CHANGELOG.md`, `cli.py`, `pyproject.toml` | Port after B on repaired main; `test_field_pack` fix overlaps B |
+| E rounds/Wow (PR #30, Dec 22) | GitHub-visible | Head `f68f19d`; Tests queued; PR says full suite not run; base `58083d8` | Conflicts in `CHANGELOG.md` vs current main; conflicts with D in `CHANGELOG.md`, `cli.py`, `pyproject.toml` | Port last on top of D; run full suite before merge |
+
+## Visibility and push path (Dec 22 checkpoint — historical)
+
+- GitHub-visible: `origin/main` at `59ff7d7` (C's Learning Center branch
+  landed out of order with the baseline regressions in item 0); PR #29 and
+  branch `freebuff/328480353111c5d4dd7eccfe` for B; branch
+  `freebuff/offgrid-product-follow-ups-implementation` and PR #30 for E;
+  branch `freebuff/offgrid-feature-follow-ups-batch-e-green`/`-signed` for D;
+  and the blocked homestead branch above.
+- Local-only: 16 branches are listed under local-only (15 unmerged plus the
+  merged `freebuff/wall-phone`); none has a live upstream branch on `origin`.
+  One stale branch keeps a gone tracking entry for
+  `origin/freebuff/apply-remaining-repository-security-settings`. Any
+  unpushed gate-log update is also local-only until pushed. The gate-log
+  update that added this section is uncommitted in the local worktree; it
+  must be restored on main because `origin/main` deleted
+  `docs/INTEGRATION.md`.
+- Push path: repair `origin/main` with one forward commit first, then port B,
+  D and E onto it in order, one normal push per bundle after its full suite
+  and CI are green. No force-push. The blocked homestead branch still needs
+  its three port batches. Dec 22 check: PR #29 (B) and PR #30 (E) are open;
+  C is on main at `59ff7d7`; D's candidate branch is listed above.

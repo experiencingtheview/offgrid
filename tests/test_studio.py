@@ -2826,6 +2826,48 @@ class StudioTests(unittest.TestCase):
         self.assertIn("application/json", json.loads(body)["error"]["message"])
         self.assertEqual(self.runner.tasks, [])
 
+    def test_rejected_request_on_reused_connection_drains_body(self):
+        payload = {"messages": [{"role": "user", "content": "hello"}]}
+        connection = http.client.HTTPConnection(
+            "127.0.0.1", self.port, timeout=10
+        )
+        self.addCleanup(connection.close)
+        connection.request(
+            "POST",
+            "/v1/chat/completions",
+            body=json.dumps(payload),
+            headers={"Content-Type": "application/json"},
+        )
+        first = connection.getresponse()
+        first.read()
+        self.assertEqual(first.status, 200)
+
+        flag_states = []
+        original_drain = self.server._drain_unread_body
+
+        def spy(handler):
+            flag_states.append(getattr(handler, "_offgrid_body_read", None))
+            return original_drain(handler)
+
+        self.addCleanup(
+            setattr, self.server, "_drain_unread_body", original_drain
+        )
+        self.server._drain_unread_body = spy
+        body = b'{"messages": [{"role": "user", "content": "run"}]}'
+        connection.request(
+            "POST",
+            "/v1/chat/completions",
+            body=body,
+            headers={"Content-Type": "text/plain"},
+        )
+        second = connection.getresponse()
+        response_body = second.read()
+        self.assertEqual(second.status, 415)
+        self.assertIn(
+            "application/json", json.loads(response_body)["error"]["message"]
+        )
+        self.assertEqual(flag_states, [False])
+
     def test_cross_origin_get_is_refused(self):
         status, _, body = request(
             self.port,

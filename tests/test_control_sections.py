@@ -729,7 +729,9 @@ class HubSectionTests(TempRoot):
             self.hub.wake_peer("")
 
     def test_guard_events_and_wall_status_in_overview(self):
-        guard = GuardEventStore(self.root / ".offgrid")
+        guard = GuardEventStore(
+            self.root / ".offgrid", clock=lambda: 1_700_000_000.0
+        )
         guard.record("paused", "battery 18% < 25%", "hub paused")
         wall = WallLockStore(self.root)
         wall.set_pin("2486")
@@ -740,9 +742,43 @@ class HubSectionTests(TempRoot):
         self.assertIn("battery 18%", overview["guard"]["last_line"])
         self.assertTrue(overview["guard"]["summary"]["paused"])
         self.assertEqual(len(overview["guard"]["recent"]), 1)
+        self.assertEqual(
+            set(overview["wall"]),
+            {"available", "pin_set", "locked", "auto_lock_seconds", "corrupt"},
+        )
         self.assertTrue(overview["wall"]["pin_set"])
         self.assertTrue(overview["wall"]["locked"])
-        self.assertNotIn("2486", json.dumps(overview))
+        # Guard timestamps elsewhere in the overview can contain these digits.
+        self.assertNotIn("2486", json.dumps(overview["wall"]))
+        self.assertNotIn("pbkdf2", json.dumps(overview).lower())
+
+    def test_wall_pin_not_exposed_when_guard_timestamp_contains_pin_digits(self):
+        # Regression for the Windows 3.12 CI failure: the guard timestamp
+        # 1798039635.92486 contains the wall PIN "2486". Check the wall
+        # fields, not a raw substring search over unrelated timestamps.
+        guard = GuardEventStore(
+            self.root / ".offgrid", clock=lambda: 1_798_039_635.92486
+        )
+        guard.record("paused", "battery 18% < 25%", "hub paused")
+        wall = WallLockStore(self.root)
+        wall.set_pin("2486")
+        wall.lock()
+        overview = self.hub.overview()
+        self.assertEqual(
+            overview["guard"]["last_event"]["at"], 1_798_039_635.92486
+        )
+        self.assertIn("2486", json.dumps(overview["guard"]))
+        self.assertEqual(
+            overview["wall"],
+            {
+                "available": True,
+                "pin_set": True,
+                "locked": True,
+                "auto_lock_seconds": 0,
+                "corrupt": False,
+            },
+        )
+        self.assertNotIn("2486", json.dumps(overview["wall"]))
         self.assertNotIn("pbkdf2", json.dumps(overview).lower())
 
     def test_guard_overview_keeps_more_than_five_recent_events(self):

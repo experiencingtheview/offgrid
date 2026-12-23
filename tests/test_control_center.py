@@ -21,7 +21,7 @@ from offgrid.control_center import (
     make_server,
 )
 from offgrid.embedded_runtime import EmbeddedRuntimeError
-from offgrid.learning_content import STARTER_TOPICS
+from offgrid.learning_content import all_topics
 from offgrid.learning_game import LearningError
 from offgrid.models import Completion, Message
 from offgrid.system_profile import SystemProfileError
@@ -667,7 +667,10 @@ class OnboardingAndSystemTests(TempAppCase):
         self.assertIn("measured", onboarding)
         self.assertTrue(onboarding["questions"])
         self.assertTrue(onboarding["learning_questions"])
-        self.assertEqual(len(onboarding["topics"]), len(STARTER_TOPICS))
+        self.assertEqual(
+            [topic["id"] for topic in onboarding["topics"]],
+            [topic["id"] for topic in all_topics()],
+        )
         self.assertGreaterEqual(len(onboarding["domains"]), 20)
         self.assertEqual({row["key"] for row in onboarding["models"]}, {"0.5b", "3b"})
         status, overview = _get(self.app, "/api/overview")

@@ -24,6 +24,7 @@ import math
 import os
 import queue
 import secrets
+import select
 import threading
 import zlib
 import time
@@ -132,6 +133,7 @@ STUDIO_MAX_SESSIONS = 8
 LOGIN_MAX_FAILURES = 5
 LOGIN_WINDOW_SECONDS = 60
 MAX_BODY = 1_000_000
+REJECT_DRAIN_WAIT = 0.1
 PAIR_COOKIE_MAX_AGE = 400 * 24 * 60 * 60
 CHAT_QUEUE_LIMIT = 8
 CHAT_COOLDOWN_SECONDS = 5.0
@@ -1726,6 +1728,11 @@ class _StudioHandler(BaseHTTPRequestHandler):
     server_version = "OffGrid"
     sys_version = ""
 
+    def handle_one_request(self) -> None:
+        # The handler is reused by HTTP/1.1 keep-alive connections.
+        self._offgrid_body_read = False
+        super().handle_one_request()
+
     def log_message(self, fmt: str, *args: Any) -> None:  # keep the console quiet
         return
 
@@ -1999,11 +2006,57 @@ class StudioServer:
     def _send_error(
         self, handler: BaseHTTPRequestHandler, code: int, message: str
     ) -> None:
+        self._drain_unread_body(handler)
         self._send_json(
             handler,
             code,
             {"error": {"message": message, "type": "offgrid_error", "code": code}},
         )
+
+    @staticmethod
+    def _drain_unread_body(handler: BaseHTTPRequestHandler) -> None:
+        """Drain a bounded unread body before an error closes the socket.
+
+        Closing a socket with unread request data can send TCP RST on Windows,
+        which hides the error response from the client. Small bodies that have
+        already arrived are discarded without blocking on a slow or incomplete
+        request; chunked, invalid, or oversized bodies stay unread.
+        """
+        if getattr(handler, "_offgrid_body_read", False):
+            return
+        if handler.headers.get("Transfer-Encoding"):
+            return
+        raw_length = handler.headers.get("Content-Length")
+        if raw_length is None:
+            return
+        try:
+            length = int(raw_length)
+        except (TypeError, ValueError):
+            return
+        if length <= 0 or length > MAX_BODY:
+            return
+        connection = getattr(handler, "connection", None)
+        rfile = getattr(handler, "rfile", None)
+        if connection is None or rfile is None:
+            return
+        remaining = length
+        deadline = time.monotonic() + REJECT_DRAIN_WAIT
+        try:
+            while remaining > 0:
+                wait = deadline - time.monotonic()
+                if wait <= 0:
+                    break
+                readable, _, _ = select.select([connection], [], [], wait)
+                if not readable:
+                    break
+                chunk = rfile.read1(min(remaining, 65536))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+        except (OSError, ValueError):
+            return
+        if remaining == 0:
+            setattr(handler, "_offgrid_body_read", True)
 
     @staticmethod
     def _secret_matches(supplied: Any, expected: str) -> bool:
@@ -4002,6 +4055,7 @@ class StudioServer:
             self._reject_body(handler, 415, "Content-Encoding must be gzip")
             return None
         raw = handler.rfile.read(length)
+        setattr(handler, "_offgrid_body_read", True)
         if encoding == "gzip":
             try:
                 with gzip.GzipFile(fileobj=io.BytesIO(raw)) as stream:
