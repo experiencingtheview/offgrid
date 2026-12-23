@@ -21,7 +21,9 @@ class SafetyCardTests(unittest.TestCase):
                 self.assertTrue(source["authority"])
                 self.assertTrue(source["title"])
                 self.assertTrue(source["url"].startswith("https://"))
-                self.assertEqual(source["checked_on"], safety_cards.CHECKED_ON)
+                new_batch = {"shutoffs", "family_plan", "towing", "wood_heat", "pantry"}
+                expected_date = "2026-12-23" if card_id in new_batch else safety_cards.CHECKED_ON
+                self.assertEqual(source["checked_on"], expected_date)
 
     def test_format_contains_plain_explanation_and_sources(self):
         text = "\n".join(safety_cards.format_card(safety_cards.get_card("propane")))

@@ -910,6 +910,119 @@ SAFETY_CARDS: Dict[str, Dict[str, Any]] = {
             {"authority": "U.S. National Highway Traffic Safety Administration", "title": "Automated Vehicles Safety", "url": "https://www.nhtsa.gov/technology-innovation/automated-vehicles-safety", "checked_on": CHECKED_ON},
         ],
     },
+    "towing": {
+        "id": "towing",
+        "title": "Trailer towing, payload, and tongue weight",
+        "why": "A tow vehicle can lose steering, braking, or stability when it is over its GVWR, GCWR, axle, or tongue ratings, or when tongue weight is too low or too high. Trailer sway and trailer detachment can cause serious crashes.",
+        "recognize": [
+            "Loaded trailer or tongue weight is over the vehicle, hitch, or trailer rating",
+            "Tongue weight is far below 10% or above 15% of loaded trailer weight, or the trailer sits nose-high or nose-low",
+            "The trailer sways or fish-tails, or the steering feels light while towing",
+        ],
+        "safe_procedure": [
+            "Use the vehicle door label and owner manual for GVWR, GCWR, GAWR, and tow and tongue ratings. Use the trailer plate for trailer GVWR.",
+            "Weigh the loaded vehicle and trailer at a certified scale, including tongue weight, before a long trip.",
+            "Load heavy items low and near the trailer axle so tongue weight stays near 10-15% of trailer weight, without exceeding any rating.",
+            "Check lights, tires, brakes, safety chains, coupler latch, and mirrors before driving. Slow down and pull over safely if sway starts.",
+        ],
+        "stop_line": "STOP AND GET HELP: do not tow if any rating is exceeded, tongue weight is outside a stable range, or the trailer sways or detaches. Stop in a safe place and ask a qualified towing specialist or mechanic for help.",
+        "sources": [
+            {"authority": "GOV.UK", "title": "Tow a trailer or caravan with a car: safety checks", "url": "https://www.gov.uk/guidance/tow-a-trailer-with-a-car-safety-checks", "checked_on": "2026-12-23"},
+            {"authority": "Texas Department of Insurance", "title": "Light-Duty Trailer Safety Fact Sheet", "url": "https://www.tdi.texas.gov/pubs/videoresource/fstrailerld.pdf", "checked_on": "2026-12-23"},
+            {"authority": "U.S. Federal Motor Carrier Safety Administration", "title": "Cargo Securement Rules", "url": "https://www.fmcsa.dot.gov/regulations/cargo-securement/cargo-securement-rules", "checked_on": "2026-12-23"},
+        ],
+    },
+    "shutoffs": {
+        "id": "shutoffs",
+        "title": "Home utility shutoffs (gas, electric, water)",
+        "why": "Knowing where and how to shut off utilities can prevent gas explosions, fires, flooding, and electrocution during an emergency. Gas is especially dangerous because a spark can ignite a leak.",
+        "recognize": [
+            "Rotten-egg or sulfur smell, hissing or blowing sound, or a damaged gas line or meter",
+            "Water spraying or flooding near electrical outlets or a breaker panel",
+            "Burning smell, smoke from the panel, sparking, or a breaker that will not stay reset",
+        ],
+        "safe_procedure": [
+            "For a gas smell or hissing: get everyone out first. Do not touch electrical switches, light matches, or use a phone inside. Call your gas utility or local emergency number from a safe place.",
+            "Only shut off the gas meter valve if you can do it safely from outside and you have learned the utility's procedure. Never turn the gas back on yourself; only a qualified professional may restore it.",
+            "For water: shut the main valve only if it is dry and safe to reach. For electricity: if it is dry and safe, turn off individual circuits before the main breaker; never wade through water to reach a panel.",
+            "Label each valve and breaker, keep a suitable wrench near the gas meter, and practice the steps without actually turning off the gas.",
+        ],
+        "stop_line": "STOP AND GET HELP: for a gas smell, fire, sparking panel, or water near electrical equipment, leave the area and call your local emergency number or utility from a safe place. Do not repair or restore utility service yourself.",
+        "sources": [
+            {"authority": "Ready.gov (FEMA)", "title": "Safety Skills: utility shutoffs", "url": "https://www.ready.gov/safety-skills", "checked_on": "2026-12-23"},
+            {"authority": "Washington State Department of Health", "title": "Turning Off the Utilities", "url": "https://doh.wa.gov/emergencies/be-prepared-be-safe/severe-weather-and-natural-disasters/turning-utilities", "checked_on": "2026-12-23"},
+        ],
+    },
+    "family_plan": {
+        "id": "family_plan",
+        "title": "Household emergency communication and reunification",
+        "why": "Families may be apart when an emergency strikes. Without an agreed out-of-area contact, meeting places, and check-in plan, people may not know where to go or how to tell others they are safe.",
+        "recognize": [
+            "No shared out-of-area contact or written meeting places",
+            "No one knows how to check in when phone lines are busy",
+            "Children or caregivers do not know where to go or who to call",
+        ],
+        "safe_procedure": [
+            "Pick one out-of-area contact everyone can call or text if local lines are busy. Text first; talk only if needed.",
+            "Agree on a familiar meeting place near home and another outside the neighborhood. Practice getting there.",
+            "Write a paper copy of contacts and the plan for each person and keep it in a wallet, backpack, or emergency kit.",
+            "Call your local emergency number for danger or injury. Follow official local evacuation and shelter instructions.",
+        ],
+        "stop_line": "STOP AND GET HELP: if anyone is in danger, hurt, or missing in an emergency, call your local emergency number. OffGrid does not send messages or track people.",
+        "sources": [
+            {"authority": "Ready.gov (FEMA)", "title": "Make a Plan", "url": "https://www.ready.gov/plan", "checked_on": "2026-12-23"},
+            {"authority": "Ready.gov (FEMA)", "title": "Make a Plan for Kids", "url": "https://www.ready.gov/kids/make-a-plan", "checked_on": "2026-12-23"},
+        ],
+    },
+    "wood_heat": {
+        "id": "wood_heat",
+        "title": "Wood stoves, fireplaces, and chimney safety",
+        "why": "Wood smoke and creosote build up in chimneys and can start a chimney fire. Poor clearances, damaged flues, wet wood, or a closed damper can also cause house fires and carbon monoxide poisoning.",
+        "recognize": [
+            "Creosote, soot, or smoke inside the flue or chimney, or a strong smoky smell indoors",
+            "Soot around the stove door, cracked or damaged connector, or missing bricks or mortar",
+            "Damp wood that hisses or does not ignite easily; a glowing or smoldering fire with little heat",
+            "Headache, dizziness, or nausea in the home while a wood appliance is burning",
+        ],
+        "safe_procedure": [
+            "Have a qualified chimney professional inspect and sweep the chimney at least once a year, before heating season.",
+            "Keep the appliance clearances required by the manufacturer. Keep wood, paper, and fuel away from the stove and connector.",
+            "Burn only dry, seasoned wood at or below 20% moisture. Never burn garbage, treated or painted wood, or driftwood.",
+            "Install and test smoke and carbon monoxide alarms. Leave the damper open until the fire is out and ashes are cold.",
+            "Put ashes in a metal can with a metal lid, outside on bare ground away from buildings and fuel.",
+        ],
+        "stop_line": "STOP AND GET HELP: if a chimney fire starts, a CO alarm sounds, or anyone has headache, dizziness, or confusion, get everyone outside to fresh air and call your local emergency number. Do not use water on a chimney fire or re-enter until emergency staff say it is safe.",
+        "sources": [
+            {"authority": "U.S. Environmental Protection Agency", "title": "Best Wood-Burning Practices (Burn Wise)", "url": "https://www.epa.gov/burnwise/best-wood-burning-practices", "checked_on": "2026-12-23"},
+            {"authority": "U.S. Consumer Product Safety Commission", "title": "Home Heating Equipment", "url": "https://www.cpsc.gov/Safety-Education/Safety-Education-Centers/Carbon-Monoxide-Information-Center/Home-Heating-Equipment", "checked_on": "2026-12-23"},
+            {"authority": "Oregon State Fire Marshal", "title": "Home Heating: Wood and Pellet Heating", "url": "https://www.oregon.gov/osfm/education/Pages/home-heating.aspx", "checked_on": "2026-12-23"},
+        ],
+    },
+    "pantry": {
+        "id": "pantry",
+        "title": "Deep pantry food and water rotation",
+        "why": "Stored food can spoil or lose nutrition, and stored water can become unsafe. Without dates and rotation, supplies may be past their best-by date or too little when needed.",
+        "recognize": [
+            "Cans that are bulging, leaking, rusted through, or deeply dented; packages with holes or pests",
+            "Powdery, musty, or unusual smells; mold in dry goods; damp or warm storage",
+            "Food or water past its best-by date, or water containers that held chemicals or cannot be sealed",
+            "Stored water less than 1 gallon per person and pet per day",
+        ],
+        "safe_procedure": [
+            "Store shelf-stable food in a cool, dry, dark place away from fuel, paint, and chemicals; protect it from pests and floodwater.",
+            "Label items with the date stored and best-by date. Put new items at the back and use the oldest first.",
+            "Keep at least a 3-day water supply, ideally 14 days, at 1 gallon per person and pet per day; store more for heat, illness, or pregnancy.",
+            "Use commercially bottled water or food-grade containers. If you store tap water, follow local health guidance and replace it regularly.",
+            "Check cans and packages before use. When in doubt, throw it out; do not eat food from damaged, leaking, or bulging containers.",
+        ],
+        "stop_line": "STOP AND GET HELP: do not drink water of unknown quality or eat food from damaged, leaking, bulging, or foul-smelling containers. During a water emergency, follow local boil-water or health notices and official disinfection steps.",
+        "sources": [
+            {"authority": "FoodSafety.gov (USDA/FDA/CDC)", "title": "Food Safety in a Disaster or Emergency", "url": "https://www.foodsafety.gov/keep-food-safe/food-safety-in-disaster-or-emergency", "checked_on": "2026-12-23"},
+            {"authority": "USDA Food Safety and Inspection Service", "title": "Shelf-Stable Food Safety", "url": "https://www.fsis.usda.gov/food-safety/safe-food-handling-and-preparation/food-safety-basics/shelf-stable-food", "checked_on": "2026-12-23"},
+            {"authority": "Ready.gov (FEMA)", "title": "Food", "url": "https://www.ready.gov/food", "checked_on": "2026-12-23"},
+            {"authority": "U.S. Centers for Disease Control and Prevention", "title": "How to Create and Store an Emergency Water Supply", "url": "https://www.cdc.gov/water-emergency/about/how-to-create-and-store-an-emergency-water-supply.html", "checked_on": "2026-12-23"},
+        ],
+    },
 }
 
 CARD_ALIASES = {
@@ -972,6 +1085,17 @@ CARD_ALIASES = {
     "spotter": "rig_spotter",
     "rig_spotter": "rig_spotter",
     "backing": "rig_spotter",
+    "tow": "towing",
+    "trailer": "towing",
+    "shutoff": "shutoffs",
+    "utilities": "shutoffs",
+    "family": "family_plan",
+    "reunification": "family_plan",
+    "wood": "wood_heat",
+    "chimney": "wood_heat",
+    "wood_stove": "wood_heat",
+    "food_store": "pantry",
+    "deep_pantry": "pantry",
 }
 
 
@@ -999,7 +1123,8 @@ def format_card(card: Mapping[str, Any]) -> List[str]:
     for step in card["safe_procedure"]:
         lines.append(f"    - {step}")
     lines.append(f"  {card['stop_line']}")
-    lines.append("  Sources (checked %s by OffGrid; pages are not fetched at runtime):" % CHECKED_ON)
+    dates = sorted({str(source.get("checked_on") or CHECKED_ON) for source in card["sources"]})
+    lines.append("  Sources (checked %s by OffGrid; pages are not fetched at runtime):" % ", ".join(dates))
     for source in card["sources"]:
         lines.append(f"    - {source['authority']}: {source['title']} - {source['url']}")
     return lines

@@ -115,6 +115,11 @@ OffGrid - a free, offline, multi-agent coding team on your own machine.
   offgrid drone-delivery configure|law-check|plan|record-flight|status  staged pad-to-pad drone delivery plan with legal gate, no flight control
   offgrid camp-pack plan|next|pack|verify|status  packing sequencer, verification, and interlocks; packs no items
   offgrid rig-spotter configure|plan|clearance|status|history  guidance-first spotting steps and clearance check, no autonomous driving
+  offgrid shutoff-map record|label|status|card    local gas, electric, and water shutoff map and printable card
+  offgrid family-plan start|member|contact|meeting|checkin|revoke|status|show|card  household emergency communication plan with consent
+  offgrid tow-plan check ...                      payload, GCWR, and tongue-weight check from ratings you enter
+  offgrid wood-heat setup|sweep|wood|status|checklist  wood stove, chimney, dry wood, and alarm safety planner
+  offgrid pantry-rotation household|add|use|status  deep pantry food and water rotation, no prices or uploads
   offgrid models [list|names|add|remove|rename]      list or name local models
   offgrid agents                                    show the team roster
   offgrid devices [list|read|set|diagnose]            sensors, gauges, lights and relays
@@ -2202,6 +2207,7 @@ def build_parser() -> argparse.ArgumentParser:
     from . import round12_cli
     from . import round14_cli
     from . import round15_cli
+    from . import round16_cli
     from . import wow_cli
 
     round6_cli.add_parsers(subparsers, add_common)
@@ -2209,6 +2215,7 @@ def build_parser() -> argparse.ArgumentParser:
     round12_cli.add_parsers(subparsers, add_common)
     round14_cli.add_parsers(subparsers, add_common)
     round15_cli.add_parsers(subparsers, add_common)
+    round16_cli.add_parsers(subparsers, add_common)
     wow_cli.add_parsers(subparsers, add_common)
     return parser
 
@@ -9826,6 +9833,7 @@ from . import round10_cli as _round10_cli
 from . import round12_cli as _round12_cli
 from . import round14_cli as _round14_cli
 from . import round15_cli as _round15_cli
+from . import round16_cli as _round16_cli
 from . import wow_cli as _wow_cli
 
 COMMANDS.update(_round6_cli.HANDLERS)
@@ -9833,6 +9841,7 @@ COMMANDS.update(_round10_cli.HANDLERS)
 COMMANDS.update(_round12_cli.HANDLERS)
 COMMANDS.update(_round14_cli.HANDLERS)
 COMMANDS.update(_round15_cli.HANDLERS)
+COMMANDS.update(_round16_cli.HANDLERS)
 COMMANDS.update(_wow_cli.HANDLERS)
 
 

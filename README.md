@@ -824,6 +824,37 @@ See [docs/WOW_TIER_TWO.md](docs/WOW_TIER_TWO.md),
 [docs/ROUND_SIX.md](docs/ROUND_SIX.md), and
 [docs/ROUND_FOURTEEN.md](docs/ROUND_FOURTEEN.md).
 
+### Round sixteen follow-ups
+
+- `shutoff-map` is the Household Shutoff Map: local gas, electric, and water
+  main shutoff locations, breaker and valve labels, and a printable emergency
+  card. It never turns off a utility and tells you to get everyone out first
+  for a gas smell, then call from a safe place. Only a qualified professional
+  may turn gas back on.
+- `family-plan` is the Household Emergency Communication and Reunification
+  Plan: explicit consent to enable, household contacts, an out-of-area person,
+  near-home and outside-neighborhood meeting places, a check-in plan, and a
+  printable card. Text first; revoking consent blocks viewing and printing
+  while keeping saved records. Nothing is uploaded or sent.
+- `tow-plan` is the Towing and Payload Margin Planner: checks GVWR, curb
+  weight, payload, GCWR, trailer GVWR, tow rating, tongue rating, and the
+  common 10-15% tongue-weight range from numbers you enter. It is planning
+  arithmetic only, not a scale or legal advice, and controls no vehicle.
+- `wood-heat` is the Wood Heat and Chimney Safety Planner: local appliance,
+  clearance, alarm, annual chimney sweep, and dry-wood moisture records with a
+  READY/CAUTION/NOT_READY checklist at or below 20% wood moisture. It does not
+  inspect a chimney, light a fire, or control heating equipment.
+- `pantry-rotation` is Deep Pantry Rotation: local shelf-stable food and water
+  records with best-by dates, oldest-first rotation order, low-stock targets,
+  and 1 gallon per person and pet per day water math. It uses no prices,
+  estimates no calories, keeps zero-quantity records, and deletes nothing.
+
+All five run local, free, and offline with no accounts, API keys, telemetry,
+cloud, uploads, prices, checkout, hardware control, or deletions. Five safety
+cards were added (`shutoffs`, `family_plan`, `towing`, `wood_heat`, `pantry`;
+39 total) with official https sources checked on 2026-12-23. See
+[docs/ROUND_SIXTEEN.md](docs/ROUND_SIXTEEN.md).
+
 ### Put it on your desktop
 
 Create a native shortcut for the copy you are using:
