@@ -1,5 +1,6 @@
 """The local training suite: setup, diagnostics, lessons, and history."""
 
+import errno
 import json
 import os
 import shlex
@@ -7,10 +8,12 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
 
+import offgrid.training as training_module
 from offgrid.config import Config
 from offgrid.models import Completion
 from offgrid.training import (
@@ -957,6 +960,65 @@ class TrainingSuiteTests(unittest.TestCase):
         self.assertEqual(rows[0]["id"], report.id)
         index = json.loads(suite.paths.history.read_text(encoding="utf-8"))
         self.assertEqual([row["id"] for row in index["reports"]], [report.id])
+
+    def test_lock_family_platform_mapping(self):
+        for name in (
+            "darwin",
+            "ios",
+            "freebsd13",
+            "openbsd",
+            "netbsd",
+            "dragonfly",
+        ):
+            self.assertTrue(training_module._lock_families_shared(name), name)
+        for name in ("linux", "linux2", "win32", ""):
+            self.assertFalse(training_module._lock_families_shared(name), name)
+
+    def test_shared_flock_table_uses_one_lock_family_to_avoid_self_collision(self):
+        # macOS and the BSDs keep flock and lockf in one per-file lock table.
+        # Taking flock and then lockf in one process makes macOS reject the
+        # second call with EAGAIN, which surfaced as a false TrainingBusy.
+        fake = types.SimpleNamespace(
+            LOCK_EX=2,
+            LOCK_NB=4,
+            LOCK_UN=8,
+            flock=mock.Mock(),
+            lockf=mock.Mock(side_effect=OSError(errno.EAGAIN, "lock busy")),
+        )
+        with mock.patch.object(
+            training_module.sys, "platform", "darwin"
+        ), mock.patch.object(training_module, "_fcntl", fake):
+            report = self.suite().run_once(learn=False)
+        self.assertTrue(report.healthy, report.as_dict())
+        fake.lockf.assert_not_called()
+        flock_ops = [call.args[1] for call in fake.flock.call_args_list]
+        self.assertIn(fake.LOCK_EX | fake.LOCK_NB, flock_ops)
+        self.assertIn(fake.LOCK_UN, flock_ops)
+
+    def test_separate_lock_families_layer_flock_and_lockf(self):
+        fake = types.SimpleNamespace(
+            LOCK_EX=2,
+            LOCK_NB=4,
+            LOCK_UN=8,
+            flock=mock.Mock(),
+            lockf=mock.Mock(),
+        )
+        with mock.patch.object(
+            training_module.sys, "platform", "linux"
+        ), mock.patch.object(training_module, "_fcntl", fake):
+            lock = TrainingLock(self.suite().paths.lock)
+            lock.acquire("test run")
+            try:
+                self.assertTrue(fake.flock.called)
+                self.assertTrue(fake.lockf.called)
+            finally:
+                lock.release()
+        flock_ops = [call.args[1] for call in fake.flock.call_args_list]
+        lockf_ops = [call.args[1] for call in fake.lockf.call_args_list]
+        self.assertIn(fake.LOCK_EX | fake.LOCK_NB, flock_ops)
+        self.assertIn(fake.LOCK_UN, flock_ops)
+        self.assertIn(fake.LOCK_EX | fake.LOCK_NB, lockf_ops)
+        self.assertIn(fake.LOCK_UN, lockf_ops)
 
     def test_config_warnings_reach_the_report_and_status(self):
         paths = training_paths(self.root, self.config)
