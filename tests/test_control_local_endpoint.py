@@ -176,6 +176,26 @@ class LoopbackServerTests(unittest.TestCase):
                         "body": body,
                     }
                 )
+                if body.get("model") == "slow":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.send_header("Cache-Control", "no-cache")
+                    self.end_headers()
+                    first = {
+                        "model": "slow",
+                        "choices": [{"delta": {"content": "first"}, "finish_reason": None}],
+                    }
+                    try:
+                        self.wfile.write(f"data: {json.dumps(first)}\n\n".encode("utf-8"))
+                        self.wfile.flush()
+                        self.server.stream_started.set()
+                        for _ in range(80):
+                            time.sleep(0.05)
+                            self.wfile.write(b": keepalive\n\n")
+                            self.wfile.flush()
+                    except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                        self.server.disconnect_seen.set()
+                    return
                 if body.get("model") == "fail":
                     self.send_response(500)
                     self.send_header("Content-Type", "application/json")
@@ -231,8 +251,12 @@ class LoopbackServerTests(unittest.TestCase):
 
         self.records = records
         self.get_records = get_records
+        self.disconnect_seen = threading.Event()
+        self.stream_started = threading.Event()
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.server.daemon_threads = True
+        self.server.disconnect_seen = self.disconnect_seen
+        self.server.stream_started = self.stream_started
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
         self.addCleanup(self.server.server_close)
@@ -269,6 +293,43 @@ class LoopbackServerTests(unittest.TestCase):
         self.assertEqual(chunks, ["Hello", " world"])
         self.assertEqual(completion.text, "Hello world")
         self.assertTrue(self.records[0]["body"]["stream"])
+
+    def test_cancel_disconnects_slow_streaming_server(self) -> None:
+        provider = LoopbackEndpointProvider(self.base, "slow", request_timeout=5)
+        cancel_event = threading.Event()
+        chunk_seen = threading.Event()
+        chunks = []
+        errors = []
+
+        def stream_callback(chunk: str) -> None:
+            chunks.append(chunk)
+            chunk_seen.set()
+
+        def run() -> None:
+            try:
+                provider.chat(
+                    [mock.Mock(to_api=lambda: {"role": "user", "content": "hi"})],
+                    cancel_event=cancel_event,
+                    stream_callback=stream_callback,
+                )
+            except BaseException as exc:  # noqa: BLE001 - passed to the test thread
+                errors.append(exc)
+
+        worker = threading.Thread(target=run, daemon=True)
+        worker.start()
+        self.assertTrue(self.stream_started.wait(3), "slow stream did not start")
+        self.assertTrue(chunk_seen.wait(3), "client did not receive the first chunk")
+        cancel_event.set()
+        worker.join(3)
+        self.assertFalse(worker.is_alive(), "chat did not stop after cancel")
+        self.assertEqual(chunks, ["first"])
+        self.assertEqual(len(errors), 1)
+        self.assertIsInstance(errors[0], ProviderError)
+        self.assertIn("cancelled", str(errors[0]).lower())
+        self.assertTrue(
+            self.disconnect_seen.wait(3),
+            "loopback server did not see the client disconnect",
+        )
 
     def test_http_error_is_reported_without_fallback(self) -> None:
         provider = LoopbackEndpointProvider(self.base, "fail", request_timeout=5)
