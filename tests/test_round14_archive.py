@@ -102,7 +102,7 @@ class DecadeArchiveTests(unittest.TestCase):
             ws = root / "ws"
             ws.mkdir()
             src = self._source(root)
-            da.baseline(ws, src, name="Letters")
+            da.baseline(ws, src, name="Letters", now=datetime(2026, 12, 21))
             first = da.add_copy(ws, "archive-1", location="Off-site safe at sister's house", media="usb", verified_on="2026-12-02", now=datetime(2026, 12, 21))
             self.assertEqual(first["copy_count"], 2)
             self.assertEqual(first["media_kinds"], 1)

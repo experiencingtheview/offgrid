@@ -100,7 +100,7 @@ def _manifest(archive: Mapping[str, Any]) -> Dict[str, Any]:
     }
 
 
-def baseline(workspace: Any, source_dir: Any, *, name: str = "", output: Any = "") -> Dict[str, Any]:
+def baseline(workspace: Any, source_dir: Any, *, name: str = "", output: Any = "", now: Optional[datetime] = None) -> Dict[str, Any]:
     out_path = None
     if output not in (None, ""):
         out_path = Path(output).expanduser()
@@ -112,7 +112,7 @@ def baseline(workspace: Any, source_dir: Any, *, name: str = "", output: Any = "
     archive_id = f"archive-{int(state.get('next_archive', 1))}"
     state["next_archive"] = int(state.get("next_archive", 1)) + 1
     archive_name = common.clean_text(name, 100, "archive name") or root.name
-    created = common.now_iso()
+    created = common.now_iso(now)
     archive = {
         "id": archive_id,
         "name": archive_name,

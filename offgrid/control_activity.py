@@ -2,9 +2,8 @@
 
 The log keeps a small newest-first list of useful local events such as backup
 creation, backup verification, private lock use, field guidance reviews,
-security fix runs, applied security actions, and loopback endpoint check or
-source changes. Entries are redacted before they are saved and the file is
-written through the private state helpers.
+security fix runs, and applied security actions. Entries are redacted before
+they are saved and the file is written through the private state helpers.
 """
 
 from __future__ import annotations
@@ -28,15 +27,7 @@ STATE_DIRECTORY = ".offgrid/command-center"
 ACTIVITY_FILENAME = "activity-log.json"
 SCHEMA_VERSION = 1
 MAX_EVENTS = 50
-ACTIVITY_KINDS = (
-    "backup",
-    "verify",
-    "lock",
-    "field",
-    "fix",
-    "security",
-    "endpoint",
-)
+ACTIVITY_KINDS = ("backup", "verify", "lock", "field", "fix", "security")
 MAX_TITLE = 160
 MAX_DETAIL = 240
 MAX_ID = 64

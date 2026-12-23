@@ -5,7 +5,6 @@ from __future__ import annotations
 import ipaddress
 import json
 import os
-import re
 import socket
 import threading
 import time
@@ -407,48 +406,21 @@ class LoopbackServerTests(unittest.TestCase):
         self.assertTrue(missing["reachable"])
         self.assertFalse(missing["model_found"])
         self.assertIn("does not list missing-model", missing["message"])
-        self.assertEqual(missing["suggestions"], [])
-        self.assertTrue(missing["checked_at"])
-        close = check_loopback_endpoint(self.base, "muse-glimmer-1.4", timeout=5)
-        self.assertTrue(close["reachable"])
-        self.assertFalse(close["model_found"])
-        self.assertIn("muse-glimmer-1.5:latest", close["suggestions"])
-        tag = check_loopback_endpoint(self.base, "muse-glimmer-1.5:q4", timeout=5)
-        self.assertFalse(tag["model_found"])
-        self.assertIn("muse-glimmer-1.5:latest", tag["suggestions"])
         no_model = check_loopback_endpoint(self.base, "", timeout=5)
         self.assertTrue(no_model["reachable"])
         self.assertFalse(no_model["model_checked"])
         self.assertIsNone(no_model["model_found"])
-        from offgrid.local_endpoint import _model_suggestions
-        self.assertEqual(_model_suggestions(["llama3:8b"], "llama3:70b"), [])
-        self.assertEqual(
-            _model_suggestions(["llama3:8b", "llama3.1:70b"], "llama3:70b"),
-            ["llama3.1:70b"],
-        )
-        self.assertIn(
-            "muse-glimmer-1.5:latest",
-            _model_suggestions(["muse-glimmer-1.5:latest"], "muse-glimmer-1.5:q4"),
-        )
 
-    def test_check_endpoint_filters_unsafe_and_oversized_model_names(self) -> None:
-        self.server.model_entries = [
-            {"id": "good-model"},
-            {"id": "x" * 500},
-            {"id": "bad\x1b[31mmodel"},
-            {"id": "two words"},
-            {"id": "new\nline"},
-            {"id": "good-model"},
-        ]
-        info = check_loopback_endpoint(self.base, "", timeout=5)
+    def test_check_endpoint_bounds_listed_model_count(self) -> None:
+        entries = [{"id": "good-model"}, {"id": 17}, {"id": "  "}]
+        entries.extend({"id": f"filler-{index}"} for index in range(300))
+        self.server.model_entries = entries
+        info = check_loopback_endpoint(self.base, "good-model", timeout=5)
         self.assertTrue(info["ok"])
-        self.assertTrue(info["reachable"])
-        self.assertEqual(info["models"], ["good-model"])
-        self.assertEqual(info["model_count"], 1)
-        missing = check_loopback_endpoint(self.base, "bad-model", timeout=5)
-        self.assertFalse(missing["model_found"])
-        self.assertNotIn("x" * 500, missing["suggestions"])
-        self.assertNotIn("bad\x1b[31mmodel", missing["suggestions"])
+        self.assertTrue(info["model_found"])
+        self.assertLessEqual(info["model_count"], 200)
+        self.assertIn("good-model", info["models"])
+        self.assertNotIn("filler-299", info["models"])
 
     def test_check_endpoint_reports_unreachable_and_rejects_non_loopback(self) -> None:
         probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -796,103 +768,34 @@ class ControlCenterLocalEndpointTests(FollowupCase):
         resolver.assert_not_called()
         clear_local_endpoint_status_cache()
 
-    def test_endpoint_failures_and_source_changes_are_logged_redacted(self) -> None:
-        status, data = _post(
-            self.app,
-            "/api/model/local-endpoint/check",
-            {"local_endpoint_url": "http://192.168.1.50:11434/v1"},
-        )
-        self.assertEqual(status, 400, data)
-        events = self.app._activity_log().recent(10)
-        self.assertEqual(events[0]["kind"], "endpoint")
-        self.assertEqual(events[0]["title"], "Loopback endpoint check failed")
-        self.assertIn("loopback endpoint host", events[0]["detail"])
+    def test_config_error_cache_is_bounded_and_drops_expired_entries(self) -> None:
+        from offgrid import control_local_model as local_model
 
-        failure = {
-            "ok": True,
-            "reachable": False,
-            "endpoint_safe": "http://127.0.0.1:11434/v1",
-            "model": "muse-glimmer-1.5",
-            "model_checked": True,
-            "model_found": False,
-            "models": [],
-            "model_count": 0,
-            "suggestions": [],
-            "message": "The loopback endpoint could not be checked.",
-            "error": 'cannot reach the loopback endpoint; api_key = "supersecretvalue123"',
-            "checked_at": "2026-12-21T12:00:00Z",
-        }
-        with mock.patch(
-            "offgrid.control_local_model.check_loopback_endpoint", return_value=failure
-        ):
-            status, data = _post(
-                self.app,
-                "/api/model/local-endpoint/check",
+        clear_local_endpoint_status_cache()
+        self.addCleanup(clear_local_endpoint_status_cache)
+        for index in range(local_model._CONFIG_ERROR_CACHE_LIMIT + 10):
+            error = local_model.local_endpoint_config_error(
                 {
-                    "local_endpoint_url": "http://127.0.0.1:11434/v1",
-                    "local_endpoint_model": "muse-glimmer-1.5",
-                },
+                    "local_endpoint_enabled": True,
+                    "local_endpoint_url": f"http://localhost:{70000 + index}/v1",
+                    "local_endpoint_model": "",
+                }
             )
-        self.assertEqual(status, 200, data)
-        events = self.app._activity_log().recent(10)
-        self.assertEqual(events[0]["kind"], "endpoint")
-        self.assertEqual(events[0]["title"], "Loopback endpoint check failed")
-        self.assertIn("cannot reach", events[0]["detail"])
-        self.assertNotIn("supersecretvalue123", json.dumps(events))
-        log_path = (
-            self.root / ".offgrid" / "command-center" / "activity-log.json"
+            self.assertTrue(error)
+        self.assertLessEqual(
+            len(local_model._config_error_cache),
+            local_model._CONFIG_ERROR_CACHE_LIMIT,
         )
-        raw_log = log_path.read_text(encoding="utf-8")
-        self.assertNotIn("supersecretvalue123", raw_log)
-        self.assertIn("[redacted]", raw_log)
-
-        data = self._enable()
-        self.assertEqual(data["active_route"], "local_endpoint")
-        events = self.app._activity_log().recent(10)
-        self.assertEqual(events[0]["kind"], "endpoint")
-        self.assertEqual(events[0]["title"], "Loopback endpoint enabled")
-        self.assertIn("changed from embedded to loopback endpoint", events[0]["detail"])
-        self.assertIn("muse-glimmer-1.5", events[0]["detail"])
-
-        status, data = _post(
-            self.app,
-            "/api/model/peer-settings",
-            {"local_endpoint_model": "muse-glimmer-1.6"},
+        stale_key = ("http://localhost:1/v1", "")
+        local_model._config_error_cache[stale_key] = (0.0, "expired")
+        local_model.local_endpoint_config_error(
+            {
+                "local_endpoint_enabled": True,
+                "local_endpoint_url": "http://localhost:70100/v1",
+                "local_endpoint_model": "",
+            }
         )
-        self.assertEqual(status, 200, data)
-        events = self.app._activity_log().recent(10)
-        self.assertEqual(events[0]["title"], "Loopback endpoint settings changed")
-        self.assertIn("stays loopback endpoint", events[0]["detail"])
-        self.assertIn("muse-glimmer-1.6", events[0]["detail"])
-
-        status, data = _post(
-            self.app, "/api/model/peer-settings", {"local_endpoint_enabled": False}
-        )
-        self.assertEqual(status, 200, data)
-        events = self.app._activity_log().recent(10)
-        self.assertEqual(events[0]["title"], "Loopback endpoint disabled")
-        self.assertIn("from loopback endpoint to embedded", events[0]["detail"])
-        status, overview = _get(self.app, "/api/overview")
-        self.assertEqual(status, 200, overview)
-        endpoint_events = [
-            item for item in overview["activity"] if item.get("kind") == "endpoint"
-        ]
-        self.assertTrue(endpoint_events)
-
-        status, data = _post(
-            self.app,
-            "/api/model/peer-settings",
-            {"allow_peer": True, "mode": "auto"},
-        )
-        self.assertEqual(status, 200, data)
-        self.assertEqual(data["active_route"], "peer_router")
-        events = self.app._activity_log().recent(10)
-        self.assertEqual(events[0]["kind"], "endpoint")
-        self.assertEqual(events[0]["title"], "Chat route changed")
-        self.assertIn("changed from embedded to peer_router", events[0]["detail"])
-        self.assertNotIn(
-            "Loopback endpoint", events[0]["title"] + " " + events[0]["detail"]
-        )
+        self.assertNotIn(stale_key, local_model._config_error_cache)
 
     def test_endpoint_check_route_validates_and_does_not_load_model(self) -> None:
         payload = {
@@ -1128,13 +1031,11 @@ class StreamingTransportTests(unittest.TestCase):
 class LoopbackEndpointWebTests(unittest.TestCase):
     def test_page_exposes_loopback_endpoint_with_clear_external_limits(self) -> None:
         root = Path(__file__).resolve().parents[1]
-        control_dir = root / "offgrid" / "web" / "control"
-        index = (control_dir / "index.html").read_text(encoding="utf-8")
-        scripts = re.findall(
-            r'<script src="\./([^"]+\.js)" defer></script>', index
+        index = (root / "offgrid" / "web" / "control" / "index.html").read_text(
+            encoding="utf-8"
         )
-        script = "\n".join(
-            (control_dir / name).read_text(encoding="utf-8") for name in scripts
+        script = (root / "offgrid" / "web" / "control" / "control.js").read_text(
+            encoding="utf-8"
         )
         for marker in (
             'id="peer-local-override"',
@@ -1146,11 +1047,6 @@ class LoopbackEndpointWebTests(unittest.TestCase):
             'id="local-endpoint-error"',
             'id="local-endpoint-check"',
             'id="local-endpoint-check-note"',
-            'id="local-endpoint-use"',
-            'id="local-endpoint-models-toggle"',
-            'id="local-endpoint-models"',
-            'id="control-route-value"',
-            'id="control-route-note"',
             'id="local-endpoint-setup-unix"',
             'id="local-endpoint-setup-windows"',
             'id="local-endpoint-setup-pull"',
@@ -1170,9 +1066,6 @@ class LoopbackEndpointWebTests(unittest.TestCase):
             "ollama pull muse-glimmer-1.5",
             "$env:OLLAMA_HOST=\"127.0.0.1:11434\"; ollama serve",
             "Check endpoint",
-            "Use this endpoint",
-            "Show models",
-            "Chat route",
             "Copy Linux/macOS server command",
             "Copy Windows server command",
             "Copy pull command",
@@ -1202,13 +1095,6 @@ class LoopbackEndpointWebTests(unittest.TestCase):
         self.assertIn("needs attention", script)
         self.assertIn("local_endpoint_error", script)
         self.assertIn("Model: loopback endpoint", script)
-        self.assertIn("Last checked: ", script)
-        self.assertIn("Show models", script)
-        self.assertIn("Hide models", script)
-        self.assertIn("useLocalEndpoint", script)
-        self.assertIn("Close matches: ", script)
-        self.assertIn("updateControlRouteCard", script)
-        self.assertIn("Loopback endpoint (external)", script)
         self.assertNotIn("http://", script)
         self.assertIn("local_endpoint_enabled: true", script)
         self.assertIn("local_endpoint_url: url", script)

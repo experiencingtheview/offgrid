@@ -684,6 +684,35 @@ stop_pid() {
   fi
 }
 
+# Stop several processes together so one slow child cannot delay the others.
+# Every process gets SIGTERM first, then the group shares one bounded wait and
+# any survivor gets SIGKILL.
+stop_pids() {
+  pending=""
+  for pid in "$@"; do
+    pid_alive "$pid" || continue
+    kill "$pid" 2>/dev/null || true
+    pending="$pending $pid"
+  done
+  [ -n "$pending" ] || return 0
+  waited=0
+  while [ "$waited" -lt 5 ]; do
+    alive=0
+    for pid in $pending; do
+      pid_alive "$pid" && alive=1
+    done
+    [ "$alive" -eq 1 ] || return 0
+    sleep 1
+    waited=$((waited + 1))
+  done
+  for pid in $pending; do
+    if pid_alive "$pid"; then
+      say "process $pid did not stop; sending SIGKILL."
+      kill -9 "$pid" 2>/dev/null || true
+    fi
+  done
+}
+
 acquire_wakelock() {
   [ -f "$WAKELOCK_FILE" ] && return 0
   if command -v termux-wake-lock >/dev/null 2>&1; then
@@ -1306,7 +1335,12 @@ monitor_child() {
   tick=5
   [ "$BATTERY_INTERVAL" -lt "$tick" ] && tick="$BATTERY_INTERVAL"
   while pid_alive "$pid"; do
-    sleep "$tick"
+    # Wait on a background sleep so a trapped signal (INT, TERM, HUP) runs the
+    # cleanup promptly instead of waiting for a foreground sleep to finish.
+    sleep "$tick" &
+    MONITOR_SLEEP_PID=$!
+    wait "$MONITOR_SLEEP_PID" 2>/dev/null || true
+    MONITOR_SLEEP_PID=""
     pid_alive "$pid" || return 0
     elapsed=$((elapsed + tick))
     [ "$elapsed" -ge "$BATTERY_INTERVAL" ] || continue
@@ -2208,6 +2242,10 @@ write_pid "$SUPERVISOR_PID_FILE" "$$" || die "could not record the supervisor pr
 
 cleanup() {
   trap - EXIT INT TERM HUP
+  if [ -n "${MONITOR_SLEEP_PID:-}" ]; then
+    kill "$MONITOR_SLEEP_PID" 2>/dev/null || true
+    MONITOR_SLEEP_PID=""
+  fi
   if [ -n "${LAN_WATCH_PID:-}" ]; then
     kill "$LAN_WATCH_PID" 2>/dev/null || true
   fi
@@ -2215,18 +2253,19 @@ cleanup() {
     kill "$FLEET_WATCH_PID" 2>/dev/null || true
   fi
   watch=$(read_pid "$FLEET_WATCH_PID_FILE" || true)
-  [ -z "$watch" ] || stop_pid "$watch" "the fleet watcher"
+  [ -z "$watch" ] || say "Stopping the fleet watcher (pid $watch)..."
   rm -f "$FLEET_WATCH_PID_FILE"
   fleet_start=$(read_pid "$FLEET_START_PID_FILE" || true)
-  [ -z "$fleet_start" ] || stop_pid "$fleet_start" "the model start"
+  [ -z "$fleet_start" ] || say "Stopping the model start (pid $fleet_start)..."
   rm -f "$FLEET_START_PID_FILE"
   child=$(read_pid "$CHILD_PID_FILE" || true)
   if [ -z "$child" ] && [ -n "${CHILD:-}" ] && pid_alive "$CHILD"; then
     child="$CHILD"
   fi
-  [ -z "$child" ] || stop_pid "$child" "Studio"
+  [ -z "$child" ] || say "Stopping Studio (pid $child)..."
   model=$(read_pid "$MODEL_PID_FILE" || true)
-  [ -z "$model" ] || stop_pid "$model" "the model server"
+  [ -z "$model" ] || say "Stopping the model server (pid $model)..."
+  stop_pids "$watch" "$fleet_start" "$child" "$model"
   stop_voice_helper
   release_wakelock
   charge_restore

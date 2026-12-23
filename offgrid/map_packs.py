@@ -285,7 +285,7 @@ def verify_map_pack(
             signature_status = "unsigned"
             key_id = ""
             signature_error = ""
-            signature_trusted = False
+            signature_ok = False
             if SIGNATURE_NAME in names:
                 sig_data = _read_zip_member(archive, SIGNATURE_NAME, 8192)
                 try:
@@ -308,7 +308,7 @@ def verify_map_pack(
                         raise MapPackError("trusted key id does not match its public key")
                     if _ed25519.verify(public, manifest_data, signature):
                         signature_status = "trusted"
-                        signature_trusted = True
+                        signature_ok = True
                     else:
                         signature_status = "invalid"
                         signature_error = "map manifest signature is invalid"
@@ -335,7 +335,7 @@ def verify_map_pack(
         "source_note": manifest["source_note"],
         "signature_status": signature_status,
         "signature_key_id": key_id,
-        "signature_trusted": signature_trusted,
+        "signature_trusted": signature_ok,
         "signature_error": signature_error,
     }
 

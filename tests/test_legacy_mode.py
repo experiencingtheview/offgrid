@@ -12,11 +12,11 @@ class LegacyModeTests(unittest.TestCase):
         return lm.configure(
             workspace,
             owner_name="Sam",
-            trusted_contact="Pat, sister, 555-0100",
+            helper_contact="Pat, sister, 555-0100",
             incapacity_instructions="Call Pat first. My advance directive is with Dr. Lee.",
             data_recipient="Pat",
             backup_location="Small safe, labeled OffGrid backup",
-            passphrase_location="Sealed envelope with Pat",
+            phrase_location="Sealed envelope with Pat",
             include="notes,progress,stories",
             system_transfer_notes="Hand the laptop and USB backup to Pat.",
             owner_confirmed=True,
@@ -71,7 +71,7 @@ class LegacyModeTests(unittest.TestCase):
             self.assertIn("Passwords and passphrases are not included", handover["privacy"])
             with self.assertRaises(lm.LegacyError):
                 lm.build_handover(temp, owner_confirmed=False)
-            self.assertEqual(lm.build_handover(temp, owner_confirmed=True)["trusted_contact"], "Pat, sister, 555-0100")
+            self.assertEqual(lm.build_handover(temp, owner_confirmed=True)["helper_contact"], "Pat, sister, 555-0100")
             lm.revoke(temp)
             self.assertFalse(lm.status(temp)["active"])
             with self.assertRaises(lm.LegacyError):
@@ -107,7 +107,7 @@ class LegacyModeTests(unittest.TestCase):
             state_text = (Path(temp) / ".offgrid/round6/legacy_mode.json").read_text(encoding="utf-8")
             self.assertNotIn("api_key", state_text.lower())
             self.assertNotIn("password\":", state_text.lower())
-            self.assertIn("passphrase_location", state_text)
+            self.assertIn("phrase_location", state_text)
 
 
 if __name__ == "__main__":

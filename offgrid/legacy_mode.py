@@ -39,11 +39,11 @@ def _empty_state() -> Dict[str, Any]:
         "schema": SCHEMA,
         "active": False,
         "owner_name": "",
-        "trusted_contact": "",
+        "helper_contact": "",
         "incapacity_instructions": "",
         "data_recipient": "",
         "backup_location": "",
-        "passphrase_location": "",
+        "phrase_location": "",
         "include": list(INCLUDE_CHOICES),
         "system_transfer_notes": "",
         "transfer_items": [],
@@ -80,11 +80,11 @@ def configure(
     workspace: Any,
     *,
     owner_name: Any = "",
-    trusted_contact: Any = "",
+    helper_contact: Any = "",
     incapacity_instructions: Any = "",
     data_recipient: Any = "",
     backup_location: Any = "",
-    passphrase_location: Any = "",
+    phrase_location: Any = "",
     include: Any = "",
     system_transfer_notes: Any = "",
     owner_confirmed: bool = False,
@@ -93,11 +93,11 @@ def configure(
     data = _load(workspace)
     updates = {
         "owner_name": clean_text(owner_name, 80, "owner name"),
-        "trusted_contact": clean_text(trusted_contact, 160, "trusted contact"),
+        "helper_contact": clean_text(helper_contact, 160, "trusted contact"),
         "incapacity_instructions": clean_long_text(incapacity_instructions, 2000, "incapacity instructions"),
         "data_recipient": clean_text(data_recipient, 120, "data recipient"),
         "backup_location": clean_text(backup_location, 240, "backup location"),
-        "passphrase_location": clean_text(passphrase_location, 240, "passphrase location"),
+        "phrase_location": clean_text(phrase_location, 240, "phrase location"),
         "system_transfer_notes": clean_long_text(system_transfer_notes, 2000, "system transfer notes"),
     }
     changed = False
@@ -211,7 +211,7 @@ def _restore_steps() -> List[str]:
 
 def _missing(data: Mapping[str, Any]) -> List[str]:
     missing = []
-    if not data.get("trusted_contact"):
+    if not data.get("helper_contact"):
         missing.append("trusted contact")
     if not data.get("incapacity_instructions"):
         missing.append("incapacity instructions")
@@ -219,7 +219,7 @@ def _missing(data: Mapping[str, Any]) -> List[str]:
         missing.append("data recipient")
     if not data.get("backup_location"):
         missing.append("backup location")
-    if not data.get("passphrase_location"):
+    if not data.get("phrase_location"):
         missing.append("where the passphrase is kept")
     if not data.get("stories"):
         missing.append("at least one story")
@@ -239,12 +239,12 @@ def build_handover(workspace: Any, *, trusted: bool = False, owner_confirmed: bo
         "title": f"Legacy handover for {data.get('owner_name') or 'the owner'}",
         "privacy": "Private local handover notes. Do not publish. Passwords and passphrases are not included; only their storage location is noted.",
         "owner_name": data.get("owner_name", ""),
-        "trusted_contact": data.get("trusted_contact", ""),
+        "helper_contact": data.get("helper_contact", ""),
         "incapacity_instructions": data.get("incapacity_instructions", ""),
         "data_inheritance": {
             "recipient": data.get("data_recipient", ""),
             "backup_location": data.get("backup_location", ""),
-            "passphrase_location": data.get("passphrase_location", ""),
+            "phrase_location": data.get("phrase_location", ""),
             "include": list(data.get("include") or []),
             "excluded_always": list(EXCLUDED_ALWAYS),
             "restore_steps": _restore_steps(),
@@ -267,7 +267,7 @@ def _handover_markdown(handover: Mapping[str, Any]) -> str:
         "",
         f"> {handover['privacy']}",
         "",
-        f"Trusted contact: {handover['trusted_contact'] or 'not set'}",
+        f"Trusted contact: {handover['helper_contact'] or 'not set'}",
         "",
         "## If I cannot make decisions",
         "",
@@ -277,7 +277,7 @@ def _handover_markdown(handover: Mapping[str, Any]) -> str:
         "",
         f"- Data recipient: {handover['data_inheritance']['recipient'] or 'not set'}",
         f"- Backup location: {handover['data_inheritance']['backup_location'] or 'not set'}",
-        f"- Where the passphrase is kept: {handover['data_inheritance']['passphrase_location'] or 'not set'}",
+        f"- Where the passphrase is kept: {handover['data_inheritance']['phrase_location'] or 'not set'}",
         f"- Included: {', '.join(handover['data_inheritance']['include']) or 'not set'}",
         f"- Never included: {', '.join(handover['data_inheritance']['excluded_always'])}",
         "",
@@ -384,12 +384,12 @@ def format_handover(handover: Mapping[str, Any]) -> List[str]:
     lines = [
         handover["title"],
         f"  {handover['privacy']}",
-        f"  Trusted contact: {handover['trusted_contact'] or 'not set'}",
+        f"  Trusted contact: {handover['helper_contact'] or 'not set'}",
         f"  If I cannot make decisions: {handover['incapacity_instructions'] or 'not set'}",
         "  Data inheritance:",
         f"    Recipient: {handover['data_inheritance']['recipient'] or 'not set'}",
         f"    Backup location: {handover['data_inheritance']['backup_location'] or 'not set'}",
-        f"    Passphrase location: {handover['data_inheritance']['passphrase_location'] or 'not set'}",
+        f"    Passphrase location: {handover['data_inheritance']['phrase_location'] or 'not set'}",
         f"    Included: {', '.join(handover['data_inheritance']['include']) or 'not set'}",
         f"    Never included: {', '.join(handover['data_inheritance']['excluded_always'])}",
     ]

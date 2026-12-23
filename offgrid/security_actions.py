@@ -4,8 +4,8 @@ The Security Center reports local posture findings.  This module turns the
 safe, local ones into previewed actions:
 
 * tighten POSIX permission bits or Windows owner-only ACLs on known private
-  OffGrid files and folders (Windows uses ``icacls`` and saves the previous
-  owner and DACL for undo);
+  OffGrid files and folders (Windows rebuilds the DACL with the Windows
+  security API and saves the previous owner and DACL for undo);
 * revoke one paired hub device, stale devices, or all paired devices;
 * rotate local hub access by revoking every paired device and clearing every
   pending pairing code in the local hub access store;
@@ -938,7 +938,7 @@ class SecurityActions:
             )
             if self._is_windows():
                 action["hint"] = (
-                    "This uses icacls to remove inherited and extra access, saves the "
+                    "This rebuilds the Windows DACL to remove inherited and extra access, saves the "
                     "previous owner and access control list for undo, and keeps only your account."
                 )
         return action
@@ -2842,19 +2842,25 @@ class SecurityActions:
             "detail": f"restored {len(restored)} workspace file(s)",
         }
 
-    def _reapply_saved_directory_modes(self, snapshot: Dict[str, Any]) -> None:
+    def _reapply_saved_modes(self, snapshot: Dict[str, Any]) -> None:
         if snapshot.get("action") == "tighten_permissions" and any(
             entry.get("content_b64") is not None for entry in snapshot["entries"]
         ):
+            # Writing the audit entry can harden a folder and its private
+            # children again.  Put back every saved ACL, for folders and
+            # files alike, so undo returns the exact earlier state.
             for entry in snapshot["entries"]:
-                if entry.get("kind") != "directory":
-                    continue
                 rel = entry.get("path")
                 content = entry.get("content_b64")
                 if not isinstance(rel, str) or content is None:
                     continue
                 path = self._target_path(rel)
-                if _is_symlink(path) or not path.is_dir():
+                if _is_symlink(path):
+                    continue
+                if entry.get("kind") == "directory":
+                    if not path.is_dir():
+                        continue
+                elif not path.is_file():
                     continue
                 try:
                     data = self._decode_windows_acl_snapshot(content)
@@ -2898,7 +2904,7 @@ class SecurityActions:
             try:
                 self._append_audit("undone", action, True, summary, undo_id)
             finally:
-                self._reapply_saved_directory_modes(snapshot)
+                self._reapply_saved_modes(snapshot)
             return {
                 "ok": True,
                 "undo_id": undo_id,

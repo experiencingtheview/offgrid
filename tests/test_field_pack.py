@@ -1122,6 +1122,7 @@ class FieldPackUpdateTests(unittest.TestCase):
                     version="field-cleanup",
                     created="2026-05-11T11:12:13Z",
                     hook=block_cleanup,
+                    keep_previous=False,
                 )
             self.assertTrue(backup.is_dir())
             journal = json.loads(
@@ -1139,6 +1140,7 @@ class FieldPackUpdateTests(unittest.TestCase):
             self.app,
             version="field-cleanup-next",
             created="2026-05-12T11:12:13Z",
+            keep_previous=False,
         )
         self.assertFalse(backup.exists())
         self.assertEqual(result.manifest["version"], "field-cleanup-next")

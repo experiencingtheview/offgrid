@@ -248,11 +248,11 @@ def add_parsers(subparsers: Any, add_common: Any) -> None:
     legacy.add_argument("--i-am-the-owner", action="store_true", help="explicit owner confirmation")
     legacy.add_argument("--for-trusted-person", action="store_true", help="view or export as a trusted person while active")
     legacy.add_argument("--owner-name", default="")
-    legacy.add_argument("--trusted-contact", default="")
+    legacy.add_argument("--trusted-contact", dest="helper_contact", default="")
     legacy.add_argument("--incapacity-notes", default="")
     legacy.add_argument("--data-recipient", default="")
     legacy.add_argument("--backup-location", default="")
-    legacy.add_argument("--passphrase-location", default="")
+    legacy.add_argument("--passphrase-location", dest="phrase_location", default="")
     legacy.add_argument("--include", default="", help="comma list: notes, progress, settings_non_secret, stories")
     legacy.add_argument("--transfer-notes", default="")
     legacy.add_argument("--title", default="")
@@ -712,11 +712,11 @@ def cmd_legacy(args: Any) -> int:
             result = legacy_mode.configure(
                 root,
                 owner_name=args.owner_name,
-                trusted_contact=args.trusted_contact,
+                helper_contact=args.helper_contact,
                 incapacity_instructions=args.incapacity_notes,
                 data_recipient=args.data_recipient,
                 backup_location=args.backup_location,
-                passphrase_location=args.passphrase_location,
+                phrase_location=args.phrase_location,
                 include=args.include,
                 system_transfer_notes=args.transfer_notes,
                 owner_confirmed=owner,

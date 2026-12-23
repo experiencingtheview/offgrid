@@ -123,7 +123,7 @@ OffGrid - a free, offline, multi-agent coding team on your own machine.
   offgrid signals [status|info|read|scan|ir-send]     Flipper Zero signals, read-only except IR send
   offgrid easy                                      one-click setup in your browser (start here)
   offgrid studio                                    the team in one local browser app
-  offgrid command [--check-loopback]                local control terminal: limits, learning, hub, security, drones, library, coding
+  offgrid command                                   local control terminal: limits, learning, hub, security, drones, library, coding
   offgrid model-proof [--model KEY] [--allow-download] [--json]  prove the embedded model works and save a fit card
   offgrid field-pack [build|verify|describe|list|install|update|sign|keygen|rollback]  build, sign, update, roll back or install a USB field pack
   offgrid command-backup [create|inspect|preview|restore|drill|cleanup-drills]  encrypted Command Center backup, restore, restore drill and drill cleanup
@@ -741,28 +741,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     command.add_argument("--port", type=int, default=8098, help="local port (default: 8098)")
     command.add_argument("--no-open", action="store_true", help="do not open the browser automatically")
-    command.add_argument(
-        "--check-loopback",
-        action="store_true",
-        help="check the saved or given loopback local-model endpoint and exit",
-    )
-    command.add_argument(
-        "--local-endpoint-url",
-        default=None,
-        metavar="URL",
-        help="loopback base URL for --check-loopback (default: saved settings)",
-    )
-    command.add_argument(
-        "--local-endpoint-model",
-        default=None,
-        metavar="MODEL",
-        help="model name for --check-loopback (default: saved settings)",
-    )
-    command.add_argument(
-        "--json",
-        action="store_true",
-        help="machine-readable result for --check-loopback",
-    )
     add_common(command)
 
     model_proof = subparsers.add_parser(
@@ -7300,119 +7278,7 @@ def cmd_studio(args: argparse.Namespace) -> int:
     return 0
 
 
-def _terminal_safe(value: Any, limit: int = 200) -> str:
-    """Strip terminal control characters and bound untrusted output text."""
-    text = str(value or "")
-    cleaned = "".join(ch if ch.isprintable() else " " for ch in text).strip()
-    return cleaned[:limit]
-
-
-def _check_loopback_lines(result: Dict[str, Any]) -> List[str]:
-    reachable = bool(result.get("reachable"))
-    lines = [
-        "Loopback endpoint: " + _terminal_safe(result.get("endpoint_safe")),
-        "Reachable: " + ("yes" if reachable else "no"),
-    ]
-    if result.get("model_checked"):
-        lines.append(
-            "Model: "
-            + _terminal_safe(result.get("model"))
-            + (" (listed)" if result.get("model_found") else " (not listed)")
-        )
-    elif not reachable and result.get("model"):
-        lines.append(
-            "Model: "
-            + _terminal_safe(result.get("model"))
-            + " (not checked: endpoint unreachable)"
-        )
-    else:
-        lines.append("Model: not checked")
-    suggestions = result.get("suggestions")
-    if reachable and isinstance(suggestions, list) and suggestions:
-        lines.append(
-            "Close matches: "
-            + ", ".join(_terminal_safe(item) for item in suggestions[:5])
-        )
-    models = result.get("models")
-    if reachable and isinstance(models, list) and models:
-        shown = [_terminal_safe(item) for item in models[:10]]
-        suffix = " ..." if int(result.get("model_count") or 0) > len(shown) else ""
-        lines.append("Models: " + ", ".join(shown) + suffix)
-    if result.get("error"):
-        lines.append("Error: " + _terminal_safe(result["error"], 400))
-    if result.get("checked_at"):
-        lines.append("Last checked: " + _terminal_safe(result["checked_at"], 80))
-    return lines
-
-
-def _command_check_loopback(args: argparse.Namespace) -> int:
-    from .control_local_model import (
-        load_saved_local_endpoint,
-        local_endpoint_failure_result,
-        normalize_local_endpoint_check_result,
-    )
-    from .local_endpoint import LocalEndpointError, check_loopback_endpoint
-
-    as_json = bool(getattr(args, "json", False))
-    model = str(getattr(args, "local_endpoint_model", None) or "")
-
-    def fail(message: str, code: int = 2) -> int:
-        if as_json:
-            print(
-                json.dumps(
-                    local_endpoint_failure_result(message, model),
-                    ensure_ascii=False,
-                    indent=2,
-                )
-            )
-        else:
-            print("error: " + message, file=sys.stderr)
-        return code
-
-    workspace_path = Path(getattr(args, "workspace", ".") or ".").expanduser().resolve()
-    if not workspace_path.is_dir():
-        return fail(f"workspace does not exist: {workspace_path}")
-    saved = load_saved_local_endpoint(workspace_path)
-    url = getattr(args, "local_endpoint_url", None)
-    if url is None:
-        url = str(saved.get("local_endpoint_url") or "")
-    model = getattr(args, "local_endpoint_model", None)
-    if model is None:
-        model = str(saved.get("local_endpoint_model") or "")
-    if not str(url).strip():
-        return fail(
-            "no loopback endpoint URL was given or saved; pass "
-            "--local-endpoint-url or save the endpoint card first"
-        )
-
-    try:
-        result = normalize_local_endpoint_check_result(
-            check_loopback_endpoint(url, model or "", timeout=5.0)
-        )
-    except LocalEndpointError as exc:
-        return fail(str(exc))
-    if as_json:
-        print(json.dumps(result, ensure_ascii=False, indent=2))
-    else:
-        for line in _check_loopback_lines(result):
-            print(line)
-    return 0 if result.get("ok") else 1
-
-
 def cmd_command(args: argparse.Namespace) -> int:
-    if getattr(args, "check_loopback", False):
-        return _command_check_loopback(args)
-    if (
-        getattr(args, "local_endpoint_url", None) is not None
-        or getattr(args, "local_endpoint_model", None) is not None
-        or getattr(args, "json", False)
-    ):
-        print(
-            "error: --local-endpoint-url, --local-endpoint-model and --json "
-            "require --check-loopback",
-            file=sys.stderr,
-        )
-        return 2
     config, ui, workspace = prepare(args)
     host = str(getattr(args, "host", "127.0.0.1") or "127.0.0.1").strip()
     try:
@@ -9080,7 +8946,7 @@ def cmd_safety_eval(args: argparse.Namespace) -> int:
 
 
 def _parse_trust_keys(values: Any) -> Dict[str, str]:
-    trusted: Dict[str, str] = {}
+    trust_keys: Dict[str, str] = {}
     for item in values or []:
         text = str(item or "").strip()
         if "=" not in text:
@@ -9090,8 +8956,8 @@ def _parse_trust_keys(values: Any) -> Dict[str, str]:
         public = public.strip().lower()
         if not key_id or len(public) != 64 or any(ch not in "0123456789abcdef" for ch in public):
             raise ValueError("trust key id must be non-empty and the public key must be 64 hex characters")
-        trusted[key_id] = public
-    return trusted
+        trust_keys[key_id] = public
+    return trust_keys
 
 
 def cmd_data_safety(args: Any) -> int:
@@ -9120,10 +8986,10 @@ def cmd_data_safety(args: Any) -> int:
             if not target:
                 print("Give a pack path: offgrid data-safety pack PACK")
                 return 2
-            trusted = _parse_trust_keys(getattr(args, "trust_key", []))
+            trust_keys = _parse_trust_keys(getattr(args, "trust_key", []))
             verdict = data_safety.check_pack(
                 target,
-                trusted_keys=trusted,
+                trusted_keys=trust_keys,
                 require_signature=bool(getattr(args, "require_signature", False)),
             )
     except (ValueError, OSError) as exc:
@@ -9346,10 +9212,10 @@ def cmd_content_pack(args: Any) -> int:
             if not args.args:
                 print("Usage: offgrid content-pack verify PACK [--require-signature] [--trust-key ID=HEX]")
                 return 2
-            trusted = _parse_trust_keys(getattr(args, "trust_key", []))
+            trust_keys = _parse_trust_keys(getattr(args, "trust_key", []))
             report = content_packs.verify_content_pack(
                 args.args[0],
-                trusted_keys=trusted,
+                trusted_keys=trust_keys,
                 require_signature=bool(args.require_signature),
             )
             if args.json:
@@ -9417,7 +9283,7 @@ def cmd_update(args: Any) -> int:
     _config, _ui, workspace = prepare(args)
     action = args.action
     try:
-        trusted = _parse_trust_keys(getattr(args, "trust_key", [])) or None
+        trust_keys = _parse_trust_keys(getattr(args, "trust_key", [])) or None
         if action == "check":
             result = update_manager.check_for_update(
                 workspace.root,
@@ -9594,7 +9460,7 @@ def cmd_map_pack(args: Any) -> int:
 
     _config, _ui, workspace = prepare(args)
     try:
-        trusted = _parse_trust_keys(getattr(args, "trust_key", [])) or None
+        trust_keys = _parse_trust_keys(getattr(args, "trust_key", [])) or None
         if args.action == "list":
             report = map_packs.list_map_packs(workspace.root)
             if args.json:
@@ -9610,7 +9476,7 @@ def cmd_map_pack(args: Any) -> int:
             report = map_packs.fetch_map_pack(
                 workspace.root,
                 args.args[0],
-                trusted_keys=trusted,
+                trusted_keys=trust_keys,
                 require_signature=bool(args.require_signature),
                 expected_sha256=str(getattr(args, "sha256", "") or ""),
             )
@@ -9625,7 +9491,7 @@ def cmd_map_pack(args: Any) -> int:
                 print("Usage: offgrid map-pack verify PACK [--require-signature --trust-key ID=HEX]")
                 return 2
             report = map_packs.verify_map_pack(
-                args.args[0], trusted_keys=trusted, require_signature=bool(args.require_signature)
+                args.args[0], trusted_keys=trust_keys, require_signature=bool(args.require_signature)
             )
             if args.json:
                 print(json.dumps(report, indent=2))
