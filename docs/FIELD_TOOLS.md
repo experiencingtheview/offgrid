@@ -1,4 +1,4 @@
-# Field tools: update, health, digest, guardian, power, voice, convoy, parts, repair, round-five, round-seven, round-eight, round-nine and round-ten tools
+# Field tools: update, health, digest, guardian, power, voice, convoy, parts, repair, round-five, round-seven, round-eight, round-nine, round-ten, round-eleven and round-twelve tools
 
 The first nine tools are the round-two field set. The scavenging upgrades in
 sections 8 and 9 add safety and recycling depth. Sections 10 to 19 add the ten
@@ -9,7 +9,9 @@ soil doctor, sound library, emergency water, survival coach, market day,
 vehicle parts interchange, quiet hours, first aid voice coach and sleep
 journal. Sections 30 to 34 add the five round-eight phone-hub tools:
 Guardian Angel, Time Machine for Your Land, Convoy Telepathy, Blackout Town
-Square and House That Heals Itself.
+Square and House That Heals Itself. Sections 45 to 49 add the five round-ten
+Tier 2 phone-hub tools, and the round-eleven and round-twelve sections at the
+end add local follow-ups for those five tools.
 
 These tools help a person run an off-grid rig without a cloud account.
 Everything stays on this machine. There is no sign-in, no API key, no telemetry,
@@ -1653,8 +1655,10 @@ offgrid overwatch drill Pat --now 2026-07-01T12:00:00+00:00
 
 - `review` checks each profile for revoked consent, missing trusted contact,
   missing meeting place, missing last-known label, no beacon yet and late
-  check-in. Late check-ins get the same stop-and-get-help alert as `check`.
-  Nothing is sent and a gap is not proof of danger.
+  check-in. Late check-ins get the same stop-and-get-help alert as `check`,
+  and the command exits with status 1 when an alert exists. `review --json`
+  reports `ok: false` when an alert exists, like `check --json`. Nothing is
+  sent and a gap is not proof of danger.
 - `drill` simulates one check at a chosen ISO time for an active consented
   person. It reports the status and any simulated alert, marks
   `state_changed: false` and `messages_sent: 0`, and writes nothing. A revoked
@@ -1679,6 +1683,80 @@ offgrid wifi-sensing report --study STUDY_ID --tolerance 0.25
   counts, and the false-alarm rate from owner feedback only (unsure is
   excluded). It always reports `verified: false`, `medical_claims: false` and
   no radio or CSI access, and keeps the medical-claim refusal unchanged.
+
+## Round-twelve Tier 2 continuations
+
+A second post-MVP follow-up batch extends the same five round-ten tools and
+keeps the review fixes above. These actions stay local and offline, add no
+account, API key, telemetry, cloud call, upload, price, checkout, hardware
+control or deletion, and reuse the verified sources already listed.
+
+### Mesh Internet: peer quota report
+
+```console
+offgrid mesh-internet quota-report
+offgrid mesh-internet quota-report Sam
+```
+
+- Lists each peer's active state, recent bundle count in the quota window,
+  maximum, window hours and remaining bundles, and flags `AT LIMIT`. The
+  report is read-only and sends nothing. Quotas limit bundle floods; they do
+  not verify message content. `failover --destination all` or `broadcast` now
+  treats the destination as no filter for both routes and stuck bundles.
+- Uses the same abuse and route safety block as round ten.
+
+### Garden: apply a succession plan
+
+```console
+offgrid garden succession-apply "Green beans" --start 2026-05-15 --days 60 --interval-days 14 --rounds 4
+```
+
+- Saves every round of a succession plan as a planting record in one write.
+  If the rounds would pass the planting record limit, it refuses and changes
+  nothing. Harvest dates stay estimates from owner-entered maturity days.
+  Check local frost, heat and weather yourself.
+- Uses the same sourced harvest and preservation safety block as the
+  round-ten garden tool.
+
+### Swarm: unit brief
+
+```console
+offgrid swarm unit-brief Sam
+```
+
+- Prints one unit's consent and active state, its in-progress tasks with map,
+  cell, priority, note and cell status, and hazard or blocked cells on those
+  task maps. A revoked unit shows as stopped with no active task. It reads
+  state only and changes nothing.
+- The brief is local only. OffGrid sends no messages, tracks no live locations
+  and controls no drones or robots. Emergency services lead real searches.
+
+### Guardian Overwatch: beacon history
+
+```console
+offgrid overwatch beacon-history Pat
+```
+
+- Lists one person's owner-entered beacons sorted by time stamp, with time,
+  optional place label and note, the gap in minutes from the previous beacon,
+  and a `LATE` flag when a gap is longer than the interval plus grace window.
+  A gap is not proof of danger. It reads state only, uses no GPS and sends no
+  messages.
+- Uses the same sourced check-in safety block as the round-ten Overwatch tool.
+
+### Wi-Fi sensing: review queue
+
+```console
+offgrid wifi-sensing needs-review
+offgrid wifi-sensing needs-review --study STUDY_ID
+```
+
+- Lists owner events that still have no feedback, so the false-alarm rate is
+  not built on skipped events. It is read-only, claims no radio or CSI access
+  and keeps `verified: false` and `medical_claims: false`.
+- Feedback notes now also refuse medical terms before anything is stored, with
+  the same medical-claim refusal and safety block. Unsure feedback stays
+  excluded from the false-alarm rate.
 
 ## Tests and limits
 
@@ -1705,7 +1783,7 @@ python3 -m unittest tests.test_field_health tests.test_field_digest \
   tests.test_field_townrun tests.test_field_round9_cli \
   tests.test_field_meshnet tests.test_field_garden tests.test_field_swarm \
   tests.test_field_overwatch tests.test_field_wifisense \
-  tests.test_field_round10_cli tests.test_field_round11
+  tests.test_field_round10_cli tests.test_field_round11 tests.test_field_round12
 ```
 
 All sensor, valve, generator, convoy, voice, weather, greenhouse, livestock,

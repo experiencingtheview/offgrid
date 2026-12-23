@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from .field_log import FieldLogError, record as log_record
-from .field_sources import source_records
+from .field_sources import format_safety_text, source_records
 from .private_state import (
     parse_iso_stamp,
     read_private_json,
@@ -793,6 +793,64 @@ class MeshNet:
         return {"ok": True, "route_id": route["id"], "enabled": not bool(disabled)}
 
     # -- bundles ----------------------------------------------------------
+    def quota_report(self, peer_ref: Any = "") -> Dict[str, Any]:
+        """Show per-peer bundle quota use for the current window."""
+        state = self._load()
+        needle = _clean(peer_ref, MAX_NAME).casefold()
+        rows: List[Dict[str, Any]] = []
+        for peer in state["peers"]:
+            if needle and needle not in (
+                str(peer.get("id", "")).casefold(),
+                str(peer.get("name", "")).casefold(),
+            ):
+                continue
+            max_bundles, window_hours = self._quota_for(peer)
+            recent = self._recent_bundles(state, peer)
+            rows.append(
+                {
+                    "id": peer.get("id", ""),
+                    "name": peer.get("name", ""),
+                    "role": peer.get("role", ""),
+                    "active": self._peer_active(peer),
+                    "max_bundles": max_bundles,
+                    "window_hours": window_hours,
+                    "recent_bundles": recent,
+                    "remaining": max(0, max_bundles - recent),
+                    "at_limit": recent >= max_bundles,
+                }
+            )
+        if needle and not rows:
+            raise MeshNetError("peer not found")
+        return {
+            "ok": True,
+            "peers": rows,
+            "count": len(rows),
+            "summary": {
+                "peers": len(rows),
+                "active_peers": sum(1 for row in rows if row["active"]),
+                "at_limit": sum(1 for row in rows if row["at_limit"]),
+            },
+            "as_of": self._now(),
+            "note": (
+                "Owner-entered local quota view. OffGrid sent nothing. Quotas "
+                "limit bundle floods; they do not verify message content."
+            ),
+            "safety": _abuse_safety(),
+        }
+
+    def _recent_bundles(self, state: Mapping[str, Any], peer: Mapping[str, Any]) -> int:
+        """Count bundles sent by one peer inside its quota window."""
+        _, window_hours = self._quota_for(peer)
+        now_sec = self._now_seconds()
+        recent = 0
+        for bundle in state["bundles"]:
+            if bundle.get("from_peer") != peer.get("id"):
+                continue
+            sent = parse_iso_stamp(bundle.get("created_at"))
+            if sent is not None and 0 <= now_sec - sent <= window_hours * 3600:
+                recent += 1
+        return recent
+
     def _quota_for(self, peer: Mapping[str, Any]) -> Tuple[int, int]:
         quota = peer.get("quota") if isinstance(peer.get("quota"), Mapping) else {}
         return int(quota.get("max_bundles", 10)), int(quota.get("window_hours", 24))
@@ -851,14 +909,7 @@ class MeshNet:
                 + _abuse_safety()["safe_procedure"]
             )
         max_bundles, window_hours = self._quota_for(sender)
-        now_sec = self._now_seconds()
-        recent = 0
-        for bundle in state["bundles"]:
-            if bundle.get("from_peer") != sender["id"]:
-                continue
-            sent = parse_iso_stamp(bundle.get("created_at"))
-            if sent is not None and now_sec - sent <= window_hours * 3600 and now_sec - sent >= 0:
-                recent += 1
+        recent = self._recent_bundles(state, sender)
         if recent >= max_bundles:
             raise MeshNetRefused(
                 f"Bundle quota reached for {sender['name']}: {max_bundles} bundles per {window_hours} hours. "
@@ -1065,13 +1116,14 @@ class MeshNet:
         """Show active and inactive routes plus bundles that have no active route."""
         state = self._load()
         target = _clean(destination, MAX_NAME).casefold()
+        bundle_filter = "" if target in ("all", "broadcast") else target
         routes = self._route_rows(state)
 
         def route_matches(route: Mapping[str, Any]) -> bool:
-            if not target:
+            if not bundle_filter:
                 return True
             dest = str(route.get("destination", "")).casefold()
-            return dest == target or dest in ("all", "broadcast")
+            return dest == bundle_filter or dest in ("all", "broadcast")
 
         active_routes = [
             {
@@ -1106,7 +1158,7 @@ class MeshNet:
             if bundle.get("quarantined"):
                 continue
             to_peer = _clean(bundle.get("to_peer"), MAX_NAME)
-            if not to_peer or (target and to_peer.casefold() != target):
+            if not to_peer or (bundle_filter and to_peer.casefold() != bundle_filter):
                 continue
             delivery = self._delivery_status(bundle)
             if delivery == "delivered":
@@ -1314,6 +1366,28 @@ class MeshNet:
         lines.append("Limits: " + LIMITS)
         return "\n".join(lines)
 
+    def format_quota_report(self, data: Mapping[str, Any]) -> str:
+        summary = data.get("summary") or {}
+        lines = [
+            f"Mesh peer quota report: {summary.get('peers', 0)} peer(s), "
+            f"{summary.get('active_peers', 0)} active, {summary.get('at_limit', 0)} at limit."
+        ]
+        if not data.get("peers"):
+            lines.append("No peers match.")
+        for row in data.get("peers") or []:
+            lines.append(
+                f"- {row.get('name', '')} [{row.get('id', '')}] role={row.get('role', '')} "
+                f"active={'yes' if row.get('active') else 'no'} "
+                f"recent={row.get('recent_bundles', 0)}/{row.get('max_bundles', 0)} "
+                f"per {row.get('window_hours', 0)} h; remaining={row.get('remaining', 0)}"
+                + (" AT LIMIT" if row.get("at_limit") else "")
+            )
+        lines.append(str(data.get("note", "")))
+        safety_text = _safety_text(data.get("safety") or {})
+        if safety_text:
+            lines.append(safety_text)
+        return "\n".join(lines)
+
     def format_peer(self, row: Mapping[str, Any]) -> str:
         return (
             f"Peer {row.get('name', '')} [{row.get('id', '')}] role={row.get('role', '')} "
@@ -1378,18 +1452,7 @@ class MeshNet:
 
 
 def _safety_text(block: Mapping[str, Any]) -> str:
-    if not isinstance(block, Mapping) or not block.get("why"):
-        return ""
-    lines = [
-        "Safety: " + str(block.get("why", "")),
-        "Recognize: " + str(block.get("recognize", "")),
-        "Safe procedure: " + str(block.get("safe_procedure", "")),
-        "Stop and get help: " + str(block.get("stop_and_get_help", "")),
-    ]
-    for row in block.get("sources") or []:
-        if isinstance(row, Mapping):
-            lines.append(f"Source: {row.get('publisher', '')}, {row.get('title', '')} ({row.get('url', '')})")
-    return "\n".join(lines)
+    return format_safety_text(block)
 
 
 # -- CLI ------------------------------------------------------------------
@@ -1401,7 +1464,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         choices=(
             "configure", "status", "key-create", "key-list", "key-verify", "key-revoke",
             "peer-add", "peer-list", "peer-show", "peer-revoke", "peer-reconsent", "peer-block", "peer-unblock",
-            "quota-set", "route-add", "route-list", "route-disable", "failover",
+            "quota-set", "quota-report", "route-add", "route-list", "route-disable", "failover",
             "bundle-publish", "bundle-list", "bundle-show", "relay-bundle", "receipt-add",
             "bundle-quarantine", "bundle-unquarantine", "report-add", "reports",
             "safety", "sources",
@@ -1519,6 +1582,10 @@ def handle_cli(args: argparse.Namespace) -> int:
         if action == "quota-set":
             data = net.set_quota(peer_ref, max_bundles=getattr(args, "max_bundles", 10), window_hours=getattr(args, "window_hours", 24))
             return emit(data, f"Quota set: {data['quota']['max_bundles']} bundles per {data['quota']['window_hours']} hours.")
+        if action == "quota-report":
+            ref = peer_ref or value
+            data = net.quota_report(ref)
+            return emit(data, net.format_quota_report(data))
         if action == "route-add":
             dest = str(getattr(args, "destination", "") or "").strip() or str(getattr(args, "name", "")).strip() or value
             data = net.add_route(dest, via_peer=via_ref or peer_ref, hops=getattr(args, "hops", 1), note=getattr(args, "note", ""))

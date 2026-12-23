@@ -18,7 +18,7 @@ Rules:
 
 from __future__ import annotations
 
-from typing import Dict, List, Sequence
+from typing import Any, Dict, List, Mapping, Sequence
 
 from .field_recycling import SOURCES as _HAZARD_SOURCES
 from .field_recycling import source_record as _hazard_source_record
@@ -1092,6 +1092,25 @@ def source_records(source_ids: Sequence[str]) -> List[Dict[str, str]]:
         seen.append(source_id)
         out.append(source_record(source_id))
     return out
+
+
+def format_safety_text(block: Any) -> str:
+    """Format one safety block as plain lines shared by the field tools."""
+    if not isinstance(block, Mapping) or not block.get("safe_procedure"):
+        return ""
+    lines: List[str] = []
+    if block.get("why"):
+        lines.append("Safety: " + str(block.get("why", "")))
+    if block.get("recognize"):
+        lines.append("Recognize: " + str(block.get("recognize", "")))
+    lines.append("Safe procedure: " + str(block.get("safe_procedure", "")))
+    lines.append("Stop and get help: " + str(block.get("stop_and_get_help", "")))
+    for row in block.get("sources") or []:
+        if isinstance(row, Mapping):
+            lines.append(
+                f"Source: {row.get('publisher', '')}, {row.get('title', '')} ({row.get('url', '')})"
+            )
+    return "\n".join(lines)
 
 
 def source_line(source_ids: Sequence[str]) -> str:

@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 
 from .field_log import FieldLogError, record as log_record
-from .field_sources import source_records
+from .field_sources import format_safety_text, source_records
 from .private_state import (
     read_private_json,
     safe_state_path,
@@ -507,6 +507,29 @@ def _clean_planting(raw: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
     }
 
 
+def _build_planting(
+    name: str,
+    planted_iso: str,
+    days: int,
+    window: int,
+    variety: str,
+    bed: str,
+    note: str,
+    created_at: str,
+) -> Dict[str, Any]:
+    return {
+        "id": uuid.uuid4().hex[:10],
+        "name": name,
+        "variety": _clean(variety, MAX_NAME),
+        "bed": _clean(bed, MAX_NAME),
+        "planted_date": planted_iso,
+        "days_to_maturity": days,
+        "window_days": window,
+        "note": _clean(note, MAX_TEXT),
+        "created_at": created_at,
+    }
+
+
 def _clean_plan(raw: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
     if not raw.get("id") or not raw.get("produce"):
         return None
@@ -581,17 +604,9 @@ class GardenPlanner:
             raise GardenError(
                 f"planting limit reached ({MAX_PLANTINGS}). No old records were removed; keep the current list first."
             )
-        record = {
-            "id": uuid.uuid4().hex[:10],
-            "name": clean_name,
-            "variety": _clean(variety, MAX_NAME),
-            "bed": _clean(bed, MAX_NAME),
-            "planted_date": planted.isoformat(),
-            "days_to_maturity": days,
-            "window_days": window,
-            "note": _clean(note, MAX_TEXT),
-            "created_at": self._now(),
-        }
+        record = _build_planting(
+            clean_name, planted.isoformat(), days, window, variety, bed, note, self._now()
+        )
         state["plantings"].append(record)
         self._save(state)
         self._log(
@@ -762,6 +777,73 @@ class GardenPlanner:
                 "Dates are estimates from owner-entered maturity days and a chosen "
                 "interval. They are a planning aid, not a crop calendar. Check local "
                 "frost, heat and weather yourself."
+            ),
+            "safety": _general_safety(),
+            "limits": LIMITS,
+        }
+
+    def apply_succession(
+        self,
+        name: Any,
+        start_date: Any,
+        *,
+        days_to_maturity: Any,
+        interval_days: Any = 14,
+        rounds: Any = 4,
+        window_days: Any = 7,
+        variety: Any = "",
+        bed: Any = "",
+        as_of: Any = None,
+        note: Any = "",
+    ) -> Dict[str, Any]:
+        """Save each round of a succession plan as a planting in one write."""
+        plan = self.succession_plan(
+            name,
+            start_date,
+            days_to_maturity=days_to_maturity,
+            interval_days=interval_days,
+            rounds=rounds,
+            window_days=window_days,
+            variety=variety,
+            bed=bed,
+            as_of=as_of,
+            note=note,
+        )
+        state = self._load()
+        if len(state["plantings"]) + len(plan["rounds"]) > MAX_PLANTINGS:
+            raise GardenError(
+                f"planting limit reached ({MAX_PLANTINGS}). No records were changed; keep the current list under the limit first."
+            )
+        now = self._now()
+        created: List[Dict[str, Any]] = []
+        for round_row in plan["rounds"]:
+            record = _build_planting(
+                plan["name"],
+                round_row["planted_date"],
+                plan["days_to_maturity"],
+                plan["window_days"],
+                plan["variety"],
+                plan["bed"],
+                plan["owner_note"],
+                now,
+            )
+            state["plantings"].append(record)
+            created.append(copy.deepcopy(record))
+        self._save(state)
+        self._log(
+            "action",
+            "Succession plantings added",
+            f"{plan['name']}: {len(created)} round(s) saved from succession plan.",
+        )
+        return {
+            "ok": True,
+            "name": plan["name"],
+            "start_date": plan["start_date"],
+            "created": created,
+            "count": len(created),
+            "note": (
+                "Succession rounds saved as plantings. Harvest dates stay "
+                "estimates from owner-entered maturity days."
             ),
             "safety": _general_safety(),
             "limits": LIMITS,
@@ -1285,6 +1367,12 @@ class GardenPlanner:
             f"{len(data.get('rounds') or [])} round(s), every {data.get('interval_days', 0)} day(s), "
             f"{data.get('days_to_maturity', 0)} day(s) to maturity."
         ]
+        if data.get("variety"):
+            lines.append("Variety: " + str(data.get("variety")))
+        if data.get("bed"):
+            lines.append("Bed: " + str(data.get("bed")))
+        if data.get("owner_note"):
+            lines.append("Note: " + str(data.get("owner_note")))
         for row in data.get("rounds") or []:
             overlap = row.get("overlap_with_previous_days", 0)
             lines.append(
@@ -1293,17 +1381,9 @@ class GardenPlanner:
             )
         lines.append(str(data.get("note", "")))
         lines.append("Limits: " + str(data.get("limits", LIMITS)))
-        safety = data.get("safety")
-        if isinstance(safety, Mapping) and safety.get("why"):
-            lines.append("Safety: " + str(safety.get("why", "")))
-            lines.append("Recognize: " + str(safety.get("recognize", "")))
-            lines.append("Safe procedure: " + str(safety.get("safe_procedure", "")))
-            lines.append("Stop and get help: " + str(safety.get("stop_and_get_help", "")))
-            for source in safety.get("sources") or []:
-                if isinstance(source, Mapping):
-                    lines.append(
-                        f"Source: {source.get('publisher', '')}, {source.get('title', '')} ({source.get('url', '')})"
-                    )
+        safety_text = format_safety_text(data.get("safety"))
+        if safety_text:
+            lines.append(safety_text)
         return "\n".join(lines)
 
     def format_plan(self, plan: Mapping[str, Any]) -> str:
@@ -1334,6 +1414,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
             "planting-show",
             "forecast",
             "succession-plan",
+            "succession-apply",
             "harvest-add",
             "harvest-list",
             "harvest-summary",
@@ -1486,6 +1567,39 @@ def handle_cli(args: argparse.Namespace) -> int:
                 _print_json(data)
             else:
                 print(planner.format_succession(data))
+            return 0
+        if action == "succession-apply":
+            name = _clean(getattr(args, "name", ""), MAX_NAME) or value
+            start = str(getattr(args, "start", "") or "").strip() or str(getattr(args, "planted", "") or "").strip()
+            if not name or not start or not getattr(args, "days", 0):
+                return _fail(
+                    'Use: offgrid garden succession-apply "Green beans" --start 2026-05-01 --days 60 --interval-days 14 --rounds 4',
+                    as_json,
+                    2,
+                )
+            data = planner.apply_succession(
+                name,
+                start,
+                days_to_maturity=getattr(args, "days", 0),
+                interval_days=getattr(args, "interval_days", 14),
+                rounds=getattr(args, "rounds", 4),
+                window_days=getattr(args, "window_days", 7),
+                variety=getattr(args, "variety", ""),
+                bed=getattr(args, "bed", ""),
+                as_of=getattr(args, "as_of", ""),
+                note=getattr(args, "note", ""),
+            )
+            if as_json:
+                _print_json(data)
+            else:
+                print(f"Succession applied for {data['name']}: {data['count']} planting(s) saved.")
+                for row in data["created"]:
+                    print(f"  - plant {row['planted_date']}  [{row['id']}]")
+                print(data["note"])
+                print("Limits: " + LIMITS)
+                safety_text = format_safety_text(data.get("safety"))
+                if safety_text:
+                    print(safety_text)
             return 0
         if action == "harvest-add":
             ref = getattr(args, "planting", "") or value

@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 
 from .field_log import FieldLogError, record as log_record
-from .field_sources import source_records
+from .field_sources import format_safety_text, source_records
 from .private_state import (
     iso_stamp,
     parse_iso_stamp,
@@ -248,19 +248,7 @@ def _drone_safety() -> Dict[str, Any]:
 
 
 def _safety_text(block: Mapping[str, Any]) -> str:
-    if not isinstance(block, Mapping) or not block.get("safe_procedure"):
-        return ""
-    lines: List[str] = []
-    if block.get("why"):
-        lines.append("Safety: " + str(block.get("why", "")))
-    if block.get("recognize"):
-        lines.append("Recognize: " + str(block.get("recognize", "")))
-    lines.append("Safe procedure: " + str(block.get("safe_procedure", "")))
-    lines.append("Stop and get help: " + str(block.get("stop_and_get_help", "")))
-    for row in block.get("sources") or []:
-        if isinstance(row, Mapping):
-            lines.append(f"Source: {row.get('publisher', '')}, {row.get('title', '')} ({row.get('url', '')})")
-    return "\n".join(lines)
+    return format_safety_text(block)
 
 
 class Overwatch:
@@ -471,6 +459,54 @@ class Overwatch:
             "note": "Owner-entered label only. OffGrid does not use GPS or live tracking.",
         }
 
+    def beacon_history(self, person_ref: Any) -> Dict[str, Any]:
+        """List owner-entered beacons for one person with check-in gaps."""
+        person = self._find(self._load(), person_ref)
+        interval = int(person.get("interval_minutes") or 60)
+        grace = int(person.get("grace_minutes") or 0)
+        rows: List[Dict[str, Any]] = []
+        previous: Optional[float] = None
+        items = [row for row in (person.get("history") or []) if isinstance(row, Mapping)]
+        ordered: List[Tuple[bool, float, int, Mapping[str, Any], Optional[float]]] = []
+        for order, item in enumerate(items):
+            seconds = parse_iso_stamp(str(item.get("at") or ""))
+            ordered.append((seconds is None, seconds or 0.0, order, item, seconds))
+        ordered.sort(key=lambda entry: (entry[0], entry[1], entry[2]))
+        for index, (_, _, _, item, seconds) in enumerate(ordered, 1):
+            at = str(item.get("at") or "")
+            gap: Optional[float] = None
+            if previous is not None and seconds is not None:
+                gap = round(max(0.0, (seconds - previous) / 60.0), 1)
+            rows.append(
+                {
+                    "number": index,
+                    "at": at,
+                    "location": item.get("location", ""),
+                    "note": item.get("note", ""),
+                    "gap_minutes": gap,
+                    "late_gap": bool(gap is not None and gap > interval + grace),
+                }
+            )
+            if seconds is not None:
+                previous = seconds
+        return {
+            "ok": True,
+            "person_id": person["id"],
+            "name": person["name"],
+            "active": bool(person.get("active") and person.get("consent")),
+            "interval_minutes": interval,
+            "grace_minutes": grace,
+            "beacons": rows,
+            "count": len(rows),
+            "late_gaps": sum(1 for row in rows if row["late_gap"]),
+            "messages_sent": 0,
+            "note": (
+                "Owner-entered beacon history, sorted by time stamp. OffGrid "
+                "uses no GPS, sends no messages and a gap is not proof of danger."
+            ),
+            "safety": self.safety(),
+        }
+
     # -- contacts ---------------------------------------------------------
     def contact_set(
         self,
@@ -612,6 +648,7 @@ class Overwatch:
             "type": f"check_in_{status}",
             "level": "critical" if status == "overdue" else "warning",
             "status": status,
+            "name": person["name"],
             "why": block["why"],
             "recognize": block["recognize"],
             "safe_procedure": block["safe_procedure"],
@@ -701,7 +738,7 @@ class Overwatch:
                 block = self._check_safety(person, status)
                 alerts.append(self._alert_row(person, status, block))
         return {
-            "ok": True,
+            "ok": not alerts,
             "now": now_stamp,
             "checked": sum(1 for row in rows if row["active"]),
             "reviewed": len(rows),
@@ -901,7 +938,9 @@ class Overwatch:
             )
         alerts = data.get("alerts") or []
         for alert in alerts:
-            lines.append(f"Alert [{alert.get('level', 'warning')}]: {alert.get('safe_procedure', '')}")
+            lines.append(
+                f"Alert [{alert.get('level', 'warning')}] for {alert.get('name', '')}: {alert.get('status', '')}"
+            )
             safety_text = _safety_text(alert)
             if safety_text:
                 lines.append(safety_text)
@@ -922,7 +961,7 @@ class Overwatch:
         ]
         alert = data.get("simulated_alert")
         if isinstance(alert, Mapping):
-            lines.append("Simulated alert safety: " + str(alert.get("safe_procedure", "")))
+            lines.append(f"Simulated alert for {data.get('name', '')}: {data.get('status', '')}")
             safety_text = _safety_text(alert)
             if safety_text:
                 lines.append(safety_text)
@@ -931,6 +970,34 @@ class Overwatch:
             if safety_text:
                 lines.append(safety_text)
         lines.append("OffGrid messages sent: 0; state changed: no")
+        return "\n".join(lines)
+
+    def format_history(self, data: Mapping[str, Any]) -> str:
+        lines = [
+            f"Beacon history for {data.get('name', '')} [{data.get('person_id', '')}]: "
+            f"{data.get('count', 0)} beacon(s); check-in every {data.get('interval_minutes', 0)} min "
+            f"+ grace {data.get('grace_minutes', 0)} min; late gaps: {data.get('late_gaps', 0)}."
+        ]
+        if not data.get("beacons"):
+            lines.append("No beacons recorded.")
+        for row in data.get("beacons") or []:
+            gap = row.get("gap_minutes")
+            gap_text = (
+                f"  gap {gap} min" + (" LATE" if row.get("late_gap") else "")
+                if gap is not None
+                else ""
+            )
+            lines.append(
+                f"- #{row.get('number')} {row.get('at', '')} "
+                f"at {row.get('location', '') or 'no place label'}"
+                + (f"; note: {row.get('note')}" if row.get("note") else "")
+                + (f";{gap_text}" if gap_text else "")
+            )
+        lines.append(str(data.get("note", "")))
+        lines.append("OffGrid messages sent: 0")
+        safety_text = _safety_text(data.get("safety") or {})
+        if safety_text:
+            lines.append(safety_text)
         return "\n".join(lines)
 
     def format_status(self, data: Mapping[str, Any]) -> str:
@@ -957,6 +1024,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
             "person-revoke",
             "person-reconsent",
             "beacon",
+            "beacon-history",
             "check",
             "review",
             "drill",
@@ -1096,7 +1164,7 @@ def handle_cli(args: argparse.Namespace) -> int:
                 _print_json(result)
             else:
                 print(overwatch.format_review(result))
-            return 0
+            return 1 if result["alerts"] else 0
         if action == "drill":
             if not person_ref:
                 raise OverwatchError("drill needs a person id or name")
@@ -1115,6 +1183,15 @@ def handle_cli(args: argparse.Namespace) -> int:
                 print(f"Last known for {result['name']}: {result['last_known'] or 'none'}")
                 print(f"Recorded at: {result['last_known_at'] or 'none'}")
                 print(result["note"])
+            return 0
+        if action == "beacon-history":
+            if not person_ref:
+                raise OverwatchError("beacon-history needs a person id or name")
+            result = overwatch.beacon_history(person_ref)
+            if as_json:
+                _print_json(result)
+            else:
+                print(overwatch.format_history(result))
             return 0
         if action == "contact-set":
             result = overwatch.contact_set(

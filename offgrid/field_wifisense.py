@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from .field_log import FieldLogError, record as log_record
-from .field_sources import source_records
+from .field_sources import format_safety_text, source_records
 from .private_state import (
     read_private_json,
     safe_state_path,
@@ -148,6 +148,7 @@ _ACTIONS = (
     "event-show",
     "feedback",
     "summary",
+    "needs-review",
     "drift-check",
     "report",
     "claims-check",
@@ -794,13 +795,16 @@ class WifiSenseLab:
         text = _clean(outcome, 40).lower() or "unsure"
         if text not in _OUTCOMES:
             raise WifiSenseError("outcome must be one of: " + ", ".join(_OUTCOMES))
+        note_text = _clean(note, MAX_NOTE)
+        if _found_terms(note_text):
+            raise WifiSenseRefused(MEDICAL_REFUSAL, _medical_refusal_safety())
         now = self._now()
         event["outcome"] = text
         row = {
             "id": uuid.uuid4().hex[:10],
             "event_id": event["id"],
             "outcome": text,
-            "note": _clean(note, MAX_NOTE),
+            "note": note_text,
             "at": now,
         }
         if len(self._state["feedback"]) >= MAX_FEEDBACK:
@@ -820,6 +824,48 @@ class WifiSenseLab:
             "event": dict(event),
             "feedback": dict(row),
             "summary": self.summary(event["study_id"]),
+        }
+
+    def needs_review(self, study_id: Any = None) -> Dict[str, Any]:
+        """List owner events that still need feedback for honest counts."""
+        study = self._find_study(study_id) if study_id else None
+        rows: List[Dict[str, Any]] = []
+        for event in self._state["events"]:
+            if event.get("outcome") != "unreviewed":
+                continue
+            if study and event.get("study_id") != study["id"]:
+                continue
+            rows.append(
+                {
+                    "id": event.get("id", ""),
+                    "study_id": event.get("study_id", ""),
+                    "kind": event.get("kind", ""),
+                    "observed": event.get("observed", 0.0),
+                    "threshold": event.get("threshold", 0.0),
+                    "classification": event.get("classification", ""),
+                    "at": event.get("at", ""),
+                    "note": event.get("note", ""),
+                }
+            )
+        return {
+            "ok": True,
+            "study_id": study["id"] if study else "",
+            "study_name": study.get("name", "") if study else "",
+            "unreviewed": len(rows),
+            "events": rows,
+            "note": (
+                _SUMMARY_NOTE
+                + " Record feedback for each event as real, false_alarm or unsure; "
+                "unsure is excluded from the rate. No automatic alert is sent."
+            ),
+            "verified": False,
+            "medical_claims": False,
+            "claim": (
+                "Research review queue only. Owner-entered notes; no radio or CSI "
+                "access; no medical claims."
+            ),
+            "limits": LIMITS,
+            "safety": _general_safety(),
         }
 
     def summary(self, study_id: Any = None) -> Dict[str, Any]:
@@ -1096,19 +1142,30 @@ def format_summary(summary: Mapping[str, Any]) -> str:
 
 
 def _safety_lines(block: Mapping[str, Any]) -> List[str]:
-    if not isinstance(block, Mapping) or not block.get("safe_procedure"):
-        return []
-    lines: List[str] = []
-    if block.get("why"):
-        lines.append("Safety: " + str(block.get("why", "")))
-    if block.get("recognize"):
-        lines.append("Recognize: " + str(block.get("recognize", "")))
-    lines.append("Safe procedure: " + str(block.get("safe_procedure", "")))
-    lines.append("Stop and get help: " + str(block.get("stop_and_get_help", "")))
-    for row in block.get("sources") or []:
-        if isinstance(row, Mapping):
-            lines.append(f"Source: {row.get('publisher', '')}, {row.get('title', '')} ({row.get('url', '')})")
-    return lines
+    text = format_safety_text(block)
+    return text.split("\n") if text else []
+
+
+def format_needs_review(data: Mapping[str, Any]) -> str:
+    label = data.get("study_name") or "all studies"
+    lines = [
+        f"Wi-Fi sensing events needing owner feedback for {label}"
+        + (f" ({data.get('study_id', '')})" if data.get("study_id") else "")
+        + f": {data.get('unreviewed', 0)}"
+    ]
+    events = data.get("events") or []
+    if not events:
+        lines.append("No unreviewed events.")
+    for row in events:
+        lines.append(
+            f"- {row.get('id', '')}: {row.get('kind', '')} {row.get('classification', '')} at "
+            f"{row.get('at', '')} (observed {row.get('observed')}, threshold {row.get('threshold')})"
+            + (f" note: {row.get('note')}" if row.get("note") else "")
+        )
+    lines.append(str(data.get("note", "")))
+    lines.append("Verified: no  Medical claims: no  No Wi-Fi radio or CSI access.")
+    lines.extend(_safety_lines(data.get("safety") or {}))
+    return "\n".join(lines)
 
 
 def format_drift(drift: Mapping[str, Any]) -> str:
@@ -1392,6 +1449,14 @@ def handle_cli(args: argparse.Namespace) -> int:
                 _print_json({"ok": True, **data})
             else:
                 print(format_summary(data))
+            return 0
+        if action == "needs-review":
+            ref = str(getattr(args, "study", "") or "").strip() or (value or None)
+            data = lab.needs_review(ref)
+            if as_json:
+                _print_json({"ok": True, **data})
+            else:
+                print(format_needs_review(data))
             return 0
         if action == "drift-check":
             ref = str(getattr(args, "study", "") or "").strip() or value
