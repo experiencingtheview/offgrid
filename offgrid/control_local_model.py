@@ -2,29 +2,29 @@
 
 from __future__ import annotations
 
+import copy
 import threading
 import time
 import urllib.parse
 from collections.abc import Mapping
-from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Tuple
 
-from .control_peer_settings import (
-    LOCAL_ENDPOINT_DEFAULTS,
-    LOCAL_ENDPOINT_FIELDS,
-    clean_local_endpoint_settings,
-    default_local_endpoint_settings,
-    load_peer_settings_mapping,
-)
 from .local_endpoint import (
+    MAX_ENDPOINT_LENGTH,
+    MAX_MODEL_NAME_LENGTH,
     LocalEndpointError,
     check_loopback_endpoint,
-    loopback_check_result,
     normalize_loopback_endpoint,
     resolve_loopback_endpoint,
     validate_loopback_model,
 )
 
+LOCAL_ENDPOINT_DEFAULTS: Dict[str, Any] = {
+    "local_endpoint_enabled": False,
+    "local_endpoint_url": "",
+    "local_endpoint_model": "",
+}
+LOCAL_ENDPOINT_FIELDS = frozenset(LOCAL_ENDPOINT_DEFAULTS)
 LOCAL_ENDPOINT_LIMITS = (
     "Loopback only: the host must be 127.0.0.1, localhost or ::1, and the URL must end with /v1.",
     "No API key, account, cloud fallback or telemetry.",
@@ -55,12 +55,39 @@ def _is_localhost_url(url: str) -> bool:
         return False
 
 
-def load_saved_local_endpoint(root: Path) -> Dict[str, Any]:
-    """Read only the cleaned loopback endpoint fields from saved settings."""
-    raw = load_peer_settings_mapping(root)
-    if isinstance(raw, Mapping):
-        return clean_local_endpoint_settings(raw)
-    return default_local_endpoint_settings()
+def default_local_endpoint_settings() -> Dict[str, Any]:
+    return copy.deepcopy(LOCAL_ENDPOINT_DEFAULTS)
+
+
+def clean_local_endpoint_settings(raw: Any) -> Dict[str, Any]:
+    """Keep only safe local-endpoint fields from a saved settings mapping."""
+    settings = default_local_endpoint_settings()
+    if not isinstance(raw, Mapping):
+        return settings
+    enabled = raw.get("local_endpoint_enabled")
+    if isinstance(enabled, bool):
+        settings["local_endpoint_enabled"] = enabled
+    url = raw.get("local_endpoint_url")
+    if isinstance(url, str):
+        cleaned_url = url.strip()
+        if len(cleaned_url) <= MAX_ENDPOINT_LENGTH and not any(
+            ord(ch) < 32 or ord(ch) == 127 for ch in cleaned_url
+        ):
+            try:
+                cleaned_url = (
+                    normalize_loopback_endpoint(cleaned_url) if cleaned_url else ""
+                )
+            except LocalEndpointError:
+                pass
+            settings["local_endpoint_url"] = cleaned_url
+    model = raw.get("local_endpoint_model")
+    if isinstance(model, str):
+        cleaned_model = model.strip()
+        if len(cleaned_model) <= MAX_MODEL_NAME_LENGTH and not any(
+            ord(ch) < 32 or ord(ch) == 127 for ch in cleaned_model
+        ):
+            settings["local_endpoint_model"] = cleaned_model
+    return settings
 
 
 def local_endpoint_active(settings: Mapping[str, Any]) -> bool:
@@ -190,88 +217,7 @@ def run_local_endpoint_check(body: Mapping[str, Any]) -> Dict[str, Any]:
         raw_model = ""
     if not isinstance(raw_model, str):
         raise LocalEndpointError("local_endpoint_model must be text")
-    return normalize_local_endpoint_check_result(
-        check_loopback_endpoint(raw_url, raw_model, timeout=5.0)
-    )
-
-
-def normalize_local_endpoint_check_result(result: Mapping[str, Any]) -> Dict[str, Any]:
-    """Normalize check status fields for UI, CLI and logging consumers."""
-    normalized = dict(result)
-    reachable = bool(result.get("reachable"))
-    model_checked = bool(result.get("model_checked")) and reachable
-    model_found = bool(result.get("model_found")) if model_checked else None
-    normalized["ok"] = reachable and (not model_checked or bool(model_found))
-    normalized["reachable"] = reachable
-    normalized["model_checked"] = model_checked
-    normalized["model_found"] = model_found
-    return normalized
-
-
-def local_endpoint_failure_result(message: str, model: str = "") -> Dict[str, Any]:
-    """Build the stable error result shape for an invalid check request."""
-    result = loopback_check_result("", str(model or ""))
-    result["model_checked"] = False
-    result["model_found"] = None
-    result["error"] = str(message or "")
-    return result
-
-
-def local_endpoint_change_event(
-    previous: Mapping[str, Any],
-    updated: Mapping[str, Any],
-    previous_route: str,
-    new_route: str,
-) -> Optional[Tuple[str, str]]:
-    """Return the activity title and detail for a route or endpoint change."""
-    previous_endpoint = {key: previous.get(key) for key in LOCAL_ENDPOINT_FIELDS}
-    updated_endpoint = {key: updated.get(key) for key in LOCAL_ENDPOINT_FIELDS}
-    endpoint_changed = previous_endpoint != updated_endpoint
-    if not endpoint_changed and previous_route == new_route:
-        return None
-    old_url = str(previous_endpoint.get("local_endpoint_url") or "")
-    new_url = str(updated_endpoint.get("local_endpoint_url") or "")
-    old_model = str(previous_endpoint.get("local_endpoint_model") or "")
-    new_model = str(updated_endpoint.get("local_endpoint_model") or "")
-    if not endpoint_changed:
-        title = "Chat route changed"
-        detail = f"Chat source changed from {previous_route} to {new_route}."
-    elif updated_endpoint.get("local_endpoint_enabled"):
-        if previous_route == "local_endpoint":
-            title = "Loopback endpoint settings changed"
-            detail = (
-                f"Chat source stays loopback endpoint; URL {old_url or 'none'} -> {new_url}; "
-                f"model {old_model or 'none'} -> {new_model}"
-            )
-        else:
-            title = "Loopback endpoint enabled"
-            detail = (
-                f"Chat source changed from {previous_route} to loopback endpoint: "
-                f"{new_model} at {new_url}"
-            )
-    elif previous_route == "local_endpoint" or previous_endpoint.get(
-        "local_endpoint_enabled"
-    ):
-        title = "Loopback endpoint disabled"
-        detail = f"Chat source changed from loopback endpoint to {new_route}."
-    else:
-        title = "Loopback endpoint settings changed"
-        detail = f"Chat source stays {new_route}; loopback endpoint off."
-    return title, detail
-
-
-def local_endpoint_failure_detail(result: Mapping[str, Any]) -> str:
-    """Build one redactable detail line for a failed loopback endpoint check."""
-    parts = []
-    if result.get("endpoint_safe"):
-        parts.append(str(result["endpoint_safe"]))
-    if result.get("model"):
-        parts.append("model " + str(result["model"]))
-    if result.get("error"):
-        parts.append(str(result["error"]))
-    elif result.get("message"):
-        parts.append(str(result["message"]))
-    return " · ".join(parts) or "check failed"
+    return check_loopback_endpoint(raw_url, raw_model, timeout=5.0)
 
 
 def local_endpoint_description(enabled: bool, error: str) -> str:
@@ -312,13 +258,8 @@ __all__ = [
     "clear_local_endpoint_status_cache",
     "default_local_endpoint_settings",
     "local_endpoint_active",
-    "local_endpoint_change_event",
     "local_endpoint_config_error",
     "local_endpoint_description",
-    "local_endpoint_failure_detail",
-    "local_endpoint_failure_result",
     "local_endpoint_public_payload",
-    "load_saved_local_endpoint",
-    "normalize_local_endpoint_check_result",
     "run_local_endpoint_check",
 ]

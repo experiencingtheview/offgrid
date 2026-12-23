@@ -1725,9 +1725,7 @@ def _run_main(argv: Optional[List[str]] = None) -> int:
                 inner if inner.is_dir() else python_tmp,
                 final,
                 prepare=_prepare_python,
-                health_checker=(
-                    None if python_input is not None else _runtime_health_check
-                ),
+                health_checker=_runtime_health_check,
             )
             if python_tmp.exists():
                 shutil.rmtree(python_tmp, ignore_errors=True)

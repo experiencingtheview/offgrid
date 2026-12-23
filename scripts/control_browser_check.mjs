@@ -795,96 +795,8 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
     if (!openedEndpointCard) throw new Error("the loopback endpoint card controls are missing");
     await waitFor(
       cdp,
-      "Boolean((document.getElementById('local-endpoint-check-note').textContent || '').includes('lists muse-glimmer-1.5') && (document.getElementById('local-endpoint-check-note').textContent || '').includes('Model listed: muse-glimmer-1.5') && (document.getElementById('local-endpoint-check-note').textContent || '').includes('Last checked:') && !document.getElementById('local-endpoint-use').hidden && !document.getElementById('local-endpoint-models-toggle').hidden)",
-      "the loopback endpoint check result and actions",
-      timeoutMs
-    );
-    // A missing model name shows close matches and hides Use this endpoint.
-    await evaluate(
-      cdp,
-      `(() => {
-        document.getElementById('local-endpoint-model').value = 'muse-glimmer-1.6';
-        document.getElementById('local-endpoint-check').click();
-        return true;
-      })()`
-    );
-    await waitFor(
-      cdp,
-      "Boolean((document.getElementById('local-endpoint-check-note').textContent || '').includes('does not list muse-glimmer-1.6') && (document.getElementById('local-endpoint-check-note').textContent || '').includes('Close matches: muse-glimmer-1.5:latest') && document.getElementById('local-endpoint-use').hidden === true)",
-      "the loopback endpoint close matches",
-      timeoutMs
-    );
-    // Check again with the listed model, show models, pick one, then check again.
-    await evaluate(
-      cdp,
-      `(() => {
-        document.getElementById('local-endpoint-model').value = 'muse-glimmer-1.5';
-        document.getElementById('local-endpoint-check').click();
-        return true;
-      })()`
-    );
-    await waitFor(
-      cdp,
-      "Boolean((document.getElementById('local-endpoint-check-note').textContent || '').includes('Model listed: muse-glimmer-1.5') && document.getElementById('local-endpoint-use').hidden === false && document.getElementById('local-endpoint-models-toggle').hidden === false)",
-      "the refreshed loopback endpoint check result",
-      timeoutMs
-    );
-    await evaluate(
-      cdp,
-      "(() => { document.getElementById('local-endpoint-models-toggle').click(); return true; })()"
-    );
-    await waitFor(
-      cdp,
-      "Boolean(!document.getElementById('local-endpoint-models').hidden && (document.getElementById('local-endpoint-models').textContent || '').includes('muse-glimmer-1.5:latest'))",
-      "the loopback endpoint model list",
-      timeoutMs
-    );
-    const pickedModel = await evaluate(
-      cdp,
-      `(() => {
-        const buttons = Array.from(document.querySelectorAll('#local-endpoint-models button'));
-        const button = buttons.find((item) => (item.textContent || '').trim() === 'muse-glimmer-1.5:latest');
-        if (!button) return false;
-        button.click();
-        return true;
-      })()`
-    );
-    if (!pickedModel) throw new Error("the listed model button is missing");
-    await waitFor(
-      cdp,
-      "Boolean(document.getElementById('local-endpoint-model').value === 'muse-glimmer-1.5:latest' && (document.getElementById('local-endpoint-check-note').textContent || '').includes('Selected model name: muse-glimmer-1.5:latest') && document.getElementById('local-endpoint-use').hidden === true)",
-      "the picked loopback model name",
-      timeoutMs
-    );
-    await evaluate(
-      cdp,
-      `(() => {
-        document.getElementById('local-endpoint-model').value = 'muse-glimmer-1.5';
-        document.getElementById('local-endpoint-check').click();
-        return true;
-      })()`
-    );
-    await waitFor(
-      cdp,
-      "Boolean((document.getElementById('local-endpoint-check-note').textContent || '').includes('Model listed: muse-glimmer-1.5') && document.getElementById('local-endpoint-use').hidden === false)",
-      "the final loopback endpoint check result",
-      timeoutMs
-    );
-    // Use this endpoint fills the checked URL/model and turns on the checkbox.
-    await evaluate(
-      cdp,
-      `(() => {
-        const enabled = document.getElementById('local-endpoint-enabled');
-        enabled.checked = false;
-        enabled.dispatchEvent(new Event('change', { bubbles: true }));
-        document.getElementById('local-endpoint-use').click();
-        return true;
-      })()`
-    );
-    await waitFor(
-      cdp,
-      "Boolean(document.getElementById('local-endpoint-enabled').checked === true && document.getElementById('local-endpoint-url').value === " + JSON.stringify(loopbackEndpointUrl) + " && document.getElementById('local-endpoint-model').value === 'muse-glimmer-1.5' && (document.getElementById('local-endpoint-status').textContent || '').includes('Endpoint selected. Save loopback endpoint settings to turn it on.') && (document.getElementById('local-endpoint-check-note').textContent || '').includes('Last checked:'))",
-      "the Use this endpoint confirmation",
+      "Boolean((document.getElementById('local-endpoint-check-note').textContent || '').includes('lists muse-glimmer-1.5') && (document.getElementById('local-endpoint-check-note').textContent || '').includes('Model listed: muse-glimmer-1.5'))",
+      "the loopback endpoint check result",
       timeoutMs
     );
     await evaluate(
@@ -893,39 +805,8 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
     );
     await waitFor(
       cdp,
-      "Boolean(document.getElementById('local-endpoint-card').open && (document.getElementById('local-endpoint-status').textContent || '').includes('Active route: loopback endpoint') && (document.getElementById('chat-route-note').textContent || '').includes('Loopback endpoint: muse-glimmer-1.5 (external; not covered by embedded guard or proof)') && (document.getElementById('model-pill').textContent || '').includes('Model: loopback endpoint') && (document.getElementById('local-endpoint-check-note').textContent || '').includes('Last checked:'))",
+      "Boolean(document.getElementById('local-endpoint-card').open && (document.getElementById('local-endpoint-status').textContent || '').includes('Active route: loopback endpoint') && (document.getElementById('chat-route-note').textContent || '').includes('Loopback endpoint: muse-glimmer-1.5 (external; not covered by embedded guard or proof)') && (document.getElementById('model-pill').textContent || '').includes('Model: loopback endpoint'))",
       "the saved loopback endpoint route labels",
-      timeoutMs
-    );
-    // The Control page status card shows the same active chat route.
-    await evaluate(
-      cdp,
-      `(() => {
-        const button = document.querySelector('.nav-button[data-view="control"]');
-        if (!button) return false;
-        button.click();
-        return true;
-      })()`
-    );
-    await waitFor(
-      cdp,
-      "Boolean(window.location.hash === '#control' && !document.querySelector('[data-view-panel=\"control\"]').hidden && (document.getElementById('control-route-value').textContent || '').includes('Loopback endpoint (external)') && (document.getElementById('control-route-note').textContent || '').includes('muse-glimmer-1.5') && (document.getElementById('control-route-note').textContent || '').includes('not covered by embedded guard or proof'))",
-      "the Control page chat route card",
-      timeoutMs
-    );
-    await evaluate(
-      cdp,
-      `(() => {
-        const button = document.querySelector('.nav-button[data-view="system"]');
-        if (!button) return false;
-        button.click();
-        return true;
-      })()`
-    );
-    await waitFor(
-      cdp,
-      "Boolean(window.location.hash === '#system' && !document.querySelector('[data-view-panel=\"system\"]').hidden && document.getElementById('local-endpoint-card').open && (document.getElementById('local-endpoint-check-note').textContent || '').includes('Last checked:'))",
-      "the System view with the remembered loopback check",
       timeoutMs
     );
     const setupText = await evaluate(cdp, "[document.getElementById('local-endpoint-setup-unix').textContent, document.getElementById('local-endpoint-setup-windows').textContent, document.getElementById('local-endpoint-setup-pull').textContent].join(' ')");
@@ -960,7 +841,7 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
     );
     await waitFor(
       cdp,
-      "Boolean(/Off/i.test(document.getElementById('local-endpoint-status').textContent || '') && /Model route: embedded local model/i.test(document.getElementById('chat-route-note').textContent || '') && !/loopback endpoint/i.test(document.getElementById('model-pill').textContent || '') && /Embedded local model/.test(document.getElementById('control-route-value').textContent || '') && /Loaded on demand/.test(document.getElementById('control-route-note').textContent || ''))",
+      "Boolean(/Off/i.test(document.getElementById('local-endpoint-status').textContent || '') && /Model route: embedded local model/i.test(document.getElementById('chat-route-note').textContent || '') && !/loopback endpoint/i.test(document.getElementById('model-pill').textContent || ''))",
       "the disabled loopback endpoint route labels",
       timeoutMs
     );
