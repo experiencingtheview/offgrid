@@ -12,3 +12,11 @@ useDefault = true
 description = "Fake tokens written by SecurityReviewWatchTests"
 regexTarget = "secret"
 regexes = ['''^abcdefghijklmnop$''', '''^qrstuvwxyz123456$''']
+
+[[allowlists]]
+description = "Fake hex keys in the Meshtastic channel tests"
+regexTarget = "secret"
+regexes = [
+  '''^00112233445566778899aabbccddeeff$''',
+  '''^ffeeddccbbaa99887766554433221100$''',
+]
