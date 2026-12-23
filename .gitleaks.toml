@@ -32,3 +32,11 @@ regexes = ['''^Q7m2Vn8pL4xR9tY6cK3sW1dF$''']
 [[allowlists]]
 description = "Fake test keys in the unmerged local-first feature branch"
 commits = ["369c952266e5846851e907a884fc00709e42def4"]
+
+[[allowlists]]
+description = "Fake hex keys in the Meshtastic channel tests"
+regexTarget = "secret"
+regexes = [
+  '''^00112233445566778899aabbccddeeff$''',
+  '''^ffeeddccbbaa99887766554433221100$''',
+]
