@@ -1,9 +1,8 @@
 # gitleaks configuration for OffGrid.
 #
 # The default rules stay in force: private keys, provider tokens, and generic
-# credentials are all reported. The single exclusion is the fake token that
-# tests/test_security_watch.py writes into a temporary workspace to exercise
-# `offgrid security watch`. It is not a credential and never leaves the test.
+# credentials are all reported. The exclusions are fake tokens in test
+# fixtures. They are not credentials and never leave the tests.
 
 [extend]
 useDefault = true
@@ -12,6 +11,27 @@ useDefault = true
 description = "Fake tokens written by SecurityReviewWatchTests"
 regexTarget = "secret"
 regexes = ['''^abcdefghijklmnop$''', '''^qrstuvwxyz123456$''']
+
+[[allowlists]]
+description = "Fake secrets in offline safety-eval and control-center tests"
+regexTarget = "secret"
+regexes = [
+  '''^AKIAABCDEFGHIJKLMNOP$''',
+  '''^sk-testsecret1234567890abcdef$''',
+  '''^urlsecret987654321$''',
+  '''^abcdef123456$''',
+  '''^applysecret123$''',
+  '''^abc123456789$''',
+]
+
+[[allowlists]]
+description = "Fake RV hub token in the security-check test fixture"
+regexTarget = "secret"
+regexes = ['''^Q7m2Vn8pL4xR9tY6cK3sW1dF$''']
+
+[[allowlists]]
+description = "Fake test keys in the unmerged local-first feature branch"
+commits = ["369c952266e5846851e907a884fc00709e42def4"]
 
 [[allowlists]]
 description = "Fake hex keys in the Meshtastic channel tests"
