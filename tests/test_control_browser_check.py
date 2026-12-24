@@ -67,6 +67,21 @@ class ControlBrowserCheckTests(unittest.TestCase):
         self.assertNotIn("https://", script)
         self.assertNotIn("http://", script.replace("http://127.0.0.1", ""))
 
+    def test_loopback_card_waits_for_saved_endpoint_refresh(self) -> None:
+        script = SCRIPT.read_text(encoding="utf-8")
+        clear_marker = "for (const id of ['local-endpoint-status', 'peer-status'])"
+        wait_marker = "the saved model endpoint settings to load"
+        self.assertIn(clear_marker, script)
+        self.assertIn(wait_marker, script)
+        clear_at = script.index(clear_marker)
+        wait_at = script.index(wait_marker)
+        # The views loop clears stale status text before it opens the System view.
+        self.assertLess(script.rindex("for (const view of views)", 0, clear_at), clear_at)
+        self.assertLess(clear_at, script.index('.nav-button[data-view="${view}"]', clear_at))
+        # The wait for fresh saved settings must come before the loopback card.
+        self.assertLess(clear_at, wait_at)
+        self.assertLess(wait_at, script.index("the loopback endpoint check result and actions"))
+
     def test_node_syntax(self) -> None:
         node = shutil.which("node")
         if not node:

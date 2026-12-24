@@ -114,6 +114,7 @@
     noteUndoVersion: "",
     backupPreview: null,
     localEndpointCheck: null,
+    localEndpointDirty: { enabled: false, url: false, model: false },
     privacyReport: null,
     readinessReport: null,
     libraryManualQuery: "",
@@ -1990,7 +1991,7 @@
     if (!allow && modeSelect) modeSelect.value = "embedded";
   };
 
-  const renderPeers = (data) => {
+  const renderPeers = (data, options) => {
     const info = data && typeof data === "object" ? data : {};
     state.peers = info;
     const allow = Boolean(info.allow_peer);
@@ -2014,20 +2015,16 @@
       nameSelect.value = current;
     }
     const localInfo = info.local_endpoint && typeof info.local_endpoint === "object" ? info.local_endpoint : {};
-    const localEnabled = Boolean(info.local_endpoint_enabled !== undefined ? info.local_endpoint_enabled : localInfo.enabled);
-    const localBox = byId("local-endpoint-enabled");
-    if (localBox) localBox.checked = localEnabled;
-    const savedUrl = String(info.local_endpoint_url || localInfo.url || "");
-    const savedModel = String(info.local_endpoint_model || localInfo.model || "");
+    const saved = applySavedLocalEndpointFields(info, Boolean(options && options.replaceLocalEndpoint));
+    const localEnabled = saved.enabled;
+    const savedUrl = saved.url;
+    const savedModel = saved.model;
     const localUrl = byId("local-endpoint-url");
-    if (localUrl) localUrl.value = savedUrl;
     const localModel = byId("local-endpoint-model");
-    if (localModel) localModel.value = savedModel;
     if (state.localEndpointCheck && state.localEndpointCheck.data) {
-      const checked = state.localEndpointCheck.data;
-      const checkedUrl = String(checked.endpoint_safe || "").replace(/\/+$/, "");
-      const checkedModel = String(checked.model || "");
-      if (checkedUrl !== savedUrl.replace(/\/+$/, "") || checkedModel !== savedModel) {
+      const currentUrl = localUrl ? localUrl.value : "";
+      const currentModel = localModel ? localModel.value : "";
+      if (!localEndpointCheckMatchesInputs(state.localEndpointCheck.data, currentUrl, currentModel)) {
         clearLocalEndpointCheckState("");
       }
     }

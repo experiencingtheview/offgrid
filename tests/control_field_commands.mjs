@@ -1851,17 +1851,73 @@ assert.match(
   /lists muse-glimmer-1\.5\. · Model listed: muse-glimmer-1\.5 · 2 model\(s\) listed · Last checked: /,
 );
 
-// A check for unsaved fields is cleared when refresh restores saved fields.
+// Unsaved endpoint edits and their check survive a background refresh. A
+// background refresh does not reset the unsaved enable checkbox either.
 localUrl.value = "http://127.0.0.1:11436/v1";
+await trigger(localUrl, "input");
+localEnabled.checked = false;
+await trigger(localEnabled, "change");
 await trigger(document.getElementById("local-endpoint-check"), "click");
 assert.match(document.getElementById("local-endpoint-check-note").textContent, /lists muse-glimmer-1\.5/);
 assert.equal(document.getElementById("local-endpoint-use").hidden, false);
 await trigger(navHome, "click");
 await trigger(navSystem, "click");
 await settle(20);
-assert.equal(localUrl.value, "http://127.0.0.1:11434/v1");
+assert.equal(localUrl.value, "http://127.0.0.1:11436/v1");
+assert.equal(localEnabled.checked, false);
+assert.match(document.getElementById("local-endpoint-check-note").textContent, /Model listed: muse-glimmer-1\.5/);
+assert.equal(document.getElementById("local-endpoint-use").hidden, false);
+localEnabled.checked = true;
+await trigger(localEnabled, "change");
+
+// Saving replaces the form, and a later saved change clears a stale check.
+await trigger(localForm, "submit", { target: localForm });
+assert.equal(peerSettingsPosts.length, 2);
+assert.deepEqual(peerSettingsPosts[1], {
+  local_endpoint_enabled: true,
+  local_endpoint_url: "http://127.0.0.1:11436/v1",
+  local_endpoint_model: "muse-glimmer-1.5",
+});
+assert.match(document.getElementById("local-endpoint-check-note").textContent, /Model listed: muse-glimmer-1\.5/);
+peerSettingsData = {
+  ...peerSettingsData,
+  local_endpoint_url: "http://127.0.0.1:11438/v1",
+  local_endpoint: { ...(peerSettingsData.local_endpoint || {}), url: "http://127.0.0.1:11438/v1" },
+};
+await trigger(document.getElementById("refresh-view"), "click");
+await settle(20);
+assert.equal(localUrl.value, "http://127.0.0.1:11438/v1");
 assert.equal(document.getElementById("local-endpoint-check-note").textContent, "");
 assert.equal(document.getElementById("local-endpoint-use").hidden, true);
+peerSettingsData = {
+  ...peerSettingsData,
+  local_endpoint_url: "http://127.0.0.1:11434/v1",
+  local_endpoint: { ...(peerSettingsData.local_endpoint || {}), url: "http://127.0.0.1:11434/v1" },
+};
+await trigger(document.getElementById("refresh-view"), "click");
+await settle(20);
+assert.equal(localUrl.value, "http://127.0.0.1:11434/v1");
+
+// A check that is still running when a background refresh arrives still shows.
+localUrl.value = "http://127.0.0.1:11436/v1";
+await trigger(localUrl, "input");
+holdNextLocalCheck = true;
+releaseHeldLocalCheck = null;
+const refreshedCheckClick = document.getElementById("local-endpoint-check").dispatch("click");
+await settle(4);
+assert.equal(holdNextLocalCheck, false);
+assert.equal(typeof releaseHeldLocalCheck, "function");
+await trigger(navHome, "click");
+await trigger(navSystem, "click");
+await settle(20);
+releaseHeldLocalCheck();
+await refreshedCheckClick;
+await settle(6);
+assert.equal(localUrl.value, "http://127.0.0.1:11436/v1");
+assert.match(document.getElementById("local-endpoint-check-note").textContent, /Model listed: muse-glimmer-1\.5/);
+assert.equal(document.getElementById("local-endpoint-use").hidden, false);
+localUrl.value = "http://127.0.0.1:11434/v1";
+await trigger(localUrl, "input");
 
 // A check that returns after a field edit does not show a stale result.
 localUrl.value = "http://127.0.0.1:11437/v1";
@@ -1968,11 +2024,11 @@ assert.equal(peerAllow.disabled, true);
 const peerForm = document.getElementById("peer-form");
 await trigger(peerForm, "submit", { target: peerForm });
 assert.match(document.getElementById("peer-error").textContent, /Turn off the loopback/);
-assert.equal(peerSettingsPosts.length, 1);
+assert.equal(peerSettingsPosts.length, 2);
 peerSettingsFail = "the loopback endpoint host must be 127.0.0.1, localhost or ::1";
 localUrl.value = "http://192.168.1.50:11434/v1";
 await trigger(localForm, "submit", { target: localForm });
-assert.equal(peerSettingsPosts.length, 2);
+assert.equal(peerSettingsPosts.length, 3);
 assert.match(document.getElementById("local-endpoint-error").textContent, /loopback endpoint host must be/);
 assert.equal(document.getElementById("local-endpoint-error").hidden, false);
 peerSettingsFail = "";
@@ -1993,8 +2049,8 @@ await trigger(localEnabled, "change");
 assert.equal(peerAllow.disabled, false);
 assert.equal(peerOverride.hidden, true);
 await trigger(localForm, "submit", { target: localForm });
-assert.equal(peerSettingsPosts.length, 3);
-assert.deepEqual(peerSettingsPosts[2], { local_endpoint_enabled: false });
+assert.equal(peerSettingsPosts.length, 4);
+assert.deepEqual(peerSettingsPosts[3], { local_endpoint_enabled: false });
 assert.match(document.getElementById("chat-route-note").textContent, /Model route: embedded local model/);
 assert.doesNotMatch(document.getElementById("model-pill").textContent, /loopback endpoint/i);
 assert.match(document.getElementById("control-route-value").textContent, /Embedded local model/);

@@ -27,8 +27,50 @@
   let localEndpointCheckToken = 0;
   let localEndpointCheckRun = 0;
 
-  const clearLocalEndpointCheckState = (noteText) => {
-    localEndpointCheckToken += 1;
+  const normalizeLocalEndpointValue = (value) => String(value || "").trim().replace(/\/+$/, "");
+
+  const localEndpointValuesMatch = (leftUrl, leftModel, rightUrl, rightModel) =>
+    normalizeLocalEndpointValue(leftUrl) === normalizeLocalEndpointValue(rightUrl)
+    && String(leftModel || "").trim() === String(rightModel || "").trim();
+
+  const localEndpointCheckMatchesInputs = (data, urlValue, modelValue) => {
+    const info = data && typeof data === "object" ? data : {};
+    return localEndpointValuesMatch(info.endpoint_safe, info.model, urlValue, modelValue);
+  };
+
+  const localEndpointDirtyState = () => {
+    if (!state.localEndpointDirty || typeof state.localEndpointDirty !== "object") {
+      state.localEndpointDirty = { enabled: false, url: false, model: false };
+    }
+    return state.localEndpointDirty;
+  };
+
+  const markLocalEndpointFieldEdited = (field) => {
+    const dirty = localEndpointDirtyState();
+    if (Object.prototype.hasOwnProperty.call(dirty, field)) dirty[field] = true;
+  };
+
+  // Apply saved endpoint settings from the server. A background refresh must
+  // not erase fields the user edited but has not saved yet. The reply to a
+  // save replaces the form so normalized saved values show.
+  const applySavedLocalEndpointFields = (info, replace) => {
+    const localInfo = info.local_endpoint && typeof info.local_endpoint === "object" ? info.local_endpoint : {};
+    const enabled = Boolean(info.local_endpoint_enabled !== undefined ? info.local_endpoint_enabled : localInfo.enabled);
+    const url = String(info.local_endpoint_url || localInfo.url || "");
+    const model = String(info.local_endpoint_model || localInfo.model || "");
+    const dirty = localEndpointDirtyState();
+    const enabledBox = byId("local-endpoint-enabled");
+    if (enabledBox && (replace || !dirty.enabled)) enabledBox.checked = enabled;
+    const urlBox = byId("local-endpoint-url");
+    if (urlBox && (replace || !dirty.url)) urlBox.value = url;
+    const modelBox = byId("local-endpoint-model");
+    if (modelBox && (replace || !dirty.model)) modelBox.value = model;
+    if (replace) state.localEndpointDirty = { enabled: false, url: false, model: false };
+    return { enabled, url, model };
+  };
+
+  const clearLocalEndpointCheckState = (noteText, invalidatePending = true) => {
+    if (invalidatePending) localEndpointCheckToken += 1;
     state.localEndpointCheck = null;
     setText("local-endpoint-check-note", noteText || "");
     const useButton = byId("local-endpoint-use");
@@ -51,6 +93,7 @@
     if (!model) return;
     const input = byId("local-endpoint-model");
     if (input) input.value = model;
+    markLocalEndpointFieldEdited("model");
     clearLocalEndpointCheckState("Selected model name: " + model + ". Check endpoint again before you use it.");
     setError("local-endpoint-error", "");
   };
@@ -58,7 +101,9 @@
   const renderLocalEndpointCheck = () => {
     const check = state.localEndpointCheck;
     if (!check || !check.data) {
-      clearLocalEndpointCheckState("");
+      // A background refresh with no stored result must not cancel a check
+      // that is still in flight or edit fields the user is changing.
+      clearLocalEndpointCheckState("", false);
       return;
     }
     const data = check.data;
@@ -118,6 +163,9 @@
     if (modelInput) modelInput.value = String(data.model || modelInput.value || "");
     const enabled = byId("local-endpoint-enabled");
     if (enabled) enabled.checked = true;
+    markLocalEndpointFieldEdited("url");
+    markLocalEndpointFieldEdited("model");
+    markLocalEndpointFieldEdited("enabled");
     syncPeerControls();
     setError("local-endpoint-error", "");
     setText("local-endpoint-status", "Endpoint selected. Save loopback endpoint settings to turn it on.");
@@ -146,7 +194,7 @@
         body,
         timeout: 30000
       });
-      renderPeers(data);
+      renderPeers(data, { replaceLocalEndpoint: true });
       toast("Loopback endpoint settings saved.");
     } catch (error) {
       setError("local-endpoint-error", friendlyApiError(error, "The loopback endpoint settings could not be saved."));
@@ -163,9 +211,9 @@
     const url = byId("local-endpoint-url") ? byId("local-endpoint-url").value.trim() : "";
     const model = byId("local-endpoint-model") ? byId("local-endpoint-model").value.trim() : "";
     const inputsMatch = () => {
-      const currentUrl = byId("local-endpoint-url") ? byId("local-endpoint-url").value.trim() : "";
-      const currentModel = byId("local-endpoint-model") ? byId("local-endpoint-model").value.trim() : "";
-      return currentUrl === url && currentModel === model;
+      const currentUrl = byId("local-endpoint-url") ? byId("local-endpoint-url").value : "";
+      const currentModel = byId("local-endpoint-model") ? byId("local-endpoint-model").value : "";
+      return localEndpointValuesMatch(url, model, currentUrl, currentModel);
     };
     const button = byId("local-endpoint-check");
     setBusy(button, true, "Checking…", "Check endpoint");
@@ -196,18 +244,26 @@
     const localEndpointForm = byId("local-endpoint-form");
     if (localEndpointForm) localEndpointForm.addEventListener("submit", saveLocalEndpointSettings);
     const localEndpointEnabled = byId("local-endpoint-enabled");
-    if (localEndpointEnabled) localEndpointEnabled.addEventListener("change", syncPeerControls);
+    if (localEndpointEnabled) {
+      localEndpointEnabled.addEventListener("change", () => {
+        markLocalEndpointFieldEdited("enabled");
+        syncPeerControls();
+      });
+    }
     const localEndpointCheck = byId("local-endpoint-check");
     if (localEndpointCheck) localEndpointCheck.addEventListener("click", checkLocalEndpoint);
     const localEndpointUse = byId("local-endpoint-use");
     if (localEndpointUse) localEndpointUse.addEventListener("click", useLocalEndpoint);
     const localEndpointModelsToggle = byId("local-endpoint-models-toggle");
     if (localEndpointModelsToggle) localEndpointModelsToggle.addEventListener("click", toggleLocalEndpointModels);
-    const clearLocalEndpointCheck = () => clearLocalEndpointCheckState("");
+    const editLocalEndpointField = (field) => () => {
+      markLocalEndpointFieldEdited(field);
+      clearLocalEndpointCheckState("");
+    };
     const localEndpointUrl = byId("local-endpoint-url");
-    if (localEndpointUrl) localEndpointUrl.addEventListener("input", clearLocalEndpointCheck);
+    if (localEndpointUrl) localEndpointUrl.addEventListener("input", editLocalEndpointField("url"));
     const localEndpointModel = byId("local-endpoint-model");
-    if (localEndpointModel) localEndpointModel.addEventListener("input", clearLocalEndpointCheck);
+    if (localEndpointModel) localEndpointModel.addEventListener("input", editLocalEndpointField("model"));
     const localEndpointCopies = [
       ["local-endpoint-copy-unix", "local-endpoint-setup-unix", "Linux or macOS server command copied."],
       ["local-endpoint-copy-windows", "local-endpoint-setup-windows", "Windows PowerShell server command copied."],
