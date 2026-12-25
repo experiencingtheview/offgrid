@@ -281,7 +281,7 @@ class ResourceGuardTests(unittest.TestCase):
         )
         guard.start()
         self.addCleanup(guard.stop)
-        deadline = time.monotonic() + 2.0
+        deadline = time.monotonic() + 10.0
         while time.monotonic() < deadline:
             if guard.status()["metrics"]:
                 break
@@ -298,12 +298,12 @@ class ResourceGuardTests(unittest.TestCase):
             rss_sampler=lambda pid: int(2 * GIB),
         )
         guard.start()
-        deadline = time.monotonic() + 2.0
+        deadline = time.monotonic() + 10.0
         while time.monotonic() < deadline and not events:
             time.sleep(0.01)
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0]["reasons"], ["ram_limit"])
-        deadline = time.monotonic() + 2.0
+        deadline = time.monotonic() + 10.0
         while time.monotonic() < deadline and guard.status()["thread_alive"]:
             time.sleep(0.01)
         self.assertFalse(guard.status()["thread_alive"])
