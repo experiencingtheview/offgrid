@@ -1036,8 +1036,11 @@ offgrid telepathy position --lat 40.0 --lon -105.0 --radio /path/radio.jsonl
   `tp-` envelope kinds so they do not collide with convoy alerts and location.
   The default local radio file is inside the workspace; `--radio PATH` lets two
   paired workspaces share one radio file for a local test or bridge.
-- **Consent and shares**: position, status, pin and town sharing start off.
-  Turning one on needs `--consent`; turning it off needs no consent.
+- **Consent and shares**: position, status, pin, town and road sharing start
+  off. Turning one on needs `--consent`; turning it off needs no consent and
+  drops queued outbox messages of that kind. The rig still relays valid peer
+  messages of that kind while the radio runs, and queued relay rows are kept.
+  `road-report` uses the `road` kind for its encrypted report sharing.
 - **Store-and-forward**: if the radio is unavailable, a message is saved in the
   local outbox and can be sent later with `flush`. A peer that receives a new
   message relays it up to three hops. Duplicate message IDs are ignored, relay
@@ -1587,6 +1590,95 @@ offgrid wifi-sensing claims-check --text "fall monitor"
   services and check on the person; do not wait for Wi-Fi data. Sources: NIST,
   FCC, CDC, MedlinePlus, Ready.gov.
 
+## Round-eleven priority-five follow-ups
+
+Ten local, offline tools follow the same guardrails: no account, API key,
+telemetry, cloud call, upload, price, checkout or deletion. Each has a full
+safety block with why, recognition, safe procedure, stop line and verified
+official sources, and each keeps owner records in local state.
+
+```console
+offgrid ice-load [site-add|reading-add|acknowledge|list|show|status|safety|sources]
+offgrid laundry [machine-add|machine-list|reserve|reserve-cancel|reserve-done|reserve-revoke|reservation-list|status|safety|sources]
+offgrid road-report [share|stale-set|report|receive|flush|board|status|safety|sources]
+offgrid heritage [elder-add|elder-list|elder-revoke|elder-reconsent|demo-add|demo-list|demo-show|demo-withdraw|status|safety|sources]
+offgrid battery-watch [pack-add|pack-list|reading-add|acknowledge|history|status|safety|sources]
+offgrid tank-coach [tank-add|tank-list|plan|history|status|safety|sources]
+offgrid neighbor-skills [neighbor-add|neighbor-list|neighbor-revoke|neighbor-reconsent|map|status|safety|sources]
+offgrid migration [plan-add|plan-list|plan-show|checklist-set|plan-close|status|safety|sources]
+offgrid scrap-metal [item-add|item-list|identify|cut-plan|status|safety|sources]
+offgrid night-power [load-add|load-list|load-disable|mode-enable|mode-disable|plan|status|safety|sources]
+```
+
+- `ice-load` estimates roof snow load only from owner-entered snow water
+  equivalent using NWS guidance (5.2 lb per square foot per inch of water).
+  It uses a roof limit only when the owner enters one, flags sagging, cracks,
+  sticking doors, creaking, leaks, ice dams and icicles, and tells the owner
+  to stay off snowy or damaged roofs. Recorded critical and ice-edge alerts
+  stay open on the site until `offgrid ice-load acknowledge --site SITE_ID`;
+  a later plain reading does not clear them. It is not a structural
+  inspection or weather service.
+- `laundry` records shared machines and owner-consented slots with overlap
+  checks. It has no prices or payments, does not inspect machines or laundry,
+  and teaches hand washing, full drying, bleach safety and mold prevention.
+  A person can withdraw their name with `reserve-revoke`; the slot record
+  stays with a withdrawn label and history is kept. It is separate from the
+  food commons.
+- `road-report` records local trail and road reports with condition,
+  reporter confidence, observed time, send time, received time, stale flags
+  and a future-time flag for clock mismatches. Sharing is off by default,
+  needs explicit consent and needs a paired `offgrid convoy`. Shared reports
+  use the Convoy Telepathy `road` kind: encrypted, authenticated envelopes
+  that peers can relay. The local radio file simulates the radio link and
+  holds only envelopes, not plain report text; the sending rig label is
+  visible in the envelope header. No real Meshtastic radio has been tested. Turning sharing off drops queued sends, and `flush` sends
+  nothing while sharing is off. A report that cannot be sent is queued and
+  `report` exits with status 1 until a flush sends it. Every report, sent or
+  received, ages into stale as time passes. Reports are unverified and
+  OffGrid has no GPS or traffic feed. The received list refuses at its cap
+  instead of trimming.
+- `heritage` archives elder demonstrations as text only. An elder needs
+  explicit consent with the consenting person named, and each demonstration
+  needs consent. Revoking consent or withdrawing a demonstration hides it
+  without deleting history. Hidden records show only an inactive marker in
+  lists; the text stays in local state and returns if consent is renewed. It
+  is not a lesson, quiz or certification.
+- `battery-watch` logs owner-entered pack temperatures and failure signs.
+  It has no sensor or charger control, sets no temperature limit of its own,
+  and flags hot, smoking, hissing, swelling or odor events with a get-out and
+  call-emergency-services stop line. Critical alerts stay active after later
+  normal readings until `battery-watch acknowledge --pack PACK_ID`; lists
+  refuse at caps instead of trimming old records.
+- `tank-coach` coaches only CDC cistern disinfection for treated public water:
+  3 cups of unscented household bleach (5-9 percent sodium hypochlorite) per
+  100 gallons, wait at least 12 hours, drain to a sanitary sewer, refill and
+  flush. It refuses untreated or unknown water, missing label confirmation,
+  missing treatment-unit isolation, reasons outside CDC guidance and volumes
+  too small to give a measurable dose (a zero-cup plan). It does not test
+  water or control equipment.
+- `neighbor-skills` keeps an opt-in local neighbor skill list with area labels
+  and optional short grid cells, not GPS. Consent needs the consenting person
+  named and can be revoked; revoked records are hidden, not deleted, and show
+  only an inactive marker in lists until consent is renewed. It does not
+  verify identities or skills and warns against sending untrained people into
+  hazards.
+- `migration` stores seasonal move dates, household count and a checklist.
+  It uses owner-entered dates and reports a phase for a chosen date, with no
+  weather, maps, traffic, GPS or booking data.
+- `scrap-metal` gives possible-match sorting from owner-entered color, magnet,
+  spark and weight tests only, never proof. `cut-plan` gives safety coaching,
+  not cutting settings, and refuses sealed containers, fuel, unknown contents,
+  painted or coated hot work, suspected lead or asbestos risk, items whose
+  recorded tests suggest lead (non-magnetic, heavy, dull gray and no sparks),
+  torch cutting and a missing cutting method.
+- `night-power` plans night load priorities against an owner-entered watt
+  budget. Critical loads stay in the plan and over-budget warnings are plain.
+  It switches no hardware, does not change `offgrid quiet` notification quiet
+  hours and never silences alarms. Within the same priority, larger loads
+  are chosen first; set the priority to change the order. The night window
+  is checked in local time when `--at` is not given, and a saved plan note
+  stays with the plan.
+
 ## Round-eleven Tier 2 continuations
 
 These post-MVP follow-ups extend the five round-ten tools. They stay local and
@@ -1783,7 +1875,8 @@ python3 -m unittest tests.test_field_health tests.test_field_digest \
   tests.test_field_townrun tests.test_field_round9_cli \
   tests.test_field_meshnet tests.test_field_garden tests.test_field_swarm \
   tests.test_field_overwatch tests.test_field_wifisense \
-  tests.test_field_round10_cli tests.test_field_round11 tests.test_field_round12
+  tests.test_field_round10_cli tests.test_field_round11 tests.test_field_round12 \
+  tests.test_field_round11_priority5
 ```
 
 All sensor, valve, generator, convoy, voice, weather, greenhouse, livestock,
@@ -1809,4 +1902,17 @@ message; `garden` uses owner-entered maturity days and is not a tested recipe;
 rescue; `overwatch` is not a medical alert device, fall detector or GPS tracker,
 sends no messages, and has no drone control in this MVP; and `wifi-sensing` has
 no radio or CSI access, never detects people, gives no medical or fall claims,
-and reports false-alarm rates from owner feedback only.
+and reports false-alarm rates from owner feedback only. The round-eleven
+priority-five tools add these limits: `ice-load` is an estimate from owner
+readings and not structural advice; `laundry` does not inspect machines or
+laundry; `road-report` shares over the paired convoy mesh with encrypted
+envelopes, uses a local radio file for a simulated link or bridge and has no
+GPS or live traffic; `heritage` stores text only
+and shows hidden records as inactive markers; `battery-watch` has no sensor or
+charger control and no fire alarm; `tank-coach` does not test water or control
+equipment and refuses unsafe cases; `neighbor-skills` has no GPS, identity
+verification or tracking and shows revoked records as inactive markers;
+`migration` has no weather, map or traffic feed; `scrap-metal` gives possible
+matches and safety coaching, not cutting instructions; and `night-power`
+controls no hardware and changes no notification or alarm setting. New
+sources were checked on NWS and CDC pages.

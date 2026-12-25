@@ -106,6 +106,16 @@ OffGrid - a free, offline, multi-agent coding team on your own machine.
   offgrid swarm [map-create|map-list|map-show|brief|cell-mark|marker-add|unit-add|unit-list|unit-show|unit-brief|unit-revoke|unit-reconsent|task-add|task-list|task-show|plan-sequential|plan-coordinated|task-complete|task-release|status|safety|sources]  local team mapping, sequential and coordinated task planner
   offgrid overwatch [person-add|person-list|person-show|person-revoke|person-reconsent|beacon|beacon-history|check|review|drill|last-known|contact-set|contact-plan|status|drone-note|drone-command|safety|sources]  consent-based check-in, inactivity and last-known log with drone legal notes
   offgrid wifi-sensing [study-enable|study-disable|study-reconsent|study-list|study-show|calibrate|calibration-status|event-log|event-list|event-show|feedback|summary|needs-review|drift-check|report|claims-check|research-note|status|safety|sources]  Wi-Fi sensing research notebook with calibration and false-alarm honesty
+  offgrid ice-load [site-add|reading-add|acknowledge|list|show|status|safety|sources]  roof snow load log from owner water-equivalent readings and stop lines
+  offgrid laundry [machine-add|machine-list|reserve|reserve-cancel|reserve-done|reserve-revoke|reservation-list|status|safety|sources]  community laundry machines, slots and hygiene notes
+  offgrid road-report [share|stale-set|report|receive|flush|board|status|safety|sources]  trail and road condition reports with mesh times and confidence
+  offgrid heritage [elder-add|elder-list|elder-revoke|elder-reconsent|demo-add|demo-list|demo-show|demo-withdraw|status|safety|sources]  consent-based elder skills demonstration archive
+  offgrid battery-watch [pack-add|pack-list|reading-add|acknowledge|history|status|safety|sources]  battery thermal log with fire and failure stop lines
+  offgrid tank-coach [tank-add|tank-list|plan|history|status|safety|sources]  guarded cistern sanitizer coach from CDC guidance
+  offgrid neighbor-skills [neighbor-add|neighbor-list|neighbor-revoke|neighbor-reconsent|map|status|safety|sources]  opt-in local neighbor skill map with revocable consent
+  offgrid migration [plan-add|plan-list|plan-show|checklist-set|plan-close|status|safety|sources]  seasonal migration dates and checklist planner
+  offgrid scrap-metal [item-add|item-list|identify|cut-plan|status|safety|sources]  scrap metal possible-match sorter with cutting stop lines
+  offgrid night-power [load-add|load-list|load-disable|mode-enable|mode-disable|plan|status|safety|sources]  quiet power night mode load priority planner with no hardware control
   offgrid whats-new [--version V] [--limit N]               show recent changes from the local changelog
   offgrid safety-eval [--json] [--endpoint URL]     safety and hidden-instruction checks
   offgrid memory [list|search|insights|add|forget|review|reject|forgive|rejected] what it remembers
@@ -2242,6 +2252,69 @@ def build_parser() -> argparse.ArgumentParser:
         "wifi-sensing", help="Wi-Fi sensing research notebook with calibration and false-alarm honesty"
     )
     _field_wifisense.add_arguments(wifi_sensing)
+
+    # Round-eleven priority-five follow-ups (items 1-10).  Each module owns its
+    # own --workspace and --json arguments and uses local state only.
+    from . import field_batterywatch as _field_batterywatch
+    from . import field_heritage as _field_heritage
+    from . import field_iceload as _field_iceload
+    from . import field_laundry as _field_laundry
+    from . import field_migration as _field_migration
+    from . import field_nightpower as _field_nightpower
+    from . import field_roadreport as _field_roadreport
+    from . import field_scrapmetal as _field_scrapmetal
+    from . import field_skillmap as _field_skillmap
+    from . import field_tankcoach as _field_tankcoach
+
+    ice_load = subparsers.add_parser(
+        "ice-load", help="roof snow load log from owner water-equivalent readings and stop lines"
+    )
+    _field_iceload.add_arguments(ice_load)
+
+    laundry = subparsers.add_parser(
+        "laundry", help="community laundry machines, slots and hygiene notes"
+    )
+    _field_laundry.add_arguments(laundry)
+
+    road_report = subparsers.add_parser(
+        "road-report", help="trail and road condition reports with mesh times and confidence"
+    )
+    _field_roadreport.add_arguments(road_report)
+
+    heritage = subparsers.add_parser(
+        "heritage", help="consent-based elder skills demonstration archive"
+    )
+    _field_heritage.add_arguments(heritage)
+
+    battery_watch = subparsers.add_parser(
+        "battery-watch", help="battery thermal log with fire and failure stop lines"
+    )
+    _field_batterywatch.add_arguments(battery_watch)
+
+    tank_coach = subparsers.add_parser(
+        "tank-coach", help="guarded cistern sanitizer coach from CDC guidance"
+    )
+    _field_tankcoach.add_arguments(tank_coach)
+
+    neighbor_skills = subparsers.add_parser(
+        "neighbor-skills", help="opt-in local neighbor skill map with revocable consent"
+    )
+    _field_skillmap.add_arguments(neighbor_skills)
+
+    migration = subparsers.add_parser(
+        "migration", help="seasonal migration dates and checklist planner"
+    )
+    _field_migration.add_arguments(migration)
+
+    scrap_metal = subparsers.add_parser(
+        "scrap-metal", help="scrap metal possible-match sorter with cutting stop lines"
+    )
+    _field_scrapmetal.add_arguments(scrap_metal)
+
+    night_power = subparsers.add_parser(
+        "night-power", help="quiet power night mode load priority planner with no hardware control"
+    )
+    _field_nightpower.add_arguments(night_power)
 
     return parser
 
@@ -9314,6 +9387,66 @@ def cmd_town_run(args: argparse.Namespace) -> int:
     return field_townrun.handle_cli(args)
 
 
+def cmd_ice_load(args: argparse.Namespace) -> int:
+    from . import field_iceload
+
+    return field_iceload.handle_cli(args)
+
+
+def cmd_laundry(args: argparse.Namespace) -> int:
+    from . import field_laundry
+
+    return field_laundry.handle_cli(args)
+
+
+def cmd_road_report(args: argparse.Namespace) -> int:
+    from . import field_roadreport
+
+    return field_roadreport.handle_cli(args)
+
+
+def cmd_heritage(args: argparse.Namespace) -> int:
+    from . import field_heritage
+
+    return field_heritage.handle_cli(args)
+
+
+def cmd_battery_watch(args: argparse.Namespace) -> int:
+    from . import field_batterywatch
+
+    return field_batterywatch.handle_cli(args)
+
+
+def cmd_tank_coach(args: argparse.Namespace) -> int:
+    from . import field_tankcoach
+
+    return field_tankcoach.handle_cli(args)
+
+
+def cmd_neighbor_skills(args: argparse.Namespace) -> int:
+    from . import field_skillmap
+
+    return field_skillmap.handle_cli(args)
+
+
+def cmd_migration(args: argparse.Namespace) -> int:
+    from . import field_migration
+
+    return field_migration.handle_cli(args)
+
+
+def cmd_scrap_metal(args: argparse.Namespace) -> int:
+    from . import field_scrapmetal
+
+    return field_scrapmetal.handle_cli(args)
+
+
+def cmd_night_power(args: argparse.Namespace) -> int:
+    from . import field_nightpower
+
+    return field_nightpower.handle_cli(args)
+
+
 def cmd_mesh_internet(args: argparse.Namespace) -> int:
     from . import field_meshnet
 
@@ -9415,6 +9548,16 @@ COMMANDS = {
     "swarm": cmd_swarm,
     "overwatch": cmd_overwatch,
     "wifi-sensing": cmd_wifi_sensing,
+    "ice-load": cmd_ice_load,
+    "laundry": cmd_laundry,
+    "road-report": cmd_road_report,
+    "heritage": cmd_heritage,
+    "battery-watch": cmd_battery_watch,
+    "tank-coach": cmd_tank_coach,
+    "neighbor-skills": cmd_neighbor_skills,
+    "migration": cmd_migration,
+    "scrap-metal": cmd_scrap_metal,
+    "night-power": cmd_night_power,
     "whats-new": cmd_whats_new,
     "safety-eval": cmd_safety_eval,
     "config": cmd_config,

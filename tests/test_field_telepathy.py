@@ -112,7 +112,10 @@ class TelepathyTests(unittest.TestCase):
         with self.assertRaises(TelepathyError):
             telepathy.receive()
         self.assertEqual(telepathy.sources(), [])
-        self.assertEqual(telepathy.shares(), {"position": False, "status": False, "pin": False, "town": False})
+        self.assertEqual(
+            telepathy.shares(),
+            {"position": False, "status": False, "pin": False, "town": False, "road": False},
+        )
 
     def test_share_needs_consent_and_is_revocable(self) -> None:
         a, _b = self._pair(self.a, self.b)
@@ -127,6 +130,40 @@ class TelepathyTests(unittest.TestCase):
             a.send_position(40.0, -105.0)
         with self.assertRaises(TelepathyError):
             a.share("cameras", True, consent=True)
+
+    def test_road_kind_and_share_off_drops_queued_outbox(self) -> None:
+        self._pair(self.a, self.b)
+        transport = ToggleTransport(LocalRadioTransport(self.radio))
+        tele = Telepathy(self.a, transport=transport, clock=self.clock)
+        with self.assertRaises(TelepathyError):
+            tele.share("road", True)
+        tele.share("road", True, consent=True)
+        tele.share("status", True, consent=True)
+        transport.online = False
+        queued_road = tele.send_raw(
+            "road",
+            {
+                "location": "Creek crossing",
+                "condition": "flooded",
+                "confidence": "high",
+                "observed_at": "2023-11-14T22:00:00Z",
+                "notes": "",
+            },
+        )
+        self.assertTrue(queued_road["queued"])
+        queued_status = tele.send_status("still here")
+        self.assertTrue(queued_status["queued"])
+        self.assertEqual(sorted(row["kind"] for row in tele.outbox()), ["road", "status"])
+        transport.online = True
+        flushed = tele.flush("road")
+        self.assertEqual(flushed["sent_outbox"], 1)
+        self.assertEqual(flushed["failed_outbox"], 0)
+        self.assertEqual([row["kind"] for row in tele.outbox()], ["status"])
+        dropped = tele.share("status", False)
+        self.assertEqual(dropped["dropped_queued"], 1)
+        self.assertEqual(tele.outbox(), [])
+        with self.assertRaises(TelepathyError):
+            tele.flush("cameras")
 
     def test_two_rigs_exchange_position_status_and_pin(self) -> None:
         a, b = self._pair(self.a, self.b)
