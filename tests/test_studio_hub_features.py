@@ -28,6 +28,19 @@ from offgrid.studio_tls import StudioTlsError, ensure_studio_certificate
 from offgrid.workspace import Workspace
 
 
+def _json_contains_string(node, needle):
+    """Return True when any key or string value in *node* equals *needle*."""
+    if isinstance(node, dict):
+        return any(
+            _json_contains_string(key, needle)
+            or _json_contains_string(value, needle)
+            for key, value in node.items()
+        )
+    if isinstance(node, list):
+        return any(_json_contains_string(item, needle) for item in node)
+    return node == needle
+
+
 def request(
     port,
     path,
@@ -676,10 +689,20 @@ class WallLockTests(HubFeatureTestBase):
         )
         self.assertEqual(status, 200, body)
         self.assertTrue(json.loads(body)["wall"]["pin_set"])
-        self.assertNotIn("0427", body.decode("utf-8"))
-        state = (self.root / ".offgrid" / "wall-lock.json").read_text(encoding="utf-8")
-        self.assertNotIn("0427", state)
-        self.assertNotIn("pin_hash", state.lower())
+        self.assertNotIn("0427", json.dumps(json.loads(body)["wall"]))
+        state_text = (self.root / ".offgrid" / "wall-lock.json").read_text(
+            encoding="utf-8"
+        )
+        state = json.loads(state_text)
+        # The state file holds live time floats and random hex. A raw substring
+        # check on the whole file can match the PIN digits by chance, so check
+        # parsed values instead.
+        self.assertFalse(_json_contains_string(state, "0427"))
+        self.assertEqual(
+            set(state["pin"]), {"algorithm", "iterations", "salt", "hash"}
+        )
+        self.assertNotEqual(state["pin"]["hash"], "0427")
+        self.assertNotIn("pin_hash", state_text.lower())
 
         # A paired device cannot set or clear the owner's PIN or auto-lock.
         status, _, _ = request(
