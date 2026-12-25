@@ -218,8 +218,9 @@ or an environment variable, never a normal argument. See
 [docs/WHATS_NEW.md](docs/WHATS_NEW.md),
 [docs/COMMAND_BACKUP.md](docs/COMMAND_BACKUP.md),
 [docs/SAFETY_EVAL.md](docs/SAFETY_EVAL.md),
-[docs/MODEL_KITS.md](docs/MODEL_KITS.md), and
-[docs/REAL_DEVICE_PROOF.md](docs/REAL_DEVICE_PROOF.md) for the phone hub
+[docs/MODEL_KITS.md](docs/MODEL_KITS.md),
+[docs/FIELD_TOOLS.md](docs/FIELD_TOOLS.md) for the round-two, scavenging and round-five field tools,
+and [docs/REAL_DEVICE_PROOF.md](docs/REAL_DEVICE_PROOF.md) for the phone hub
 real-device checklist, and [docs/PHONE_FIELD_CHECKLIST.md](docs/PHONE_FIELD_CHECKLIST.md)
 for the real-phone Field page checklist. To measure task quality with a real
 local model, run `python3 scripts/offline_coding_benchmark.py --endpoint
@@ -228,6 +229,229 @@ http://127.0.0.1:8080/v1`; see [docs/CODING_BENCHMARK.md](docs/CODING_BENCHMARK.
 ```console
 offgrid command
 ```
+
+## Round-two field tools
+
+Nine local, offline tools keep everyday rig work plain and safe. Nothing here
+needs an account, an API key, the internet, a price or a checkout. Automatic
+actions are logged to `.offgrid/field/actions.json` and shown in the daily
+digest.
+
+```console
+offgrid update check|apply|rollback PACK       check, verify signature, update, roll back on failure
+offgrid health [check|record-tests]             one honest 0-100 score and top three fixes
+offgrid digest [show|review|record]             what OffGrid did while you were gone
+offgrid guardian [status|setup|run|override|thresholds|on|off]  freeze and leak alerts, optional valve shutoff
+offgrid power [add|list|log|status|service|config|autostart|manual-stop]  generator hours, fuel trend, safe autostart
+offgrid voice [status|enable|disable|listen|command|say]  local wake word and five offline voice commands
+offgrid convoy [create|invite|join|status|share|send|inbox|revoke|leave]  paired rigs share alerts and location
+offgrid parts [add|list|show|search|remove|export|export-all|import|recycling]  salvaged parts library with safety flags and recycling guidance
+offgrid repair [start|answer|show|list|close]    guided offline repair with safety stops and manual citations
+```
+
+Unknown readings stay unknown and never count as green. Autostart, automatic
+valve moves and voice listening are off by default. Convoy sharing is off by
+default and every share can be revoked. Repairs stop and ask for help on
+gas, mains electricity, lithium batteries, fuel systems, brakes and other
+safety-critical work. Sensor and valve flows are simulator-tested only; no real
+hardware is claimed. See [docs/FIELD_TOOLS.md](docs/FIELD_TOOLS.md).
+
+## Round-five field tools
+
+Ten more local, offline tools extend the same field set. They stay free, local
+and offline, with no account, API key, telemetry or cloud. Every safety
+explanation names what the hazard is, how to spot it, a safe procedure, a
+stop-and-get-help line and an official source. Unknown readings stay unknown.
+
+```console
+offgrid translator [list|show|search|translate|categories|say|listen]  Spanish/English phrasebook, local speech only
+offgrid tools [add|list|show|lend|return|condition|overdue|mesh|status]  tool ledger, due dates, condition photos, consent-based mesh
+offgrid weather [setup|record|sample|run|forecast|alerts|history|sources|status]  local history, trend estimate, frost/wind/arroyo cues
+offgrid greenhouse [setup|reading|sample|evaluate|status|autopilot|override|crop-add|crop-list|crop-done|sources]  vent/fan/water plan, frost alarm, crop calendar
+offgrid medical [init|add|show|status|set-directive|share|sources]  encrypted local medical vault, owner-confirmed QR share
+offgrid livestock [setup|fence|trough|movement|coyote|heat|check|status|patterns|sources]  fence, trough, movement, coyote and heat alerts
+offgrid seeds [planting-add|planting-list|germination|yield-add|yield-list|lot-add|lot-list|viability|swap-add|swap-list|swap-done|summary|sources]  seed, germination, yield, viability and swap ledger
+offgrid workshop [check|setup|camera|sources]  workshop safety spotter with why, safe setup and get-help lines
+offgrid camp [create|add-rig|set-spot|reserve|quiet|perimeter-add|status|plan|sources]  shared resources, layout, quiet hours and perimeter
+offgrid story [add|list|show|search|transcribe|backup|verify|restore|backups|status]  local oral history keeper with owner backups
+```
+
+Greenhouse autopilot, medical QR sharing and tool mesh sending are off or
+owner-confirmed by default. The workshop spotter does not run a built-in vision
+model; it uses structured observations or an injected local detector. No real
+sensor, radio or speech hardware is tested or claimed. See
+[docs/FIELD_TOOLS.md](docs/FIELD_TOOLS.md).
+
+## Round-seven field tools
+
+Ten more local, offline tools extend the same field set. They stay free, local
+and offline, with no account, API key, telemetry or cloud. Safety explanations
+keep the hazard, how to spot it, a safe procedure, a stop-and-get-help line and
+verified official sources. Priority heat/cold survival and first aid voice
+coach came first.
+
+```console
+offgrid sky [setup|stars|planets|iss|catalog|safety|sources]  offline star, planet and ISS guide
+offgrid soil [test-add|test-list|photo-add|show|interpret|amendments|amendment-check|sources]  soil tests and scavenged amendment safety
+offgrid sound [enable|disable|status|record|import|list|show|search|play]  consent-based local sound library of place
+offgrid water [add-source|list|plan|treatment|guidance|citations]  emergency water source notes and treatment
+offgrid survival [assess|heat|cold|sources]  sourced heat index, wind chill and cold survival coach
+offgrid market [item-add|item-list|item-show|price-set|quantity-set|label|labels|sale|sales|summary|rules|sources]  owner-priced inventory, labels and sales ledger
+offgrid interchange [add|list|show|search|fit|safety|summary|sources]  salvage vehicle parts notes with safety warnings
+offgrid quiet [enable|disable|schedule|override|clear-override|status|check|sources]  quiet hours for non-urgent OffGrid notices only
+offgrid first-aid [list|start|next|previous|repeat|stop|status|listen|sources]  hands-free sourced first aid voice coach
+offgrid sleep [dream-add|dream-list|dream-show|dream-search|sleep-add|sleep-list|summary|coach|habits|sources]  local dream journal and sleep coach
+```
+
+Quiet hours never touch physical smoke or CO alarms and critical alerts always
+pass. Microphone recording needs consent and can be revoked. First aid steps are
+general guidance, not hands-on training or a dispatcher. The night sky guide
+never downloads a TLE; ISS passes need a local TLE file. The market tool has no
+price database, checkout, payment or publishing; you type your own label price.
+See [docs/FIELD_TOOLS.md](docs/FIELD_TOOLS.md).
+
+## Round-eight phone-hub field tools
+
+Five more local, offline tools follow the phone-hub plan. They stay free and
+local, with no account, API key, telemetry or cloud. No earlier tool is
+replaced.
+
+```console
+offgrid angel [setup|enable|disable|add-signal|signals|observe|checks|check|acknowledge|alerts|status|safety|sources]  consent-based baseline monitor with a gentle voice check before escalation
+offgrid land-time [enable|disable|capture|list|show|search|voice-search|cycle|status|sources]  local NPU-tagged land events with routine cycling and metadata voice search
+offgrid telepathy [share|position|send-status|send-pin|send-town|receive|peers|pins|flush|inbox|outbox|status|sources]  mesh positions, status and pins with store-and-forward and honest last-heard times
+offgrid blackout [share|press|resolve|post|board|receive|flush|drill-start|drill-end|drill-status|peers|status|safety|sources]  neighborhood blackout board on the same mesh kit, with drills
+offgrid house-heal [detect|reroute|guide|step-done|swap-add|verify|show|list|status|safety|sources]  detect-reroute-guide-verify home recovery with photo-verified swaps
+```
+
+Guardian Angel refuses cameras in private spaces and needs consent. It never
+claims to call anyone; after the gentle voice check and grace period it marks a
+person to call. Land-time uses an injected local NPU tagger or says none is set
+up, and archived routine events are never deleted. Telepathy and Blackout reuse
+the existing convoy pairing and radio, show honest last-heard times, and do not
+promise delivery. Blackout real reports are blocked during drills. House-heal
+stops for gas, CO, fire, smoke and electrical hazards, refuses backfeed, and
+records a photo swap as verified only when both photos are hashed and the owner
+confirms. No real NPU, camera, microphone or radio hardware is tested. See
+[docs/FIELD_TOOLS.md](docs/FIELD_TOOLS.md).
+
+## Round-nine field follow-ups
+
+Ten more local, offline field tools extend the same set. Priority item 4,
+Emergency Shelter Builder, was built first. They stay free and local, with no
+account, API key, telemetry or cloud. No earlier tool is replaced and no
+learning content is included.
+
+```console
+offgrid shade [sun|shadow|design|list|show|status|safety|sources]  sun-path and passive cooling shade designer
+offgrid graywater [source-add|source-list|source-show|use-add|use-list|use-show|status|rules|safety|sources]  safe gray water reuse planner with local rule notes
+offgrid tracks [identify|catalog|show|photo-add|observations|safety|sources]  animal track and sign possible-match guide
+offgrid shelter [create|material-add|plan|check|verify|show|list|status|safety|sources]  scavenged emergency shelter planner with structural safety checks
+offgrid meds [add|list|show|take|forecast|storage|status|safety|sources]  local medication schedule, supply forecast and storage warnings
+offgrid commons [unit-add|unit-list|unit-show|temp|power-out|power-back|item-add|item-list|item-show|take|status|safety|sources]  community fridge/freezer inventory and food-safety log
+offgrid roof [start|observe|photo-add|check|verify|show|list|status|safety|sources]  roof and leak inspection log with fall and electrical safety
+offgrid water-witch [site-add|site-list|site-show|assess|dowsing-note|status|safety|sources]  honest groundwater clues without dowsing claims
+offgrid explorer [setup-child|enable-child|disable-child|children|child-show|child-view|quest-add|quest-start|quest-list|quest-show|quest-tick|quest-approve|parent-note|parent-log|status|safety|sources]  parent-visible kid-safe quest log
+offgrid town-run [home-set|stop-add|stop-list|stop-show|stop-done|plan|status|safety|sources]  local errand stop planner with a nearest-neighbor heuristic
+```
+
+Shelter plans use scavenged materials for temporary weather protection only and
+never certify a safe room or structural safety. Shade positions are approximate
+and offline. Graywater does not know your local rules and excludes kitchen,
+dishwasher and toilet water. Tracks gives possible matches only and never
+approaches wildlife. Meds sends no reminders and orders no refills. Commons has
+no prices or payments and does not inspect food. Roof records owner
+observations, stops for water near electricity, smoke or structural danger,
+and never certifies a roof. Water-witch uses real USGS landscape clues and
+states plainly that dowsing has no proven scientific basis. Explorer needs
+explicit parent consent, has parent-approved quest checklists and no learning
+content, location tracking or chat. Town-run is a heuristic over owner-entered
+grid points with no maps, traffic or road data. See
+[docs/FIELD_TOOLS.md](docs/FIELD_TOOLS.md).
+
+## Round-ten Tier 2 phone-hub follow-ups
+
+Five more local, offline tools follow the Tier 2 phone-hub plan, in build order:
+Mesh Internet, Garden, Swarm, Guardian Overwatch MVP and Wi-Fi Sensing
+research. They stay free and local, with no account, API key, telemetry or
+cloud. No earlier tool is replaced and no duplicate tool is added.
+
+```console
+offgrid mesh-internet [configure|status|key-create|key-list|key-verify|key-revoke|peer-add|peer-list|peer-show|peer-revoke|peer-reconsent|peer-block|peer-unblock|quota-set|quota-report|route-add|route-list|route-disable|failover|bundle-publish|bundle-list|bundle-show|relay-bundle|receipt-add|bundle-quarantine|bundle-unquarantine|report-add|reports|safety|sources]  local mesh keys, routes, bundles and abuse controls
+offgrid garden [add-planting|planting-list|planting-show|forecast|succession-plan|succession-apply|harvest-add|harvest-list|harvest-summary|preserve-plan|preserve-list|preserve-show|status|safety|sources]  harvest forecast and preservation safety planner
+offgrid swarm [map-create|map-list|map-show|brief|cell-mark|marker-add|unit-add|unit-list|unit-show|unit-brief|unit-revoke|unit-reconsent|task-add|task-list|task-show|plan-sequential|plan-coordinated|task-complete|task-release|status|safety|sources]  local team mapping, sequential and coordinated task planner
+offgrid overwatch [person-add|person-list|person-show|person-revoke|person-reconsent|beacon|beacon-history|check|review|drill|last-known|contact-set|contact-plan|status|drone-note|drone-command|safety|sources]  consent-based check-in, inactivity and last-known log with drone legal notes
+offgrid wifi-sensing [study-enable|study-disable|study-reconsent|study-list|study-show|calibrate|calibration-status|event-log|event-list|event-show|feedback|summary|needs-review|drift-check|report|claims-check|research-note|status|safety|sources]  Wi-Fi sensing research notebook with calibration and false-alarm honesty
+```
+
+Mesh-internet keeps local access keys only as salted PBKDF2 hashes, returns a
+new key once, needs peer consent, disables routes and quarantines bundles on
+block, and hides the Convoy channel key. Garden uses owner-entered days to
+maturity, refuses boiling water canning or electric multi-cookers for low-acid
+food, and requires tested recipes. Swarm maps a grid first, then plans one task
+at a time or coordinates consenting people with no duplicate tasks or cells; it
+controls no drone or robot and does no live tracking. Overwatch records
+consent-based beacons, inactivity windows and owner-entered last-known labels,
+sends no messages, and gives FAA drone legal notes while refusing drone
+commands in this MVP. Wi-Fi-sensing is a research notebook only: no radio or
+CSI access, owner-entered calibration, unverified events, false-alarm rate from
+owner feedback only, and strict refusal of medical or fall claims. See
+[docs/FIELD_TOOLS.md](docs/FIELD_TOOLS.md).
+
+## Round-eleven Tier 2 continuations
+
+Post-MVP local follow-ups extend the five Round-ten Tier 2 tools. They add no
+account, API key, telemetry, cloud call, upload, price, checkout, hardware
+control or deletion.
+
+```console
+offgrid mesh-internet failover [DESTINATION]
+offgrid mesh-internet receipt-add BUNDLE_ID --peer PEER --status delivered|failed
+offgrid garden succession-plan "Green beans" --start 2026-05-01 --days 60 --interval-days 14 --rounds 4
+offgrid swarm brief MAP_ID
+offgrid overwatch review [PERSON]
+offgrid overwatch drill PERSON --now 2026-07-01T12:00:00+00:00
+offgrid wifi-sensing drift-check --study STUDY_ID --tolerance 0.25
+offgrid wifi-sensing report --study STUDY_ID
+```
+
+Mesh-internet records owner-entered delivery receipts and reports active and
+inactive routes, active consented peers and stuck bundles without rerouting
+automatically. Garden plans staggered succession rounds from owner-entered
+maturity days and shows harvest-window overlaps. Swarm prints a local handoff
+brief of open and active tasks, hazard or blocked cells, needs-help cells,
+consenting units and markers. Overwatch reviews each plan for missing steps
+and late check-ins, and drills a check at a chosen time without changing state
+or sending messages. Wi-Fi-sensing compares owner-entered calibration runs
+against an owner-set tolerance and gives an unverified local report with a
+false-alarm rate from owner feedback only. See
+[docs/FIELD_TOOLS.md](docs/FIELD_TOOLS.md).
+
+## Round-twelve Tier 2 continuations
+
+A second post-MVP follow-up batch extends the same five Round-ten Tier 2 tools.
+It stays local, offline and free, with no account, API key, telemetry, cloud
+call, upload, price, checkout, hardware control or deletion. It also keeps the
+review fixes: Overwatch `review` now exits with status 1 when a late check-in
+alert exists, `failover` treats `all` and `broadcast` as no destination filter,
+Wi-Fi feedback notes refuse medical claims before storing, and the five tools
+use one shared safety-text formatter for their safety blocks.
+
+```console
+offgrid mesh-internet quota-report [PEER]
+offgrid garden succession-apply "Green beans" --start 2026-05-15 --days 60 --interval-days 14 --rounds 4
+offgrid swarm unit-brief UNIT_ID
+offgrid overwatch beacon-history PERSON
+offgrid wifi-sensing needs-review [--study STUDY_ID]
+```
+
+Mesh-internet shows per-peer bundle quota use for the current window. Garden
+saves every round of a succession plan as a planting in one write and refuses
+without changes if the record limit would be exceeded. Swarm prints one unit's
+active tasks, cell status and hazard cells on the task maps. Overwatch lists
+one person's owner-entered beacon history with check-in gaps and late gaps.
+Wi-Fi-sensing lists events that still need owner feedback for honest counts.
+See [docs/FIELD_TOOLS.md](docs/FIELD_TOOLS.md).
 
 ## Property and rig control
 

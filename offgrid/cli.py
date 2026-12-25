@@ -57,6 +57,55 @@ OffGrid - a free, offline, multi-agent coding team on your own machine.
   offgrid field-pack [build|verify|describe|list|install|update|sign|keygen|rollback]  build, sign, update, roll back or install a USB field pack
   offgrid command-backup [create|inspect|preview|restore|drill|cleanup-drills]  encrypted Command Center backup, restore, restore drill and drill cleanup
   offgrid runtime [status|check|rollback|install|download|combined]  inspect, download, check, replace, combine or roll back a private runtime
+  offgrid update [check|apply|rollback] PACK        one safe update: check, verify signature, install, and roll back on failure
+  offgrid health [check|record-tests]               one honest 0-100 health score with the top three fixes
+  offgrid digest [show|review|record]               what OffGrid did while you were gone, with a reviewable record
+  offgrid guardian [status|setup|run|override|thresholds|on|off]  freeze and water leak alerts with optional valve shutoff
+  offgrid power [add|list|log|status|service|config|autostart|manual-stop]  generator run hours, fuel trend and safe autostart
+  offgrid voice [status|enable|disable|listen|command|say]  offline voice control with a local wake word and five commands
+  offgrid convoy [create|invite|join|status|share|send|inbox|revoke|leave]  share alerts and location with paired rigs over Meshtastic
+  offgrid parts [add|list|show|search|remove|export|export-all|import|recycling]  scavenger's parts library with photos, safety flags and recycling guidance
+  offgrid repair [start|answer|show|list|close]     guided offline repair from a description or photo, with manual citations
+  offgrid translator [list|show|search|translate|categories|say|listen]  offline Spanish/English phrasebook and local speech
+  offgrid tools [add|list|show|lend|return|condition|overdue|mesh|status]  tool library ledger with due dates, condition photos and consent-based mesh
+  offgrid weather [setup|record|sample|run|forecast|alerts|history|sources|status]  local weather history, trend estimate and frost/wind/arroyo cues
+  offgrid greenhouse [setup|reading|sample|evaluate|status|autopilot|override|crop-add|crop-list|crop-done|sources]  local greenhouse vent/fan/water plan, frost alarm and crop calendar
+  offgrid medical [init|add|show|status|set-directive|share|sources]  encrypted local medical vault with owner-only QR share
+  offgrid livestock [setup|fence|trough|movement|coyote|heat|check|status|patterns|sources]  fence, trough, movement, coyote and heat alerts for animals
+  offgrid seeds [planting-add|planting-list|germination|yield-add|yield-list|lot-add|lot-list|viability|swap-add|swap-list|swap-done|summary|sources]  seed, germination, yield, viability and swap ledger
+  offgrid workshop [check|setup|camera|sources]  workshop safety spotter with why, safe setup and get-help lines
+  offgrid camp [create|add-rig|set-spot|reserve|quiet|perimeter-add|status|plan|sources]  convoy camp resource, layout, quiet-hours and perimeter planner
+  offgrid story [add|list|show|search|transcribe|backup|verify|restore|backups|status]  local oral history keeper with owner backups
+  offgrid sky [setup|stars|planets|iss|catalog|safety|sources]  offline star, planet and ISS guide
+  offgrid soil [test-add|test-list|photo-add|show|interpret|amendments|amendment-check|sources]  soil tests, photo reference and scavenged amendment safety
+  offgrid sound [enable|disable|status|record|import|list|show|search|play]  consent-based local sound library of place
+  offgrid water [add-source|list|plan|treatment|guidance|citations]  offline emergency water source notes and treatment
+  offgrid survival [assess|heat|cold|sources]  sourced heat index, wind chill and cold survival coach
+  offgrid market [item-add|item-list|item-show|price-set|quantity-set|label|labels|sale|sales|summary|rules|sources]  owner-priced market inventory, labels and sales ledger
+  offgrid interchange [add|list|show|search|fit|safety|summary|sources]  salvage vehicle parts cross-reference with safety warnings
+  offgrid quiet [enable|disable|schedule|override|clear-override|status|check|sources]  quiet hours for non-urgent OffGrid notices only
+  offgrid first-aid [list|start|next|previous|repeat|stop|status|listen|sources]  hands-free sourced first aid voice coach
+  offgrid sleep [dream-add|dream-list|dream-show|dream-search|sleep-add|sleep-list|summary|coach|habits|sources]  local dream journal and sleep coach
+  offgrid angel [setup|enable|disable|add-signal|signals|observe|checks|check|acknowledge|alerts|status|safety|sources]  consent-based baseline monitor with multi-signal check before escalation
+  offgrid land-time [enable|disable|capture|list|show|search|voice-search|cycle|status|sources]  local NPU-tagged land events with routine cycling and metadata voice search
+  offgrid telepathy [share|position|send-status|send-pin|send-town|receive|peers|pins|flush|inbox|outbox|status|sources]  mesh positions, status and pins with store-and-forward and honest last-heard times
+  offgrid blackout [share|press|resolve|post|board|receive|flush|drill-start|drill-end|drill-status|peers|status|safety|sources]  neighborhood blackout board over the same mesh kit, with drills
+  offgrid house-heal [detect|reroute|guide|step-done|swap-add|verify|show|list|status|safety|sources]  detect-reroute-guide-verify home recovery with photo-verified swaps
+  offgrid shelter [create|material-add|plan|check|verify|show|list|status|safety|sources]  scavenged emergency shelter planner with structural safety checks
+  offgrid shade [sun|shadow|design|list|show|status|safety|sources]  sun-path and passive cooling shade designer
+  offgrid graywater [source-add|source-list|source-show|use-add|use-list|use-show|status|rules|safety|sources]  safe gray water reuse planner with local rule notes
+  offgrid tracks [identify|catalog|show|photo-add|observations|safety|sources]  animal track and sign possible-match guide
+  offgrid meds [add|list|show|take|forecast|storage|status|safety|sources]  local medication schedule, supply forecast and storage warnings
+  offgrid commons [unit-add|unit-list|unit-show|temp|power-out|power-back|item-add|item-list|item-show|take|status|safety|sources]  community fridge/freezer inventory and food-safety log
+  offgrid roof [start|observe|photo-add|check|verify|show|list|status|safety|sources]  roof and leak inspection log with fall and electrical safety
+  offgrid water-witch [site-add|site-list|site-show|assess|dowsing-note|status|safety|sources]  honest groundwater clues without dowsing claims
+  offgrid explorer [setup-child|enable-child|disable-child|children|child-show|child-view|quest-add|quest-start|quest-list|quest-show|quest-tick|quest-approve|parent-note|parent-log|status|safety|sources]  parent-visible kid-safe quest log
+  offgrid town-run [home-set|stop-add|stop-list|stop-show|stop-done|plan|status|safety|sources]  local errand stop planner with a nearest-neighbor heuristic
+  offgrid mesh-internet [configure|status|key-create|key-list|key-verify|key-revoke|peer-add|peer-list|peer-show|peer-revoke|peer-reconsent|peer-block|peer-unblock|quota-set|quota-report|route-add|route-list|route-disable|failover|bundle-publish|bundle-list|bundle-show|relay-bundle|receipt-add|bundle-quarantine|bundle-unquarantine|report-add|reports|safety|sources]  local mesh keys, routes, bundles and abuse controls
+  offgrid garden [add-planting|planting-list|planting-show|forecast|succession-plan|succession-apply|harvest-add|harvest-list|harvest-summary|preserve-plan|preserve-list|preserve-show|status|safety|sources]  harvest forecast and preservation safety planner
+  offgrid swarm [map-create|map-list|map-show|brief|cell-mark|marker-add|unit-add|unit-list|unit-show|unit-brief|unit-revoke|unit-reconsent|task-add|task-list|task-show|plan-sequential|plan-coordinated|task-complete|task-release|status|safety|sources]  local team mapping, sequential and coordinated task planner
+  offgrid overwatch [person-add|person-list|person-show|person-revoke|person-reconsent|beacon|beacon-history|check|review|drill|last-known|contact-set|contact-plan|status|drone-note|drone-command|safety|sources]  consent-based check-in, inactivity and last-known log with drone legal notes
+  offgrid wifi-sensing [study-enable|study-disable|study-reconsent|study-list|study-show|calibrate|calibration-status|event-log|event-list|event-show|feedback|summary|needs-review|drift-check|report|claims-check|research-note|status|safety|sources]  Wi-Fi sensing research notebook with calibration and false-alarm honesty
   offgrid whats-new [--version V] [--limit N]               show recent changes from the local changelog
   offgrid safety-eval [--json] [--endpoint URL]     safety and hidden-instruction checks
   offgrid memory [list|search|insights|add|forget|review|reject|forgive|rejected] what it remembers
@@ -1874,6 +1923,325 @@ def build_parser() -> argparse.ArgumentParser:
     )
     improve.add_argument("--json", action="store_true", help="machine-readable output")
     add_common(improve)
+
+    # Round-two field follow-ups (items 1-9).  Each module owns its arguments
+    # and output so the features stay in separate files.
+    from . import field_convoy as _field_convoy
+    from . import field_digest as _field_digest
+    from . import field_guardian as _field_guardian
+    from . import field_health as _field_health
+    from . import field_parts as _field_parts
+    from . import field_power as _field_power
+    from . import field_repair as _field_repair
+    from . import field_voice as _field_voice
+    from . import safe_update as _safe_update
+
+    update = subparsers.add_parser(
+        "update", help="check, verify, apply or roll back a signed update pack"
+    )
+    _safe_update.add_arguments(update)
+
+    health = subparsers.add_parser(
+        "health", help="one honest 0-100 health score and the top three fixes"
+    )
+    _field_health.add_arguments(health)
+    add_common(health)
+
+    digest = subparsers.add_parser(
+        "digest", help="what OffGrid did while you were gone, with a reviewable record"
+    )
+    _field_digest.add_arguments(digest)
+    add_common(digest)
+
+    guardian = subparsers.add_parser(
+        "guardian", help="freeze and water leak alerts with optional valve shutoff"
+    )
+    _field_guardian.add_arguments(guardian)
+    add_common(guardian)
+
+    power = subparsers.add_parser(
+        "power", help="generator run hours, fuel trend, service reminders and safe autostart"
+    )
+    _field_power.add_arguments(power)
+
+    voice = subparsers.add_parser(
+        "voice", help="offline voice control with a local wake word and five commands"
+    )
+    _field_voice.add_arguments(voice)
+    add_common(voice)
+
+    convoy = subparsers.add_parser(
+        "convoy", help="share alerts and location with paired rigs over Meshtastic"
+    )
+    _field_convoy.add_arguments(convoy)
+    add_common(convoy)
+
+    parts = subparsers.add_parser(
+        "parts", help="catalog salvaged parts with photos, specs, uses, safety flags and recycling guidance"
+    )
+    _field_parts.add_arguments(parts)
+    add_common(parts)
+
+    repair = subparsers.add_parser(
+        "repair", help="guided offline repair with safety stops and saved manual citations"
+    )
+    _field_repair.add_arguments(repair)
+    add_common(repair)
+
+    # Round-five field follow-ups (items 1-10).  Each module owns its own
+    # arguments, including --workspace and --json, so add_common is not used.
+    from . import field_camp as _field_camp
+    from . import field_greenhouse as _field_greenhouse
+    from . import field_livestock as _field_livestock
+    from . import field_medical as _field_medical
+    from . import field_seed as _field_seed
+    from . import field_story as _field_story
+    from . import field_tool_ledger as _field_tool_ledger
+    from . import field_translator as _field_translator
+    from . import field_weather as _field_weather
+    from . import field_workshop as _field_workshop
+
+    translator = subparsers.add_parser(
+        "translator", help="offline Spanish/English phrasebook with local speech only"
+    )
+    _field_translator.add_arguments(translator)
+
+    tools = subparsers.add_parser(
+        "tools", help="tool library ledger with due dates, condition photos and consent-based mesh sharing"
+    )
+    _field_tool_ledger.add_arguments(tools)
+
+    weather = subparsers.add_parser(
+        "weather", help="local weather history, trend estimate and frost/wind/arroyo cues"
+    )
+    _field_weather.add_arguments(weather)
+
+    greenhouse = subparsers.add_parser(
+        "greenhouse", help="local greenhouse vent/fan/water plan, frost alarm and crop calendar"
+    )
+    _field_greenhouse.add_arguments(greenhouse)
+
+    medical = subparsers.add_parser(
+        "medical", help="encrypted local medical vault with owner-only QR share"
+    )
+    _field_medical.add_arguments(medical)
+
+    livestock = subparsers.add_parser(
+        "livestock", help="fence, trough, movement, coyote and heat alerts for animals"
+    )
+    _field_livestock.add_arguments(livestock)
+
+    seeds = subparsers.add_parser(
+        "seeds", help="seed, germination, yield, viability and swap ledger"
+    )
+    _field_seed.add_arguments(seeds)
+
+    workshop = subparsers.add_parser(
+        "workshop", help="workshop safety spotter with why, safe setup and get-help lines"
+    )
+    _field_workshop.add_arguments(workshop)
+
+    camp = subparsers.add_parser(
+        "camp", help="convoy camp resource, layout, quiet-hours and perimeter planner"
+    )
+    _field_camp.add_arguments(camp)
+
+    story = subparsers.add_parser(
+        "story", help="local oral history keeper with local transcription and owner backups"
+    )
+    _field_story.add_arguments(story)
+
+    # Round-seven field follow-ups (items 1-10).  Each module owns its own
+    # arguments, including --workspace and --json, so add_common is not used.
+    from . import field_first_aid as _field_first_aid
+    from . import field_interchange as _field_interchange
+    from . import field_market as _field_market
+    from . import field_quiet as _field_quiet
+    from . import field_sky as _field_sky
+    from . import field_sleep as _field_sleep
+    from . import field_soil as _field_soil
+    from . import field_sound as _field_sound
+    from . import field_survival as _field_survival
+    from . import field_water as _field_water
+
+    sky = subparsers.add_parser(
+        "sky", help="offline star, planet and ISS guide"
+    )
+    _field_sky.add_arguments(sky)
+
+    soil = subparsers.add_parser(
+        "soil", help="soil tests, photo reference and scavenged amendment safety"
+    )
+    _field_soil.add_arguments(soil)
+
+    sound = subparsers.add_parser(
+        "sound", help="consent-based local sound library of place"
+    )
+    _field_sound.add_arguments(sound)
+
+    water = subparsers.add_parser(
+        "water", help="offline emergency water source notes and treatment"
+    )
+    _field_water.add_arguments(water)
+
+    survival = subparsers.add_parser(
+        "survival", help="sourced heat index, wind chill and cold survival coach"
+    )
+    _field_survival.add_arguments(survival)
+
+    market = subparsers.add_parser(
+        "market", help="owner-priced market inventory, labels and sales ledger"
+    )
+    _field_market.add_arguments(market)
+
+    interchange = subparsers.add_parser(
+        "interchange", help="salvage vehicle parts cross-reference with safety warnings"
+    )
+    _field_interchange.add_arguments(interchange)
+
+    quiet = subparsers.add_parser(
+        "quiet", help="quiet hours for non-urgent OffGrid notices only"
+    )
+    _field_quiet.add_arguments(quiet)
+
+    first_aid = subparsers.add_parser(
+        "first-aid", help="hands-free sourced first aid voice coach"
+    )
+    _field_first_aid.add_arguments(first_aid)
+
+    sleep = subparsers.add_parser(
+        "sleep", help="local dream journal and sleep coach"
+    )
+    _field_sleep.add_arguments(sleep)
+
+    # Round-eight phone-hub follow-ups (items 6, 8, 4, 7, 5).  Each module
+    # owns its own --workspace and --json arguments.
+    from . import field_angel as _field_angel
+    from . import field_blackout as _field_blackout
+    from . import field_househeal as _field_househeal
+    from . import field_landtime as _field_landtime
+    from . import field_telepathy as _field_telepathy
+
+    angel = subparsers.add_parser(
+        "angel", help="consent-based baseline monitor with multi-signal check before escalation"
+    )
+    _field_angel.add_arguments(angel)
+
+    land_time = subparsers.add_parser(
+        "land-time", help="local NPU-tagged land events with routine cycling and metadata voice search"
+    )
+    _field_landtime.add_arguments(land_time)
+
+    telepathy = subparsers.add_parser(
+        "telepathy", help="mesh positions, status and pins with store-and-forward and honest last-heard times"
+    )
+    _field_telepathy.add_arguments(telepathy)
+
+    blackout = subparsers.add_parser(
+        "blackout", help="neighborhood blackout board over the same mesh kit, with drills"
+    )
+    _field_blackout.add_arguments(blackout)
+
+    house_heal = subparsers.add_parser(
+        "house-heal", help="detect-reroute-guide-verify home recovery with photo-verified swaps"
+    )
+    _field_househeal.add_arguments(house_heal)
+
+    # Round-nine follow-ups (items 1-10).  Each module owns its own
+    # --workspace and --json arguments.
+    from . import field_commons as _field_commons
+    from . import field_dowsing as _field_dowsing
+    from . import field_explorer as _field_explorer
+    from . import field_graywater as _field_graywater
+    from . import field_meds as _field_meds
+    from . import field_roof as _field_roof
+    from . import field_shade as _field_shade
+    from . import field_shelter as _field_shelter
+    from . import field_townrun as _field_townrun
+    from . import field_tracks as _field_tracks
+
+    shelter = subparsers.add_parser(
+        "shelter", help="scavenged emergency shelter planner with structural safety checks"
+    )
+    _field_shelter.add_arguments(shelter)
+
+    shade = subparsers.add_parser(
+        "shade", help="sun-path and passive cooling shade designer"
+    )
+    _field_shade.add_arguments(shade)
+
+    graywater = subparsers.add_parser(
+        "graywater", help="safe gray water reuse planner with local rule notes"
+    )
+    _field_graywater.add_arguments(graywater)
+
+    tracks = subparsers.add_parser(
+        "tracks", help="animal track and sign possible-match guide"
+    )
+    _field_tracks.add_arguments(tracks)
+
+    meds = subparsers.add_parser(
+        "meds", help="local medication schedule, supply forecast and storage warnings"
+    )
+    _field_meds.add_arguments(meds)
+
+    commons = subparsers.add_parser(
+        "commons", help="community fridge/freezer inventory and food-safety log"
+    )
+    _field_commons.add_arguments(commons)
+
+    roof = subparsers.add_parser(
+        "roof", help="roof and leak inspection log with fall and electrical safety"
+    )
+    _field_roof.add_arguments(roof)
+
+    water_witch = subparsers.add_parser(
+        "water-witch", help="honest groundwater clues without dowsing claims"
+    )
+    _field_dowsing.add_arguments(water_witch)
+
+    explorer = subparsers.add_parser(
+        "explorer", help="parent-visible kid-safe quest log"
+    )
+    _field_explorer.add_arguments(explorer)
+
+    town_run = subparsers.add_parser(
+        "town-run", help="local errand stop planner with a nearest-neighbor heuristic"
+    )
+    _field_townrun.add_arguments(town_run)
+
+    # Round-ten Tier 2 phone-hub follow-ups.  Each module owns its own
+    # --workspace and --json arguments.
+    from . import field_garden as _field_garden
+    from . import field_meshnet as _field_meshnet
+    from . import field_overwatch as _field_overwatch
+    from . import field_swarm as _field_swarm
+    from . import field_wifisense as _field_wifisense
+
+    mesh_internet = subparsers.add_parser(
+        "mesh-internet", help="local mesh keys, routes, bundles and abuse controls"
+    )
+    _field_meshnet.add_arguments(mesh_internet)
+
+    garden = subparsers.add_parser(
+        "garden", help="harvest forecast and preservation safety planner"
+    )
+    _field_garden.add_arguments(garden)
+
+    swarm = subparsers.add_parser(
+        "swarm", help="local team mapping, sequential and coordinated task planner"
+    )
+    _field_swarm.add_arguments(swarm)
+
+    overwatch = subparsers.add_parser(
+        "overwatch", help="consent-based check-in, inactivity and last-known log with drone legal notes"
+    )
+    _field_overwatch.add_arguments(overwatch)
+
+    wifi_sensing = subparsers.add_parser(
+        "wifi-sensing", help="Wi-Fi sensing research notebook with calibration and false-alarm honesty"
+    )
+    _field_wifisense.add_arguments(wifi_sensing)
 
     return parser
 
@@ -8682,6 +9050,300 @@ def cmd_safety_eval(args: argparse.Namespace) -> int:
     return safety_suite.main(argv)
 
 
+def cmd_update(args: argparse.Namespace) -> int:
+    from . import safe_update
+
+    return safe_update.handle_cli(args)
+
+
+def cmd_health(args: argparse.Namespace) -> int:
+    from . import field_health
+
+    return field_health.handle_cli(args)
+
+
+def cmd_digest(args: argparse.Namespace) -> int:
+    from . import field_digest
+
+    return field_digest.handle_cli(args)
+
+
+def cmd_guardian(args: argparse.Namespace) -> int:
+    from . import field_guardian
+
+    return field_guardian.handle_cli(args)
+
+
+def cmd_power(args: argparse.Namespace) -> int:
+    from . import field_power
+
+    return field_power.handle_cli(args)
+
+
+def cmd_voice(args: argparse.Namespace) -> int:
+    from . import field_voice
+
+    return field_voice.handle_cli(args)
+
+
+def cmd_convoy(args: argparse.Namespace) -> int:
+    from . import field_convoy
+
+    return field_convoy.handle_cli(args)
+
+
+def cmd_parts(args: argparse.Namespace) -> int:
+    from . import field_parts
+
+    return field_parts.handle_cli(args)
+
+
+def cmd_repair(args: argparse.Namespace) -> int:
+    from . import field_repair
+
+    return field_repair.handle_cli(args)
+
+
+def cmd_translator(args: argparse.Namespace) -> int:
+    from . import field_translator
+
+    return field_translator.handle_cli(args)
+
+
+def cmd_tools(args: argparse.Namespace) -> int:
+    from . import field_tool_ledger
+
+    return field_tool_ledger.handle_cli(args)
+
+
+def cmd_weather(args: argparse.Namespace) -> int:
+    from . import field_weather
+
+    return field_weather.handle_cli(args)
+
+
+def cmd_greenhouse(args: argparse.Namespace) -> int:
+    from . import field_greenhouse
+
+    return field_greenhouse.handle_cli(args)
+
+
+def cmd_medical(args: argparse.Namespace) -> int:
+    from . import field_medical
+
+    return field_medical.handle_cli(args)
+
+
+def cmd_livestock(args: argparse.Namespace) -> int:
+    from . import field_livestock
+
+    return field_livestock.handle_cli(args)
+
+
+def cmd_seeds(args: argparse.Namespace) -> int:
+    from . import field_seed
+
+    return field_seed.handle_cli(args)
+
+
+def cmd_workshop(args: argparse.Namespace) -> int:
+    from . import field_workshop
+
+    return field_workshop.handle_cli(args)
+
+
+def cmd_camp(args: argparse.Namespace) -> int:
+    from . import field_camp
+
+    return field_camp.handle_cli(args)
+
+
+def cmd_story(args: argparse.Namespace) -> int:
+    from . import field_story
+
+    return field_story.handle_cli(args)
+
+
+def cmd_sky(args: argparse.Namespace) -> int:
+    from . import field_sky
+
+    return field_sky.handle_cli(args)
+
+
+def cmd_soil(args: argparse.Namespace) -> int:
+    from . import field_soil
+
+    return field_soil.handle_cli(args)
+
+
+def cmd_sound(args: argparse.Namespace) -> int:
+    from . import field_sound
+
+    return field_sound.handle_cli(args)
+
+
+def cmd_water(args: argparse.Namespace) -> int:
+    from . import field_water
+
+    return field_water.handle_cli(args)
+
+
+def cmd_survival(args: argparse.Namespace) -> int:
+    from . import field_survival
+
+    return field_survival.handle_cli(args)
+
+
+def cmd_market(args: argparse.Namespace) -> int:
+    from . import field_market
+
+    return field_market.handle_cli(args)
+
+
+def cmd_interchange(args: argparse.Namespace) -> int:
+    from . import field_interchange
+
+    return field_interchange.handle_cli(args)
+
+
+def cmd_quiet(args: argparse.Namespace) -> int:
+    from . import field_quiet
+
+    return field_quiet.handle_cli(args)
+
+
+def cmd_first_aid(args: argparse.Namespace) -> int:
+    from . import field_first_aid
+
+    return field_first_aid.handle_cli(args)
+
+
+def cmd_sleep(args: argparse.Namespace) -> int:
+    from . import field_sleep
+
+    return field_sleep.handle_cli(args)
+
+
+def cmd_angel(args: argparse.Namespace) -> int:
+    from . import field_angel
+
+    return field_angel.handle_cli(args)
+
+
+def cmd_land_time(args: argparse.Namespace) -> int:
+    from . import field_landtime
+
+    return field_landtime.handle_cli(args)
+
+
+def cmd_telepathy(args: argparse.Namespace) -> int:
+    from . import field_telepathy
+
+    return field_telepathy.handle_cli(args)
+
+
+def cmd_blackout(args: argparse.Namespace) -> int:
+    from . import field_blackout
+
+    return field_blackout.handle_cli(args)
+
+
+def cmd_house_heal(args: argparse.Namespace) -> int:
+    from . import field_househeal
+
+    return field_househeal.handle_cli(args)
+
+
+def cmd_shelter(args: argparse.Namespace) -> int:
+    from . import field_shelter
+
+    return field_shelter.handle_cli(args)
+
+
+def cmd_shade(args: argparse.Namespace) -> int:
+    from . import field_shade
+
+    return field_shade.handle_cli(args)
+
+
+def cmd_graywater(args: argparse.Namespace) -> int:
+    from . import field_graywater
+
+    return field_graywater.handle_cli(args)
+
+
+def cmd_tracks(args: argparse.Namespace) -> int:
+    from . import field_tracks
+
+    return field_tracks.handle_cli(args)
+
+
+def cmd_meds(args: argparse.Namespace) -> int:
+    from . import field_meds
+
+    return field_meds.handle_cli(args)
+
+
+def cmd_commons(args: argparse.Namespace) -> int:
+    from . import field_commons
+
+    return field_commons.handle_cli(args)
+
+
+def cmd_roof(args: argparse.Namespace) -> int:
+    from . import field_roof
+
+    return field_roof.handle_cli(args)
+
+
+def cmd_water_witch(args: argparse.Namespace) -> int:
+    from . import field_dowsing
+
+    return field_dowsing.handle_cli(args)
+
+
+def cmd_explorer(args: argparse.Namespace) -> int:
+    from . import field_explorer
+
+    return field_explorer.handle_cli(args)
+
+
+def cmd_town_run(args: argparse.Namespace) -> int:
+    from . import field_townrun
+
+    return field_townrun.handle_cli(args)
+
+
+def cmd_mesh_internet(args: argparse.Namespace) -> int:
+    from . import field_meshnet
+
+    return field_meshnet.handle_cli(args)
+
+
+def cmd_garden(args: argparse.Namespace) -> int:
+    from . import field_garden
+
+    return field_garden.handle_cli(args)
+
+
+def cmd_swarm(args: argparse.Namespace) -> int:
+    from . import field_swarm
+
+    return field_swarm.handle_cli(args)
+
+
+def cmd_overwatch(args: argparse.Namespace) -> int:
+    from . import field_overwatch
+
+    return field_overwatch.handle_cli(args)
+
+
+def cmd_wifi_sensing(args: argparse.Namespace) -> int:
+    from . import field_wifisense
+
+    return field_wifisense.handle_cli(args)
+
+
 COMMANDS = {
     "run": cmd_run,
     "chat": cmd_chat,
@@ -8704,6 +9366,55 @@ COMMANDS = {
     "field-pack": cmd_field_pack,
     "command-backup": cmd_command_backup,
     "runtime": cmd_runtime,
+    "update": cmd_update,
+    "health": cmd_health,
+    "digest": cmd_digest,
+    "guardian": cmd_guardian,
+    "power": cmd_power,
+    "voice": cmd_voice,
+    "convoy": cmd_convoy,
+    "parts": cmd_parts,
+    "repair": cmd_repair,
+    "translator": cmd_translator,
+    "tools": cmd_tools,
+    "weather": cmd_weather,
+    "greenhouse": cmd_greenhouse,
+    "medical": cmd_medical,
+    "livestock": cmd_livestock,
+    "seeds": cmd_seeds,
+    "workshop": cmd_workshop,
+    "camp": cmd_camp,
+    "story": cmd_story,
+    "sky": cmd_sky,
+    "soil": cmd_soil,
+    "sound": cmd_sound,
+    "water": cmd_water,
+    "survival": cmd_survival,
+    "market": cmd_market,
+    "interchange": cmd_interchange,
+    "quiet": cmd_quiet,
+    "first-aid": cmd_first_aid,
+    "sleep": cmd_sleep,
+    "angel": cmd_angel,
+    "land-time": cmd_land_time,
+    "telepathy": cmd_telepathy,
+    "blackout": cmd_blackout,
+    "house-heal": cmd_house_heal,
+    "shelter": cmd_shelter,
+    "shade": cmd_shade,
+    "graywater": cmd_graywater,
+    "tracks": cmd_tracks,
+    "meds": cmd_meds,
+    "commons": cmd_commons,
+    "roof": cmd_roof,
+    "water-witch": cmd_water_witch,
+    "explorer": cmd_explorer,
+    "town-run": cmd_town_run,
+    "mesh-internet": cmd_mesh_internet,
+    "garden": cmd_garden,
+    "swarm": cmd_swarm,
+    "overwatch": cmd_overwatch,
+    "wifi-sensing": cmd_wifi_sensing,
     "whats-new": cmd_whats_new,
     "safety-eval": cmd_safety_eval,
     "config": cmd_config,
