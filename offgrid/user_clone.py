@@ -36,12 +36,27 @@ def _people(state: Dict[str, Any]) -> Dict[str, Any]:
     return people
 
 
+def _same_display_name(left: Any, right: Any) -> bool:
+    return " ".join(str(left or "").split()).casefold() == " ".join(str(right or "").split()).casefold()
+
+
+def _validate_existing_profile(profile: Any, name: str) -> Dict[str, Any]:
+    if not isinstance(profile, dict):
+        raise CloneError("the saved clone entry is invalid. Saved data was not changed.")
+    stored_name = profile.get("name")
+    if not isinstance(stored_name, str) or not _same_display_name(stored_name, name):
+        raise CloneError(
+            f"the name {name!r} matches the saved clone ID for a different display name ({stored_name!r}). Use the saved name or choose a different name. Saved data was not changed."
+        )
+    return profile
+
+
 def _profile(state: Dict[str, Any], person: str) -> Dict[str, Any]:
     key = common.slug(person, "person")
-    profile = _people(state).get(key)
-    if not profile:
-        raise CloneError(f"no clone is set up for {person!r}. Run: offgrid user-clone configure \\\"NAME\\\" --consent --owner \\\"YOU\\\"")
-    return profile
+    people = _people(state)
+    if key not in people:
+        raise CloneError(f"no clone is set up for {person!r}. Run: offgrid user-clone configure \"NAME\" --consent --owner \"YOU\"")
+    return _validate_existing_profile(people[key], person)
 
 
 def _require_consent(profile: Dict[str, Any]) -> None:
@@ -75,11 +90,14 @@ def configure(workspace: Any, person: str, *, consent: bool = False, owner: str 
     state = _state(workspace)
     key = common.slug(name, "person name")
     people = _people(state)
-    profile = people.get(key) or {
-        "name": name,
-        "recordings": [],
-        "queries": [],
-    }
+    if key in people:
+        profile = _validate_existing_profile(people[key], name)
+    else:
+        profile = {
+            "name": name,
+            "recordings": [],
+            "queries": [],
+        }
     profile["name"] = name
     profile["owner"] = owner_name or profile.get("owner", "")
     profile["consent"] = True
@@ -94,7 +112,7 @@ def configure(workspace: Any, person: str, *, consent: bool = False, owner: str 
         "notes": [
             "This is not the real person. OffGrid does not use a model, network, or cloud service to answer.",
             "Any person can be set up. Each person's recordings are separate and never used for another person.",
-            "Revoke with: offgrid user-clone revoke \\\"NAME\\\". Revoking keeps the saved recordings.",
+            "Revoke with: offgrid user-clone revoke \"NAME\". Revoking keeps the saved recordings.",
         ],
         "safety": [safety_cards.get_card("user_clone")],
     }
@@ -243,17 +261,44 @@ def recordings(workspace: Any, person: str) -> Dict[str, Any]:
     }
 
 
+def _valid_summary(profile: Any) -> Optional[Dict[str, Any]]:
+    if not isinstance(profile, dict):
+        return None
+    name = profile.get("name")
+    if not isinstance(name, str) or not name.strip():
+        return None
+    for field in ("recordings", "queries"):
+        value = profile.get(field)
+        if value is not None and not isinstance(value, list):
+            return None
+    return _summary(profile)
+
+
 def status(workspace: Any) -> Dict[str, Any]:
     state = _state(workspace)
     people = _people(state)
-    profiles = [_summary(profile) for profile in people.values()]
+    profiles: List[Dict[str, Any]] = []
+    invalid_count = 0
+    for profile in people.values():
+        summary = _valid_summary(profile)
+        if summary is None:
+            invalid_count += 1
+        else:
+            profiles.append(summary)
+    if not profiles and invalid_count:
+        message = f"No valid user clones are set up; {invalid_count} saved clone entr{'y is' if invalid_count == 1 else 'ies are'} invalid and skipped. Saved data was not changed."
+    elif not profiles:
+        message = "No user clones are set up."
+    else:
+        message = f"{len(profiles)} local user clone(s) saved. All answers are labeled AI clones and cite the person's own recordings."
+        if invalid_count:
+            message += f" {invalid_count} saved clone entr{'y was' if invalid_count == 1 else 'ies were'} invalid and skipped. Saved data was not changed."
     return {
         "configured": bool(profiles),
         "count": len(profiles),
+        "invalid_count": invalid_count,
         "people": sorted(profiles, key=lambda row: row["person"].lower()),
-        "message": "No user clones are set up."
-        if not profiles
-        else f"{len(profiles)} local user clone(s) saved. All answers are labeled AI clones and cite the person's own recordings.",
+        "message": message,
         "note": "No model, network, account, or cloud service is used. Consent is required and can be revoked at any time. Nothing is deleted on revoke.",
         "safety": [safety_cards.get_card("user_clone")],
     }

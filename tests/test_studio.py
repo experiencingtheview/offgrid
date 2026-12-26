@@ -6,6 +6,7 @@ import json
 import os
 import tempfile
 import threading
+import time
 import types
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -1053,6 +1054,12 @@ class StudioChatFleetTests(unittest.TestCase):
         fleet.add("asleep", "http://127.0.0.1:9")
 
         status = self.runner.fleet_status()
+        for _ in range(10):
+            peers = {peer["name"]: peer for peer in status["peers"]}
+            if peers.get("desk", {}).get("awake"):
+                break
+            time.sleep(0.2)
+            status = self.runner.fleet_status()
 
         self.assertTrue(status["enabled"])
         peers = {peer["name"]: peer for peer in status["peers"]}

@@ -286,12 +286,20 @@ def status(workspace: Any) -> Dict[str, Any]:
         row = _summary(pack)
         row["created_at"] = pack.get("created_at")
         rows.append(row)
+    if rows:
+        message = (
+            f"{len(rows)} camp pack{'s' if len(rows) != 1 else ''} saved. Active pack: {active['id']} ({active.get('status', 'UNKNOWN')})."
+            if active
+            else f"{len(rows)} camp pack{'s' if len(rows) != 1 else ''} saved; no active pack."
+        )
+    else:
+        message = "No camp pack yet. Run: offgrid camp-pack plan \"Trip\" --people 2 --days 3 --mode tent"
     return {
         "configured": bool(rows),
         "active": active["id"] if active else None,
         "count": len(rows),
         "packs": rows,
-        "message": "No camp pack yet. Run: offgrid camp-pack plan \\\"Trip\\\" --people 2 --days 3 --mode tent",
+        "message": message,
         "note": "Local checklist and sequence only. Nothing is deleted. OffGrid does not pack items or control hardware.",
         "safety": [safety_cards.get_card("propane"), safety_cards.get_card("carbon_monoxide")],
     }

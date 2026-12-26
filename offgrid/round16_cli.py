@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from . import (
     family_plan,
@@ -47,6 +47,18 @@ def _as_of(args: Any) -> Optional[datetime]:
     if not value:
         return None
     return round16_common.parse_datetime(value, "as of")
+
+
+def _two_values(first: Any, second: Any, positional: List[str]) -> Tuple[str, str]:
+    """Fill two ordered fields from flags first, then leftover positionals."""
+    queue = list(positional)
+    values: List[str] = []
+    for supplied in (first, second):
+        text = str(supplied or "").strip()
+        if not text and queue:
+            text = str(queue.pop(0))
+        values.append(text)
+    return values[0], values[1]
 
 
 def add_parsers(subparsers: Any, add_common: Any) -> None:
@@ -143,14 +155,12 @@ def cmd_shutoff_map(args: Any) -> int:
         action = args.action
         positional = list(args.args or [])
         if action == "record":
-            system = args.system or (positional[0] if positional else "")
-            location = args.location or (positional[1] if len(positional) > 1 else "")
+            system, location = _two_values(args.system, args.location, positional)
             result = shutoff_map.record(root, system, location, notes=args.notes, not_applicable=bool(args.not_applicable))
             _print(args, result, [result["message"]])
             return 0
         if action == "label":
-            name = args.name or (positional[0] if positional else "")
-            location = args.location or (positional[1] if len(positional) > 1 else "")
+            name, location = _two_values(args.name, args.location, positional)
             result = shutoff_map.add_label(root, name, location, system=args.system or "electric", notes=args.notes)
             _print(args, result, [result["message"]])
             return 0
@@ -179,14 +189,12 @@ def cmd_family_plan(args: Any) -> int:
             _print(args, result, [result["message"]])
             return 0
         if action == "member":
-            name = args.name or (positional[0] if positional else "")
-            contact = args.contact or (positional[1] if len(positional) > 1 else "")
+            name, contact = _two_values(args.name, args.contact, positional)
             result = family_plan.add_member(root, name, contact, role=args.role)
             _print(args, result, [result["message"]])
             return 0
         if action == "contact":
-            name = args.name or (positional[0] if positional else "")
-            contact = args.contact or (positional[1] if len(positional) > 1 else "")
+            name, contact = _two_values(args.name, args.contact, positional)
             result = family_plan.set_out_of_area(root, name, contact)
             _print(args, result, [result["message"]])
             return 0
@@ -262,8 +270,7 @@ def cmd_wood_heat(args: Any) -> int:
             _print(args, result, [result["message"]])
             return 0
         if action == "sweep":
-            on = args.date or (positional[0] if positional else "")
-            by = args.by or (positional[1] if len(positional) > 1 else "")
+            on, by = _two_values(args.date, args.by, positional)
             result = wood_heat.sweep(root, on, by, notes=args.notes)
             _print(args, result, [result["message"]])
             return 0

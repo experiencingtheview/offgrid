@@ -79,7 +79,7 @@ OffGrid - a free, offline, multi-agent coding team on your own machine.
   offgrid solar-cooking --food ... --cooker ... --sun-hours ...  solar cooking plan with food-safety minimums
   offgrid mesh-health-map ...                          opt-in blurred mesh grid counts, never exact coordinates
   offgrid seed-stories list|add|show|story|note|card|export  heritage seed provenance, stories, and cards
-  offgrid workshop-planner list|create|add-material|add-step|plan  salvage-first project materials and steps
+  offgrid workshop-planner list|create|add-material|add-step|have|need|done|reopen|plan  salvage-first project materials and steps
   offgrid radio-station-kit status|plan|licence|law-check  community radio licence plan and current-law checks
   offgrid water-rules topics|explain|plan|record-check|status  water rules explainer and checking current law
   offgrid machine-first-aid symptoms|triage|labels|label|check|retire  machine triage and temporary-repair risk labels

@@ -30,7 +30,7 @@ def _equipment(state: Dict[str, Any], name: str) -> Dict[str, Any]:
     key = common.slug(name, "equipment name")
     item = (state.get("equipment") or {}).get(key)
     if not item:
-        raise PredictError(f"no equipment named {name!r}. Add it first: offgrid predict-breakdown add-equipment \\\"NAME\\\" --installed-on YYYY-MM-DD")
+        raise PredictError(f"no equipment named {name!r}. Add it first: offgrid predict-breakdown add-equipment \"NAME\" --installed-on YYYY-MM-DD")
     return item
 
 
@@ -275,11 +275,17 @@ def status(workspace: Any) -> Dict[str, Any]:
                 "last_score": latest["score"] if latest else None,
             }
         )
+    count = len(rows)
+    message = (
+        "No equipment saved yet. Run: offgrid predict-breakdown add-equipment \"Generator\" --kind generator --installed-on 2024-01-01"
+        if not rows
+        else f"{count} equipment item{'s' if count != 1 else ''} saved. Run predict on an item to update its risk estimate."
+    )
     return {
         "configured": bool(rows),
-        "count": len(rows),
+        "count": count,
         "equipment": rows,
-        "message": "No equipment saved yet. Run: offgrid predict-breakdown add-equipment \\\"Generator\\\" --kind generator --installed-on 2024-01-01",
+        "message": message,
         "note": "Local records only. OffGrid does not read sensors, control equipment, or certify a failure date.",
         "safety": [safety_cards.get_card("machinery"), safety_cards.get_card("electrical")],
     }

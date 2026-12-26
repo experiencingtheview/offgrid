@@ -139,10 +139,20 @@ def state_path(workspace: Any, filename: str) -> Path:
 def load_state(workspace: Any, filename: str, default: Callable[[], Dict[str, Any]]) -> Dict[str, Any]:
     path = state_path(workspace, filename)
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (FileNotFoundError, OSError, ValueError):
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
         return default()
-    return data if isinstance(data, dict) else default()
+    except UnicodeDecodeError:
+        raise WowError(f"local state {filename} is not valid UTF-8. The file was left unchanged.") from None
+    except OSError as exc:
+        raise WowError(f"could not read local state {filename}: {exc.strerror or exc}. The file was left unchanged.") from None
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        raise WowError(f"local state {filename} is not valid JSON. The file was left unchanged.") from None
+    if not isinstance(data, dict):
+        raise WowError(f"local state {filename} must be a JSON object. The file was left unchanged.")
+    return data
 
 
 def save_state(workspace: Any, filename: str, data: Mapping[str, Any]) -> Path:

@@ -76,23 +76,36 @@ class DecadeArchiveTests(unittest.TestCase):
             with self.assertRaises(da.ArchiveError):
                 da.verify(ws, "archive-99")
 
-    def test_symlinks_skipped_and_empty_or_missing_folders_rejected(self):
+    def test_empty_or_missing_folders_rejected(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             ws = root / "ws"
             ws.mkdir()
             src = self._source(root)
-            link = src / "link.txt"
-            os.symlink(src / "a.txt", link)
-            result = da.baseline(ws, src)
-            self.assertEqual(result["archive"]["skipped_symlinks"], 1)
-            self.assertEqual(result["archive"]["file_count"], 2)
             empty = root / "empty"
             empty.mkdir()
             with self.assertRaises(da.ArchiveError):
                 da.baseline(ws, empty)
             with self.assertRaises(da.ArchiveError):
                 da.baseline(ws, root / "missing")
+            with self.assertRaises(da.ArchiveError):
+                da.baseline(ws, ws)
+            self.assertTrue(src.is_dir())
+
+    def test_symlinks_skipped_and_rejected_as_folders(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            ws = root / "ws"
+            ws.mkdir()
+            src = self._source(root)
+            link = src / "link.txt"
+            try:
+                os.symlink(src / "a.txt", link)
+            except (OSError, NotImplementedError) as exc:
+                self.skipTest(f"symlinks unavailable: {exc}")
+            result = da.baseline(ws, src)
+            self.assertEqual(result["archive"]["skipped_symlinks"], 1)
+            self.assertEqual(result["archive"]["file_count"], 2)
             with self.assertRaises(da.ArchiveError):
                 da.scan_folder(link)
 

@@ -7,6 +7,7 @@ qualified chimney professional.
 
 from __future__ import annotations
 
+import math
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
@@ -54,6 +55,18 @@ def _empty() -> Dict[str, Any]:
 
 def _state(workspace: Any) -> Dict[str, Any]:
     return common.load_state(workspace, FILENAME, _empty)
+
+
+def _stored_moisture(value: Any) -> Optional[float]:
+    if isinstance(value, bool):
+        return None
+    try:
+        pct = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(pct) or pct <= 0.0 or pct > 100.0:
+        return None
+    return pct
 
 
 def setup(
@@ -187,15 +200,13 @@ def status(workspace: Any, *, now: Optional[datetime] = None) -> Dict[str, Any]:
     if moisture is None:
         cautions.append("Test wood moisture with a meter; burn only dry wood at or below 20% moisture.")
     else:
-        try:
-            pct = float(moisture)
-        except (TypeError, ValueError):
+        pct = _stored_moisture(moisture)
+        if pct is None:
             stop.append("The recorded wood moisture is not valid. Test the wood again.")
-        else:
-            if pct > 20.0:
-                stop.append(f"Wood moisture is {pct:.1f}%, above 20%. Do not burn wet wood; dry it longer to reduce creosote.")
-            elif pct >= 18.0:
-                cautions.append(f"Wood moisture is {pct:.1f}%, close to the 20% limit. Confirm with a fresh test and dry longer if unsure.")
+        elif pct > 20.0:
+            stop.append(f"Wood moisture is {pct:.1f}%, above 20%. Do not burn wet wood; dry it longer to reduce creosote.")
+        elif pct >= 18.0:
+            cautions.append(f"Wood moisture is {pct:.1f}%, close to the 20% limit. Confirm with a fresh test and dry longer if unsure.")
     if months is None:
         cautions.append("Record how long the wood has seasoned; aim for at least 6 months.")
     else:
@@ -242,10 +253,8 @@ def format_status(report: Dict[str, Any]) -> List[str]:
         lines.append("  Last sweep: not recorded")
     wood = report.get("wood") or {}
     if wood.get("moisture_pct") is not None:
-        try:
-            moisture_text = f"{float(wood['moisture_pct']):.1f}%"
-        except (TypeError, ValueError):
-            moisture_text = "invalid recorded value"
+        pct = _stored_moisture(wood.get("moisture_pct"))
+        moisture_text = "invalid recorded value" if pct is None else f"{pct:.1f}%"
         lines.append(f"  Wood moisture: {moisture_text}  |  Seasoned: {wood.get('seasoned_months') if wood.get('seasoned_months') is not None else 'not recorded'} month(s)")
     else:
         lines.append("  Wood moisture: not tested")

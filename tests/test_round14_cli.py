@@ -12,6 +12,12 @@ from offgrid import evac_drills as ed
 
 
 class Round14CliTests(unittest.TestCase):
+    def test_help_lists_all_workshop_planner_actions(self):
+        self.assertIn(
+            "offgrid workshop-planner list|create|add-material|add-step|have|need|done|reopen|plan",
+            cli.HELP,
+        )
+
     def run_cli(self, *argv):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):

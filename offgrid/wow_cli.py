@@ -187,7 +187,7 @@ def cmd_user_clone(args: Any) -> int:
             for row in report["recordings"]:
                 lines.append(f"  [{row['id']}] {row['title']} ({row['recorded_on']}), {row['characters']} characters")
             if not report["recordings"]:
-                lines.append("  None yet. Run: offgrid user-clone add-recording \\\"NAME\\\" \\\"Title\\\" --text \\\"...\\\"")
+                lines.append("  None yet. Run: offgrid user-clone add-recording \"NAME\" \"Title\" --text \"...\"")
             lines.append(report["note"])
             _print(args, report, lines)
             return 0

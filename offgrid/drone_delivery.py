@@ -11,6 +11,7 @@ rules. This is not legal advice or a flight clearance.
 
 from __future__ import annotations
 
+import math
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
@@ -20,6 +21,8 @@ FILENAME = "drone_delivery.json"
 LAW_MAX_AGE_DAYS = 180
 MAX_DISTANCE_M = 5000.0
 MAX_PAYLOAD_KG = 5.0
+INVALID_ROUTE_MESSAGE = "the saved drone delivery route is incomplete or invalid. Run configure again. Saved data was not changed."
+INVALID_LAW_CHECK_REASON = "Saved drone delivery rules check is incomplete or invalid. Run law-check again. Saved data was not changed."
 
 
 DroneDeliveryError = common.WowError
@@ -106,8 +109,16 @@ def law_check(
     if day > today:
         raise DroneDeliveryError("checked on date cannot be in the future")
     state = _state(workspace)
+    existing_check = state.get("law_check")
+    law_number = 1
+    if isinstance(existing_check, dict):
+        raw_id = str(existing_check.get("id") or "law-0")
+        try:
+            law_number = int(raw_id.split("-")[-1]) + 1
+        except (TypeError, ValueError):
+            law_number = 1
     check = {
-        "id": "law-1" if not state.get("law_check") else f"law-{int(str((state.get('law_check') or {}).get('id', 'law-0')).split('-')[-1]) + 1}",
+        "id": f"law-{law_number}",
         "source_url": url,
         "checked_on": day.isoformat(),
         "confirmed": True,
@@ -126,12 +137,29 @@ def law_check(
     }
 
 
+def _saved_law_check(state: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    check = state.get("law_check")
+    if not isinstance(check, dict):
+        return None
+    checked_on = check.get("checked_on")
+    if not isinstance(checked_on, str):
+        return None
+    try:
+        common.parse_date(checked_on, "checked on")
+    except common.WowError:
+        return None
+    return check
+
+
 def law_status(workspace: Any, *, now: Optional[datetime] = None) -> Dict[str, Any]:
     state = _state(workspace)
-    check = state.get("law_check")
+    raw_check = state.get("law_check")
+    check = _saved_law_check(state)
     today = common.today(now)
-    if not check:
+    if not raw_check:
         return {"current": False, "reason": "No drone rules check is saved yet. Run: offgrid drone-delivery law-check --source-url https://... --checked-on YYYY-MM-DD --confirmed", "check": None}
+    if check is None:
+        return {"current": False, "reason": INVALID_LAW_CHECK_REASON, "check": None}
     checked = common.parse_date(check["checked_on"], "checked on")
     age = (today - checked).days
     current = 0 <= age <= LAW_MAX_AGE_DAYS
@@ -143,9 +171,50 @@ def law_status(workspace: Any, *, now: Optional[datetime] = None) -> Dict[str, A
     return {"current": current, "reason": reason, "check": check, "age_days": age, "max_age_days": LAW_MAX_AGE_DAYS}
 
 
+def _saved_site(state: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    site = state.get("site")
+    if not isinstance(site, dict):
+        return None
+    for key in ("home_pad", "dest_pad", "aircraft"):
+        if not isinstance(site.get(key), str) or not site[key].strip():
+            return None
+    for key in ("distance_m", "max_payload_kg", "max_wind_mph"):
+        value = site.get(key)
+        if isinstance(value, bool):
+            return None
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(number):
+            return None
+    for key in (
+        "vlos",
+        "over_people",
+        "controlled_airspace",
+        "airspace_authorized",
+        "night",
+        "anti_collision_lights",
+    ):
+        if not isinstance(site.get(key), bool):
+            return None
+    return site
+
+
 def _stage_one_passed(state: Dict[str, Any]) -> bool:
-    flights = state.get("flights") or []
-    stage_one = [row for row in flights if int(row.get("stage", 0)) == 1]
+    flights = state.get("flights")
+    if not isinstance(flights, list):
+        return False
+    stage_one: List[Dict[str, Any]] = []
+    for row in flights:
+        if not isinstance(row, dict):
+            continue
+        try:
+            stage_number = int(row.get("stage", 0))
+        except (TypeError, ValueError):
+            continue
+        if stage_number == 1:
+            stage_one.append(row)
     return bool(stage_one and stage_one[-1].get("passed"))
 
 
@@ -157,8 +226,10 @@ def plan(
     now: Optional[datetime] = None,
 ) -> Dict[str, Any]:
     state = _state(workspace)
-    site = state.get("site")
-    if not site:
+    site = _saved_site(state)
+    if site is None:
+        if state.get("site"):
+            raise DroneDeliveryError(INVALID_ROUTE_MESSAGE)
         raise DroneDeliveryError("configure the pads first: offgrid drone-delivery configure --home-pad \"Cabin\" --dest-pad \"Dock\" --distance-m 800 --aircraft \"MODEL\"")
     payload = common.as_number(payload_kg, "payload kg", low=0.0, high=MAX_PAYLOAD_KG)
     wind = common.as_number(wind_mph, "wind mph", low=0.0, high=100.0)
@@ -268,7 +339,9 @@ def record_flight(
     now: Optional[datetime] = None,
 ) -> Dict[str, Any]:
     state = _state(workspace)
-    if not state.get("site"):
+    if _saved_site(state) is None:
+        if state.get("site"):
+            raise DroneDeliveryError(INVALID_ROUTE_MESSAGE)
         raise DroneDeliveryError("configure the pads first before recording a flight.")
     try:
         stage_number = int(stage)
@@ -305,17 +378,34 @@ def record_flight(
 
 def status(workspace: Any, *, now: Optional[datetime] = None) -> Dict[str, Any]:
     state = _state(workspace)
-    site = state.get("site")
+    raw_site = state.get("site")
+    site = _saved_site(state)
     law = law_status(workspace, now=now)
-    flights = state.get("flights") or []
+    flights = state.get("flights")
+    flights = flights if isinstance(flights, list) else []
+    plans = state.get("plans")
+    plans = plans if isinstance(plans, list) else []
+    stage_one_ok = _stage_one_passed(state)
+    plan_count = len(plans)
+    if site is not None:
+        message = (
+            f"Drone delivery route saved: {site['home_pad']} to {site['dest_pad']} ({site['distance_m']} m). "
+            f"Rules check {'is current' if law['current'] else 'is not current'}; "
+            f"stage one {'passed' if stage_one_ok else 'not passed'}; "
+            f"{len(flights)} flight(s) and {plan_count} plan(s) saved."
+        )
+    elif raw_site:
+        message = INVALID_ROUTE_MESSAGE[0].upper() + INVALID_ROUTE_MESSAGE[1:]
+    else:
+        message = "No drone delivery route is configured yet. Run: offgrid drone-delivery configure --home-pad \"Cabin\" --dest-pad \"Dock\" --distance-m 800 --aircraft \"MODEL\""
     return {
-        "configured": bool(site),
+        "configured": site is not None,
         "site": site,
         "law": law,
-        "stage_one_passed": _stage_one_passed(state),
+        "stage_one_passed": stage_one_ok,
         "flight_count": len(flights),
-        "plan_count": len(state.get("plans") or []),
-        "message": "No drone delivery route is configured yet. Run: offgrid drone-delivery configure --home-pad \"Cabin\" --dest-pad \"Dock\" --distance-m 800 --aircraft \"MODEL\"",
+        "plan_count": plan_count,
+        "message": message,
         "note": "Planning only; no flight control, no airspace authorization, no legal advice. Follow current FAA Part 107 or local rules.",
         "safety": [safety_cards.get_card("drone_delivery")],
     }

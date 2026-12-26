@@ -183,13 +183,27 @@ def revoke(workspace: Any, *, now: Optional[datetime] = None) -> Dict[str, Any]:
     }
 
 
+def _valid_members(state: Dict[str, Any]) -> List[Dict[str, Any]]:
+    rows = state.get("members") if isinstance(state.get("members"), list) else []
+    valid: List[Dict[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        if not str(row.get("name") or "").strip():
+            continue
+        if not str(row.get("contact") or "").strip():
+            continue
+        valid.append(row)
+    return valid
+
+
 def _missing(state: Dict[str, Any]) -> List[str]:
     if state.get("enabled") is not True:
         return ["Enable the plan with explicit consent: offgrid family-plan start \"HOUSEHOLD NAME\" --consent"]
     missing: List[str] = []
     if not str(state.get("household_name") or "").strip():
         missing.append("Add a household name.")
-    members = state.get("members") if isinstance(state.get("members"), list) else []
+    members = _valid_members(state)
     if len(members) < 2:
         missing.append("Add at least two household members with a contact method.")
     out = state.get("out_of_area") if isinstance(state.get("out_of_area"), dict) else {}
@@ -212,11 +226,11 @@ def status(workspace: Any, *, now: Optional[datetime] = None) -> Dict[str, Any]:
     ready = enabled and not missing
     card = safety_cards.get_card("family_plan")
     if enabled:
-        members = state.get("members") if isinstance(state.get("members"), list) else []
+        members = _valid_members(state)
         out = state.get("out_of_area") if isinstance(state.get("out_of_area"), dict) else {}
         places = state.get("meeting_places") if isinstance(state.get("meeting_places"), dict) else {}
         household_name = str(state.get("household_name") or "")
-        member_count: Optional[int] = len([row for row in members if isinstance(row, dict)])
+        member_count: Optional[int] = len(members)
         out_of_area_name = str(out.get("name") or "")
         meeting_places = {
             "near_home": str(places.get("near_home") or ""),
@@ -276,15 +290,15 @@ def current(workspace: Any) -> Dict[str, Any]:
 
 def format_plan(state: Dict[str, Any]) -> List[str]:
     lines = [f"Household emergency plan for {state.get('household_name') or 'the household'}", "Household members:"]
-    members = state.get("members") if isinstance(state.get("members"), list) else []
+    members = _valid_members(state)
     if not members:
         lines.append("  - none recorded")
     for row in members:
         extra = f" ({row['role']})" if row.get("role") else ""
         lines.append(f"  - {row['name']}{extra}: {row['contact']}")
-    out = state.get("out_of_area") or {}
+    out = state.get("out_of_area") if isinstance(state.get("out_of_area"), dict) else {}
     lines.append(f"Out-of-area contact: {out.get('name') or 'not set'} - {out.get('contact') or 'not set'}")
-    places = state.get("meeting_places") or {}
+    places = state.get("meeting_places") if isinstance(state.get("meeting_places"), dict) else {}
     lines.append(f"Meeting place near home: {places.get('near_home') or 'not set'}")
     lines.append(f"Meeting place outside the neighborhood: {places.get('outside_neighborhood') or 'not set'}")
     lines.append(f"Check-in plan: {state.get('checkin_plan') or 'not set'}")
@@ -297,8 +311,8 @@ def build_card(workspace: Any, *, now: Optional[datetime] = None) -> Dict[str, A
     if report.get("readiness") != "ready":
         raise FamilyPlanError("Finish the plan before printing a card: " + "; ".join(report.get("missing_steps") or []))
     state = current(workspace)
-    out = state.get("out_of_area") or {}
-    places = state.get("meeting_places") or {}
+    out = state.get("out_of_area") if isinstance(state.get("out_of_area"), dict) else {}
+    places = state.get("meeting_places") if isinstance(state.get("meeting_places"), dict) else {}
     lines = [
         f"# Emergency communication plan - {state.get('household_name') or 'Household'}",
         "",
@@ -313,7 +327,7 @@ def build_card(workspace: Any, *, now: Optional[datetime] = None) -> Dict[str, A
         "",
         "## Household members",
     ]
-    for row in state.get("members") or []:
+    for row in _valid_members(state):
         extra = f" ({row['role']})" if row.get("role") else ""
         lines.append(f"- {row['name']}{extra}: {row['contact']}")
     lines.extend(["", "## Check-in plan", state.get("checkin_plan", ""), "", "## Safe steps"])

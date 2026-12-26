@@ -7,6 +7,7 @@ and does not certify food safety or monitor temperatures.
 
 from __future__ import annotations
 
+import math
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -155,16 +156,27 @@ def use_item(workspace: Any, item_id: Any, quantity: Any = 1, *, now: Optional[d
     }
 
 
-def _water_gallons(item: Dict[str, Any]) -> float:
+def _water_gallons(item: Dict[str, Any], qty: float) -> float:
     if str(item.get("category") or "").lower() != "water":
         return 0.0
-    qty = float(item.get("quantity") or 0.0)
     unit = str(item.get("unit") or "").lower()
     if unit == "liters":
         return qty * LITERS_TO_GALLONS
     if unit == "gallons":
         return qty
     return 0.0
+
+
+def _stored_number(value: Any) -> Optional[float]:
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(number) or number < 0.0:
+        return None
+    return number
 
 
 def status(workspace: Any, *, now: Optional[datetime] = None) -> Dict[str, Any]:
@@ -185,32 +197,49 @@ def status(workspace: Any, *, now: Optional[datetime] = None) -> Dict[str, Any]:
     pet_count = max(0, pet_count)
 
     items = [dict(row) for row in (state.get("items") if isinstance(state.get("items"), list) else []) if isinstance(row, dict)]
+    parsed_items: List[Tuple[Dict[str, Any], float, Optional[float]]] = []
+    invalid_items: List[Dict[str, Any]] = []
+    for row in items:
+        raw_qty = row.get("quantity", 0)
+        qty = _stored_number(raw_qty)
+        if qty is None:
+            invalid_items.append({"id": str(row.get("id") or ""), "name": str(row.get("name") or ""), "field": "quantity", "value": raw_qty})
+            continue
+        raw_target = row.get("target")
+        target: Optional[float] = None
+        if raw_target is not None:
+            target = _stored_number(raw_target)
+            if target is None:
+                invalid_items.append({"id": str(row.get("id") or ""), "name": str(row.get("name") or ""), "field": "target", "value": raw_target})
+                continue
+        parsed_items.append((row, qty, target))
     stop: List[str] = []
     cautions: List[str] = []
+    for bad in invalid_items:
+        label = " ".join(part for part in (bad.get("id"), bad.get("name")) if part) or "unnamed item"
+        stop.append(f"Stored {bad.get('field', 'quantity')} for {label} is not valid. Fix the local state file before trusting pantry totals.")
+    water_total = sum(_water_gallons(row, qty) for row, qty, _ in parsed_items if qty > 0.0)
     if people_count is None:
         stop.append("Set household size with: offgrid pantry-rotation household PEOPLE [--pets N]")
         water_days = None
     else:
         mouths = people_count + pet_count
-        water_gallons = sum(_water_gallons(row) for row in items if float(row.get("quantity") or 0.0) > 0.0)
-        water_days = water_gallons / mouths if mouths > 0 else 0.0
+        water_days = water_total / mouths if mouths > 0 else 0.0
         if water_days < 3.0:
             stop.append(f"Stored water covers {water_days:.1f} day(s), below the 3-day minimum. Add water for {mouths} person(s)/pet(s) at 1 gallon each per day.")
         elif water_days < 14.0:
             cautions.append(f"Stored water covers {water_days:.1f} day(s). A 14-day supply is a stronger goal.")
 
-    positive = [row for row in items if float(row.get("quantity") or 0.0) > 0.0]
+    positive = [row for row, qty, _ in parsed_items if qty > 0.0]
     food_items = [row for row in positive if str(row.get("category") or "").lower() != "water"]
     expired: List[Dict[str, Any]] = []
     expiring: List[Dict[str, Any]] = []
     missing_dates: List[Dict[str, Any]] = []
     low_stock: List[Dict[str, Any]] = []
     rotation: List[Dict[str, Any]] = []
-    for row in items:
-        qty = float(row.get("quantity") or 0.0)
-        target = row.get("target")
-        if target is not None and qty < float(target) - 1e-9:
-            low_stock.append({"id": row.get("id", ""), "name": row.get("name", ""), "quantity": qty, "target": float(target), "unit": row.get("unit", "")})
+    for row, qty, target in parsed_items:
+        if target is not None and qty < target - 1e-9:
+            low_stock.append({"id": row.get("id", ""), "name": row.get("name", ""), "quantity": qty, "target": target, "unit": row.get("unit", "")})
         if qty <= 0.0:
             continue
         date_text = str(row.get("best_by") or "").strip()
@@ -268,11 +297,12 @@ def status(workspace: Any, *, now: Optional[datetime] = None) -> Dict[str, Any]:
         "verdict": verdict,
         "headline": headlines[verdict],
         "household": {"people": people_count, "pets": pet_count},
-        "water_gallons": round(sum(_water_gallons(row) for row in positive), 2) if people_count is not None else None,
+        "water_gallons": round(water_total, 2) if people_count is not None else None,
         "water_days": round(water_days, 1) if water_days is not None else None,
         "item_count": len(positive),
         "food_item_count": len(food_items),
         "rotation": rotation,
+        "invalid_items": invalid_items,
         "expired": expired,
         "expiring_soon": expiring,
         "low_stock": low_stock,

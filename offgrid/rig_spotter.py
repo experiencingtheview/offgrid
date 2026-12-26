@@ -131,7 +131,7 @@ def plan(
             "No spotter is available. Do not back up relying on a camera or sensor alone.",
             "Stop in a safe place, set the parking brake, shift to park, and get out and look.",
             "If you cannot see the full path from the driver seat, ask someone to spot for you or move to a place where you can see.",
-        ] + _maneuver_steps(clean_maneuver, rig)
+        ]
         message = "No spotter available: get out and look or wait for a spotter. OffGrid gives no self-spotting or autonomous backing steps."
     plans = state.setdefault("plans", [])
     record = {
@@ -217,7 +217,7 @@ def format_plan(result: Dict[str, Any]) -> List[str]:
     lines = [
         result["message"],
         f"Verdict: {plan_record['verdict']}",
-        "Spotter steps:",
+        "Spotter steps:" if plan_record.get("spotter_present", True) else "Steps:",
     ]
     for step in plan_record["steps"]:
         lines.append("  - " + step)
