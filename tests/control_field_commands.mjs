@@ -383,6 +383,8 @@ const codingDeletePosts = [];
 const modelRemovePosts = [];
 const peerSettingsPosts = [];
 let peerSettingsFail = "";
+let holdNextLocalCheck = false;
+let releaseHeldLocalCheck = null;
 const localCheckPosts = [];
 const copiedTexts = [];
 let peerSettingsData = {
@@ -808,6 +810,10 @@ const fetch = async (url, options = {}) => {
         json: async () => data,
         text: async () => JSON.stringify(data),
       };
+    }
+    if (holdNextLocalCheck) {
+      holdNextLocalCheck = false;
+      await new Promise((resolve) => { releaseHeldLocalCheck = resolve; });
     }
     data = {
       ok: true,
@@ -1848,6 +1854,120 @@ assert.equal(peerSettingsPosts.length, 3);
 assert.deepEqual(peerSettingsPosts[2], { local_endpoint_enabled: false });
 assert.match(document.getElementById("chat-route-note").textContent, /Model route: embedded local model/);
 assert.doesNotMatch(document.getElementById("model-pill").textContent, /loopback endpoint/i);
+
+// Unsaved endpoint edits and their check survive a background refresh.
+localUrl.value = "http://127.0.0.1:11436/v1";
+await trigger(localUrl, "input");
+localModel.value = "muse-glimmer-1.6";
+await trigger(localModel, "input");
+localEnabled.checked = true;
+await trigger(localEnabled, "change");
+const localChecksBeforeSave = localCheckPosts.length;
+await trigger(document.getElementById("local-endpoint-check"), "click");
+assert.equal(localCheckPosts.length, localChecksBeforeSave + 1);
+assert.deepEqual(localCheckPosts[localCheckPosts.length - 1], {
+  local_endpoint_url: "http://127.0.0.1:11436/v1",
+  local_endpoint_model: "muse-glimmer-1.6",
+});
+assert.match(
+  document.getElementById("local-endpoint-check-note").textContent,
+  /Model not listed: muse-glimmer-1\.6 · 2 model\(s\) listed/,
+);
+await trigger(navHome, "click");
+await trigger(navSystem, "click");
+await settle(40);
+assert.equal(localUrl.value, "http://127.0.0.1:11436/v1");
+assert.equal(localModel.value, "muse-glimmer-1.6");
+assert.equal(localEnabled.checked, true);
+assert.equal(peerAllow.disabled, true);
+assert.match(
+  document.getElementById("local-endpoint-check-note").textContent,
+  /Model not listed: muse-glimmer-1\.6/,
+);
+
+// A field edit invalidates the old check, and the next check uses the new model.
+localModel.value = "muse-glimmer-1.5";
+await trigger(localModel, "input");
+assert.equal(document.getElementById("local-endpoint-check-note").textContent, "");
+await trigger(document.getElementById("local-endpoint-check"), "click");
+assert.equal(localCheckPosts.length, localChecksBeforeSave + 2);
+assert.deepEqual(localCheckPosts[localCheckPosts.length - 1], {
+  local_endpoint_url: "http://127.0.0.1:11436/v1",
+  local_endpoint_model: "muse-glimmer-1.5",
+});
+assert.match(
+  document.getElementById("local-endpoint-check-note").textContent,
+  /lists muse-glimmer-1\.5\. · Model listed: muse-glimmer-1\.5 · 2 model\(s\) listed/,
+);
+
+// Saving replaces the form, and a later saved change clears a stale check.
+await trigger(localForm, "submit", { target: localForm });
+assert.equal(peerSettingsPosts.length, 4);
+assert.deepEqual(peerSettingsPosts[3], {
+  local_endpoint_enabled: true,
+  local_endpoint_url: "http://127.0.0.1:11436/v1",
+  local_endpoint_model: "muse-glimmer-1.5",
+});
+assert.equal(localUrl.value, "http://127.0.0.1:11436/v1");
+assert.match(
+  document.getElementById("local-endpoint-check-note").textContent,
+  /Model listed: muse-glimmer-1\.5/,
+);
+peerSettingsData = {
+  ...peerSettingsData,
+  local_endpoint_url: "http://127.0.0.1:11438/v1",
+  local_endpoint: { ...(peerSettingsData.local_endpoint || {}), url: "http://127.0.0.1:11438/v1" },
+};
+await trigger(document.getElementById("refresh-view"), "click");
+await settle(40);
+assert.equal(localUrl.value, "http://127.0.0.1:11438/v1");
+assert.equal(document.getElementById("local-endpoint-check-note").textContent, "");
+peerSettingsData = {
+  ...peerSettingsData,
+  local_endpoint_url: "http://127.0.0.1:11436/v1",
+  local_endpoint: { ...(peerSettingsData.local_endpoint || {}), url: "http://127.0.0.1:11436/v1" },
+};
+await trigger(document.getElementById("refresh-view"), "click");
+await settle(40);
+assert.equal(localUrl.value, "http://127.0.0.1:11436/v1");
+
+// A check that is still running when a background refresh arrives still shows.
+localUrl.value = "http://127.0.0.1:11437/v1";
+await trigger(localUrl, "input");
+holdNextLocalCheck = true;
+releaseHeldLocalCheck = null;
+const refreshedCheckClick = document.getElementById("local-endpoint-check").dispatch("click");
+await settle(4);
+assert.equal(holdNextLocalCheck, false);
+assert.equal(typeof releaseHeldLocalCheck, "function");
+await trigger(navHome, "click");
+await trigger(navSystem, "click");
+await settle(40);
+releaseHeldLocalCheck();
+await refreshedCheckClick;
+await settle(6);
+assert.equal(localUrl.value, "http://127.0.0.1:11437/v1");
+assert.match(
+  document.getElementById("local-endpoint-check-note").textContent,
+  /lists muse-glimmer-1\.5\. · Model listed: muse-glimmer-1\.5 · 2 model\(s\) listed/,
+);
+
+// A check that returns after a field edit does not show a stale result.
+localUrl.value = "http://127.0.0.1:11438/v1";
+await trigger(localUrl, "input");
+holdNextLocalCheck = true;
+releaseHeldLocalCheck = null;
+const pendingCheckClick = document.getElementById("local-endpoint-check").dispatch("click");
+await settle(4);
+assert.equal(holdNextLocalCheck, false);
+assert.equal(typeof releaseHeldLocalCheck, "function");
+localUrl.value = "http://127.0.0.1:11437/v1";
+await trigger(localUrl, "input");
+releaseHeldLocalCheck();
+await pendingCheckClick;
+await settle(6);
+assert.equal(document.getElementById("local-endpoint-check-note").textContent, "");
+
 await trigger(document.getElementById("system-readiness-run"), "click");
 assert.equal(readinessCalls.length, 1);
 assert.ok(textOf(document.getElementById("system-readiness-list")).includes("Limits are saved."));
