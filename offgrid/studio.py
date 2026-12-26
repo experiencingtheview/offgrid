@@ -31,7 +31,7 @@ import time
 import urllib.parse
 import uuid
 from http.cookies import SimpleCookie
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -54,6 +54,7 @@ from .guide import (
     write_guide_progress,
 )
 from .home import HomeSetup, HomeSetupError
+from .http_servers import OffGridHTTPServer
 from .mechanic import Mechanic, MechanicError
 from .mechanic_knowledge import (
     KnowledgeError,
@@ -1865,7 +1866,7 @@ class StudioServer:
             except StudioTlsError as exc:
                 raise OSError(f"Studio HTTPS could not start: {exc}") from exc
 
-        self.httpd = ThreadingHTTPServer((host, port), _StudioHandler)
+        self.httpd = OffGridHTTPServer((host, port), _StudioHandler)
         self.httpd.daemon_threads = True
         self.httpd.studio = self  # type: ignore[attr-defined]
         if tls_cert is not None:
