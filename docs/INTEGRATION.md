@@ -369,6 +369,11 @@ other file conflicted.
 - Focused tests after the merge:
   `python -m unittest tests.test_control_sections
   tests.test_integration_repair -q` ran 42 tests, OK with 3 skipped, exit 0.
+- Private data guard on merged `HEAD`: `python scripts/private_data_guard.py`
+  reported clean, exit 0 (749 tracked files and 4 archives).
+- Full gate not yet passed on merged `HEAD`: the earlier parallel-suite
+  attempt exited 127 without shard output (see the 0f8aca5 section), and no
+  full-suite pass is claimed for this merge.
 - `git diff --check`: clean.
 - `origin/main` (`9362642`) is now an ancestor of `integrate/repair-main`,
   so a fast-forward push to `main` is possible after review.
