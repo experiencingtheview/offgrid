@@ -757,12 +757,12 @@ class HubSectionTests(TempRoot):
         self.assertIn("battery 18%", overview["guard"]["last_line"])
         self.assertTrue(overview["guard"]["summary"]["paused"])
         self.assertEqual(len(overview["guard"]["recent"]), 1)
+        self.assertTrue(overview["wall"]["pin_set"])
+        self.assertTrue(overview["wall"]["locked"])
         self.assertEqual(
             set(overview["wall"]),
             {"available", "pin_set", "locked", "auto_lock_seconds", "corrupt"},
         )
-        self.assertTrue(overview["wall"]["pin_set"])
-        self.assertTrue(overview["wall"]["locked"])
         # Check parsed strings only: the guard event time is a float and the
         # random hex salt/hash can contain the PIN digits by chance.
         state = json.loads(Path(wall.path).read_text(encoding="utf-8"))
