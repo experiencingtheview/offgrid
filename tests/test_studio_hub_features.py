@@ -28,6 +28,19 @@ from offgrid.studio_tls import StudioTlsError, ensure_studio_certificate
 from offgrid.workspace import Workspace
 
 
+def _json_strings(node):
+    """Yield keys and string values from parsed JSON; numbers are skipped."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            yield key
+            yield from _json_strings(value)
+    elif isinstance(node, list):
+        for item in node:
+            yield from _json_strings(item)
+    elif isinstance(node, str):
+        yield node
+
+
 def request(
     port,
     path,
@@ -676,10 +689,28 @@ class WallLockTests(HubFeatureTestBase):
         )
         self.assertEqual(status, 200, body)
         self.assertTrue(json.loads(body)["wall"]["pin_set"])
-        self.assertNotIn("0427", body.decode("utf-8"))
-        state = (self.root / ".offgrid" / "wall-lock.json").read_text(encoding="utf-8")
-        self.assertNotIn("0427", state)
-        self.assertNotIn("pin_hash", state.lower())
+        wall_payload = json.loads(body)["wall"]
+        self.assertFalse(any("0427" in text for text in _json_strings(wall_payload)))
+        state_text = (self.root / ".offgrid" / "wall-lock.json").read_text(
+            encoding="utf-8"
+        )
+        state = json.loads(state_text)
+        # The state file holds live time floats and random hex. A raw substring
+        # check on the whole file can match the PIN digits by chance, so check
+        # parsed strings and skip the salt/hash fields.
+        self.assertEqual(
+            set(state["pin"]), {"algorithm", "iterations", "salt", "hash"}
+        )
+        secrets = {state["pin"]["salt"], state["pin"]["hash"]}
+        self.assertFalse(
+            any(
+                "0427" in text
+                for text in _json_strings(state)
+                if text not in secrets
+            )
+        )
+        self.assertNotEqual(state["pin"]["hash"], "0427")
+        self.assertNotIn("pin_hash", state_text.lower())
 
         # A paired device cannot set or clear the owner's PIN or auto-lock.
         status, _, _ = request(
