@@ -83,7 +83,14 @@ save. The same settings are saved in
 `local_endpoint_url` and `local_endpoint_model`. Use **Check endpoint** to
 send a read-only `GET /v1/models` check: it reports whether the URL is
 reachable and whether the model name is listed, without loading a model. The
-card includes copyable Ollama setup steps. Start Ollama on loopback and pull
+card keeps the last check result and time until a field changes or the page
+reloads, can show the reported model list and close name matches, and offers
+**Use this endpoint** only after a reachable check lists the model. That button
+fills the checked URL and model and turns on the endpoint checkbox; save the
+settings to use it. The Control page has a **Chat route** card with the active
+route. You can also run `offgrid command --check-loopback` for the same
+reachable and model-listed result from a terminal. The card includes copyable
+Ollama setup steps. Start Ollama on loopback and pull
 the model yourself (OffGrid does not run these commands). In terminal 1, start
 the server and keep it open:
 
@@ -172,9 +179,12 @@ each result in the dated trial report.
   `ollama pull muse-glimmer-1.5`; OffGrid does not start, stop, download or
   guard it.
 - [ ] The Command Center loopback local-model endpoint card is off by default.
-  Turn it on with `http://127.0.0.1:11434/v1` and `muse-glimmer-1.5`, click
+  Enter `http://127.0.0.1:11434/v1` and `muse-glimmer-1.5`, click
   **Check endpoint**, confirm the page reports the URL reachable and the model
-  listed, then save.
+  listed, click **Use this endpoint**, then save. Check that **Show models**
+  lists models and that `offgrid command --check-loopback` prints the same
+  reachable and model-listed result. The Control page **Chat route** card
+  should show the active route.
 - [ ] With the endpoint on, the chat header route note and the model pill mark
   the loopback endpoint as external and not covered by the embedded guard or
   model proof. A chat reply shows the `local_endpoint` source.

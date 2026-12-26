@@ -1,0 +1,810 @@
+"""Trail & Road Condition Reporter: local reports with mesh times and confidence.
+
+Reports are owner-entered observations of a trail or road.  They are never
+verified by OffGrid and are not live traffic, GPS or a safety guarantee.
+
+Sharing uses the existing ``offgrid convoy`` pairing and encrypted radio
+channel through Convoy Telepathy (the same mesh kit as blackout posts).  A
+report is sealed in an authenticated envelope with the convoy channel key and
+can be relayed by members for up to three hops.  Sharing is off by default,
+needs explicit consent, needs a paired convoy, and can be turned off at any
+time; turning it off drops queued unsent reports.  No internet is used.
+
+The default radio link is a local radio file so tests, a local bridge or a
+demo can run several rigs on one machine.  That file holds only encrypted
+envelopes, never plain report text.  No real Meshtastic radio has been tested.
+Receiving stores each report once and shows the sender, when the report was
+observed, when the radio received it, the reporter's confidence, whether the
+report is stale under the owner-set limit and whether its time is in the future.
+"""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+from typing import Any, Dict, List, Mapping, Tuple
+
+from .field_p5common import (
+    clean,
+    fail,
+    load_state,
+    log_event,
+    new_id,
+    print_json,
+    safety_block,
+    safety_lines,
+    save_state,
+)
+from .field_sources import source_records
+from .field_telepathy import COVERAGE_NOTE, Telepathy, TelepathyError, TelepathyRefused
+from .private_state import parse_iso_stamp, utc_stamp
+
+STATE_FILENAME = "roadreport.json"
+SCHEMA_VERSION = 1
+MAX_REPORTS = 300
+MAX_OWN = 100
+MAX_TEXT = 500
+MAX_LOCATION = 160
+MAX_SENDER = 80
+DEFAULT_STALE_MINUTES = 120
+
+CONDITIONS: Tuple[str, ...] = (
+    "dry",
+    "wet",
+    "snow",
+    "ice",
+    "flooded",
+    "washout",
+    "debris",
+    "downed_lines",
+    "closed",
+    "unknown",
+)
+CONFIDENCE: Tuple[str, ...] = ("low", "medium", "high")
+
+SOURCE_IDS: Tuple[str, ...] = (
+    "nws-flood",
+    "nws-snow",
+    "nws-wind",
+    "nws-cold",
+    "ready-plan",
+)
+
+LIMITS = (
+    "Reports are neighbor observations, not verified conditions. OffGrid has "
+    "no GPS, traffic feed or live road sensor and cannot promise a route is "
+    "safe. Confidence is the reporter's own label. A stale time means the "
+    "report may be out of date, and a future time is flagged as a clock "
+    "mismatch. Do not stop in a traffic lane or enter flood water to make a "
+    "report. Sharing needs a paired convoy and explicit consent, uses "
+    "encrypted envelopes on the convoy radio channel, and can be turned off "
+    "at any time; turning it off drops queued sends. The sending rig label is "
+    "visible in the envelope header while report text is encrypted. The default local radio "
+    "file simulates the radio link for tests, a local bridge or a demo. "
+    "Coverage depends on radios in range."
+)
+
+PRIVACY_NOTE = (
+    "Reports, sender labels and share settings stay in local state. Shared "
+    "reports travel as encrypted, authenticated convoy envelopes over the "
+    "radio mesh; the local radio file holds only envelopes, not plain report "
+    "text, and the sending rig label is visible in the envelope header. "
+    "No account, cloud service or telemetry is used."
+)
+
+SAFETY = safety_block(
+    "road_and_trail_reporting",
+    why=(
+        "Flood water, ice, snow, washouts, debris and downed power lines can "
+        "kill or injure people. Stopping in a traffic lane or walking onto a "
+        "damaged road or trail to look can put the reporter and others in "
+        "danger. A neighbor report can be wrong or out of date."
+    ),
+    recognize=(
+        "Water flowing over a road or trail; a washout, missing pavement or "
+        "new crack; ice, deep snow or drifting; downed or low power lines; "
+        "fallen trees, rocks or debris; a road closure sign; a report with an "
+        "old timestamp or low confidence; a report that conflicts with what "
+        "you can see."
+    ),
+    safe_procedure=(
+        "Report from a safe place off the road and away from water, debris and "
+        "power lines. Never enter flood water on foot or in a vehicle: turn "
+        "around, do not drown. Treat every downed line as energized and stay "
+        "far away. Do not drive around barricades. Use the reporter's "
+        "confidence and the observed time; a stale or low-confidence report "
+        "is a prompt to check with local officials, not proof of danger or "
+        "safety. Check official weather and road notices when available."
+    ),
+    stop_and_get_help=(
+        "Call local emergency services for a crash, injury, someone trapped, "
+        "a downed power line, fire or fast-moving flood water. Do not stop in "
+        "a traffic lane. If you are unsure whether a route is safe, do not "
+        "travel it."
+    ),
+    source_ids=SOURCE_IDS,
+)
+
+
+class RoadReportError(ValueError):
+    """A plain-language road report input problem."""
+
+
+class RoadReportRefused(RoadReportError):
+    """An owner action was refused to keep sharing or timing honest."""
+
+
+def _confidence(value: Any) -> str:
+    text = clean(value, 20).lower()
+    if text not in CONFIDENCE:
+        raise RoadReportError("confidence must be one of: " + ", ".join(CONFIDENCE))
+    return text
+
+
+def _condition(value: Any) -> str:
+    text = clean(value, 30).lower().replace("-", "_").replace(" ", "_")
+    if text not in CONDITIONS:
+        raise RoadReportError("condition must be one of: " + ", ".join(CONDITIONS))
+    return text
+
+
+def _iso_or_now(value: Any, clock: Any = None) -> str:
+    text = clean(value, 40)
+    if not text:
+        return utc_stamp(clock)
+    if parse_iso_stamp(text) is None:
+        raise RoadReportError("time must be an ISO timestamp such as 2026-12-25T14:00:00Z")
+    return text
+
+
+def _freshness(report: Mapping[str, Any], now: float, stale_minutes: int) -> Tuple[bool, int, bool]:
+    """Return (stale, age_minutes, future_time) for one report."""
+    observed = parse_iso_stamp(report.get("observed_at"))
+    if observed is None:
+        return True, -1, False
+    delta = now - observed
+    if delta < -60:
+        return False, 0, True
+    age = max(0, int(delta // 60))
+    return age > stale_minutes, age, False
+
+
+class RoadReporter:
+    def __init__(
+        self,
+        root: Any,
+        *,
+        radio_path: Any = None,
+        clock: Any = None,
+        transport: Any = None,
+    ) -> None:
+        self.root = Path(root).expanduser()
+        self.clock = clock
+        self.telepathy = Telepathy(
+            self.root,
+            transport=transport,
+            radio_path=radio_path,
+            clock=clock,
+        )
+
+    def _now(self) -> str:
+        return utc_stamp(self.clock)
+
+    def _now_seconds(self) -> float:
+        parsed = parse_iso_stamp(self._now())
+        return parsed if parsed is not None else 0.0
+
+    def _sharing_enabled(self) -> bool:
+        try:
+            return bool(self.telepathy.shares().get("road", False))
+        except (TelepathyError, OSError):
+            return False
+
+    def _load(self) -> Dict[str, Any]:
+        state = load_state(self.root, STATE_FILENAME, {})
+        if state.get("version") != SCHEMA_VERSION:
+            state = {}
+        stale = state.get("stale_minutes")
+        try:
+            stale_minutes = int(stale) if stale is not None else DEFAULT_STALE_MINUTES
+        except (TypeError, ValueError):
+            stale_minutes = DEFAULT_STALE_MINUTES
+        if stale_minutes < 1 or stale_minutes > 10080:
+            stale_minutes = DEFAULT_STALE_MINUTES
+        return {
+            "version": SCHEMA_VERSION,
+            "share_consent_at": clean(state.get("share_consent_at"), 40),
+            "stale_minutes": stale_minutes,
+            "own_reports": [dict(row) for row in state.get("own_reports", []) if isinstance(row, dict)]
+            if isinstance(state.get("own_reports"), list)
+            else [],
+            "reports": [dict(row) for row in state.get("reports", []) if isinstance(row, dict)]
+            if isinstance(state.get("reports"), list)
+            else [],
+            "seen_ids": [str(x) for x in state.get("seen_ids", [])][-500:]
+            if isinstance(state.get("seen_ids"), list)
+            else [],
+        }
+
+    def _save(self, state: Dict[str, Any]) -> None:
+        save_state(self.root, STATE_FILENAME, state, error_cls=RoadReportError)
+
+    def _log(self, category: str, title: str, detail: str = "", **meta: Any) -> None:
+        log_event(self.root, category, "road-report", title, detail, at=self._now(), **meta)
+
+    def sources(self) -> List[Dict[str, str]]:
+        return source_records(SOURCE_IDS)
+
+    def safety(self) -> Dict[str, Any]:
+        return dict(SAFETY)
+
+    def share(self, enabled: bool, *, consent: bool = False) -> Dict[str, Any]:
+        state = self._load()
+        cleared = 0
+        if enabled:
+            if consent is not True:
+                raise RoadReportRefused(
+                    "Turning on road report sharing sends reports to your paired convoy "
+                    "over the radio mesh. Add --consent to agree."
+                )
+            if not self.telepathy.status().get("paired"):
+                raise RoadReportRefused(
+                    "This rig is not paired. Create or join a convoy first: "
+                    "offgrid convoy create NAME"
+                )
+            try:
+                self.telepathy.share("road", True, consent=True)
+            except TelepathyRefused as exc:
+                raise RoadReportRefused(str(exc)) from None
+            except TelepathyError as exc:
+                raise RoadReportError(str(exc)) from None
+            state["share_consent_at"] = self._now()
+        else:
+            try:
+                self.telepathy.share("road", False)
+            except TelepathyError as exc:
+                raise RoadReportError(str(exc)) from None
+            if self._sharing_enabled():
+                raise RoadReportError("road report sharing is still on; try again")
+            state["share_consent_at"] = ""
+            for row in state["own_reports"]:
+                if row.get("queued") and not row.get("sent"):
+                    row["queued"] = False
+                    cleared += 1
+        self._save(state)
+        self._log(
+            "decision",
+            "Road report sharing " + ("enabled" if enabled else "disabled"),
+            f"cleared_queued={cleared}",
+        )
+        return {
+            "ok": True,
+            "sharing": self._sharing_enabled(),
+            "share_consent_at": state["share_consent_at"],
+            "cleared_queued": cleared,
+            "privacy_note": PRIVACY_NOTE,
+            "coverage_note": COVERAGE_NOTE,
+        }
+
+    def set_stale_minutes(self, minutes: Any) -> Dict[str, Any]:
+        try:
+            value = int(minutes)
+        except (TypeError, ValueError):
+            raise RoadReportError("stale-minutes must be a whole number") from None
+        if value < 1 or value > 10080:
+            raise RoadReportError("stale-minutes must be between 1 and 10080 (7 days)")
+        state = self._load()
+        state["stale_minutes"] = value
+        self._save(state)
+        return {"ok": True, "stale_minutes": value}
+
+    def report(
+        self,
+        location: Any,
+        condition: Any,
+        *,
+        confidence: Any = "medium",
+        observed_at: Any = "",
+        notes: Any = "",
+        sender: Any = "",
+    ) -> Dict[str, Any]:
+        clean_location = clean(location, MAX_LOCATION)
+        if not clean_location:
+            raise RoadReportError("location cannot be empty")
+        cond = _condition(condition)
+        conf = _confidence(confidence)
+        observed = _iso_or_now(observed_at, self.clock)
+        state = self._load()
+        if len(state["own_reports"]) >= MAX_OWN:
+            raise RoadReportRefused("own report list is full; no reports were deleted")
+        clean_notes = clean(notes, MAX_TEXT)
+        fields = {
+            "location": clean_location,
+            "condition": cond,
+            "confidence": conf,
+            "observed_at": observed,
+            "notes": clean_notes,
+        }
+        sent = False
+        queued = False
+        message_id = ""
+        message = "Saved locally. Sharing is off; nothing was sent."
+        sharing_on = self._sharing_enabled()
+        if sharing_on:
+            try:
+                result = self.telepathy.send_raw("road", fields)
+            except TelepathyRefused as exc:
+                message = "Saved locally. The convoy mesh refused it: " + clean(str(exc), 160)
+            except TelepathyError as exc:
+                message = "Saved locally. The convoy mesh did not send it: " + clean(str(exc), 160)
+            else:
+                sent = bool(result.get("sent"))
+                queued = bool(result.get("queued"))
+                message_id = clean(result.get("message_id"), 80)
+                if sent:
+                    message = "Sent to the paired convoy mesh."
+                elif queued:
+                    message = "Radio link unavailable; report saved for a later flush."
+                else:
+                    message = "Saved locally; the report was not sent."
+        own_id = message_id or new_id("road", [row.get("id") for row in state["own_reports"]])
+        report = {
+            "id": own_id,
+            "message_id": message_id,
+            "location": clean_location,
+            "condition": cond,
+            "confidence": conf,
+            "observed_at": observed,
+            "sent_at": self._now() if sent else "",
+            "received_at": "",
+            "notes": clean_notes,
+            "sender": clean(sender, MAX_SENDER) or "This rig",
+            "origin": "own",
+            "sent": sent,
+            "queued": queued,
+            "stale": False,
+            "age_minutes": 0,
+            "future": False,
+        }
+        state["own_reports"].append(report)
+        self._save(state)
+        self._log(
+            "observation",
+            "Road or trail report recorded",
+            f"{clean_location}: {cond} ({conf})",
+            report_id=own_id,
+            sent=sent,
+            queued=queued,
+        )
+        return {
+            "ok": True,
+            "report": dict(report),
+            "sent": sent,
+            "queued": queued,
+            "sharing": sharing_on,
+            "message": message,
+            "limits": LIMITS,
+            "coverage_note": COVERAGE_NOTE,
+        }
+
+    def flush(self) -> Dict[str, Any]:
+        state = self._load()
+        if not self._sharing_enabled():
+            cleared = 0
+            for row in state["own_reports"]:
+                if row.get("queued") and not row.get("sent"):
+                    row["queued"] = False
+                    cleared += 1
+            if cleared:
+                self._save(state)
+            return {
+                "ok": True,
+                "sent": 0,
+                "failed": 0,
+                "dropped": 0,
+                "sharing": False,
+                "cleared_queued": cleared,
+                "message": "Sharing is off. Queued reports were not sent.",
+            }
+        try:
+            outbox_before = {
+                str(row.get("message_id") or "")
+                for row in self.telepathy.outbox()
+                if row.get("kind") == "road"
+            }
+            self.telepathy.flush("road")
+            remaining = {
+                str(row.get("message_id") or "")
+                for row in self.telepathy.outbox()
+                if row.get("kind") == "road"
+            }
+        except TelepathyRefused as exc:
+            raise RoadReportRefused(str(exc)) from None
+        except TelepathyError as exc:
+            raise RoadReportError(str(exc)) from None
+        sent = 0
+        failed = 0
+        dropped = 0
+        changed = False
+        now_text = self._now()
+        for row in state["own_reports"]:
+            if not (row.get("queued") and not row.get("sent")):
+                continue
+            mid = str(row.get("message_id") or "")
+            if mid and mid in outbox_before and mid not in remaining:
+                row["sent"] = True
+                row["queued"] = False
+                row["sent_at"] = now_text
+                sent += 1
+                changed = True
+            elif mid in remaining:
+                failed += 1
+            else:
+                row["queued"] = False
+                dropped += 1
+                changed = True
+        if changed:
+            self._save(state)
+            if sent:
+                self._log("action", "Queued road reports flushed", f"sent={sent}")
+        return {
+            "ok": failed == 0,
+            "sent": sent,
+            "failed": failed,
+            "dropped": dropped,
+            "sharing": True,
+            "coverage_note": COVERAGE_NOTE,
+        }
+
+    def receive(self) -> Dict[str, Any]:
+        state = self._load()
+        if len(state["reports"]) >= MAX_REPORTS:
+            raise RoadReportRefused("received report list is full; no reports were deleted")
+        try:
+            result = self.telepathy.receive()
+        except TelepathyRefused as exc:
+            raise RoadReportRefused(str(exc)) from None
+        except TelepathyError as exc:
+            raise RoadReportRefused("convoy mesh unavailable: " + clean(str(exc), 160)) from None
+        if not result.get("ok"):
+            raise RoadReportRefused(
+                clean(result.get("error"), 160) or "the radio link is unavailable"
+            )
+        accepted = [
+            packet
+            for packet in (result.get("accepted") or [])
+            if isinstance(packet, Mapping) and packet.get("kind") == "road"
+        ]
+        own_ids = {row.get("id") for row in state["own_reports"]}
+        seen = set(state["seen_ids"])
+        room = MAX_REPORTS - len(state["reports"])
+        added = 0
+        skipped = 0
+        overflow = 0
+        now_text = self._now()
+        now_seconds = self._now_seconds()
+        stale_minutes = int(state["stale_minutes"])
+        for packet in accepted:
+            message_id = clean(packet.get("message_id"), 80)
+            if not message_id or message_id in own_ids or message_id in seen:
+                skipped += 1
+                continue
+            fields = packet.get("fields")
+            if not isinstance(fields, Mapping):
+                skipped += 1
+                continue
+            location = clean(fields.get("location"), MAX_LOCATION)
+            cond = clean(fields.get("condition"), 30).lower()
+            conf = clean(fields.get("confidence"), 20).lower()
+            if not location or cond not in CONDITIONS or conf not in CONFIDENCE:
+                skipped += 1
+                continue
+            observed = clean(fields.get("observed_at"), 40)
+            if parse_iso_stamp(observed) is None:
+                observed = clean(packet.get("sent_at"), 40)
+            if parse_iso_stamp(observed) is None:
+                observed = now_text
+            if added >= room:
+                overflow += 1
+                continue
+            row = {
+                "id": message_id,
+                "message_id": message_id,
+                "location": location,
+                "condition": cond,
+                "confidence": conf,
+                "observed_at": observed,
+                "sent_at": clean(packet.get("sent_at"), 40),
+                "received_at": clean(packet.get("received_at"), 40) or now_text,
+                "notes": clean(fields.get("notes"), MAX_TEXT),
+                "sender": clean(packet.get("origin_label"), MAX_SENDER) or "Convoy member",
+                "origin": "received",
+                "hops": int(packet.get("hops") or 0),
+            }
+            stale, age, future = _freshness(row, now_seconds, stale_minutes)
+            row["stale"] = stale
+            row["age_minutes"] = age
+            row["future"] = future
+            state["reports"].append(row)
+            seen.add(message_id)
+            added += 1
+        state["seen_ids"] = sorted(seen)[-500:]
+        if added or overflow:
+            self._save(state)
+            if added:
+                self._log("observation", "Received road reports", f"added={added}", added=added)
+        message = f"Received {added} new road or trail report(s)."
+        if overflow:
+            message += (
+                f" {overflow} more report(s) were heard but not stored because the list "
+                "is full; no reports were deleted."
+            )
+        return {
+            "ok": True,
+            "added": added,
+            "skipped": skipped,
+            "overflow": overflow,
+            "relayed": int(result.get("relayed") or 0),
+            "reports": self.board(),
+            "message": message,
+            "limits": LIMITS,
+            "coverage_note": COVERAGE_NOTE,
+        }
+
+    def board(self) -> List[Dict[str, Any]]:
+        state = self._load()
+        rows: List[Dict[str, Any]] = []
+        now_seconds = self._now_seconds()
+        stale_minutes = int(state["stale_minutes"])
+        sharing = self._sharing_enabled()
+        outbox_ids: set = set()
+        if sharing:
+            try:
+                outbox_ids = {
+                    str(row.get("message_id") or "")
+                    for row in self.telepathy.outbox()
+                    if row.get("kind") == "road"
+                }
+            except (TelepathyError, OSError):
+                outbox_ids = set()
+        for row in list(state["reports"]) + list(state["own_reports"]):
+            item = dict(row)
+            stale, age, future = _freshness(item, now_seconds, stale_minutes)
+            item["stale"] = stale
+            item["age_minutes"] = age
+            item["future"] = future
+            if item.get("origin") == "own":
+                item["queued"] = bool(
+                    not item.get("sent")
+                    and sharing
+                    and str(item.get("message_id") or "") in outbox_ids
+                )
+            rows.append(item)
+        rows.sort(
+            key=lambda row: (parse_iso_stamp(row.get("observed_at")) or 0.0, str(row.get("id", ""))),
+            reverse=True,
+        )
+        return rows
+
+    def status(self) -> Dict[str, Any]:
+        state = self._load()
+        rows = self.board()
+        tele = self.telepathy.status()
+        shares = tele.get("shares") or {}
+        sharing = bool(shares.get("road"))
+        return {
+            "ok": True,
+            "paired": bool(tele.get("paired")),
+            "rig": tele.get("rig"),
+            "convoy": tele.get("convoy"),
+            "sharing": sharing,
+            "share_consent_at": state["share_consent_at"] if sharing else "",
+            "stale_minutes": state["stale_minutes"],
+            "report_count": len(rows),
+            "stale_count": sum(1 for row in rows if row.get("stale")),
+            "future_count": sum(1 for row in rows if row.get("future")),
+            "reports": rows,
+            "limits": LIMITS,
+            "privacy_note": PRIVACY_NOTE,
+            "coverage_note": COVERAGE_NOTE,
+            "safety": self.safety(),
+            "sources": self.sources(),
+        }
+
+    def format_status(self, data: Mapping[str, Any]) -> str:
+        if data.get("paired"):
+            rig = data.get("rig") or {}
+            convoy = data.get("convoy") or {}
+            mesh = f"paired as {rig.get('label', 'This rig')} in {convoy.get('name', 'convoy')}"
+        else:
+            mesh = "not paired (run offgrid convoy create NAME to share)"
+        lines = [
+            "Trail & Road Condition Reporter",
+            f"Mesh: {mesh}  Sharing: {'on' if data.get('sharing') else 'off'}  "
+            f"Stale after {data.get('stale_minutes')} min  Reports: {data.get('report_count', 0)}",
+        ]
+        for row in data.get("reports") or []:
+            flags = []
+            if row.get("stale"):
+                flags.append("STALE")
+            if row.get("future"):
+                flags.append("FUTURE TIME")
+            if row.get("origin") == "own" and row.get("queued"):
+                flags.append("QUEUED")
+            flags.append(str(row.get("confidence", "")).upper() + " confidence")
+            lines.append(
+                f"- {row.get('id')}  {row.get('location')}  {row.get('condition')}  "
+                f"observed {row.get('observed_at')}  received {row.get('received_at') or '-'}  "
+                f"by {row.get('sender')}  [{' / '.join(flags)}]"
+            )
+        lines.append(str(data.get("limits", LIMITS)))
+        lines.append(COVERAGE_NOTE)
+        return "\n".join(lines)
+
+
+def add_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "action",
+        nargs="?",
+        default="status",
+        choices=["share", "stale-set", "report", "receive", "flush", "board", "status", "safety", "sources"],
+        help="share, stale-set, report, receive, flush, board, status, safety or sources",
+    )
+    parser.add_argument("value", nargs="?", default="", help="report location or share on/off")
+    parser.add_argument("--on", dest="share_on", action="store_true", help="share: turn sharing on (needs --consent and a paired convoy)")
+    parser.add_argument("--off", dest="share_off", action="store_true", help="share: turn sharing off and drop queued sends")
+    parser.add_argument("--consent", action="store_true", help="share: agree to share reports on the convoy mesh")
+    parser.add_argument("--location", default="", help="report: road or trail location")
+    parser.add_argument("--condition", default="unknown", help="report: " + ", ".join(CONDITIONS))
+    parser.add_argument("--confidence", default="medium", help="report: " + ", ".join(CONFIDENCE))
+    parser.add_argument("--observed-at", dest="observed_at", default="", help="report: ISO observation time (default now UTC)")
+    parser.add_argument("--notes", default="", help="report: short note")
+    parser.add_argument("--sender", default="", help="report: local label for your own copy (the mesh uses your convoy rig label)")
+    parser.add_argument("--stale-minutes", dest="stale_minutes", default="", help="stale-set: minutes before a report is stale")
+    parser.add_argument("--radio-path", dest="radio_path", default="", help="local radio file for the simulated radio link (encrypted envelopes)")
+    parser.add_argument("--json", action="store_true", help="machine-readable output")
+    parser.add_argument("--workspace", default=".", help="workspace folder (default: current folder)")
+
+
+def handle_cli(args: argparse.Namespace) -> int:
+    workspace = Path(getattr(args, "workspace", ".") or ".").expanduser()
+    workspace.mkdir(parents=True, exist_ok=True)
+    as_json = bool(getattr(args, "json", False))
+    action = getattr(args, "action", "status") or "status"
+    value = str(getattr(args, "value", "") or "").strip()
+    reporter = RoadReporter(
+        workspace,
+        radio_path=getattr(args, "radio_path", "") or None,
+    )
+    try:
+        if action == "share":
+            if bool(getattr(args, "share_on", False)) == bool(getattr(args, "share_off", False)):
+                fail(
+                    "Road Report could not finish",
+                    "Use: offgrid road-report share --on --consent | --off",
+                    as_json,
+                )
+                return 2
+            result = reporter.share(
+                bool(getattr(args, "share_on", False)),
+                consent=bool(getattr(args, "consent", False)),
+            )
+            if as_json:
+                print_json(result)
+            else:
+                print("Sharing is " + ("on." if result["sharing"] else "off."))
+                print(PRIVACY_NOTE)
+                print(COVERAGE_NOTE)
+            return 0
+        if action == "stale-set":
+            result = reporter.set_stale_minutes(getattr(args, "stale_minutes", "") or value)
+            if as_json:
+                print_json(result)
+            else:
+                print(f"Reports become stale after {result['stale_minutes']} minutes.")
+            return 0
+        if action == "report":
+            result = reporter.report(
+                str(getattr(args, "location", "") or "").strip() or value,
+                getattr(args, "condition", "unknown"),
+                confidence=getattr(args, "confidence", "medium"),
+                observed_at=getattr(args, "observed_at", ""),
+                notes=getattr(args, "notes", ""),
+                sender=getattr(args, "sender", ""),
+            )
+            if as_json:
+                print_json(result)
+            else:
+                row = result["report"]
+                print(
+                    f"Report {row['id']}  {row['location']}  {row['condition']}  "
+                    f"confidence={row['confidence']}  observed={row['observed_at']}"
+                )
+                print(result["message"])
+            return 1 if result.get("queued") or (result.get("sharing") and not result.get("sent")) else 0
+        if action == "flush":
+            result = reporter.flush()
+            if as_json:
+                print_json(result)
+            elif result.get("message"):
+                print(result["message"])
+            else:
+                line = f"Sent {result['sent']} queued report(s); {result['failed']} failed."
+                if result.get("dropped"):
+                    line += f" {result['dropped']} queued report(s) were no longer in the mesh outbox and were not sent."
+                print(line)
+            return 0 if result["failed"] == 0 else 1
+        if action in ("receive", "board"):
+            result = reporter.receive() if action == "receive" else {"ok": True, "reports": reporter.board()}
+            if action == "receive" and not as_json:
+                print(result["message"])
+            if as_json:
+                print_json(result)
+            else:
+                for row in result.get("reports") or []:
+                    if action == "receive" and row.get("origin") != "received":
+                        continue
+                    flags = []
+                    if row.get("stale"):
+                        flags.append("STALE")
+                    if row.get("future"):
+                        flags.append("FUTURE TIME")
+                    flags.append(str(row.get("confidence", "")).upper() + " confidence")
+                    print(
+                        f"{row.get('id')}  {row.get('location')}  {row.get('condition')}  "
+                        f"observed={row.get('observed_at')}  received={row.get('received_at') or '-'}  "
+                        f"by={row.get('sender')}  [{' / '.join(flags)}]"
+                    )
+            return 0
+        if action == "status":
+            data = reporter.status()
+            if as_json:
+                print_json(data)
+            else:
+                print(reporter.format_status(data))
+            return 0
+        if action == "safety":
+            block = reporter.safety()
+            if as_json:
+                print_json({"ok": True, **block})
+            else:
+                print("\n".join(safety_lines(block)))
+            return 0
+        if action == "sources":
+            rows = reporter.sources()
+            if as_json:
+                print_json({"ok": True, "sources": rows})
+            else:
+                for row in rows:
+                    print(f"- {row['publisher']}, {row['title']} ({row['url']})")
+            return 0
+        fail("Road Report could not finish", "unknown action", as_json)
+        return 2
+    except RoadReportError as exc:
+        fail(
+            "Road Report could not finish",
+            str(exc),
+            as_json,
+            refused=isinstance(exc, RoadReportRefused),
+        )
+        return 1 if isinstance(exc, RoadReportRefused) else 2
+    except (TelepathyError, OSError, ValueError) as exc:
+        fail("Road Report could not finish", str(exc), as_json)
+        return 2
+
+
+__all__ = [
+    "CONDITIONS",
+    "CONFIDENCE",
+    "LIMITS",
+    "PRIVACY_NOTE",
+    "RoadReportError",
+    "RoadReporter",
+    "RoadReportRefused",
+    "SAFETY",
+    "SCHEMA_VERSION",
+    "SOURCE_IDS",
+    "STATE_FILENAME",
+    "add_arguments",
+    "handle_cli",
+]

@@ -80,7 +80,7 @@ class ControlBrowserCheckTests(unittest.TestCase):
         self.assertLess(clear_at, script.index('.nav-button[data-view="${view}"]', clear_at))
         # The wait for fresh saved settings must come before the loopback card.
         self.assertLess(clear_at, wait_at)
-        self.assertLess(wait_at, script.index("the loopback endpoint check result"))
+        self.assertLess(wait_at, script.index("the loopback endpoint check result and actions"))
         # Edits to the loopback fields dispatch input events so unsaved edits
         # are marked dirty before an automatic refresh can replace them.
         self.assertIn("url.dispatchEvent(new Event('input', { bubbles: true }));", script)

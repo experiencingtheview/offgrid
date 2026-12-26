@@ -60,7 +60,7 @@ class SiteDownloadBenchmarkTests(unittest.TestCase):
             "--cpu-budget-ms",
             "0.001",
             "--safety-margin-ms",
-            "0",
+            "0.001",
             "--json",
         )
         self.assertNotEqual(completed.returncode, 0)

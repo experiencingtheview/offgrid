@@ -25,13 +25,22 @@ offgrid update rollback --install-dir APP_FOLDER
   check.
 - State lives locally in `.offgrid/update-manager/state.json`; pending files
   stay in `.offgrid/update-manager/pending/`.
+- This release manager runs when no pack path is given: `check` and `download`,
+  or `apply` and `rollback` with a release flag such as `--install-dir`. A pack
+  path (`offgrid update check PACK`) uses the field update command to check,
+  verify, apply, or roll back a signed update pack.
 
 ## 7. Health check dashboard
 
 ```console
-offgrid health
+offgrid health --auto-hub
 offgrid health --hub-url http://127.0.0.1:8787
 ```
+
+Pass `--auto-hub`, `--hub-url`, `--gateway`, or `--hub-token-env` to run this
+one-screen dashboard. Plain `offgrid health` and `offgrid health check` run the
+newer 0-100 field health score; `offgrid health record-tests` saves a test run
+for that score.
 
 One screen answers "is everything OK?" for the hub, sensors,
 battery/solar, mesh link, storage, last backup, and last update. Each row is

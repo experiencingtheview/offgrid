@@ -19,12 +19,13 @@ import shutil
 import threading
 import time
 from dataclasses import dataclass, field
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Set
 from urllib.parse import urlsplit
 
 from . import hardware, release
+from .http_servers import OffGridHTTPServer
 from .python_tree_digests import (
     PLATFORM_ORDER,
     TABLE_NAME,
@@ -749,7 +750,7 @@ class ReleaseGuardServer:
         self.port = max(0, int(port))
         self.interval = max(1.0, float(interval))
         self.on_notification = on_notification
-        self._httpd: Optional[ThreadingHTTPServer] = None
+        self._httpd: Optional[OffGridHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
         self._refresh_thread: Optional[threading.Thread] = None
         self._stop = threading.Event()
@@ -867,7 +868,7 @@ class ReleaseGuardServer:
         from . import immune
 
         immune.protect(_Handler)
-        httpd = ThreadingHTTPServer((self.host, self.port), _Handler)
+        httpd = OffGridHTTPServer((self.host, self.port), _Handler)
         httpd.guard_app = self  # type: ignore[attr-defined]
         immune.attach(httpd, self.guard.repo, "release")
         self._httpd = httpd

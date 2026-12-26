@@ -9,6 +9,7 @@
   <title>OffGrid Command Center</title>
   <link rel="stylesheet" href="./control.css">
   <script src="./control.js" defer></script>
+  <script src="./control-local.js" defer></script>
   <script src="./control-chat.js" defer></script>
   <script src="./control-learn.js" defer></script>
   <script src="./control-field.js" defer></script>
@@ -167,6 +168,12 @@
               <span id="chip-model" class="chip">Model —</span>
             </div>
           </div>
+
+          <article class="card stat-card" id="control-route-card" aria-live="polite">
+            <h3>Chat route</h3>
+            <p id="control-route-value" class="stat-value">Loading…</p>
+            <p id="control-route-note" class="muted small">Shows the active route for Command Center chat.</p>
+          </article>
 
           <div id="overview-cards" class="card-grid" aria-live="polite">
             <article class="card stat-card">
@@ -1316,6 +1323,11 @@
                 </div>
                 <p id="local-endpoint-status" class="muted small" role="status" aria-live="polite"></p>
                 <p id="local-endpoint-check-note" class="muted small" role="status" aria-live="polite"></p>
+                <div class="button-row wrap">
+                  <button id="local-endpoint-use" type="button" class="button small primary" hidden>Use this endpoint</button>
+                  <button id="local-endpoint-models-toggle" type="button" class="button small secondary" aria-expanded="false" aria-controls="local-endpoint-models" hidden>Show models</button>
+                </div>
+                <div id="local-endpoint-models" class="button-row wrap" role="group" aria-label="Models listed by the loopback endpoint" hidden></div>
                 <p id="local-endpoint-error" class="error" role="alert" hidden></p>
               </form>
               <details class="tool-section">

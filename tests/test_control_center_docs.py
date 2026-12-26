@@ -9,6 +9,9 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 class ControlCenterDocsTests(unittest.TestCase):
     def setUp(self):
         self.doc = (REPO_ROOT / "docs" / "CONTROL_CENTER.md").read_text(encoding="utf-8")
+        self.backup_doc = (REPO_ROOT / "docs" / "COMMAND_BACKUP.md").read_text(
+            encoding="utf-8"
+        )
         self.readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
         self.changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
         self.pyproject = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
@@ -210,9 +213,29 @@ class ControlCenterDocsTests(unittest.TestCase):
             "$env:OLLAMA_HOST=\"127.0.0.1:11434\"; ollama serve",
             "chat card header and the model pill show the active route",
             "included in encrypted backups and restore",
+            "offgrid command --check-loopback",
+            "Use this endpoint",
+            "Show models",
+            "Chat route",
+            "local activity log",
+            "including LAN peer route changes",
         ):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, " ".join(self.doc.split()))
+
+    def test_backup_guide_documents_loopback_endpoint_settings(self):
+        flat = " ".join(self.backup_doc.split())
+        for phrase in (
+            "peer-settings.json",
+            "local_endpoint_enabled",
+            "local_endpoint_url",
+            "local_endpoint_model",
+            "included in every backup and restored with the rest of Command Center state",
+            "hold no API key or password",
+            "The external model server and its models are not in the backup",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, flat)
 
     def test_fleet_doctor_command_syntax_is_correct_everywhere(self):
         owned = {

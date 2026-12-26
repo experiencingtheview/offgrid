@@ -566,17 +566,59 @@
     };
   };
 
+  const routePresentation = (info) => {
+    const record = info && typeof info === "object" ? info : {};
+    const local = localEndpointDisplay(record);
+    if (local.route === "local_endpoint") {
+      const shared = {
+        kind: "local_endpoint",
+        status: "Active route: loopback endpoint (external; takes priority over the embedded model and LAN peer; embedded model proof and guard do not cover it)",
+        peerNote: "LAN peer settings are not used while the loopback endpoint is on"
+      };
+      if (local.error) {
+        return {
+          ...shared,
+          value: "Loopback endpoint · needs attention",
+          note: "External server: " + local.error + " · not covered by embedded guard or proof",
+          chatNote: "Loopback endpoint needs attention: " + local.error + " (external; not covered by embedded guard or proof)",
+          pillLabel: "Model: loopback endpoint · needs attention (external)",
+          pill: "Model: loopback endpoint · needs attention (external) · not guarded"
+        };
+      }
+      const label = "Model: loopback endpoint" + (local.model ? " · " + local.model : "") + " (external)";
+      return {
+        ...shared,
+        value: "Loopback endpoint (external)",
+        note: "Model: " + (local.model || "model") + " · not covered by embedded guard or proof",
+        chatNote: "Loopback endpoint: " + (local.model || "model") + " (external; not covered by embedded guard or proof)",
+        pillLabel: label,
+        pill: label + " · not guarded"
+      };
+    }
+    if (record.active_route === "peer_router" && record.allow_peer) {
+      return {
+        kind: "peer_router",
+        value: "Embedded model + local-network machine",
+        note: String(record.description || "A trusted local-network OffGrid machine may take heavy model tasks. Embedded stays the fallback."),
+        chatNote: "Model route: embedded model with a trusted local-network machine allowed"
+      };
+    }
+    return {
+      kind: "embedded",
+      value: "Embedded local model",
+      note: "Loaded on demand. No Ollama or network needed.",
+      chatNote: "Model route: embedded local model"
+    };
+  };
+
   const updateModelPill = (runtime) => {
     const info = normalizeRuntime(runtime);
     const pill = byId("model-pill");
     const chip = byId("chip-model");
-    const routeInfo = localEndpointDisplay(state.peers);
-    if (state.peers && routeInfo.route === "local_endpoint") {
-      const label = routeInfo.error
-        ? "Model: loopback endpoint · needs attention (external)"
-        : "Model: loopback endpoint" + (routeInfo.model ? " · " + routeInfo.model : "") + " (external)";
-      if (pill) pill.textContent = label + " · not guarded";
-      if (chip) chip.textContent = label;
+    const route = state.peers ? routePresentation(state.peers) : null;
+    if (route && route.kind === "local_endpoint") {
+      if (pill) pill.textContent = route.pill;
+      if (chip) chip.textContent = route.pillLabel;
       return;
     }
     let label = "Model: not provisioned";
@@ -592,7 +634,23 @@
     if (chip) chip.textContent = label;
   };
 
+  const updateControlRouteCard = () => {
+    const value = byId("control-route-value");
+    const note = byId("control-route-note");
+    if (!value && !note) return;
+    const info = state.peers && typeof state.peers === "object" ? state.peers : null;
+    if (!info) {
+      if (value) value.textContent = "Not loaded";
+      if (note) note.textContent = "Open System & Model or refresh to check the active chat route.";
+      return;
+    }
+    const route = routePresentation(info);
+    if (value) value.textContent = route.value;
+    if (note) note.textContent = route.note;
+  };
+
   const updateChatRouteNote = () => {
+    updateControlRouteCard();
     const note = byId("chat-route-note");
     if (!note) return;
     const info = state.peers && typeof state.peers === "object" ? state.peers : null;
@@ -600,20 +658,7 @@
       note.textContent = "";
       return;
     }
-    if (info.active_route === "local_endpoint") {
-      const routeInfo = localEndpointDisplay(info);
-      if (routeInfo.error) {
-        note.textContent = "Loopback endpoint needs attention: " + routeInfo.error + " (external; not covered by embedded guard or proof)";
-        return;
-      }
-      note.textContent = "Loopback endpoint: " + (routeInfo.model || "model") + " (external; not covered by embedded guard or proof)";
-      return;
-    }
-    if (info.active_route === "peer_router" && info.allow_peer) {
-      note.textContent = "Model route: embedded model with a trusted local-network machine allowed";
-      return;
-    }
-    note.textContent = "Model route: embedded local model";
+    note.textContent = routePresentation(info).chatNote;
   };
 
   const updateChips = (measured, runtime, profile) => {
@@ -754,7 +799,7 @@
         } catch (ignored) {
           /* Model details load again from System & Model. */
         }
-        await refreshPeerSettings();
+        if (state.activeView !== "control") await refreshPeerSettings();
       }
     } catch (error) {
       showBanner("Could not reach the local Command Center service: " + friendlyApiError(error, "unknown error"), true);
@@ -904,6 +949,7 @@
         /* Resume card stays hidden when learning data is unavailable. */
       }
     }
+    await refreshPeerSettings();
   };
 
   /* ---------------------------------------------------------------- */
@@ -1930,83 +1976,6 @@
     setText("system-fit-detail", parts.join(" · "));
   };
 
-  let localEndpointCheckToken = 0;
-  let localEndpointCheckRun = 0;
-
-  const normalizeLocalEndpointValue = (value) => String(value || "").trim().replace(/\/+$/, "");
-
-  const localEndpointValuesMatch = (leftUrl, leftModel, rightUrl, rightModel) =>
-    normalizeLocalEndpointValue(leftUrl) === normalizeLocalEndpointValue(rightUrl)
-    && String(leftModel || "").trim() === String(rightModel || "").trim();
-
-  const localEndpointCheckMatchesInputs = (data, urlValue, modelValue) => {
-    const info = data && typeof data === "object" ? data : {};
-    return localEndpointValuesMatch(info.endpoint_safe, info.model, urlValue, modelValue);
-  };
-
-  const localEndpointDirtyState = () => {
-    if (!state.localEndpointDirty || typeof state.localEndpointDirty !== "object") {
-      state.localEndpointDirty = { enabled: false, url: false, model: false };
-    }
-    return state.localEndpointDirty;
-  };
-
-  const markLocalEndpointFieldEdited = (field) => {
-    const dirty = localEndpointDirtyState();
-    if (Object.prototype.hasOwnProperty.call(dirty, field)) dirty[field] = true;
-  };
-
-  // Apply saved endpoint settings from the server. A background refresh must
-  // not erase fields the user edited but has not saved yet. The reply to a
-  // save replaces the form so normalized saved values show.
-  const applySavedLocalEndpointFields = (info, replace) => {
-    const localInfo = info.local_endpoint && typeof info.local_endpoint === "object" ? info.local_endpoint : {};
-    const enabled = Boolean(info.local_endpoint_enabled !== undefined ? info.local_endpoint_enabled : localInfo.enabled);
-    const url = String(info.local_endpoint_url || localInfo.url || "");
-    const model = String(info.local_endpoint_model || localInfo.model || "");
-    const dirty = localEndpointDirtyState();
-    const enabledBox = byId("local-endpoint-enabled");
-    if (enabledBox && (replace || !dirty.enabled)) enabledBox.checked = enabled;
-    const urlBox = byId("local-endpoint-url");
-    if (urlBox && (replace || !dirty.url)) urlBox.value = url;
-    const modelBox = byId("local-endpoint-model");
-    if (modelBox && (replace || !dirty.model)) modelBox.value = model;
-    if (replace) state.localEndpointDirty = { enabled: false, url: false, model: false };
-    return { enabled, url, model };
-  };
-
-  const clearLocalEndpointCheckState = (noteText, invalidatePending = true) => {
-    if (invalidatePending) localEndpointCheckToken += 1;
-    state.localEndpointCheck = null;
-    setText("local-endpoint-check-note", noteText || "");
-  };
-
-  const localEndpointCheckParts = (data) => {
-    const info = data && typeof data === "object" ? data : {};
-    const parts = [];
-    if (info.message) parts.push(String(info.message));
-    if (info.reachable) {
-      if (info.model_checked) {
-        parts.push(info.model_found ? "Model listed: " + String(info.model) : "Model not listed: " + String(info.model));
-      }
-      if (Number(info.model_count) > 0) parts.push(String(info.model_count) + " model(s) listed");
-    } else if (info.error) {
-      parts.push(String(info.error));
-    }
-    return parts.filter(Boolean);
-  };
-
-  const renderLocalEndpointCheck = () => {
-    const check = state.localEndpointCheck;
-    if (!check || !check.data) {
-      // A background refresh with no stored result must not cancel a check
-      // that is still in flight or edit fields the user is changing.
-      clearLocalEndpointCheckState("", false);
-      return;
-    }
-    setText("local-endpoint-check-note", localEndpointCheckParts(check.data).join(" · "));
-  };
-
   const syncPeerControls = () => {
     const allowBox = byId("peer-allow");
     const modeSelect = byId("peer-mode");
@@ -2048,6 +2017,8 @@
     const localInfo = info.local_endpoint && typeof info.local_endpoint === "object" ? info.local_endpoint : {};
     const saved = applySavedLocalEndpointFields(info, Boolean(options && options.replaceLocalEndpoint));
     const localEnabled = saved.enabled;
+    const savedUrl = saved.url;
+    const savedModel = saved.model;
     const localUrl = byId("local-endpoint-url");
     const localModel = byId("local-endpoint-model");
     if (state.localEndpointCheck && state.localEndpointCheck.data) {
@@ -2057,14 +2028,13 @@
         clearLocalEndpointCheckState("");
       }
     }
+    const route = routePresentation(info);
     const localParts = [localEnabled ? "On" : "Off"];
-    if (localEnabled && info.active_route === "local_endpoint") {
-      localParts.push("Active route: loopback endpoint (external; takes priority over the embedded model and LAN peer; embedded model proof and guard do not cover it)");
+    if (localEnabled && route.kind === "local_endpoint") {
+      localParts.push(route.status);
     } else if (localEnabled) {
       localParts.push("Enabled, but the configuration needs attention");
     }
-    const savedUrl = saved.url;
-    const savedModel = saved.model;
     if (savedModel) localParts.push("Model: " + savedModel);
     if (savedUrl) localParts.push("URL: " + savedUrl);
     if (!localEnabled) localParts.push("Chat uses the embedded model or an enabled local-network machine.");
@@ -2074,7 +2044,7 @@
     syncPeerControls();
     const parts = [allow ? "Allowed" : "Off", "Mode: " + String(info.mode || "embedded")];
     if (info.peer_name) parts.push("Machine: " + String(info.peer_name));
-    if (info.active_route === "local_endpoint") parts.push("LAN peer settings are not used while the loopback endpoint is on");
+    if (route.peerNote) parts.push(route.peerNote);
     if (info.description) parts.push(String(info.description));
     else if (info.status && typeof info.status === "object" && info.status.note) parts.push(String(info.status.note));
     const source = chatSourceLabel(info.last_source);
@@ -2265,72 +2235,6 @@
     }
   };
 
-  const saveLocalEndpointSettings = async (event) => {
-    event.preventDefault();
-    setError("local-endpoint-error", "");
-    const enabled = Boolean(byId("local-endpoint-enabled") && byId("local-endpoint-enabled").checked);
-    const url = byId("local-endpoint-url") ? byId("local-endpoint-url").value.trim() : "";
-    const model = byId("local-endpoint-model") ? byId("local-endpoint-model").value.trim() : "";
-    const form = byId("local-endpoint-form");
-    const submit = form ? form.querySelector("button[type=submit]") : null;
-    setBusy(submit, true, "Saving…", "Save loopback endpoint settings");
-    try {
-      const body = enabled
-        ? {
-            local_endpoint_enabled: true,
-            local_endpoint_url: url,
-            local_endpoint_model: model
-          }
-        : { local_endpoint_enabled: false };
-      const data = await request("/api/model/peer-settings", {
-        method: "POST",
-        body,
-        timeout: 30000
-      });
-      renderPeers(data, { replaceLocalEndpoint: true });
-      toast("Loopback endpoint settings saved.");
-    } catch (error) {
-      setError("local-endpoint-error", friendlyApiError(error, "The loopback endpoint settings could not be saved."));
-    } finally {
-      setBusy(submit, false, "Saving…", "Save loopback endpoint settings");
-    }
-  };
-
-  const checkLocalEndpoint = async () => {
-    setError("local-endpoint-error", "");
-    clearLocalEndpointCheckState("");
-    const requestToken = localEndpointCheckToken;
-    const runId = ++localEndpointCheckRun;
-    const url = byId("local-endpoint-url") ? byId("local-endpoint-url").value.trim() : "";
-    const model = byId("local-endpoint-model") ? byId("local-endpoint-model").value.trim() : "";
-    const inputsMatch = () => {
-      const currentUrl = byId("local-endpoint-url") ? byId("local-endpoint-url").value : "";
-      const currentModel = byId("local-endpoint-model") ? byId("local-endpoint-model").value : "";
-      return localEndpointValuesMatch(url, model, currentUrl, currentModel);
-    };
-    const button = byId("local-endpoint-check");
-    setBusy(button, true, "Checking…", "Check endpoint");
-    try {
-      const data = await request("/api/model/local-endpoint/check", {
-        method: "POST",
-        body: { local_endpoint_url: url, local_endpoint_model: model },
-        timeout: 30000
-      });
-      if (requestToken !== localEndpointCheckToken || !inputsMatch()) return;
-      state.localEndpointCheck = {
-        data: data && typeof data === "object" ? data : {}
-      };
-      renderLocalEndpointCheck();
-    } catch (error) {
-      if (requestToken !== localEndpointCheckToken || !inputsMatch()) return;
-      setError("local-endpoint-error", friendlyApiError(error, "The loopback endpoint could not be checked."));
-    } finally {
-      if (runId === localEndpointCheckRun) {
-        setBusy(button, false, "Checking…", "Check endpoint");
-      }
-    }
-  };
-
   const copyPlainText = async (value, noteId, successNote) => {
     const text = String(value || "");
     if (!text) {
@@ -2345,8 +2249,9 @@
       }
     } catch (ignored) { copied = false; }
     if (!copied) {
+      let area = null;
       try {
-        const area = document.createElement("textarea");
+        area = document.createElement("textarea");
         area.value = text;
         area.setAttribute("readonly", "");
         area.style.position = "fixed";
@@ -2354,8 +2259,11 @@
         document.body.appendChild(area);
         area.select();
         copied = Boolean(document.execCommand && document.execCommand("copy"));
-        document.body.removeChild(area);
-      } catch (ignored) { copied = false; }
+      } catch (ignored) {
+        copied = false;
+      } finally {
+        if (area && area.parentNode) area.parentNode.removeChild(area);
+      }
     }
     setText(noteId, copied ? successNote : "Copy is not available in this browser. Select the report text instead.");
     return copied;
@@ -3125,39 +3033,7 @@
     if (fieldPackInstall) fieldPackInstall.addEventListener("click", installFieldPack);
     const peerForm = byId("peer-form");
     if (peerForm) peerForm.addEventListener("submit", savePeerSettings);
-    const localEndpointForm = byId("local-endpoint-form");
-    if (localEndpointForm) localEndpointForm.addEventListener("submit", saveLocalEndpointSettings);
-    const localEndpointEnabled = byId("local-endpoint-enabled");
-    if (localEndpointEnabled) {
-      localEndpointEnabled.addEventListener("change", () => {
-        markLocalEndpointFieldEdited("enabled");
-        syncPeerControls();
-      });
-    }
-    const localEndpointCheck = byId("local-endpoint-check");
-    if (localEndpointCheck) localEndpointCheck.addEventListener("click", checkLocalEndpoint);
-    const editLocalEndpointField = (field) => () => {
-      markLocalEndpointFieldEdited(field);
-      clearLocalEndpointCheckState("");
-    };
-    const localEndpointUrl = byId("local-endpoint-url");
-    if (localEndpointUrl) localEndpointUrl.addEventListener("input", editLocalEndpointField("url"));
-    const localEndpointModel = byId("local-endpoint-model");
-    if (localEndpointModel) localEndpointModel.addEventListener("input", editLocalEndpointField("model"));
-    const localEndpointCopies = [
-      ["local-endpoint-copy-unix", "local-endpoint-setup-unix", "Linux or macOS server command copied."],
-      ["local-endpoint-copy-windows", "local-endpoint-setup-windows", "Windows PowerShell server command copied."],
-      ["local-endpoint-copy-pull", "local-endpoint-setup-pull", "Pull command copied."]
-    ];
-    localEndpointCopies.forEach(([buttonId, boxId, successNote]) => {
-      const button = byId(buttonId);
-      if (!button) return;
-      button.addEventListener("click", () => {
-        const box = byId(boxId);
-        const text = box ? String(box.textContent || "").trim() : "";
-        copyPlainText(text, "local-endpoint-copy-note", successNote);
-      });
-    });
+    bindLocalEndpoint();
     const peerAllow = byId("peer-allow");
     if (peerAllow) peerAllow.addEventListener("change", syncPeerControls);
     const backupCreate = byId("backup-create");

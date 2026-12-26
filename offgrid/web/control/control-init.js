@@ -230,6 +230,7 @@
         if (overview.profile) state.profile = overview.profile;
         renderOverview(overview);
         await loadView(state.activeView);
+        if (state.activeView !== "control") await refreshPeerSettings();
       } catch (error) {
         showBanner(friendlyApiError(error, "Refresh failed."), true);
       }

@@ -40,7 +40,7 @@ _PATH_START_RE = re.compile(
     r"(?i)^(?:[a-z]:[\\/]|~[\\/]|\\\\[^\\/\r\n]+[\\/]|/(?:home|users|tmp|var|opt|mnt|media|srv|etc)/)"
 )
 _PATH_IN_TEXT_RE = re.compile(
-    r"(?i)(?:[a-z]:[\\/]|~[\\/]|\\\\[^\\/\s]+[\\/]|/(?:home|users|tmp|var|opt|mnt|media|srv|etc)/)[^\"'<>\r\n]+"
+    r"(?i)(?:(?<![a-z0-9])[a-z]:[\\/]|~[\\/]|\\\\[^\\/\s]+[\\/]|/(?:home|users|tmp|var|opt|mnt|media|srv|etc)/)[^\"'<>\r\n]*?(?=\s+https?://|[\"'<>\r\n]|$)"
 )
 
 
@@ -48,7 +48,8 @@ def _mask(value: Any, root: Any) -> str:
     text = redact_secrets(str(value or ""), MAX_TEXT_CHARS)
     text = mask_private_text(text, root=root)
     # Whole path values become one placeholder. Embedded paths run to the end
-    # of the line or quote so folder names with spaces cannot leak a tail.
+    # of the line or quote, or stop before a following URL, so folder names
+    # with spaces cannot leak a tail.
     if _PATH_START_RE.match(text.strip()):
         return "<masked path>"
     return _PATH_IN_TEXT_RE.sub("<masked path>", text)

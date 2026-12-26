@@ -624,8 +624,20 @@ local-model endpoint**, enter the base URL (for Ollama:
 `POST /api/model/peer-settings`. **Check endpoint** calls the read-only
 `POST /api/model/local-endpoint/check` route, which sends `GET /v1/models` to
 the loopback server, reports whether the URL is reachable and whether the model
-name is listed, and never loads a model. The card also shows copyable Ollama
-setup steps. Start the loopback server in one terminal and keep it open:
+name is listed, and never loads a model. The card remembers the last check
+result and its time until you change a field or reload the page. **Show
+models** lists the models the endpoint reported so you can pick a model name.
+When the entered name is not listed, the result shows close matches to try.
+**Use this endpoint** appears only after a reachable check confirms the model
+is listed; it fills the checked URL and model and turns on the endpoint
+checkbox. Choose **Save loopback endpoint settings** to save it. The Control
+page has a **Chat route** status card that shows the active chat route without
+opening Chat or System & Model. From a terminal, `offgrid command
+--check-loopback` prints the same reachable and model-listed result for the
+saved endpoint; add `--local-endpoint-url`, `--local-endpoint-model` or `--json`
+to override it or get machine-readable output. The command is read-only and
+does not change saved settings or the activity log. The card also shows
+copyable Ollama setup steps. Start the loopback server in one terminal and keep it open:
 Linux or macOS uses `OLLAMA_HOST=127.0.0.1:11434 ollama serve`; Windows
 PowerShell uses `$env:OLLAMA_HOST="127.0.0.1:11434"; ollama serve`. In a
 second terminal, pull the model yourself with `ollama pull muse-glimmer-1.5`.
@@ -633,7 +645,10 @@ Each command has its own copy button. The chat card header and the model pill
 show the active route and mark an external loopback endpoint as not guarded or
 as needing attention when its saved settings are invalid. Saved loopback
 settings are included in encrypted backups and restore with the rest of
-Command Center state. Limits:
+Command Center state. The local activity log keeps a short redacted history of
+endpoint check failures from the Control Center panel and chat route changes,
+including LAN peer route changes, to help diagnose a server that is down.
+Limits:
 
 - It is off by default and empty until you opt in. The URL must use `http` or
   `https`, have a host of exactly `127.0.0.1`, `localhost` or `::1`, and end

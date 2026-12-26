@@ -113,8 +113,8 @@ function parseArgs(argv) {
         fail(`unknown argument: ${arg}`);
     }
   }
-  if (options.safetyMarginMs >= options.cpuBudgetMs) {
-    fail("the safety margin must be smaller than the CPU budget");
+  if (options.safetyMarginMs > options.cpuBudgetMs) {
+    fail("the safety margin must not exceed the CPU budget");
   }
   return options;
 }

@@ -2399,6 +2399,40 @@ printf '{"percentage": %s, "status": "DISCHARGING", "plugged": "UNPLUGGED", "tem
         self.assertIn("windows_easy_bootstrap:", workflow)
         self.assertIn("tests/windows_easy_smoke.ps1", workflow)
 
+    def test_macos_ci_jobs_use_the_intel_runner_label(self):
+        from tests.test_ci_ruleset import _job_blocks, _matrix_values
+
+        workflow = (REPO_ROOT / ".github" / "workflows" / "tests.yml").read_text(
+            encoding="utf-8"
+        )
+        blocks = _job_blocks(workflow)
+        # GitHub's hosted arm64 macOS runners can stay queued and cancel the
+        # required macOS checks. Every macOS job must use the Intel image.
+        runners = set()
+        for job_id, lines in blocks.items():
+            matrix = _matrix_values(job_id, lines)
+            for line in lines:
+                if not line.strip().startswith("runs-on:"):
+                    continue
+                value = line.split("runs-on:", 1)[1].strip()
+                if value == "${{ matrix.runner }}":
+                    runners.update(matrix.get("runner", []))
+                elif value == "${{ matrix.os }}":
+                    runners.update(matrix.get("os", []))
+                else:
+                    runners.add(value)
+        for arm64_label in ("macos-latest", "macos-15", "macos-26"):
+            self.assertNotIn(arm64_label, runners)
+        self.assertIn("macos-26-intel", runners)
+        for job_id in ("portable_easy_bootstrap", "platform-smoke"):
+            lines = blocks[job_id]
+            matrix = _matrix_values(job_id, lines)
+            self.assertIn("macos-latest", matrix.get("os", []))
+            self.assertIn("macos-26-intel", matrix.get("runner", []))
+            self.assertIn("runs-on: ${{ matrix.runner }}", "\n".join(lines))
+        for job_id in ("macos_tree_digest", "macos_desktop", "macos_followups"):
+            self.assertIn("runs-on: macos-26-intel", "\n".join(blocks[job_id]))
+
     def test_macos_ci_runs_tree_digest_parity_with_bsd_tools(self):
         workflow = (REPO_ROOT / ".github" / "workflows" / "tests.yml").read_text(
             encoding="utf-8"
@@ -2409,7 +2443,7 @@ printf '{"percentage": %s, "status": "DISCHARGING", "plugged": "UNPLUGGED", "tem
         end = workflow.find("\n  windows_tree_digest:", start)
         self.assertGreater(end, start)
         job = workflow[start:end]
-        self.assertIn("macos-latest", job)
+        self.assertIn("runs-on: macos-26-intel", job)
         self.assertIn("stat -f", job)
         self.assertIn("readlink", job)
         self.assertIn("shasum", job)

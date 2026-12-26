@@ -166,7 +166,7 @@ class WindowsPrivateAclTests(unittest.TestCase):
             ensure_private_dir(child)
             self.assertIs(windows_acl_owner_only(child), True)
             child_file = child / "undo.json"
-            child_file.write_text("{}", encoding="utf-8")
+            write_private_text(child_file, "{}\n")
             self.assertIs(windows_acl_owner_only(child_file), True)
 
     def test_existing_loose_state_directory_is_detected_and_hardened(self):
@@ -251,6 +251,19 @@ class WindowsPrivateAclTests(unittest.TestCase):
             self.assertEqual(after_state, before_state)
             self.assertEqual(after_profile, before_profile)
 
+    def test_ensure_private_dir_hardens_again_after_restore(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / ".offgrid"
+            state.mkdir()
+            before = windows_acl_snapshot(state)
+            self.assertIsNotNone(before)
+            ensure_private_dir(state)
+            self.assertIs(windows_acl_owner_only(state), True)
+            self.assertIs(restore_windows_acl(state, before), True)
+            self.assertIs(windows_acl_owner_only(state), False)
+            ensure_private_dir(state)
+            self.assertIs(windows_acl_owner_only(state), True)
+
     def test_snapshot_helpers_refuse_missing_links_and_bad_data(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -268,6 +281,13 @@ class WindowsPrivateAclTests(unittest.TestCase):
             self.assertIsNone(windows_acl_snapshot(link))
             self.assertFalse(tighten_windows_acl(link))
             self.assertIsNone(validate_windows_acl_snapshot({"version": 2}))
+
+    def test_sddl_owner_only_accepts_builtin_account_aliases(self):
+        runner_admin = "S-1-5-21-1326781838-1725453237-3268527573-500"
+        self.assertIs(_sddl_owner_only("D:PAI(A;OICI;FA;;;LA)", runner_admin), True)
+        other = "S-1-5-21-1326781838-1725453237-3268527573-1001"
+        self.assertIs(_sddl_owner_only("D:PAI(A;OICI;FA;;;LA)", other), False)
+        self.assertIs(_sddl_owner_only("D:P(A;;FA;;;BA)", "S-1-5-32-544"), True)
 
 
 if __name__ == "__main__":
