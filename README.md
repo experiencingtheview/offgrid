@@ -479,6 +479,35 @@ offgrid scrap-metal identify --item ITEM_ID
 offgrid night-power plan --at 23:00
 ```
 
+## Round-three community-layer field tools
+
+Ten local-first, offline community tools cover a consent-based neighborhood
+mesh map, a no-money skill swap board, signed field-pack reviews with offline
+bundles, Class-in-a-Box USB course packaging, local certification paths,
+Apprentice Mode checklists, a Blackout Mode low-power posture plan, a water
+budget tracker, consented read-only OffGrid hub doctoring over the convoy mesh,
+and a printable emergency card that reuses the existing field-mode emergency
+cards. They stay local and offline with no account, API key, telemetry, cloud
+call, upload, publishing, price, checkout, hardware control or deletion.
+Consent is explicit and revocable. Each hazard has a why, recognition, safe
+procedure, stop line and verified official sources. Blackout Mode never
+switches hardware or silences alarms; doctoring accepts no remote commands.
+See [docs/FIELD_TOOLS.md](docs/FIELD_TOOLS.md).
+
+```console
+offgrid mesh-map node-add "North hub" --kind service --services solar,radio --area North --consent --consent-by Sam
+offgrid skill-swap neighbor-add Maya --offered cooking --needed solar --consent --consent-by Maya
+offgrid pack-reviews review-add --pack ./field-pack --rating 5 --title "Good offline pack"
+offgrid class-in-a-box build --course water --out ./water-course
+offgrid certification-path path-add "Water basics"
+offgrid apprentice-mode tasks
+offgrid blackout-mode activate --budget-watts 400 --consent
+offgrid water-budget tank-add "Cistern" --capacity-gallons 100 --level-gallons 60 --reserve-gallons 10
+offgrid doctoring request --need "Hub will not pair" --consent
+offgrid emergency-card show
+offgrid emergency-card export --format text --out emergency-card.txt
+```
+
 ## Property and rig control
 
 The same team can read a property's sensors and gauges and, when you explicitly

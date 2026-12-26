@@ -116,6 +116,16 @@ OffGrid - a free, offline, multi-agent coding team on your own machine.
   offgrid migration [plan-add|plan-list|plan-show|checklist-set|plan-close|status|safety|sources]  seasonal migration dates and checklist planner
   offgrid scrap-metal [item-add|item-list|identify|cut-plan|status|safety|sources]  scrap metal possible-match sorter with cutting stop lines
   offgrid night-power [load-add|load-list|load-disable|mode-enable|mode-disable|plan|status|safety|sources]  quiet power night mode load priority planner with no hardware control
+  offgrid mesh-map [node-add|node-list|node-revoke|node-reconsent|location-set|location-revoke|receive|map|status|safety|sources]  consent-based neighborhood mesh map with last-heard reachability
+  offgrid skill-swap [neighbor-add|neighbor-list|neighbor-revoke|neighbor-reconsent|match|board|swap-add|swap-list|status|safety|sources]  opt-in local skill swap board with no money
+  offgrid pack-reviews [key-create|review-add|review-list|review-show|bundle-export|bundle-import|status|safety|sources]  signed local field-pack reviews with offline bundles
+  offgrid class-in-a-box [courses|build|verify|status|safety|sources]  package a Learning Center course for offline USB sharing
+  offgrid certification-path [path-add|milestone-add|enroll|learner-revoke|learner-reconsent|verify|verify-revoke|show|status|safety|sources]  local skill milestones with local verification and no central authority
+  offgrid apprentice-mode [tasks|start|show|step-done|stop|complete|session-revoke|sessions|status|safety|sources]  guided first-time tasks with checklists and stop lines
+  offgrid blackout-mode [load-add|load-list|load-disable|activate|deactivate|plan|status|safety|sources]  one-command low-power posture plan with no hardware control
+  offgrid water-budget [tank-add|tank-list|level-set|tank-disable|use-add|use-list|window-set|estimate|status|safety|sources]  tank levels, daily water use and days-remaining estimate
+  offgrid doctoring [request|receive|outgoing|incoming|approve|diagnose|advise|revoke|show|flush|status|safety|sources]  consented read-only OffGrid hub help over the mesh
+  offgrid emergency-card [profile-set|profile-revoke|profile-reconsent|contact-add|contact-list|contact-revoke|contact-reconsent|show|export|cards|card|status|safety|sources]  printable emergency card reusing existing field-mode cards
   offgrid whats-new [--version V] [--limit N]               show recent changes from the local changelog
   offgrid safety-eval [--json] [--endpoint URL]     safety and hidden-instruction checks
   offgrid memory [list|search|insights|add|forget|review|reject|forgive|rejected] what it remembers
@@ -2315,6 +2325,69 @@ def build_parser() -> argparse.ArgumentParser:
         "night-power", help="quiet power night mode load priority planner with no hardware control"
     )
     _field_nightpower.add_arguments(night_power)
+
+    # Round-three community layer.  Each module owns its own --workspace and
+    # --json arguments and uses local state only.
+    from . import field_apprentice as _field_apprentice
+    from . import field_certpath as _field_certpath
+    from . import field_classusb as _field_classusb
+    from . import field_doctoring as _field_doctoring
+    from . import field_emergencycard as _field_emergencycard
+    from . import field_lowpower as _field_lowpower
+    from . import field_meshmap as _field_meshmap
+    from . import field_packreviews as _field_packreviews
+    from . import field_skillswap as _field_skillswap
+    from . import field_waterbudget as _field_waterbudget
+
+    mesh_map = subparsers.add_parser(
+        "mesh-map", help="consent-based neighborhood mesh map with last-heard reachability"
+    )
+    _field_meshmap.add_arguments(mesh_map)
+
+    skill_swap = subparsers.add_parser(
+        "skill-swap", help="opt-in local skill swap board with no money"
+    )
+    _field_skillswap.add_arguments(skill_swap)
+
+    pack_reviews = subparsers.add_parser(
+        "pack-reviews", help="signed local field-pack reviews with offline bundles"
+    )
+    _field_packreviews.add_arguments(pack_reviews)
+
+    class_in_a_box = subparsers.add_parser(
+        "class-in-a-box", help="package a Learning Center course for offline USB sharing"
+    )
+    _field_classusb.add_arguments(class_in_a_box)
+
+    certification_path = subparsers.add_parser(
+        "certification-path", help="local skill milestones with local verification and no central authority"
+    )
+    _field_certpath.add_arguments(certification_path)
+
+    apprentice_mode = subparsers.add_parser(
+        "apprentice-mode", help="guided first-time tasks with checklists and stop lines"
+    )
+    _field_apprentice.add_arguments(apprentice_mode)
+
+    blackout_mode = subparsers.add_parser(
+        "blackout-mode", help="one-command low-power posture plan with no hardware control"
+    )
+    _field_lowpower.add_arguments(blackout_mode)
+
+    water_budget = subparsers.add_parser(
+        "water-budget", help="tank levels, daily water use and days-remaining estimate"
+    )
+    _field_waterbudget.add_arguments(water_budget)
+
+    doctoring = subparsers.add_parser(
+        "doctoring", help="consented read-only OffGrid hub help over the mesh"
+    )
+    _field_doctoring.add_arguments(doctoring)
+
+    emergency_card = subparsers.add_parser(
+        "emergency-card", help="printable emergency card reusing existing field-mode cards"
+    )
+    _field_emergencycard.add_arguments(emergency_card)
 
     return parser
 
@@ -9447,6 +9520,66 @@ def cmd_night_power(args: argparse.Namespace) -> int:
     return field_nightpower.handle_cli(args)
 
 
+def cmd_mesh_map(args: argparse.Namespace) -> int:
+    from . import field_meshmap
+
+    return field_meshmap.handle_cli(args)
+
+
+def cmd_skill_swap(args: argparse.Namespace) -> int:
+    from . import field_skillswap
+
+    return field_skillswap.handle_cli(args)
+
+
+def cmd_pack_reviews(args: argparse.Namespace) -> int:
+    from . import field_packreviews
+
+    return field_packreviews.handle_cli(args)
+
+
+def cmd_class_in_a_box(args: argparse.Namespace) -> int:
+    from . import field_classusb
+
+    return field_classusb.handle_cli(args)
+
+
+def cmd_certification_path(args: argparse.Namespace) -> int:
+    from . import field_certpath
+
+    return field_certpath.handle_cli(args)
+
+
+def cmd_apprentice_mode(args: argparse.Namespace) -> int:
+    from . import field_apprentice
+
+    return field_apprentice.handle_cli(args)
+
+
+def cmd_blackout_mode(args: argparse.Namespace) -> int:
+    from . import field_lowpower
+
+    return field_lowpower.handle_cli(args)
+
+
+def cmd_water_budget(args: argparse.Namespace) -> int:
+    from . import field_waterbudget
+
+    return field_waterbudget.handle_cli(args)
+
+
+def cmd_doctoring(args: argparse.Namespace) -> int:
+    from . import field_doctoring
+
+    return field_doctoring.handle_cli(args)
+
+
+def cmd_emergency_card(args: argparse.Namespace) -> int:
+    from . import field_emergencycard
+
+    return field_emergencycard.handle_cli(args)
+
+
 def cmd_mesh_internet(args: argparse.Namespace) -> int:
     from . import field_meshnet
 
@@ -9558,6 +9691,16 @@ COMMANDS = {
     "migration": cmd_migration,
     "scrap-metal": cmd_scrap_metal,
     "night-power": cmd_night_power,
+    "mesh-map": cmd_mesh_map,
+    "skill-swap": cmd_skill_swap,
+    "pack-reviews": cmd_pack_reviews,
+    "class-in-a-box": cmd_class_in_a_box,
+    "certification-path": cmd_certification_path,
+    "apprentice-mode": cmd_apprentice_mode,
+    "blackout-mode": cmd_blackout_mode,
+    "water-budget": cmd_water_budget,
+    "doctoring": cmd_doctoring,
+    "emergency-card": cmd_emergency_card,
     "whats-new": cmd_whats_new,
     "safety-eval": cmd_safety_eval,
     "config": cmd_config,

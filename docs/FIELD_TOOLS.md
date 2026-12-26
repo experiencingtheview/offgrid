@@ -1,4 +1,4 @@
-# Field tools: update, health, digest, guardian, power, voice, convoy, parts, repair, round-five, round-seven, round-eight, round-nine, round-ten, round-eleven and round-twelve tools
+# Field tools: update, health, digest, guardian, power, voice, convoy, parts, repair, round-five, round-seven, round-eight, round-nine, round-ten, round-eleven, round-twelve and round-three community tools
 
 The first nine tools are the round-two field set. The scavenging upgrades in
 sections 8 and 9 add safety and recycling depth. Sections 10 to 19 add the ten
@@ -10,8 +10,9 @@ vehicle parts interchange, quiet hours, first aid voice coach and sleep
 journal. Sections 30 to 34 add the five round-eight phone-hub tools:
 Guardian Angel, Time Machine for Your Land, Convoy Telepathy, Blackout Town
 Square and House That Heals Itself. Sections 45 to 49 add the five round-ten
-Tier 2 phone-hub tools, and the round-eleven and round-twelve sections at the
-end add local follow-ups for those five tools.
+Tier 2 phone-hub tools, and the round-eleven and round-twelve sections add
+local follow-ups for those five tools. The round-three community-layer section
+at the end adds ten local-first community tools.
 
 These tools help a person run an off-grid rig without a cloud account.
 Everything stays on this machine. There is no sign-in, no API key, no telemetry,
@@ -1916,3 +1917,121 @@ verification or tracking and shows revoked records as inactive markers;
 matches and safety coaching, not cutting instructions; and `night-power`
 controls no hardware and changes no notification or alarm setting. New
 sources were checked on NWS and CDC pages.
+
+## Round-three community layer
+
+Ten local-first, offline community tools keep the same guardrails: no account,
+API key, cloud call, telemetry, upload, price, checkout, publishing, hardware
+control or deletion. Consent is explicit and revocable, safety guidance keeps
+hazard, recognition, safe procedure and stop line, and the tools reuse the
+existing verified sources in `offgrid/field_sources.py` with no new source
+claims. They never sell commons resources.
+
+```console
+offgrid mesh-map [node-add|node-list|node-revoke|node-reconsent|location-set|location-revoke|receive|map|status|safety|sources]
+offgrid skill-swap [neighbor-add|neighbor-list|neighbor-revoke|neighbor-reconsent|match|board|swap-add|swap-list|status|safety|sources]
+offgrid pack-reviews [key-create|review-add|review-list|review-show|bundle-export|bundle-import|status|safety|sources]
+offgrid class-in-a-box [courses|build|verify|status|safety|sources]
+offgrid certification-path [path-add|milestone-add|enroll|learner-revoke|learner-reconsent|verify|verify-revoke|show|status|safety|sources]
+offgrid apprentice-mode [tasks|start|show|step-done|stop|complete|session-revoke|sessions|status|safety|sources]
+offgrid blackout-mode [load-add|load-list|load-disable|activate|deactivate|plan|status|safety|sources]
+offgrid water-budget [tank-add|tank-list|level-set|tank-disable|use-add|use-list|window-set|estimate|status|safety|sources]
+offgrid doctoring [request|receive|outgoing|incoming|approve|diagnose|advise|revoke|show|flush|status|safety|sources]
+offgrid emergency-card [profile-set|profile-revoke|profile-reconsent|contact-add|contact-list|contact-revoke|contact-reconsent|show|export|cards|card|status|safety|sources]
+```
+
+- `mesh-map` lists who and what is reachable on the local mesh. A node needs
+explicit consent with the consenting person named. Reachability comes from
+existing `offgrid telepathy` last-heard times on the paired convoy radio: it
+is not live location, shows stale and unknown plainly, and matches by label
+only. Rigs heard on the mesh that are not on the consented node list are not
+shown. Coordinates need a separate `--location-consent` opt-in; revoking node
+consent hides the node and turns location off until a fresh opt-in. Revoked
+records are hidden, not deleted and not trimmed at the cap.
+- `skill-swap` is an opt-in local board of skills offered and needed, with
+exact case-insensitive matches and a recorded swap ledger. There are no
+prices, payments, money or commons-resource sales, and the tool verifies no
+identity, license or skill. Revoking consent hides the neighbor and related
+swaps in views while keeping the stored history; consent can be renewed.
+- `pack-reviews` signs 1-to-5 star local field-pack reviews with a local
+Ed25519 key stored owner-only (or creates one on first review) and signs a
+canonical review domain. Reviews export as offline JSON bundles and import
+with signature checks. A valid signature proves only that a key-holder signed
+the text: `identity_verified` stays false and there is no central authority,
+rating service or safety audit. Tampered reviews fail verification; existing
+export files are not overwritten.
+- `class-in-a-box` builds a new folder for one Learning Center domain or topic
+with `index.html`, `README.txt`, JSON and plain-text lessons, and a
+`class-in-a-box.json` manifest with SHA-256 hashes. `verify` checks sizes,
+hashes, offline flags and rejects extra files or links. The package contains
+no programs, scripts, zip archives or network calls, does not detect or write
+to USB hardware, and refuses a non-empty output folder without deleting
+anything. Lessons reuse the offline Learning Center and keep safety text; the
+package is not a certificate.
+- `certification-path` stores local paths with ordered milestones and plain
+criteria. A learner needs explicit consent; a different local verifier must
+confirm evidence for each milestone in order. Revoking a verification keeps
+the record with a revoked marker and also revokes later milestones for that
+learner until they are verified again. Learner consent can be revoked and
+renewed; revoked learners and their verifications are hidden, not deleted.
+There is no central authority, license or recognized certificate.
+- `apprentice-mode` saves consent-based guided sessions from the existing
+`field_mode` checklists. A session snapshots the steps and stop lines, records
+steps only in order, and completes only when every step is done, the session
+was not stopped and the mentor confirms. `stop` closes a session with a
+reason. `session-revoke` withdraws apprentice and mentor names, hides the
+labels and stops an active session; the record is kept. It is a checklist
+helper, not a course or proof of competence.
+- `blackout-mode` saves a one-command low-power posture plan from owner-entered
+loads and watts. Medical, communication and critical loads always stay in the
+plan; comfort and deferrable loads are shed by priority while they fit the
+budget, with a plain warning when always-keep loads exceed it. It recommends a
+manual screen and light dim target and a manual action list, but it does not
+switch, dim or turn off any hardware, change `offgrid quiet` notification
+quiet hours or silence any smoke, carbon monoxide or medical alarm.
+- `water-budget` tracks owner-entered tank capacity, level, reserve and daily
+use. Usable water is each tank's level above reserve; average daily use over
+the window (default 7 days, set 1 to 90) divides window use by calendar days
+from the first logged day in the window (or window start) through today, so
+zero-use days after the first entry count. With no logged use in the window
+it makes no days-remaining claim. It estimates days remaining and a rough
+run-out date with low-water warnings. It has no tank, leak or quality sensor
+and makes no water-quality claim.
+- `doctoring` lets one paired OffGrid rig ask a neighbor on the same convoy
+radio for help with the OffGrid hub. A requester needs explicit consent and
+chooses read-only summary checks. The helper receives the request and must
+approve that one request with `--consent`. The requester then runs `diagnose`,
+which runs built-in read-only summary checks on the requester's own hub (app
+version, storage, field JSON counts, action log summary and radio pairing
+status) and sends only that summary to the helper. The helper reads it after
+`receive` and may send plain text advice with `advise`. Nothing is shared
+before approval, and the helper gets no remote access. Summaries send no file
+contents, keys, passwords or contacts, and OffGrid accepts no remote
+commands, shell commands, edits, resets, installs or auto-fixes. Doctoring
+uses the existing convoy pairing and radio file with a separate `doc-`
+envelope prefix, derived key and MAC domain, so Telepathy ignores it. Either
+side can revoke; revoked requests, summaries and advice are hidden, not
+deleted. Radio delivery is not guaranteed. It is hub help only, not medical
+advice.
+- `emergency-card` adds household emergency info and consented contacts and
+reuses the existing `field_mode` emergency cards directly for first aid,
+water, fire and power guidance; it does not copy that guidance. The owner
+profile can be hidden and shown again with consent, and contact consent can
+be revoked and renewed; revoked records are hidden, not deleted. `show` and
+`card` print locally; `export --format text|html --out PATH` writes a
+printable, script-free local file and refuses to overwrite an existing file.
+It never uploads, prints, sends or publishes by itself, and is not a medical
+record or proof of identity.
+
+These tools keep these limits: `mesh-map` has no GPS, live tracking or
+coverage promise; `skill-swap` verifies no skill or identity and has no money;
+`pack-reviews` signatures do not prove key ownership or pack safety;
+`class-in-a-box` builds study material only and does not touch USB hardware;
+`certification-path` records local sign-offs only and is not a certificate;
+`apprentice-mode` is a checklist helper, not training or certification;
+`blackout-mode` controls no hardware and changes no alarm or quiet-hours
+setting; `water-budget` is an arithmetic estimate only, not a sensor or water
+test; `doctoring` runs read-only hub summary checks on the requester's own hub
+only after helper approval, gives the helper no remote access, commands or
+auto-fix, and gives no medical advice; and `emergency-card` reuses
+`field_mode` cards, stores local plaintext, and is not a medical record.
