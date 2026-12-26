@@ -1,11 +1,51 @@
 # Integration gate log
 
 Date: 2026-12-21
+Last GitHub state check: 2026-12-26
 Main before this batch: `588317f`
 
 This log records the integration gate for parallel work. A batch can land only
 when an independent review finds no open blocker, every fix has a regression
 test, the full test suite is green, and the push path is recorded.
+
+## Current GitHub state (2026-12-26 check)
+
+This section records the live state on GitHub. The dated sections below are
+the gate log history. Where an old line conflicts with this section, this
+section is current.
+
+- `origin/main` is `8054589` (protected; merge of PR #29). It contains
+  `59ff7d7` (C's Learning Center) and `588317f`. Its Tests run has 33 success,
+  16 skipped, 3 cancelled, and 1 failure (`Full test suite on Windows
+  (Python 3.12)`). The queued `Merge after Tests` check has passed.
+- PR #30 (E, rounds/Wow) is open and unmerged at `f0b6f2e`, base `8054589`.
+  It has 14 commits, 196 files, +44,736/-243. CI has 53 success, 6 cancelled,
+  2 skipped, and 1 failure (`Command Center real-browser check`). Its only
+  review is a comment from `github-advanced-security[bot]`; there is no human
+  review.
+- PR #31 (test stability for wall PIN and runtime port tests) is open and
+  unmerged at `ab055dd`, base `8054589`, on branch
+  `freebuff/flaky-clock-digit-tests`. It has 3 commits, 4 files, +105/-10.
+  CI has 60 success, 2 skipped, and 0 failures. It has no reviews. It has no
+  port in `integrate/repair-main`.
+- D branch `origin/freebuff/offgrid-feature-follow-ups-batch-e-green` is at
+  `0f8aca5`, one commit ahead of the `f5d36ce` head ported into local
+  `integrate/repair-main`. CI at `0f8aca5` is red: 19 success, 1 skipped,
+  3 cancelled, and 6 failures (Linux and Windows full suites on Python 3.9,
+  3.10, and 3.12). `0f8aca5` is not in `c1907a5` or `9cee4b3`.
+- C branch `origin/freebuff/offgrid-learning-center-curriculum-depth` is at
+  `719f54c`, 4 commits past `59ff7d7`. CI is red: 17 success, 1 skipped,
+  5 cancelled, and 6 failures. It has no PR and no reviews, and `719f54c` is
+  not in `8054589`.
+- Homestead branch `origin/freebuff/a6912b725c084e5b4b362b69` is at `bb700c3`
+  (local branch `freebuff/a6912b725c084e5b4b362b69` is older at `369c952`).
+  `bb700c3` is 3 commits from base `83d42e5`, 75 files, +37,264/-192, and
+  156 commits behind `8054589`. It stays blocked.
+- Open GitHub items: PR #30 and PR #31. There are no open issues.
+- Local branch `integrate/repair-main` is not pushed. `origin/main` does not
+  have `docs/INTEGRATION.md`; this updated log exists only on the local
+  repair branch. The older 146-line log (blob `ac3346f`) is on the three
+  `batch-e*` branches: `0f8aca5`, `fcc8504`, and `b7fccaa`.
 
 ## Active batch — review fixes on main
 
@@ -64,11 +104,11 @@ Checks for this batch:
 
 ## Pending GitHub-visible branch
 
-- Branch: `origin/freebuff/a6912b725c084e5b4b362b69` (`369c952`, local branch
-  has the same commit).
-- Scope: 1 commit, 74 files, +37,233/-189, including 17 new modules and 19 new
-  test files for the local-first homestead feature set.
-- Base: `83d42e5` (Nov 9); 133 commits behind current `main`.
+- Branch: `origin/freebuff/a6912b725c084e5b4b362b69` (`bb700c3`; local branch
+  `freebuff/a6912b725c084e5b4b362b69` is older at `369c952`).
+- Scope: 3 commits, 75 files, +37,264/-192, including the local-first
+  homestead feature set and `.gitleaks.toml` test-key allowlist updates.
+- Base: `83d42e5` (Nov 9); 156 commits behind current `main` (`8054589`).
 - Conflict files against current `main` (14): `CHANGELOG.md`, `MANIFEST.in`,
   `README.md`, `SECURITY.md`, `docs/TROUBLESHOOTING.md`, `offgrid/agents.py`,
   `offgrid/cli.py`, `offgrid/config.py`, `offgrid/fleet.py`,
@@ -164,15 +204,19 @@ deterministic regression test.
   check clean.
 - Push path: review, fast-forward `main` to `integrate/repair-main`, and
   `git push origin main` (no force). Wait for the Tests workflow to pass
-  before the next bundle. PR #29 merged at `8054589` has the red Windows
-  3.12 check fixed here and three cancelled macOS jobs; CI must pass on the
-  pushed repair before the next merge.
-- C's branch moved past `59ff7d7` to `719f54c` (4 commits); it is red and
-  unreviewed and is not merged here. Port any later C work separately.
+  before the next bundle. PR #29 is merged at `8054589` and its branch
+  `freebuff/328480353111c5d4dd7eccfe` is gone from `origin`. `8054589` still
+  has the red Windows 3.12 check and three cancelled macOS jobs; the fix is
+  local only on `integrate/repair-main`. CI must pass on the pushed repair
+  before the next merge.
+- C's branch moved past `59ff7d7` to `719f54c` (4 commits); it is red
+  (6 failed checks), has no PR, and is not merged here. Port any later C work
+  separately.
 - PR #30 (E) is open at `f0b6f2e` with one failed check and no human review.
   At repair time D's candidate `batch-e-green` was at `4aa4321` with one
   failed check and no PR; the D port section below supersedes that status
-  (D is ported locally through `f5d36ce`). PR #30 stays unmerged.
+  (D is ported locally through `f5d36ce`). PR #30 stays unmerged. PR #31 is
+  also open at `ab055dd`; see "Current GitHub state" above.
 
 ### D port prepared locally (Dec 26) — on repair branch
 
@@ -186,7 +230,9 @@ raced with the check (`f5d36ce` fixes the refresh race; CI browser job
 `159276985445` passed on it). The port merges `f5d36ce`, so it includes
 `4aa4321` and the browser fix. After the port, the branch advanced to
 `0f8aca5` ("Add round-eleven priority-five local field tools", 19 files,
-+7,942/-23); that commit is not in `c1907a5` and needs a separate port.
++7,942/-23); that commit is not in `c1907a5` and needs a separate port. Its
+GitHub CI is red: 19 success, 1 skipped, 3 cancelled, and 6 failures (Linux
+and Windows full suites on Python 3.9, 3.10, and 3.12).
 
 - Merge commit `c1907a5` (parents `4b4f5e3` and `f5d36ce`). D has 132 files;
   the net merge is 126 files, +76,831/-42. It adds the field tools, CLI
@@ -297,20 +343,21 @@ above supersedes their current status.
      the stale baseline again.
 
 3. **D — rounds (third).**
-   - Candidate ref: latest is
-     `origin/freebuff/offgrid-feature-follow-ups-batch-e-green` (head
-     `c356ab9`), 9 commits, 116 files (+110 new, 6 modified), +73,330/-3,
+   - Candidate ref: at this checkpoint the head was
+     `origin/freebuff/offgrid-feature-follow-ups-batch-e-green`
+     (`c356ab9`), 9 commits, 116 files (+110 new, 6 modified), +73,330/-3,
      signed commits. Base `58083d8`. Adds 52 `offgrid/field_*.py` modules,
      `offgrid/safe_update.py`, `docs/FIELD_TOOLS.md` and 56 new test files;
      modifies `offgrid/cli.py` (49 new `cmd_*` handlers), `pyproject.toml`,
      `README.md`, `CHANGELOG.md`, `tests/test_field_pack.py`, and adds fake
-     test keys to `.gitleaks.toml`. The `-signed` branch (head `b65b7a5`) is
-     older and lacks the `.gitleaks.toml` allowlist; refresh to the latest
-     head before applying.
+     test keys to `.gitleaks.toml`. The `-signed` branch (head `b65b7a5` at
+     this checkpoint; origin now `b7fccaa`) is older and lacks the
+     `.gitleaks.toml` allowlist; refresh to the latest head before applying.
+     Current origin head is `0f8aca5` (see the D port section above).
    - The older `origin/freebuff/offgrid-feature-follow-ups-batch-e` branch
-     (`451c100`, depends on `main`; 7 commits, 114 files) is superseded; it
-     lacks the stale `test_field_pack` fix. Do not merge it or more than one
-     of these refs.
+     (`451c100` local; origin now `fcc8504`; depends on `main`; 7 commits,
+     114 files) is superseded; it lacks the stale `test_field_pack` fix. Do
+     not merge it or more than one of these refs.
    - Label check: this field-tool rounds export is the D candidate. PR #30
      below carries the Wow work and is treated as E. Confirm ownership with
      the thread before applying.
@@ -320,13 +367,14 @@ above supersedes their current status.
      not green.
 
 4. **E — rounds/Wow (last).**
-   - Ref: PR #30, `origin/freebuff/offgrid-product-follow-ups-implementation`,
-     head `f68f19d`, base `58083d8`; 10 commits (including one merge of
-     `main`), 182 files (+164 new, 18 modified), +41,625/-28. Adds 84
-     modules, 16 docs and 57 test files; modifies `offgrid/cli.py`,
-     `pyproject.toml`, `README.md`, `CHANGELOG.md`, `offgrid/easy.py`,
-     `offgrid/setup_wizard.py`, `offgrid/web/setup.html/js` and 11 `rv-hub`
-     files.
+   - Ref: PR #30, `origin/freebuff/offgrid-product-follow-ups-implementation`.
+     At this checkpoint the head was `f68f19d`, base `58083d8`; 10 commits
+     (including one merge of `main`), 182 files (+164 new, 18 modified),
+     +41,625/-28. Adds 84 modules, 16 docs and 57 test files; modifies
+     `offgrid/cli.py`, `pyproject.toml`, `README.md`, `CHANGELOG.md`,
+     `offgrid/easy.py`, `offgrid/setup_wizard.py`,
+     `offgrid/web/setup.html/js` and 11 `rv-hub` files. Current GitHub state:
+     head `f0b6f2e`, base `8054589`, 14 commits, 196 files, +44,736/-243.
    - State: PR #30 is open; Tests are queued at the checkpoint. The PR body
      says the full suite was not run, so the local gate must run it before
      merge. Against current `origin/main` (`59ff7d7`), `git merge-tree`
@@ -413,11 +461,11 @@ For each incoming bundle X (B, D, E):
    - Stop on temp files (`.fb-patch.diff`, `.github/workflows/fb-*.yml`),
      unexpected files, private paths or secrets.
 3. Apply the net diff as one commit:
-   - Branch: `git merge --squash <ref>`. B:
-     `origin/freebuff/328480353111c5d4dd7eccfe`. D:
-     `origin/freebuff/offgrid-feature-follow-ups-batch-e-green` (head
-     `c356ab9`; refresh to latest). E:
-     `origin/freebuff/offgrid-product-follow-ups-implementation`.
+   - Branch: `git merge --squash <ref>`. B: PR #29 is merged at `8054589`;
+     its branch `origin/freebuff/328480353111c5d4dd7eccfe` is gone from
+     `origin`. D: `origin/freebuff/offgrid-feature-follow-ups-batch-e-green`
+     (origin head `0f8aca5`; the local repair port stops at `f5d36ce`). E:
+     `origin/freebuff/offgrid-product-follow-ups-implementation` (`f0b6f2e`).
    - Git bundle: fetch it into a local ref, then
      `git merge --squash <local-ref>`.
    - Patch: `git apply <patch>` or `git am <mbox>`.
@@ -502,7 +550,8 @@ branches (D candidate), and PR #30 (rounds/Wow, E). Before applying:
 
 ## Local-only branches
 
-These branches are not on `origin`. None are approved to merge.
+These branches are not on `origin` (23 at the 2026-12-26 check). None are
+approved to merge.
 
 - Patch-equivalent to `main`: `badge-aggregate-test`, `badge-post-tests`,
   `badge-sqlite-tests`, `badge-stale`, `node-badge-tests`,
@@ -511,9 +560,19 @@ These branches are not on `origin`. None are approved to merge.
   portable zip/ruleset commit), `freebuff/apply-remaining-repository-security-settings`,
   `freebuff/test-stability`, `freebuff/verify-3f71d01`,
   `freebuff/ccc76d09686af7517ca03532` (workflow changes already in `main` in
-  newer form), and `dependabot/github_actions/github-actions-72bae3d27f`
-  (refresh action bumps through Dependabot instead of merging).
-- Merged ancestor: `freebuff/wall-phone`.
+  newer form), and
+  `dependabot/github_actions/github-actions-72bae3d27f` (refresh action bumps
+  through Dependabot instead of merging).
+- Other local-only snapshots: `freebuff/fixing-main-ci-test-failures`
+  (`3304abd`) and `freebuff/offline-multi-agent-ai-coding-platform`
+  (`18b5e5a`).
+- Merged ancestors: `freebuff/wall-phone`, and `freebuff/pr29-merge-main`
+  (`a02142f`, same commit as the merged PR #29 head; its gone tracking entry
+  points at the deleted `origin/freebuff/328480353111c5d4dd7eccfe`).
+- Repair branch and snapshots: `integrate/repair-main` (not pushed; `9cee4b3`
+  before this log update), `backup/repair-main-pre-d` (`4b4f5e3`),
+  `backup/repair-main-ff1c39e` (`ff1c39e`), and `backup/repair-main-f29f810`
+  (`eabbd98`).
 
 ## Conflict log
 
@@ -523,33 +582,40 @@ supersedes their state.
 | Source | Visibility | State | Conflicts with main | Action |
 | --- | --- | --- | --- | --- |
 | `main` batch `588317f` follow-up fixes | GitHub-visible after push | Reviewed; 3,404 tests pass | None | Commit and push |
-| `origin/freebuff/a6912b725c084e5b4b362b69` | GitHub-visible | Blocked; 1 commit, 133 behind | 14 files listed above | Port in 3 small batches; fix 7 blockers |
+| `origin/freebuff/a6912b725c084e5b4b362b69` | GitHub-visible | Blocked; head `bb700c3`, 3 commits, 156 behind `8054589` | 14 files listed above | Port in 3 small batches; fix 7 blockers |
 | 9 local badge/setup branches | Local-only | Patch-equivalent | None | Ignore or delete |
-| 6 local stale/dependabot branches | Local-only | Superseded | High/medium | Do not merge; refresh Dependabot separately |
+| 6 local stale/dependabot branches (Dec 22 count) | Local-only | Superseded | High/medium | Do not merge; refresh Dependabot separately |
 | Threads D/E/C follow-up queue (Dec 21 check) | Not present in this workspace or on `origin` at check time | Queued elsewhere | Unknown until a branch or patch arrives | Review each batch on arrival; never merge a combined big batch. Thread C recurring review sweep is still pending in thread C and was not sent from here. |
-| B CI fix (PR #29, Dec 22) | GitHub-visible | Blocked; head `dd4c070` red; base `58083d8` | Against new main: conflicts in 2 test files; clean with E | Repair main, then port B first; fix failing Windows/macOS/browser checks |
-| C Learning (`offgrid-learning-center-curriculum-depth`, Dec 22) | GitHub-visible; landed on `origin/main` | `origin/main` at `59ff7d7`; baseline `b2d3f6b` deletes/reverts main work | Deletes 3 main files, drops macOS ruleset check, studio drain, endpoint validation and tests | Forward repair commit on main before B; no force-push; do not re-apply C |
-| D rounds candidate (`batch-e-green`, Dec 22) | GitHub-visible | Head `c356ab9`; signed branch `b65b7a5` is older; Tests queued; base `58083d8` | Conflicts in `CHANGELOG.md` vs current main; clean with B; conflicts with E in `CHANGELOG.md`, `cli.py`, `pyproject.toml` | Port after B on repaired main; `test_field_pack` fix overlaps B |
-| E rounds/Wow (PR #30, Dec 22) | GitHub-visible | Head `f68f19d`; Tests queued; PR says full suite not run; base `58083d8` | Conflicts in `CHANGELOG.md` vs current main; conflicts with D in `CHANGELOG.md`, `cli.py`, `pyproject.toml` | Port last on top of D; run full suite before merge |
+| B CI fix (PR #29, Dec 22) | Merged at `8054589`; branch deleted on `origin` | At Dec 22 checkpoint: blocked; head `dd4c070` red; base `58083d8`. PR #29 merged at `8054589` | Against new main: conflicts in 2 test files; clean with E | Repair main, then port B first; fix failing Windows/macOS/browser checks |
+| C Learning (`offgrid-learning-center-curriculum-depth`, Dec 22) | GitHub-visible; landed on `origin/main` via `59ff7d7` inside `8054589` | Main now `8054589`; C branch at `719f54c` is red (6 failed checks) and unmerged | Deletes 3 main files, drops macOS ruleset check, studio drain, endpoint validation and tests | Forward repair commit on main before B; no force-push; do not re-apply C |
+| D rounds candidate (`batch-e-green`, Dec 22) | GitHub-visible | At Dec 22 checkpoint: head `c356ab9`; signed branch `b65b7a5`; Tests queued; base `58083d8`. Current: head `0f8aca5`; signed `b7fccaa`; CI red (6 failures) | Conflicts in `CHANGELOG.md` vs current main; clean with B; conflicts with E in `CHANGELOG.md`, `cli.py`, `pyproject.toml` | Port after B on repaired main; `test_field_pack` fix overlaps B |
+| E rounds/Wow (PR #30, Dec 22) | GitHub-visible; open and unmerged | At Dec 22 checkpoint: head `f68f19d`; Tests queued; PR says full suite not run; base `58083d8`. Current: head `f0b6f2e`, base `8054589`; 1 failure (`Command Center real-browser check`), 6 cancelled; no human review | Conflicts in `CHANGELOG.md` vs current main; conflicts with D in `CHANGELOG.md`, `cli.py`, `pyproject.toml` | Port last on top of D; run full suite before merge |
+| PR #31 test stability (`flaky-clock-digit-tests`, Dec 25) | GitHub-visible; open and unmerged | Head `ab055dd`, base `8054589`; 60 success, 2 skipped, 0 failures; no reviews; no port in `integrate/repair-main` | None known | Review separately; no port in the repair branch |
 
 ## Visibility and push path (Dec 22 checkpoint — historical)
 
-- GitHub-visible: `origin/main` at `59ff7d7` (C's Learning Center branch
-  landed out of order with the baseline regressions in item 0); PR #29 and
-  branch `freebuff/328480353111c5d4dd7eccfe` for B; branch
+- GitHub-visible at the Dec 22 checkpoint: `origin/main` at `59ff7d7` (C's
+  Learning Center branch landed out of order with the baseline regressions in
+  item 0); PR #29 and branch `freebuff/328480353111c5d4dd7eccfe` for B (PR #29
+  is now merged at `8054589` and the branch is deleted); branch
   `freebuff/offgrid-product-follow-ups-implementation` and PR #30 for E;
   branch `freebuff/offgrid-feature-follow-ups-batch-e-green`/`-signed` for D;
   and the blocked homestead branch above.
-- Local-only: 16 branches are listed under local-only (15 unmerged plus the
-  merged `freebuff/wall-phone`); none has a live upstream branch on `origin`.
-  One stale branch keeps a gone tracking entry for
-  `origin/freebuff/apply-remaining-repository-security-settings`. Any
-  unpushed gate-log update is also local-only until pushed. The gate-log
-  update that added this section is uncommitted in the local worktree; it
-  must be restored on main because `origin/main` deleted
-  `docs/INTEGRATION.md`.
+- Local-only at the Dec 22 checkpoint: 16 branches (15 unmerged plus the
+  merged `freebuff/wall-phone`); now 23, see "Local-only branches" above. No
+  branch in that list has its own branch on `origin`;
+  `integrate/repair-main` tracks `origin/main`. Two stale branches keep gone
+  tracking entries:
+  `origin/freebuff/apply-remaining-repository-security-settings` and
+  `origin/freebuff/328480353111c5d4dd7eccfe` (local
+  `freebuff/pr29-merge-main`). Any unpushed gate-log update is also local-only
+  until pushed. The gate-log update that added this section is uncommitted in
+  the local worktree; it must be restored on main because `origin/main`
+  deleted `docs/INTEGRATION.md`.
 - Push path: repair `origin/main` with one forward commit first, then port B,
   D and E onto it in order, one normal push per bundle after its full suite
   and CI are green. No force-push. The blocked homestead branch still needs
   its three port batches. Dec 22 check: PR #29 (B) and PR #30 (E) are open;
-  C is on main at `59ff7d7`; D's candidate branch is listed above.
+  C is on main at `59ff7d7`; D's candidate branch is listed above. Current
+  2026-12-26 check: PR #30 and PR #31 are open; PR #29 is merged at
+  `8054589`; `719f54c` (C) and `0f8aca5` (D) are unmerged.
