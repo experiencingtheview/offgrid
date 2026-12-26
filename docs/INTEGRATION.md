@@ -170,19 +170,23 @@ deterministic regression test.
 - C's branch moved past `59ff7d7` to `719f54c` (4 commits); it is red and
   unreviewed and is not merged here. Port any later C work separately.
 - PR #30 (E) is open at `f0b6f2e` with one failed check and no human review.
-  D's candidate `batch-e-green` is at `4aa4321` with one failed check and no
-  PR. Both stay unmerged.
+  At repair time D's candidate `batch-e-green` was at `4aa4321` with one
+  failed check and no PR; the D port section below supersedes that status
+  (D is ported locally through `f5d36ce`). PR #30 stays unmerged.
 
 ### D port prepared locally (Dec 26) — on repair branch
 
 This supersedes the D status lines in the repair note above. D's branch
-`freebuff/offgrid-feature-follow-ups-batch-e-green` moved from `4aa4321` to
-`f5d36ce` (one commit, "Fix loopback endpoint check race in Command Center
-refresh"). The older head `4aa4321` was red in the Command Center real-browser
-check: the job timed out in the loopback endpoint check while a background
-`/api/model/peers` refresh raced with the check (`f5d36ce` fixes the refresh
-race; CI browser job `159276985445` passed on it). The port merges `f5d36ce`,
-so it includes `4aa4321` and the browser fix.
+`freebuff/offgrid-feature-follow-ups-batch-e-green` was at `f5d36ce` when it
+was ported. `f5d36ce` sits on top of `4aa4321` and is one commit: "Fix
+loopback endpoint check race in Command Center refresh". The older head
+`4aa4321` was red in the Command Center real-browser check: the job timed out
+in the loopback endpoint check while a background `/api/model/peers` refresh
+raced with the check (`f5d36ce` fixes the refresh race; CI browser job
+`159276985445` passed on it). The port merges `f5d36ce`, so it includes
+`4aa4321` and the browser fix. After the port, the branch advanced to
+`0f8aca5` ("Add round-eleven priority-five local field tools", 19 files,
++7,942/-23); that commit is not in `c1907a5` and needs a separate port.
 
 - Merge commit `c1907a5` (parents `4b4f5e3` and `f5d36ce`). D has 132 files;
   the net merge is 126 files, +76,831/-42. It adds the field tools, CLI
