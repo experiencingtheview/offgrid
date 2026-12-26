@@ -104,7 +104,11 @@ PID=$!
 # stdout rather than assuming the friendly port was free.
 SETUP_URL=""
 attempt=0
-while [ "$attempt" -lt 300 ]; do
+# The first run downloads, unpacks and verifies the private runtime before the
+# setup page opens. macOS 15+ runners can be slow at the BSD tree digest, so
+# allow 10 minutes for the whole first run.
+SETUP_TIMEOUT=600
+while [ "$attempt" -lt "$SETUP_TIMEOUT" ]; do
     if ! kill -0 "$PID" 2>/dev/null; then
         wait "$PID" 2>/dev/null || STATUS=$?
         fail "OffGrid.command exited before the setup page opened (status $STATUS)"
@@ -119,7 +123,7 @@ while [ "$attempt" -lt 300 ]; do
     sleep 1
 done
 if [ -z "$SETUP_URL" ]; then
-    fail "the setup page did not open within 300 seconds"
+    fail "the setup page did not open within $SETUP_TIMEOUT seconds"
 fi
 
 BASE="${SETUP_URL%/}"

@@ -9,6 +9,7 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from unittest.mock import patch
 
@@ -24,6 +25,7 @@ from offgrid.easy import (
     _open_browser,
 )
 from offgrid.fullbundle import MODELS, extract
+from offgrid.http_servers import OffGridHTTPServer
 from tests.http_wire import exchange, request_bytes
 
 
@@ -107,6 +109,18 @@ class FakeController:
         return "http://127.0.0.1:8099/"
 
 
+class OffGridHTTPServerTests(unittest.TestCase):
+    def test_bind_skips_reverse_dns_lookup(self):
+        with patch("socket.getfqdn", side_effect=AssertionError("reverse DNS lookup")):
+            server = OffGridHTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler)
+        try:
+            host, port = server.server_address[:2]
+            self.assertEqual(server.server_name, str(host))
+            self.assertEqual(server.server_port, int(port))
+        finally:
+            server.server_close()
+
+
 class EasyServerTests(unittest.TestCase):
     def setUp(self):
         self.controller = FakeController()
@@ -126,6 +140,18 @@ class EasyServerTests(unittest.TestCase):
             headers=headers or {},
         )
         return urllib.request.urlopen(request, timeout=5)
+
+    def test_bind_does_not_look_up_the_host_name(self):
+        # macOS 15+ can stall socket.getfqdn for about 35 seconds.
+        with patch("socket.getfqdn", side_effect=AssertionError("reverse DNS lookup")):
+            server = EasyServer(self.controller)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            self.assertRegex(server.url, r"^http://127\.0\.0\.1:\d+/$")
+        finally:
+            server.stop()
+            thread.join(timeout=5)
 
     def test_setup_page_and_assets_are_served(self):
         with self.request("/") as response:

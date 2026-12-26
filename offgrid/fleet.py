@@ -40,13 +40,14 @@ import time
 import urllib.error
 import urllib.request
 from dataclasses import asdict, dataclass, field
-from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from . import wake_on_lan
 from .config import Config
 from .hardware import Capability, probe
+from .http_servers import OffGridHTTPServer
 from .lan_http import is_lan_url, pinned_http_opener, resolve_lan_url
 from .models import Completion, Message
 from .providers import LocalProvider, ProviderError, local_http_opener
@@ -1178,7 +1179,7 @@ class FleetProvider:
 # --------------------------------------------------------------------------
 # donating side
 # --------------------------------------------------------------------------
-class _FleetHTTPServer(ThreadingHTTPServer):
+class _FleetHTTPServer(OffGridHTTPServer):
     daemon_threads = True
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:

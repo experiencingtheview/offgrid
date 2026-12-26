@@ -36,7 +36,7 @@ import threading
 import time
 import urllib.request
 import webbrowser
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 from urllib.parse import unquote, urlparse, urlsplit, urlunsplit
@@ -59,6 +59,7 @@ from .fullbundle import (
     flatten_binary_dir,
     write_runtime_fingerprint,
 )
+from .http_servers import OffGridHTTPServer
 from .providers import discover, local_http_opener
 from .studio import StudioRunner, StudioServer
 from .workspace import Workspace
@@ -1318,7 +1319,7 @@ class EasyServer:
 
     def __init__(self, controller: EasyController, host: str = "127.0.0.1", port: int = 0) -> None:
         self.controller = controller
-        self.httpd = ThreadingHTTPServer((host, port), _EasyHandler)
+        self.httpd = OffGridHTTPServer((host, port), _EasyHandler)
         self.httpd.daemon_threads = True
         self.httpd.easy = self  # type: ignore[attr-defined]
         from . import immune
