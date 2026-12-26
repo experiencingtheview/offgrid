@@ -26,8 +26,9 @@ section is current.
 - PR #31 (test stability for wall PIN and runtime port tests) is open and
   unmerged at `ab055dd`, base `8054589`, on branch
   `freebuff/flaky-clock-digit-tests`. It has 3 commits, 4 files, +105/-10.
-  CI has 60 success, 2 skipped, and 0 failures. It has no reviews. It has no
-  port in `integrate/repair-main`.
+  CI has 60 success, 2 skipped, and 0 failures. It has no reviews. It is
+  ported locally on `integrate/repair-main` (not pushed); the PR stays open
+  and unmerged.
 - D branch `origin/freebuff/offgrid-feature-follow-ups-batch-e-green` is at
   `0f8aca5`, one commit ahead of the `f5d36ce` head ported into local
   `integrate/repair-main`. CI at `0f8aca5` is red: 19 success, 1 skipped,
@@ -216,7 +217,8 @@ deterministic regression test.
   At repair time D's candidate `batch-e-green` was at `4aa4321` with one
   failed check and no PR; the D port section below supersedes that status
   (D is ported locally through `f5d36ce`). PR #30 stays unmerged. PR #31 is
-  also open at `ab055dd`; see "Current GitHub state" above.
+  also open at `ab055dd`, ported locally on this branch; see the PR #31 port
+  section below.
 
 ### D port prepared locally (Dec 26) — on repair branch
 
@@ -273,6 +275,36 @@ and Windows full suites on Python 3.9, 3.10, and 3.12).
 - Push path: review, then fast-forward `main` to `integrate/repair-main` and
   `git push origin main` (no force) only when approved. Wait for the Tests
   workflow before porting E (PR #30, `f0b6f2e`, still unmerged).
+
+### PR #31 port prepared locally (Dec 26) — on repair branch
+
+This ports PR #31 (`ab055dd`, base `8054589`, 3 commits) onto local
+`integrate/repair-main`. It applies the net diff from `8054589..ab055dd` to
+`tests/test_control_sections.py`, `tests/test_embedded_runtime.py`,
+`tests/test_studio_hub_features.py`, and `tests/test_wall_lock.py`.
+
+The port stops depending on the live clock and random digits:
+
+- Wall PIN overview checks use parsed JSON strings and skip the random
+  salt/hash fields; the fixed clock `1798039635.92486` is used in the
+  overview regression.
+- The embedded runtime status check ignores the random temp-folder path in
+  the `log` field when it checks for port `11434`.
+- The wall-lock and Studio PIN checks parse the state file and skip the
+  random salt/hash fields instead of searching raw text.
+
+The only conflict is in `tests/test_control_sections.py`, where the repair
+branch already froze the guard clock and added
+`test_wall_pin_not_exposed_when_guard_timestamp_contains_pin_digits`. The port
+keeps that test and takes PR #31's parsed-string checks for
+`test_guard_events_and_wall_status_in_overview`.
+
+- State: **COMMITTED LOCALLY — NOT PUSHED, NOT MERGED.**
+- Focused tests on the ported tree:
+  `python -m unittest tests.test_control_sections tests.test_embedded_runtime
+  tests.test_studio_hub_features tests.test_wall_lock -v` ran 101 tests, OK
+  with 6 skipped, exit 0.
+- `git diff --check`: clean.
 
 ### Order and current state (Dec 22 checkpoint — historical)
 
@@ -590,7 +622,7 @@ supersedes their state.
 | C Learning (`offgrid-learning-center-curriculum-depth`, Dec 22) | GitHub-visible; landed on `origin/main` via `59ff7d7` inside `8054589` | Main now `8054589`; C branch at `719f54c` is red (6 failed checks) and unmerged | Deletes 3 main files, drops macOS ruleset check, studio drain, endpoint validation and tests | Forward repair commit on main before B; no force-push; do not re-apply C |
 | D rounds candidate (`batch-e-green`, Dec 22) | GitHub-visible | At Dec 22 checkpoint: head `c356ab9`; signed branch `b65b7a5`; Tests queued; base `58083d8`. Current: head `0f8aca5`; signed `b7fccaa`; CI red (6 failures) | Conflicts in `CHANGELOG.md` vs current main; clean with B; conflicts with E in `CHANGELOG.md`, `cli.py`, `pyproject.toml` | Port after B on repaired main; `test_field_pack` fix overlaps B |
 | E rounds/Wow (PR #30, Dec 22) | GitHub-visible; open and unmerged | At Dec 22 checkpoint: head `f68f19d`; Tests queued; PR says full suite not run; base `58083d8`. Current: head `f0b6f2e`, base `8054589`; 1 failure (`Command Center real-browser check`), 6 cancelled; no human review | Conflicts in `CHANGELOG.md` vs current main; conflicts with D in `CHANGELOG.md`, `cli.py`, `pyproject.toml` | Port last on top of D; run full suite before merge |
-| PR #31 test stability (`flaky-clock-digit-tests`, Dec 25) | GitHub-visible; open and unmerged | Head `ab055dd`, base `8054589`; 60 success, 2 skipped, 0 failures; no reviews; no port in `integrate/repair-main` | None known | Review separately; no port in the repair branch |
+| PR #31 test stability (`flaky-clock-digit-tests`, Dec 25) | GitHub-visible; open and unmerged | Head `ab055dd`, base `8054589`; 60 success, 2 skipped, 0 failures; no reviews; ported locally on `integrate/repair-main`, not pushed | None known | Review separately; keep the PR open until the repair branch lands |
 
 ## Visibility and push path (Dec 22 checkpoint — historical)
 
@@ -618,4 +650,5 @@ supersedes their state.
   its three port batches. Dec 22 check: PR #29 (B) and PR #30 (E) are open;
   C is on main at `59ff7d7`; D's candidate branch is listed above. Current
   2026-12-26 check: PR #30 and PR #31 are open; PR #29 is merged at
-  `8054589`; `719f54c` (C) and `0f8aca5` (D) are unmerged.
+  `8054589`; `719f54c` (C) and `0f8aca5` (D) are unmerged; PR #31 is ported
+  locally on `integrate/repair-main`.
