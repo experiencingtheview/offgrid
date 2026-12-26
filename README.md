@@ -477,6 +477,26 @@ offgrid neighbor-skills neighbor-add Sam --consent --consent-by Sam --skills coo
 offgrid migration plan-add "Winter move" --from "North camp" --to "South camp" --depart 2030-01-10 --return 2030-03-10
 offgrid scrap-metal identify --item ITEM_ID
 offgrid night-power plan --at 23:00
+offgrid night-power history
+```
+
+These follow-ups add one local read-only `field-alerts` view for open ice-load,
+battery-watch and road-report alerts (including stale reports and queued or
+failed road sends), a local night-power plan history with fit checks, and
+printable local text or HTML copies of active laundry slots, neighbor skills
+and heritage texts. Road reports now use one shared Telepathy schema, dedupe
+set and queue; turning road sharing off also stops this rig relaying peer road
+reports. The phone Field page warns when its offline copy is old and keeps one
+server-side version source for its assets. Four Round 11 safety sheets are in
+printable field packets and the phone Field page. Windows permission docs match
+the Windows security API code, and Control Center click-only forms no longer
+reload on Enter. `field-alerts` has no hardware control and changes nothing.
+
+```console
+offgrid field-alerts status
+offgrid laundry export --format html --out laundry-slots.html
+offgrid neighbor-skills export --format text --out neighbor-skills.txt
+offgrid heritage export --format html --out heritage.html
 ```
 
 ## Round-three community-layer field tools

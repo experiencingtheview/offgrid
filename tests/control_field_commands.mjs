@@ -1201,6 +1201,22 @@ assert.equal(onboardingPosts[0].confirm, true);
 assert.equal(document.getElementById("onboarding-error").textContent, "");
 assert.equal(document.getElementById("onboarding-overlay").hidden, true);
 
+document.getElementById("backup-path").value = "C:\\backup\\keep.offgrid";
+document.getElementById("backup-passphrase").value = "keep this typed text";
+document.getElementById("backup-schedule-folder").value = "C:\\backup";
+for (const id of ["backup-form", "backup-schedule-form"]) {
+  const backupForm = document.getElementById(id);
+  let prevented = false;
+  await trigger(backupForm, "submit", {
+    target: backupForm,
+    preventDefault() { prevented = true; },
+  });
+  assert.equal(prevented, true, id + " should not reload the page on Enter");
+}
+assert.equal(document.getElementById("backup-path").value, "C:\\backup\\keep.offgrid");
+assert.equal(document.getElementById("backup-passphrase").value, "keep this typed text");
+assert.equal(document.getElementById("backup-schedule-folder").value, "C:\\backup");
+
 await trigger(navField, "click");
 const cardsBox = document.getElementById("field-cards");
 const checklistsBox = document.getElementById("field-checklists");

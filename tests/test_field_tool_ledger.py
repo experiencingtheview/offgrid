@@ -10,7 +10,7 @@ import os
 import tempfile
 import unittest
 from contextlib import redirect_stdout
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from offgrid import field_tool_ledger
@@ -260,7 +260,9 @@ class ToolLedgerTests(unittest.TestCase):
         self.assertEqual(code, 0, out)
         tool = json.loads(out)
         ident = tool["id"]
-        code, out = _cli(["lend", ident, "--to", "Sam", "--due", "2026-12-24", "--json"], self.root)
+        # Keep the CLI overdue check correct on any run date.
+        due = (date.today() + timedelta(days=7)).isoformat()
+        code, out = _cli(["lend", ident, "--to", "Sam", "--due", due, "--json"], self.root)
         self.assertEqual(code, 0, out)
         self.assertEqual(json.loads(out)["borrower"], "Sam")
         photo = _photo(self.base / "chain.png")

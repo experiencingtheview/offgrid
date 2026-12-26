@@ -8,7 +8,6 @@ from unittest import mock
 
 from offgrid.memory import MemoryStore
 from offgrid.private import (
-    _sddl_from_save_text,
     _sddl_owner_only,
     _windows_identity,
     _windows_owner_sid,
@@ -36,25 +35,6 @@ def _grant_everyone(path: Path, *, directory: bool = True) -> None:
         timeout=15,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
-
-
-class WindowsSaveTextTests(unittest.TestCase):
-    def test_drive_letter_path_line_is_not_mistaken_for_sddl(self):
-        text = (
-            "D:\\offgrid\\.offgrid\r\n"
-            "D:PAI(A;OICI;FA;;;S-1-5-21-1-2-3-1001)\r\n"
-        )
-        self.assertEqual(
-            _sddl_from_save_text(text),
-            "D:PAI(A;OICI;FA;;;S-1-5-21-1-2-3-1001)",
-        )
-
-    def test_no_access_control_and_missing_dacl(self):
-        self.assertEqual(
-            _sddl_from_save_text("C:\\state\r\nD:NO_ACCESS_CONTROL\r\n"),
-            "D:NO_ACCESS_CONTROL",
-        )
-        self.assertIsNone(_sddl_from_save_text("C:\\state\r\n"))
 
 
 @unittest.skipUnless(os.name == "posix", "POSIX permissions only")

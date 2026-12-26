@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 import tempfile
 import time
 import types
@@ -67,10 +69,16 @@ class PhoneFieldFollowupAssetTests(unittest.TestCase):
     def test_versions_match_across_phone_server_and_phone_assets(self) -> None:
         self.assertRegex(FIELD_ASSET_VERSION, r"^\d{4}-\d{2}-\d{2}\.\d+$")
         self.assertIn(f'FIELD_ASSET_VERSION = "{FIELD_ASSET_VERSION}"', self.phone)
-        self.assertIn(f'const FIELD_ASSET_VERSION = "{FIELD_ASSET_VERSION}"', self.js)
-        self.assertIn(f'const ASSET_VERSION = "{FIELD_ASSET_VERSION}"', self.sw)
-        self.assertIn(f'const CACHE_VERSION = "{FIELD_ASSET_VERSION}"', self.sw)
-        self.assertIn(f'const CACHE = "{FIELD_CACHE_NAME}"', self.sw)
+        self.assertIn(f'FIELD_CACHE_NAME = "{FIELD_CACHE_NAME}"', self.phone)
+        # Static JS files carry placeholders. The phone server fills them from
+        # the single source above when it serves the files.
+        self.assertIn('const FIELD_ASSET_VERSION = "__OFFGRID_FIELD_ASSET_VERSION__"', self.js)
+        self.assertNotIn(FIELD_ASSET_VERSION, self.js)
+        self.assertIn('const ASSET_VERSION = "__OFFGRID_FIELD_ASSET_VERSION__"', self.sw)
+        self.assertIn('const CACHE = "__OFFGRID_FIELD_CACHE_NAME__"', self.sw)
+        self.assertNotIn(FIELD_ASSET_VERSION, self.sw)
+        self.assertNotIn(FIELD_CACHE_NAME, self.sw)
+        self.assertNotIn("CACHE_VERSION", self.sw)
         self.assertIn('"asset_version": FIELD_ASSET_VERSION', self.phone)
         self.assertIn('"cache_version": FIELD_ASSET_VERSION', self.phone)
 
@@ -101,6 +109,14 @@ class PhoneFieldFollowupAssetTests(unittest.TestCase):
             "Install needs HTTPS or localhost",
             "Add to Home Screen",
             "pair_test=1",
+            "OFFLINE_CACHE_KEY",
+            "OFFLINE_STALE_SECONDS",
+            "readOfflineCache",
+            "writeOfflineCache",
+            "Offline copy loaded",
+            "Old offline copy loaded",
+            "may be out of date",
+            "clearOfflineCache",
         ):
             with self.subTest(marker=marker):
                 self.assertIn(marker, self.js)
@@ -113,8 +129,24 @@ class PhoneFieldFollowupAssetTests(unittest.TestCase):
 
     def test_service_worker_answers_version_query(self) -> None:
         self.assertIn("OFFGRID_FIELD_VERSION", self.sw)
-        self.assertIn("cacheVersion: CACHE_VERSION", self.sw)
-        self.assertIn("offgrid-phone-v2", self.sw)
+        self.assertIn("cacheVersion: ASSET_VERSION", self.sw)
+        self.assertIn('CACHE = "__OFFGRID_FIELD_CACHE_NAME__"', self.sw)
+        self.assertIn('ASSET_VERSION = "__OFFGRID_FIELD_ASSET_VERSION__"', self.sw)
+        self.assertNotIn("CACHE_VERSION", self.sw)
+
+    def test_field_page_loads_offline_copy_from_last_saved_cards(self) -> None:
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node is not installed")
+        result = subprocess.run(
+            [node, str(ROOT / "tests" / "phone_field_offline.mjs")],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            cwd=ROOT,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("PHONE_FIELD_OFFLINE_OK", result.stdout)
 
     def test_phone_checklist_covers_real_phone_steps(self) -> None:
         for marker in (
@@ -130,6 +162,11 @@ class PhoneFieldFollowupAssetTests(unittest.TestCase):
             "Add to Home Screen",
             "HTTPS or localhost",
             "Pairing test passes",
+            "Old offline copy",
+            "24 hours",
+            "may be out of date",
+            "close and reopen",
+            "Automated Node tests simulate closing and reopening",
             "Tester:",
         ):
             with self.subTest(marker=marker):
@@ -174,6 +211,22 @@ class PhoneFieldFollowupRouteTests(unittest.TestCase):
         for address in ("192.168.1.20", "8.8.8.8", "", "not-an-ip"):
             with self.subTest(address=address):
                 self.assertFalse(_is_loopback_client(address))
+
+    def test_field_snapshot_does_not_scan_saved_guides(self) -> None:
+        from unittest import mock
+
+        with mock.patch(
+            "offgrid.guide.list_guides",
+            side_effect=AssertionError("field snapshot should not scan guides"),
+        ):
+            snapshot = self.gateway.field_snapshot()
+        self.assertEqual(
+            [card["id"] for card in snapshot["cards"]],
+            ["first_aid", "water", "fire", "power"],
+        )
+        self.assertTrue(snapshot["checklists"])
+        for item in snapshot["checklists"]:
+            self.assertNotIn("saved_guides", item)
 
     def test_pair_field_returns_qr_install_note_and_field_url(self) -> None:
         pairing = self.gateway.pair_field()
@@ -269,6 +322,22 @@ class PhoneFieldFollowupRouteTests(unittest.TestCase):
         self.assertEqual(data["install_note"], FIELD_INSTALL_NOTE)
         self.assertIn("/phone/api/field", data["pairing_test"])
         self.assertNotIn(b"offgrid_phone", body)
+
+    def test_static_field_assets_get_server_asset_version_and_cache_name(self) -> None:
+        status, _, body = request(self.port, "/phone/field/field.js")
+        self.assertEqual(status, 200)
+        script = body.decode("utf-8")
+        self.assertIn(f'const FIELD_ASSET_VERSION = "{FIELD_ASSET_VERSION}"', script)
+        self.assertNotIn("__OFFGRID_FIELD_ASSET_VERSION__", script)
+
+        status, _, body = request(self.port, "/phone/service-worker.js")
+        self.assertEqual(status, 200)
+        worker = body.decode("utf-8")
+        self.assertIn(f'const CACHE = "{FIELD_CACHE_NAME}"', worker)
+        self.assertIn(f'const ASSET_VERSION = "{FIELD_ASSET_VERSION}"', worker)
+        self.assertIn("cacheVersion: ASSET_VERSION", worker)
+        self.assertNotIn("__OFFGRID_FIELD_CACHE_NAME__", worker)
+        self.assertNotIn("__OFFGRID_FIELD_ASSET_VERSION__", worker)
 
     def test_field_pairing_page_is_not_served_to_lan_clients(self) -> None:
         gateway = self.gateway

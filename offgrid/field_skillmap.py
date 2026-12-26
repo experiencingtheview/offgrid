@@ -25,6 +25,7 @@ from .field_p5common import (
     save_state,
     stamp,
 )
+from .field_print import html_document, html_escape, normalize_format, write_export
 from .field_sources import source_records
 
 STATE_FILENAME = "skillmap.json"
@@ -312,6 +313,122 @@ class NeighborSkillMap:
         lines.append(str(data.get("limits", LIMITS)))
         return "\n".join(lines)
 
+    def _export_rows(self) -> List[Dict[str, Any]]:
+        rows = self.list_neighbors()
+        return sorted(
+            rows,
+            key=lambda row: (
+                str(row.get("area") or "Unassigned"),
+                str(row.get("grid") or ""),
+                str(row.get("name") or "").casefold(),
+                str(row.get("id") or ""),
+            ),
+        )
+
+    def render_text(self) -> str:
+        rows = self._export_rows()
+        lines = [
+            "NEIGHBOR SKILL MAP (OPT-IN ONLY)",
+            "=" * 32,
+            "",
+            "Local area labels and optional owner-entered grid cells only. No GPS or tracking.",
+            "Generated locally on this computer. Nothing was uploaded, sent or published.",
+            "",
+            f"Opt-in neighbors: {len(rows)}",
+        ]
+        if not rows:
+            lines.append("- none")
+        current_area = None
+        for row in rows:
+            area = str(row.get("area") or "Unassigned")
+            if area != current_area:
+                current_area = area
+                lines.extend(["", f"[{area}]"])
+            grid = f" ({row.get('grid')})" if row.get("grid") else ""
+            lines.append(f"- {row.get('name')}{grid}")
+            lines.append("  Skills: " + (", ".join(str(item) for item in row.get("skills") or []) or "none listed"))
+            if row.get("contact_preference"):
+                lines.append("  Contact preference: " + str(row.get("contact_preference")))
+            if row.get("note"):
+                lines.append("  Note: " + str(row.get("note")))
+        lines.extend(
+            [
+                "",
+                "Limits:",
+                LIMITS,
+                "",
+                "Privacy:",
+                PRIVACY_NOTE,
+            ]
+        )
+        return "\n".join(lines).strip() + "\n"
+
+    def render_html(self) -> str:
+        rows = self._export_rows()
+        esc = html_escape
+        parts = [
+            "<h1>Neighbor Skill Map (opt-in only)</h1>",
+            '<p class="generated">Local area labels and optional owner-entered grid cells only. No GPS or tracking. Generated locally on this computer. Nothing was uploaded, sent or published.</p>',
+            f"<h2>Opt-in neighbors ({len(rows)})</h2>",
+        ]
+        if not rows:
+            parts.append("<p>No opt-in neighbors are saved.</p>")
+        areas: Dict[str, List[Dict[str, Any]]] = {}
+        for row in rows:
+            areas.setdefault(str(row.get("area") or "Unassigned"), []).append(row)
+        for area, members in areas.items():
+            parts.append(f'<section class="item"><h2>{esc(area)}</h2><ul>')
+            for row in members:
+                grid = f" ({esc(row.get('grid'))})" if row.get("grid") else ""
+                skills = ", ".join(str(item) for item in row.get("skills") or []) or "none listed"
+                extra = ""
+                if row.get("contact_preference"):
+                    extra += f'<div class="note">Contact preference: {esc(row.get("contact_preference"))}</div>'
+                if row.get("note"):
+                    extra += f'<div class="note">Note: {esc(row.get("note"))}</div>'
+                parts.append(
+                    f"<li><strong>{esc(row.get('name') or 'unnamed neighbor')}</strong>{grid}"
+                    f'<div class="note">Skills: {esc(skills)}</div>{extra}</li>'
+                )
+            parts.append("</ul></section>")
+        parts.extend(
+            [
+                "<h2>Limits</h2>",
+                f'<p class="note">{esc(LIMITS)}</p>',
+                "<h2>Privacy</h2>",
+                f'<p class="note">{esc(PRIVACY_NOTE)}</p>',
+            ]
+        )
+        return html_document("Neighbor Skill Map", "\n".join(parts))
+
+    def export(self, out_path: Any, *, fmt: Any = "text") -> Dict[str, Any]:
+        label = normalize_format(fmt, SkillMapError)
+        body = self.render_text() if label == "text" else self.render_html()
+        info = write_export(
+            out_path,
+            body,
+            fmt=label,
+            error_cls=SkillMapError,
+            refused_cls=SkillMapRefused,
+        )
+        self._log(
+            "action",
+            "Neighbor skill map printable copy exported",
+            str(info["path"]),
+            format=label,
+            bytes=info["bytes"],
+        )
+        return {
+            "ok": True,
+            "path": info["path"],
+            "format": label,
+            "bytes": info["bytes"],
+            "uploaded": False,
+            "message": f"Exported {label} neighbor skill sheet to {info['path']}. Nothing was uploaded or sent.",
+            "limits": LIMITS,
+            "privacy_note": PRIVACY_NOTE,
+        }
+
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
@@ -324,11 +441,12 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
             "neighbor-revoke",
             "neighbor-reconsent",
             "map",
+            "export",
             "status",
             "safety",
             "sources",
         ],
-        help="neighbor-add, neighbor-list, neighbor-revoke, neighbor-reconsent, map, status, safety or sources",
+        help="neighbor-add, neighbor-list, neighbor-revoke, neighbor-reconsent, map, export, status, safety or sources",
     )
     parser.add_argument("value", nargs="?", default="", help="neighbor name or id")
     parser.add_argument("--neighbor", default="", help="neighbor id")
@@ -342,6 +460,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--skill", default="", help="map: filter by a skill word")
     parser.add_argument("--all", dest="include_all", action="store_true", help="neighbor-list: include revoked records")
     parser.add_argument("--note", default="", help="short note")
+    parser.add_argument("--format", default="text", help="export: text or html")
+    parser.add_argument("--out", default="", help="export: local output file (must not exist)")
     parser.add_argument("--json", action="store_true", help="machine-readable output")
     parser.add_argument("--workspace", default=".", help="workspace folder (default: current folder)")
 
@@ -419,6 +539,16 @@ def handle_cli(args: argparse.Namespace) -> int:
                 if not data.get("areas"):
                     print("No opt-in neighbors match.")
                 print(str(data.get("limits", LIMITS)))
+            return 0
+        if action == "export":
+            result = skill_map.export(
+                str(getattr(args, "out", "") or "").strip() or value,
+                fmt=getattr(args, "format", "text"),
+            )
+            if as_json:
+                print_json(result)
+            else:
+                print(result["message"])
             return 0
         if action == "status":
             data = skill_map.status()

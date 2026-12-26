@@ -479,6 +479,96 @@ _FIELD_CHECKLISTS: Tuple[Dict[str, Any], ...] = (
             _link("library", "appropedia", "Open the practical sustainability library"),
         ],
     },
+    {
+        "id": "cistern_disinfection",
+        "title": "Disinfect a cistern safely",
+        "summary": "Use the CDC bleach dose only for treated water after official guidance, evacuation or a long absence.",
+        "steps": [
+            "Use this sheet only for a cistern that stores treated public water, after official guidance, evacuation or a long absence.",
+            "Close the valves to filters, softeners and other water treatment units, or follow their maker's instructions.",
+            "Wear non-porous gloves and eye protection. Open a window or door so fumes can escape.",
+            "Check the label: use unscented liquid household bleach with 5%-9% sodium hypochlorite. Never mix bleach with ammonia or another cleaner.",
+            "Add 3 cups of bleach per 100 gallons of water in the tank. Run each faucet until you smell chlorine.",
+            "Wait at least 12 hours. Drain to a sanitary sewer, refill with clean safe water and flush every faucet.",
+        ],
+        "stop_conditions": [
+            "Stop if you smell strong fumes, feel dizzy or cough. Move to fresh air and get help.",
+            "Stop if bleach touches your skin or eyes. Rinse with water and call Poison Help or local emergency services for eye injury, breathing trouble or swallowing.",
+            "Ask the local health department before draining or cleaning a cistern with untreated or unknown water, or if anyone may have drunk unsafe water.",
+        ],
+        "links": [
+            _link("learn", "water-purification", "Open the safe drinking water lesson"),
+            _link("library", "water", "Open the water treatment library"),
+        ],
+    },
+    {
+        "id": "battery_fire",
+        "title": "Battery fire and swelling steps",
+        "summary": "Do not touch a hot, swollen, hissing, smoking or leaking battery. Get everyone out and call for help.",
+        "steps": [
+            "Treat a pack that is hot, swollen, bulging, hissing, smoking, leaking or has a chemical odor as a battery failure emergency.",
+            "Do not touch, move, squeeze, cover or try to cool the battery.",
+            "Do not use water on an electrical or battery fire.",
+            "Get everyone away from the pack. Close the door if you can do so safely.",
+            "Call local emergency services from a safe place.",
+            "For a damaged or swollen battery that is not hot, smoking or hissing, stop using it, keep it away from flammable items and take it to a battery recycler or hazardous waste site.",
+        ],
+        "stop_conditions": [
+            "If a battery is hot, swollen, hissing, smoking, leaking or burning, get everyone out and call local emergency services. Do not re-enter or move the battery.",
+            "If you feel dizzy, confused or short of breath, get fresh air and call emergency services.",
+            "A normal temperature reading does not prove a battery is safe.",
+        ],
+        "links": [
+            _link("learn", "energy-battery-basics", "Open the battery basics lesson"),
+            _link("learn", "electrical-safety", "Open the electrical safety lesson"),
+            _link("library", "appropedia", "Open the practical sustainability library"),
+        ],
+    },
+    {
+        "id": "road_stop_lines",
+        "title": "Road and trail stop lines",
+        "summary": "Report from a safe place. Never enter flood water, pass barricades or go near downed lines.",
+        "steps": [
+            "Park or stand well off the road and away from water, debris and power lines before you make a report.",
+            "Turn around for water flowing over the road. Never enter flood water on foot or in a vehicle.",
+            "Treat every downed or low power line as energized. Stay far away and keep others back.",
+            "Do not drive around barricades or road closure signs.",
+            "Report the location, condition, your confidence and when you saw it. A stale or low-confidence report only asks you to check with local officials.",
+            "Check official weather and road notices when you can.",
+        ],
+        "stop_conditions": [
+            "Call local emergency services for a crash, injury, someone trapped, a downed power line, fire or fast-moving flood water.",
+            "Do not stop in a traffic lane.",
+            "If you are unsure whether a route is safe, do not travel it.",
+        ],
+        "links": [
+            _link("learn", "survival-priorities", "Open the survival priorities lesson"),
+            _link("library", "disaster", "Open the post-disaster library"),
+        ],
+    },
+    {
+        "id": "night_power",
+        "title": "Night power steps",
+        "summary": "Plan which loads to keep at night. Never switch hardware from OffGrid and never silence alarms.",
+        "steps": [
+            "List each load with its watts, hours and priority: critical, comfort or deferrable.",
+            "Keep medical, communication, smoke, carbon monoxide and other alarm loads in the plan at all times.",
+            "Set a night window and an owner watt budget. Save the plan only with explicit consent. OffGrid switches nothing.",
+            "Check the plan for the night window. Critical loads stay even when they exceed the budget; add power or reduce other loads.",
+            "Dim lights or switch off comfort and deferrable loads by hand, one at a time.",
+            "Confirm alarms still work before you sleep. Use the device maker or a clinician to confirm any medical backup plan.",
+        ],
+        "stop_conditions": [
+            "Stop and use a different plan if critical loads exceed the night budget. Do not unplug medical or alarm equipment to make the budget fit.",
+            "Never silence smoke, carbon monoxide or medical alarms.",
+            "If smoke, sparks, a burning smell or a hot battery appears, use the fire and battery stop lines and call local emergency services.",
+        ],
+        "links": [
+            _link("learn", "electrical-safety", "Open the electrical safety lesson"),
+            _link("learn", "energy-battery-basics", "Open the battery basics lesson"),
+            _link("library", "appropedia", "Open the practical sustainability library"),
+        ],
+    },
 )
 
 _CHECKLIST_IDS: Tuple[str, ...] = tuple(item["id"] for item in _FIELD_CHECKLISTS)
@@ -520,6 +610,16 @@ def field_checklists(root: Any = None) -> List[Dict[str, Any]]:
     return result
 
 
+def _curated_checklist(checklist_id: Any) -> Dict[str, Any]:
+    key = _normalize_key(checklist_id, "checklist id")
+    for item in _FIELD_CHECKLISTS:
+        if item["id"] == key:
+            return item
+    raise FieldModeError(
+        "unknown checklist id; choose one of: " + ", ".join(_CHECKLIST_IDS)
+    )
+
+
 def get_field_checklist(checklist_id: Any, root: Any = None) -> Dict[str, Any]:
     key = _normalize_key(checklist_id, "checklist id")
     for item in field_checklists(root):
@@ -530,8 +630,11 @@ def get_field_checklist(checklist_id: Any, root: Any = None) -> Dict[str, Any]:
     )
 
 
-def checklist_plain_text(checklist_id: Any, root: Any = None) -> str:
-    item = get_field_checklist(checklist_id, root)
+def checklist_plain_text(checklist_id: Any) -> str:
+    # Plain checklist text never lists saved guides, so read the curated row
+    # directly. This avoids a guide-folder scan for every checklist in a
+    # packet or phone snapshot.
+    item = _curated_checklist(checklist_id)
     lines = [item["title"].upper(), "=" * len(item["title"]), "", item["summary"], ""]
     lines.append("Checks:")
     for number, step in enumerate(item["steps"], 1):

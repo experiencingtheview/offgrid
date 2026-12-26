@@ -42,11 +42,21 @@ can check the files and routes, but they cannot replace a check on real phones.
 
 1. Open the installed Field page once while the computer's phone server is
    running.
-2. On HTTPS or localhost, turn on airplane mode or stop Wi-Fi, then close and
-   reopen the Field page. The cached cards and checklists should load.
-3. On an open LAN HTTP link, the browser does not allow the offline service
-   worker. Return to the local network to load the page.
-4. Turn the network back on, refresh, and confirm the cards load again.
+2. On HTTPS or localhost, turn on airplane mode or stop Wi-Fi. Then
+   close and reopen the Field page while offline. The cached cards and
+   checklists should load, with an **Offline copy** label and the time the copy
+   was saved.
+3. Confirm that an old copy warns the reader. When the saved copy is older
+   than 24 hours, the page should show **Old offline copy** and say the
+   guidance may be out of date. It must still show the cached cards.
+4. On an open LAN HTTP link, the browser does not allow the offline service
+   worker. Return to the local network to load the page. If the page stays
+   open and the hub stops answering, Refresh shows the saved **Offline copy**.
+5. Turn the network back on, refresh, and confirm the cards load again and the
+   **Offline copy** label is gone.
+
+Automated Node tests simulate closing and reopening the page with the saved
+browser storage. They do not replace the close-and-reopen check on real phones.
 
 ## Large text
 
@@ -83,6 +93,7 @@ Record each result on both phones. Use "Pass", "Fail", or "Not checked".
 | Add to Home Screen works |  |  |  |
 | Install prompt works on HTTPS or localhost |  |  |  |
 | Offline reload works on HTTPS or localhost |  |  |  |
+| Old offline copy warning appears after 24 hours |  |  |  |
 | Large text stays readable and is kept |  |  |  |
 | Read aloud starts and stops |  |  |  |
 | Text stays visible without a phone voice |  |  |  |

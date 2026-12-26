@@ -189,10 +189,13 @@ find .offgrid -type f -exec chmod 600 {} +
 ```
 
 Windows uses ACLs; POSIX mode bits are not the security boundary there.
-OffGrid hardens `.offgrid` with an owner-only DACL through `icacls` when it
-creates or uses the state folder, and the Command Center Security check reports
-whether other local accounts still have access. To fix the folder yourself,
-reset its permissions, remove inherited access, and allow only your account:
+OffGrid hardens `.offgrid` with an owner-only DACL through Windows security APIs
+when it creates or uses the state folder, and the Command Center Security check
+reports whether other local accounts still have access.
+
+These are manual recovery steps only. OffGrid does not run `icacls`. If you
+need to fix the folder yourself, reset its permissions, remove inherited
+access, and allow only your account:
 
 ```console
 icacls .offgrid /reset

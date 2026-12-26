@@ -2946,7 +2946,19 @@
     }
   };
 
+  // These forms act with click handlers only. Stop Enter in a field from
+  // reloading the page and clearing the typed path or password.
+  const CLICK_ONLY_FORMS = ["backup-form", "backup-schedule-form"];
+
   const bindSystem = () => {
+    CLICK_ONLY_FORMS.forEach((id) => {
+      const clickOnlyForm = byId(id);
+      if (clickOnlyForm) {
+        clickOnlyForm.addEventListener("submit", (event) => {
+          if (event && event.preventDefault) event.preventDefault();
+        });
+      }
+    });
     const form = byId("system-form");
     if (form) form.addEventListener("submit", async (event) => {
       event.preventDefault();

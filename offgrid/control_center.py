@@ -1431,7 +1431,7 @@ class ControlCenterApp:
             checklists = []
             for item in field_checklists(self.root):
                 copied = copy.deepcopy(item)
-                copied["text"] = checklist_plain_text(item["id"], self.root)
+                copied["text"] = checklist_plain_text(item["id"])
                 copied["reviewed_at"] = reviewed_at
                 checklists.append(copied)
             if checklists:
@@ -6557,7 +6557,7 @@ class ControlCenterApp:
             ]
         elif choice == "checklist_id":
             checklist_id = _required_text(body.get("checklist_id"), "checklist_id", 64)
-            checklist_plain_text(checklist_id, self.root)
+            checklist_plain_text(checklist_id)
             raw_segments = [
                 str(slide.get("text") or "")
                 for slide in checklist_speech_segments(checklist_id, self.root)

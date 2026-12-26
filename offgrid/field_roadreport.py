@@ -8,7 +8,9 @@ channel through Convoy Telepathy (the same mesh kit as blackout posts).  A
 report is sealed in an authenticated envelope with the convoy channel key and
 can be relayed by members for up to three hops.  Sharing is off by default,
 needs explicit consent, needs a paired convoy, and can be turned off at any
-time; turning it off drops queued unsent reports.  No internet is used.
+time; turning it off drops queued unsent reports and stops relaying peer road
+reports.  Telepathy owns the received road packets, dedupe set, outbox and
+relay queue so road-report does not keep a second copy.  No internet is used.
 
 The default radio link is a local radio file so tests, a local bridge or a
 demo can run several rigs on one machine.  That file holds only encrypted
@@ -36,12 +38,20 @@ from .field_p5common import (
     save_state,
 )
 from .field_sources import source_records
-from .field_telepathy import COVERAGE_NOTE, Telepathy, TelepathyError, TelepathyRefused
+from .field_telepathy import (
+    COVERAGE_NOTE,
+    MAX_PACKETS,
+    Telepathy,
+    TelepathyError,
+    TelepathyRefused,
+)
 from .private_state import parse_iso_stamp, utc_stamp
 
 STATE_FILENAME = "roadreport.json"
-SCHEMA_VERSION = 1
-MAX_REPORTS = 300
+SCHEMA_VERSION = 2
+# Received road reports live in Telepathy's packets list, so they share its
+# cap.  RoadReporter still refuses at this cap without trimming stored rows.
+MAX_REPORTS = MAX_PACKETS
 MAX_OWN = 100
 MAX_TEXT = 500
 MAX_LOCATION = 160
@@ -78,7 +88,8 @@ LIMITS = (
     "mismatch. Do not stop in a traffic lane or enter flood water to make a "
     "report. Sharing needs a paired convoy and explicit consent, uses "
     "encrypted envelopes on the convoy radio channel, and can be turned off "
-    "at any time; turning it off drops queued sends. The sending rig label is "
+    "at any time; turning it off drops queued sends and stops relaying peer "
+    "road reports. The sending rig label is "
     "visible in the envelope header while report text is encrypted. The default local radio "
     "file simulates the radio link for tests, a local bridge or a demo. "
     "Coverage depends on radios in range."
@@ -202,7 +213,7 @@ class RoadReporter:
 
     def _load(self) -> Dict[str, Any]:
         state = load_state(self.root, STATE_FILENAME, {})
-        if state.get("version") != SCHEMA_VERSION:
+        if state.get("version") not in (1, SCHEMA_VERSION):
             state = {}
         stale = state.get("stale_minutes")
         try:
@@ -211,6 +222,12 @@ class RoadReporter:
             stale_minutes = DEFAULT_STALE_MINUTES
         if stale_minutes < 1 or stale_minutes > 10080:
             stale_minutes = DEFAULT_STALE_MINUTES
+        # Version 1 kept a second copy of received reports.  Keep those rows
+        # readable, but new received reports live only in Telepathy.
+        legacy_raw = state.get("legacy_reports")
+        if not isinstance(legacy_raw, list):
+            legacy_raw = state.get("reports") if isinstance(state.get("reports"), list) else []
+        legacy_reports = [dict(row) for row in legacy_raw if isinstance(row, dict)]
         return {
             "version": SCHEMA_VERSION,
             "share_consent_at": clean(state.get("share_consent_at"), 40),
@@ -218,13 +235,18 @@ class RoadReporter:
             "own_reports": [dict(row) for row in state.get("own_reports", []) if isinstance(row, dict)]
             if isinstance(state.get("own_reports"), list)
             else [],
-            "reports": [dict(row) for row in state.get("reports", []) if isinstance(row, dict)]
-            if isinstance(state.get("reports"), list)
-            else [],
-            "seen_ids": [str(x) for x in state.get("seen_ids", [])][-500:]
-            if isinstance(state.get("seen_ids"), list)
-            else [],
+            "legacy_reports": legacy_reports,
         }
+
+    def _outbox_road_ids(self) -> set:
+        try:
+            return {
+                str(row.get("message_id") or "")
+                for row in self.telepathy.outbox()
+                if row.get("kind") == "road" and row.get("message_id")
+            }
+        except (TelepathyError, OSError):
+            return set()
 
     def _save(self, state: Dict[str, Any]) -> None:
         save_state(self.root, STATE_FILENAME, state, error_cls=RoadReportError)
@@ -241,6 +263,8 @@ class RoadReporter:
     def share(self, enabled: bool, *, consent: bool = False) -> Dict[str, Any]:
         state = self._load()
         cleared = 0
+        cleared_relay = 0
+        relaying = False
         if enabled:
             if consent is not True:
                 raise RoadReportRefused(
@@ -253,35 +277,51 @@ class RoadReporter:
                     "offgrid convoy create NAME"
                 )
             try:
-                self.telepathy.share("road", True, consent=True)
+                result = self.telepathy.share("road", True, consent=True)
             except TelepathyRefused as exc:
                 raise RoadReportRefused(str(exc)) from None
             except TelepathyError as exc:
                 raise RoadReportError(str(exc)) from None
+            relaying = bool(result.get("relaying"))
             state["share_consent_at"] = self._now()
         else:
+            outbox_before = self._outbox_road_ids()
+            cleared = sum(
+                1
+                for row in state["own_reports"]
+                if not row.get("sent")
+                and row.get("message_id")
+                and str(row.get("message_id")) in outbox_before
+            )
             try:
-                self.telepathy.share("road", False)
+                result = self.telepathy.share("road", False)
             except TelepathyError as exc:
                 raise RoadReportError(str(exc)) from None
             if self._sharing_enabled():
                 raise RoadReportError("road report sharing is still on; try again")
             state["share_consent_at"] = ""
+            cleared_relay = int(result.get("dropped_relay") or 0)
+            relaying = bool(result.get("relaying"))
+            # Queued state is derived from Telepathy's outbox.  Mark reports
+            # whose queued rows were dropped so a later flush cannot call them
+            # sent.
             for row in state["own_reports"]:
-                if row.get("queued") and not row.get("sent"):
-                    row["queued"] = False
-                    cleared += 1
+                mid = str(row.get("message_id") or "")
+                if not row.get("sent") and mid and mid in outbox_before:
+                    row["delivery"] = "dropped"
         self._save(state)
         self._log(
             "decision",
             "Road report sharing " + ("enabled" if enabled else "disabled"),
-            f"cleared_queued={cleared}",
+            f"cleared_queued={cleared} cleared_relay={cleared_relay}",
         )
         return {
             "ok": True,
             "sharing": self._sharing_enabled(),
+            "relaying": relaying,
             "share_consent_at": state["share_consent_at"],
             "cleared_queued": cleared,
+            "cleared_relay": cleared_relay,
             "privacy_note": PRIVACY_NOTE,
             "coverage_note": COVERAGE_NOTE,
         }
@@ -334,7 +374,11 @@ class RoadReporter:
             try:
                 result = self.telepathy.send_raw("road", fields)
             except TelepathyRefused as exc:
-                message = "Saved locally. The convoy mesh refused it: " + clean(str(exc), 160)
+                # Refuse at a cap before saving a local row.  Telepathy owns
+                # the outbox cap, so a full outbox changes nothing here.
+                raise RoadReportRefused(
+                    "convoy mesh refused it: " + clean(str(exc), 160)
+                ) from None
             except TelepathyError as exc:
                 message = "Saved locally. The convoy mesh did not send it: " + clean(str(exc), 160)
             else:
@@ -347,7 +391,10 @@ class RoadReporter:
                     message = "Radio link unavailable; report saved for a later flush."
                 else:
                     message = "Saved locally; the report was not sent."
-        own_id = message_id or new_id("road", [row.get("id") for row in state["own_reports"]])
+        known_ids = [row.get("id") for row in state["own_reports"]] + [
+            row.get("id") for row in state["legacy_reports"]
+        ]
+        own_id = message_id or new_id("road", known_ids)
         report = {
             "id": own_id,
             "message_id": message_id,
@@ -361,7 +408,9 @@ class RoadReporter:
             "sender": clean(sender, MAX_SENDER) or "This rig",
             "origin": "own",
             "sent": sent,
-            "queued": queued,
+            # "queued" is derived from Telepathy's outbox, never trusted from
+            # saved road-report state.  "delivery" records only what happened.
+            "delivery": "sent" if sent else ("queued" if queued else "local"),
             "stale": False,
             "age_minutes": 0,
             "future": False,
@@ -376,9 +425,11 @@ class RoadReporter:
             sent=sent,
             queued=queued,
         )
+        view = dict(report)
+        view["queued"] = queued
         return {
             "ok": True,
-            "report": dict(report),
+            "report": view,
             "sent": sent,
             "queued": queued,
             "sharing": sharing_on,
@@ -390,57 +441,60 @@ class RoadReporter:
     def flush(self) -> Dict[str, Any]:
         state = self._load()
         if not self._sharing_enabled():
-            cleared = 0
-            for row in state["own_reports"]:
-                if row.get("queued") and not row.get("sent"):
-                    row["queued"] = False
-                    cleared += 1
-            if cleared:
-                self._save(state)
             return {
                 "ok": True,
                 "sent": 0,
                 "failed": 0,
                 "dropped": 0,
                 "sharing": False,
-                "cleared_queued": cleared,
+                "cleared_queued": 0,
                 "message": "Sharing is off. Queued reports were not sent.",
             }
         try:
-            outbox_before = {
-                str(row.get("message_id") or "")
-                for row in self.telepathy.outbox()
-                if row.get("kind") == "road"
-            }
-            self.telepathy.flush("road")
-            remaining = {
-                str(row.get("message_id") or "")
-                for row in self.telepathy.outbox()
-                if row.get("kind") == "road"
-            }
+            outbox_before = self._outbox_road_ids()
+            outcome = self.telepathy.flush("road")
+            remaining = self._outbox_road_ids()
         except TelepathyRefused as exc:
             raise RoadReportRefused(str(exc)) from None
         except TelepathyError as exc:
             raise RoadReportError(str(exc)) from None
+        sent_ids = {str(item) for item in (outcome.get("sent_outbox_ids") or [])}
+        failed_ids = {str(item) for item in (outcome.get("failed_outbox_ids") or [])}
         sent = 0
         failed = 0
         dropped = 0
         changed = False
         now_text = self._now()
         for row in state["own_reports"]:
-            if not (row.get("queued") and not row.get("sent")):
+            if row.get("sent"):
                 continue
             mid = str(row.get("message_id") or "")
-            if mid and mid in outbox_before and mid not in remaining:
+            delivery = str(row.get("delivery") or "")
+            was_queued = bool(
+                mid
+                and (
+                    mid in outbox_before
+                    or delivery == "queued"
+                    or row.get("queued") is True
+                )
+            )
+            if not was_queued:
+                continue
+            if mid and mid in sent_ids:
                 row["sent"] = True
-                row["queued"] = False
                 row["sent_at"] = now_text
+                row["delivery"] = "sent"
                 sent += 1
                 changed = True
-            elif mid in remaining:
+            elif mid and (mid in remaining or mid in failed_ids):
+                if delivery != "queued":
+                    row["delivery"] = "queued"
+                    changed = True
                 failed += 1
             else:
-                row["queued"] = False
+                # Telepathy did not report this id as sent.  A missing outbox
+                # row is dropped, never claimed as sent.
+                row["delivery"] = "dropped"
                 dropped += 1
                 changed = True
         if changed:
@@ -458,12 +512,24 @@ class RoadReporter:
 
     def receive(self) -> Dict[str, Any]:
         state = self._load()
-        if len(state["reports"]) >= MAX_REPORTS:
-            raise RoadReportRefused("received report list is full; no reports were deleted")
+        legacy_ids = {
+            str(row.get("message_id") or row.get("id") or "")
+            for row in state["legacy_reports"]
+            if row.get("message_id") or row.get("id")
+        }
+        # Telepathy owns stored packets and enforces both the total packet cap
+        # and this per-kind limit.  It refuses before reading or mutating when
+        # either cap is already full, and never trims stored packets.
+        limit = max(0, MAX_REPORTS - len(legacy_ids))
         try:
-            result = self.telepathy.receive()
+            result = self.telepathy.receive(kind_limits={"road": limit})
         except TelepathyRefused as exc:
-            raise RoadReportRefused(str(exc)) from None
+            text = str(exc)
+            if "packet list is full" in text:
+                raise RoadReportRefused(
+                    "received report list is full; no reports were deleted"
+                ) from None
+            raise RoadReportRefused(text) from None
         except TelepathyError as exc:
             raise RoadReportRefused("convoy mesh unavailable: " + clean(str(exc), 160)) from None
         if not result.get("ok"):
@@ -475,39 +541,84 @@ class RoadReporter:
             for packet in (result.get("accepted") or [])
             if isinstance(packet, Mapping) and packet.get("kind") == "road"
         ]
-        own_ids = {row.get("id") for row in state["own_reports"]}
-        seen = set(state["seen_ids"])
-        room = MAX_REPORTS - len(state["reports"])
         added = 0
-        skipped = 0
-        overflow = 0
-        now_text = self._now()
-        now_seconds = self._now_seconds()
-        stale_minutes = int(state["stale_minutes"])
+        skipped = int(result.get("duplicates") or 0)
         for packet in accepted:
             message_id = clean(packet.get("message_id"), 80)
-            if not message_id or message_id in own_ids or message_id in seen:
+            if not message_id or message_id in legacy_ids:
                 skipped += 1
+                continue
+            added += 1
+        overflow = int(result.get("over_limit") or 0)
+        if added:
+            self._log("observation", "Received road reports", f"added={added}", added=added)
+        message = f"Received {added} new road or trail report(s)."
+        if overflow:
+            message += (
+                f" {overflow} more report(s) were heard but not stored because the list "
+                "is full; no reports were deleted."
+            )
+        return {
+            "ok": True,
+            "added": added,
+            "skipped": skipped,
+            "overflow": overflow,
+            "relayed": int(result.get("relayed") or 0),
+            "queued": int(result.get("queued") or 0),
+            "reports": self.board(),
+            "message": message,
+            "limits": LIMITS,
+            "coverage_note": COVERAGE_NOTE,
+        }
+
+    def board(self) -> List[Dict[str, Any]]:
+        state = self._load()
+        rows: List[Dict[str, Any]] = []
+        seen_ids: set = set()
+        now_seconds = self._now_seconds()
+        stale_minutes = int(state["stale_minutes"])
+        sharing = self._sharing_enabled()
+        outbox_ids = self._outbox_road_ids() if sharing else set()
+        now_text = self._now()
+        # Legacy version 1 rows stay readable.  New received reports come only
+        # from Telepathy's road packets.
+        for row in state["legacy_reports"]:
+            item = dict(row)
+            message_id = str(item.get("message_id") or item.get("id") or "")
+            if message_id:
+                item["message_id"] = message_id
+                item["id"] = str(item.get("id") or message_id)
+                if message_id in seen_ids:
+                    continue
+                seen_ids.add(message_id)
+            item.setdefault("origin", "received")
+            stale, age, future = _freshness(item, now_seconds, stale_minutes)
+            item["stale"] = stale
+            item["age_minutes"] = age
+            item["future"] = future
+            rows.append(item)
+        try:
+            packets = self.telepathy.packets(kind="road")
+        except (TelepathyError, OSError):
+            packets = []
+        for packet in packets:
+            message_id = str(packet.get("message_id") or "")
+            if not message_id or message_id in seen_ids:
                 continue
             fields = packet.get("fields")
             if not isinstance(fields, Mapping):
-                skipped += 1
                 continue
             location = clean(fields.get("location"), MAX_LOCATION)
             cond = clean(fields.get("condition"), 30).lower()
             conf = clean(fields.get("confidence"), 20).lower()
             if not location or cond not in CONDITIONS or conf not in CONFIDENCE:
-                skipped += 1
                 continue
             observed = clean(fields.get("observed_at"), 40)
             if parse_iso_stamp(observed) is None:
                 observed = clean(packet.get("sent_at"), 40)
             if parse_iso_stamp(observed) is None:
                 observed = now_text
-            if added >= room:
-                overflow += 1
-                continue
-            row = {
+            item = {
                 "id": message_id,
                 "message_id": message_id,
                 "location": location,
@@ -521,64 +632,22 @@ class RoadReporter:
                 "origin": "received",
                 "hops": int(packet.get("hops") or 0),
             }
-            stale, age, future = _freshness(row, now_seconds, stale_minutes)
-            row["stale"] = stale
-            row["age_minutes"] = age
-            row["future"] = future
-            state["reports"].append(row)
-            seen.add(message_id)
-            added += 1
-        state["seen_ids"] = sorted(seen)[-500:]
-        if added or overflow:
-            self._save(state)
-            if added:
-                self._log("observation", "Received road reports", f"added={added}", added=added)
-        message = f"Received {added} new road or trail report(s)."
-        if overflow:
-            message += (
-                f" {overflow} more report(s) were heard but not stored because the list "
-                "is full; no reports were deleted."
-            )
-        return {
-            "ok": True,
-            "added": added,
-            "skipped": skipped,
-            "overflow": overflow,
-            "relayed": int(result.get("relayed") or 0),
-            "reports": self.board(),
-            "message": message,
-            "limits": LIMITS,
-            "coverage_note": COVERAGE_NOTE,
-        }
-
-    def board(self) -> List[Dict[str, Any]]:
-        state = self._load()
-        rows: List[Dict[str, Any]] = []
-        now_seconds = self._now_seconds()
-        stale_minutes = int(state["stale_minutes"])
-        sharing = self._sharing_enabled()
-        outbox_ids: set = set()
-        if sharing:
-            try:
-                outbox_ids = {
-                    str(row.get("message_id") or "")
-                    for row in self.telepathy.outbox()
-                    if row.get("kind") == "road"
-                }
-            except (TelepathyError, OSError):
-                outbox_ids = set()
-        for row in list(state["reports"]) + list(state["own_reports"]):
+            stale, age, future = _freshness(item, now_seconds, stale_minutes)
+            item["stale"] = stale
+            item["age_minutes"] = age
+            item["future"] = future
+            seen_ids.add(message_id)
+            rows.append(item)
+        for row in state["own_reports"]:
             item = dict(row)
             stale, age, future = _freshness(item, now_seconds, stale_minutes)
             item["stale"] = stale
             item["age_minutes"] = age
             item["future"] = future
-            if item.get("origin") == "own":
-                item["queued"] = bool(
-                    not item.get("sent")
-                    and sharing
-                    and str(item.get("message_id") or "") in outbox_ids
-                )
+            mid = str(item.get("message_id") or "")
+            item["queued"] = bool(
+                not item.get("sent") and sharing and mid and mid in outbox_ids
+            )
             rows.append(item)
         rows.sort(
             key=lambda row: (parse_iso_stamp(row.get("observed_at")) or 0.0, str(row.get("id", ""))),
@@ -592,12 +661,16 @@ class RoadReporter:
         tele = self.telepathy.status()
         shares = tele.get("shares") or {}
         sharing = bool(shares.get("road"))
+        relay = tele.get("relay") or {}
+        relaying = bool(relay.get("road")) if "road" in relay else sharing
         return {
             "ok": True,
             "paired": bool(tele.get("paired")),
             "rig": tele.get("rig"),
             "convoy": tele.get("convoy"),
             "sharing": sharing,
+            "relaying": relaying,
+            "relaying_road_reports": relaying,
             "share_consent_at": state["share_consent_at"] if sharing else "",
             "stale_minutes": state["stale_minutes"],
             "report_count": len(rows),
@@ -618,9 +691,13 @@ class RoadReporter:
             mesh = f"paired as {rig.get('label', 'This rig')} in {convoy.get('name', 'convoy')}"
         else:
             mesh = "not paired (run offgrid convoy create NAME to share)"
+        relay_text = "on" if data.get("relaying") else "off"
+        if not data.get("sharing"):
+            relay_text += " (road sharing is off)"
         lines = [
             "Trail & Road Condition Reporter",
             f"Mesh: {mesh}  Sharing: {'on' if data.get('sharing') else 'off'}  "
+            f"Relaying peer road reports: {relay_text}  "
             f"Stale after {data.get('stale_minutes')} min  Reports: {data.get('report_count', 0)}",
         ]
         for row in data.get("reports") or []:
@@ -692,7 +769,11 @@ def handle_cli(args: argparse.Namespace) -> int:
             if as_json:
                 print_json(result)
             else:
-                print("Sharing is " + ("on." if result["sharing"] else "off."))
+                line = "Sharing is " + ("on." if result["sharing"] else "off.")
+                line += " Relaying peer road reports is " + (
+                    "on." if result.get("relaying") else "off."
+                )
+                print(line)
                 print(PRIVACY_NOTE)
                 print(COVERAGE_NOTE)
             return 0

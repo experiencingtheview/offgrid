@@ -3,8 +3,12 @@
   "use strict";
 
   const FIELD_URL = "/phone/api/field";
-  const FIELD_ASSET_VERSION = "2026-12-19.1";
+  const FIELD_ASSET_VERSION = "__OFFGRID_FIELD_ASSET_VERSION__";
   const LARGE_TEXT_KEY = "offgrid-field-large-text";
+  const OFFLINE_CACHE_KEY = "offgrid-field-offline-v1";
+  const OFFLINE_CACHE_MAX_ITEMS = 40;
+  /* Warn when the saved copy is older than one day. */
+  const OFFLINE_STALE_SECONDS = 24 * 60 * 60;
   const list = document.getElementById("field-list");
   const detail = document.getElementById("field-detail");
   const kindLine = document.getElementById("field-kind");
@@ -54,6 +58,55 @@
   };
 
   const showNotice = (message) => setText(noticeBox, message || "");
+
+  const readOfflineCache = () => {
+    try {
+      const raw = window.localStorage.getItem(OFFLINE_CACHE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object" || !parsed.data || typeof parsed.data !== "object") return null;
+      if (!Array.isArray(parsed.data.cards) || !Array.isArray(parsed.data.checklists)) return null;
+      return { data: parsed.data, saved_at: Number(parsed.saved_at) || 0 };
+    } catch (error) {
+      return null;
+    }
+  };
+
+  const writeOfflineCache = (data, savedAt) => {
+    try {
+      const cards = Array.isArray(data.cards) ? data.cards.slice(0, OFFLINE_CACHE_MAX_ITEMS) : [];
+      const checklists = Array.isArray(data.checklists) ? data.checklists.slice(0, OFFLINE_CACHE_MAX_ITEMS) : [];
+      /* Keep the last good copy if a server reply comes back empty. */
+      if (!cards.length || !checklists.length) return;
+      window.localStorage.setItem(OFFLINE_CACHE_KEY, JSON.stringify({
+        saved_at: Number(savedAt) || Math.floor(Date.now() / 1000),
+        data: {
+          cards,
+          checklists,
+          disclaimer: data.disclaimer || "",
+          updated_at: data.updated_at || 0
+        }
+      }));
+    } catch (error) {
+      /* Private mode or full storage keeps the live page working. */
+    }
+  };
+
+  const clearOfflineCache = () => {
+    try { window.localStorage.removeItem(OFFLINE_CACHE_KEY); } catch (error) { /* ignore */ }
+  };
+
+  const cachedTimeText = (savedAt) => {
+    const when = savedAt ? new Date(Number(savedAt) * 1000) : null;
+    if (!when || Number.isNaN(when.getTime())) return "an earlier session";
+    return when.toLocaleString();
+  };
+
+  const offlineCopyIsStale = (savedAt) => {
+    const saved = Number(savedAt);
+    if (!Number.isFinite(saved) || saved <= 0) return true;
+    return Math.floor(Date.now() / 1000) - saved > OFFLINE_STALE_SECONDS;
+  };
 
   const setPairStatus = (message, passed) => {
     if (!pairStatus) return;
@@ -110,7 +163,15 @@
 
   const pairingMessage = () => {
     if (connectionLine) connectionLine.textContent = "Not paired";
+    stopSpeech();
+    state.cards = [];
+    state.checklists = [];
+    if (list) {
+      list.replaceChildren();
+      list.hidden = true;
+    }
     clearDetail();
+    setText(updated, "");
     setPairStatus("Pairing test failed: this phone is not paired.", false);
     showError("This phone is not paired. On your computer, show the Field pairing code and scan it again. If you only have the Studio phone code, open the Field page from OffGrid Home after pairing.");
   };
@@ -184,6 +245,7 @@
 
   const renderList = () => {
     if (!list) return;
+    list.hidden = false;
     list.replaceChildren();
     const addGroup = (kind, label, rows) => {
       if (!rows.length) return;
@@ -215,28 +277,53 @@
     }
   };
 
-  const render = (data) => {
+  const render = (data, options) => {
+    const opts = options && typeof options === "object" ? options : {};
+    const offline = Boolean(opts.offline);
+    const stale = Boolean(opts.stale);
     const cards = Array.isArray(data.cards) ? data.cards : [];
     const checklists = Array.isArray(data.checklists) ? data.checklists : [];
     state.cards = cards.filter((item) => item && item.id && item.text);
     state.checklists = checklists.filter((item) => item && item.id && item.text);
-    if (connectionLine) connectionLine.textContent = "Local emergency help";
+    if (connectionLine) {
+      connectionLine.textContent = offline ? (stale ? "Old offline copy" : "Offline copy") : "Local emergency help";
+    }
     if (disclaimer) setText(disclaimer, String(data.disclaimer || "General guidance only, not medical or professional advice."));
     if (updated) {
       const when = data.updated_at ? new Date(Number(data.updated_at) * 1000) : null;
       setText(updated, when && !Number.isNaN(when.getTime()) ? "Updated " + when.toLocaleTimeString() : "");
     }
     renderList();
-    checkServerVersion(data);
-    setPairStatus(
-      "Pairing test passed: /phone/api/field loaded " + state.cards.length +
-        " cards and " + state.checklists.length + " checklists.",
-      true
-    );
+    if (offline) {
+      setPairStatus("", false);
+    } else {
+      checkServerVersion(data);
+      setPairStatus(
+        "Pairing test passed: /phone/api/field loaded " + state.cards.length +
+          " cards and " + state.checklists.length + " checklists.",
+        true
+      );
+    }
     const keep = state.selectedId ? findItem(state.selectedKind, state.selectedId) : null;
     if (keep) selectItem(state.selectedKind, state.selectedId, false);
     else if (state.cards.length) selectItem("card", state.cards[0].id, false);
     else clearDetail();
+  };
+
+  const showOfflineCopy = (reason) => {
+    const cached = readOfflineCache();
+    if (!cached) return false;
+    const stale = offlineCopyIsStale(cached.saved_at);
+    render(cached.data, { offline: true, stale });
+    showError(reason || "");
+    showNotice(
+      (stale ? "Old offline copy loaded. Last saved " : "Offline copy loaded. Last saved ") +
+        cachedTimeText(cached.saved_at) + "." +
+        (reason ? " The local hub reported: " + reason + "." : "") +
+        (stale ? " This copy may be out of date." : "") +
+        " Connect to the local hub, then refresh, for the latest guidance."
+    );
+    return true;
   };
 
   const load = async () => {
@@ -253,6 +340,7 @@
         headers: { Accept: "application/json" }
       });
       if (response.status === 401) {
+        clearOfflineCache();
         pairingMessage();
         showNotice("");
         return;
@@ -261,14 +349,17 @@
       try { data = await response.json(); } catch (error) { data = null; }
       if (!response.ok || !data || data.ok !== true) {
         const message = data && data.error && data.error.message ? String(data.error.message) : "Field guidance could not load.";
+        if (showOfflineCopy(message)) return;
         setPairStatus("Pairing test failed: /phone/api/field did not load.", false);
         showError(message);
         showNotice("");
         return;
       }
       render(data);
+      writeOfflineCache(data, Math.floor(Date.now() / 1000));
       showNotice("Field guidance stays on this local network.");
     } catch (error) {
+      if (showOfflineCopy()) return;
       setPairStatus("Pairing test failed: the local phone hub did not answer.", false);
       showError("The local OffGrid phone hub did not answer. Check Wi-Fi and try Refresh.");
       showNotice("");
@@ -290,6 +381,7 @@
         headers: { Accept: "application/json" }
       });
       if (response.status === 401) {
+        clearOfflineCache();
         pairingMessage();
         showNotice("");
         return;
@@ -310,6 +402,8 @@
         true
       );
       showNotice("Pairing test passed. This phone can load the Field guidance.");
+      /* Refresh live cards so an Offline copy label does not stay after a pass. */
+      load();
     } catch (error) {
       setPairStatus("Pairing test failed: the local phone hub did not answer.", false);
       showNotice("Pairing test failed. Check Wi-Fi and try again.");

@@ -113,7 +113,7 @@ class PhoneFieldAssetTests(unittest.TestCase):
         ar = (PHONE_DIR / "ar.html").read_text(encoding="utf-8")
         self.assertIn('href="./field/"', home)
         self.assertIn('href="../field/"', ar)
-        self.assertIn("offgrid-phone-v2", self.sw)
+        self.assertIn('CACHE = "__OFFGRID_FIELD_CACHE_NAME__"', self.sw)
         for asset in (
             "/phone/field/",
             "/phone/field/field.html",

@@ -14,8 +14,9 @@ What OffGrid promises
 ---------------------
 * Sharing is off by default for every kind.  Turning a kind on needs explicit
   consent, and it can be turned off again at any time.  Turning a kind off
-  drops queued outbox messages of that kind and stops new sends; the rig still
-  relays valid peer messages of that kind while the radio runs.
+  drops queued outbox messages of that kind and stops new sends.  For road
+  reports, turning sharing off also drops queued relay rows of that kind and
+  stops relaying peer road envelopes; other kinds keep relaying as before.
 * A message that cannot go out now is saved in a local outbox and can be sent
   later.  A message heard from another rig is relayed up to three hops, then
   stops.  This is store-and-forward, not guaranteed delivery.
@@ -167,6 +168,9 @@ def _empty_state() -> Dict[str, Any]:
     return {
         "version": SCHEMA_VERSION,
         "shares": {kind: False for kind in KINDS},
+        # Road relaying follows road sharing.  Other kinds keep relaying even
+        # when this rig does not send its own messages of that kind.
+        "relay": {kind: (kind != "road") for kind in KINDS},
         "peers": {},
         "pins": {},
         "packets": [],
@@ -175,6 +179,19 @@ def _empty_state() -> Dict[str, Any]:
         "outbox": [],
         "relay_queue": [],
     }
+
+
+def _relay_state(state: Mapping[str, Any]) -> Dict[str, bool]:
+    """Return whether this rig relays peer messages of each kind."""
+    shares = state.get("shares") if isinstance(state.get("shares"), Mapping) else {}
+    relay = state.get("relay") if isinstance(state.get("relay"), Mapping) else {}
+    result: Dict[str, bool] = {}
+    for kind in KINDS:
+        if kind == "road":
+            result[kind] = bool(shares.get("road")) and bool(relay.get("road", True))
+        else:
+            result[kind] = bool(relay.get(kind, True))
+    return result
 
 
 def _as_bool(value: Any) -> bool:
@@ -379,6 +396,20 @@ def _normalize_state(raw: Any) -> Dict[str, Any]:
     if isinstance(raw_shares, Mapping):
         for kind in KINDS:
             state["shares"][kind] = _as_bool(raw_shares.get(kind))
+    # Older state files have no relay map.  Keep the old relay behavior for
+    # other kinds, and let road relaying follow the saved road share setting.
+    state["relay"] = {
+        kind: (bool(state["shares"].get("road")) if kind == "road" else True)
+        for kind in KINDS
+    }
+    raw_relay = raw.get("relay")
+    if isinstance(raw_relay, Mapping):
+        for kind in KINDS:
+            if kind in raw_relay:
+                state["relay"][kind] = _as_bool(raw_relay.get(kind))
+    state["relay"]["road"] = bool(state["shares"].get("road")) and bool(
+        state["relay"].get("road", True)
+    )
     raw_peers = raw.get("peers")
     if isinstance(raw_peers, Mapping):
         for ident, row in list(raw_peers.items())[:MAX_PEERS]:
@@ -603,12 +634,23 @@ class Telepathy:
             state = self._load()
             state["shares"][name] = bool(enabled)
             dropped = 0
+            dropped_relay = 0
             if not enabled:
                 outbox = list(state.get("outbox") or [])
                 kept = [row for row in outbox if row.get("kind") != name]
                 dropped = len(outbox) - len(kept)
                 state["outbox"] = kept
+            if name == "road":
+                if not enabled:
+                    relay_queue = list(state.get("relay_queue") or [])
+                    kept_relay = [
+                        row for row in relay_queue if row.get("kind") != "road"
+                    ]
+                    dropped_relay = len(relay_queue) - len(kept_relay)
+                    state["relay_queue"] = kept_relay
+                state["relay"][name] = bool(enabled)
             self._save(state)
+            relay_state = _relay_state(state)
             self._log(
                 "decision",
                 f"{'Enabled' if enabled else 'Stopped'} telepathy {name} sharing",
@@ -616,6 +658,7 @@ class Telepathy:
                 kind=name,
                 enabled=bool(enabled),
                 dropped_queued=dropped,
+                dropped_relay=dropped_relay,
             )
             shares = {key: bool(state["shares"].get(key, False)) for key in KINDS}
         return {
@@ -623,6 +666,9 @@ class Telepathy:
             "kind": name,
             "enabled": bool(enabled),
             "dropped_queued": dropped,
+            "dropped_relay": dropped_relay,
+            "relay": relay_state,
+            "relaying": relay_state.get(name, False),
             "shares": shares,
         }
 
@@ -704,8 +750,13 @@ class Telepathy:
                     "error": error,
                 }
                 outbox = list(state.get("outbox") or [])
+                if len(outbox) >= MAX_OUTBOX:
+                    raise TelepathyRefused(
+                        "the telepathy outbox is full; nothing was sent or queued "
+                        "and no queued messages were deleted"
+                    )
                 outbox.append(record)
-                state["outbox"] = outbox[-MAX_OUTBOX:]
+                state["outbox"] = outbox
                 self._save(state)
                 self._log(
                     "action",
@@ -802,11 +853,22 @@ class Telepathy:
             state = self._load()
             sent_outbox = 0
             failed_outbox = 0
+            sent_outbox_ids: List[str] = []
+            failed_outbox_ids: List[str] = []
             remaining_outbox: List[Dict[str, Any]] = []
             for row in state.get("outbox") or []:
                 row_kind = row["kind"]
                 if wanted is not None and row_kind != wanted:
                     remaining_outbox.append(row)
+                    continue
+                if row_kind == "road" and not state["shares"].get("road"):
+                    # Road sharing is off.  Do not send this row; it stays as a
+                    # visible unsent row until the owner flushes or re-enables.
+                    failed_outbox += 1
+                    failed_outbox_ids.append(str(row.get("message_id") or ""))
+                    copy = dict(row)
+                    copy["error"] = "road sharing is off"
+                    remaining_outbox.append(copy)
                     continue
                 payload, envelope = self._seal_payload(
                     pairing,
@@ -819,12 +881,14 @@ class Telepathy:
                 error = self._try_send(envelope)
                 if error is None:
                     sent_outbox += 1
+                    sent_outbox_ids.append(str(payload["message_id"]))
                     seen = list(state.get("seen_ids") or [])
                     if payload["message_id"] not in seen:
                         seen.append(payload["message_id"])
                     state["seen_ids"] = seen[-MAX_SEEN:]
                 else:
                     failed_outbox += 1
+                    failed_outbox_ids.append(str(payload["message_id"]))
                     row = dict(row)
                     row["error"] = error
                     remaining_outbox.append(row)
@@ -832,10 +896,15 @@ class Telepathy:
 
             sent_relay = 0
             failed_relay = 0
+            dropped_relay = 0
+            relay_state = _relay_state(state)
             remaining_relay: List[Dict[str, Any]] = []
             for row in state.get("relay_queue") or []:
                 if wanted is not None and row.get("kind") != wanted:
                     remaining_relay.append(row)
+                    continue
+                if not relay_state.get(str(row.get("kind") or ""), True):
+                    dropped_relay += 1
                     continue
                 if int(row.get("hops") or 0) >= MAX_HOPS:
                     failed_relay += 1
@@ -873,8 +942,11 @@ class Telepathy:
                 "ok": failed_outbox == 0,
                 "sent_outbox": sent_outbox,
                 "failed_outbox": failed_outbox,
+                "sent_outbox_ids": sent_outbox_ids,
+                "failed_outbox_ids": failed_outbox_ids,
                 "sent_relay": sent_relay,
                 "failed_relay": failed_relay,
+                "dropped_relay": dropped_relay,
                 "outbox_remaining": len(state["outbox"]),
                 "relay_remaining": len(state["relay_queue"]),
                 "coverage_note": COVERAGE_NOTE,
@@ -983,9 +1055,28 @@ class Telepathy:
             "fields": clean_fields,
         }
 
-    def receive(self) -> Dict[str, Any]:
-        """Read radio envelopes, verify them, update peers/pins and relay new ones."""
+    def receive(
+        self, *, kind_limits: Optional[Mapping[str, int]] = None
+    ) -> Dict[str, Any]:
+        """Read radio envelopes, verify them, update peers/pins and relay new ones.
+
+        ``kind_limits`` optionally caps the total stored packets for a kind
+        (for example road reports).  When a requested kind or the whole packet
+        list is already full, receive refuses before reading or changing
+        anything.  A packet over a limit during one batch is counted in
+        ``over_limit`` and is not stored, marked seen or relayed.  Stored
+        packets are never trimmed or deleted to make room.
+        """
+        limits: Dict[str, int] = {}
+        if isinstance(kind_limits, Mapping):
+            for kind, value in kind_limits.items():
+                if kind in KINDS:
+                    try:
+                        limits[kind] = max(0, int(value))
+                    except (TypeError, ValueError):
+                        continue
         accepted: List[Dict[str, Any]] = []
+        over_limit = 0
         rejected = {
             "bad_format": 0,
             "ignored": 0,
@@ -1000,6 +1091,28 @@ class Telepathy:
         with self._lock:
             pairing = self._pairing()
             state = self._load()
+            stored_packets = list(state.get("packets") or [])
+            packet_counts = {
+                kind: sum(1 for row in stored_packets if row.get("kind") == kind)
+                for kind in KINDS
+            }
+            if limits:
+                full_kind = next(
+                    (
+                        kind
+                        for kind, limit in limits.items()
+                        if packet_counts.get(kind, 0) >= limit
+                    ),
+                    None,
+                )
+                if full_kind is not None:
+                    raise TelepathyRefused(
+                        "the packet list is full; no packets were deleted"
+                    )
+                if len(stored_packets) >= MAX_PACKETS:
+                    raise TelepathyRefused(
+                        "the packet list is full; no packets were deleted"
+                    )
             try:
                 envelopes = self.transport.receive()
             except Exception as exc:  # noqa: BLE001 - a radio failure is reported plainly
@@ -1011,6 +1124,7 @@ class Telepathy:
                     "duplicates": 0,
                     "relayed": 0,
                     "queued": 0,
+                    "over_limit": 0,
                     "error": "Radio link unavailable. Nothing was received: "
                     + (_clean(str(exc), 160) or exc.__class__.__name__),
                     "coverage_note": COVERAGE_NOTE,
@@ -1018,6 +1132,8 @@ class Telepathy:
                 }
             seen = list(state.get("seen_ids") or [])
             seen_set = set(seen)
+            total_packets = len(stored_packets)
+            relay_state = _relay_state(state)
             changed = False
             now = self._now()
             now_seconds = self._now_seconds()
@@ -1034,6 +1150,12 @@ class Telepathy:
                     continue
                 if message_id in seen_set:
                     duplicates += 1
+                    continue
+                limit = limits.get(checked["kind"])
+                if total_packets >= MAX_PACKETS or (
+                    limit is not None and packet_counts.get(checked["kind"], 0) >= limit
+                ):
+                    over_limit += 1
                     continue
                 seen_set.add(message_id)
                 seen.append(message_id)
@@ -1111,15 +1233,19 @@ class Telepathy:
                 peers[checked["origin_id"]] = peer
                 state["peers"] = dict(list(peers.items())[-MAX_PEERS:])
 
-                packets = [packet] + list(state.get("packets") or [])
-                state["packets"] = packets[:MAX_PACKETS]
+                # Never trim stored packets to make room.  The cap checks above
+                # refuse new packets instead.
+                state["packets"] = [packet] + list(state.get("packets") or [])
+                total_packets += 1
+                packet_counts[checked["kind"]] = packet_counts.get(checked["kind"], 0) + 1
                 inbox = [packet] + list(state.get("inbox") or [])
                 state["inbox"] = inbox[:MAX_INBOX]
                 accepted.append(packet)
                 changed = True
 
                 # Store-and-forward: relay a new message that did not start here.
-                if checked["hops"] < MAX_HOPS:
+                # Road relaying stops when road sharing is off.
+                if checked["hops"] < MAX_HOPS and relay_state.get(checked["kind"], True):
                     relay_payload, relay_envelope = self._seal_payload(
                         pairing,
                         checked["kind"],
@@ -1177,6 +1303,7 @@ class Telepathy:
             "duplicates": duplicates,
             "relayed": relayed,
             "queued": queued,
+            "over_limit": over_limit,
             "coverage_note": COVERAGE_NOTE,
             "last_heard_note": LAST_HEARD_NOTE,
         }
@@ -1267,6 +1394,7 @@ class Telepathy:
             pairing = self._paired_status()
             state = self._load()
         shares = {kind: bool(state["shares"].get(kind, False)) for kind in KINDS}
+        relay = _relay_state(state)
         if pairing is None:
             return {
                 "paired": False,
@@ -1275,6 +1403,7 @@ class Telepathy:
                     "offgrid convoy create NAME"
                 ),
                 "shares": shares,
+                "relay": relay,
                 "peers": [],
                 "pins": [],
                 "outbox_count": len(state.get("outbox") or []),
@@ -1295,6 +1424,7 @@ class Telepathy:
                 "channel": _clean(convoy.get("channel"), MAX_STATE_TEXT),
             },
             "shares": shares,
+            "relay": relay,
             "peers": self.peers(),
             "pins": self.pins(),
             "outbox_count": len(state.get("outbox") or []),
@@ -1323,6 +1453,11 @@ class Telepathy:
             "Sharing: "
             + ", ".join(f"{kind}={'on' if shares.get(kind) else 'off'}" for kind in KINDS)
         )
+        relay = data.get("relay") or {}
+        road_relay = "on" if relay.get("road") else "off"
+        if not shares.get("road"):
+            road_relay += " while road sharing is off"
+        lines.append(f"Relaying peer road reports: {road_relay}")
         lines.append(f"Peers: {len(data.get('peers') or [])}")
         for peer in data.get("peers") or []:
             lines.append(
@@ -1475,10 +1610,14 @@ def handle_cli(args: argparse.Namespace) -> int:
             if as_json:
                 _print_json(result)
             else:
-                print(
-                    f"Sharing {result['kind']} is now "
-                    + ("on." if result["enabled"] else "off.")
+                line = f"Sharing {result['kind']} is now " + (
+                    "on." if result["enabled"] else "off."
                 )
+                if result["kind"] == "road":
+                    line += " Relaying peer road reports is " + (
+                        "on." if result.get("relaying") else "off."
+                    )
+                print(line)
             return 0
         if action == "position":
             if args.lat is None or args.lon is None:

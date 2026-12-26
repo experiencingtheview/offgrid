@@ -288,7 +288,7 @@ def _collect_checklists(app: Any, raw: Any) -> List[Dict[str, str]]:
         if item is None:
             raise PacketError("unknown checklist id: " + ident)
         try:
-            text = checklist_plain_text(ident, root)
+            text = checklist_plain_text(ident)
         except FieldModeError as exc:
             raise PacketError(str(exc)) from None
         sections.append(

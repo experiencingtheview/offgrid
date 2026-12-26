@@ -84,7 +84,20 @@ class FieldChecklistTests(unittest.TestCase):
         known_topics = {"survival-priorities", "water-purification", "fire-safety", "first-aid-basics", "electrical-safety", "energy-battery-basics"}
         known_collections = {"water", "medicine", "medicine-wiki", "disaster", "appropedia"}
         items = fm.field_checklists()
-        self.assertEqual([item["id"] for item in items], ["before_work", "water", "fire", "first_aid", "power"])
+        self.assertEqual(
+            [item["id"] for item in items],
+            [
+                "before_work",
+                "water",
+                "fire",
+                "first_aid",
+                "power",
+                "cistern_disinfection",
+                "battery_fire",
+                "road_stop_lines",
+                "night_power",
+            ],
+        )
         for item in items:
             self.assertGreaterEqual(len(item["steps"]), 4)
             self.assertGreaterEqual(len(item["stop_conditions"]), 2)
@@ -107,6 +120,51 @@ class FieldChecklistTests(unittest.TestCase):
             fm.get_field_checklist("missing")
         with self.assertRaises(fm.FieldModeError):
             fm.get_field_checklist("x" * 200)
+
+    def test_checklist_plain_text_does_not_rescan_saved_guides(self):
+        from unittest import mock
+
+        with mock.patch.object(
+            fm,
+            "saved_guide_links",
+            side_effect=AssertionError("plain checklist text should not list guides"),
+        ):
+            plain = fm.checklist_plain_text("water")
+        self.assertIn("MAKE WATER SAFE", plain)
+        self.assertIn("Stop conditions:", plain)
+        with self.assertRaises(fm.FieldModeError):
+            fm.checklist_plain_text("missing")
+
+    def test_checklist_plain_text_has_no_unused_root_argument(self):
+        import inspect
+
+        signature = inspect.signature(fm.checklist_plain_text)
+        self.assertEqual(list(signature.parameters), ["checklist_id"])
+        with self.assertRaises(TypeError):
+            fm.checklist_plain_text("water", Path("."))
+
+    def test_round_eleven_safety_sheets_are_printable_checklists(self):
+        expected = {
+            "cistern_disinfection": ("CISTERN", "bleach", "local health department"),
+            "battery_fire": ("BATTERY FIRE", "Do not touch", "local emergency services"),
+            "road_stop_lines": ("ROAD AND TRAIL", "Never enter flood water", "downed power line"),
+            "night_power": ("NIGHT POWER", "Never silence", "critical loads exceed"),
+        }
+        items = {item["id"]: item for item in fm.field_checklists()}
+        for checklist_id, markers in expected.items():
+            with self.subTest(checklist_id=checklist_id):
+                self.assertIn(checklist_id, items)
+                item = items[checklist_id]
+                self.assertGreaterEqual(len(item["steps"]), 4)
+                self.assertGreaterEqual(len(item["stop_conditions"]), 2)
+                self.assertTrue(item["links"])
+                plain = fm.checklist_plain_text(checklist_id)
+                self.assertIn("Stop conditions:", plain)
+                self.assertIn(fm.CARD_DISCLAIMER, plain)
+                for marker in markers:
+                    self.assertIn(marker, plain)
+                self.assertNotIn("\x00", plain)
+                self.assertLessEqual(len(plain), fm.MAX_PLAIN_TEXT_CHARS)
 
     def test_saved_guides_become_links_when_root_is_given(self):
         with tempfile.TemporaryDirectory() as tmp:

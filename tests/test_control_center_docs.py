@@ -237,6 +237,17 @@ class ControlCenterDocsTests(unittest.TestCase):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, flat)
 
+    def test_tighten_permissions_docs_match_windows_support(self):
+        flat = " ".join(self.doc.split())
+        self.assertIn("On Windows it uses Windows security APIs to keep only your account", flat)
+        self.assertIn("saves the previous owner and access control list for undo", flat)
+        self.assertNotIn("uses `icacls`", flat)
+        self.assertIn(
+            "tighten private file permissions (POSIX modes or Windows ACLs)", flat
+        )
+        self.assertNotIn("On Windows the action reports that it is not supported", flat)
+        self.assertNotIn("tighten private file permissions (POSIX only)", flat)
+
     def test_fleet_doctor_command_syntax_is_correct_everywhere(self):
         owned = {
             "docs/CONTROL_CENTER.md": self.doc,

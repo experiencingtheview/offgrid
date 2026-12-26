@@ -1,7 +1,7 @@
 /* Optional offline shell for OffGrid Home. API responses are never cached. */
-const CACHE = "offgrid-phone-v2";
-const ASSET_VERSION = "2026-12-19.1";
-const CACHE_VERSION = "2026-12-19.1";
+/* The phone server fills these placeholders from one source in phone.py. */
+const CACHE = "__OFFGRID_FIELD_CACHE_NAME__";
+const ASSET_VERSION = "__OFFGRID_FIELD_ASSET_VERSION__";
 const ASSETS = [
   "/phone/",
   "/phone/phone.css",
@@ -36,7 +36,7 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("message", (event) => {
   const port = event.ports && event.ports[0];
   if (port && event.data && event.data.type === "OFFGRID_FIELD_VERSION") {
-    port.postMessage({ version: ASSET_VERSION, cache: CACHE, cacheVersion: CACHE_VERSION });
+    port.postMessage({ version: ASSET_VERSION, cache: CACHE, cacheVersion: ASSET_VERSION });
   }
 });
 

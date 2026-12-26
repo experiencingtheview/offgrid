@@ -20,6 +20,7 @@ configuration, and the address check makes that clear.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import hmac
 import html
@@ -69,8 +70,8 @@ MAX_SESSIONS = 8
 MAX_BODY = 8192
 COOKIE_NAME = "offgrid_phone"
 SAFE_CONTROL_KINDS = ("light", "switch", "fan")
-FIELD_ASSET_VERSION = "2026-12-19.1"
-FIELD_CACHE_NAME = "offgrid-phone-v2"
+FIELD_ASSET_VERSION = "2026-12-26.1"
+FIELD_CACHE_NAME = "offgrid-phone-v4"
 FIELD_INSTALL_NOTE = (
     "Install needs HTTPS or localhost. On an open LAN HTTP link, "
     "use Add to Home Screen instead."
@@ -236,8 +237,13 @@ def _png_chunk(kind: bytes, payload: bytes) -> bytes:
     )
 
 
+@functools.lru_cache(maxsize=4)
 def phone_icon_png(size: int) -> bytes:
-    """Draw a tiny local app icon so the PWA has real PNG install icons."""
+    """Draw a tiny local app icon so the PWA has real PNG install icons.
+
+    The bytes are cached per size because the 512x512 draw is slow in pure
+    Python and the icon request repeats for each new phone or browser profile.
+    """
 
     if size not in (192, 512):
         raise ValueError("phone icon size must be 192 or 512")
@@ -1127,14 +1133,16 @@ class PhoneGateway:
                         "text": card_plain_text(card_id),
                     }
                 )
-            for item in field_checklists(self.root):
+            # The phone snapshot has no saved-guide links, so skip the guide
+            # folder scan on every Field request.
+            for item in field_checklists():
                 checklist_id = str(item.get("id") or "")
                 checklists.append(
                     {
                         "id": checklist_id,
                         "title": _safe_text(item.get("title"), 160),
                         "summary": _safe_text(item.get("summary"), 300),
-                        "text": checklist_plain_text(checklist_id, self.root),
+                        "text": checklist_plain_text(checklist_id),
                     }
                 )
         except FieldModeError as exc:
@@ -1676,6 +1684,13 @@ class PhoneGateway:
         except OSError:
             self._send_error(handler, 404, "not found")
             return
+        if candidate.name in ("field.js", "service-worker.js"):
+            # FIELD_ASSET_VERSION and FIELD_CACHE_NAME in this module are the
+            # one source for the Field page version and cache name.
+            text = body.decode("utf-8")
+            text = text.replace("__OFFGRID_FIELD_ASSET_VERSION__", FIELD_ASSET_VERSION)
+            text = text.replace("__OFFGRID_FIELD_CACHE_NAME__", FIELD_CACHE_NAME)
+            body = text.encode("utf-8")
         content_type = CONTENT_TYPES.get(
             candidate.suffix.lower(), "application/octet-stream"
         )

@@ -101,7 +101,10 @@ class SoilDoctorTests(unittest.TestCase):
         real = self.root / "real.jpg"
         real.write_bytes(b"photo")
         link = self.root / "link.jpg"
-        os.symlink(real, link)
+        try:
+            os.symlink(real, link)
+        except (OSError, NotImplementedError):
+            self.skipTest("symbolic links are not available here")
         with self.assertRaises(SoilError):
             self.doctor.add_photo(link)
 

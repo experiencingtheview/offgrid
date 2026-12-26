@@ -615,10 +615,13 @@ class SelectionLimitTests(unittest.TestCase):
 @unittest.skipUnless(vault.available(), "openssl is not installed")
 class CommandLineTests(unittest.TestCase):
     def _run(self, args, env):
+        # An empty pipe makes stdin clearly non-interactive on every platform.
+        # The Windows NUL device can still report itself as a terminal.
         return subprocess.run(
             [sys.executable, str(REPO_ROOT / "scripts" / "termux_backup.py"), *args],
             cwd=str(REPO_ROOT),
             env=env,
+            input="",
             capture_output=True,
             text=True,
             timeout=60,

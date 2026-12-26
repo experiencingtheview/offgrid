@@ -107,15 +107,16 @@ OffGrid - a free, offline, multi-agent coding team on your own machine.
   offgrid overwatch [person-add|person-list|person-show|person-revoke|person-reconsent|beacon|beacon-history|check|review|drill|last-known|contact-set|contact-plan|status|drone-note|drone-command|safety|sources]  consent-based check-in, inactivity and last-known log with drone legal notes
   offgrid wifi-sensing [study-enable|study-disable|study-reconsent|study-list|study-show|calibrate|calibration-status|event-log|event-list|event-show|feedback|summary|needs-review|drift-check|report|claims-check|research-note|status|safety|sources]  Wi-Fi sensing research notebook with calibration and false-alarm honesty
   offgrid ice-load [site-add|reading-add|acknowledge|list|show|status|safety|sources]  roof snow load log from owner water-equivalent readings and stop lines
-  offgrid laundry [machine-add|machine-list|reserve|reserve-cancel|reserve-done|reserve-revoke|reservation-list|status|safety|sources]  community laundry machines, slots and hygiene notes
+  offgrid laundry [machine-add|machine-list|reserve|reserve-cancel|reserve-done|reserve-revoke|reservation-list|export|status|safety|sources]  community laundry machines, slots and hygiene notes
   offgrid road-report [share|stale-set|report|receive|flush|board|status|safety|sources]  trail and road condition reports with mesh times and confidence
-  offgrid heritage [elder-add|elder-list|elder-revoke|elder-reconsent|demo-add|demo-list|demo-show|demo-withdraw|status|safety|sources]  consent-based elder skills demonstration archive
+  offgrid heritage [elder-add|elder-list|elder-revoke|elder-reconsent|demo-add|demo-list|demo-show|demo-withdraw|export|status|safety|sources]  consent-based elder skills demonstration archive
   offgrid battery-watch [pack-add|pack-list|reading-add|acknowledge|history|status|safety|sources]  battery thermal log with fire and failure stop lines
   offgrid tank-coach [tank-add|tank-list|plan|history|status|safety|sources]  guarded cistern sanitizer coach from CDC guidance
-  offgrid neighbor-skills [neighbor-add|neighbor-list|neighbor-revoke|neighbor-reconsent|map|status|safety|sources]  opt-in local neighbor skill map with revocable consent
+  offgrid neighbor-skills [neighbor-add|neighbor-list|neighbor-revoke|neighbor-reconsent|map|export|status|safety|sources]  opt-in local neighbor skill map with revocable consent
   offgrid migration [plan-add|plan-list|plan-show|checklist-set|plan-close|status|safety|sources]  seasonal migration dates and checklist planner
   offgrid scrap-metal [item-add|item-list|identify|cut-plan|status|safety|sources]  scrap metal possible-match sorter with cutting stop lines
-  offgrid night-power [load-add|load-list|load-disable|mode-enable|mode-disable|plan|status|safety|sources]  quiet power night mode load priority planner with no hardware control
+  offgrid night-power [load-add|load-list|load-disable|mode-enable|mode-disable|plan|history|status|safety|sources]  quiet power night mode load priority planner with no hardware control
+  offgrid field-alerts [status|safety|sources]  one local read-only view of open field alerts
   offgrid mesh-map [node-add|node-list|node-revoke|node-reconsent|location-set|location-revoke|receive|map|status|safety|sources]  consent-based neighborhood mesh map with last-heard reachability
   offgrid skill-swap [neighbor-add|neighbor-list|neighbor-revoke|neighbor-reconsent|match|board|swap-add|swap-list|status|safety|sources]  opt-in local skill swap board with no money
   offgrid pack-reviews [key-create|review-add|review-list|review-show|bundle-export|bundle-import|status|safety|sources]  signed local field-pack reviews with offline bundles
@@ -2265,6 +2266,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     # Round-eleven priority-five follow-ups (items 1-10).  Each module owns its
     # own --workspace and --json arguments and uses local state only.
+    from . import field_alerts as _field_alerts
     from . import field_batterywatch as _field_batterywatch
     from . import field_heritage as _field_heritage
     from . import field_iceload as _field_iceload
@@ -2325,6 +2327,11 @@ def build_parser() -> argparse.ArgumentParser:
         "night-power", help="quiet power night mode load priority planner with no hardware control"
     )
     _field_nightpower.add_arguments(night_power)
+
+    field_alerts_parser = subparsers.add_parser(
+        "field-alerts", help="one local read-only view of open field alerts"
+    )
+    _field_alerts.add_arguments(field_alerts_parser)
 
     # Round-three community layer.  Each module owns its own --workspace and
     # --json arguments and uses local state only.
@@ -9520,6 +9527,12 @@ def cmd_night_power(args: argparse.Namespace) -> int:
     return field_nightpower.handle_cli(args)
 
 
+def cmd_field_alerts(args: argparse.Namespace) -> int:
+    from . import field_alerts
+
+    return field_alerts.handle_cli(args)
+
+
 def cmd_mesh_map(args: argparse.Namespace) -> int:
     from . import field_meshmap
 
@@ -9691,6 +9704,7 @@ COMMANDS = {
     "migration": cmd_migration,
     "scrap-metal": cmd_scrap_metal,
     "night-power": cmd_night_power,
+    "field-alerts": cmd_field_alerts,
     "mesh-map": cmd_mesh_map,
     "skill-swap": cmd_skill_swap,
     "pack-reviews": cmd_pack_reviews,

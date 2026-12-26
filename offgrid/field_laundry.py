@@ -37,6 +37,7 @@ from .field_p5common import (
     save_state,
     stamp,
 )
+from .field_print import html_document, html_escape, normalize_format, write_export
 from .field_sources import source_records
 
 STATE_FILENAME = "laundry.json"
@@ -348,6 +349,149 @@ class LaundryCommons:
         lines.append(str(data.get("limits", LIMITS)))
         return "\n".join(lines)
 
+    @staticmethod
+    def _person_label(row: Mapping[str, Any]) -> str:
+        if row.get("person_withdrawn") or str(row.get("person") or "").strip().lower() == "withdrawn":
+            return "name withdrawn"
+        return str(row.get("person") or "unnamed")
+
+    def _export_rows(self) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        data = self.status()
+        machines = [dict(row) for row in data.get("machines") or [] if isinstance(row, Mapping)]
+        slots = [dict(row) for row in data.get("active_reservations") or [] if isinstance(row, Mapping)]
+        slots.sort(
+            key=lambda row: (
+                str(row.get("date") or ""),
+                str(row.get("start") or ""),
+                str(row.get("machine_name") or ""),
+                str(row.get("id") or ""),
+            )
+        )
+        return machines, slots
+
+    def render_text(self) -> str:
+        machines, slots = self._export_rows()
+        lines = [
+            "COMMUNITY LAUNDRY COMMONS",
+            "=" * 25,
+            "",
+            "Shared laundry slots on one local machine.",
+            "Generated locally on this computer. Nothing was uploaded, sent or published.",
+            "",
+            f"Machines ({len(machines)}):",
+        ]
+        if not machines:
+            lines.append("- none")
+        for machine in machines:
+            line = "- " + str(machine.get("name") or "unnamed machine")
+            if machine.get("location"):
+                line += f" ({machine.get('location')})"
+            if machine.get("note"):
+                line += f": {machine.get('note')}"
+            lines.append(line)
+        lines.extend(["", f"Active slots ({len(slots)}):"])
+        if not slots:
+            lines.append("- none")
+        for row in slots:
+            line = (
+                f"- {row.get('date')} {row.get('start')}-{row.get('end')}  "
+                f"{row.get('machine_name')}  {self._person_label(row)}"
+            )
+            if row.get("note"):
+                line += f"  note: {row.get('note')}"
+            lines.append(line)
+        lines.extend(
+            [
+                "",
+                "Hygiene:",
+                HYGIENE_NOTE,
+                "",
+                "Limits:",
+                LIMITS,
+                "",
+                "Privacy:",
+                PRIVACY_NOTE,
+            ]
+        )
+        return "\n".join(lines).strip() + "\n"
+
+    def render_html(self) -> str:
+        machines, slots = self._export_rows()
+        esc = html_escape
+        parts = [
+            "<h1>Community Laundry Commons</h1>",
+            '<p class="generated">Shared laundry slots on one local machine. Generated locally on this computer. Nothing was uploaded, sent or published.</p>',
+            f"<h2>Machines ({len(machines)})</h2>",
+        ]
+        if machines:
+            parts.append('<ul class="item">')
+            for machine in machines:
+                detail = ""
+                if machine.get("location"):
+                    detail += f" ({esc(machine.get('location'))})"
+                note = (
+                    f'<div class="note">{esc(machine.get("note"))}</div>'
+                    if machine.get("note")
+                    else ""
+                )
+                parts.append(
+                    f"<li><strong>{esc(machine.get('name') or 'unnamed machine')}</strong>{detail}{note}</li>"
+                )
+            parts.append("</ul>")
+        else:
+            parts.append("<p>No laundry machines are saved.</p>")
+        parts.append(f"<h2>Active slots ({len(slots)})</h2>")
+        if slots:
+            parts.append('<ul class="item">')
+            for row in slots:
+                note = f' <span class="note">Note: {esc(row.get("note"))}</span>' if row.get("note") else ""
+                parts.append(
+                    f"<li><strong>{esc(row.get('date'))} {esc(row.get('start'))}-{esc(row.get('end'))}</strong> "
+                    f"{esc(row.get('machine_name'))} - {esc(self._person_label(row))}{note}</li>"
+                )
+            parts.append("</ul>")
+        else:
+            parts.append("<p>No active laundry slots are saved.</p>")
+        parts.extend(
+            [
+                "<h2>Hygiene</h2>",
+                f'<p class="note">{esc(HYGIENE_NOTE)}</p>',
+                "<h2>Limits</h2>",
+                f'<p class="note">{esc(LIMITS)}</p>',
+                "<h2>Privacy</h2>",
+                f'<p class="note">{esc(PRIVACY_NOTE)}</p>',
+            ]
+        )
+        return html_document("Community Laundry Commons", "\n".join(parts))
+
+    def export(self, out_path: Any, *, fmt: Any = "text") -> Dict[str, Any]:
+        label = normalize_format(fmt, LaundryError)
+        body = self.render_text() if label == "text" else self.render_html()
+        info = write_export(
+            out_path,
+            body,
+            fmt=label,
+            error_cls=LaundryError,
+            refused_cls=LaundryRefused,
+        )
+        self._log(
+            "action",
+            "Laundry printable copy exported",
+            str(info["path"]),
+            format=label,
+            bytes=info["bytes"],
+        )
+        return {
+            "ok": True,
+            "path": info["path"],
+            "format": label,
+            "bytes": info["bytes"],
+            "uploaded": False,
+            "message": f"Exported {label} laundry sheet to {info['path']}. Nothing was uploaded or sent.",
+            "limits": LIMITS,
+            "privacy_note": PRIVACY_NOTE,
+        }
+
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
@@ -362,11 +506,12 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
             "reserve-done",
             "reserve-revoke",
             "reservation-list",
+            "export",
             "status",
             "safety",
             "sources",
         ],
-        help="machine-add, machine-list, reserve, reserve-cancel, reserve-done, reserve-revoke, reservation-list, status, safety or sources",
+        help="machine-add, machine-list, reserve, reserve-cancel, reserve-done, reserve-revoke, reservation-list, export, status, safety or sources",
     )
     parser.add_argument("value", nargs="?", default="", help="machine name or id")
     parser.add_argument("--machine", default="", help="machine id (reserve) or reservation id (legacy cancel/done)")
@@ -379,6 +524,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--end", default="", help="reserve: end time HH:MM")
     parser.add_argument("--consent", action="store_true", help="reserve: person agreed to be named")
     parser.add_argument("--note", default="", help="short note")
+    parser.add_argument("--format", default="text", help="export: text or html")
+    parser.add_argument("--out", default="", help="export: local output file (must not exist)")
     parser.add_argument("--json", action="store_true", help="machine-readable output")
     parser.add_argument("--workspace", default=".", help="workspace folder (default: current folder)")
 
@@ -470,6 +617,16 @@ def handle_cli(args: argparse.Namespace) -> int:
                         f"{row['id']}  {row['status']}  {row['machine_name']}  {row['date']} "
                         f"{row['start']}-{row['end']}  {row['person']}"
                     )
+            return 0
+        if action == "export":
+            result = commons.export(
+                str(getattr(args, "out", "") or "").strip() or value,
+                fmt=getattr(args, "format", "text"),
+            )
+            if as_json:
+                print_json(result)
+            else:
+                print(result["message"])
             return 0
         if action == "status":
             data = commons.status()

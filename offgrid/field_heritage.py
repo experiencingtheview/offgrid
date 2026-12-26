@@ -31,6 +31,7 @@ from .field_p5common import (
     save_state,
     stamp,
 )
+from .field_print import html_document, html_escape, normalize_format, write_export
 from .field_sources import source_records
 
 STATE_FILENAME = "heritage.json"
@@ -377,6 +378,145 @@ class HeritageArchive:
         lines.append(str(data.get("limits", LIMITS)))
         return "\n".join(lines)
 
+    def _export_rows(self) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        elders = [dict(row) for row in self.list_elders() if row.get("consent")]
+        active_ids = {str(row.get("id")) for row in elders}
+        demos = [
+            dict(row)
+            for row in self.list_demos()
+            if row.get("visible") and str(row.get("elder_id")) in active_ids
+        ]
+        demos.sort(
+            key=lambda row: (
+                str(row.get("elder_name") or ""),
+                str(row.get("skill") or ""),
+                str(row.get("id") or ""),
+            )
+        )
+        elders.sort(key=lambda row: (str(row.get("name") or "").casefold(), str(row.get("id") or "")))
+        return elders, demos
+
+    def render_text(self) -> str:
+        elders, demos = self._export_rows()
+        by_elder: Dict[str, List[Dict[str, Any]]] = {str(row.get("id")): [] for row in elders}
+        for demo in demos:
+            by_elder.setdefault(str(demo.get("elder_id")), []).append(demo)
+        lines = [
+            "HERITAGE SKILLS ARCHIVE",
+            "=" * 24,
+            "",
+            "Text-only archive of elder demonstrations with active consent.",
+            "Generated locally on this computer. Nothing was uploaded, sent or published.",
+            "",
+            f"Elders with active consent: {len(elders)}  Active demonstrations: {len(demos)}",
+        ]
+        if not elders:
+            lines.append("- none")
+        for elder in elders:
+            lines.extend(["", f"- {elder.get('name')}"])
+            if elder.get("note"):
+                lines.append("  Note: " + str(elder.get("note")))
+            rows = by_elder.get(str(elder.get("id")), [])
+            if not rows:
+                lines.append("  Demonstrations: none")
+            for demo in rows:
+                lines.append("  Skill: " + str(demo.get("skill") or ""))
+                lines.append("  Steps:")
+                for step_line in str(demo.get("steps") or "").splitlines():
+                    lines.append("    " + step_line)
+                materials = [str(item) for item in demo.get("materials") or []]
+                if materials:
+                    lines.append("  Materials: " + ", ".join(materials))
+                if demo.get("safety_note"):
+                    lines.append("  Elder safety note: " + str(demo.get("safety_note")))
+                lines.append("")
+        lines.extend(
+            [
+                "",
+                "Stop and get help:",
+                str(SAFETY["stop_and_get_help"]),
+                "",
+                "Limits:",
+                LIMITS,
+                "",
+                "Privacy:",
+                PRIVACY_NOTE,
+            ]
+        )
+        return "\n".join(lines).strip() + "\n"
+
+    def render_html(self) -> str:
+        elders, demos = self._export_rows()
+        esc = html_escape
+        by_elder: Dict[str, List[Dict[str, Any]]] = {str(row.get("id")): [] for row in elders}
+        for demo in demos:
+            by_elder.setdefault(str(demo.get("elder_id")), []).append(demo)
+        parts = [
+            "<h1>Heritage Skills Archive</h1>",
+            '<p class="generated">Text-only archive of elder demonstrations with active consent. Generated locally on this computer. Nothing was uploaded, sent or published.</p>',
+            f"<p class=\"note\">Elders with active consent: {len(elders)}. Active demonstrations: {len(demos)}.</p>",
+        ]
+        if not elders:
+            parts.append("<p>No elders with active consent are saved.</p>")
+        for elder in elders:
+            parts.append('<section class="item">')
+            parts.append(f"<h2>{esc(elder.get('name') or 'unnamed elder')}</h2>")
+            if elder.get("note"):
+                parts.append(f'<p class="note">Note: {esc(elder.get("note"))}</p>')
+            rows = by_elder.get(str(elder.get("id")), [])
+            if not rows:
+                parts.append("<p>No active demonstrations are saved for this elder.</p>")
+            for demo in rows:
+                parts.append('<div class="item">')
+                parts.append(f"<h3>{esc(demo.get('skill') or 'demonstration')}</h3>")
+                parts.append(f"<pre>{esc(str(demo.get('steps') or '').rstrip())}</pre>")
+                materials = [str(item) for item in demo.get("materials") or []]
+                if materials:
+                    parts.append(f'<p class="note">Materials: {esc(", ".join(materials))}</p>')
+                if demo.get("safety_note"):
+                    parts.append(f'<p class="note">Elder safety note: {esc(demo.get("safety_note"))}</p>')
+                parts.append("</div>")
+            parts.append("</section>")
+        parts.extend(
+            [
+                "<h2>Stop and get help</h2>",
+                f'<p class="note">{esc(SAFETY["stop_and_get_help"])}</p>',
+                "<h2>Limits</h2>",
+                f'<p class="note">{esc(LIMITS)}</p>',
+                "<h2>Privacy</h2>",
+                f'<p class="note">{esc(PRIVACY_NOTE)}</p>',
+            ]
+        )
+        return html_document("Heritage Skills Archive", "\n".join(parts))
+
+    def export(self, out_path: Any, *, fmt: Any = "text") -> Dict[str, Any]:
+        label = normalize_format(fmt, HeritageError)
+        body = self.render_text() if label == "text" else self.render_html()
+        info = write_export(
+            out_path,
+            body,
+            fmt=label,
+            error_cls=HeritageError,
+            refused_cls=HeritageRefused,
+        )
+        self._log(
+            "action",
+            "Heritage printable copy exported",
+            str(info["path"]),
+            format=label,
+            bytes=info["bytes"],
+        )
+        return {
+            "ok": True,
+            "path": info["path"],
+            "format": label,
+            "bytes": info["bytes"],
+            "uploaded": False,
+            "message": f"Exported {label} heritage sheet to {info['path']}. Nothing was uploaded or sent.",
+            "limits": LIMITS,
+            "privacy_note": PRIVACY_NOTE,
+        }
+
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
@@ -392,11 +532,12 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
             "demo-list",
             "demo-show",
             "demo-withdraw",
+            "export",
             "status",
             "safety",
             "sources",
         ],
-        help="elder-add, elder-list, elder-revoke, elder-reconsent, demo-add, demo-list, demo-show, demo-withdraw, status, safety or sources",
+        help="elder-add, elder-list, elder-revoke, elder-reconsent, demo-add, demo-list, demo-show, demo-withdraw, export, status, safety or sources",
     )
     parser.add_argument("value", nargs="?", default="", help="elder name or demo id")
     parser.add_argument("--elder", default="", help="elder id")
@@ -410,6 +551,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--demo", default="", help="demo id")
     parser.add_argument("--all", dest="include_all", action="store_true", help="list: include hidden or revoked records")
     parser.add_argument("--note", default="", help="short note")
+    parser.add_argument("--format", default="text", help="export: text or html")
+    parser.add_argument("--out", default="", help="export: local output file (must not exist)")
     parser.add_argument("--json", action="store_true", help="machine-readable output")
     parser.add_argument("--workspace", default=".", help="workspace folder (default: current folder)")
 
@@ -514,6 +657,16 @@ def handle_cli(args: argparse.Namespace) -> int:
                 print_json(result)
             else:
                 print(f"Demonstration {result['demo']['id']} is withdrawn and hidden.")
+            return 0
+        if action == "export":
+            result = archive.export(
+                str(getattr(args, "out", "") or "").strip() or value,
+                fmt=getattr(args, "format", "text"),
+            )
+            if as_json:
+                print_json(result)
+            else:
+                print(result["message"])
             return 0
         if action == "status":
             data = archive.status()

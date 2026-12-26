@@ -210,7 +210,7 @@ def _field_sources(app: Any, terms: List[str]) -> List[Tuple[int, Dict[str, Any]
         ident = str(item.get("id") or "")
         title = _clean(item.get("title"), 100)
         try:
-            text = checklist_plain_text(ident, root)
+            text = checklist_plain_text(ident)
         except Exception:  # noqa: BLE001
             text = str(item.get("summary") or "")
         score, matched = _score(terms, title, text)

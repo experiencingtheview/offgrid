@@ -3,11 +3,12 @@
 Session logs, memory, security history and connection baselines live under
 ``.offgrid``. On POSIX systems the directory is made ``0700`` and files are
 created or hardened to ``0600``. On Windows, state directories under
-``.offgrid`` get an owner-only DACL through ``icacls`` where available, and
-child files inherit it. The same owner-only rule can be applied to an existing
-private file or folder, and the previous owner and DACL can be saved and
-restored for a reversible security action. The chmod calls are best-effort on
-other systems.
+``.offgrid`` get an owner-only DACL through Windows security APIs
+(``GetNamedSecurityInfoW`` and ``SetNamedSecurityInfoW``), and child files
+inherit it. The same owner-only rule can be applied to an existing private
+file or folder, and the previous owner and DACL can be saved and restored for
+a reversible security action. The chmod calls are best-effort on other
+systems.
 """
 
 from __future__ import annotations
@@ -28,7 +29,6 @@ _MAX_WINDOWS_SDDL_CHARS = 32 * 1024
 
 _SID_RE = re.compile(r"^S-\d+(?:-\d+)+$")
 _ACE_RE = re.compile(r"\(([^()]*)\)")
-_SDDL_RE = re.compile(r"^D:[A-Z]*(?:\(|NO_ACCESS_CONTROL)")
 _WINDOWS_LOCK = threading.Lock()
 _WINDOWS_HARDENED: Set[Tuple[str, int, int]] = set()
 _WINDOWS_IDENTITY: Optional[Tuple[Optional[str], Optional[str]]] = None
@@ -179,11 +179,11 @@ def tighten_windows_acl(path: Path, *, verify_first: bool = True) -> bool:
     _name, sid = _windows_identity()
     if not sid:
         return False
-    # icacls /inheritance:r only removes inherited ACEs.  On runner images
-    # where the parent drive has no auto-inherited flag, other accounts can
-    # be explicit ACEs that /grant:r leaves behind.  Set the exact DACL
-    # instead so only this account is allowed; this also gives this account
-    # WRITE_OWNER before the owner is changed to it.
+    # Removing inherited ACEs alone is not enough. On runner images where the
+    # parent drive has no auto-inherited flag, other accounts can be explicit
+    # ACEs that a simple grant leaves behind. Set the exact DACL through the
+    # Windows security APIs instead so only this account is allowed; this also
+    # gives this account WRITE_OWNER before the owner is changed to it.
     if not _set_windows_owner_only_dacl(path, sid, stat.S_ISDIR(info.st_mode)):
         return False
     if windows_acl_owner_only(path) is not True:
@@ -254,54 +254,6 @@ def _ensure_windows_state_dir(path: Path, state_root: Path) -> Path:
     elif path_changed:
         _harden_windows_descendants(path)
     return path
-
-
-def _sddl_from_save_text(text: str) -> Optional[str]:
-    """Pick the SDDL line from ``icacls /save`` output.
-
-    The first line is the saved path.  On a ``D:`` drive that line also starts
-    with ``D:``, so require the SDDL flag/ACE shape instead of a bare prefix.
-    """
-    for line in text.lstrip("\ufeff").splitlines():
-        candidate = line.replace("\x00", "").strip()
-        if _SDDL_RE.match(candidate):
-            return candidate
-    return None
-
-
-def _read_windows_sddl(path: Path) -> Optional[str]:
-    if os.name != "nt":
-        return None
-    descriptor, temporary_name = tempfile.mkstemp(prefix="offgrid-acl-", suffix=".txt")
-    os.close(descriptor)
-    temporary = Path(temporary_name)
-    try:
-        try:
-            temporary.unlink()
-        except OSError:
-            return None
-        completed = _run_windows_tool(
-            [_windows_tool("icacls.exe"), str(path), "/save", str(temporary)]
-        )
-        if completed is None or completed.returncode != 0:
-            return None
-        try:
-            raw = temporary.read_bytes()
-        except OSError:
-            return None
-        try:
-            if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
-                text = raw.decode("utf-16")
-            else:
-                text = raw.decode("utf-16-le")
-        except UnicodeError:
-            return None
-        return _sddl_from_save_text(text)
-    finally:
-        try:
-            temporary.unlink()
-        except OSError:
-            pass
 
 
 def _enable_windows_privileges() -> None:

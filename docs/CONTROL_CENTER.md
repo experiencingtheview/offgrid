@@ -268,11 +268,11 @@ professional security advice.
 preview first. Each action needs an explicit confirmation before it changes
 anything, and most actions can be undone:
 
-- **Tighten permissions** on known private state files and folders. This uses
-  owner-only POSIX modes and saves the old mode for undo. On Windows the
-  action reports that it is not supported instead of running system commands;
-  the permission check still verifies the `.offgrid` ACL, which OffGrid hardens
-  when it creates or uses the state folder.
+- **Tighten permissions** on known private state files and folders. On POSIX
+  this uses owner-only modes and saves the old mode for undo. On Windows it
+  uses Windows security APIs to keep only your account, saves the previous
+  owner and access control list for undo, and verifies the result. OffGrid also
+  hardens the `.offgrid` ACL when it creates or uses the state folder.
 - **Revoke a paired device** or stale/all paired devices through the hub
   access store. The previous hub state file (bytes and mode) is saved privately
   so undo can restore it. The page never shows tokens or pair codes.
@@ -316,7 +316,8 @@ not a full security product.
 **AI security fix.** When local checks find issues, the Security view shows a
 **Start AI fix** button. After you confirm, OffGrid runs the local model on the
 redacted check results and lets it choose from a short allowlist of safe
-actions: tighten private file permissions (POSIX only), revoke stale paired
+actions: tighten private file permissions (POSIX modes or Windows ACLs),
+revoke stale paired
 hub devices, redact detected literal secrets in workspace text files, and
 verify installed runtime/model hashes (read-only). The page asks the server for
 the safe actions that can run now, the confirmation lists those exact actions,
@@ -523,9 +524,14 @@ and can be printed or downloaded as HTML, Markdown, or plain text.
 The phone hub also serves an installable **OffGrid Field** page at
 `/phone/field/` (when phone access is running). It has a web app manifest,
 standalone display, icons, a large-text switch, local read-aloud, and an
-**Install** button or home-screen hint when the browser offers one. The install
-prompt depends on the phone browser and a secure connection; pairing is still
-required from OffGrid Studio.
+**Install** button or home-screen hint when the browser offers one. After one
+successful load on HTTPS or localhost, the page keeps the last cards and
+checklists on the phone for an offline copy; it marks that copy as offline and
+shows when it was saved, and the next online load replaces it. After a
+pairing is revoked, the next contact with the hub clears that copy and the
+shown cards. The install prompt depends on
+the phone browser and a secure connection; pairing is still required from
+OffGrid Studio.
 
 When the operating system reports a clearly low battery or high temperature,
 the Command Center pauses heavy model work to protect the laptop. With no

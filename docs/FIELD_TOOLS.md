@@ -1600,15 +1600,15 @@ official sources, and each keeps owner records in local state.
 
 ```console
 offgrid ice-load [site-add|reading-add|acknowledge|list|show|status|safety|sources]
-offgrid laundry [machine-add|machine-list|reserve|reserve-cancel|reserve-done|reserve-revoke|reservation-list|status|safety|sources]
+offgrid laundry [machine-add|machine-list|reserve|reserve-cancel|reserve-done|reserve-revoke|reservation-list|export|status|safety|sources]
 offgrid road-report [share|stale-set|report|receive|flush|board|status|safety|sources]
-offgrid heritage [elder-add|elder-list|elder-revoke|elder-reconsent|demo-add|demo-list|demo-show|demo-withdraw|status|safety|sources]
+offgrid heritage [elder-add|elder-list|elder-revoke|elder-reconsent|demo-add|demo-list|demo-show|demo-withdraw|export|status|safety|sources]
 offgrid battery-watch [pack-add|pack-list|reading-add|acknowledge|history|status|safety|sources]
 offgrid tank-coach [tank-add|tank-list|plan|history|status|safety|sources]
-offgrid neighbor-skills [neighbor-add|neighbor-list|neighbor-revoke|neighbor-reconsent|map|status|safety|sources]
+offgrid neighbor-skills [neighbor-add|neighbor-list|neighbor-revoke|neighbor-reconsent|map|export|status|safety|sources]
 offgrid migration [plan-add|plan-list|plan-show|checklist-set|plan-close|status|safety|sources]
 offgrid scrap-metal [item-add|item-list|identify|cut-plan|status|safety|sources]
-offgrid night-power [load-add|load-list|load-disable|mode-enable|mode-disable|plan|status|safety|sources]
+offgrid night-power [load-add|load-list|load-disable|mode-enable|mode-disable|plan|history|status|safety|sources]
 ```
 
 - `ice-load` estimates roof snow load only from owner-entered snow water
@@ -1624,7 +1624,9 @@ offgrid night-power [load-add|load-list|load-disable|mode-enable|mode-disable|pl
   and teaches hand washing, full drying, bleach safety and mold prevention.
   A person can withdraw their name with `reserve-revoke`; the slot record
   stays with a withdrawn label and history is kept. It is separate from the
-  food commons.
+  food commons. `export --format text|html --out PATH` writes a local
+  printable copy of active slots only, refuses to overwrite a file and
+  escapes all text in HTML.
 - `road-report` records local trail and road reports with condition,
   reporter confidence, observed time, send time, received time, stale flags
   and a future-time flag for clock mismatches. Sharing is off by default,
@@ -1632,18 +1634,16 @@ offgrid night-power [load-add|load-list|load-disable|mode-enable|mode-disable|pl
   use the Convoy Telepathy `road` kind: encrypted, authenticated envelopes
   that peers can relay. The local radio file simulates the radio link and
   holds only envelopes, not plain report text; the sending rig label is
-  visible in the envelope header. No real Meshtastic radio has been tested. Turning sharing off drops queued sends, and `flush` sends
-  nothing while sharing is off. A report that cannot be sent is queued and
-  `report` exits with status 1 until a flush sends it. Every report, sent or
-  received, ages into stale as time passes. Reports are unverified and
-  OffGrid has no GPS or traffic feed. The received list refuses at its cap
-  instead of trimming.
+  visible in the envelope header. No real Meshtastic radio has been tested. Telepathy owns the road report schema, received packet list, dedupe set and outbox; road-report keeps only its own local reports and settings. `flush` marks a report sent only when Telepathy confirms that message id was sent, never because an outbox row vanished. Turning sharing off drops queued sends and road relay rows, and stops this rig relaying peer road envelopes while road sharing is off; other message kinds keep their own relay behavior. `flush` sends nothing while sharing is off. A report that cannot be sent is queued and `report` exits with status 1 until a flush sends it. Every report, sent or received, ages into stale as time passes. Reports are unverified and OffGrid has no GPS or traffic feed. The received list refuses at its cap instead of trimming.
 - `heritage` archives elder demonstrations as text only. An elder needs
   explicit consent with the consenting person named, and each demonstration
   needs consent. Revoking consent or withdrawing a demonstration hides it
   without deleting history. Hidden records show only an inactive marker in
   lists; the text stays in local state and returns if consent is renewed. It
-  is not a lesson, quiz or certification.
+  is not a lesson, quiz or certification. `export --format text|html --out
+  PATH` writes a local printable copy of active consented elders and active
+  demonstrations only, hides withdrawn or revoked content, escapes HTML and
+  refuses to overwrite a file.
 - `battery-watch` logs owner-entered pack temperatures and failure signs.
   It has no sensor or charger control, sets no temperature limit of its own,
   and flags hot, smoking, hissing, swelling or odor events with a get-out and
@@ -1662,7 +1662,9 @@ offgrid night-power [load-add|load-list|load-disable|mode-enable|mode-disable|pl
   named and can be revoked; revoked records are hidden, not deleted, and show
   only an inactive marker in lists until consent is renewed. It does not
   verify identities or skills and warns against sending untrained people into
-  hazards.
+  hazards. `export --format text|html --out PATH` writes a local printable
+  copy of consented non-revoked entries only, hides revoked content, escapes
+  HTML and refuses to overwrite a file.
 - `migration` stores seasonal move dates, household count and a checklist.
   It uses owner-entered dates and reports a phase for a chosen date, with no
   weather, maps, traffic, GPS or booking data.
@@ -1678,7 +1680,46 @@ offgrid night-power [load-add|load-list|load-disable|mode-enable|mode-disable|pl
   hours and never silences alarms. Within the same priority, larger loads
   are chosen first; set the priority to change the order. The night window
   is checked in local time when `--at` is not given, and a saved plan note
-  stays with the plan.
+  stays with the plan. Each `plan` saves a compact local snapshot up to a
+  50-entry cap; `history` lists snapshots newest first and checks the current
+  plan at the real local time (or `--at HH:MM`), showing whether the latest
+  saved plan still matches current loads, budget and night window and whether
+  the current plan fits. At the cap, planning still works and nothing is
+  deleted or trimmed.
+
+## Round-twelve follow-up batch
+
+These local follow-ups keep the same guardrails: no account, API key, cloud
+call, telemetry, upload, price, checkout, hardware control or deletion.
+
+```console
+offgrid field-alerts [status|safety|sources]
+```
+
+- `field-alerts` is one local read-only view of open Round 11 alerts: open
+  ice-load alerts, open battery-watch alerts, stale road reports and road
+  sends still queued or failed in the radio outbox. It shows each item with
+  its stop line and never sends, acknowledges, changes or deletes records. An
+  empty list does not prove a roof, battery or road is safe.
+- Phone Field follow-ups: the phone Field page keeps its last cards and
+  checklists for offline use, shows when the copy was saved, and warns that
+  an offline copy older than 24 hours may be out of date. A revoked pairing
+  clears the copy. The phone server is the single source for the Field asset
+  version and cache name; the Android cache uses the bumped `offgrid-phone-v4`
+  name. Control Center forms that act only by button clicks prevent Enter
+  from reloading the page and clearing typed input. Real iPhone and Android
+  checks remain manual steps in `docs/PHONE_FIELD_CHECKLIST.md`.
+- Windows permission docs now match the code: OffGrid uses Windows security
+  APIs for owner-only ACLs, not `icacls`. Troubleshooting labels `icacls`
+  commands as manual recovery steps only.
+- `field_mode` adds four printable safety sheets as checklists: cistern
+  disinfection, battery fire and swelling, road and trail stop lines, and
+  night-power steps. They appear automatically in printable field packets and
+  the phone Field page. `checklist_plain_text` takes only the checklist id
+  and never scans saved guides.
+- `laundry`, `neighbor-skills` and `heritage` export printable local text or
+  HTML copies of active visible records only, hide revoked or withdrawn
+  content, escape HTML, refuse to overwrite files and use no network.
 
 ## Round-eleven Tier 2 continuations
 

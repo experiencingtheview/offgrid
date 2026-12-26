@@ -63,6 +63,36 @@ class FieldPacketTests(unittest.TestCase):
         self.assertIn("<!doctype html>", packet["html"])
         self.assertIn("@media print", packet["html"])
 
+    def test_default_packet_includes_round_eleven_safety_sheets(self) -> None:
+        packet = build_field_packet(self.app, {}, clock=lambda: 1_700_000_000)
+        checklist_ids = [section["id"] for section in packet["sections"] if section["kind"] == "checklist"]
+        for checklist_id in (
+            "cistern_disinfection",
+            "battery_fire",
+            "road_stop_lines",
+            "night_power",
+        ):
+            with self.subTest(checklist_id=checklist_id):
+                self.assertIn(checklist_id, checklist_ids)
+        self.assertIn("Disinfect a cistern safely", packet["text"])
+        self.assertIn("Never enter flood water", packet["text"])
+        self.assertIn("Never silence smoke, carbon monoxide or medical alarms", packet["text"])
+        selected = build_field_packet(
+            self.app,
+            {
+                "cards": [],
+                "checklists": [
+                    "cistern_disinfection",
+                    "battery_fire",
+                    "road_stop_lines",
+                    "night_power",
+                ],
+            },
+        )
+        self.assertEqual(selected["counts"]["checklists"], 4)
+        self.assertEqual(selected["counts"]["cards"], 0)
+        self.assertIn("Stop conditions:", selected["text"])
+
     def test_selected_cards_and_checklists_only(self) -> None:
         packet = build_field_packet(
             self.app,

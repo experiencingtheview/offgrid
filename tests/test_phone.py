@@ -449,6 +449,14 @@ class PhoneGatewayTests(unittest.TestCase):
         self.assertIn(b"IHDR", icon)
         self.assertIn(b"IEND", icon)
 
+    def test_phone_icon_png_is_generated_once_per_size(self):
+        phone_icon_png.cache_clear()
+        first = phone_icon_png(512)
+        second = phone_icon_png(512)
+        self.assertIs(first, second)
+        self.assertEqual(phone_icon_png.cache_info().misses, 1)
+        self.assertGreaterEqual(phone_icon_png.cache_info().hits, 1)
+
 
 if __name__ == "__main__":
     unittest.main()
