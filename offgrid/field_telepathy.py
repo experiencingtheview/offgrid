@@ -1,17 +1,21 @@
-"""Convoy Telepathy: local mesh positions, status and pins with honest timing.
+"""Convoy Telepathy: local mesh positions, status, pins, towns and roads.
 
 Convoy Telepathy extends the existing ``offgrid convoy`` pairing and radio
-link.  It does not create a second radio or a second key.  It adds three
+link.  It does not create a second radio or a second key.  It adds five
 message kinds over the same authenticated private channel:
 
 * **position**: a position this rig or a peer reported;
 * **status**: a short state note such as ``ok`` or ``need-help``;
-* **pin**: a named place with a note that a peer shared.
+* **pin**: a named place with a note that a peer shared;
+* **town**: a short town event with optional text, need and offer;
+* **road**: a short trail or road condition report shared by ``offgrid road-report``.
 
 What OffGrid promises
 ---------------------
 * Sharing is off by default for every kind.  Turning a kind on needs explicit
-  consent, and it can be turned off again at any time.
+  consent, and it can be turned off again at any time.  Turning a kind off
+  drops queued outbox messages of that kind and stops new sends; the rig still
+  relays valid peer messages of that kind while the radio runs.
 * A message that cannot go out now is saved in a local outbox and can be sent
   later.  A message heard from another rig is relayed up to three hops, then
   stops.  This is store-and-forward, not guaranteed delivery.
@@ -80,6 +84,7 @@ MAX_TEXT = 500
 MAX_NAME = 120
 MAX_NOTE = 500
 MAX_EVENT = 60
+MAX_ROAD_LOCATION = 160
 MAX_PEERS = 64
 MAX_PINS = 200
 MAX_PACKETS = 200
@@ -88,7 +93,7 @@ MAX_SEEN = 500
 MAX_OUTBOX = 100
 MAX_RELAY_QUEUE = 200
 
-KINDS = ("position", "status", "pin", "town")
+KINDS = ("position", "status", "pin", "town", "road")
 ENVELOPE_PREFIX = "tp-"
 
 COVERAGE_NOTE = (
@@ -101,8 +106,8 @@ LAST_HEARD_NOTE = (
     "range, off, or not yet heard."
 )
 SOURCES_NOTE = (
-    "Convoy Telepathy makes no safety claim. It shares positions, status and "
-    "pins over a local mesh. " + COVERAGE_NOTE
+    "Convoy Telepathy makes no safety claim. It shares positions, status, "
+    "pins, towns and road reports over a local mesh. " + COVERAGE_NOTE
 )
 PIN_NOTE = "Shared by a peer. OffGrid did not verify this pin."
 POSITION_NOTE = "last reported position, not live tracking"
@@ -275,7 +280,25 @@ def _clean_fields(kind: str, raw: Any) -> Dict[str, Any]:
             "need": _clean(raw.get("need"), MAX_TEXT),
             "offer": _clean(raw.get("offer"), MAX_TEXT),
         }
-    raise TelepathyError("choose position, status, pin or town")
+    if kind == "road":
+        location = _clean(raw.get("location"), MAX_ROAD_LOCATION)
+        condition = _clean(raw.get("condition"), 30).lower()
+        confidence = _clean(raw.get("confidence"), 20).lower()
+        observed_at = _clean(raw.get("observed_at"), 40)
+        if not location or not condition:
+            raise TelepathyError("a road report needs a location and condition")
+        if confidence not in ("low", "medium", "high"):
+            raise TelepathyError("road report confidence must be low, medium or high")
+        if parse_iso_stamp(observed_at) is None:
+            raise TelepathyError("a road report needs a valid observed_at time")
+        return {
+            "location": location,
+            "condition": condition,
+            "confidence": confidence,
+            "observed_at": observed_at,
+            "notes": _clean(raw.get("notes"), MAX_TEXT),
+        }
+    raise TelepathyError("choose position, status, pin, town or road")
 
 
 def _normalize_peer(row: Any) -> Dict[str, Any]:
@@ -570,7 +593,7 @@ class Telepathy:
     def share(self, kind: Any, enabled: bool, *, consent: bool = False) -> Dict[str, Any]:
         name = str(kind or "").strip().lower()
         if name not in KINDS:
-            raise TelepathyError("choose position, status, pin or town")
+            raise TelepathyError("choose position, status, pin, town or road")
         if enabled and not consent:
             raise TelepathyRefused(
                 f"Turning on {name} sharing needs your consent. It shares "
@@ -579,6 +602,12 @@ class Telepathy:
         with self._lock:
             state = self._load()
             state["shares"][name] = bool(enabled)
+            dropped = 0
+            if not enabled:
+                outbox = list(state.get("outbox") or [])
+                kept = [row for row in outbox if row.get("kind") != name]
+                dropped = len(outbox) - len(kept)
+                state["outbox"] = kept
             self._save(state)
             self._log(
                 "decision",
@@ -586,9 +615,16 @@ class Telepathy:
                 "Sharing is controlled on this rig and can be turned off at any time.",
                 kind=name,
                 enabled=bool(enabled),
+                dropped_queued=dropped,
             )
             shares = {key: bool(state["shares"].get(key, False)) for key in KINDS}
-        return {"ok": True, "kind": name, "enabled": bool(enabled), "shares": shares}
+        return {
+            "ok": True,
+            "kind": name,
+            "enabled": bool(enabled),
+            "dropped_queued": dropped,
+            "shares": shares,
+        }
 
     def _require_share(self, state: Mapping[str, Any], kind: str) -> None:
         if not state["shares"].get(kind):
@@ -649,7 +685,7 @@ class Telepathy:
         drill: bool = False,
     ) -> Dict[str, Any]:
         if kind not in KINDS:
-            raise TelepathyError("choose position, status, pin or town")
+            raise TelepathyError("choose position, status, pin, town or road")
         clean = _clean_fields(kind, fields)
         with self._lock:
             pairing = self._pairing()
@@ -756,8 +792,11 @@ class Telepathy:
             drill=bool(drill),
         )
 
-    def flush(self) -> Dict[str, Any]:
-        """Retry saved outbox and relay messages, in order."""
+    def flush(self, kind: Optional[str] = None) -> Dict[str, Any]:
+        """Retry saved outbox and relay messages, in order. Optional kind filter."""
+        wanted = str(kind or "").strip().lower() or None
+        if wanted is not None and wanted not in KINDS:
+            raise TelepathyError("choose position, status, pin, town or road")
         with self._lock:
             pairing = self._pairing()
             state = self._load()
@@ -765,10 +804,13 @@ class Telepathy:
             failed_outbox = 0
             remaining_outbox: List[Dict[str, Any]] = []
             for row in state.get("outbox") or []:
-                kind = row["kind"]
+                row_kind = row["kind"]
+                if wanted is not None and row_kind != wanted:
+                    remaining_outbox.append(row)
+                    continue
                 payload, envelope = self._seal_payload(
                     pairing,
-                    kind,
+                    row_kind,
                     row["fields"],
                     drill=bool(row.get("drill")),
                     message_id=row["message_id"],
@@ -792,6 +834,9 @@ class Telepathy:
             failed_relay = 0
             remaining_relay: List[Dict[str, Any]] = []
             for row in state.get("relay_queue") or []:
+                if wanted is not None and row.get("kind") != wanted:
+                    remaining_relay.append(row)
+                    continue
                 if int(row.get("hops") or 0) >= MAX_HOPS:
                     failed_relay += 1
                     continue
@@ -1335,7 +1380,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         help="mesh action (default: status)",
     )
     parser.add_argument("value", nargs="?", default="", help="status text, pin name or town event")
-    parser.add_argument("--kind", default="", help="share kind: position, status, pin or town")
+    parser.add_argument("--kind", default="", help="share kind: position, status, pin, town or road")
     parser.add_argument("--on", dest="on", action="store_true", help="turn sharing on")
     parser.add_argument("--off", dest="off", action="store_true", help="turn sharing off")
     parser.add_argument("--consent", action="store_true", help="confirm you agree to share this kind")
@@ -1421,7 +1466,7 @@ def handle_cli(args: argparse.Namespace) -> int:
         if action == "share":
             kind = str(getattr(args, "kind", "") or "").strip().lower() or value.lower()
             if not kind:
-                print("Choose a kind: --kind position|status|pin|town")
+                print("Choose a kind: --kind position|status|pin|town|road")
                 return 2
             if bool(getattr(args, "on", False)) == bool(getattr(args, "off", False)):
                 print("Choose --on or --off.")

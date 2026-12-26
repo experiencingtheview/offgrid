@@ -1058,7 +1058,95 @@ ROUND10_SOURCES: Dict[str, Dict[str, str]] = {
     },
 }
 
-# Round-five through round-ten tools may cite the older verified hazard
+ROUND11_SOURCES: Dict[str, Dict[str, str]] = {
+    "nws-snowloads": {
+        "publisher": "National Weather Service (NWS)",
+        "title": "Snow Loads",
+        "url": "https://www.weather.gov/media/ajk/articles/snowloads.pdf",
+        "supports": (
+            "Snow load can be estimated from the snow water equivalent: 1 inch "
+            "of water weighs 5.2 pounds per square foot and 1 foot of water "
+            "weighs 62.4 pounds per square foot. Melt a core sample indoors "
+            "to measure water equivalent; the article warns that measurements "
+            "and roof shape affect the estimate, so consult a qualified "
+            "professional for roof capacity."
+        ),
+    },
+    "nws-snow": {
+        "publisher": "National Weather Service (NWS)",
+        "title": "Snow Storm Safety",
+        "url": "https://www.weather.gov/safety/winter-snow",
+        "supports": (
+            "Heavy snow can immobilize a region, knock down trees and power "
+            "lines, and its weight can cause roofs to collapse."
+        ),
+    },
+    "nws-ice-dams": {
+        "publisher": "National Weather Service (NWS)",
+        "title": "Preventing Roof Ice Dams",
+        "url": "https://www.weather.gov/grr/roofIceDams",
+        "supports": (
+            "Ice dams form when snow melts and refreezes; water can work under "
+            "shingles and damage ceilings, walls and contents. Long-handled roof "
+            "rakes let a person stand on the ground and pull snow off the roof; "
+            "keeping snow off the roof reduces ice dam and roof failure risk, "
+            "and gutters and downspouts should stay clear of snow and icicles."
+        ),
+    },
+    "nws-shoveling": {
+        "publisher": "National Weather Service (NWS)",
+        "title": "Social Media: Winter & Cold",
+        "url": "https://www.weather.gov/wrn/winter-storms-sm",
+        "supports": (
+            "Shoveling heavy, wet snow can cause back injuries and heart "
+            "attacks. Move only small amounts per pass, take frequent breaks, "
+            "stay hydrated and stop shoveling if you feel exhausted."
+        ),
+    },
+    "cdc-cistern-safety": {
+        "publisher": "Centers for Disease Control and Prevention (CDC)",
+        "title": "Cistern Safety and Disasters: Before, During, and After",
+        "url": "https://www.cdc.gov/water-emergency/about/cistern-safety-and-disasters-before-during-and-after.html",
+        "supports": (
+            "Consider disinfecting a cistern that stores treated public water "
+            "when officials tell you to, after evacuation, or after the cistern "
+            "may have been contaminated. Close valves to connected water "
+            "treatment units and follow maker instructions; add 3 cups of "
+            "unscented liquid household bleach with 5%-9% sodium hypochlorite "
+            "per 100 gallons of water; run faucets until chlorine is smelled; "
+            "wait at least 12 hours; drain to a sanitary sewer; refill with "
+            "clean safe water and flush. For untreated water with open "
+            "connections, ask the health department before draining and "
+            "cleaning."
+        ),
+    },
+    "cdc-bleach-safety": {
+        "publisher": "Centers for Disease Control and Prevention (CDC)",
+        "title": "How to Safely Clean and Sanitize with Bleach",
+        "url": "https://www.cdc.gov/natural-disasters/safety/how-to-safely-clean-and-sanitize-with-bleach.html",
+        "supports": (
+            "Never mix bleach with ammonia or any other cleaner. Wear rubber "
+            "or other non-porous gloves and eye protection, avoid breathing "
+            "fumes, and open windows and doors for fresh air when using "
+            "products indoors. Use regular unscented household bleach and "
+            "follow the product instructions."
+        ),
+    },
+    "cdc-laundry": {
+        "publisher": "Centers for Disease Control and Prevention (CDC)",
+        "title": "When and How to Clean and Disinfect Your Home",
+        "url": "https://www.cdc.gov/hygiene/cleaning/cleaning-your-home.html",
+        "supports": (
+            "Launder clothing, towels, linens and cloth toys with detergent "
+            "and the warmest appropriate water setting, then dry items "
+            "completely. It is safe to wash dirty laundry from a person who "
+            "is sick with other people's items. Wash hands with soap and water "
+            "for 20 seconds after cleaning."
+        ),
+    },
+}
+
+# Round-five through round-eleven tools may cite the older verified hazard
 # sources too.
 SOURCES: Dict[str, Dict[str, str]] = {}
 SOURCES.update(_HAZARD_SOURCES)
@@ -1067,6 +1155,7 @@ SOURCES.update(ROUND7_SOURCES)
 SOURCES.update(ROUND8_SOURCES)
 SOURCES.update(ROUND9_SOURCES)
 SOURCES.update(ROUND10_SOURCES)
+SOURCES.update(ROUND11_SOURCES)
 
 
 def source_record(source_id: str) -> Dict[str, str]:
@@ -1129,6 +1218,7 @@ __all__ = [
     "ROUND8_SOURCES",
     "ROUND9_SOURCES",
     "ROUND10_SOURCES",
+    "ROUND11_SOURCES",
     "SOURCES",
     "source_line",
     "source_record",

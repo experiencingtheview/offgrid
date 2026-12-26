@@ -453,6 +453,32 @@ one person's owner-entered beacon history with check-in gaps and late gaps.
 Wi-Fi-sensing lists events that still need owner feedback for honest counts.
 See [docs/FIELD_TOOLS.md](docs/FIELD_TOOLS.md).
 
+## Round-eleven priority-five field follow-ups
+
+Ten local, offline tools cover ice and snow load, shared laundry, road and
+trail reports, elder skill demonstrations, battery thermal watch, cistern
+disinfectant coaching, an opt-in neighbor skill map, seasonal migration
+planning, scrap metal sorting and night power load priorities. They stay free,
+local and offline with no account, API key, telemetry, cloud call, upload,
+price, checkout, hardware control or deletion. Consent is explicit and
+revocable for laundry names, elder records, neighbor entries and road report
+sharing. Road reports share only through a paired convoy mesh with consent.
+Each hazard has a why, recognition, safe procedure, stop line and
+verified official sources. See [docs/FIELD_TOOLS.md](docs/FIELD_TOOLS.md).
+
+```console
+offgrid ice-load site-add "Cabin roof" --limit-psf 20
+offgrid laundry reserve --machine MACHINE_ID --person Ana --start 09:00 --end 10:00 --consent
+offgrid road-report report "Creek crossing" --condition flooded --confidence high --observed-at 2026-12-25T14:00:00Z
+offgrid heritage elder-add "Elder One" --consent --consent-by "Elder One"
+offgrid battery-watch reading-add --pack PACK_ID --temp-c 30
+offgrid tank-coach plan --tank TANK_ID --water-gallons 400 --reason evacuated --label-confirmed --treatment-isolated
+offgrid neighbor-skills neighbor-add Sam --consent --consent-by Sam --skills cooking
+offgrid migration plan-add "Winter move" --from "North camp" --to "South camp" --depart 2030-01-10 --return 2030-03-10
+offgrid scrap-metal identify --item ITEM_ID
+offgrid night-power plan --at 23:00
+```
+
 ## Property and rig control
 
 The same team can read a property's sensors and gauges and, when you explicitly
