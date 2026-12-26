@@ -14,21 +14,25 @@ This section records the live state on GitHub. The dated sections below are
 the gate log history. Where an old line conflicts with this section, this
 section is current.
 
-- `origin/main` is `8054589` (protected; merge of PR #29). It contains
-  `59ff7d7` (C's Learning Center) and `588317f`. Its Tests run has 33 success,
-  16 skipped, 3 cancelled, and 1 failure (`Full test suite on Windows
-  (Python 3.12)`). The queued `Merge after Tests` check has passed.
-- PR #30 (E, rounds/Wow) is open and unmerged at `f0b6f2e`, base `8054589`.
-  It has 14 commits, 196 files, +44,736/-243. CI has 53 success, 6 cancelled,
-  2 skipped, and 1 failure (`Command Center real-browser check`). Its only
-  review is a comment from `github-advanced-security[bot]`; there is no human
-  review.
-- PR #31 (test stability for wall PIN and runtime port tests) is open and
-  unmerged at `ab055dd`, base `8054589`, on branch
-  `freebuff/flaky-clock-digit-tests`. It has 3 commits, 4 files, +105/-10.
-  CI has 60 success, 2 skipped, and 0 failures. It has no reviews. It is
-  ported locally on `integrate/repair-main` (not pushed); the PR stays open
-  and unmerged.
+- `origin/main` is `9362642` (merge of PR #31). It contains `8054589`
+  (merge of PR #29, `59ff7d7` for C's Learning Center, and `588317f`) and
+  the three PR #31 commits (`c45f31a`, `e88a7b9`, `ab055dd`). At `8054589`,
+  the Tests run had 33 success, 16 skipped, 3 cancelled, and 1 failure
+  (`Full test suite on Windows (Python 3.12)`), and the queued `Merge after
+  Tests` check passed. Checks at `9362642` were not checked (GitHub API rate
+  limit).
+- PR #30 (E, rounds/Wow) is open and unmerged at `d64f586`, base `8054589`.
+  It has 15 commits, 200 files, +45,016/-271. Its only review is a comment
+  from `github-advanced-security[bot]`; there is no human review. At the
+  earlier head `f0b6f2e`, CI had 53 success, 6 cancelled, 2 skipped, and
+  1 failure (`Command Center real-browser check`).
+- PR #31 (test stability for wall PIN and runtime port tests) merged at
+  `9362642` (2026-12-26T16:00:26Z), head `ab055dd`, base `8054589`, 3 commits,
+  4 files, +105/-10. Its branch `freebuff/flaky-clock-digit-tests` is deleted
+  on `origin`. CI at `ab055dd` had 60 success, 2 skipped, and 0 failures; it
+  had no reviews. It is ported locally on `integrate/repair-main` (not
+  pushed); the repair branch is still based on `8054589` and is 4 commits
+  behind `origin/main`.
 - D branch `origin/freebuff/offgrid-feature-follow-ups-batch-e-green` is at
   `0f8aca5`, one commit ahead of the `f5d36ce` head ported into local
   `integrate/repair-main`. CI at `0f8aca5` is red: 19 success, 1 skipped,
@@ -42,7 +46,7 @@ section is current.
   (local branch `freebuff/a6912b725c084e5b4b362b69` is older at `369c952`).
   `bb700c3` is 3 commits from base `83d42e5`, 75 files, +37,264/-192, and
   156 commits behind `8054589`. It stays blocked.
-- Open GitHub items: PR #30 and PR #31. There are no open issues.
+- Open GitHub items: PR #30 only. There are no open issues.
 - Local branch `integrate/repair-main` is not pushed. `origin/main` does not
   have `docs/INTEGRATION.md`; this updated log exists only on the local
   repair branch. The older 146-line log (blob `ac3346f`) is on the three
@@ -213,12 +217,13 @@ deterministic regression test.
 - C's branch moved past `59ff7d7` to `719f54c` (4 commits); it is red
   (6 failed checks), has no PR, and is not merged here. Port any later C work
   separately.
-- PR #30 (E) is open at `f0b6f2e` with one failed check and no human review.
+- PR #30 (E) was open at `f0b6f2e` with one failed check and no human review
+  (now `d64f586`; see "Current GitHub state" above).
   At repair time D's candidate `batch-e-green` was at `4aa4321` with one
   failed check and no PR; the D port section below supersedes that status
-  (D is ported locally through `f5d36ce`). PR #30 stays unmerged. PR #31 is
-  also open at `ab055dd`, ported locally on this branch; see the PR #31 port
-  section below.
+  (D is ported locally through `f5d36ce`). PR #30 stays unmerged. PR #31
+  merged at `9362642` and is ported locally on this branch; see the PR #31
+  port section below.
 
 ### D port prepared locally (Dec 26) — on repair branch
 
@@ -274,7 +279,7 @@ and Windows full suites on Python 3.9, 3.10, and 3.12).
 - State: **COMMITTED LOCALLY — NOT PUSHED, NOT MERGED TO MAIN.**
 - Push path: review, then fast-forward `main` to `integrate/repair-main` and
   `git push origin main` (no force) only when approved. Wait for the Tests
-  workflow before porting E (PR #30, `f0b6f2e`, still unmerged).
+  workflow before porting E (PR #30, now `d64f586`, still unmerged).
 
 ### PR #31 port prepared locally (Dec 26) — on repair branch
 
@@ -282,6 +287,9 @@ This ports PR #31 (`ab055dd`, base `8054589`, 3 commits) onto local
 `integrate/repair-main`. It applies the net diff from `8054589..ab055dd` to
 `tests/test_control_sections.py`, `tests/test_embedded_runtime.py`,
 `tests/test_studio_hub_features.py`, and `tests/test_wall_lock.py`.
+GitHub merged PR #31 into `origin/main` at `9362642` while this port was
+prepared. Local `integrate/repair-main` stays based on `8054589` and is 4
+commits behind `9362642` (the 3 PR #31 commits and the merge).
 
 The port stops depending on the live clock and random digits:
 
@@ -405,8 +413,10 @@ above supersedes their current status.
      +41,625/-28. Adds 84 modules, 16 docs and 57 test files; modifies
      `offgrid/cli.py`, `pyproject.toml`, `README.md`, `CHANGELOG.md`,
      `offgrid/easy.py`, `offgrid/setup_wizard.py`,
-     `offgrid/web/setup.html/js` and 11 `rv-hub` files. Current GitHub state:
-     head `f0b6f2e`, base `8054589`, 14 commits, 196 files, +44,736/-243.
+     `offgrid/web/setup.html/js` and 11 `rv-hub` files. GitHub state at the
+     first Dec 26 check: head `f0b6f2e`, base `8054589`, 14 commits, 196
+     files, +44,736/-243; now head `d64f586`, 15 commits, 200 files,
+     +45,016/-271 (see "Current GitHub state" above).
    - State: PR #30 is open; Tests are queued at the checkpoint. The PR body
      says the full suite was not run, so the local gate must run it before
      merge. Against current `origin/main` (`59ff7d7`), `git merge-tree`
@@ -497,7 +507,7 @@ For each incoming bundle X (B, D, E):
      its branch `origin/freebuff/328480353111c5d4dd7eccfe` is gone from
      `origin`. D: `origin/freebuff/offgrid-feature-follow-ups-batch-e-green`
      (origin head `0f8aca5`; the local repair port stops at `f5d36ce`). E:
-     `origin/freebuff/offgrid-product-follow-ups-implementation` (`f0b6f2e`).
+     `origin/freebuff/offgrid-product-follow-ups-implementation` (`d64f586`).
    - Git bundle: fetch it into a local ref, then
      `git merge --squash <local-ref>`.
    - Patch: `git apply <patch>` or `git am <mbox>`.
@@ -621,8 +631,8 @@ supersedes their state.
 | B CI fix (PR #29, Dec 22) | Merged at `8054589`; branch deleted on `origin` | At Dec 22 checkpoint: blocked; head `dd4c070` red; base `58083d8`. PR #29 merged at `8054589` | Against new main: conflicts in 2 test files; clean with E | Repair main, then port B first; fix failing Windows/macOS/browser checks |
 | C Learning (`offgrid-learning-center-curriculum-depth`, Dec 22) | GitHub-visible; landed on `origin/main` via `59ff7d7` inside `8054589` | Main now `8054589`; C branch at `719f54c` is red (6 failed checks) and unmerged | Deletes 3 main files, drops macOS ruleset check, studio drain, endpoint validation and tests | Forward repair commit on main before B; no force-push; do not re-apply C |
 | D rounds candidate (`batch-e-green`, Dec 22) | GitHub-visible | At Dec 22 checkpoint: head `c356ab9`; signed branch `b65b7a5`; Tests queued; base `58083d8`. Current: head `0f8aca5`; signed `b7fccaa`; CI red (6 failures) | Conflicts in `CHANGELOG.md` vs current main; clean with B; conflicts with E in `CHANGELOG.md`, `cli.py`, `pyproject.toml` | Port after B on repaired main; `test_field_pack` fix overlaps B |
-| E rounds/Wow (PR #30, Dec 22) | GitHub-visible; open and unmerged | At Dec 22 checkpoint: head `f68f19d`; Tests queued; PR says full suite not run; base `58083d8`. Current: head `f0b6f2e`, base `8054589`; 1 failure (`Command Center real-browser check`), 6 cancelled; no human review | Conflicts in `CHANGELOG.md` vs current main; conflicts with D in `CHANGELOG.md`, `cli.py`, `pyproject.toml` | Port last on top of D; run full suite before merge |
-| PR #31 test stability (`flaky-clock-digit-tests`, Dec 25) | GitHub-visible; open and unmerged | Head `ab055dd`, base `8054589`; 60 success, 2 skipped, 0 failures; no reviews; ported locally on `integrate/repair-main`, not pushed | None known | Review separately; keep the PR open until the repair branch lands |
+| E rounds/Wow (PR #30, Dec 22) | GitHub-visible; open and unmerged | At Dec 22 checkpoint: head `f68f19d`; Tests queued; PR says full suite not run; base `58083d8`. Current: head `d64f586`, base `8054589`; 15 commits, 200 files, +45,016/-271; no human review (at `f0b6f2e` CI had 1 failure, `Command Center real-browser check`, and 6 cancelled) | Conflicts in `CHANGELOG.md` vs current main; conflicts with D in `CHANGELOG.md`, `cli.py`, `pyproject.toml` | Port last on top of D; run full suite before merge |
+| PR #31 test stability (`flaky-clock-digit-tests`, Dec 25) | Merged at `9362642`; branch deleted on `origin` | Head `ab055dd`, base `8054589`; 60 success, 2 skipped, 0 failures; no reviews; ported locally on `integrate/repair-main`, not pushed | None known | Repair branch still based on `8054589`; local port keeps the repair regression test; PR #31 is already on main |
 
 ## Visibility and push path (Dec 22 checkpoint — historical)
 
@@ -649,6 +659,6 @@ supersedes their state.
   and CI are green. No force-push. The blocked homestead branch still needs
   its three port batches. Dec 22 check: PR #29 (B) and PR #30 (E) are open;
   C is on main at `59ff7d7`; D's candidate branch is listed above. Current
-  2026-12-26 check: PR #30 and PR #31 are open; PR #29 is merged at
-  `8054589`; `719f54c` (C) and `0f8aca5` (D) are unmerged; PR #31 is ported
-  locally on `integrate/repair-main`.
+  2026-12-26 check: PR #30 is open; PR #31 merged at `9362642`; PR #29 merged
+  at `8054589`; `719f54c` (C) and `0f8aca5` (D) are unmerged; PR #31 is
+  ported locally on `integrate/repair-main`.
