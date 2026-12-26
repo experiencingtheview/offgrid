@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import json
 import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from typing import Any, Callable, Dict, List, Optional, Tuple
+
+from .http_servers import OffGridHTTPServer
 
 
 # --------------------------------------------------------------------------
@@ -72,7 +74,7 @@ class FakeModel:
         self.model_name = model_name
         self.requests: List[Dict[str, Any]] = []
         self.lock = threading.Lock()
-        self._httpd: Optional[ThreadingHTTPServer] = None
+        self._httpd: Optional[OffGridHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
 
     # -- logic -----------------------------------------------------------
@@ -150,7 +152,7 @@ class FakeModel:
                 response = model.answer(body)
                 self._send(200, model.envelope(response, body))
 
-        self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._httpd = OffGridHTTPServer(("127.0.0.1", 0), Handler)
         self._httpd.daemon_threads = True
         self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
         self._thread.start()

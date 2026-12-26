@@ -27,11 +27,12 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 from .config import CONFIG_FILENAMES, Config
+from .http_servers import OffGridHTTPServer
 from .memory import MemoryStore
 from .private import append_private_text, harden_file, write_private_text
 from .providers import ProviderError, local_http_opener
@@ -513,7 +514,7 @@ class SyncServer:
         self.token = token
         self.port = int(port if port is not None else config.sync_port)
         self.name = name or socket.gethostname() or "OffGrid"
-        self._httpd: Optional[ThreadingHTTPServer] = None
+        self._httpd: Optional[OffGridHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
         self.served = 0
@@ -623,7 +624,7 @@ class SyncServer:
         from . import immune
 
         immune.protect(Handler)
-        self._httpd = ThreadingHTTPServer((host, self.port), Handler)
+        self._httpd = OffGridHTTPServer((host, self.port), Handler)
         self._httpd.daemon_threads = True
         immune.attach(self._httpd, Path(self.config.workspace or "."), "sync")
         self.port = self._httpd.server_address[1]

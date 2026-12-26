@@ -11,11 +11,12 @@ import ipaddress
 import json
 import socket
 import urllib.parse
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any, Dict, Mapping, Optional
 
 from .control_route_policy import ALLOWED_GET_PATHS, ALLOWED_POST_PATHS
+from .http_servers import OffGridHTTPServer
 from .security_center import redact_secrets
 
 WEB_DIR = Path(__file__).resolve().parent / "web" / "control"
@@ -445,7 +446,7 @@ class _ControlHandler(BaseHTTPRequestHandler):
         return body
 
 
-class ControlCenterServer(ThreadingHTTPServer):
+class ControlCenterServer(OffGridHTTPServer):
     """Loopback-only threaded HTTP server for the Command Center."""
 
     allow_reuse_address = True

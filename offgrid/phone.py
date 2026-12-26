@@ -38,7 +38,7 @@ import time
 import urllib.parse
 import zlib
 from http.cookies import SimpleCookie
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -46,6 +46,7 @@ from . import ar
 from . import private
 from ._qrcodegen import QrCode
 from .devices import DeviceError, DeviceManager
+from .http_servers import OffGridHTTPServer
 from .field_mode import (
     CARD_DISCLAIMER,
     FieldModeError,
@@ -596,9 +597,9 @@ class PhoneGateway:
         self._port = int(port)
         self._fixed_address = address is not None
         self.address = str(address or detect_lan_address()).strip()
-        self._server: Optional[ThreadingHTTPServer] = None
+        self._server: Optional[OffGridHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
-        self._secure_server: Optional[ThreadingHTTPServer] = None
+        self._secure_server: Optional[OffGridHTTPServer] = None
         self._secure_thread: Optional[threading.Thread] = None
         self._secure_port = int(secure_port or 0)
         self._secure_code = ""
@@ -667,7 +668,7 @@ class PhoneGateway:
                     "Connect to Wi-Fi or Ethernet, then try again."
                 )
             try:
-                httpd = ThreadingHTTPServer(
+                httpd = OffGridHTTPServer(
                     (self.bind_host, self._port), _PhoneHandler
                 )
             except OSError as exc:
@@ -837,7 +838,7 @@ class PhoneGateway:
                 certificate, key = ensure_phone_certificate(self.root, self.address)
                 httpd = None
                 try:
-                    httpd = ThreadingHTTPServer(
+                    httpd = OffGridHTTPServer(
                         (self.bind_host, self._secure_port), _PhoneHandler
                     )
                     context = _certificate_context(certificate, key)
