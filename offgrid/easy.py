@@ -599,8 +599,21 @@ class EasyController:
                         "selected": key == self._selected_model,
                     }
                 )
+            from .first_run import plain_status
+
+            endpoint = self._endpoint or self._server_url or ""
+            servers = (
+                [(endpoint, [self.config.model or "local model"])]
+                if self._ready and endpoint
+                else []
+            )
+            protection = plain_status(
+                self.config, workspace=self.workspace_root, servers=servers
+            )
             return {
                 "ready": self._ready,
+                "protected": protection["protected"],
+                "protection": protection,
                 "stage": self._stage,
                 "message": self._message,
                 "error": self._error,

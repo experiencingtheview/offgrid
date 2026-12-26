@@ -708,6 +708,14 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
 
   const views = ["home", "control", "learn", "field", "hub", "security", "library", "coding", "system"];
   for (const view of views) {
+    if (view === "system") {
+      // Clear endpoint status text so the wait below can only resolve after
+      // the System view loads fresh model endpoint settings.
+      await evaluate(
+        cdp,
+        "(() => { for (const id of ['local-endpoint-status', 'peer-status']) { const node = document.getElementById(id); if (node) node.textContent = ''; } return true; })()"
+      );
+    }
     const clicked = await evaluate(
       cdp,
       `(() => {
@@ -751,6 +759,15 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
     "the model disk space plan line",
     timeoutMs
   );
+  // The System view refreshes the saved model endpoint settings. The status
+  // text was cleared before the view opened, so this wait resolves only after
+  // that refresh. Do not click the loopback endpoint Check button sooner.
+  await waitFor(
+    cdp,
+    "Boolean((document.getElementById('local-endpoint-status').textContent || '').includes('Chat uses the embedded model or an enabled local-network machine.') && (document.getElementById('peer-status').textContent || '').includes('Mode: embedded'))",
+    "the saved model endpoint settings to load",
+    timeoutMs
+  );
 
   const chatControls = await evaluate(
     cdp,
@@ -787,7 +804,9 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
         enabled.checked = true;
         enabled.dispatchEvent(new Event('change', { bubbles: true }));
         url.value = ${JSON.stringify(loopbackEndpointUrl)};
+        url.dispatchEvent(new Event('input', { bubbles: true }));
         model.value = 'muse-glimmer-1.5';
+        model.dispatchEvent(new Event('input', { bubbles: true }));
         check.click();
         return true;
       })()`

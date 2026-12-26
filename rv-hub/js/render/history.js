@@ -219,6 +219,7 @@ function statusText(history, transport) {
     `${points.length} point${points.length === 1 ? "" : "s"}`,
   ];
   if (updated) parts.push(`updated ${updated}`);
+  if (history?.data?.simulated) parts.push("SIMULATED");
   if (transport !== "server") parts.push("hub server offline");
   if (history.loading) parts.push("updating\u2026");
   if (history.error) parts.push(history.error);

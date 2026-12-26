@@ -22,7 +22,7 @@ const MODE_NOTES = {
   generator: "Generator mode runs the generator manually while fuel is available.",
 };
 
-function renderAlerts(derived) {
+function renderAlerts(derived, simulated = false) {
   const panel = $("alert-panel");
   const list = $("alert-list");
   const count = $("alert-count");
@@ -33,8 +33,23 @@ function renderAlerts(derived) {
     alerts.some((alert) => alert.severity === "critical"),
   );
   list.replaceChildren();
+  if (simulated) {
+    list.append(
+      makeElement(
+        "p",
+        "simulated-note",
+        "SIMULATED data: these alerts come from the built-in sensor simulator, not real sensors. They are not real safety alerts.",
+      ),
+    );
+  }
   if (!alerts.length) {
-    list.append(makeElement("p", "empty-state", "All monitored systems nominal."));
+    list.append(
+      makeElement(
+        "p",
+        "empty-state",
+        simulated ? "All simulated systems nominal." : "All monitored systems nominal.",
+      ),
+    );
     return;
   }
   for (const alert of alerts) {
@@ -42,9 +57,36 @@ function renderAlerts(derived) {
     const copy = document.createElement("div");
     copy.append(makeElement("strong", "", alert.title));
     copy.append(makeElement("p", "", alert.detail));
+    const why = alert.explanation;
+    if (why) {
+      const details = document.createElement("details");
+      details.className = "alert-why";
+      details.append(makeElement("summary", "", "Why did it do that?"));
+      details.append(
+        makeElement(
+          "p",
+          "",
+          `Trigger: ${why.trigger} Data used: ${why.data} Rule: ${why.rule} How to change: ${why.change}${why.safety || ""}`,
+        ),
+      );
+      copy.append(details);
+    }
     row.append(copy);
     list.append(row);
   }
+}
+
+function renderPlainSummary(state, derived, telemetry = {}) {
+  const summary = document.getElementById("plain-summary");
+  if (!summary) return;
+  const mode = telemetry.simulated ? " SIMULATED data (fake demo, not real sensors)." : "";
+  const alerts = derived.alerts.length;
+  const critical = derived.alerts.filter((alert) => alert.severity === "critical").length;
+  summary.textContent =
+    `Plain status: battery ${Math.round(derived.batteryPct)}%, fresh water ${Math.round(state.water.freshPct)}%, ` +
+    `${alerts} alert${alerts === 1 ? "" : "s"}` +
+    (critical ? ` (${critical} critical)` : "") +
+    `.${mode}`;
 }
 
 function renderMode(state) {
@@ -167,7 +209,8 @@ export function renderView({ state, transport, connectionNote, telemetry, histor
     "is-adapter-partial",
     !telemetry.simulated && !telemetry.complete,
   );
-  renderAlerts(derived);
+  renderAlerts(derived, Boolean(telemetry?.simulated));
+  renderPlainSummary(state, derived, telemetry);
   renderMode(state);
   renderPower(state, derived);
   renderWater(state);

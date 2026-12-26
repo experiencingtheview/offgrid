@@ -83,12 +83,20 @@ def run_wizard(
             except (DesktopError, OSError) as exc:
                 shortcut_error = str(exc)
 
+    status = None
+    if problem is None:
+        from .first_run import plain_status
+
+        status = plain_status(config, workspace=root, servers=servers)
+
     payload = {
         "version": __version__,
         "python": python_version,
         "platform": sys.platform,
         "workspace": str(root),
         "ready": ready,
+        "protected": bool(status and status.get("protected")),
+        "status": status,
         "servers": [
             {"endpoint": endpoint, "model": names[0] if names else ""}
             for endpoint, names in servers
@@ -140,6 +148,12 @@ def run_wizard(
         out("              `offgrid desktop install` adds one")
     out("")
 
+    if status is not None:
+        out(f"  status      {status['headline']}")
+        out(f"              {status['detail']}")
+        out(f"              next step: {status['next_step']}")
+        out("              (Protected means chats stay on this machine; it is not a virus or theft guarantee.)")
+        out("")
     if ready:
         out("  ready. start it with:")
         out("    offgrid chat")
