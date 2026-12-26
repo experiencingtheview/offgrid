@@ -16,6 +16,10 @@ concurrency:
   group: tests-${{ github.ref }}
   cancel-in-progress: true
 
+# GitHub's hosted arm64 macOS pool often runs out of capacity and cancels
+# queued jobs. Every macOS job below uses the Intel macOS 26 image instead,
+# which is the same macOS release as macos-latest. The matrix display names
+# and existing check names stay the same so required checks do not change.
 jobs:
   test:
     name: Full test suite (Python ${{ matrix.python-version }})
@@ -291,17 +295,20 @@ jobs:
   portable_easy_bootstrap:
     name: Portable release setup on ${{ matrix.os }}
     needs: [package, windows_runtime_archive]
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
+            runner: ubuntu-latest
             launcher: linux
           - os: macos-latest
+            runner: macos-26-intel
             launcher: macos
           - os: windows-latest
+            runner: windows-latest
             launcher: windows
     env:
       # The setup route exits before installation; these also keep any
@@ -354,12 +361,16 @@ jobs:
 
   platform-smoke:
     name: Wheel install on ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        include:
+          - os: windows-latest
+            runner: windows-latest
+          - os: macos-latest
+            runner: macos-26-intel
     steps:
       - name: Check out the repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -379,7 +390,7 @@ jobs:
 
   macos_tree_digest:
     name: macOS BSD tree digest parity
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     timeout-minutes: 10
     steps:
       - name: Check out the repository
@@ -541,7 +552,7 @@ jobs:
 
   macos_desktop:
     name: Desktop shortcut on macOS
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     timeout-minutes: 10
     steps:
       - name: Check out the repository
@@ -1002,7 +1013,7 @@ jobs:
 
   macos_followups:
     name: macOS runtime, backup, field pack and security tests
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     timeout-minutes: 15
     steps:
       - name: Check out the repository
