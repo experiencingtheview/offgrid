@@ -173,6 +173,57 @@ deterministic regression test.
   D's candidate `batch-e-green` is at `4aa4321` with one failed check and no
   PR. Both stay unmerged.
 
+### D port prepared locally (Dec 26) — on repair branch
+
+This supersedes the D status lines in the repair note above. D's branch
+`freebuff/offgrid-feature-follow-ups-batch-e-green` moved from `4aa4321` to
+`f5d36ce` (one commit, "Fix loopback endpoint check race in Command Center
+refresh"). The older head `4aa4321` was red in the Command Center real-browser
+check: the job timed out in the loopback endpoint check while a background
+`/api/model/peers` refresh raced with the check (`f5d36ce` fixes the refresh
+race; CI browser job `159276985445` passed on it). The port merges `f5d36ce`,
+so it includes `4aa4321` and the browser fix.
+
+- Merge commit `c1907a5` (parents `4b4f5e3` and `f5d36ce`). D has 132 files;
+  the net merge is 126 files, +76,831/-42. It adds the field tools, CLI
+  commands, docs, tests, and the browser fix.
+- Conflicts resolved: `offgrid/private.py`,
+  `offgrid/security_actions.py`, `tests/test_studio.py`,
+  `tests/test_training.py`, `tests/test_private.py`. Kept the repaired PR #29
+  ACL code and D's tests. Added D's `_SDDL_SID_ALIASES` and broader
+  LA/LG/account matching to `_sddl_trustee_is_account` in
+  `offgrid/private.py`. Trimmed trailing blank lines in
+  `offgrid/field_quiet.py` and `tests/test_field_swarm.py`.
+- Test stabilizations in `23d22d7` after the first full-suite run failed:
+  - `tests/test_field_soil.py`: skip the photo symlink test when Windows
+    cannot create symlinks (`WinError 1314`).
+  - `tests/test_field_tool_ledger.py`: use a relative future due date
+    (`date.today() + 7 days`) instead of a hardcoded date.
+  - `tests/test_resource_guard.py`: raise three 2.0s deadlines to 10.0s for
+    slow hosts.
+- Pre-port counts: repaired `4b4f5e3` collected 3,461 tests (last exact full
+  suite at `3a70637`: 3,460 ran, 216 skipped). D at `f5d36ce` collected
+  4,300 tests. D's GitHub CI at `f5d36ce` had 26 success, 1 skipped, and 2
+  cancelled macOS jobs, with the browser check green.
+- First full run on `c1907a5`: 4,346 tests; 5/8 shards passed; 3 failed
+  (hardcoded due date, Windows symlink, load timing). All three pass after
+  `23d22d7`.
+- Final merged full-suite counts, clean run on `23d22d7`
+  (`python scripts/run_tests_parallel.py --jobs 8 --verbose`): 4,346 tests,
+  222 skipped, 8/8 shards passed, exit 0. Per shard (ran/skipped): 1: 499/58,
+  2: 543/22, 3: 552/15, 4: 592/14, 5: 512/35, 6: 572/17, 7: 517/31,
+  8: 559/30.
+- Targeted checks on the merged tree:
+  `node scripts/control_browser_check.mjs --timeout 120000` gave
+  `CONTROL_BROWSER_CHECK_OK`; `node tests/control_field_commands.mjs` gave
+  `CONTROL_FIELD_COMMANDS_OK`; 4 browser-check tests, 18 private tests
+  (5 skipped), 4 lock tests, 6 repair guards, 27 field-tool tests (3 skipped),
+  and 1 isolated resource-guard test passed.
+- State: **COMMITTED LOCALLY — NOT PUSHED, NOT MERGED TO MAIN.**
+- Push path: review, then fast-forward `main` to `integrate/repair-main` and
+  `git push origin main` (no force) only when approved. Wait for the Tests
+  workflow before porting E (PR #30, `f0b6f2e`, still unmerged).
+
 ### Order and current state (Dec 22 checkpoint — historical)
 
 The items below record the Dec 22 checkpoint. The base 8054589 repair note
