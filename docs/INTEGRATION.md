@@ -14,13 +14,18 @@ This section records the live state on GitHub. The dated sections below are
 the gate log history. Where an old line conflicts with this section, this
 section is current.
 
-- `origin/main` is `9362642` (merge of PR #31). It contains `8054589`
-  (merge of PR #29, `59ff7d7` for C's Learning Center, and `588317f`) and
-  the three PR #31 commits (`c45f31a`, `e88a7b9`, `ab055dd`). At `8054589`,
-  the Tests run had 33 success, 16 skipped, 3 cancelled, and 1 failure
-  (`Full test suite on Windows (Python 3.12)`), and the queued `Merge after
-  Tests` check passed. Checks at `9362642` were not checked (GitHub API rate
-  limit).
+- The repair push moved `origin/main` from `9362642` to `8dba62f` on Dec 26
+  (fast-forward). It contains `8054589` (merge of PR #29, `59ff7d7` for C's
+  Learning Center, and `588317f`), the three PR #31 commits (`c45f31a`,
+  `e88a7b9`, `ab055dd`), and the repair/port work (`f5d36ce`, PR #31,
+  `0f8aca5` port, merge `1353f68`, log updates `df7285d` and `8dba62f`).
+  This log update adds one docs-only commit on top of `8dba62f`; use
+  `git log -1 origin/main` for the live head. At `8054589`, the Tests run had
+  33 success, 16 skipped, 3 cancelled, and 1 failure (`Full test suite on
+  Windows (Python 3.12)`), and the queued `Merge after Tests` check passed.
+  The push to `main` printed GitHub ruleset bypass notices; see "Repair
+  pushed to main (Dec 26)" below. Tests run `51981271975` on `8dba62f` ended
+  success on attempt 3 after macOS runner queue retries.
 - PR #30 (E, rounds/Wow) is open and unmerged at `d64f586`, base `8054589`.
   It has 15 commits, 200 files, +45,016/-271. Its only review is a comment
   from `github-advanced-security[bot]`; there is no human review. At the
@@ -30,17 +35,17 @@ section is current.
   `9362642` (2026-12-26T16:00:26Z), head `ab055dd`, base `8054589`, 3 commits,
   4 files, +105/-10. Its branch `freebuff/flaky-clock-digit-tests` is deleted
   on `origin`. CI at `ab055dd` had 60 success, 2 skipped, and 0 failures; it
-  had no reviews. It is ported locally on `integrate/repair-main` (not
-  pushed); `origin/main` (`9362642`) is merged into the local repair branch
-  at `1353f68`.
+  had no reviews. It was ported on `integrate/repair-main`; `origin/main`
+  (`9362642`) was merged into the repair branch at `1353f68`, and the repair
+  branch was pushed to `origin/main` at `8dba62f`.
 - D branch `origin/freebuff/offgrid-feature-follow-ups-batch-e-green` moved
   from `0f8aca5` to `4506cb4` ("Add round-three community field tools",
   15 files, +9,510/-3) after this port was prepared. CI at `0f8aca5` is red:
   19 success, 1 skipped, 3 cancelled, and 6 failures (Linux and Windows full
   suites on Python 3.9, 3.10, and 3.12). Both `f5d36ce` (via `c1907a5`) and
-  `0f8aca5` (via `0338a58`) are ported locally on `integrate/repair-main`,
-  not pushed; `4506cb4` is not ported and `0f8aca5` is not an ancestor of
-  the branch.
+  `0f8aca5` (via `0338a58`) are on `origin/main` through `8dba62f`;
+  `4506cb4` is not ported and `0f8aca5` itself is not an ancestor of the
+  branch.
 - C branch `origin/freebuff/offgrid-learning-center-curriculum-depth` is at
   `719f54c`, 4 commits past `59ff7d7`. CI is red: 17 success, 1 skipped,
   5 cancelled, and 6 failures. It has no PR and no reviews, and `719f54c` is
@@ -49,10 +54,16 @@ section is current.
   (local branch `freebuff/a6912b725c084e5b4b362b69` is older at `369c952`).
   `bb700c3` is 3 commits from base `83d42e5`, 75 files, +37,264/-192, and
   156 commits behind `8054589`. It stays blocked.
-- Open GitHub items: PR #30 only. There are no open issues.
-- Local branch `integrate/repair-main` is not pushed. `origin/main` does not
-  have `docs/INTEGRATION.md`; this updated log exists only on the local
-  repair branch. The older 146-line log (blob `ac3346f`) is on the three
+- PR #32 (`freebuff/green-main-macos`, "Use Intel macOS runners for every
+  macOS CI job") is open and unmerged at `ff44e17`, base `8dba62f`, opened
+  2026-12-26T17:43:07Z. It has 1 commit, 3 files, +61/-10. CI at `ff44e17`
+  is red: 58 success, 2 skipped, and 2 failures (`Portable release setup on
+  macos-latest`).
+- Open GitHub items: PR #30 and PR #32. There are no open issues.
+- Local branch `integrate/repair-main` was synced with `origin/main` at
+  `8dba62f` after the repair push; this docs-only log commit is pushed on
+  top. `origin/main` now has `docs/INTEGRATION.md`; this log is restored
+  there. The older 146-line log (blob `ac3346f`) is still on the three
   `batch-e*` branches: `0f8aca5`, `fcc8504`, and `b7fccaa`.
 
 ## Active batch — review fixes on main
@@ -203,7 +214,7 @@ freezes the guard clock, checks the wall fields directly, and adds
 `test_wall_pin_not_exposed_when_guard_timestamp_contains_pin_digits` as a
 deterministic regression test.
 
-- State: **COMMITTED LOCALLY — NOT PUSHED.**
+- State: **PUSHED TO `origin/main` IN `8dba62f`.**
 - Gate on the repair commit: full Python suite passed 8/8 shards
   (`python scripts/run_tests_parallel.py --jobs 8 --verbose`), 3,460 tests,
   216 skipped, exit 0. Focused gate passed (64 tests, 3 skipped); private
@@ -216,7 +227,7 @@ deterministic regression test.
   before the next bundle. PR #29 is merged at `8054589` and its branch
   `freebuff/328480353111c5d4dd7eccfe` is gone from `origin`. `8054589` still
   has the red Windows 3.12 check and three cancelled macOS jobs; the fix is
-  local only on `integrate/repair-main`. CI must pass on the pushed repair
+  now on `origin/main` in `8dba62f`. CI must pass on the pushed repair
   before the next merge.
 - C's branch moved past `59ff7d7` to `719f54c` (4 commits); it is red
   (6 failed checks), has no PR, and is not merged here. Port any later C work
@@ -225,9 +236,10 @@ deterministic regression test.
   (now `d64f586`; see "Current GitHub state" above).
   At repair time D's candidate `batch-e-green` was at `4aa4321` with one
   failed check and no PR; the D port section below supersedes that status
-  (D is ported locally through `f5d36ce`, plus `0f8aca5` in `0338a58`).
-  PR #30 stays unmerged. PR #31 merged at `9362642` and is ported locally on
-  this branch; see the PR #31 port section below.
+  (D is ported through `f5d36ce` and `0f8aca5` in `0338a58`, pushed in
+  `8dba62f`).
+  PR #30 stays unmerged. PR #31 merged at `9362642` and is in `origin/main`
+  through `8dba62f`; see the PR #31 port section below.
 
 ### D port prepared locally (Dec 26) — on repair branch
 
@@ -280,7 +292,7 @@ failures (Linux and Windows full suites on Python 3.9, 3.10, and 3.12).
   `CONTROL_FIELD_COMMANDS_OK`; 4 browser-check tests, 18 private tests
   (5 skipped), 4 lock tests, 6 repair guards, 27 field-tool tests (3 skipped),
   and 1 isolated resource-guard test passed.
-- State: **COMMITTED LOCALLY — NOT PUSHED, NOT MERGED TO MAIN.**
+- State: **PUSHED TO `origin/main` IN `8dba62f`.**
 - Push path: review, then fast-forward `main` to `integrate/repair-main` and
   `git push origin main` (no force) only when approved. Wait for the Tests
   workflow before porting E (PR #30, now `d64f586`, still unmerged).
@@ -312,14 +324,14 @@ branch already froze the guard clock and added
 keeps that test and takes PR #31's parsed-string checks for
 `test_guard_events_and_wall_status_in_overview`.
 
-- State: **COMMITTED LOCALLY — NOT PUSHED, NOT MERGED.**
+- State: **PUSHED TO `origin/main` IN `8dba62f`.**
 - Focused tests on the ported tree:
   `python -m unittest tests.test_control_sections tests.test_embedded_runtime
   tests.test_studio_hub_features tests.test_wall_lock -v` ran 101 tests, OK
   with 6 skipped, exit 0.
 - `git diff --check`: clean.
 
-### Later batch-e-green commit 0f8aca5 ported locally (Dec 26)
+### Later batch-e-green commit 0f8aca5 ported and pushed (Dec 26)
 
 This ports the later `batch-e-green` commit `0f8aca5` ("Add round-eleven
 priority-five local field tools", parent `f5d36ce`, 19 files, +7,942/-23)
@@ -335,7 +347,7 @@ It adds ten local field tools and their CLI commands: `ice-load`, `laundry`,
 `offgrid/field_sources.py`, `offgrid/field_telepathy.py`, and tests
 (`tests/test_field_round11_priority5.py`, `tests/test_field_telepathy.py`).
 
-- State: **COMMITTED LOCALLY — NOT PUSHED, NOT MERGED.**
+- State: **PUSHED TO `origin/main` IN `8dba62f`.**
 - Focused tests on the ported tree:
   `python -m unittest tests.test_field_round11_priority5
   tests.test_field_telepathy tests.test_command_cli
@@ -347,9 +359,9 @@ It adds ten local field tools and their CLI commands: `ice-load`, `laundry`,
   8 shards) exited 127 after about 21 minutes with no shard output. No full
   suite pass is claimed.
 - `git diff --check`: clean.
-- `origin/main` (`9362642`) is merged into `integrate/repair-main` at
-  `1353f68`; the branch has no commits behind `origin/main` and is not
-  pushed.
+- `origin/main` (`9362642`) was merged into `integrate/repair-main` at
+  `1353f68`; the branch is synced with `origin/main` at `8dba62f` after the
+  repair push.
 
 ### Origin main merged locally (Dec 26) — on repair branch
 
@@ -365,7 +377,7 @@ added back the repair branch test
 `test_wall_pin_not_exposed_when_guard_timestamp_contains_pin_digits`. No
 other file conflicted.
 
-- State: **COMMITTED LOCALLY — NOT PUSHED.**
+- State: **PUSHED TO `origin/main` IN `8dba62f`.**
 - Focused tests after the merge:
   `python -m unittest tests.test_control_sections
   tests.test_integration_repair -q` ran 42 tests, OK with 3 skipped, exit 0.
@@ -375,8 +387,33 @@ other file conflicted.
   attempt exited 127 without shard output (see the 0f8aca5 section), and no
   full-suite pass is claimed for this merge.
 - `git diff --check`: clean.
-- `origin/main` (`9362642`) is now an ancestor of `integrate/repair-main`,
-  so a fast-forward push to `main` is possible after review.
+- `origin/main` (`9362642`) is an ancestor of `integrate/repair-main`; the
+  fast-forward push was done (see "Repair pushed to main (Dec 26)").
+
+### Repair pushed to main (Dec 26)
+
+The user approved the push. `git push origin HEAD:main` (no force) moved
+`origin/main` from `9362642` to `8dba62f` (fast-forward, exit 0).
+
+GitHub printed a bypass notice for `refs/heads/main`:
+
+- `28 of 28 required status checks are expected.`
+- The protected ref cannot be updated directly.
+- The branch must not contain merge commits; one violation: `1353f68`.
+- Changes must be made through a pull request.
+
+The push was accepted. The merge commit `1353f68` stays on `main`; removing it
+needs a force-push history rewrite, which this log forbids. A normal forward
+commit cannot remove a merge commit.
+
+Tests workflow run `51981271975` on `8dba62f` ended success on attempt 3.
+Attempt 1: all six full Python suites (Linux and Windows, Python 3.9, 3.10,
+and 3.12) passed; two macOS jobs (`Wheel install on macos-latest`,
+`Desktop shortcut on macOS`) were cancelled before any step while queued for
+a runner. Attempt 2: `Wheel install on macos-latest` passed at 17:46:49Z;
+`Desktop shortcut on macOS` was cancelled again after 15 minutes queued.
+Attempt 3: `Desktop shortcut on macOS` passed at 17:53:13Z and the run
+completed success at 17:53:25Z with all workflow jobs passing.
 
 ### Order and current state (Dec 22 checkpoint — historical)
 
@@ -570,8 +607,8 @@ For each incoming bundle X (B, D, E):
    - Branch: `git merge --squash <ref>`. B: PR #29 is merged at `8054589`;
      its branch `origin/freebuff/328480353111c5d4dd7eccfe` is gone from
      `origin`. D: `origin/freebuff/offgrid-feature-follow-ups-batch-e-green`
-     (origin head moved to `4506cb4`; `0f8aca5` is ported locally as
-     `0338a58`, and `4506cb4` is not ported). E:
+     (origin head moved to `4506cb4`; `0f8aca5` is ported as `0338a58`
+     and pushed in `8dba62f`, and `4506cb4` is not ported). E:
      `origin/freebuff/offgrid-product-follow-ups-implementation`
      (`d64f586`).
    - Git bundle: fetch it into a local ref, then
@@ -677,8 +714,9 @@ approved to merge.
 - Merged ancestors: `freebuff/wall-phone`, and `freebuff/pr29-merge-main`
   (`a02142f`, same commit as the merged PR #29 head; its gone tracking entry
   points at the deleted `origin/freebuff/328480353111c5d4dd7eccfe`).
-- Repair branch and snapshots: `integrate/repair-main` (not pushed; `9cee4b3`
-  before this log update), `backup/repair-main-pre-d` (`4b4f5e3`),
+- Repair branch and snapshots: `integrate/repair-main` (synced with
+  `origin/main` at `8dba62f`; `9cee4b3` before this log update),
+  `backup/repair-main-pre-d` (`4b4f5e3`),
   `backup/repair-main-ff1c39e` (`ff1c39e`), and `backup/repair-main-f29f810`
   (`eabbd98`).
 
@@ -696,9 +734,9 @@ supersedes their state.
 | Threads D/E/C follow-up queue (Dec 21 check) | Not present in this workspace or on `origin` at check time | Queued elsewhere | Unknown until a branch or patch arrives | Review each batch on arrival; never merge a combined big batch. Thread C recurring review sweep is still pending in thread C and was not sent from here. |
 | B CI fix (PR #29, Dec 22) | Merged at `8054589`; branch deleted on `origin` | At Dec 22 checkpoint: blocked; head `dd4c070` red; base `58083d8`. PR #29 merged at `8054589` | Against new main: conflicts in 2 test files; clean with E | Repair main, then port B first; fix failing Windows/macOS/browser checks |
 | C Learning (`offgrid-learning-center-curriculum-depth`, Dec 22) | GitHub-visible; landed on `origin/main` via `59ff7d7` inside `8054589` | Main now `8054589`; C branch at `719f54c` is red (6 failed checks) and unmerged | Deletes 3 main files, drops macOS ruleset check, studio drain, endpoint validation and tests | Forward repair commit on main before B; no force-push; do not re-apply C |
-| D rounds candidate (`batch-e-green`, Dec 22) | GitHub-visible | At Dec 22 checkpoint: head `c356ab9`; signed branch `b65b7a5`; Tests queued; base `58083d8`. Current: origin head `4506cb4` (after `0f8aca5`); signed `b7fccaa`; CI at `0f8aca5` red (6 failures); both `f5d36ce` and `0f8aca5` ported locally on `integrate/repair-main`, not pushed; `4506cb4` not ported | Conflicts in `CHANGELOG.md` vs current main; clean with B; conflicts with E in `CHANGELOG.md`, `cli.py`, `pyproject.toml` | Port after B on repaired main; `test_field_pack` fix overlaps B |
+| D rounds candidate (`batch-e-green`, Dec 22) | GitHub-visible | At Dec 22 checkpoint: head `c356ab9`; signed branch `b65b7a5`; Tests queued; base `58083d8`. Current: origin head `4506cb4` (after `0f8aca5`); signed `b7fccaa`; CI at `0f8aca5` red (6 failures); both `f5d36ce` and `0f8aca5` ported on `integrate/repair-main` and pushed to `origin/main` in `8dba62f`; `4506cb4` not ported | Conflicts in `CHANGELOG.md` vs current main; clean with B; conflicts with E in `CHANGELOG.md`, `cli.py`, `pyproject.toml` | Port after B on repaired main; `test_field_pack` fix overlaps B |
 | E rounds/Wow (PR #30, Dec 22) | GitHub-visible; open and unmerged | At Dec 22 checkpoint: head `f68f19d`; Tests queued; PR says full suite not run; base `58083d8`. Current: head `d64f586`, base `8054589`; 15 commits, 200 files, +45,016/-271; no human review (at `f0b6f2e` CI had 1 failure, `Command Center real-browser check`, and 6 cancelled) | Conflicts in `CHANGELOG.md` vs current main; conflicts with D in `CHANGELOG.md`, `cli.py`, `pyproject.toml` | Port last on top of D; run full suite before merge |
-| PR #31 test stability (`flaky-clock-digit-tests`, Dec 25) | Merged at `9362642`; branch deleted on `origin` | Head `ab055dd`, base `8054589`; 60 success, 2 skipped, 0 failures; no reviews; on `origin/main` and in local repair merge `1353f68`, not pushed | None known | Repair branch merged `origin/main` at `1353f68`; keeps main's tests plus the repair regression test |
+| PR #31 test stability (`flaky-clock-digit-tests`, Dec 25) | Merged at `9362642`; branch deleted on `origin` | Head `ab055dd`, base `8054589`; 60 success, 2 skipped, 0 failures; no reviews; on `origin/main` (`9362642`) and in repair merge `1353f68`; pushed in `8dba62f` | None known | Repair branch merged `origin/main` at `1353f68` and was pushed in `8dba62f`; keeps main's tests plus the repair regression test |
 
 ## Visibility and push path (Dec 22 checkpoint — historical)
 
@@ -725,8 +763,8 @@ supersedes their state.
   and CI are green. No force-push. The blocked homestead branch still needs
   its three port batches. Dec 22 check: PR #29 (B) and PR #30 (E) are open;
   C is on main at `59ff7d7`; D's candidate branch is listed above. Current
-  2026-12-26 check: PR #30 is open; PR #31 merged at `9362642`; PR #29 merged
-  at `8054589`; `719f54c` (C) and `0f8aca5` (D) are unmerged on GitHub; both
-  `f5d36ce` and `0f8aca5` are ported locally on `integrate/repair-main`, and
-  PR #31 is ported locally there too. D branch head is now `4506cb4`, not
-  ported.
+  2026-12-26 check after the repair push: `origin/main` was `8dba62f`
+  (repair branch pushed, with `f5d36ce`, the `0f8aca5` port, and PR #31); a
+  docs-only log commit follows; PR #30 and PR #32 are open; PR #31 merged at
+  `9362642`; PR #29 merged at `8054589`; `719f54c` (C) and `0f8aca5` (D) are
+  unmerged on GitHub; D branch head is now `4506cb4`, not ported.
