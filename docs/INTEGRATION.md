@@ -31,8 +31,8 @@ section is current.
   4 files, +105/-10. Its branch `freebuff/flaky-clock-digit-tests` is deleted
   on `origin`. CI at `ab055dd` had 60 success, 2 skipped, and 0 failures; it
   had no reviews. It is ported locally on `integrate/repair-main` (not
-  pushed); the repair branch is still based on `8054589` and is 4 commits
-  behind `origin/main`.
+  pushed); `origin/main` (`9362642`) is merged into the local repair branch
+  at `1353f68`.
 - D branch `origin/freebuff/offgrid-feature-follow-ups-batch-e-green` moved
   from `0f8aca5` to `4506cb4` ("Add round-three community field tools",
   15 files, +9,510/-3) after this port was prepared. CI at `0f8aca5` is red:
@@ -176,7 +176,8 @@ a bundle while a required check fails.
 
 After this checkpoint, `origin/main` moved to `8054589` (PR #29 merged; it
 also contains C's Learning Center content from `59ff7d7`). Local branch
-`integrate/repair-main` is based on `8054589`. It keeps C's Learning Center
+`integrate/repair-main` started from `8054589` and now also contains
+`origin/main` `9362642` via merge `1353f68`. It keeps C's Learning Center
 content and the B/PR #29 fixes and tests, and restores the main files, fixes,
 tests, and this log from `58083d8` that `b2d3f6b` removed or reverted.
 
@@ -291,8 +292,9 @@ This ports PR #31 (`ab055dd`, base `8054589`, 3 commits) onto local
 `tests/test_control_sections.py`, `tests/test_embedded_runtime.py`,
 `tests/test_studio_hub_features.py`, and `tests/test_wall_lock.py`.
 GitHub merged PR #31 into `origin/main` at `9362642` while this port was
-prepared. Local `integrate/repair-main` stays based on `8054589` and is 4
-commits behind `9362642` (the 3 PR #31 commits and the merge).
+prepared. Local `integrate/repair-main` later merged `origin/main` at
+`1353f68`, so the branch now contains the PR #31 commits and the merge; the
+local port commit `71cb7f3` stays as history.
 
 The port stops depending on the live clock and random digits:
 
@@ -345,8 +347,31 @@ It adds ten local field tools and their CLI commands: `ice-load`, `laundry`,
   8 shards) exited 127 after about 21 minutes with no shard output. No full
   suite pass is claimed.
 - `git diff --check`: clean.
-- `integrate/repair-main` is still based on `8054589` and is 4 commits behind
-  `origin/main` (`9362642`).
+- `origin/main` (`9362642`) is merged into `integrate/repair-main` at
+  `1353f68`; the branch has no commits behind `origin/main` and is not
+  pushed.
+
+### Origin main merged locally (Dec 26) — on repair branch
+
+`origin/main` was at `9362642` (PR #31 merged). Local `integrate/repair-main`
+was 4 commits behind and had a merge conflict in
+`tests/test_control_sections.py`, because both sides changed the wall PIN
+overview test. Merge commit `1353f68` (parents `afab985` and `9362642`) merges
+`origin/main` into the local branch.
+
+Conflict resolution: took `origin/main`'s PR #31 version of
+`tests/test_control_sections.py` (parsed string checks and fixed clock) and
+added back the repair branch test
+`test_wall_pin_not_exposed_when_guard_timestamp_contains_pin_digits`. No
+other file conflicted.
+
+- State: **COMMITTED LOCALLY — NOT PUSHED.**
+- Focused tests after the merge:
+  `python -m unittest tests.test_control_sections
+  tests.test_integration_repair -q` ran 42 tests, OK with 3 skipped, exit 0.
+- `git diff --check`: clean.
+- `origin/main` (`9362642`) is now an ancestor of `integrate/repair-main`,
+  so a fast-forward push to `main` is possible after review.
 
 ### Order and current state (Dec 22 checkpoint — historical)
 
@@ -668,7 +693,7 @@ supersedes their state.
 | C Learning (`offgrid-learning-center-curriculum-depth`, Dec 22) | GitHub-visible; landed on `origin/main` via `59ff7d7` inside `8054589` | Main now `8054589`; C branch at `719f54c` is red (6 failed checks) and unmerged | Deletes 3 main files, drops macOS ruleset check, studio drain, endpoint validation and tests | Forward repair commit on main before B; no force-push; do not re-apply C |
 | D rounds candidate (`batch-e-green`, Dec 22) | GitHub-visible | At Dec 22 checkpoint: head `c356ab9`; signed branch `b65b7a5`; Tests queued; base `58083d8`. Current: origin head `4506cb4` (after `0f8aca5`); signed `b7fccaa`; CI at `0f8aca5` red (6 failures); both `f5d36ce` and `0f8aca5` ported locally on `integrate/repair-main`, not pushed; `4506cb4` not ported | Conflicts in `CHANGELOG.md` vs current main; clean with B; conflicts with E in `CHANGELOG.md`, `cli.py`, `pyproject.toml` | Port after B on repaired main; `test_field_pack` fix overlaps B |
 | E rounds/Wow (PR #30, Dec 22) | GitHub-visible; open and unmerged | At Dec 22 checkpoint: head `f68f19d`; Tests queued; PR says full suite not run; base `58083d8`. Current: head `d64f586`, base `8054589`; 15 commits, 200 files, +45,016/-271; no human review (at `f0b6f2e` CI had 1 failure, `Command Center real-browser check`, and 6 cancelled) | Conflicts in `CHANGELOG.md` vs current main; conflicts with D in `CHANGELOG.md`, `cli.py`, `pyproject.toml` | Port last on top of D; run full suite before merge |
-| PR #31 test stability (`flaky-clock-digit-tests`, Dec 25) | Merged at `9362642`; branch deleted on `origin` | Head `ab055dd`, base `8054589`; 60 success, 2 skipped, 0 failures; no reviews; ported locally on `integrate/repair-main`, not pushed | None known | Repair branch still based on `8054589`; local port keeps the repair regression test; PR #31 is already on main |
+| PR #31 test stability (`flaky-clock-digit-tests`, Dec 25) | Merged at `9362642`; branch deleted on `origin` | Head `ab055dd`, base `8054589`; 60 success, 2 skipped, 0 failures; no reviews; on `origin/main` and in local repair merge `1353f68`, not pushed | None known | Repair branch merged `origin/main` at `1353f68`; keeps main's tests plus the repair regression test |
 
 ## Visibility and push path (Dec 22 checkpoint — historical)
 
