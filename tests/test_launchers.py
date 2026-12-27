@@ -2653,13 +2653,18 @@ printf '{"percentage": %s, "status": "DISCHARGING", "plugged": "UNPLUGGED", "tem
             # The watchdog sleeps must not inherit the step output pipes, or a
             # leftover sleep keeps the CI step open after the script exits.
             self.assertIn('sleep "$HARD_TIMEOUT" </dev/null >/dev/null 2>&1', script)
-            self.assertIn("sleep 5 </dev/null >/dev/null 2>&1", script)
+            self.assertIn("sleep 15 </dev/null >/dev/null 2>&1", script)
             # The watchdog must stop its own sleep child when cleanup sends TERM.
             self.assertIn("SLEEP_PID=", script)
             self.assertIn("SLEEP_PID=$!", script)
             self.assertIn('kill "$SLEEP_PID"', script)
             self.assertIn('wait "$SLEEP_PID" || exit 0', script)
             self.assertIn("trap 'if [ -n \"${SLEEP_PID:-}\" ]", script)
+            # The wait loop measures real elapsed seconds, not loop attempts.
+            self.assertIn("START_TIME=$(date +%s)", script)
+            self.assertIn("now=$(date +%s)", script)
+            self.assertIn("attempt=$((now - START_TIME))", script)
+            self.assertIn("next_notice=$((attempt + 30))", script)
             # Each heartbeat includes the current launcher stage when there is one.
             self.assertIn("grep -E 'OffGrid|Python is ready'", script)
             self.assertIn("Still waiting for the setup page (${attempt}s elapsed): $stage", script)
@@ -2749,12 +2754,20 @@ printf '{"percentage": %s, "status": "DISCHARGING", "plugged": "UNPLUGGED", "tem
         self.assertIn("name: macos-python-runtime", runtime_job)
         self.assertIn("runtime-archives/darwin-x64.tar.gz", runtime_job)
         self.assertIn("--connect-timeout 20 --max-time 600", runtime_job)
+        # The curl limit matches the download step, and the job fits both steps.
+        self.assertIn("timeout-minutes: 10", runtime_job)
+        self.assertIn("timeout-minutes: 15", runtime_job)
+        self.assertIn("timeout-minutes: 30", runtime_job)
         smoke_job = "\n".join(blocks["portable_easy_bootstrap"])
         self.assertIn("Download the verified macOS runtime archive", smoke_job)
         self.assertIn("if: runner.os == 'macOS'", smoke_job)
         self.assertIn("name: macos-python-runtime", smoke_job)
-        self.assertIn("OFFGRID_SMOKE_RUNTIME_ARCHIVE", smoke_job)
-        self.assertIn("macos-python-runtime/darwin-x64.tar.gz", smoke_job)
+        self.assertIn("OFFGRID_SMOKE_RUNTIME_ARCHIVE: \"${{ runner.os == 'macOS' &&", smoke_job)
+        self.assertIn(
+            "format('{0}/macos-python-runtime/darwin-x64.tar.gz', runner.temp) || ''",
+            smoke_job,
+        )
+        self.assertNotIn("OFFGRID_SMOKE_RUNTIME_ARCHIVE: ${{ runner.temp }}", smoke_job)
         self.assertIn("if: failure() || cancelled()", smoke_job)
 
     def test_weekly_macos_workflow_covers_arm64_and_full_suite(self):

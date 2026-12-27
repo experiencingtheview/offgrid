@@ -385,6 +385,29 @@ def add_common(
     )
 
 
+_DOUBLE_DASH_SENTINEL = "\x00offgrid-positional-double-dash\x00"
+
+
+def _argparse_accepts_mixed_positionals() -> bool:
+    """Return True when this Python's argparse keeps open positionals open."""
+    probe = argparse.ArgumentParser(add_help=False)
+    subparsers = probe.add_subparsers(dest="command")
+    command = subparsers.add_parser("probe", add_help=False)
+    command.add_argument("--flag", action="store_true")
+    command.add_argument("action", choices=["record"])
+    command.add_argument("args", nargs="*")
+    try:
+        parsed, extras = probe.parse_known_args(
+            ["probe", "record", "--flag", "value"]
+        )
+    except (Exception, SystemExit):
+        return False
+    return parsed.args == ["value"] and not extras
+
+
+_STOCK_ARGPARSE_ACCEPTS_MIXED = _argparse_accepts_mixed_positionals()
+
+
 def _subparser_for(parser: argparse.ArgumentParser, command: Any) -> Optional[argparse.ArgumentParser]:
     for action in parser._actions:
         if isinstance(action.choices, dict) and command in action.choices:
@@ -400,26 +423,75 @@ def _open_positional_dest(parser: argparse.ArgumentParser, command: Any) -> Opti
     return None
 
 
-class _OffGridArgumentParser(argparse.ArgumentParser):
-    """Accept mixed positionals and options on Python 3.9 to 3.11.
+def _restore_double_dash(value: Any) -> Any:
+    if isinstance(value, str) and value == _DOUBLE_DASH_SENTINEL:
+        return "--"
+    if isinstance(value, list) and any(
+        isinstance(item, str) and item == _DOUBLE_DASH_SENTINEL for item in value
+    ):
+        return [
+            "--" if isinstance(item, str) and item == _DOUBLE_DASH_SENTINEL else item
+            for item in value
+        ]
+    return value
 
-    Python 3.9 and 3.10 argparse closes an open-ended positional when an
-    option follows it (``shutoff-map record --system water Basement``) and
-    reports the trailing words as unrecognized.  Python 3.12 and later keep
-    that positional open, so those versions use the stock parser unchanged.
+
+class _OffGridArgumentParser(argparse.ArgumentParser):
+    """Accept mixed positionals and options on older argparse releases.
+
+    Some argparse releases close an open-ended positional when an option
+    follows it (``shutoff-map record --system water Basement``) and report
+    trailing words as unrecognized.  Newer releases keep that positional
+    open; detect that at import and use the stock parser unchanged when it
+    already handles mixed positionals.
     """
 
     def parse_args(
         self, args: Optional[List[str]] = None, namespace: Optional[argparse.Namespace] = None
     ) -> argparse.Namespace:
-        if sys.version_info >= (3, 12):
+        if _STOCK_ARGPARSE_ACCEPTS_MIXED:
             return super().parse_args(args, namespace)
-        parsed, extras = self.parse_known_args(args, namespace)
+        raw_args = list(sys.argv[1:] if args is None else args)
+        has_separator = "--" in raw_args
+        tail: List[str] = []
+        args_to_parse = raw_args
+        if has_separator:
+            separator = raw_args.index("--")
+            tail = raw_args[separator + 1 :]
+            # Older argparse treats every "--" after the first separator as
+            # another separator.  Protect literal "--" positional values so
+            # only the first one ends option parsing.
+            args_to_parse = raw_args[: separator + 1] + [
+                _DOUBLE_DASH_SENTINEL if token == "--" else token for token in tail
+            ]
+        parsed, extras = self.parse_known_args(args_to_parse, namespace)
+        for name, value in list(vars(parsed).items()):
+            restored = _restore_double_dash(value)
+            if restored is not value:
+                setattr(parsed, name, restored)
+        extras = [_restore_double_dash(token) for token in extras]
+        if has_separator and "--" in extras:
+            # An explicit separator that argparse could not consume before an
+            # option closed the positional stays in the extras list.
+            extras.remove("--")
         if not extras:
             return parsed
-        dest = None
-        if all(not token.startswith("-") or token == "-" for token in extras):
-            dest = _open_positional_dest(self, getattr(parsed, "command", None))
+        if has_separator:
+            # Tokens after the explicit "--" may start with "-" and are valid
+            # positional data.  Unknown options before the separator are not.
+            allowed = True
+            remaining_tail = list(tail)
+            for token in extras:
+                if token.startswith("-") and token != "-":
+                    if token not in remaining_tail:
+                        allowed = False
+                        break
+                    remaining_tail.remove(token)
+        else:
+            allowed = all(not token.startswith("-") or token == "-" for token in extras)
+        if not allowed:
+            self.error("unrecognized arguments: %s" % " ".join(extras))
+        dest = _open_positional_dest(self, getattr(parsed, "command", None))
         if dest is None:
             self.error("unrecognized arguments: %s" % " ".join(extras))
         setattr(parsed, dest, list(getattr(parsed, dest, None) or []) + extras)

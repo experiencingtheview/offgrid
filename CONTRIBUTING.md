@@ -33,7 +33,8 @@ tests use a scripted OpenAI-compatible server on localhost.
   access.
 - Every local HTTP server written in Python (app, scripts and tests) uses
   `OffGridHTTPServer` (`offgrid/http_servers.py`). Do not import or subclass
-  the raw `http.server` server classes or `wsgiref.simple_server.WSGIServer`:
+  the raw `http.server` server classes, `wsgiref.simple_server.WSGIServer`, or
+  `wsgiref.simple_server.make_server`, and do not look them up with `getattr`:
   they call `socket.getfqdn` on bind and can stall on macOS 15+.
 - User-facing changes update `README.md` and, when notable, `CHANGELOG.md`.
 - Error messages say what failed and what to do next; do not silently skip a

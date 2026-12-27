@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from datetime import datetime
 from pathlib import Path
+from unittest.mock import patch
 
 from offgrid import cli, family_plan, pantry_rotation, wood_heat
 
@@ -82,6 +83,65 @@ class Round16CliMixedArgumentTests(unittest.TestCase):
             sweep = json.loads(out)["sweep"]
             self.assertEqual(sweep["last_swept_on"], "2026-12-20")
             self.assertEqual(sweep["swept_by"], "Ridge Chimney Co")
+
+    def test_double_dash_keeps_dash_leading_and_literal_positionals(self):
+        parser = cli.build_parser()
+        parsed = parser.parse_args(
+            ["shutoff-map", "record", "--system", "water", "--", "-Basement"]
+        )
+        self.assertEqual(parsed.action, "record")
+        self.assertEqual(parsed.system, "water")
+        self.assertEqual(parsed.args, ["-Basement"])
+
+        parsed = parser.parse_args(
+            ["shutoff-map", "record", "--system", "water", "--", "--", "-x"]
+        )
+        self.assertEqual(parsed.args, ["--", "-x"])
+
+        parsed = parser.parse_args(["shutoff-map", "record", "--", "--"])
+        self.assertEqual(parsed.action, "record")
+        self.assertEqual(parsed.args, ["--"])
+
+        parsed = parser.parse_args(["shutoff-map", "record", "--json", "--"])
+        self.assertTrue(parsed.json)
+        self.assertEqual(parsed.args, [])
+
+        parsed = parser.parse_args(["run", "--json", "--", "-x"])
+        self.assertEqual(parsed.task, ["-x"])
+        self.assertTrue(parsed.json)
+
+    def test_double_dash_still_rejects_unrecognized_or_missing_option_values(self):
+        parser = cli.build_parser()
+        for argv in (
+            ["shutoff-map", "record", "--bogus", "--", "Basement"],
+            ["shutoff-map", "record", "--notes", "--", "Basement"],
+        ):
+            with self.subTest(argv=argv), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as caught:
+                    parser.parse_args(argv)
+            self.assertEqual(caught.exception.code, 2)
+
+    def test_compat_parser_path_keeps_double_dash_values(self):
+        parser = cli.build_parser()
+        with patch.object(cli, "_STOCK_ARGPARSE_ACCEPTS_MIXED", False):
+            parsed = parser.parse_args(
+                ["shutoff-map", "record", "--system", "water", "--", "--", "-x"]
+            )
+            self.assertEqual(parsed.system, "water")
+            self.assertEqual(parsed.args, ["--", "-x"])
+
+            parsed = parser.parse_args(["shutoff-map", "record", "--json", "--"])
+            self.assertTrue(parsed.json)
+            self.assertEqual(parsed.args, [])
+
+            parsed = parser.parse_args(["run", "--json", "--", "-x"])
+            self.assertEqual(parsed.task, ["-x"])
+
+            with contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    parser.parse_args(
+                        ["shutoff-map", "record", "--bogus", "--", "Basement"]
+                    )
 
 
 class FamilyPlanMalformedMemberTests(unittest.TestCase):

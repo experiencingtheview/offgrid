@@ -62,7 +62,7 @@ fail() {
 # /usr/bin or /usr/local/bin: the GitHub macOS runner keeps Python there.
 # bootstrap.sh only needs curl and tar; the launcher needs dirname, uname and
 # the basic /bin commands.
-for tool in curl tar uname dirname basename grep tail sed gzip find head true mktemp sort stat readlink wc tr; do
+for tool in curl tar uname dirname basename grep tail sed gzip find head true mktemp sort stat readlink wc tr date; do
     if [ -x "/usr/bin/$tool" ]; then
         /bin/ln -sf "/usr/bin/$tool" "$BIN/$tool"
     fi
@@ -152,7 +152,9 @@ PID=$!
         tail -n 120 "$STDERR" >&2 || true
     fi
     kill -TERM "$MAIN_PID" 2>/dev/null || true
-    sleep 5 </dev/null >/dev/null 2>&1 &
+    # The main cleanup may wait up to 10 seconds for the setup server. Give it
+    # a safe margin above that before the forced kill.
+    sleep 15 </dev/null >/dev/null 2>&1 &
     SLEEP_PID=$!
     wait "$SLEEP_PID" || true
     kill -KILL "$MAIN_PID" 2>/dev/null || true
@@ -162,8 +164,15 @@ WATCHDOG_PID=$!
 # The setup URL is printed after the private runtime is ready. Read it from
 # stdout rather than assuming the friendly port was free.
 SETUP_URL=""
+START_TIME=$(date +%s)
 attempt=0
-while [ "$attempt" -lt "$SETUP_TIMEOUT" ]; do
+next_notice=30
+while :; do
+    now=$(date +%s)
+    attempt=$((now - START_TIME))
+    if [ "$attempt" -ge "$SETUP_TIMEOUT" ]; then
+        break
+    fi
     if ! kill -0 "$PID" 2>/dev/null; then
         wait "$PID" 2>/dev/null || STATUS=$?
         fail "OffGrid.command exited before the setup page opened (status $STATUS)"
@@ -174,8 +183,10 @@ while [ "$attempt" -lt "$SETUP_TIMEOUT" ]; do
     if [ -n "$SETUP_URL" ] && curl -fsS --max-time 3 "$SETUP_URL" 2>/dev/null | grep -q "OffGrid setup"; then
         break
     fi
-    attempt=$((attempt + 1))
-    if [ $((attempt % 30)) -eq 0 ]; then
+    now=$(date +%s)
+    attempt=$((now - START_TIME))
+    if [ "$attempt" -ge "$next_notice" ]; then
+        next_notice=$((attempt + 30))
         stage=""
         if [ -s "$STDOUT" ]; then
             stage=$(grep -E 'OffGrid|Python is ready' "$STDOUT" 2>/dev/null | tail -n 1 | sed 's/^[[:space:]]*//')

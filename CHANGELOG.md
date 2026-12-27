@@ -139,8 +139,9 @@ All notable changes to OffGrid are recorded here.
   test and the full Python suite. The macOS and Linux first-run launcher prints
   the current runtime step during long waits and reads each file's mode and
   size with one `stat` call. A test guard now rejects raw Python local HTTP
-  server classes in the app, scripts and tests so binding never waits on
-  reverse DNS lookups. See [docs/CI.md](docs/CI.md).
+  server classes, `wsgiref` factories and constant-string `getattr` lookups in
+  the app, scripts and tests so binding never waits on reverse DNS lookups.
+  See [docs/CI.md](docs/CI.md).
 - Every third-party GitHub Actions use in `.github/workflows/` is pinned to a full commit SHA, a test enforces the pins, and the build tool pin moves to `setuptools` 84.1.0 to clear two Dependabot alerts. See [docs/CI.md](docs/CI.md).
 - The full test suite runs in balanced parallel shards on Ubuntu and Windows,
   and Windows CI now runs Python 3.9, 3.10 and 3.12.
@@ -559,6 +560,9 @@ All notable changes to OffGrid are recorded here.
 
 ### Fixed
 
+- On Python versions whose argparse closes an open positional after an option,
+  mixed CLI positionals still work, and `--` keeps dash-leading and literal
+  `--` values as positional data.
 - The post-deploy site health probe now reads the artifact size from a header-only GET when the edge omits `Content-Length` on the HEAD response, so a healthy deployment is not reported as an incomplete validator. A failed fallback GET is reported as an artifact alert.
 - Field-pack installs now use OS file locks instead of a timestamped lock file, so a crashed install cannot leave a stale lock or race a new install.
 - The Studio recall and guides browser tests wait for the deferred Studio
