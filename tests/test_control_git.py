@@ -10,13 +10,17 @@ from pathlib import Path
 
 from offgrid.control_git import GitViewError, build_git_view
 
+# Shared Windows runners can take more than 10 seconds to start a local git
+# command while four test shards run at once. Keep a bounded but tolerant limit.
+GIT_TIMEOUT_SECONDS = 60
+
 
 def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(
         ["git", "-C", str(root), *args],
         capture_output=True,
         text=True,
-        timeout=10,
+        timeout=GIT_TIMEOUT_SECONDS,
         check=True,
     )
 
