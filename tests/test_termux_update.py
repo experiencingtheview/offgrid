@@ -46,8 +46,13 @@ UPDATE = _load_helper()
 
 def _fake_studio_source(health_mode: str) -> str:
     return f"""#!/usr/bin/env python3
-import http.server
 import sys
+
+sys.path.insert(0, {str(REPO_ROOT)!r})
+
+from http.server import BaseHTTPRequestHandler
+
+from offgrid.http_servers import OffGridHTTPServer
 
 MODE = {health_mode!r}
 args = sys.argv[1:]
@@ -57,7 +62,7 @@ else:
     port = 8099
 
 
-class Handler(http.server.BaseHTTPRequestHandler):
+class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/health":
             if MODE == "ok":
@@ -76,7 +81,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
 
 
-class Server(http.server.HTTPServer):
+class Server(OffGridHTTPServer):
     allow_reuse_address = True
 
 

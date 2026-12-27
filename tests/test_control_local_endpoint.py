@@ -10,12 +10,13 @@ import socket
 import threading
 import time
 import unittest
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from unittest import mock
 
 from offgrid.command_backup import create_backup, restore_backup
 from offgrid.control_local_model import clear_local_endpoint_status_cache
+from offgrid.http_servers import OffGridHTTPServer
 from offgrid.local_endpoint import (
     LocalEndpointError,
     LoopbackEndpointProvider,
@@ -254,7 +255,7 @@ class LoopbackServerTests(unittest.TestCase):
         self.get_records = get_records
         self.disconnect_seen = threading.Event()
         self.stream_started = threading.Event()
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = OffGridHTTPServer(("127.0.0.1", 0), Handler)
         self.server.daemon_threads = True
         self.server.disconnect_seen = self.disconnect_seen
         self.server.stream_started = self.stream_started
@@ -351,7 +352,7 @@ class LoopbackServerTests(unittest.TestCase):
                 self.send_response(200)
                 self.end_headers()
 
-        target_server = ThreadingHTTPServer(("127.0.0.1", 0), RedirectHandler)
+        target_server = OffGridHTTPServer(("127.0.0.1", 0), RedirectHandler)
         target_server.daemon_threads = True
         target_thread = threading.Thread(target=target_server.serve_forever, daemon=True)
         target_thread.start()

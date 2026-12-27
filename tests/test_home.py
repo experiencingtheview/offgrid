@@ -9,13 +9,14 @@ import stat
 import tempfile
 import threading
 import unittest
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from unittest import mock
 
 from offgrid.config import Config
 from offgrid.devices import DeviceManager
 from offgrid.home import HomeSetup, HomeSetupError
+from offgrid.http_servers import OffGridHTTPServer
 
 
 def _config(root: Path) -> Config:
@@ -210,7 +211,7 @@ class _FakeHome:
                     self._json(200, {"result": "ok"})
                     return
                 self._json(404, {"message": "not found"})
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = OffGridHTTPServer(("127.0.0.1", 0), Handler)
         self.server.fake = self
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()

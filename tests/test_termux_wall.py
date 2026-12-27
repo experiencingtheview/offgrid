@@ -1,6 +1,5 @@
 """Wall-phone helpers: opening the page, restarting the hub and checking it."""
 
-import http.server
 import os
 import shutil
 import subprocess
@@ -8,7 +7,10 @@ import tempfile
 import threading
 import time
 import unittest
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
+
+from offgrid.http_servers import OffGridHTTPServer
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -182,7 +184,7 @@ class WallPhoneTests(unittest.TestCase):
             self.assertIn(expected, result.stdout)
 
     def test_boot_open_waits_for_health_and_opens_the_page(self):
-        class Handler(http.server.BaseHTTPRequestHandler):
+        class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
                 body = b"ok"
                 self.send_response(200)
@@ -193,7 +195,7 @@ class WallPhoneTests(unittest.TestCase):
             def log_message(self, *args):
                 pass
 
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server = OffGridHTTPServer(("127.0.0.1", 0), Handler)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         self.addCleanup(server.server_close)

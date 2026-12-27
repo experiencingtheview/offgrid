@@ -12,7 +12,7 @@ import sys
 import tempfile
 import threading
 import unittest
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any, Dict, Optional
 from unittest import mock
@@ -22,6 +22,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from offgrid import _ed25519, release  # noqa: E402
+from offgrid.http_servers import OffGridHTTPServer  # noqa: E402
 from scripts import site_provenance, stage_site_release  # noqa: E402
 from tests import public_site_archive  # noqa: E402
 from scripts.check_site_deployment import (  # noqa: E402
@@ -467,7 +468,7 @@ class ProductionCheckTests(unittest.TestCase):
         _Handler.head_status = 0
         _Handler.stable_head_status = 0
         _Handler.requests = []
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        self.server = OffGridHTTPServer(("127.0.0.1", 0), _Handler)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
         self.base = f"http://127.0.0.1:{self.server.server_address[1]}"

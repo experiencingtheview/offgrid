@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from offgrid import launch, runtime_identity
+from offgrid.http_servers import OffGridHTTPServer
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 POWERSHELL = shutil.which("pwsh") or shutil.which("powershell")
@@ -468,7 +469,7 @@ class ShellLauncherTests(unittest.TestCase):
                 def log_message(self, *args):
                     pass
 
-            dummy = http.server.HTTPServer(("127.0.0.1", 0), StudioProbe)
+            dummy = OffGridHTTPServer(("127.0.0.1", 0), StudioProbe)
             thread = threading.Thread(target=dummy.serve_forever, daemon=True)
             thread.start()
             try:
@@ -603,7 +604,9 @@ class ShellLauncherTests(unittest.TestCase):
             hub.chmod(0o755)
             (scripts / "health_server.py").write_text(
                 "import sys\n"
-                "from http.server import BaseHTTPRequestHandler, HTTPServer\n"
+                f"sys.path.insert(0, {str(REPO_ROOT)!r})\n"
+                "from http.server import BaseHTTPRequestHandler\n"
+                "from offgrid.http_servers import OffGridHTTPServer\n"
                 "\n"
                 "class Handler(BaseHTTPRequestHandler):\n"
                 "    def do_GET(self):\n"
@@ -614,7 +617,7 @@ class ShellLauncherTests(unittest.TestCase):
                 "    def log_message(self, *args):\n"
                 "        pass\n"
                 "\n"
-                "HTTPServer(('127.0.0.1', int(sys.argv[1])), Handler).serve_forever()\n",
+                "OffGridHTTPServer(('127.0.0.1', int(sys.argv[1])), Handler).serve_forever()\n",
                 encoding="utf-8",
             )
             home = root / "home"
@@ -3070,10 +3073,10 @@ class TermuxHubFleetModelTests(unittest.TestCase):
                 def log_message(self, *args):
                     pass
 
-            peer = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Peer)
+            peer = OffGridHTTPServer(("127.0.0.1", 0), Peer)
             peer_thread = threading.Thread(target=peer.serve_forever, daemon=True)
             peer_thread.start()
-            studio = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Slots)
+            studio = OffGridHTTPServer(("127.0.0.1", 0), Slots)
             studio_thread = threading.Thread(target=studio.serve_forever, daemon=True)
             studio_thread.start()
             env["OFFGRID_HUB_PORT"] = str(studio.server_address[1])

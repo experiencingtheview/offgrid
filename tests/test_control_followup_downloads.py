@@ -8,13 +8,14 @@ import tempfile
 import threading
 import time
 import unittest
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from unittest import mock
 
 from offgrid import embedded_runtime
 from offgrid.downloads import download
 from offgrid.embedded_runtime import EmbeddedRuntime, EmbeddedRuntimeError
+from offgrid.http_servers import OffGridHTTPServer
 
 
 def _sha(data: bytes) -> str:
@@ -39,7 +40,7 @@ class _RangeIgnoringHandler(BaseHTTPRequestHandler):
         self.wfile.flush()
 
 
-class _Server(ThreadingHTTPServer):
+class _Server(OffGridHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 

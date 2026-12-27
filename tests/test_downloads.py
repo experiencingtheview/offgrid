@@ -9,13 +9,14 @@ import subprocess
 import tarfile
 import threading
 import unittest
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from offgrid import runtime_identity
 from offgrid.downloads import DownloadError, download
+from offgrid.http_servers import OffGridHTTPServer
 
 
 def _sha(data):
@@ -75,7 +76,7 @@ class _RangeHandler(BaseHTTPRequestHandler):
         self.wfile.flush()
 
 
-class _Server(ThreadingHTTPServer):
+class _Server(OffGridHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 

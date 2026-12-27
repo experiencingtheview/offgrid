@@ -13,11 +13,12 @@ import tempfile
 import threading
 import unittest
 from contextlib import contextmanager
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
+from offgrid.http_servers import OffGridHTTPServer
 from scripts import termux_selftest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -70,7 +71,7 @@ class _Handler(BaseHTTPRequestHandler):
 
 @contextmanager
 def local_http(routes):
-    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    server = OffGridHTTPServer(("127.0.0.1", 0), _Handler)
     server.daemon_threads = True
     server.routes = dict(routes)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -475,7 +476,7 @@ class HttpsSchemeTests(SelfTestBase):
             self.skipTest("openssl could not create a temporary certificate")
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(str(cert), str(key))
-        server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        server = OffGridHTTPServer(("127.0.0.1", 0), _Handler)
         server.daemon_threads = True
         server.routes = {"/health": (200, {"status": "ok", "app": "OffGrid Studio"})}
         server.socket = context.wrap_socket(server.socket, server_side=True)

@@ -3,6 +3,7 @@ import http.client
 import io
 import json
 import os
+import re
 import tarfile
 import tempfile
 import threading
@@ -119,6 +120,25 @@ class OffGridHTTPServerTests(unittest.TestCase):
             self.assertEqual(server.server_port, int(port))
         finally:
             server.server_close()
+
+    def test_local_test_servers_use_offgrid_http_server(self):
+        # A raw http.server server class calls socket.getfqdn when it binds,
+        # which can stall macOS 15+ test jobs. Scan the test suite and the
+        # scripts it launches as subprocess servers.
+        raw_server = re.compile(r"\b(?:Threading)?" + "HTTP" + r"Server\b")
+        offenders = []
+        repo = Path(__file__).resolve().parents[1]
+        paths = sorted((repo / "tests").glob("*.py"))
+        paths += sorted((repo / "scripts").glob("*.py"))
+        for path in paths:
+            for number, line in enumerate(
+                path.read_text(encoding="utf-8").splitlines(), 1
+            ):
+                if raw_server.search(line):
+                    offenders.append(
+                        f"{path.relative_to(repo).as_posix()}:{number}: {line.strip()}"
+                    )
+        self.assertEqual(offenders, [])
 
 
 class EasyServerTests(unittest.TestCase):
