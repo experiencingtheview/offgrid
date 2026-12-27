@@ -385,8 +385,49 @@ def add_common(
     )
 
 
+def _subparser_for(parser: argparse.ArgumentParser, command: Any) -> Optional[argparse.ArgumentParser]:
+    for action in parser._actions:
+        if isinstance(action.choices, dict) and command in action.choices:
+            return action.choices[command]
+    return None
+
+
+def _open_positional_dest(parser: argparse.ArgumentParser, command: Any) -> Optional[str]:
+    target = _subparser_for(parser, command) or parser
+    positionals = [action for action in target._actions if not action.option_strings]
+    if positionals and positionals[-1].nargs in ("*", "+"):
+        return positionals[-1].dest
+    return None
+
+
+class _OffGridArgumentParser(argparse.ArgumentParser):
+    """Accept mixed positionals and options on Python 3.9 to 3.11.
+
+    Python 3.9 and 3.10 argparse closes an open-ended positional when an
+    option follows it (``shutoff-map record --system water Basement``) and
+    reports the trailing words as unrecognized.  Python 3.12 and later keep
+    that positional open, so those versions use the stock parser unchanged.
+    """
+
+    def parse_args(
+        self, args: Optional[List[str]] = None, namespace: Optional[argparse.Namespace] = None
+    ) -> argparse.Namespace:
+        if sys.version_info >= (3, 12):
+            return super().parse_args(args, namespace)
+        parsed, extras = self.parse_known_args(args, namespace)
+        if not extras:
+            return parsed
+        dest = None
+        if all(not token.startswith("-") or token == "-" for token in extras):
+            dest = _open_positional_dest(self, getattr(parsed, "command", None))
+        if dest is None:
+            self.error("unrecognized arguments: %s" % " ".join(extras))
+        setattr(parsed, dest, list(getattr(parsed, dest, None) or []) + extras)
+        return parsed
+
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = _OffGridArgumentParser(
         prog="offgrid",
         description=HELP,
         formatter_class=argparse.RawDescriptionHelpFormatter,
