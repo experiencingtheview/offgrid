@@ -1,9 +1,9 @@
+import ast
 import errno
 import http.client
 import io
 import json
 import os
-import re
 import tarfile
 import tempfile
 import threading
@@ -110,6 +110,79 @@ class FakeController:
         return "http://127.0.0.1:8099/"
 
 
+_RAW_HTTP_SERVER_NAMES = frozenset(
+    {"HTTPServer", "ThreadingHTTPServer", "WSGIServer"}
+)
+_RAW_HTTP_SERVER_MODULES = frozenset({"http.server", "wsgiref.simple_server"})
+_HTTP_SERVER_ADAPTER = "offgrid/http_servers.py"
+
+
+def find_raw_http_servers(repo: Path) -> list:
+    """Return sorted ``path:line`` entries for raw HTTP server classes.
+
+    A raw ``http.server`` server (or ``wsgiref``'s ``WSGIServer``) calls
+    ``socket.getfqdn`` when it binds, which can stall macOS 15+ jobs for about
+    35 seconds. Every Python local server must use ``OffGridHTTPServer``. Only
+    ``offgrid/http_servers.py`` may import and subclass
+    ``ThreadingHTTPServer`` to build that adapter.
+    """
+    offenders = set()
+    for tree in ("tests", "scripts", "offgrid"):
+        root = repo / tree
+        if not root.is_dir():
+            continue
+        for path in sorted(root.rglob("*.py")):
+            relative = path.relative_to(repo).as_posix()
+            adapter = relative == _HTTP_SERVER_ADAPTER
+            try:
+                source = path.read_text(encoding="utf-8")
+            except UnicodeDecodeError as error:
+                offenders.add(f"{relative}: could not read: {error}")
+                continue
+            # Most files cannot reference a server class. Parsing only the
+            # files that mention one keeps this guard fast on large trees.
+            if not any(
+                token in source
+                for token in ("HTTPServer", "WSGIServer", "http.server", "wsgiref")
+            ):
+                continue
+            try:
+                module = ast.parse(source, filename=relative)
+            except SyntaxError as error:
+                offenders.add(f"{relative}: could not parse: {error}")
+                continue
+            for node in ast.walk(module):
+                if isinstance(node, ast.ImportFrom):
+                    if node.module not in _RAW_HTTP_SERVER_MODULES:
+                        continue
+                    for alias in node.names:
+                        if alias.name not in _RAW_HTTP_SERVER_NAMES:
+                            continue
+                        if (
+                            adapter
+                            and node.module == "http.server"
+                            and alias.name == "ThreadingHTTPServer"
+                        ):
+                            continue
+                        offenders.add(
+                            f"{relative}:{node.lineno}: imports raw server {alias.name}"
+                        )
+                elif isinstance(node, ast.Attribute):
+                    if node.attr in _RAW_HTTP_SERVER_NAMES:
+                        offenders.add(
+                            f"{relative}:{node.lineno}: uses raw server {node.attr}"
+                        )
+                elif isinstance(node, ast.Name):
+                    if node.id not in _RAW_HTTP_SERVER_NAMES:
+                        continue
+                    if adapter and node.id == "ThreadingHTTPServer":
+                        continue
+                    offenders.add(
+                        f"{relative}:{node.lineno}: uses raw server {node.id}"
+                    )
+    return sorted(offenders)
+
+
 class OffGridHTTPServerTests(unittest.TestCase):
     def test_bind_skips_reverse_dns_lookup(self):
         with patch("socket.getfqdn", side_effect=AssertionError("reverse DNS lookup")):
@@ -121,24 +194,91 @@ class OffGridHTTPServerTests(unittest.TestCase):
         finally:
             server.server_close()
 
-    def test_local_test_servers_use_offgrid_http_server(self):
-        # A raw http.server server class calls socket.getfqdn when it binds,
-        # which can stall macOS 15+ test jobs. Scan the test suite and the
-        # scripts it launches as subprocess servers.
-        raw_server = re.compile(r"\b(?:Threading)?" + "HTTP" + r"Server\b")
-        offenders = []
+    def test_fleet_server_bind_skips_reverse_dns_lookup_and_closes(self):
+        from offgrid.fleet import _FleetHTTPServer
+
+        with patch("socket.getfqdn", side_effect=AssertionError("reverse DNS lookup")):
+            server = _FleetHTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler)
+        try:
+            host, port = server.server_address[:2]
+            self.assertEqual(server.server_name, str(host))
+            self.assertEqual(server.server_port, int(port))
+        finally:
+            server.server_close()
+
+    def test_app_scripts_and_tests_use_offgrid_http_server(self):
         repo = Path(__file__).resolve().parents[1]
-        paths = sorted((repo / "tests").glob("*.py"))
-        paths += sorted((repo / "scripts").glob("*.py"))
-        for path in paths:
-            for number, line in enumerate(
-                path.read_text(encoding="utf-8").splitlines(), 1
-            ):
-                if raw_server.search(line):
-                    offenders.append(
-                        f"{path.relative_to(repo).as_posix()}:{number}: {line.strip()}"
-                    )
-        self.assertEqual(offenders, [])
+        self.assertEqual(find_raw_http_servers(repo), [])
+
+    def test_raw_server_guard_reports_aliases_attributes_and_wsgiref(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            tests_dir = repo / "tests"
+            tests_dir.mkdir()
+            (tests_dir / "alias_import.py").write_text(
+                "from http.server import ThreadingHTTPServer as H\n",
+                encoding="utf-8",
+            )
+            (tests_dir / "attribute.py").write_text(
+                "import http.server as hs\n\nclass Server(hs.HTTPServer):\n    pass\n",
+                encoding="utf-8",
+            )
+            (tests_dir / "wsgi.py").write_text(
+                "from wsgiref.simple_server import WSGIServer\n",
+                encoding="utf-8",
+            )
+            (tests_dir / "bare.py").write_text(
+                "from wsgiref.simple_server import WSGIServer\n\n"
+                "server = WSGIServer\n",
+                encoding="utf-8",
+            )
+            offenders = find_raw_http_servers(repo)
+        self.assertEqual(
+            offenders,
+            [
+                "tests/alias_import.py:1: imports raw server ThreadingHTTPServer",
+                "tests/attribute.py:3: uses raw server HTTPServer",
+                "tests/bare.py:1: imports raw server WSGIServer",
+                "tests/bare.py:3: uses raw server WSGIServer",
+                "tests/wsgi.py:1: imports raw server WSGIServer",
+            ],
+        )
+
+    def test_raw_server_guard_allows_adapter_and_offgrid_servers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / "offgrid").mkdir()
+            (repo / "tests").mkdir()
+            adapter = repo / "offgrid" / "http_servers.py"
+            adapter.write_text(
+                "from http.server import ThreadingHTTPServer\n\n"
+                "class OffGridHTTPServer(ThreadingHTTPServer):\n"
+                "    pass\n",
+                encoding="utf-8",
+            )
+            (repo / "offgrid" / "local.py").write_text(
+                "from .http_servers import OffGridHTTPServer\n\n"
+                "class LocalServer(OffGridHTTPServer):\n"
+                "    pass\n",
+                encoding="utf-8",
+            )
+            (repo / "tests" / "test_ok.py").write_text(
+                "from offgrid.http_servers import OffGridHTTPServer\n"
+                "names = 'HTTPServer ThreadingHTTPServer WSGIServer'\n"
+                "# HTTPServer in a comment is fine\n"
+                "server = OffGridHTTPServer\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(find_raw_http_servers(repo), [])
+
+            # The adapter exception is narrow: it may not use HTTPServer.
+            adapter.write_text(
+                "from http.server import HTTPServer\n", encoding="utf-8"
+            )
+            self.assertEqual(
+                find_raw_http_servers(repo),
+                ["offgrid/http_servers.py:1: imports raw server HTTPServer"],
+            )
 
 
 class EasyServerTests(unittest.TestCase):

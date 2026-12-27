@@ -132,6 +132,15 @@ All notable changes to OffGrid are recorded here.
 
 ### Changed
 
+- CI reuses the verified wheel and macOS Intel runtime archive instead of
+  downloading them again, checks every pinned Python runtime archive and tree
+  digest (the four POSIX archives also run through the shell launcher
+  verifier), and adds a weekly macOS workflow for the arm64 first-run smoke
+  test and the full Python suite. The macOS and Linux first-run launcher prints
+  the current runtime step during long waits and reads each file's mode and
+  size with one `stat` call. A test guard now rejects raw Python local HTTP
+  server classes in the app, scripts and tests so binding never waits on
+  reverse DNS lookups. See [docs/CI.md](docs/CI.md).
 - Every third-party GitHub Actions use in `.github/workflows/` is pinned to a full commit SHA, a test enforces the pins, and the build tool pin moves to `setuptools` 84.1.0 to clear two Dependabot alerts. See [docs/CI.md](docs/CI.md).
 - The full test suite runs in balanced parallel shards on Ubuntu and Windows,
   and Windows CI now runs Python 3.9, 3.10 and 3.12.

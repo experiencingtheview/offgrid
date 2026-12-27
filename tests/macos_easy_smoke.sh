@@ -99,6 +99,23 @@ if [ ! -x "$ROOT/OffGrid.command" ]; then
     fail "OffGrid.command is missing or not executable at $ROOT/OffGrid.command"
 fi
 
+# CI can pass a runtime archive that a Linux runner already downloaded. The
+# bootstrap still checks its SHA-256 and tree digest before it is installed.
+if [ -n "${OFFGRID_SMOKE_RUNTIME_ARCHIVE:-}" ]; then
+    if [ ! -f "$OFFGRID_SMOKE_RUNTIME_ARCHIVE" ] || [ ! -r "$OFFGRID_SMOKE_RUNTIME_ARCHIVE" ]; then
+        fail "the prepared Python archive is missing or unreadable: $OFFGRID_SMOKE_RUNTIME_ARCHIVE"
+    fi
+    /bin/mkdir -p "$ROOT/.downloads" \
+        || fail "could not create $ROOT/.downloads for the prepared Python archive"
+    /bin/cp "$OFFGRID_SMOKE_RUNTIME_ARCHIVE" "$ROOT/.downloads/python-runtime.tar.gz" \
+        || fail "could not copy the prepared Python archive: $OFFGRID_SMOKE_RUNTIME_ARCHIVE"
+    # A damaged prepared archive must fail the checksum instead of starting a
+    # new network download and hiding the broken artifact.
+    OFFGRID_RUNTIME_URL="http://127.0.0.1:1/offgrid-prepared-runtime-unavailable"
+    export OFFGRID_RUNTIME_URL
+    echo "Using the prepared Python archive from OFFGRID_SMOKE_RUNTIME_ARCHIVE."
+fi
+
 # The first run downloads, unpacks and verifies the private runtime before the
 # setup page opens. macOS runners can be slow at the BSD tree digest, so allow
 # 15 minutes for the whole first run.
@@ -118,8 +135,13 @@ PID=$!
 
 # The watchdog prints the logs and stops the script if a command hangs. It
 # sends TERM first so the cleanup trap can run, then KILL if that stalls.
+# The trap also stops its current sleep child so no orphan is left behind.
 (
-    sleep "$HARD_TIMEOUT" </dev/null >/dev/null 2>&1
+    SLEEP_PID=""
+    trap 'if [ -n "${SLEEP_PID:-}" ]; then kill "$SLEEP_PID" 2>/dev/null || true; fi; exit 0' HUP INT TERM
+    sleep "$HARD_TIMEOUT" </dev/null >/dev/null 2>&1 &
+    SLEEP_PID=$!
+    wait "$SLEEP_PID" || exit 0
     echo "macOS one-click setup smoke test failed: still running after $HARD_TIMEOUT seconds." >&2
     if [ -f "$STDOUT" ]; then
         echo "--- stdout ---" >&2
@@ -130,7 +152,9 @@ PID=$!
         tail -n 120 "$STDERR" >&2 || true
     fi
     kill -TERM "$MAIN_PID" 2>/dev/null || true
-    sleep 5 </dev/null >/dev/null 2>&1
+    sleep 5 </dev/null >/dev/null 2>&1 &
+    SLEEP_PID=$!
+    wait "$SLEEP_PID" || true
     kill -KILL "$MAIN_PID" 2>/dev/null || true
 ) &
 WATCHDOG_PID=$!
@@ -152,7 +176,15 @@ while [ "$attempt" -lt "$SETUP_TIMEOUT" ]; do
     fi
     attempt=$((attempt + 1))
     if [ $((attempt % 30)) -eq 0 ]; then
-        echo "Still waiting for the setup page (${attempt}s elapsed)..."
+        stage=""
+        if [ -s "$STDOUT" ]; then
+            stage=$(grep -E 'OffGrid|Python is ready' "$STDOUT" 2>/dev/null | tail -n 1 | sed 's/^[[:space:]]*//')
+        fi
+        if [ -n "$stage" ]; then
+            echo "Still waiting for the setup page (${attempt}s elapsed): $stage"
+        else
+            echo "Still waiting for the setup page (${attempt}s elapsed)..."
+        fi
     fi
     sleep 1
 done

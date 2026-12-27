@@ -80,36 +80,50 @@ esac
 URL="${OFFGRID_RUNTIME_URL:-https://github.com/astral-sh/python-build-standalone/releases/download/20261110/cpython-3.12.16%2B20261110-${TRIPLE}-install_only.tar.gz}"
 EXPECTED_SHA256="${OFFGRID_RUNTIME_SHA256:-$PINNED_SHA256}"
 
-sha256_of() {
-  if command -v sha256sum >/dev/null 2>&1; then
-    line=$(sha256sum "$1" 2>/dev/null) || return 1
-    printf '%s\n' "${line%% *}"
-  elif command -v shasum >/dev/null 2>&1; then
-    line=$(shasum -a 256 "$1" 2>/dev/null) || return 1
-    printf '%s\n' "${line%% *}"
-  elif [ -x /usr/bin/shasum ]; then
-    line=$(/usr/bin/shasum -a 256 "$1" 2>/dev/null) || return 1
-    printf '%s\n' "${line%% *}"
-  elif command -v openssl >/dev/null 2>&1; then
-    line=$(openssl dgst -sha256 "$1" 2>/dev/null) || return 1
-    printf '%s\n' "${line##* }"
-  elif [ -x /usr/bin/openssl ]; then
-    line=$(/usr/bin/openssl dgst -sha256 "$1" 2>/dev/null) || return 1
-    printf '%s\n' "${line##* }"
-  else
-    return 1
-  fi
-}
-
-if ! command -v sha256sum >/dev/null 2>&1 \
-    && ! command -v shasum >/dev/null 2>&1 \
-    && ! [ -x /usr/bin/shasum ] \
-    && ! command -v openssl >/dev/null 2>&1 \
-    && ! [ -x /usr/bin/openssl ]; then
+# Pick the SHA-256 tool once so the tree digest does not probe the PATH for
+# every file. Keep the same preference order on every platform.
+if command -v sha256sum >/dev/null 2>&1; then
+  SHA256_TOOL=sha256sum
+elif command -v shasum >/dev/null 2>&1; then
+  SHA256_TOOL=shasum
+elif [ -x /usr/bin/shasum ]; then
+  SHA256_TOOL=/usr/bin/shasum
+elif command -v openssl >/dev/null 2>&1; then
+  SHA256_TOOL=openssl
+elif [ -x /usr/bin/openssl ]; then
+  SHA256_TOOL=/usr/bin/openssl
+else
   echo "OffGrid: a SHA-256 tool is needed to verify the Python download." >&2
   echo "Install coreutils (sha256sum) or use a current macOS/Linux system." >&2
   exit 1
 fi
+
+# Set SHA256_HEX to the SHA-256 of one file without starting another
+# subshell. Callers inside tree_digest use this to keep fork counts low.
+sha256_hash() {
+  case "$SHA256_TOOL" in
+    sha256sum)
+      line=$(sha256sum "$1" 2>/dev/null) || return 1
+      SHA256_HEX=${line%% *}
+      ;;
+    shasum|/usr/bin/shasum)
+      line=$("$SHA256_TOOL" -a 256 "$1" 2>/dev/null) || return 1
+      SHA256_HEX=${line%% *}
+      ;;
+    openssl|/usr/bin/openssl)
+      line=$("$SHA256_TOOL" dgst -sha256 "$1" 2>/dev/null) || return 1
+      SHA256_HEX=${line##* }
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+sha256_of() {
+  sha256_hash "$1" || return 1
+  printf '%s\n' "$SHA256_HEX"
+}
 
 # Print the one expected tree digest for this platform. Tests and release
 # builds may override it without changing the shipped table. A full-bundle
@@ -185,10 +199,6 @@ tree_digest() {
     trap 'rm -rf "$tmp"' EXIT HUP INT TERM
     printf 'offgrid-tree-v1\n' >"$body"
 
-    hash_file() {
-      sha256_of "$1" || fail "could not hash: $1"
-    }
-
     tab=$(printf '\t')
     newline='
 '
@@ -209,21 +219,26 @@ tree_digest() {
       return 1
     }
 
-    is_executable() {
-      mode=$(stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1" 2>/dev/null) ||
+    # Read the execute bits and byte size in one stat call. GNU stat uses
+    # -c; BSD/macOS stat uses -f. Validate both fields before use.
+    read_mode_and_size() {
+      info=$(stat -c '%a %s' "$1" 2>/dev/null || stat -f '%Lp %z' "$1" 2>/dev/null) ||
         fail "cannot read mode: $1"
+      mode=${info%% *}
+      size=${info#* }
       case "$mode" in
         ''|*[!0-7]*) fail "cannot parse mode for: $1" ;;
       esac
-      [ $((0$mode & 0111)) -ne 0 ]
+      case "$size" in
+        ''|*[!0-9]*) fail "could not read size: $1" ;;
+      esac
     }
 
     write_file_record() {
-      if is_executable "$1"; then executable=x; else executable=-; fi
-      size=$(wc -c <"$1") || fail "could not read size: $2"
-      size=$(printf '%s' "$size" | tr -d '[:space:]')
-      digest=$(hash_file "$1") || fail "could not hash: $2"
-      printf 'f\t%s\t%s\t%s\t%s\n' "$2" "$executable" "$size" "$digest" >>"$body"
+      read_mode_and_size "$1"
+      if [ $((0$mode & 0111)) -ne 0 ]; then executable=x; else executable=-; fi
+      sha256_hash "$1" || fail "could not hash: $2"
+      printf 'f\t%s\t%s\t%s\t%s\n' "$2" "$executable" "$size" "$SHA256_HEX" >>"$body"
     }
 
     write_symlink_record() {
@@ -275,8 +290,8 @@ tree_digest() {
     }
 
     walk "$root" ""
-    digest=$(hash_file "$body") || fail "could not hash canonical body"
-    printf '%s\n' "$digest"
+    sha256_hash "$body" || fail "could not hash canonical body"
+    printf '%s\n' "$SHA256_HEX"
   )
 }
 
@@ -425,6 +440,7 @@ rm -rf "$TMP"
 
 # The extracted tree is untrusted until its canonical digest matches the
 # shipped per-platform value.  Do not move or execute it before this check.
+echo "  OffGrid: verifying the downloaded Python runtime..."
 if ! verify_tree "$STAGING"; then
   echo "OffGrid: the extracted Python runtime did not match its shipped digest." >&2
   rm -rf "$STAGING"
@@ -433,6 +449,7 @@ fi
 
 # Replace the runtime only after the staged tree is complete. If the move
 # fails, put the previous tree back instead of leaving no runtime at all.
+echo "  OffGrid: installing the Python runtime..."
 if [ -d "$RUNTIME" ]; then
   mv "$RUNTIME" "$OLD"
 fi
@@ -449,6 +466,7 @@ rm -rf "$OLD"
 
 # Verify the installed tree again before the first version probe.  The move
 # should preserve it, but the final location is what later launches execute.
+echo "  OffGrid: verifying the installed Python runtime..."
 if ! verify_tree "$RUNTIME"; then
   echo "OffGrid: the installed Python runtime failed its integrity check." >&2
   rm -rf "$RUNTIME"

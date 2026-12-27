@@ -118,7 +118,9 @@ test(
       await submit(AUTH_TOKEN);
       await waitFor("the unlocked dashboard", async () => !(await open()));
       await waitFor("cached server state", async () => (await cachedState()) !== null);
-      assert.equal(await text("#transport-status"), "Hub server · local");
+      await waitFor("the server transport", async () =>
+        (await text("#transport-status")) === "Hub server · local",
+      );
       assert.equal(await evaluate(cdp, `sessionStorage.getItem("rv-hub-token")`), AUTH_TOKEN);
       await waitFor("polling after unlock", async () =>
         (await evaluate(cdp, "window.__rvHubIntervals?.size || 0")) > 0,
@@ -137,7 +139,15 @@ test(
 
       await evaluate(
         cdp,
-        `sessionStorage.removeItem("rv-hub-token"); location.reload(); true`,
+        `window.__rvHubBeforeReload = true; sessionStorage.removeItem("rv-hub-token"); location.reload(); true`,
+      );
+      // The old document keeps its dialog open until the reload commits. Wait
+      // for the fresh document before checking the locked reload state.
+      await waitFor("the reloaded page", async () =>
+        evaluate(
+          cdp,
+          `window.__rvHubBeforeReload === undefined && document.readyState !== "loading"`,
+        ),
       );
       await waitFor("the auth dialog after reload", open);
       assert.equal(
@@ -150,7 +160,9 @@ test(
       await waitFor("the auth dialog to close", async () => !(await open()));
       await evaluate(cdp, `document.querySelector("#shore-toggle").click(); true`);
       await waitFor("the auth dialog to reopen on a control", open);
-      assert.match(await text("#auth-error"), /Unlock the hub/);
+      await waitFor("the unlock prompt", async () =>
+        /Unlock the hub/.test(await text("#auth-error")),
+      );
 
       for (let attempt = 0; attempt < 3; attempt += 1) {
         await submit("wrong-token");
@@ -214,7 +226,9 @@ test(
         })()`,
       );
       await waitFor("the PIN-unlocked dashboard", async () => !(await open()));
-      assert.equal(await text("#transport-status"), "Hub server · local");
+      await waitFor("the server transport", async () =>
+        (await text("#transport-status")) === "Hub server · local",
+      );
     } finally {
       try {
         if (browser) await browser.close();

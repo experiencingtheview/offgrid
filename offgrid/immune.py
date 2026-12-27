@@ -1192,7 +1192,7 @@ def protect(handler_cls: Any) -> Any:
 
 
 def attach(server: Any, workspace: Optional[Path], service: str) -> Sentinel:
-    """Attach the workspace sentinel to a ThreadingHTTPServer instance."""
+    """Attach the workspace sentinel to an OffGridHTTPServer instance."""
     sentinel = sentinel_for(workspace)
     server.immune = sentinel
     server.immune_service = str(service)

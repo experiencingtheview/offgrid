@@ -133,8 +133,13 @@ PID=$!
 
 # The watchdog prints the logs and stops the script if a command hangs. It
 # sends TERM first so the cleanup trap can run, then KILL if that stalls.
+# The trap also stops its current sleep child so no orphan is left behind.
 (
-    sleep "$HARD_TIMEOUT" </dev/null >/dev/null 2>&1
+    SLEEP_PID=""
+    trap 'if [ -n "${SLEEP_PID:-}" ]; then kill "$SLEEP_PID" 2>/dev/null || true; fi; exit 0' HUP INT TERM
+    sleep "$HARD_TIMEOUT" </dev/null >/dev/null 2>&1 &
+    SLEEP_PID=$!
+    wait "$SLEEP_PID" || exit 0
     echo "Linux one-click setup smoke test failed: still running after $HARD_TIMEOUT seconds." >&2
     if [ -f "$STDOUT" ]; then
         echo "--- stdout ---" >&2
@@ -145,7 +150,9 @@ PID=$!
         tail -n 120 "$STDERR" >&2 || true
     fi
     kill -TERM "$MAIN_PID" 2>/dev/null || true
-    sleep 5 </dev/null >/dev/null 2>&1
+    sleep 5 </dev/null >/dev/null 2>&1 &
+    SLEEP_PID=$!
+    wait "$SLEEP_PID" || true
     kill -KILL "$MAIN_PID" 2>/dev/null || true
 ) &
 WATCHDOG_PID=$!
@@ -167,7 +174,15 @@ while [ "$attempt" -lt "$SETUP_TIMEOUT" ]; do
     fi
     attempt=$((attempt + 1))
     if [ $((attempt % 30)) -eq 0 ]; then
-        echo "Still waiting for the setup page (${attempt}s elapsed)..."
+        stage=""
+        if [ -s "$STDOUT" ]; then
+            stage=$(grep -E 'OffGrid|Python is ready' "$STDOUT" 2>/dev/null | tail -n 1 | sed 's/^[[:space:]]*//')
+        fi
+        if [ -n "$stage" ]; then
+            echo "Still waiting for the setup page (${attempt}s elapsed): $stage"
+        else
+            echo "Still waiting for the setup page (${attempt}s elapsed)..."
+        fi
     fi
     sleep 1
 done
