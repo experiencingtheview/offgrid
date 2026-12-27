@@ -343,6 +343,231 @@ class SuggestionTests(AgentStoreCase):
         self.assertEqual(len(views[other["id"]]["attachment_suggestions"]), 5)
 
 
+class MemoryJournalTests(AgentStoreCase):
+    def test_memory_entries_have_ids_review_flags_and_can_be_edited_pinned_deleted(self) -> None:
+        self.agents.save_agent(self.drone_id, name="Muninn")
+        self.assertTrue(self.agents.remember(self.drone_id, text="Saw a fox."))
+        entries = self.agents.memories(self.drone_id)
+        self.assertEqual(len(entries), 1)
+        note = entries[0]
+        self.assertTrue(note["id"].startswith("mem-"))
+        self.assertTrue(note["reviewed"])
+        self.assertFalse(note["pinned"])
+        self.assertEqual(note["kind"], "note")
+
+        self.assertEqual(
+            self.agents.note_flight(
+                self.drone_id,
+                goal="Garden watch",
+                outcome="finished",
+                findings=["gate open"],
+                surroundings_summary="Camera: dog at the gate",
+            ),
+            2,
+        )
+        entries = self.agents.memories(self.drone_id)
+        self.assertEqual(len(entries), 3)
+        self.assertFalse(entries[1]["reviewed"])
+        self.assertFalse(entries[2]["reviewed"])
+        self.assertNotEqual(entries[0]["id"], entries[1]["id"])
+
+        updated = self.agents.update_memory(
+            self.drone_id,
+            entries[1]["id"],
+            text="Flight: Garden watch -> gate open",
+            pinned=True,
+            reviewed=True,
+        )
+        self.assertEqual(updated["text"], "Flight: Garden watch -> gate open")
+        self.assertTrue(updated["pinned"])
+        self.assertTrue(updated["reviewed"])
+        fresh = DroneAgents(self.root, drones=self.center, clock=lambda: NOW + 60)
+        saved = fresh.memories(self.drone_id)
+        self.assertEqual(saved[1]["text"], "Flight: Garden watch -> gate open")
+        self.assertTrue(saved[1]["pinned"])
+
+        with self.assertRaises(DroneAgentError):
+            self.agents.update_memory(self.drone_id, "mem-missing", text="Hello")
+        with self.assertRaises(DroneAgentError):
+            self.agents.update_memory(self.drone_id, entries[1]["id"], text="   ")
+        with self.assertRaises(DroneAgentError):
+            self.agents.update_memory(self.drone_id, entries[1]["id"], pinned="yes")
+        with self.assertRaises(DroneAgentError):
+            self.agents.update_memory(self.drone_id, "", pinned=True)
+
+        self.assertEqual(self.agents.review_memories(self.drone_id), 1)
+        self.assertEqual(self.agents.review_memories(self.drone_id), 0)
+        self.assertTrue(
+            all(item["reviewed"] for item in self.agents.memories(self.drone_id))
+        )
+
+        entries = self.agents.memories(self.drone_id)
+        self.assertTrue(self.agents.delete_memory(self.drone_id, entries[2]["id"]))
+        self.assertFalse(self.agents.delete_memory(self.drone_id, entries[2]["id"]))
+        self.assertEqual(len(self.agents.memories(self.drone_id)), 2)
+        with self.assertRaises(DroneAgentError):
+            self.agents.delete_memory("drone-missing", entries[0]["id"])
+
+    def test_review_memories_accepts_a_list_of_ids(self) -> None:
+        self.agents.save_agent(self.drone_id, name="Muninn")
+        self.agents.note_flight(
+            self.drone_id, goal="g", outcome="o", surroundings_summary="Camera: gate"
+        )
+        entries = self.agents.memories(self.drone_id)
+        self.assertEqual(self.agents.review_memories(self.drone_id, [entries[0]["id"]]), 1)
+        self.assertEqual(
+            [item["reviewed"] for item in self.agents.memories(self.drone_id)], [True, False]
+        )
+        self.assertEqual(self.agents.review_memories(self.drone_id, []), 0)
+        with self.assertRaises(DroneAgentError):
+            self.agents.review_memories(self.drone_id, "mem-x")
+
+    def test_legacy_memories_gain_stable_ids_and_reviewed_flag_on_load(self) -> None:
+        self.agents.save_agent(self.drone_id, name="Muninn")
+        legacy = {
+            "version": 1,
+            "agents": {
+                self.drone_id: {
+                    "drone_id": self.drone_id,
+                    "agent": {"name": "Muninn", "role": "", "style": "calm", "traits": []},
+                    "attachments": [],
+                    "memories": [
+                        {"at": NOW, "kind": "flight", "text": "Flight: old run"},
+                        {"at": NOW + 1, "kind": "seen", "text": "Saw: old gate"},
+                        {"at": NOW + 2, "kind": "flight", "text": "Flight: old run"},
+                    ],
+                }
+            },
+        }
+        self.state_file.parent.mkdir(parents=True, exist_ok=True)
+        self.state_file.write_text(json.dumps(legacy), encoding="utf-8")
+        first = DroneAgents(self.root, drones=self.center)
+        entries = first.memories(self.drone_id)
+        self.assertEqual(len(entries), 3)
+        self.assertEqual(len({item["id"] for item in entries}), 3)
+        for item in entries:
+            self.assertTrue(item["id"].startswith("mem-"))
+            self.assertTrue(item["reviewed"])
+            self.assertFalse(item["pinned"])
+        second = DroneAgents(self.root, drones=self.center)
+        self.assertEqual(
+            [item["id"] for item in second.memories(self.drone_id)],
+            [item["id"] for item in entries],
+        )
+        self.assertEqual(second.hails(self.drone_id), [])
+
+    def test_cap_keeps_pinned_and_reviewed_notes_and_prompts_put_pinned_first(self) -> None:
+        self.agents.save_agent(self.drone_id, name="Muninn")
+        for index in range(1, 21):
+            self.assertTrue(self.agents.remember(self.drone_id, text=f"note-{index}"))
+        entries = self.agents.memories(self.drone_id)
+        self.assertTrue(
+            self.agents.update_memory(self.drone_id, entries[0]["id"], pinned=True)
+        )
+        self.assertTrue(self.agents.remember(self.drone_id, text="note-21"))
+        texts = [item["text"] for item in self.agents.memories(self.drone_id)]
+        self.assertEqual(len(texts), 20)
+        self.assertIn("note-1", texts)
+        self.assertIn("note-21", texts)
+        self.assertNotIn("note-2", texts)
+        lines = self.agents.memory_lines(self.drone_id)
+        self.assertEqual(lines[0], "note-1")
+        self.assertLessEqual(len(lines), 4)
+        self.assertEqual(lines[-1], "note-21")
+
+        # Unreviewed flight notes drop before reviewed notes when the list is full.
+        self.agents.forget_memories(self.drone_id)
+        for index in range(1, 6):
+            self.agents.remember(self.drone_id, text=f"kept-{index}")
+        self.assertEqual(
+            self.agents.note_flight(
+                self.drone_id, goal="g", outcome="o", surroundings_summary="Camera: gate"
+            ),
+            2,
+        )
+        for index in range(6, 21):
+            self.agents.remember(self.drone_id, text=f"kept-{index}")
+        entries = self.agents.memories(self.drone_id)
+        self.assertEqual(len(entries), 20)
+        self.assertTrue(all(item["reviewed"] for item in entries))
+        self.assertTrue(
+            all(not item["text"].startswith(("Flight:", "Saw:")) for item in entries)
+        )
+
+    def test_view_includes_memories_review_count_and_hails(self) -> None:
+        self.agents.save_agent(self.drone_id, name="Muninn")
+        self.agents.remember(self.drone_id, text="Saw a fox.")
+        self.agents.note_flight(
+            self.drone_id, goal="g", outcome="o", surroundings_summary="Camera: gate"
+        )
+        hail = self.agents.add_hail(self.drone_id, name="Gate", text="Please close the gate.")
+        other = self.center.add_drone("Second scout", kind="simulator", geofence=FENCE)
+        views = self.agents.views([self.drone_record(), other])
+        view = views[self.drone_id]
+        self.assertEqual(view["agent_memory_count"], 3)
+        self.assertEqual(view["unreviewed_memories"], 2)
+        self.assertEqual(len(view["memories"]), 3)
+        self.assertEqual(view["hails"], [hail])
+        self.assertEqual(views[other["id"]]["memories"], [])
+        self.assertEqual(views[other["id"]]["hails"], [])
+        self.assertEqual(views[other["id"]]["unreviewed_memories"], 0)
+
+
+class HailTests(AgentStoreCase):
+    def test_hails_are_cleaned_redacted_bounded_and_persisted(self) -> None:
+        hail = self.agents.add_hail(
+            self.drone_id, name="  Gate   notice ", text="  Please close the gate.  "
+        )
+        self.assertTrue(hail["id"].startswith("hail-"))
+        self.assertEqual(hail["name"], "Gate notice")
+        self.assertEqual(hail["text"], "Please close the gate.")
+        self.assertEqual(hail["created_at"], NOW)
+        self.assertEqual(self.agents.hails(self.drone_id), [hail])
+        self.agents.add_hail(self.drone_id, text="Hail with default name.")
+        self.assertEqual(self.agents.hails(self.drone_id)[1]["name"], "Hail")
+        secret = self.agents.add_hail(
+            self.drone_id, name="Secret", text="Gate code password=secretvalue123"
+        )
+        self.assertIn("[redacted]", secret["text"])
+        self.assertNotIn("secretvalue123", self.state_file.read_text(encoding="utf-8"))
+        long_text = self.agents.add_hail(self.drone_id, name="Long", text="x" * 400)
+        self.assertEqual(len(long_text["text"]), 240)
+        fresh = DroneAgents(self.root, drones=self.center, clock=lambda: NOW + 60)
+        self.assertEqual(len(fresh.hails(self.drone_id)), 4)
+        self.assertEqual(fresh.hails(self.drone_id)[0]["text"], "Please close the gate.")
+
+        for bad in (
+            {"text": ""},
+            {"text": "   "},
+            {"text": 5},
+            {"text": "Attack the gate"},
+            {"text": "Please stay back.", "name": "Attack drone"},
+            {"text": "Please stay back.", "name": "y" * 41},
+            {"text": "Please stay back.", "name": "bad\nname"},
+        ):
+            with self.subTest(bad=bad):
+                with self.assertRaises(DroneAgentError):
+                    self.agents.add_hail(self.drone_id, **bad)
+        with self.assertRaises(DroneAgentError):
+            self.agents.add_hail("drone-missing", text="Please stay back.")
+
+    def test_hails_are_limited_removable_and_kept_when_the_agent_is_removed(self) -> None:
+        for index in range(8):
+            self.agents.add_hail(self.drone_id, name=f"Hail {index}", text=f"Line {index}.")
+        with self.assertRaises(DroneAgentError):
+            self.agents.add_hail(self.drone_id, text="One too many.")
+        hails = self.agents.hails(self.drone_id)
+        self.assertTrue(self.agents.remove_hail(self.drone_id, hails[0]["id"]))
+        self.assertFalse(self.agents.remove_hail(self.drone_id, hails[0]["id"]))
+        with self.assertRaises(DroneAgentError):
+            self.agents.remove_hail(self.drone_id, "")
+        self.agents.save_agent(self.drone_id, name="Huginn")
+        self.assertTrue(self.agents.remove_agent(self.drone_id))
+        self.assertEqual(len(self.agents.hails(self.drone_id)), 7)
+        self.assertTrue(self.agents.remove_for_drone(self.drone_id))
+        self.assertEqual(self.agents.hails(self.drone_id), [])
+
+
 class GuideTests(unittest.TestCase):
     def test_catalog_guides_are_complete_offline_and_safe(self) -> None:
         catalog = DroneAgents.catalog()
@@ -350,6 +575,14 @@ class GuideTests(unittest.TestCase):
         self.assertEqual(catalog["kinds"], list(ATTACHMENT_KINDS))
         self.assertEqual(catalog["min_obstacle_clearance_m"], 1.0)
         self.assertEqual(MIN_OBSTACLE_CLEARANCE_M, 1.0)
+        presets = catalog["presets"]
+        self.assertEqual(len(presets), 5)
+        self.assertEqual(catalog["max_hails"], 8)
+        for preset in presets:
+            self.assertEqual(preset["kind"], "custom")
+            self.assertTrue(preset["name"])
+            self.assertTrue(preset["hint"])
+        self.assertNotIn("http", json.dumps(presets))
         guides = catalog["guides"]
         self.assertEqual(len(guides), 5)
         self.assertEqual([guide["id"] for guide in guides], list(ATTACHMENT_KINDS))

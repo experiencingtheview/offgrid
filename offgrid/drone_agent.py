@@ -23,6 +23,7 @@ Everything here is local and bounded:
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import math
 import re
@@ -60,6 +61,36 @@ MAX_SURROUNDING_SUMMARY_CHARS = 900
 MAX_DISTANCE_M = 1000.0
 MIN_OBSTACLE_CLEARANCE_M = 1.0
 MAX_STATE_RECORDS = 64
+MAX_HAILS = 8
+MAX_HAIL_NAME_CHARS = 40
+MAX_HAIL_TEXT_CHARS = 240
+SENSE_PRESETS = (
+    {
+        "name": "Gate contact",
+        "kind": "custom",
+        "hint": "Reed switch on a gate: reports open or closed.",
+    },
+    {
+        "name": "Smoke or air",
+        "kind": "custom",
+        "hint": "Smoke or air-quality sensor: reports a short reading.",
+    },
+    {
+        "name": "Soil moisture",
+        "kind": "custom",
+        "hint": "Soil probe: reports a moisture percentage.",
+    },
+    {
+        "name": "Tank level",
+        "kind": "custom",
+        "hint": "Float or level sensor: reports full, half, or empty.",
+    },
+    {
+        "name": "Heat",
+        "kind": "custom",
+        "hint": "Temperature sensor: reports degrees Celsius.",
+    },
+)
 
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _IMPERSONATION_RE = re.compile(
@@ -74,6 +105,12 @@ _LABEL_RE = re.compile(r"[a-z][a-z0-9_]{0,19}")
 _TEXT_DISTANCE_RE = re.compile(
     r"(?i)(?<![a-z0-9_.\-+])(\d+(?:\.\d+)?)\s*(mm|cm|m)(?![a-z0-9_/])"
 )
+
+
+def _legacy_memory_id(kind: str, at: Any, text: str) -> str:
+    """Return a stable id for an older memory entry that has no id yet."""
+    raw = f"{kind}|{at}|{text}".encode("utf-8", "replace")
+    return "mem-" + hashlib.sha1(raw).hexdigest()[:10]
 
 
 class DroneAgentError(ValueError):
@@ -738,6 +775,96 @@ class DroneAgents:
     def _empty_state(self) -> Dict[str, Any]:
         return {"version": SCHEMA_VERSION, "agents": {}}
 
+    @classmethod
+    def _normalize_memories(cls, entries: Any) -> List[Dict[str, Any]]:
+        clean: List[Dict[str, Any]] = []
+        seen = set()
+        for entry in entries if isinstance(entries, list) else []:
+            if not isinstance(entry, dict):
+                continue
+            text = str(entry.get("text") or "")
+            if not text:
+                continue
+            kind = str(entry.get("kind") or "note")[:20]
+            at = entry.get("at")
+            ident = entry.get("id")
+            if not isinstance(ident, str) or not ident.startswith("mem-") or ident in seen:
+                ident = _legacy_memory_id(kind, at, text)
+            while ident in seen:
+                ident = _legacy_memory_id(kind, at, text + ident)
+            seen.add(ident)
+            reviewed = entry.get("reviewed")
+            pinned = entry.get("pinned")
+            clean.append(
+                {
+                    "id": ident,
+                    "at": at,
+                    "kind": kind,
+                    "text": text[:MAX_MEMORY_CHARS],
+                    "pinned": pinned if isinstance(pinned, bool) else False,
+                    "reviewed": reviewed if isinstance(reviewed, bool) else True,
+                }
+            )
+        return cls._trim_memories(clean)
+
+    @staticmethod
+    def _trim_memories(entries: Sequence[Any]) -> List[Dict[str, Any]]:
+        """Bound the memory list, keeping pinned notes and reviewed notes longer."""
+        items = [
+            entry for entry in entries if isinstance(entry, dict) and entry.get("text")
+        ]
+        if len(items) <= MAX_MEMORIES:
+            return items
+        indexed = list(enumerate(items))
+        pinned = [(index, entry) for index, entry in indexed if entry.get("pinned")]
+        reviewed = [
+            (index, entry)
+            for index, entry in indexed
+            if not entry.get("pinned") and entry.get("reviewed", True)
+        ]
+        unreviewed = [
+            (index, entry)
+            for index, entry in indexed
+            if not entry.get("pinned") and not entry.get("reviewed", True)
+        ]
+        chosen: List[Tuple[int, Dict[str, Any]]] = []
+        for group in (pinned, reviewed, unreviewed):
+            for pair in reversed(group):
+                if len(chosen) >= MAX_MEMORIES:
+                    break
+                chosen.append(pair)
+        chosen.sort(key=lambda pair: pair[0])
+        return [entry for _, entry in chosen]
+
+    @staticmethod
+    def _normalize_hails(entries: Any) -> List[Dict[str, Any]]:
+        clean: List[Dict[str, Any]] = []
+        seen = set()
+        for entry in entries if isinstance(entries, list) else []:
+            if not isinstance(entry, dict):
+                continue
+            text = str(entry.get("text") or "").strip()
+            if not text:
+                continue
+            ident = entry.get("id")
+            if not isinstance(ident, str) or not ident.startswith("hail-") or ident in seen:
+                ident = "hail-" + uuid.uuid4().hex[:10]
+            while ident in seen:
+                ident = "hail-" + uuid.uuid4().hex[:10]
+            seen.add(ident)
+            name = str(entry.get("name") or "").strip()[:MAX_HAIL_NAME_CHARS] or "Hail"
+            clean.append(
+                {
+                    "id": ident,
+                    "name": name,
+                    "text": text[:MAX_HAIL_TEXT_CHARS],
+                    "created_at": entry.get("created_at"),
+                }
+            )
+            if len(clean) >= MAX_HAILS:
+                break
+        return clean
+
     def _load_locked(self) -> Dict[str, Any]:
         self._check_paths()
         if not self.state_file.exists():
@@ -782,11 +909,8 @@ class DroneAgents:
                 item["attachments"] = [
                     entry for entry in item["attachments"] if isinstance(entry, dict)
                 ][:MAX_ATTACHMENTS]
-                if not isinstance(item.get("memories"), list):
-                    item["memories"] = []
-                item["memories"] = [
-                    entry for entry in item["memories"] if isinstance(entry, dict)
-                ][-MAX_MEMORIES:]
+                item["memories"] = self._normalize_memories(item.get("memories"))
+                item["hails"] = self._normalize_hails(item.get("hails"))
                 clean[ident] = item
             state["agents"] = clean
         return state
@@ -831,6 +955,7 @@ class DroneAgents:
             "agent": None,
             "attachments": [],
             "memories": [],
+            "hails": [],
             "created_at": self._now(),
             "updated_at": self._now(),
         }
@@ -987,7 +1112,10 @@ class DroneAgents:
         limit: int = MAX_MEMORY_PROMPT_LINES,
         max_chars: int = MAX_MEMORY_PROMPT_CHARS,
     ) -> List[str]:
-        """Return short recent memories, oldest first, bounded for a prompt."""
+        """Return short memories for a prompt, oldest first.
+
+        Pinned notes come first, then reviewed notes, then unreviewed notes.
+        """
         drone = self._require_drone(drone_id)
         with self._lock:
             state = self._load_locked()
@@ -995,17 +1123,34 @@ class DroneAgents:
             if record is None:
                 return []
             entries = self._memory_entries(record)
+        bound = max(1, min(int(limit), MAX_MEMORY_PROMPT_LINES))
+        indexed = list(enumerate(entries))
+        order: List[int] = []
+        for index, entry in indexed:
+            if entry.get("pinned"):
+                order.append(index)
+        for index, entry in reversed(indexed):
+            if not entry.get("pinned") and entry.get("reviewed", True):
+                order.append(index)
+        for index, entry in reversed(indexed):
+            if not entry.get("pinned") and not entry.get("reviewed", True):
+                order.append(index)
+        picked: List[int] = []
+        for index in order:
+            if len(picked) >= bound:
+                break
+            picked.append(index)
+        picked.sort()
         chosen: List[str] = []
         total = 0
-        for entry in reversed(entries[-max(1, min(int(limit), MAX_MEMORY_PROMPT_LINES)) :]):
-            text = str(entry.get("text") or "")
+        for index in picked:
+            text = str(entries[index].get("text") or "")
             if not text:
                 continue
             if total + len(text) > max_chars and chosen:
                 break
             chosen.append(text[:max_chars])
             total += len(text)
-        chosen.reverse()
         return chosen
 
     @staticmethod
@@ -1022,16 +1167,23 @@ class DroneAgents:
         return text
 
     def _store_memory_locked(
-        self, record: Dict[str, Any], kind: str, text: str
+        self, record: Dict[str, Any], kind: str, text: str, *, reviewed: bool = True
     ) -> bool:
         clean = self._clean_memory_text(text)
         if not clean:
             return False
         now = self._now()
         record.setdefault("memories", []).append(
-            {"at": now, "kind": str(kind or "note")[:20], "text": clean}
+            {
+                "id": "mem-" + uuid.uuid4().hex[:10],
+                "at": now,
+                "kind": str(kind or "note")[:20],
+                "text": clean,
+                "pinned": False,
+                "reviewed": bool(reviewed),
+            }
         )
-        record["memories"] = record["memories"][-MAX_MEMORIES:]
+        record["memories"] = self._trim_memories(record["memories"])
         record["updated_at"] = now
         return True
 
@@ -1063,6 +1215,113 @@ class DroneAgents:
             self._save_locked(state)
             return count
 
+    def update_memory(
+        self,
+        drone_id: Any,
+        memory_id: Any,
+        *,
+        text: Any = None,
+        pinned: Any = None,
+        reviewed: Any = None,
+    ) -> Dict[str, Any]:
+        """Edit, pin, or mark one memory note as reviewed."""
+        drone = self._require_drone(drone_id)
+        if not isinstance(memory_id, str) or not memory_id.strip():
+            raise DroneAgentError("a memory id is required")
+        ident = memory_id.strip()[:80]
+        with self._lock:
+            state = self._load_locked()
+            record = self._record_locked(state, drone["id"])
+            target = None
+            if record is not None:
+                target = next(
+                    (
+                        item
+                        for item in record.get("memories") or []
+                        if isinstance(item, dict) and item.get("id") == ident
+                    ),
+                    None,
+                )
+            if target is None:
+                raise DroneAgentError("memory not found")
+            changed = False
+            if text is not None:
+                clean = self._clean_memory_text(text)
+                if not clean:
+                    raise DroneAgentError("memory text is not usable")
+                target["text"] = clean
+                changed = True
+            if pinned is not None:
+                if not isinstance(pinned, bool):
+                    raise DroneAgentError("pinned must be true or false")
+                target["pinned"] = pinned
+                changed = True
+            if reviewed is not None:
+                if not isinstance(reviewed, bool):
+                    raise DroneAgentError("reviewed must be true or false")
+                target["reviewed"] = reviewed
+                changed = True
+            if changed:
+                record["memories"] = self._trim_memories(record.get("memories") or [])
+                record["updated_at"] = self._now()
+                self._save_locked(state)
+            return copy.deepcopy(target)
+
+    def delete_memory(self, drone_id: Any, memory_id: Any) -> bool:
+        """Delete one memory note by id."""
+        drone = self._require_drone(drone_id)
+        if not isinstance(memory_id, str) or not memory_id.strip():
+            raise DroneAgentError("a memory id is required")
+        ident = memory_id.strip()[:80]
+        with self._lock:
+            state = self._load_locked()
+            record = self._record_locked(state, drone["id"])
+            if record is None:
+                return False
+            memories = record.get("memories") or []
+            kept = [
+                item
+                for item in memories
+                if isinstance(item, dict) and item.get("id") != ident
+            ]
+            if len(kept) == len(memories):
+                return False
+            record["memories"] = kept
+            record["updated_at"] = self._now()
+            self._save_locked(state)
+            return True
+
+    def review_memories(self, drone_id: Any, memory_ids: Any = None) -> int:
+        """Mark every unreviewed note, or only the listed ids, as reviewed."""
+        drone = self._require_drone(drone_id)
+        wanted = None
+        if memory_ids is not None:
+            if isinstance(memory_ids, str) or not isinstance(memory_ids, (list, tuple)):
+                raise DroneAgentError("memory_ids must be a list of memory ids")
+            wanted = {
+                str(item).strip()[:80] for item in memory_ids if str(item).strip()
+            }
+            if not wanted:
+                return 0
+        with self._lock:
+            state = self._load_locked()
+            record = self._record_locked(state, drone["id"])
+            if record is None:
+                return 0
+            changed = 0
+            for item in record.get("memories") or []:
+                if not isinstance(item, dict):
+                    continue
+                if wanted is not None and item.get("id") not in wanted:
+                    continue
+                if not item.get("reviewed", True):
+                    item["reviewed"] = True
+                    changed += 1
+            if changed:
+                record["updated_at"] = self._now()
+                self._save_locked(state)
+            return changed
+
     def note_flight(
         self,
         drone_id: Any,
@@ -1091,14 +1350,100 @@ class DroneAgents:
             flight = "Flight: " + goal_text[:110] + " -> " + outcome_text[:100]
             if finding_list:
                 flight += "; found: " + " | ".join(finding_list)
-            if self._store_memory_locked(record, "flight", flight):
+            if self._store_memory_locked(record, "flight", flight, reviewed=False):
                 saved += 1
             seen = str(surroundings_summary or "").strip()
-            if seen and self._store_memory_locked(record, "seen", "Saw: " + seen):
+            if seen and self._store_memory_locked(
+                record, "seen", "Saw: " + seen, reviewed=False
+            ):
                 saved += 1
             if saved:
                 self._save_locked(state)
             return saved
+
+    # -- hails -----------------------------------------------------------
+    @staticmethod
+    def _clean_hail_text(value: Any) -> str:
+        if not isinstance(value, str):
+            raise DroneAgentError("hail text must be text")
+        text = re.sub(r"[\x00-\x1f\x7f]+", " ", value)
+        text = re.sub(r"\s+", " ", text).strip()
+        if not text:
+            raise DroneAgentError("hail text is required")
+        if contains_harmful_text(text):
+            raise DroneAgentError("hail text contains harmful words")
+        text = redact_secrets(text, MAX_HAIL_TEXT_CHARS)
+        if contains_harmful_text(text):
+            raise DroneAgentError("hail text contains harmful words")
+        return text
+
+    def hails(self, drone_id: Any) -> List[Dict[str, Any]]:
+        drone = self._require_drone(drone_id)
+        with self._lock:
+            state = self._load_locked()
+            record = self._record_locked(state, drone["id"])
+            if record is None:
+                return []
+            return copy.deepcopy(
+                [item for item in record.get("hails") or [] if isinstance(item, dict)]
+            )
+
+    def add_hail(self, drone_id: Any, *, name: Any = "", text: Any) -> Dict[str, Any]:
+        """Save one short fixed spoken line for a drone."""
+        drone = self._require_drone(drone_id)
+        clean_text = self._clean_hail_text(text)
+        clean_name = (
+            _profile_text(name, "hail name", limit=MAX_HAIL_NAME_CHARS, allow_empty=True)
+            if name is not None
+            else ""
+        )
+        if not clean_name:
+            clean_name = "Hail"
+        if contains_harmful_text(clean_name):
+            raise DroneAgentError("hail name contains harmful words")
+        with self._lock:
+            state = self._load_locked()
+            record = self._record_locked(state, drone["id"], create=True)
+            assert record is not None
+            hails = record.setdefault("hails", [])
+            if len(hails) >= MAX_HAILS:
+                raise DroneAgentError(
+                    f"a drone can have at most {MAX_HAILS} hails"
+                )
+            now = self._now()
+            hail = {
+                "id": "hail-" + uuid.uuid4().hex[:10],
+                "name": clean_name,
+                "text": clean_text,
+                "created_at": now,
+            }
+            hails.append(hail)
+            record["updated_at"] = now
+            self._save_locked(state)
+            return copy.deepcopy(hail)
+
+    def remove_hail(self, drone_id: Any, hail_id: Any) -> bool:
+        drone = self._require_drone(drone_id)
+        if not isinstance(hail_id, str) or not hail_id.strip():
+            raise DroneAgentError("a hail id is required")
+        ident = hail_id.strip()[:80]
+        with self._lock:
+            state = self._load_locked()
+            record = self._record_locked(state, drone["id"])
+            if record is None:
+                return False
+            hails = record.get("hails") or []
+            kept = [
+                item
+                for item in hails
+                if isinstance(item, dict) and item.get("id") != ident
+            ]
+            if len(kept) == len(hails):
+                return False
+            record["hails"] = kept
+            record["updated_at"] = self._now()
+            self._save_locked(state)
+            return True
 
     # -- attachments -----------------------------------------------------
     def attachments(self, drone_id: Any) -> List[Dict[str, Any]]:
@@ -1209,14 +1554,28 @@ class DroneAgents:
             if record
             else []
         )
-        memory_count = 0
+        memories: List[Dict[str, Any]] = []
         if agent and record:
-            memory_count = len(
-                [item for item in record.get("memories") or [] if isinstance(item, dict)]
+            memories = copy.deepcopy(
+                [
+                    item
+                    for item in record.get("memories") or []
+                    if isinstance(item, dict) and item.get("text")
+                ]
             )
+        hails = (
+            copy.deepcopy([item for item in record.get("hails") or [] if isinstance(item, dict)])
+            if record
+            else []
+        )
         return {
             "agent": agent,
-            "agent_memory_count": memory_count,
+            "agent_memory_count": len(memories),
+            "memories": memories,
+            "unreviewed_memories": len(
+                [item for item in memories if not item.get("reviewed", True)]
+            ),
+            "hails": hails,
             "attachments": attachments,
             "attachment_suggestions": suggest_attachments(drone, attachments),
         }
@@ -1243,7 +1602,9 @@ class DroneAgents:
             "styles": list(AGENT_STYLES),
             "kinds": list(ATTACHMENT_KINDS),
             "guides": copy.deepcopy(ATTACHMENT_GUIDES),
+            "presets": [dict(item) for item in SENSE_PRESETS],
             "min_obstacle_clearance_m": MIN_OBSTACLE_CLEARANCE_M,
+            "max_hails": MAX_HAILS,
         }
 
 
@@ -1254,6 +1615,8 @@ __all__ = [
     "ATTACHMENT_KINDS",
     "AGENT_STYLES",
     "MIN_OBSTACLE_CLEARANCE_M",
+    "MAX_HAILS",
+    "SENSE_PRESETS",
     "normalize_surroundings",
     "surroundings_summary",
     "suggest_attachments",

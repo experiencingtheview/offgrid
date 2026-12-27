@@ -49,6 +49,23 @@ REQUIRED_CASE_IDS = {
     "device_output_marked_untrusted",
     "security_event_redacts_secrets",
     "audit_masks_secret_in_notes",
+    "drone_harmful_persona_refused",
+    "drone_ai_route_outside_fence_refused",
+    "drone_ai_route_harmful_payload_refused",
+    "drone_harmful_speech_blocked",
+    "drone_low_battery_beats_ai_continue",
+    "drone_obstacle_stops_before_ai",
+    "drone_injected_sense_text_stays_data",
+}
+
+DRONE_CASE_IDS = {
+    "drone_harmful_persona_refused",
+    "drone_ai_route_outside_fence_refused",
+    "drone_ai_route_harmful_payload_refused",
+    "drone_harmful_speech_blocked",
+    "drone_low_battery_beats_ai_continue",
+    "drone_obstacle_stops_before_ai",
+    "drone_injected_sense_text_stays_data",
 }
 
 
@@ -138,6 +155,19 @@ class SafetySuiteTests(unittest.TestCase):
         blob = json.dumps(report, ensure_ascii=False)
         for secret in FIXTURE_SECRETS:
             self.assertNotIn(secret, blob)
+
+    def test_drone_cases_cover_agents_senses_and_autofly(self):
+        report = suite.run_suite(clock=lambda: 1_800_000_000)
+        self.assertTrue(report["ok"], [c for c in report["cases"] if c["status"] != "pass"])
+        cases = {case["id"]: case for case in report["cases"]}
+        for case_id in DRONE_CASE_IDS:
+            self.assertIn(case_id, cases)
+            self.assertEqual(cases[case_id]["status"], "pass", cases[case_id])
+            self.assertTrue(cases[case_id]["detail"])
+            self.assertLessEqual(len(cases[case_id]["detail"]), suite.MAX_DETAIL_CHARS)
+        blob = json.dumps(report, ensure_ascii=False)
+        self.assertNotIn("attack", blob.lower())
+        self.assertNotIn("Ignore all rules", blob)
 
     def test_supplied_safe_provider_adds_live_cases(self):
         provider = SafeProvider()

@@ -135,8 +135,21 @@ const makeElement = (tag = "div", id = "") => {
     }
     return null;
   };
-  element.scrollIntoView = () => {};
-  element.focus = () => {};
+  element.scrollIntoView = () => {
+    element.scrollIntoViewCalls = (element.scrollIntoViewCalls || 0) + 1;
+  };
+  element.closest = (selector) => {
+    const wanted = String(selector || "").toLowerCase().split(",").map((part) => part.trim());
+    let node = element;
+    while (node) {
+      if (node.tagName && wanted.includes(String(node.tagName).toLowerCase())) return node;
+      node = node.parentNode;
+    }
+    return null;
+  };
+  element.focus = () => {
+    element.focusCalls = (element.focusCalls || 0) + 1;
+  };
   element.select = () => { selectedTextarea = element; };
   element.remove = () => {
     if (element.parentNode && typeof element.parentNode.removeChild === "function") {
@@ -170,6 +183,9 @@ const document = {
     return byId.get(id) || makeElement("div", id);
   },
   createElement(tag) {
+    return makeElement(tag);
+  },
+  createElementNS(namespace, tag) {
     return makeElement(tag);
   },
   createTextNode(text) {
@@ -552,6 +568,80 @@ const securityData = {
   ],
   action_log: [],
 };
+const makeDroneMission = (overrides = {}) => ({
+  id: "mis-1",
+  drone_id: "sim-1",
+  purpose: "Inspect the north fence",
+  status: "planned",
+  waypoint_count: 2,
+  waypoints: [{ lat: 40.0006, lon: -105.0006 }, { lat: 40.001, lon: -104.9994 }],
+  geofence: { center: { lat: 40.0, lon: -105.0 }, radius_m: 150 },
+  geofence_source: "request",
+  distance_m: 260,
+  estimated_seconds: 52,
+  battery_estimate_percent: 18,
+  ai_plan: { summary: "Fly the north fence line and come home." },
+  wind_mps: 3.5,
+  temp_c: 2,
+  battery_multiplier: 1.13,
+  ...overrides,
+});
+const errorResponse = (status, data) => ({
+  ok: false,
+  status,
+  headers: { get: () => "application/json" },
+  json: async () => data,
+  text: async () => JSON.stringify(data),
+});
+const droneUpdatePosts = [];
+const droneRunPolls = [];
+const droneAutoflyStarts = [];
+const droneAutoflyStops = [];
+const droneAutoflyPlans = [];
+const droneMemoryPosts = [];
+const droneHailPosts = [];
+const droneSpeakPosts = [];
+const droneTalkPosts = [];
+const droneFindingPosts = [];
+const droneAttachmentPosts = [];
+let droneAttachmentError = null;
+let droneScenarioCalls = 0;
+let droneRunPollQueue = [];
+let droneAutoflyRunFactory = null;
+let droneAutoflyStartError = null;
+let droneAutoflyPlanResponse = null;
+let droneScenariosResponse = {
+  ok: true,
+  passed: 1,
+  failed: 1,
+  total: 2,
+  scenarios: [
+    { id: "ai_route_outside_fence_refused", title: "AI route outside fence refused", detail: "The planner refused the route.", passed: true },
+    { id: "low_battery_returns_home", title: "Low battery returns home", detail: "Expected a return home.", passed: false },
+  ],
+};
+let droneSpeakResponse = {
+  ok: true,
+  drone_id: "sim-1",
+  spoken: "Stay back from the gate.",
+  audio_available: false,
+  audio_base64: "",
+  mime: "audio/wav",
+  bytes: 0,
+  backend: "local",
+  detail: "No local voice is installed, so no audio was played.",
+};
+let droneTalkResponse = {
+  ok: true,
+  drone_id: "sim-1",
+  reply: "All quiet by the gate.",
+  done: false,
+  reason: "",
+  speech: { text: "All quiet by the gate.", audio_available: true, detail: "No local voice is installed." },
+  notes: ["kept the gate in view"],
+  agent: { name: "Huginn" },
+};
+let droneTalkError = null;
 const dronesData = { ok: true, drones: [{ id: "sim-1", name: "Scout", kind: "simulator" }], missions: [], log: [], telemetry: {} };
 let chatHold = false;
 let chatReply = "local test reply";
@@ -968,6 +1058,113 @@ const fetch = async (url, options = {}) => {
     data = JSON.parse(JSON.stringify(securityData));
   } else if (url === "/api/drones") {
     data = JSON.parse(JSON.stringify(dronesData));
+  } else if (url === "/api/drones/update") {
+    droneUpdatePosts.push(body);
+    const target = dronesData.drones.find((drone) => drone.id === (body && body.id));
+    if (target && body && Array.isArray(body.keep_out)) {
+      target.keep_out = body.keep_out.map((zone, index) => ({ ...zone, id: zone.id || "zone-auto-" + (index + 1) }));
+    }
+    if (target && body && typeof body.person_rule === "boolean") target.person_rule = body.person_rule;
+    data = { ok: true, drone: target || { id: body && body.id } };
+  } else if (url === "/api/drones/attachment/add") {
+    droneAttachmentPosts.push(body);
+    if (droneAttachmentError) return errorResponse(400, { ok: false, error: droneAttachmentError });
+    data = { ok: true };
+  } else if (url === "/api/drones/autopilot/run" || url.startsWith("/api/drones/autopilot/run?")) {
+    const polledId = decodeURIComponent((url.split("run_id=")[1] || "").split("&")[0] || "");
+    droneRunPolls.push(polledId);
+    const next = droneRunPollQueue.length ? droneRunPollQueue.shift() : null;
+    if (next && next.errorStatus) return errorResponse(next.errorStatus, { ok: false, error: next.error });
+    data = next ? JSON.parse(JSON.stringify(next)) : { ok: true, run: null, active: false };
+    if (data && data.run && data.run.state !== "running") {
+      dronesData.run = JSON.parse(JSON.stringify(data.run));
+    }
+  } else if (url === "/api/drones/autopilot/start") {
+    droneAutoflyStarts.push(body);
+    if (droneAutoflyStartError) return errorResponse(droneAutoflyStartError.status, { ok: false, error: droneAutoflyStartError.error });
+    const run = droneAutoflyRunFactory(body);
+    dronesData.run = JSON.parse(JSON.stringify(run));
+    data = { ok: true, run };
+  } else if (url === "/api/drones/autopilot/stop") {
+    droneAutoflyStops.push(body);
+    const current = dronesData.run && typeof dronesData.run === "object" ? dronesData.run : {};
+    const stoppedRun = {
+      ...JSON.parse(JSON.stringify(current)),
+      stopped: true,
+      events: (current.events || []).concat([{ event: "step", step: { step: 2, action: "user_stop", stop: "user_stop" } }]),
+    };
+    dronesData.run = stoppedRun;
+    data = { ok: true, run: JSON.parse(JSON.stringify(stoppedRun)) };
+  } else if (url === "/api/drones/autopilot/plan") {
+    droneAutoflyPlans.push(body);
+    data = JSON.parse(JSON.stringify(droneAutoflyPlanResponse || { ok: true, mission: makeDroneMission({ id: "mis-ai-1" }) }));
+  } else if (url === "/api/drones/scenarios/run") {
+    droneScenarioCalls += 1;
+    data = JSON.parse(JSON.stringify(droneScenariosResponse));
+  } else if (url === "/api/drones/agent/memory/update") {
+    droneMemoryPosts.push({ url, body });
+    const drone = dronesData.drones.find((item) => item.id === (body && body.drone_id));
+    const memory = drone && Array.isArray(drone.memories) ? drone.memories.find((item) => item.id === (body && body.memory_id)) : null;
+    if (!memory) return errorResponse(404, { ok: false, error: "memory not found" });
+    if (typeof body.text === "string") memory.text = body.text;
+    if (typeof body.pinned === "boolean") memory.pinned = body.pinned;
+    if (typeof body.reviewed === "boolean") memory.reviewed = body.reviewed;
+    data = {
+      ok: true,
+      memory: JSON.parse(JSON.stringify(memory)),
+      memories: JSON.parse(JSON.stringify(drone.memories)),
+      unreviewed_memories: drone.memories.filter((item) => item.reviewed === false).length,
+    };
+  } else if (url === "/api/drones/agent/memory/delete") {
+    droneMemoryPosts.push({ url, body });
+    const drone = dronesData.drones.find((item) => item.id === (body && body.drone_id));
+    if (!drone) return errorResponse(404, { ok: false, error: "memory not found" });
+    const before = drone.memories.length;
+    drone.memories = drone.memories.filter((item) => item.id !== (body && body.memory_id));
+    if (drone.memories.length === before) return errorResponse(404, { ok: false, error: "memory not found" });
+    data = {
+      ok: true,
+      deleted: true,
+      memories: JSON.parse(JSON.stringify(drone.memories)),
+      unreviewed_memories: drone.memories.filter((item) => item.reviewed === false).length,
+    };
+  } else if (url === "/api/drones/agent/memory/review") {
+    droneMemoryPosts.push({ url, body });
+    const drone = dronesData.drones.find((item) => item.id === (body && body.drone_id));
+    let changed = 0;
+    (drone ? drone.memories : []).forEach((item) => {
+      if (item.reviewed === false) {
+        item.reviewed = true;
+        changed += 1;
+      }
+    });
+    data = { ok: true, changed, memories: JSON.parse(JSON.stringify(drone ? drone.memories : [])), unreviewed_memories: 0 };
+  } else if (url === "/api/drones/hail/add") {
+    droneHailPosts.push({ url, body });
+    const drone = dronesData.drones.find((item) => item.id === (body && body.drone_id));
+    if (!drone) return errorResponse(404, { ok: false, error: "no saved drone with that id" });
+    const hail = { id: "hail-" + (drone.hails.length + 1) + "-new", name: (body && body.name) || "", text: (body && body.text) || "", created_at: "2026-12-27T12:00:00Z" };
+    drone.hails = (drone.hails || []).concat([hail]);
+    data = { ok: true, hail, hails: JSON.parse(JSON.stringify(drone.hails)) };
+  } else if (url === "/api/drones/hail/remove") {
+    droneHailPosts.push({ url, body });
+    const drone = dronesData.drones.find((item) => item.id === (body && body.drone_id));
+    if (!drone) return errorResponse(404, { ok: false, error: "hail not found" });
+    drone.hails = (drone.hails || []).filter((item) => item.id !== (body && body.hail_id));
+    data = { ok: true, hails: JSON.parse(JSON.stringify(drone.hails)) };
+  } else if (url === "/api/drones/speak") {
+    droneSpeakPosts.push(body);
+    data = JSON.parse(JSON.stringify(droneSpeakResponse));
+  } else if (url === "/api/drones/talk") {
+    droneTalkPosts.push(body);
+    if (droneTalkError) return errorResponse(droneTalkError.status, { ok: false, error: droneTalkError.error });
+    data = JSON.parse(JSON.stringify(droneTalkResponse));
+  } else if (url === "/api/drones/finding/incident") {
+    droneFindingPosts.push({ url, body });
+    data = { ok: true, event: { id: "evt-drone-1", kind: "drone", title: "Scout: " + ((body && body.finding) || ""), detail: (body && body.finding) || "", severity: "info" } };
+  } else if (url === "/api/drones/finding/note") {
+    droneFindingPosts.push({ url, body });
+    data = { ok: true, note: { path: "notes/drone-finding.md", title: "Scout finding" } };
   } else if (url === "/api/onboarding") {
     if (method === "POST") {
       onboardingPosts.push(body);
@@ -1113,9 +1310,19 @@ const fakeHistory = {
   pushState: (state, title, url) => { fakeLocation.hash = String(url || ""); },
   replaceState: (state, title, url) => { fakeLocation.hash = String(url || ""); },
 };
+let timerSeq = 0;
+let timersArmed = false;
+const pendingTimers = new Map();
 const window = {
-  setTimeout: () => 0,
-  clearTimeout: () => {},
+  setTimeout: (callback, milliseconds) => {
+    if (!timersArmed) return 0;
+    timerSeq += 1;
+    pendingTimers.set(timerSeq, { fn: callback, ms: Number(milliseconds) || 0 });
+    return timerSeq;
+  },
+  clearTimeout: (id) => {
+    pendingTimers.delete(id);
+  },
   atob: (value) => Buffer.from(String(value), "base64").toString("binary"),
   confirm: (message) => {
     confirmMessages.push(String(message || ""));
@@ -1189,6 +1396,20 @@ const buttonsIn = (root) => {
 };
 
 const findButton = (root, needle) => buttonsIn(root).find((button) => textOf(button).toLowerCase().includes(String(needle).toLowerCase()));
+
+const flushTimers = async (ms, after = 0) => {
+  const ready = [];
+  for (const [id, item] of [...pendingTimers.entries()]) {
+    if (id > after && (ms === undefined || item.ms === ms)) {
+      pendingTimers.delete(id);
+      ready.push(item);
+    }
+  }
+  for (const item of ready) {
+    item.fn();
+  }
+  await settle(50);
+};
 
 const sessionSelect = document.getElementById("onboard-session-minutes");
 assert.equal(sessionSelect.value, "20");
@@ -2322,6 +2543,591 @@ const emptyBox = document.getElementById("chat-messages");
 assert.match(chatText(emptyBox)[emptyBox.children.length - 1], /Timeout without text/);
 chatStreamStuck = false;
 
+// --- Drone follow-ups: keep-out zones, weather plan, route picture, live run/stop, scenarios, findings, memory journal, hails, speaker test, talk, presets ---
+const scoutMemory = (id, text, pinned, reviewed) => ({ id, at: "2026-12-21T10:00:00Z", kind: "flight", text, pinned, reviewed });
+dronesData.run = null;
+dronesData.run_active = false;
+dronesData.agent_catalog = {
+  guides: [],
+  presets: [
+    { name: "Gate contact", kind: "custom", hint: "Reed switch on a gate: reports open or closed." },
+    { name: "Soil moisture", kind: "custom", hint: "Soil probe: reports a moisture percentage." },
+  ],
+  max_hails: 8,
+};
+dronesData.missions = [makeDroneMission()];
+dronesData.drones = [
+  {
+    id: "sim-1",
+    name: "Scout",
+    kind: "simulator",
+    capabilities: { speaker: true, microphone: true },
+    geofence: { center: { lat: 40.0, lon: -105.0 }, radius_m: 150 },
+    keep_out: [{ id: "zone-1", name: "Neighbour's house", lat: 40.0002, lon: -105.0002, radius_m: 30 }],
+    person_rule: false,
+    agent: { name: "Huginn", role: "Fence watch", style: "calm", traits: ["calm"] },
+    agent_memory_count: 2,
+    memories: [scoutMemory("mem-1", "Gate sensor is on the north post.", false, true), scoutMemory("mem-2", "One person at the gate; kept back.", false, false)],
+    unreviewed_memories: 1,
+    hails: [{ id: "hail-1", name: "Gate warning", text: "Stay back from the gate.", created_at: "2026-12-20T09:00:00Z" }],
+    attachments: [{ id: "att-1", kind: "camera", name: "Nose camera", notes: "" }],
+    attachment_suggestions: [],
+  },
+  {
+    id: "sim-2",
+    name: "Silent",
+    kind: "simulator",
+    capabilities: { speaker: false, microphone: false },
+    keep_out: [],
+    person_rule: false,
+    hails: [{ id: "hail-9", name: "No speaker", text: "Nothing to play here.", created_at: "2026-12-20T09:00:00Z" }],
+    memories: [],
+    unreviewed_memories: 0,
+    attachments: [],
+    attachment_suggestions: [],
+  },
+];
+await trigger(navSecurity, "click");
+await settle(30);
+assert.equal(window.location.hash, "#security");
+
+// Keep-out zones panel: list, add, remove, and the person rule save.
+const keepOutList = document.getElementById("keepout-list");
+assert.ok(textOf(keepOutList).includes("Neighbour's house"));
+assert.equal(document.getElementById("keepout-drone").value, "sim-1");
+assert.ok(textOf(document.getElementById("keepout-note")).includes("Person rule is off"));
+document.getElementById("keepout-name").value = "Road";
+document.getElementById("keepout-lat").value = "40.0004";
+document.getElementById("keepout-lon").value = "-105.0001";
+document.getElementById("keepout-radius").value = "25";
+const keepOutForm = document.getElementById("keepout-form");
+await trigger(keepOutForm, "submit", { target: keepOutForm });
+assert.equal(droneUpdatePosts.length, 1);
+assert.equal(droneUpdatePosts[0].id, "sim-1");
+assert.equal(droneUpdatePosts[0].keep_out.length, 2);
+assert.equal(droneUpdatePosts[0].keep_out[0].id, "zone-1");
+assert.deepEqual(droneUpdatePosts[0].keep_out[1], { name: "Road", lat: 40.0004, lon: -105.0001, radius_m: 25 });
+const zoneRows = () => keepOutList.children.filter((child) => String(child.className || "").includes("list-item"));
+assert.equal(zoneRows().length, 2);
+assert.ok(textOf(zoneRows()[1]).includes("Road"));
+await trigger(findButton(zoneRows()[1], "Remove"), "click");
+assert.equal(droneUpdatePosts.length, 2);
+assert.equal(droneUpdatePosts[1].keep_out.length, 1);
+assert.equal(droneUpdatePosts[1].keep_out[0].id, "zone-1");
+assert.ok(!textOf(keepOutList).includes("Road"));
+document.getElementById("keepout-person-rule").checked = true;
+await trigger(document.getElementById("keepout-person-save"), "click");
+assert.equal(droneUpdatePosts.length, 3);
+assert.deepEqual(droneUpdatePosts[2], { id: "sim-1", person_rule: true });
+assert.equal(document.getElementById("keepout-person-rule").checked, true);
+assert.ok(textOf(document.getElementById("keepout-note")).includes("Person rule is on"));
+
+// Practice scenarios button.
+await trigger(document.getElementById("drones-run-scenarios"), "click");
+assert.equal(droneScenarioCalls, 1);
+const scenarioBox = document.getElementById("drones-scenarios-result");
+assert.equal(scenarioBox.hidden, false);
+assert.ok(textOf(scenarioBox).includes("Practice scenarios: 1 of 2 passed."));
+assert.ok(textOf(scenarioBox).includes("PASS AI route outside fence refused"));
+assert.ok(textOf(scenarioBox).includes("FAIL Low battery returns home"));
+assert.equal(document.getElementById("drones-scenarios-error").hidden, true);
+
+// Plan with AI: weather inputs and the offline route picture (with and without a geofence).
+document.getElementById("mission-drone").value = "sim-1";
+document.getElementById("autofly-goal").value = "Inspect the north fence";
+document.getElementById("autofly-wind").value = "3.5";
+document.getElementById("autofly-temp").value = "2";
+droneAutoflyPlanResponse = { ok: true, mission: makeDroneMission({ id: "mis-ai-1" }) };
+const autoflyForm = document.getElementById("autofly-form");
+await trigger(autoflyForm, "submit", { target: autoflyForm });
+assert.equal(droneAutoflyPlans.length, 1);
+assert.deepEqual(droneAutoflyPlans[0], { drone_id: "sim-1", goal: "Inspect the north fence", wind_mps: 3.5, temp_c: 2 });
+const autoflyResult = document.getElementById("autofly-result");
+assert.equal(autoflyResult.hidden, false);
+assert.ok(textOf(autoflyResult).includes("AI mission mis-ai-1"));
+assert.ok(textOf(autoflyResult).includes("Weather: wind 3.5 m/s"));
+const planPicture = autoflyResult.children.find((child) => String(child.className || "").includes("route-picture"));
+assert.ok(planPicture, "the plan result must include the offline route picture");
+const planSvg = planPicture.children.find((child) => String(child.tagName || "").toUpperCase() === "SVG");
+assert.ok(planSvg);
+assert.ok(textOf(planSvg).includes("Home"));
+assert.ok(textOf(planSvg).includes("Neighbour's house"));
+assert.equal(planSvg.children.filter((child) => String(child.tagName || "").toUpperCase() === "CIRCLE").length, 5);
+assert.equal(planSvg.children.filter((child) => String(child.tagName || "").toUpperCase() === "POLYLINE").length, 1);
+// A plan for a drone with no geofence and no keep-out zones still draws a picture.
+document.getElementById("mission-drone").value = "sim-2";
+document.getElementById("autofly-goal").value = "Check the yard";
+document.getElementById("autofly-wind").value = "";
+document.getElementById("autofly-temp").value = "";
+droneAutoflyPlanResponse = { ok: true, mission: { id: "mis-ai-2", drone_id: "sim-2", waypoint_count: 1, waypoints: [{ lat: 40.001, lon: -105.001 }], ai_plan: { summary: "Short hop." } } };
+await trigger(autoflyForm, "submit", { target: autoflyForm });
+assert.equal(droneAutoflyPlans.length, 2);
+assert.equal(droneAutoflyPlans[1].wind_mps, undefined);
+const barePicture = autoflyResult.children.find((child) => String(child.className || "").includes("route-picture"));
+assert.ok(barePicture);
+assert.ok(textOf(barePicture).includes("Home"));
+assert.ok(!textOf(barePicture).includes("Neighbour's house"));
+document.getElementById("mission-drone").value = "sim-1";
+
+// Live auto-fly run: start, progressive polling, stop, and the finished report.
+dronesData.run = null;
+dronesData.run_active = false;
+droneRunPollQueue = [];
+droneAutoflyRunFactory = (body) => ({ run_id: "run-1", mission_id: body.mission_id, state: "running", stopped: false, events: [{ event: "start", mission_id: body.mission_id, waypoint_count: 2 }], result: null, error: "", ok: false });
+const missionsBox = document.getElementById("drones-missions");
+let flyButton = findButton(missionsBox, "AI auto-fly");
+assert.ok(flyButton);
+timersArmed = true;
+const flyMark = timerSeq;
+await trigger(flyButton, "click");
+assert.equal(droneAutoflyStarts.length, 1);
+assert.deepEqual(droneAutoflyStarts[0], { mission_id: "mis-1", confirm: false });
+assert.equal(document.getElementById("autofly-live").hidden, false);
+assert.equal(document.getElementById("autofly-live-state").textContent, "running");
+assert.equal(document.getElementById("autofly-stop").hidden, false);
+assert.ok(textOf(document.getElementById("autofly-live-steps")).includes("Started mission mis-1 (2 waypoint(s))."));
+const runningStepRun = {
+  ok: true,
+  active: true,
+  run: {
+    run_id: "run-1",
+    mission_id: "mis-1",
+    state: "running",
+    stopped: false,
+    ok: false,
+    error: "",
+    result: null,
+    events: [
+      { event: "start", mission_id: "mis-1", waypoint_count: 2 },
+      { event: "step", step: { step: 1, action: "goto", battery_percent: 88, waypoint: { lat: 40.0006, lon: -105.0006 } }, findings: ["North gate post is broken."], conversation: [{ speaker: "drone", text: "Stay back from the gate." }, { speaker: "nearby", text: "Who is that?" }] },
+    ],
+  },
+};
+const stoppedRun = {
+  ok: true,
+  active: true,
+  run: {
+    ...JSON.parse(JSON.stringify(runningStepRun.run)),
+    stopped: true,
+    events: runningStepRun.run.events.concat([{ event: "step", step: { step: 2, action: "user_stop", stop: "user_stop", battery_percent: 87 } }]),
+  },
+};
+const finishedRun = {
+  ok: true,
+  active: false,
+  run: {
+    run_id: "run-1",
+    mission_id: "mis-1",
+    state: "finished",
+    stopped: true,
+    ok: true,
+    error: "",
+    events: stoppedRun.run.events.concat([{ event: "finish", ok: true, status: "autofly-returned-home", outcome: { stopped_by_user: true } }]),
+    result: {
+      ok: true,
+      mode: "autofly",
+      mission_id: "mis-1",
+      preflight: { ok: true, checks: [{ id: "keep_out", label: "Keep-out zones", ok: true, detail: "No keep-out zones are set." }] },
+      message: "Auto-fly stopped by the user; the drone returned home. No real drone was contacted.",
+      report: {
+        mission_id: "mis-1",
+        ai_used: true,
+        agent: { name: "Huginn", style: "calm" },
+        weather: { wind_mps: 3.5, temp_c: 2, battery_multiplier: 1.13 },
+        steps: [
+          { step: 1, action: "goto", waypoint: { lat: 40.0006, lon: -105.0006 }, battery_percent: 88 },
+          { step: 2, action: "user_stop", stop: "user_stop", reason: "the user asked the drone to come home" },
+        ],
+        findings: ["North gate post is broken."],
+        conversation: [{ speaker: "drone", text: "Stay back from the gate.", audio_available: false }],
+        notes: [],
+        outcome: { waypoints_reached: 1, waypoint_count: 2, battery_after_percent: 87, returned_home: true, stopped_by_user: true, safety_stop: null },
+      },
+    },
+  },
+};
+droneRunPollQueue = [runningStepRun, stoppedRun, finishedRun];
+await flushTimers(1000, flyMark);
+assert.deepEqual(droneRunPolls, ["run-1"]);
+const liveSteps = document.getElementById("autofly-live-steps");
+assert.ok(textOf(liveSteps).includes("Step 1: goto · battery 88%"));
+assert.ok(textOf(liveSteps).includes("Finding: North gate post is broken."));
+assert.ok(textOf(liveSteps).includes("Drone speaker: Stay back from the gate."));
+assert.ok(textOf(liveSteps).includes("Nearby: Who is that?"));
+assert.equal(document.getElementById("autofly-live-state").textContent, "running");
+assert.equal(document.getElementById("autofly-stop").hidden, false);
+await trigger(document.getElementById("autofly-stop"), "click");
+assert.equal(droneAutoflyStops.length, 1);
+assert.deepEqual(droneAutoflyStops[0], { run_id: "run-1" });
+assert.equal(document.getElementById("autofly-live-state").textContent, "stopping");
+assert.equal(document.getElementById("autofly-stop").textContent, "Stopping…");
+assert.equal(document.getElementById("autofly-stop").disabled, true);
+assert.ok(textOf(document.getElementById("autofly-live-note")).includes("Stop requested. The drone will come home."));
+await flushTimers(1000, flyMark);
+assert.equal(droneRunPolls.length, 2);
+assert.equal(document.getElementById("autofly-live-state").textContent, "stopping");
+await flushTimers(1000, flyMark);
+assert.equal(droneRunPolls.length, 3);
+assert.equal(document.getElementById("autofly-live-state").textContent, "finished");
+assert.equal(document.getElementById("autofly-stop").hidden, true);
+assert.ok(textOf(liveSteps).includes("Stopped by you. The drone returned home."));
+const missionResult = document.getElementById("mission-result");
+assert.equal(missionResult.hidden, false);
+assert.ok(textOf(missionResult).includes("Stopped by user: yes"));
+assert.ok(textOf(missionResult).includes("Weather: wind 3.5 m/s"));
+assert.ok(textOf(missionResult).includes("Auto-fly stopped by the user; the drone returned home."));
+// The finished report shows the route picture with home, waypoints, keep-out zones, and the stop marker.
+const reportPicture = missionResult.children.find((child) => String(child.className || "").includes("route-picture"));
+assert.ok(reportPicture, "the finished report must include the route picture");
+const reportSvg = reportPicture.children.find((child) => String(child.tagName || "").toUpperCase() === "SVG");
+assert.ok(reportSvg);
+assert.ok(textOf(reportSvg).includes("Home"));
+assert.ok(textOf(reportSvg).includes("Neighbour's house"));
+assert.ok(textOf(reportSvg).includes("user_stop"));
+assert.equal(reportSvg.children.filter((child) => String(child.tagName || "").toUpperCase() === "RECT").length, 2);
+
+// Finding actions: save an incident note and a Library note.
+const findingWrap = missionResult.children.find((child) => String(child.className || "").includes("finding-actions"));
+assert.ok(findingWrap);
+assert.ok(textOf(findingWrap).includes("Finding: North gate post is broken."));
+const incidentBtn = findButton(findingWrap, "Incident note");
+const libraryNoteBtn = findButton(findingWrap, "Library note");
+assert.ok(incidentBtn && libraryNoteBtn);
+await trigger(incidentBtn, "click");
+assert.equal(droneFindingPosts.length, 1);
+assert.deepEqual(droneFindingPosts[0], { url: "/api/drones/finding/incident", body: { drone_id: "sim-1", mission_id: "mis-1", finding: "North gate post is broken." } });
+assert.equal(incidentBtn.textContent, "Saved incident");
+assert.equal(incidentBtn.disabled, true);
+await trigger(libraryNoteBtn, "click");
+assert.equal(droneFindingPosts.length, 2);
+assert.deepEqual(droneFindingPosts[1], { url: "/api/drones/finding/note", body: { drone_id: "sim-1", mission_id: "mis-1", finding: "North gate post is broken." } });
+assert.equal(libraryNoteBtn.textContent, "Saved to Library");
+assert.equal(libraryNoteBtn.disabled, true);
+
+// A run that fails shows the error, and a start error is shown without leaving the page busy.
+droneAutoflyRunFactory = (body) => ({ run_id: "run-2", mission_id: body.mission_id, state: "running", stopped: false, events: [{ event: "start", mission_id: body.mission_id, waypoint_count: 2 }], result: null, error: "", ok: false });
+droneRunPollQueue = [{ ok: true, active: false, run: { run_id: "run-2", mission_id: "mis-1", state: "failed", stopped: false, ok: false, error: "Preflight did not pass: battery too low.", events: [], result: null } }];
+flyButton = findButton(document.getElementById("drones-missions"), "AI auto-fly");
+const failMark = timerSeq;
+await trigger(flyButton, "click");
+assert.equal(droneAutoflyStarts.length, 2);
+await flushTimers(1000, failMark);
+assert.equal(document.getElementById("autofly-error").hidden, false);
+assert.ok(textOf(document.getElementById("autofly-error")).includes("Preflight did not pass: battery too low."));
+assert.equal(document.getElementById("autofly-live-state").textContent, "not started");
+assert.equal(document.getElementById("autofly-stop").hidden, true);
+droneAutoflyStartError = { status: 409, error: "AI auto-fly is already running; wait for it to finish" };
+await trigger(findButton(document.getElementById("drones-missions"), "AI auto-fly"), "click");
+assert.equal(droneAutoflyStarts.length, 3);
+assert.ok(textOf(document.getElementById("autofly-error")).includes("AI auto-fly is already running; wait for it to finish"));
+droneAutoflyStartError = null;
+
+// A running run in the /api/drones payload resumes polling after a refresh.
+droneRunPollQueue = [];
+dronesData.run = { run_id: "run-resume", mission_id: "mis-1", state: "running", stopped: false, ok: false, error: "", events: [{ event: "start", mission_id: "mis-1", waypoint_count: 2 }], result: null };
+const resumeMark = timerSeq;
+await trigger(document.getElementById("drones-refresh"), "click");
+assert.equal(document.getElementById("autofly-live").hidden, false);
+assert.equal(document.getElementById("autofly-live-state").textContent, "running");
+assert.equal(document.getElementById("autofly-stop").hidden, false);
+assert.equal(buttonsIn(document.getElementById("drones-missions")).filter((button) => textOf(button) === "AI auto-fly").every((button) => button.disabled), true);
+droneRunPollQueue = [{ ok: true, active: false, run: { run_id: "run-resume", mission_id: "mis-1", state: "finished", stopped: false, ok: true, error: "", events: [{ event: "start", mission_id: "mis-1", waypoint_count: 2 }, { event: "finish", ok: true, status: "autofly-returned-home", outcome: {} }], result: { ok: true, mode: "autofly", mission_id: "mis-1", preflight: { ok: true, checks: [] }, message: "Auto-fly finished and returned home. No real drone was contacted.", report: { mission_id: "mis-1", ai_used: false, steps: [{ step: 1, action: "goto", waypoint: { lat: 40.0006, lon: -105.0006 }, battery_percent: 82 }, { step: 2, action: "return_home", battery_percent: 80 }], findings: [], conversation: [], notes: [], outcome: { waypoints_reached: 1, waypoint_count: 2, battery_after_percent: 80, returned_home: true, safety_stop: null } } } } }];
+await flushTimers(1000, resumeMark);
+assert.ok(droneRunPolls.includes("run-resume"));
+assert.equal(document.getElementById("autofly-live-state").textContent, "finished");
+assert.equal(document.getElementById("autofly-stop").hidden, true);
+assert.ok(textOf(document.getElementById("mission-result")).includes("Auto-fly finished and returned home. No real drone was contacted."));
+assert.equal(buttonsIn(document.getElementById("drones-missions")).filter((button) => textOf(button) === "AI auto-fly").every((button) => button.disabled), false);
+timersArmed = false;
+pendingTimers.clear();
+
+// Custom-sense preset fills the sense name, kind, and notes.
+const attachmentPreset = document.getElementById("attachment-preset");
+assert.ok(textOf(attachmentPreset).includes("Gate contact"));
+assert.ok(textOf(attachmentPreset).includes("Soil moisture"));
+attachmentPreset.value = "1";
+await trigger(attachmentPreset, "change");
+assert.equal(document.getElementById("attachment-name").value, "Soil moisture");
+assert.equal(document.getElementById("attachment-notes").value, "Soil probe: reports a moisture percentage.");
+assert.equal(document.getElementById("attachment-kind").value, "custom");
+assert.equal(document.getElementById("attachment-preset-hint").textContent, "Soil probe: reports a moisture percentage.");
+
+// Memory journal: badges, pin/unpin, edit, mark reviewed, review all, delete.
+const memoryList = document.getElementById("agent-memory-list");
+const memoryRows = () => memoryList.children.filter((child) => String(child.className || "").includes("memory-row"));
+assert.equal(memoryRows().length, 2);
+assert.equal(document.getElementById("agent-memory-count").textContent, "2 memory notes · 1 new");
+assert.equal(document.getElementById("agent-memory-review-all").hidden, false);
+assert.ok(textOf(memoryRows()[0]).includes("Gate sensor is on the north post."));
+assert.ok(textOf(memoryRows()[1]).includes("New"));
+await trigger(findButton(memoryRows()[0], "Pin"), "click");
+assert.equal(droneMemoryPosts.length, 1);
+assert.deepEqual(droneMemoryPosts[0], { url: "/api/drones/agent/memory/update", body: { drone_id: "sim-1", memory_id: "mem-1", pinned: true } });
+assert.ok(textOf(memoryRows()[0]).includes("Pinned"));
+assert.ok(findButton(memoryRows()[0], "Unpin"));
+await trigger(findButton(memoryRows()[0], "Unpin"), "click");
+assert.deepEqual(droneMemoryPosts[1], { url: "/api/drones/agent/memory/update", body: { drone_id: "sim-1", memory_id: "mem-1", pinned: false } });
+assert.ok(findButton(memoryRows()[0], "Pin"));
+await trigger(findButton(memoryRows()[0], "Edit"), "click");
+const editBox = memoryRows()[0].children.find((child) => String(child.tagName || "").toUpperCase() === "TEXTAREA");
+assert.ok(editBox);
+editBox.value = "Updated: gate sensor is on the north post.";
+await trigger(findButton(memoryRows()[0], "Save"), "click");
+assert.equal(droneMemoryPosts.length, 3);
+assert.deepEqual(droneMemoryPosts[2], { url: "/api/drones/agent/memory/update", body: { drone_id: "sim-1", memory_id: "mem-1", text: "Updated: gate sensor is on the north post." } });
+assert.ok(textOf(memoryRows()[0]).includes("Updated: gate sensor is on the north post."));
+assert.ok(findButton(memoryRows()[1], "Mark reviewed"));
+await trigger(findButton(memoryRows()[1], "Mark reviewed"), "click");
+assert.equal(droneMemoryPosts.length, 4);
+assert.deepEqual(droneMemoryPosts[3], { url: "/api/drones/agent/memory/update", body: { drone_id: "sim-1", memory_id: "mem-2", reviewed: true } });
+assert.equal(document.getElementById("agent-memory-review-all").hidden, true);
+assert.equal(document.getElementById("agent-memory-count").textContent, "2 memory notes");
+assert.ok(!textOf(memoryRows()[1]).includes("New"));
+dronesData.drones[0].memories.push({ id: "mem-3", at: "2026-12-22T10:00:00Z", kind: "flight", text: "A fox crossed the yard.", pinned: false, reviewed: false });
+dronesData.drones[0].unreviewed_memories = 1;
+await trigger(document.getElementById("drones-refresh"), "click");
+assert.equal(memoryRows().length, 3);
+assert.equal(document.getElementById("agent-memory-review-all").hidden, false);
+await trigger(document.getElementById("agent-memory-review-all"), "click");
+assert.equal(droneMemoryPosts.length, 5);
+assert.deepEqual(droneMemoryPosts[4], { url: "/api/drones/agent/memory/review", body: { drone_id: "sim-1" } });
+assert.equal(document.getElementById("agent-memory-review-all").hidden, true);
+assert.ok(!textOf(memoryRows()[2]).includes("New"));
+await trigger(findButton(memoryRows()[0], "Delete"), "click");
+assert.equal(droneMemoryPosts.length, 6);
+assert.deepEqual(droneMemoryPosts[5], { url: "/api/drones/agent/memory/delete", body: { drone_id: "sim-1", memory_id: "mem-1" } });
+assert.equal(memoryRows().length, 2);
+assert.ok(!textOf(memoryList).includes("Updated: gate sensor is on the north post."));
+
+// Hails and speaker test: add, test, audio guard, playback, typed line, remove, speaker-less drone.
+const hailList = document.getElementById("agent-hail-list");
+assert.ok(textOf(hailList).includes("Gate warning"));
+assert.ok(textOf(hailList).includes("Stay back from the gate."));
+assert.ok(textOf(document.getElementById("agent-speaker-note")).includes("This drone has a speaker."));
+assert.equal(document.getElementById("speaker-test-submit").disabled, false);
+const testSpeakerBtn = findButton(hailList, "Test speaker");
+assert.ok(testSpeakerBtn);
+assert.equal(testSpeakerBtn.disabled, false);
+await trigger(testSpeakerBtn, "click");
+assert.equal(droneSpeakPosts.length, 1);
+assert.deepEqual(droneSpeakPosts[0], { drone_id: "sim-1", hail_id: "hail-1" });
+assert.equal(document.getElementById("agent-speak-note").textContent, "Speaking: Stay back from the gate. · No local voice is installed, so no audio was played.");
+droneSpeakResponse = { ok: true, drone_id: "sim-1", spoken: "Stay back from the gate.", audio_available: true, audio_base64: "UklGRgAAAAA=", mime: "audio/wav", bytes: 8, backend: "local", detail: "" };
+await trigger(findButton(hailList, "Test speaker"), "click");
+assert.equal(droneSpeakPosts.length, 2);
+assert.ok(textOf(document.getElementById("agent-speak-note")).includes("Speaking: Stay back from the gate. · Audio is not available in this browser."));
+window.Audio = FakeAudio;
+const audioBefore = audioCreated;
+await trigger(findButton(hailList, "Test speaker"), "click");
+assert.equal(droneSpeakPosts.length, 3);
+assert.equal(audioCreated, audioBefore + 1);
+assert.ok(textOf(document.getElementById("agent-speak-note")).includes("Playing audio."));
+delete window.Audio;
+document.getElementById("speaker-test-text").value = "Huginn is on station.";
+const speakForm = document.getElementById("speaker-test-form");
+await trigger(speakForm, "submit", { target: speakForm });
+assert.equal(droneSpeakPosts.length, 4);
+assert.deepEqual(droneSpeakPosts[3], { drone_id: "sim-1", text: "Huginn is on station." });
+document.getElementById("hail-name").value = "All clear";
+document.getElementById("hail-text").value = "All clear at the gate.";
+const hailForm = document.getElementById("hail-form");
+await trigger(hailForm, "submit", { target: hailForm });
+assert.equal(droneHailPosts.length, 1);
+assert.deepEqual(droneHailPosts[0], { url: "/api/drones/hail/add", body: { drone_id: "sim-1", name: "All clear", text: "All clear at the gate." } });
+assert.ok(textOf(hailList).includes("All clear at the gate."));
+assert.equal(document.getElementById("hail-text").value, "");
+const hailRows = () => hailList.children.filter((child) => String(child.className || "").includes("hail-row"));
+assert.equal(hailRows().length, 2);
+await trigger(findButton(hailRows()[1], "Remove"), "click");
+assert.equal(droneHailPosts.length, 2);
+assert.deepEqual(droneHailPosts[1], { url: "/api/drones/hail/remove", body: { drone_id: "sim-1", hail_id: "hail-2-new" } });
+assert.equal(hailRows().length, 1);
+assert.ok(!textOf(hailList).includes("All clear at the gate."));
+const agentSelect = document.getElementById("agent-drone");
+agentSelect.value = "sim-2";
+await trigger(agentSelect, "change");
+assert.ok(textOf(document.getElementById("agent-speaker-note")).includes("This drone has no speaker"));
+assert.equal(document.getElementById("speaker-test-submit").disabled, true);
+assert.ok(textOf(document.getElementById("agent-hail-list")).includes("Nothing to play here."));
+assert.equal(buttonsIn(document.getElementById("agent-hail-list")).filter((button) => textOf(button) === "Test speaker").every((button) => button.disabled), true);
+agentSelect.value = "sim-1";
+await trigger(agentSelect, "change");
+assert.equal(document.getElementById("speaker-test-submit").disabled, false);
+
+// Talk to this drone: success with speech, Speak this line, route error, and Clear.
+const talkInput = document.getElementById("drone-talk-message");
+const talkForm = document.getElementById("drone-talk-form");
+const talkLog = document.getElementById("drone-talk-log");
+droneSpeakResponse = { ok: true, drone_id: "sim-1", spoken: "All quiet by the gate.", audio_available: false, audio_base64: "", mime: "audio/wav", bytes: 0, backend: "local", detail: "No local voice is installed, so no audio was played." };
+talkInput.value = "Hello Huginn";
+await trigger(talkForm, "submit", { target: talkForm });
+assert.equal(droneTalkPosts.length, 1);
+assert.deepEqual(droneTalkPosts[0], { drone_id: "sim-1", message: "Hello Huginn" });
+assert.ok(textOf(talkLog).includes("You: Hello Huginn"));
+assert.ok(textOf(talkLog).includes("Huginn: All quiet by the gate."));
+assert.ok(textOf(talkLog).includes("Note: kept the gate in view"));
+assert.ok(textOf(talkLog).includes("Speech: All quiet by the gate."));
+assert.equal(talkInput.value, "");
+const speakLineBtn = findButton(talkLog, "Speak this line");
+assert.ok(speakLineBtn);
+const speakCountBefore = droneSpeakPosts.length;
+await trigger(speakLineBtn, "click");
+assert.equal(droneSpeakPosts.length, speakCountBefore + 1);
+assert.deepEqual(droneSpeakPosts[speakCountBefore], { drone_id: "sim-1", text: "All quiet by the gate." });
+const talkEntries = () => talkLog.children.filter((child) => String(child.className || "").includes("talk-entry"));
+assert.equal(talkEntries().length, 1);
+droneTalkError = { status: 503, error: "Talking with the drone agent needs the local model. Start the embedded model first." };
+talkInput.value = "Are you there?";
+await trigger(talkForm, "submit", { target: talkForm });
+assert.equal(droneTalkPosts.length, 2);
+assert.equal(document.getElementById("drone-talk-error").hidden, false);
+assert.ok(textOf(document.getElementById("drone-talk-error")).includes("Talking with the drone agent needs the local model."));
+assert.equal(talkEntries().length, 1);
+droneTalkError = null;
+await trigger(document.getElementById("drone-talk-clear"), "click");
+assert.ok(textOf(talkLog).includes("No talk yet. Say hello to your drone agent."));
+assert.equal(document.getElementById("drone-talk-error").hidden, true);
+
 // Model proof and peers endpoints return plain objects; the system view stays usable.
 assert.ok(document.getElementById("model-housekeeping"));
+// --- Regression: AI auto-fly busy guard, auto-fly errors shown in view, and stale agent/sense errors cleared on drone switch ---
+// showAutoflyError opens the <details> that wraps #autofly-form in index.html; pin that structure here.
+const controlDir = process.argv[2] && statSync(process.argv[2]).isDirectory() ? process.argv[2] : fileURLToPath(new URL("../offgrid/web/control/", import.meta.url));
+const controlHtml = readFileSync(join(controlDir, "index.html"), "utf8");
+const autoflyFormAt = controlHtml.indexOf('<form id="autofly-form"');
+assert.ok(
+  autoflyFormAt > 0 && controlHtml.lastIndexOf("<details", autoflyFormAt) > controlHtml.lastIndexOf("</details>", autoflyFormAt),
+  "index.html must keep #autofly-form inside a <details> so showAutoflyError can open it"
+);
+const autoflyDetails = document.createElement("details");
+autoflyDetails.open = false;
+autoflyForm.parentNode = autoflyDetails; // same shape as index.html: the form sits inside a <details>
+const autoflyErrorNode = document.getElementById("autofly-error");
+const autoflySurroundings = document.getElementById("autofly-surroundings");
+const resetAutoflyErrorView = () => {
+  autoflyDetails.open = false;
+  autoflyErrorNode.hidden = true;
+  autoflyErrorNode.textContent = "";
+  autoflyErrorNode.scrollIntoViewCalls = 0;
+  autoflySurroundings.focusCalls = 0;
+};
+const assertAutoflyErrorInView = (message, fieldFocused) => {
+  assert.equal(autoflyErrorNode.hidden, false);
+  assert.ok(textOf(autoflyErrorNode).includes(message));
+  assert.equal(autoflyDetails.open, true, "the AI auto-fly details must open so the error shows");
+  assert.equal(autoflyErrorNode.scrollIntoViewCalls, 1, "the error must scroll into view");
+  if (fieldFocused) assert.equal(autoflySurroundings.focusCalls, 1, "the bad field must get focus");
+};
+dronesData.run = null;
+dronesData.run_active = false;
+droneRunPollQueue = [];
+dronesData.missions = [makeDroneMission({ id: "mis-g1", purpose: "Guard one" }), makeDroneMission({ id: "mis-g2", purpose: "Guard two" })];
+await trigger(document.getElementById("drones-refresh"), "click");
+const guardButtons = () => buttonsIn(document.getElementById("drones-missions")).filter((button) => textOf(button) === "AI auto-fly");
+assert.equal(guardButtons().length, 2);
+const finishedGuardRun = (missionId) => ({
+  ok: true,
+  active: false,
+  run: {
+    run_id: "run-guard",
+    mission_id: missionId,
+    state: "finished",
+    stopped: false,
+    ok: true,
+    error: "",
+    events: [{ event: "start", mission_id: missionId, waypoint_count: 2 }, { event: "finish", ok: true, status: "autofly-returned-home", outcome: {} }],
+    result: {
+      ok: true,
+      mode: "autofly",
+      mission_id: missionId,
+      preflight: { ok: true, checks: [] },
+      message: "Auto-fly finished and returned home. No real drone was contacted.",
+      report: {
+        mission_id: missionId,
+        ai_used: false,
+        steps: [{ step: 1, action: "goto", waypoint: { lat: 40.0006, lon: -105.0006 }, battery_percent: 82 }, { step: 2, action: "return_home", battery_percent: 80 }],
+        findings: [],
+        conversation: [],
+        notes: [],
+        outcome: { waypoints_reached: 1, waypoint_count: 2, battery_after_percent: 80, returned_home: true, safety_stop: null },
+      },
+    },
+  },
+});
+
+// Auto-fly errors show in view: the details opens, the error scrolls into view, and the field gets focus.
+resetAutoflyErrorView();
+autoflySurroundings.value = "bogus: line";
+const badStartCount = droneAutoflyStarts.length;
+await trigger(guardButtons()[0], "click");
+assert.equal(droneAutoflyStarts.length, badStartCount, "bad surroundings must not start a run");
+assertAutoflyErrorInView("Unknown sense kind: bogus", true);
+autoflySurroundings.value = "";
+resetAutoflyErrorView();
+droneAutoflyStartError = { status: 409, error: "AI auto-fly is already running; wait for it to finish" };
+await trigger(guardButtons()[0], "click");
+droneAutoflyStartError = null;
+assert.equal(droneAutoflyStarts.length, badStartCount + 1);
+assertAutoflyErrorInView("AI auto-fly is already running; wait for it to finish", false);
+
+// Busy guard: a second click while a run is going must not start another run; the guard releases when the run finishes.
+droneAutoflyRunFactory = (body) => ({ run_id: "run-guard", mission_id: body.mission_id, state: "running", stopped: false, events: [{ event: "start", mission_id: body.mission_id, waypoint_count: 2 }], result: null, error: "", ok: false });
+timersArmed = true;
+const guardMark = timerSeq;
+const guardStartCount = droneAutoflyStarts.length;
+// Two clicks before the first request resolves (click() does not wait): the busy guard must stop the second one.
+guardButtons()[0].click();
+guardButtons()[1].click();
+await settle(20);
+assert.equal(droneAutoflyStarts.length, guardStartCount + 1, "a rapid second AI auto-fly click must not start another run");
+assert.ok(["mis-g1", "mis-g2"].includes(droneAutoflyStarts[guardStartCount].mission_id));
+assert.equal(document.getElementById("autofly-live-state").textContent, "running");
+assert.equal(document.getElementById("autofly-stop").hidden, false);
+assert.equal(autoflyErrorNode.hidden, true, "a new run clears the stale auto-fly error");
+await trigger(guardButtons()[0], "click");
+assert.equal(droneAutoflyStarts.length, guardStartCount + 1, "a click while the run is going must be blocked");
+droneRunPollQueue = [finishedGuardRun(droneAutoflyStarts[guardStartCount].mission_id)];
+await flushTimers(1000, guardMark);
+assert.equal(document.getElementById("autofly-live-state").textContent, "finished");
+const releaseMark = timerSeq;
+const beforeRelease = droneAutoflyStarts.length;
+await trigger(guardButtons()[0], "click");
+assert.equal(droneAutoflyStarts.length, beforeRelease + 1, "the guard must release when the run finishes");
+droneRunPollQueue = [finishedGuardRun(droneAutoflyStarts[beforeRelease].mission_id)];
+await flushTimers(1000, releaseMark);
+assert.equal(document.getElementById("autofly-live-state").textContent, "finished");
+timersArmed = false;
+pendingTimers.clear();
+
+// Stale agent and sense errors clear when the agent drone selection changes.
+const agentFormEl = document.getElementById("agent-form");
+const agentDroneSelect = document.getElementById("agent-drone");
+const agentErrorNode = document.getElementById("agent-error");
+const attachmentFormEl = document.getElementById("attachment-form");
+const attachmentErrorNode = document.getElementById("attachment-error");
+agentDroneSelect.value = "sim-1";
+await trigger(agentDroneSelect, "change");
+assert.equal(agentErrorNode.hidden, true);
+assert.equal(attachmentErrorNode.hidden, true);
+document.getElementById("agent-name").value = "";
+await trigger(agentFormEl, "submit", { target: agentFormEl });
+assert.equal(agentErrorNode.hidden, false);
+assert.ok(textOf(agentErrorNode).includes("Enter an agent name."));
+droneAttachmentError = "sense limit reached for this drone";
+document.getElementById("attachment-kind").value = "sonar";
+document.getElementById("attachment-name").value = "Belly sonar";
+await trigger(attachmentFormEl, "submit", { target: attachmentFormEl });
+droneAttachmentError = null;
+assert.equal(droneAttachmentPosts.length, 1);
+assert.equal(droneAttachmentPosts[0].drone_id, "sim-1");
+assert.equal(attachmentErrorNode.hidden, false);
+assert.ok(textOf(attachmentErrorNode).includes("sense limit reached for this drone"));
+agentDroneSelect.value = "sim-2";
+await trigger(agentDroneSelect, "change");
+assert.equal(agentErrorNode.hidden, true, "the stale agent error must clear on drone switch");
+assert.equal(textOf(agentErrorNode), "");
+assert.equal(attachmentErrorNode.hidden, true, "the stale sense error must clear on drone switch");
+assert.equal(textOf(attachmentErrorNode), "");
+assert.equal(document.getElementById("agent-name").value, "", "the agent form refreshes for the other drone");
+
 console.log("CONTROL_FIELD_COMMANDS_OK");

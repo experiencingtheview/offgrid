@@ -63,6 +63,7 @@ PRIVATE_FILES = (
     ".offgrid/command-center/learning.json",
     ".offgrid/command-center/security-events.json",
     ".offgrid/command-center/drones.json",
+    ".offgrid/command-center/drone-agents.json",
     ".offgrid/studio-tls/studio.key",
     ".offgrid/studio-key",
     ".offgrid/hub-access.json",

@@ -64,6 +64,19 @@ DRONE_KINDS = ("simulator", "quadcopter", "fixed_wing", "rover", "camera")
 DRONE_CAPABILITIES = ("speaker", "microphone")
 SAFE_PAYLOADS = ("", "none", "camera", "sensor", "mapping", "supplies", "sample")
 MAX_AUTOPILOT_REPORT_CHARS = 60_000
+MAX_KEEP_OUT_ZONES = 8
+MAX_KEEP_OUT_NAME_CHARS = 60
+MIN_KEEP_OUT_RADIUS_M = 5.0
+MAX_KEEP_OUT_RADIUS_M = 500.0
+DEFAULT_KEEP_OUT_NAME = "Keep-out zone"
+MAX_WIND_MPS = 25.0
+MIN_TEMP_C = -30.0
+MAX_TEMP_C = 50.0
+DEFAULT_WIND_MPS = 0.0
+DEFAULT_TEMP_C = 15.0
+BASE_TEMP_C = 10.0
+WIND_BATTERY_PERCENT_PER_MPS = 4.0
+COLD_BATTERY_PERCENT_PER_DEGREE = 1.0
 _HAZARD_WORDS = re.compile(
     r"(?i)\b(weapon|weapons|weaponize|bomb|bombs|explosive|explosives|grenade|"
     r"missile|ammunition|firearm|attack|strike|assassinate|poison|poisonous|"
@@ -279,6 +292,172 @@ def _normalize_geofence(value: Any, *, allow_none: bool = True) -> Optional[Dict
     return {"center": {"lat": lat, "lon": lon}, "radius_m": round(radius, 1)}
 
 
+def _clean_keep_out_name(value: Any, index: int) -> str:
+    if value is None:
+        return DEFAULT_KEEP_OUT_NAME
+    if not isinstance(value, str):
+        raise DroneError(f"keep-out zone {index} name must be text")
+    text = _CONTROL.sub(" ", value)
+    text = re.sub(r"\s+", " ", text).strip()
+    text = _SECRET_TEXT.sub("[redacted]", text)
+    text = text[:MAX_KEEP_OUT_NAME_CHARS].strip()
+    if contains_harmful_text(text):
+        raise DroneError(f"keep-out zone {index} name contains harmful words")
+    return text or DEFAULT_KEEP_OUT_NAME
+
+
+def normalize_keep_out(value: Any) -> List[Dict[str, Any]]:
+    """Validate named keep-out circles for a drone record."""
+    if value is None:
+        return []
+    if not isinstance(value, (list, tuple)):
+        raise DroneError("keep_out must be a list of zones")
+    if len(value) > MAX_KEEP_OUT_ZONES:
+        raise DroneError(
+            f"keep_out is limited to {MAX_KEEP_OUT_ZONES} zones"
+        )
+    zones: List[Dict[str, Any]] = []
+    seen_ids: set = set()
+    for index, item in enumerate(value, 1):
+        if not isinstance(item, Mapping):
+            raise DroneError(
+                f"keep-out zone {index} must be an object with lat, lon and radius_m"
+            )
+        extra = set(item) - {"id", "name", "lat", "lon", "radius_m"}
+        if extra:
+            raise DroneError(
+                f"keep-out zone {index} has unknown fields: "
+                + ", ".join(sorted(extra))
+            )
+        lat = _number(
+            item.get("lat"),
+            f"keep-out zone {index} latitude",
+            minimum=-90.0,
+            maximum=90.0,
+        )
+        lon = _number(
+            item.get("lon"),
+            f"keep-out zone {index} longitude",
+            minimum=-180.0,
+            maximum=180.0,
+        )
+        radius = _number(
+            item.get("radius_m"),
+            f"keep-out zone {index} radius_m",
+            minimum=MIN_KEEP_OUT_RADIUS_M,
+            maximum=MAX_KEEP_OUT_RADIUS_M,
+        )
+        name = _clean_keep_out_name(item.get("name"), index)
+        raw_id = item.get("id")
+        ident = ""
+        if isinstance(raw_id, str):
+            candidate = raw_id.strip()
+            if (
+                len(candidate) <= 40
+                and re.fullmatch(r"zone-[a-z0-9]+", candidate)
+                and candidate not in seen_ids
+            ):
+                ident = candidate
+        while not ident or ident in seen_ids:
+            ident = "zone-" + uuid.uuid4().hex[:10]
+        seen_ids.add(ident)
+        zones.append(
+            {
+                "id": ident,
+                "name": name,
+                "lat": round(lat, 7),
+                "lon": round(lon, 7),
+                "radius_m": round(radius, 1),
+            }
+        )
+    return zones
+
+
+def drone_person_rule(drone: Any) -> bool:
+    """Return True when the drone's keep-back-from-people rule is on."""
+    raw = drone.get("person_rule") if isinstance(drone, Mapping) else None
+    return raw is True
+
+
+def weather_multiplier(wind_mps: Any = DEFAULT_WIND_MPS, temp_c: Any = DEFAULT_TEMP_C) -> float:
+    """Battery drain multiplier for wind and cold; 1.0 in calm, mild weather."""
+    try:
+        wind = float(wind_mps)
+    except (TypeError, ValueError):
+        wind = DEFAULT_WIND_MPS
+    if not math.isfinite(wind) or wind < 0.0:
+        wind = DEFAULT_WIND_MPS
+    wind = min(wind, MAX_WIND_MPS)
+    try:
+        temp = float(temp_c)
+    except (TypeError, ValueError):
+        temp = DEFAULT_TEMP_C
+    if not math.isfinite(temp):
+        temp = DEFAULT_TEMP_C
+    temp = max(MIN_TEMP_C, min(MAX_TEMP_C, temp))
+    cold = max(0.0, BASE_TEMP_C - temp)
+    return round(
+        1.0
+        + WIND_BATTERY_PERCENT_PER_MPS / 100.0 * wind
+        + COLD_BATTERY_PERCENT_PER_DEGREE / 100.0 * cold,
+        4,
+    )
+
+
+def _project_m(
+    lat: float, lon: float, origin_lat: float, origin_lon: float
+) -> Tuple[float, float]:
+    """Local planar metres east and north of an origin point."""
+    x = (
+        math.radians(lon - origin_lon)
+        * math.cos(math.radians(origin_lat))
+        * EARTH_RADIUS_M
+    )
+    y = math.radians(lat - origin_lat) * EARTH_RADIUS_M
+    return x, y
+
+
+def _segment_distance_m(
+    a_lat: float, a_lon: float, b_lat: float, b_lon: float, p_lat: float, p_lon: float
+) -> float:
+    """Approximate closest distance in metres from point p to segment ab."""
+    ax, ay = _project_m(a_lat, a_lon, p_lat, p_lon)
+    bx, by = _project_m(b_lat, b_lon, p_lat, p_lon)
+    dx, dy = bx - ax, by - ay
+    length_sq = dx * dx + dy * dy
+    if length_sq <= 0.0:
+        return math.hypot(ax, ay)
+    t = -(ax * dx + ay * dy) / length_sq
+    t = max(0.0, min(1.0, t))
+    return math.hypot(ax + t * dx, ay + t * dy)
+
+
+def _keep_out_hit(
+    waypoints: Sequence[Dict[str, float]],
+    centre: Mapping[str, float],
+    zones: Sequence[Mapping[str, Any]],
+) -> Optional[Mapping[str, Any]]:
+    """Return the first keep-out zone that any route leg enters, or None."""
+    start = {"lat": float(centre["lat"]), "lon": float(centre["lon"])}
+    route = [start] + [
+        {"lat": float(point["lat"]), "lon": float(point["lon"])}
+        for point in waypoints
+    ] + [start]
+    for zone in zones:
+        for a, b in zip(route, route[1:]):
+            gap = _segment_distance_m(
+                a["lat"],
+                a["lon"],
+                b["lat"],
+                b["lon"],
+                float(zone["lat"]),
+                float(zone["lon"]),
+            )
+            if gap < float(zone["radius_m"]):
+                return zone
+    return None
+
+
 def _normalize_waypoints(waypoints: Any) -> List[Dict[str, float]]:
     if not isinstance(waypoints, (list, tuple)):
         raise DroneError("waypoints must be a non-empty list")
@@ -436,6 +615,11 @@ class DroneCenter:
                     continue
                 copied = dict(item)
                 copied["capabilities"] = drone_capabilities(copied)
+                try:
+                    copied["keep_out"] = normalize_keep_out(copied.get("keep_out"))
+                except DroneError:
+                    copied["keep_out"] = []
+                copied["person_rule"] = copied.get("person_rule") is True
                 cleaned_drones.append(copied)
             state["drones"] = cleaned_drones
         missions = data.get("missions")
@@ -534,7 +718,13 @@ class DroneCenter:
         notes: Any = "",
         geofence: Any = None,
         capabilities: Any = None,
+        keep_out: Any = None,
+        person_rule: Any = None,
     ) -> Dict[str, Any]:
+        clean_keep_out = normalize_keep_out(keep_out)
+        clean_person_rule = (
+            False if person_rule is None else _bool(person_rule, "person_rule")
+        )
         clean_name = _clean_text(name, "drone name", limit=80)
         clean_kind = _clean_text(kind or "simulator", "drone kind", limit=40).lower()
         if clean_kind not in DRONE_KINDS:
@@ -553,6 +743,8 @@ class DroneCenter:
             ),
             "geofence": _normalize_geofence(geofence),
             "capabilities": _normalize_capabilities(capabilities),
+            "keep_out": clean_keep_out,
+            "person_rule": clean_person_rule,
             "created_at": self._now(),
             "updated_at": self._now(),
         }
@@ -586,6 +778,8 @@ class DroneCenter:
             "notes",
             "geofence",
             "capabilities",
+            "keep_out",
+            "person_rule",
         }
         unknown = set(fields) - allowed
         if unknown:
@@ -628,6 +822,10 @@ class DroneCenter:
                 updated["geofence"] = _normalize_geofence(fields["geofence"])
             if "capabilities" in fields:
                 updated["capabilities"] = _normalize_capabilities(fields["capabilities"])
+            if "keep_out" in fields:
+                updated["keep_out"] = normalize_keep_out(fields["keep_out"])
+            if "person_rule" in fields:
+                updated["person_rule"] = _bool(fields["person_rule"], "person_rule")
             updated["updated_at"] = self._now()
             for index, item in enumerate(state["drones"]):
                 if item.get("id") == drone["id"]:
@@ -884,7 +1082,28 @@ class DroneCenter:
         *,
         source: str = "manual",
         ai_plan: Optional[Mapping[str, Any]] = None,
+        wind_mps: Any = None,
+        temp_c: Any = None,
     ) -> Dict[str, Any]:
+        clean_wind = round(
+            _number(
+                DEFAULT_WIND_MPS if wind_mps is None else wind_mps,
+                "wind_mps",
+                minimum=0.0,
+                maximum=MAX_WIND_MPS,
+            ),
+            1,
+        )
+        clean_temp = round(
+            _number(
+                DEFAULT_TEMP_C if temp_c is None else temp_c,
+                "temp_c",
+                minimum=MIN_TEMP_C,
+                maximum=MAX_TEMP_C,
+            ),
+            1,
+        )
+        multiplier = weather_multiplier(clean_wind, clean_temp)
         clean_waypoints = _normalize_waypoints(waypoints)
         clean_source = _clean_text(source, "mission source", limit=20).lower()
         if clean_source not in ("manual", "ai"):
@@ -949,6 +1168,12 @@ class DroneCenter:
             inside, detail = _within_geofence(clean_waypoints, fence)
             if not inside:
                 raise DroneError("mission leaves the geofence: " + detail)
+            zones = normalize_keep_out(drone.get("keep_out"))
+            hit = _keep_out_hit(clean_waypoints, fence["center"], zones)
+            if hit is not None:
+                raise DroneError(
+                    "the route passes through keep-out zone '" + str(hit["name"]) + "'"
+                )
             distance = round(_mission_distance_m(clean_waypoints), 1)
             if distance > MAX_MISSION_DISTANCE_M:
                 raise DroneError(
@@ -957,9 +1182,12 @@ class DroneCenter:
                 )
             seconds = round(distance / speed + HOVER_SECONDS, 1)
             battery = round(
-                BATTERY_BASE_PERCENT
-                + BATTERY_PER_KM_PERCENT * (distance / 1000.0)
-                + BATTERY_PER_MINUTE_PERCENT * (seconds / 60.0),
+                (
+                    BATTERY_BASE_PERCENT
+                    + BATTERY_PER_KM_PERCENT * (distance / 1000.0)
+                    + BATTERY_PER_MINUTE_PERCENT * (seconds / 60.0)
+                )
+                * multiplier,
                 1,
             )
             if battery > MAX_PLANNED_BATTERY_PERCENT:
@@ -981,6 +1209,9 @@ class DroneCenter:
                 "distance_m": distance,
                 "estimated_seconds": seconds,
                 "battery_estimate_percent": battery,
+                "wind_mps": clean_wind,
+                "temp_c": clean_temp,
+                "battery_multiplier": multiplier,
                 "safety": [
                     "This is a plan only. Check local drone laws, airspace, weather, "
                     "people, and property before any real flight.",
@@ -1207,6 +1438,42 @@ class DroneCenter:
                 fence = _normalize_geofence(record.get("geofence"), allow_none=False)
                 inside, detail = _within_geofence(waypoints, fence)
                 add("geofence", "Geofence", inside, detail)
+                if drone is None:
+                    add(
+                        "keep_out",
+                        "Keep-out zones",
+                        False,
+                        "keep-out zones could not be checked without a saved drone",
+                    )
+                else:
+                    try:
+                        zones = normalize_keep_out(drone.get("keep_out"))
+                    except DroneError:
+                        zones = []
+                    hit = _keep_out_hit(waypoints, fence["center"], zones)
+                    if hit is not None:
+                        add(
+                            "keep_out",
+                            "Keep-out zones",
+                            False,
+                            "route passes through keep-out zone '"
+                            + str(hit["name"])
+                            + "'",
+                        )
+                    elif zones:
+                        add(
+                            "keep_out",
+                            "Keep-out zones",
+                            True,
+                            f"route stays clear of {len(zones)} keep-out zone(s).",
+                        )
+                    else:
+                        add(
+                            "keep_out",
+                            "Keep-out zones",
+                            True,
+                            "No keep-out zones are set.",
+                        )
                 distance = round(_mission_distance_m(waypoints), 1)
                 add(
                     "route_limits",
@@ -1221,17 +1488,27 @@ class DroneCenter:
                     distance <= MAX_MISSION_DISTANCE_M,
                     f"{distance:.0f} m of {MAX_MISSION_DISTANCE_M:.0f} m limit",
                 )
+                raw_wind = record.get("wind_mps", DEFAULT_WIND_MPS)
+                raw_temp = record.get("temp_c", DEFAULT_TEMP_C)
+                weather_factor = weather_multiplier(
+                    DEFAULT_WIND_MPS if raw_wind is None else raw_wind,
+                    DEFAULT_TEMP_C if raw_temp is None else raw_temp,
+                )
                 battery_estimate = round(
-                    BATTERY_BASE_PERCENT
-                    + BATTERY_PER_KM_PERCENT * (distance / 1000.0)
-                    + BATTERY_PER_MINUTE_PERCENT
-                    * ((distance / speed + HOVER_SECONDS) / 60.0),
+                    (
+                        BATTERY_BASE_PERCENT
+                        + BATTERY_PER_KM_PERCENT * (distance / 1000.0)
+                        + BATTERY_PER_MINUTE_PERCENT
+                        * ((distance / speed + HOVER_SECONDS) / 60.0)
+                    )
+                    * weather_factor,
                     1,
                 )
             except (DroneError, TypeError, ValueError) as exc:
                 waypoints = []
                 battery_estimate = MAX_PLANNED_BATTERY_PERCENT
                 add("geofence", "Geofence", False, str(exc))
+                add("keep_out", "Keep-out zones", False, "route could not be checked")
                 add("route_limits", "Altitude, speed and route limits", False, str(exc))
                 add("distance", "Maximum route distance", False, "route could not be checked")
 
@@ -1266,12 +1543,23 @@ class DroneCenter:
                 if telemetry is not None:
                     needed = battery_estimate + MIN_BATTERY_RESERVE_PERCENT
                     battery = float(telemetry["battery_percent"])
+                    weather_note = ""
+                    try:
+                        if weather_factor > 1.0:
+                            weather_note = (
+                                " (weather factor x"
+                                f"{weather_factor:.2f} for wind {float(raw_wind):g} m/s, "
+                                f"{float(raw_temp):g} C)"
+                            )
+                    except (TypeError, ValueError, NameError):
+                        weather_note = ""
                     add(
                         "battery",
                         "Battery and reserve",
                         battery >= needed,
                         f"{battery:.1f}% available; mission needs about "
-                        f"{battery_estimate:.1f}% plus {MIN_BATTERY_RESERVE_PERCENT:.0f}% reserve",
+                        f"{battery_estimate:.1f}% plus {MIN_BATTERY_RESERVE_PERCENT:.0f}% reserve"
+                        + weather_note,
                     )
                     add(
                         "link",
@@ -1530,6 +1818,15 @@ class DroneCenter:
 __all__ = [
     "DroneCenter",
     "DroneError",
+    "drone_person_rule",
+    "normalize_keep_out",
+    "weather_multiplier",
+    "MAX_KEEP_OUT_ZONES",
+    "MIN_KEEP_OUT_RADIUS_M",
+    "MAX_KEEP_OUT_RADIUS_M",
+    "MAX_WIND_MPS",
+    "MIN_TEMP_C",
+    "MAX_TEMP_C",
     "DRONE_KINDS",
     "DRONE_CAPABILITIES",
     "SAFE_PAYLOADS",

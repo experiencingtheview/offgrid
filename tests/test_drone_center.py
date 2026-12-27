@@ -10,10 +10,17 @@ import urllib.error
 from pathlib import Path
 
 from offgrid.drone_center import (
+    BATTERY_BASE_PERCENT,
+    BATTERY_PER_KM_PERCENT,
+    BATTERY_PER_MINUTE_PERCENT,
     DroneCenter,
     DroneError,
     MAX_ALTITUDE_M,
+    MAX_PLANNED_BATTERY_PERCENT,
+    MIN_BATTERY_RESERVE_PERCENT,
+    drone_person_rule,
     haversine_m,
+    weather_multiplier,
 )
 
 
@@ -427,6 +434,7 @@ class PreflightTests(BaseDroneTest):
                 "gps",
                 "home",
                 "geofence",
+                "keep_out",
                 "route_limits",
                 "distance",
                 "failsafe",
@@ -587,6 +595,287 @@ class ResetTests(BaseDroneTest):
         # One degree of latitude is about 111.2 km.
         self.assertAlmostEqual(haversine_m(0.0, 0.0, 1.0, 0.0), 111195, delta=200)
         self.assertEqual(haversine_m(1.0, 2.0, 1.0, 2.0), 0.0)
+
+
+class KeepOutZoneTests(BaseDroneTest):
+    def test_keep_out_and_person_rule_round_trip(self):
+        saved = self.center.add_drone(
+            "Gate Watcher",
+            keep_out=[
+                {
+                    "name": "Neighbour's house",
+                    "lat": 40.001,
+                    "lon": -105.001,
+                    "radius_m": 40,
+                }
+            ],
+            person_rule=True,
+        )
+        self.assertTrue(saved["person_rule"])
+        self.assertTrue(drone_person_rule(saved))
+        self.assertEqual(len(saved["keep_out"]), 1)
+        zone = saved["keep_out"][0]
+        self.assertTrue(zone["id"].startswith("zone-"))
+        self.assertEqual(zone["name"], "Neighbour's house")
+        self.assertEqual(zone["radius_m"], 40.0)
+        default = self.center.get_drone(self.drone["id"])
+        self.assertEqual(default["keep_out"], [])
+        self.assertFalse(default["person_rule"])
+        self.assertFalse(drone_person_rule(default))
+
+        updated = self.center.update_drone(
+            saved["id"],
+            keep_out=[
+                {
+                    "id": zone["id"],
+                    "name": "House",
+                    "lat": 40.002,
+                    "lon": -105.001,
+                    "radius_m": 25,
+                }
+            ],
+            person_rule=False,
+        )
+        self.assertEqual(updated["keep_out"][0]["id"], zone["id"])
+        self.assertEqual(updated["keep_out"][0]["name"], "House")
+        self.assertFalse(updated["person_rule"])
+        cleared = self.center.update_drone(saved["id"], keep_out=[])
+        self.assertEqual(cleared["keep_out"], [])
+        with self.assertRaises(DroneError):
+            self.center.update_drone(saved["id"], person_rule="yes")
+
+    def test_keep_out_validation_and_name_cleaning(self):
+        saved = self.center.add_drone(
+            "Names",
+            keep_out=[
+                {
+                    "name": "  Gate \t zone\x00  ",
+                    "lat": 40.0,
+                    "lon": -105.0,
+                    "radius_m": 10,
+                },
+                {"lat": 40.0, "lon": -105.0, "radius_m": 10},
+            ],
+        )
+        names = [item["name"] for item in saved["keep_out"]]
+        self.assertEqual(names[0], "Gate zone")
+        self.assertEqual(names[1], "Keep-out zone")
+        ids = [item["id"] for item in saved["keep_out"]]
+        self.assertEqual(len(set(ids)), 2)
+
+        nine = [{"lat": 40.0, "lon": -105.0, "radius_m": 10}] * 9
+        for keep_out in (
+            "not a list",
+            ["zone"],
+            [{"lat": 40.0, "lon": -105.0, "radius_m": 1}],
+            [{"lat": 40.0, "lon": -105.0, "radius_m": 600}],
+            [{"lat": 95.0, "lon": -105.0, "radius_m": 10}],
+            [{"lat": 40.0, "lon": 200.0, "radius_m": 10}],
+            [{"lat": 40.0, "lon": -105.0, "radius_m": True}],
+            [{"lat": 40.0, "lon": -105.0, "radius_m": "far"}],
+            [{"lat": 40.0, "lon": -105.0, "radius_m": 10, "extra": 1}],
+            [{"lat": 40.0, "lon": -105.0, "radius_m": 10, "name": 5}],
+            nine,
+        ):
+            with self.subTest(keep_out=keep_out):
+                with self.assertRaises(DroneError):
+                    self.center.add_drone("Bad Zones", keep_out=keep_out)
+                    self.center.update_drone(self.drone["id"], keep_out=keep_out)
+
+    def test_old_records_load_with_keep_out_defaults(self):
+        state = {
+            "version": 1,
+            "drones": [
+                {
+                    "id": "drone-old",
+                    "name": "Old",
+                    "kind": "simulator",
+                    "endpoint": "",
+                    "serial": "",
+                    "camera_url": "",
+                    "notes": "",
+                    "geofence": None,
+                    "capabilities": {"speaker": False, "microphone": False},
+                    "created_at": 1.0,
+                    "updated_at": 1.0,
+                }
+            ],
+            "missions": [],
+            "telemetry": {},
+        }
+        self.center.state_dir.mkdir(parents=True, exist_ok=True)
+        self.center.state_file.write_text(json.dumps(state), encoding="utf-8")
+        old = self.center.get_drone("drone-old")
+        self.assertEqual(old["keep_out"], [])
+        self.assertFalse(old["person_rule"])
+        self.assertFalse(drone_person_rule(old))
+
+    def test_route_through_keep_out_zone_is_refused(self):
+        drone = self.center.add_drone(
+            "Fenced",
+            geofence={"center": {"lat": 40.0, "lon": -105.0}, "radius_m": 500},
+            keep_out=[
+                {
+                    "name": "Neighbour's house",
+                    "lat": 40.001,
+                    "lon": -105.0,
+                    "radius_m": 30,
+                }
+            ],
+        )
+        inside = self.center.add_drone(
+            "Fenced Ten",
+            geofence={"center": {"lat": 40.0, "lon": -105.0}, "radius_m": 500},
+            keep_out=[
+                {"name": "Pen", "lat": 40.001, "lon": -105.0, "radius_m": 10}
+            ],
+        )
+        # The waypoint itself sits inside the zone.
+        with self.assertRaises(DroneError):
+            self.center.plan_mission(inside["id"], [{"lat": 40.001, "lon": -105.0}])
+        # Both ends are outside the zone, but the leg passes through it.
+        with self.assertRaises(DroneError) as caught:
+            self.center.plan_mission(
+                drone["id"],
+                [
+                    {"lat": 40.0, "lon": -105.0},
+                    {"lat": 40.002, "lon": -105.0},
+                ],
+            )
+        self.assertIn("keep-out zone", str(caught.exception))
+        self.assertIn("Neighbour's house", str(caught.exception))
+        self.assertEqual(self.center.missions(drone["id"]), [])
+        # A route that stays clear of the zone is accepted.
+        clear = self.center.plan_mission(
+            drone["id"],
+            [
+                {"lat": 40.0, "lon": -105.0},
+                {"lat": 40.002, "lon": -104.9985},
+            ],
+        )
+        self.assertEqual(clear["status"], "planned")
+
+    def test_preflight_blocks_route_through_new_keep_out_zone(self):
+        mission = self.plan(
+            waypoints=[
+                {"lat": 40.0, "lon": -105.0},
+                {"lat": 40.002, "lon": -105.0},
+            ]
+        )
+        report = self.center.preflight(mission["id"])
+        self.assertTrue(report["ok"], report)
+        keep = next(item for item in report["checks"] if item["id"] == "keep_out")
+        self.assertEqual(keep["label"], "Keep-out zones")
+        self.assertTrue(keep["ok"])
+        self.assertIn("No keep-out zones", keep["detail"])
+
+        self.center.update_drone(
+            self.drone["id"],
+            keep_out=[{"name": "Road", "lat": 40.001, "lon": -105.0, "radius_m": 25}],
+        )
+        blocked = self.center.preflight(mission["id"])
+        self.assertFalse(blocked["ok"])
+        keep = next(item for item in blocked["checks"] if item["id"] == "keep_out")
+        self.assertFalse(keep["ok"])
+        self.assertIn("Road", keep["detail"])
+
+        self.center.update_drone(
+            self.drone["id"],
+            keep_out=[{"name": "Far", "lat": 40.004, "lon": -104.997, "radius_m": 20}],
+        )
+        allowed = self.center.preflight(mission["id"])
+        self.assertTrue(allowed["ok"], allowed)
+        keep = next(item for item in allowed["checks"] if item["id"] == "keep_out")
+        self.assertTrue(keep["ok"])
+        self.assertIn("1 keep-out zone", keep["detail"])
+
+
+class WeatherMarginTests(BaseDroneTest):
+    def test_weather_multiplier_values(self):
+        self.assertEqual(weather_multiplier(), 1.0)
+        self.assertEqual(weather_multiplier(0.0, 15.0), 1.0)
+        self.assertEqual(weather_multiplier(10.0, 15.0), 1.4)
+        self.assertEqual(weather_multiplier(0.0, 0.0), 1.1)
+        self.assertEqual(weather_multiplier(5.0, 5.0), 1.25)
+        self.assertEqual(weather_multiplier(25.0, -30.0), 2.4)
+        # Bad values are clamped or ignored instead of crashing a flight report.
+        self.assertEqual(weather_multiplier("bad", None), 1.0)
+        self.assertEqual(weather_multiplier(99.0, 99.0), 2.0)
+
+    def test_wind_and_cold_raise_battery_estimate_only(self):
+        base = self.plan()
+        self.assertEqual(base["wind_mps"], 0.0)
+        self.assertEqual(base["temp_c"], 15.0)
+        self.assertEqual(base["battery_multiplier"], 1.0)
+        base_energy = (
+            BATTERY_BASE_PERCENT
+            + BATTERY_PER_KM_PERCENT * (base["distance_m"] / 1000.0)
+            + BATTERY_PER_MINUTE_PERCENT * (base["estimated_seconds"] / 60.0)
+        )
+        self.assertEqual(base["battery_estimate_percent"], round(base_energy, 1))
+
+        windy = self.plan(wind_mps=10, temp_c=15)
+        self.assertEqual(windy["wind_mps"], 10.0)
+        self.assertEqual(windy["battery_multiplier"], 1.4)
+        self.assertEqual(windy["estimated_seconds"], base["estimated_seconds"])
+        self.assertEqual(
+            windy["battery_estimate_percent"], round(base_energy * 1.4, 1)
+        )
+        cold = self.plan(wind_mps=0, temp_c=-10)
+        self.assertEqual(cold["battery_multiplier"], 1.2)
+        self.assertEqual(
+            cold["battery_estimate_percent"], round(base_energy * 1.2, 1)
+        )
+
+    def test_weather_values_are_validated(self):
+        for kwargs in (
+            {"wind_mps": -1},
+            {"wind_mps": 26},
+            {"wind_mps": "strong"},
+            {"wind_mps": True},
+            {"temp_c": -31},
+            {"temp_c": 51},
+            {"temp_c": "cold"},
+            {"temp_c": False},
+        ):
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaises(DroneError):
+                    self.plan(**kwargs)
+
+    def test_strong_wind_can_refuse_a_route_that_fits_in_calm_weather(self):
+        waypoints = [
+            {"lat": 40.0, "lon": -105.0},
+            {"lat": 40.0333, "lon": -105.0},
+        ]
+        geofence = {"center": {"lat": 40.0, "lon": -105.0}, "radius_m": 5000}
+        calm = self.plan(waypoints=waypoints, geofence=geofence)
+        self.assertLessEqual(
+            calm["battery_estimate_percent"], MAX_PLANNED_BATTERY_PERCENT
+        )
+        with self.assertRaises(DroneError) as caught:
+            self.plan(waypoints=waypoints, geofence=geofence, wind_mps=25.0)
+        self.assertIn("battery", str(caught.exception).lower())
+
+    def test_preflight_battery_check_uses_weather_factor(self):
+        calm = self.plan()
+        windy = self.plan(wind_mps=10.0)
+        self.assertGreater(
+            windy["battery_estimate_percent"], calm["battery_estimate_percent"]
+        )
+        needed = windy["battery_estimate_percent"] + MIN_BATTERY_RESERVE_PERCENT
+        self.center.set_simulated_telemetry(
+            self.drone["id"], battery_percent=needed - 0.5
+        )
+        report = self.center.preflight(windy["id"])
+        failed = {item["id"] for item in report["checks"] if not item["ok"]}
+        self.assertIn("battery", failed)
+        check = next(item for item in report["checks"] if item["id"] == "battery")
+        self.assertIn("weather factor", check["detail"])
+        self.center.set_simulated_telemetry(
+            self.drone["id"], battery_percent=needed + 0.5
+        )
+        report = self.center.preflight(windy["id"])
+        self.assertTrue(report["ok"], report)
 
 
 if __name__ == "__main__":

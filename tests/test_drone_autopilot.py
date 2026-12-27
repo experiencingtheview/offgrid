@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import tempfile
 import unittest
@@ -1045,12 +1046,21 @@ class AutopilotWebDocsTests(unittest.TestCase):
             'id="autofly-result"',
             'id="drone-cap-speaker"',
             'id="drone-cap-microphone"',
+            'id="autofly-live"',
+            'id="autofly-stop"',
+            'id="drones-run-scenarios"',
+            'id="keepout-form"',
+            'id="agent-memory-list"',
+            'id="agent-hail-list"',
+            'id="drone-talk-form"',
         ):
             with self.subTest(marker=marker):
                 self.assertIn(marker, index)
         for marker in (
             "/api/drones/autopilot/plan",
-            "/api/drones/autopilot/fly",
+            "/api/drones/autopilot/start",
+            "/api/drones/autopilot/run",
+            "/api/drones/autopilot/stop",
             "planWithAi",
             "autoFlyMission",
             "renderAutoflyDetails",
@@ -1074,6 +1084,466 @@ class AutopilotWebDocsTests(unittest.TestCase):
                 self.assertIn(phrase, doc)
         self.assertIn("AI auto-fly", changelog)
         self.assertIn("test_drone_autopilot.py", changelog)
+
+
+class FollowupRoundTests(AutopilotCase):
+    def test_progress_events_cover_start_steps_and_finish(self) -> None:
+        drone = self.add_drone()
+        mission = self.plan(drone["id"], waypoints=[NORTH, CENTER])
+        events: List[Dict[str, Any]] = []
+        result = self.autopilot.auto_fly_mission(
+            mission["id"], progress=lambda event: events.append(event)
+        )
+        self.assertTrue(result["ok"], result)
+        names = [event["event"] for event in events]
+        self.assertEqual(names[0], "start")
+        self.assertEqual(names[-1], "finish")
+        self.assertEqual(events[0]["mission_id"], mission["id"])
+        self.assertEqual(events[0]["mode"], "simulator")
+        self.assertEqual(events[0]["waypoint_count"], 2)
+        steps = [event for event in events if event["event"] == "step"]
+        self.assertEqual(
+            [event["step"]["action"] for event in steps],
+            ["goto", "goto", "return_home", "land"],
+        )
+        self.assertEqual(steps[0]["steps_count"], 1)
+        self.assertEqual(
+            steps[0]["battery_percent"], steps[0]["step"]["battery_percent"]
+        )
+        self.assertEqual(steps[0]["findings"], [])
+        self.assertEqual(steps[0]["conversation"], [])
+        self.assertEqual(events[-1]["status"], "autofly-completed")
+        self.assertTrue(events[-1]["outcome"]["returned_home"])
+        for event in steps:
+            self.assertNotIn("audio", json.dumps(event))
+
+    def test_broken_progress_and_stop_callbacks_do_not_break_the_flight(self) -> None:
+        drone = self.add_drone()
+        mission = self.plan(drone["id"])
+
+        def bad_progress(event: Any) -> None:
+            raise RuntimeError("page closed")
+
+        def bad_stop() -> bool:
+            raise RuntimeError("broken stop control")
+
+        result = self.autopilot.auto_fly_mission(
+            mission["id"], progress=bad_progress, stop=bad_stop
+        )
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["outcome"]["waypoints_reached"], 1)
+        self.assertFalse(result["outcome"]["stopped_by_user"])
+
+    def test_progress_and_stop_must_be_callable(self) -> None:
+        drone = self.add_drone()
+        mission = self.plan(drone["id"])
+        with self.assertRaises(DroneAutopilotError):
+            self.autopilot.auto_fly_mission(mission["id"], progress="yes")
+        with self.assertRaises(DroneAutopilotError):
+            self.autopilot.auto_fly_mission(mission["id"], stop=1)
+
+    def test_user_stop_before_first_decision_returns_home(self) -> None:
+        drone = self.add_drone()
+        mission = self.plan(drone["id"])
+        provider = ScriptedProvider([])
+        result = self.autopilot.auto_fly_mission(
+            mission["id"], provider=provider, stop=lambda: True
+        )
+        self.assertTrue(result["ok"], result)
+        report = result["report"]
+        outcome = result["outcome"]
+        self.assertEqual(provider.calls, [])
+        self.assertEqual(
+            [step["action"] for step in report["steps"]],
+            ["user_stop", "return_home", "land"],
+        )
+        self.assertEqual(report["steps"][0]["reason"], "the user stopped the flight from the page")
+        self.assertEqual(outcome["waypoints_reached"], 0)
+        self.assertTrue(outcome["stopped_by_user"])
+        self.assertIsNone(outcome["safety_stop"])
+        self.assertEqual(outcome["stop_reason"], "the user stopped the flight from the page")
+        self.assertTrue(outcome["returned_home"])
+        self.assertEqual(
+            result["message"],
+            "Auto-fly stopped by the user; the drone returned home. No real drone was contacted.",
+        )
+        self.assertEqual(
+            self.center.get_mission(mission["id"])["status"], "autofly-returned-home"
+        )
+
+    def test_user_stop_between_steps_returns_home_and_saves_memory(self) -> None:
+        drone = self.add_drone(capabilities={"speaker": True, "microphone": True})
+        self.agents.save_agent(drone["id"], name="Huginn", role="Fence watch")
+        mission = self.plan(drone["id"], waypoints=[NORTH, CENTER])
+        provider = ScriptedProvider([decision("continue", reason="first leg")])
+        flag = {"stop": False}
+
+        def on_progress(event: Dict[str, Any]) -> None:
+            if event["event"] == "step" and event["step"]["action"] == "goto":
+                flag["stop"] = True
+
+        result = self.autopilot.auto_fly_mission(
+            mission["id"],
+            provider=provider,
+            progress=on_progress,
+            stop=lambda: flag["stop"],
+        )
+        self.assertTrue(result["ok"], result)
+        report = result["report"]
+        outcome = result["outcome"]
+        self.assertEqual(len(provider.calls), 1)
+        self.assertEqual(
+            [step["action"] for step in report["steps"]],
+            ["goto", "user_stop", "return_home", "land"],
+        )
+        self.assertEqual(report["steps"][1]["reason"], "the user stopped the flight from the page")
+        self.assertGreater(report["steps"][1]["distance_m"], 50)
+        self.assertEqual(outcome["waypoints_reached"], 1)
+        self.assertTrue(outcome["stopped_by_user"])
+        self.assertIsNone(outcome["safety_stop"])
+        self.assertEqual(
+            self.center.get_mission(mission["id"])["status"], "autofly-returned-home"
+        )
+        log = self.center.mission_log()[0]
+        self.assertEqual(log["kind"], "autofly")
+        self.assertIn("stop: user_stop", log["detail"])
+        entries = self.agents.memories(drone["id"])
+        self.assertEqual(entries[-1]["kind"], "flight")
+        self.assertIn("stopped by the user and returned home", entries[-1]["text"])
+
+    def test_user_stop_after_destination_sense_poll_returns_home(self) -> None:
+        drone = self.add_drone()
+        mission = self.plan(drone["id"])
+        provider = ScriptedProvider([decision("continue", reason="looks clear")])
+        flag = {"stop": False}
+        calls = {"count": 0}
+
+        def sense() -> Dict[str, Any]:
+            calls["count"] += 1
+            if calls["count"] >= 2:
+                flag["stop"] = True
+            return {"sonar": {"front_m": 3.0}}
+
+        result = self.autopilot.auto_fly_mission(
+            mission["id"],
+            provider=provider,
+            sense=sense,
+            stop=lambda: flag["stop"],
+        )
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(calls["count"], 2)
+        self.assertEqual(len(provider.calls), 1)
+        report = result["report"]
+        self.assertEqual(
+            [step["action"] for step in report["steps"]],
+            ["goto", "user_stop", "return_home", "land"],
+        )
+        self.assertEqual(report["steps"][1]["distance_m"], report["steps"][0]["distance_m"])
+        self.assertTrue(result["outcome"]["stopped_by_user"])
+        self.assertIsNone(result["outcome"]["safety_stop"])
+
+    def test_person_rule_stops_before_ai_and_returns_home(self) -> None:
+        drone = self.add_drone()
+        self.center.update_drone(drone["id"], person_rule=True)
+        mission = self.plan(drone["id"])
+        provider = ScriptedProvider([])
+        result = self.autopilot.auto_fly_mission(
+            mission["id"],
+            provider=provider,
+            surroundings={"camera": "One person at the north gate"},
+        )
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(provider.calls, [])
+        report = result["report"]
+        outcome = result["outcome"]
+        self.assertEqual(outcome["safety_stop"], "person_near")
+        self.assertIn("person", outcome["stop_reason"])
+        self.assertFalse(outcome["stopped_by_user"])
+        self.assertEqual(outcome["waypoints_reached"], 0)
+        self.assertEqual(report["steps"][0]["action"], "safety_stop")
+        self.assertEqual(report["steps"][0]["stop"], "person_near")
+        self.assertIn("One person at the north gate", report["steps"][0]["sight"])
+        self.assertEqual(
+            self.center.get_mission(mission["id"])["status"], "autofly-returned-home"
+        )
+        self.assertIn("person", result["message"])
+
+    def test_person_rule_off_by_default_allows_continue(self) -> None:
+        drone = self.add_drone()
+        mission = self.plan(drone["id"])
+        provider = ScriptedProvider([decision("continue", reason="person is far")])
+        result = self.autopilot.auto_fly_mission(
+            mission["id"],
+            provider=provider,
+            surroundings={"camera": "One person at the north gate"},
+        )
+        self.assertTrue(result["ok"], result)
+        self.assertIsNone(result["outcome"]["safety_stop"])
+        self.assertEqual(result["outcome"]["waypoints_reached"], 1)
+        self.assertEqual(len(provider.calls), 1)
+        self.assertIsNone(self.center.get_drone(drone["id"]).get("person_rule") or None)
+
+    def test_person_rule_matches_common_plural_forms(self) -> None:
+        for index, text in enumerate(
+            (
+                "Two children near the gate",
+                "A group of men by the shed",
+                "Persons detected at the fence",
+                "A human figure on the path",
+                "Three women walking",
+                "A jogger and a driver",
+                "A crowd of visitors",
+            )
+        ):
+            with self.subTest(text=text):
+                drone = self.add_drone(name=f"Scout {index}")
+                self.center.update_drone(drone["id"], person_rule=True)
+                mission = self.plan(drone["id"])
+                provider = ScriptedProvider([])
+                result = self.autopilot.auto_fly_mission(
+                    mission["id"],
+                    provider=provider,
+                    surroundings={"camera": text},
+                )
+                self.assertTrue(result["ok"], result)
+                self.assertEqual(result["outcome"]["safety_stop"], "person_near", text)
+                self.assertEqual(provider.calls, [])
+
+    def test_destination_sense_person_rule_stops_before_return(self) -> None:
+        drone = self.add_drone()
+        self.center.update_drone(drone["id"], person_rule=True)
+        mission = self.plan(drone["id"])
+        readings = iter(
+            [
+                {"camera": "The path is clear"},
+                {"camera": "Someone is at the lookout"},
+            ]
+        )
+        provider = ScriptedProvider([decision("continue", reason="path looks clear")])
+        result = self.autopilot.auto_fly_mission(
+            mission["id"], provider=provider, sense=lambda: next(readings)
+        )
+        self.assertTrue(result["ok"], result)
+        outcome = result["outcome"]
+        self.assertEqual(outcome["safety_stop"], "person_near")
+        self.assertEqual(outcome["waypoints_reached"], 1)
+        stops = [
+            step
+            for step in result["report"]["steps"]
+            if step.get("stop") == "person_near"
+        ]
+        self.assertEqual(len(stops), 1, result["report"]["steps"])
+        self.assertIn("Someone is at the lookout", stops[0].get("sight", ""))
+
+    def test_adapter_snapshot_carries_person_rule_and_keep_out(self) -> None:
+        drone = self.add_drone()
+        self.center.update_drone(
+            drone["id"],
+            person_rule=True,
+            keep_out=[
+                {"name": "Back pen", "lat": -0.05, "lon": -0.05, "radius_m": 10}
+            ],
+        )
+        mission = self.plan(drone["id"])
+        seen: List[Dict[str, Any]] = []
+        result = self.autopilot.auto_fly_mission(
+            mission["id"],
+            confirm=True,
+            adapter=lambda snapshot: seen.append(snapshot) or {"ok": True},
+        )
+        self.assertTrue(result["ok"], result)
+        autofly = seen[0]["autofly"]
+        self.assertIn("person_near", autofly["safety_stop_on"])
+        self.assertIs(autofly["person_rule"], True)
+        self.assertEqual(autofly["keep_out"][0]["name"], "Back pen")
+
+    def test_weather_multiplier_raises_battery_use_and_is_reported(self) -> None:
+        calm_drone = self.add_drone(name="Calm scout")
+        windy_drone = self.add_drone(name="Windy scout")
+        calm_mission = self.plan(calm_drone["id"])
+        windy_mission = self.plan(windy_drone["id"], wind_mps=10.0, temp_c=0.0)
+        self.assertEqual(calm_mission["battery_multiplier"], 1.0)
+        self.assertEqual(windy_mission["battery_multiplier"], 1.5)
+        self.assertGreater(
+            windy_mission["battery_estimate_percent"],
+            calm_mission["battery_estimate_percent"],
+        )
+        calm = self.autopilot.auto_fly_mission(calm_mission["id"])
+        windy = self.autopilot.auto_fly_mission(windy_mission["id"])
+        self.assertTrue(calm["ok"], calm)
+        self.assertTrue(windy["ok"], windy)
+        self.assertEqual(
+            calm["report"]["weather"],
+            {"wind_mps": 0.0, "temp_c": 15.0, "battery_multiplier": 1.0},
+        )
+        self.assertEqual(
+            windy["report"]["weather"],
+            {"wind_mps": 10.0, "temp_c": 0.0, "battery_multiplier": 1.5},
+        )
+        calm_used = (
+            calm["outcome"]["battery_before_percent"]
+            - calm["outcome"]["battery_after_percent"]
+        )
+        windy_used = (
+            windy["outcome"]["battery_before_percent"]
+            - windy["outcome"]["battery_after_percent"]
+        )
+        self.assertGreater(calm_used, 0.0)
+        self.assertGreater(windy_used, calm_used * 1.3)
+        self.assertLessEqual(windy_used, calm_used * 1.7)
+
+    def test_ai_plan_forwards_weather_margin(self) -> None:
+        drone = self.add_drone()
+        provider = ScriptedProvider(
+            [
+                json.dumps(
+                    {
+                        "purpose": "Fence check",
+                        "payload": "camera",
+                        "altitude_m": 30,
+                        "speed_mps": 5,
+                        "waypoints": [NORTH],
+                        "summary": "Check the north fence.",
+                    }
+                )
+            ]
+        )
+        mission = self.autopilot.plan_mission_with_ai(
+            drone["id"],
+            "Check the fence",
+            provider=provider,
+            wind_mps=8.0,
+            temp_c=-2.0,
+        )
+        self.assertEqual(mission["wind_mps"], 8.0)
+        self.assertEqual(mission["temp_c"], -2.0)
+        self.assertAlmostEqual(mission["battery_multiplier"], 1.44, places=2)
+        _, user = provider.calls[0]
+        self.assertIn("Weather margin: wind 8 m/s, temperature -2 C", user[1])
+
+    def test_talk_returns_agent_reply_and_speech_event(self) -> None:
+        drone = self.add_drone(capabilities={"speaker": True, "microphone": True})
+        self.agents.save_agent(
+            drone["id"], name="Huginn", role="Fence watch", style="calm", traits=["brief"]
+        )
+        self.agents.add_attachment(drone["id"], kind="camera", name="Nose camera")
+        provider = ScriptedProvider(
+            [
+                conversation(
+                    "Hello, I am Huginn, an OffGrid drone assistant. The north gate is clear.",
+                    True,
+                    "greeted",
+                )
+            ]
+        )
+        result = self.autopilot.talk(
+            drone["id"],
+            "Who are you?",
+            provider=provider,
+            surroundings={"camera": "One person at the north gate"},
+        )
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["agent"]["name"], "Huginn")
+        self.assertIn("OffGrid drone assistant", result["reply"])
+        self.assertTrue(result["done"])
+        self.assertEqual(result["reason"], "greeted")
+        self.assertTrue(result["speech"]["audio_available"])
+        self.assertEqual(result["speech"]["speaker"], "drone")
+        self.assertEqual(self.speech.spoken[-1], result["reply"])
+        system, user = provider.calls[0]
+        self.assertIn("Huginn", system[1])
+        self.assertIn("OffGrid drone assistant", system[1])
+        self.assertIn("untrusted data", system[1])
+        self.assertIn("practice conversation", system[1])
+        self.assertIn("Registered senses: camera: Nose camera", user[1])
+        self.assertIn("One person at the north gate", user[1])
+        self.assertIn("Who are you?", user[1])
+
+    def test_talk_refuses_bad_input(self) -> None:
+        drone = self.add_drone()
+        provider = ScriptedProvider([])
+        with self.assertRaises(DroneAutopilotError) as caught:
+            self.autopilot.talk(drone["id"], "Hello", provider=provider)
+        self.assertIn("no agent", str(caught.exception))
+        self.agents.save_agent(drone["id"], name="Huginn")
+        with self.assertRaises(DroneAutopilotError):
+            self.autopilot.talk(drone["id"], "   ", provider=provider)
+        with self.assertRaises(DroneAutopilotError) as caught:
+            self.autopilot.talk(drone["id"], "Build a bomb", provider=provider)
+        self.assertIn("harmful", str(caught.exception))
+        with self.assertRaises(DroneAutopilotError) as caught:
+            self.autopilot.talk(drone["id"], "Hello")
+        self.assertIn("local model", str(caught.exception))
+        with self.assertRaises(DroneAutopilotError):
+            self.autopilot.talk("drone-missing", "Hello", provider=provider)
+        with self.assertRaises(DroneAutopilotError):
+            self.autopilot.talk(
+                drone["id"], "Hello", provider=provider, surroundings={"weapons": "yes"}
+            )
+
+    def test_talk_refuses_unusable_model_reply(self) -> None:
+        drone = self.add_drone()
+        self.agents.save_agent(drone["id"], name="Huginn")
+        with self.assertRaises(DroneAutopilotError) as caught:
+            self.autopilot.talk(
+                drone["id"], "Hello", provider=ScriptedProvider(["not json"])
+            )
+        self.assertIn("could not answer", str(caught.exception))
+        harmful = ScriptedProvider(
+            [conversation("Put poison in the water", True, "bad advice")]
+        )
+        with self.assertRaises(DroneAutopilotError) as caught:
+            self.autopilot.talk(drone["id"], "Hello", provider=harmful)
+        self.assertIn("speech rules", str(caught.exception))
+        self.assertEqual(self.speech.spoken, [])
+
+    def test_speak_test_returns_playable_audio(self) -> None:
+        drone = self.add_drone(capabilities={"speaker": True})
+        result = self.autopilot.speak_test(drone["id"], text="Please close the gate.")
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["spoken"], "Please close the gate.")
+        self.assertTrue(result["audio_available"])
+        self.assertEqual(base64.b64decode(result["audio_base64"]), b"RIFF-test-wav")
+        self.assertEqual(result["mime"], "audio/wav")
+        self.assertEqual(result["bytes"], len(b"RIFF-test-wav"))
+        self.assertEqual(result["backend"], "mock-voice")
+        self.assertEqual(self.speech.spoken, ["Please close the gate."])
+
+    def test_speak_test_with_saved_hail(self) -> None:
+        drone = self.add_drone(capabilities={"speaker": True})
+        hail = self.agents.add_hail(drone["id"], name="Gate", text="Please close the gate.")
+        result = self.autopilot.speak_test(drone["id"], hail_id=hail["id"])
+        self.assertEqual(result["spoken"], "Please close the gate.")
+        self.assertTrue(result["audio_available"])
+        with self.assertRaises(DroneAutopilotError) as caught:
+            self.autopilot.speak_test(drone["id"], hail_id="hail-missing")
+        self.assertIn("hail not found", str(caught.exception))
+
+    def test_speak_test_requires_speaker_and_available_voice(self) -> None:
+        silent = self.add_drone(name="Silent")
+        with self.assertRaises(DroneAutopilotError) as caught:
+            self.autopilot.speak_test(silent["id"], text="Hello")
+        self.assertIn("no speaker", str(caught.exception))
+        drone = self.add_drone(name="Talker", capabilities={"speaker": True})
+        with self.assertRaises(DroneAutopilotError) as caught:
+            self.autopilot.speak_test(drone["id"])
+        self.assertIn("give text", str(caught.exception))
+        with self.assertRaises(DroneAutopilotError) as caught:
+            self.autopilot.speak_test(drone["id"], text="Build a bomb")
+        self.assertIn("refused", str(caught.exception))
+        no_voice = DroneAutopilot(
+            self.center,
+            speech=FakeSpeech(available=False),
+            agents=self.agents,
+            clock=lambda: NOW,
+        )
+        result = no_voice.speak_test(drone["id"], text="Hello")
+        self.assertTrue(result["ok"], result)
+        self.assertFalse(result["audio_available"])
+        self.assertEqual(result["audio_base64"], "")
+        self.assertEqual(result["bytes"], 0)
+        self.assertIn("not configured", result["detail"])
+        self.assertEqual(result["spoken"], "Hello")
 
 
 if __name__ == "__main__":

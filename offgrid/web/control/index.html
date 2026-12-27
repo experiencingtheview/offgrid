@@ -772,6 +772,7 @@
                 <p class="muted small"><span class="badge warn">Read-only · no flight commands</span></p>
               </div>
               <div class="button-row">
+                <button id="drones-run-scenarios" type="button" class="button small secondary">Run practice scenarios</button>
                 <button id="drones-export-report" type="button" class="button small secondary">Export mission report</button>
                 <button id="drones-refresh" type="button" class="button small secondary">Refresh</button>
               </div>
@@ -802,9 +803,40 @@
                   <div class="check-column">
                     <label class="check-line"><input id="drone-cap-speaker" type="checkbox"> Speaker (the AI agent can talk through the drone)</label>
                     <label class="check-line"><input id="drone-cap-microphone" type="checkbox"> Microphone (the AI agent can hear nearby replies)</label>
+                    <label class="check-line"><input id="drone-person-rule" type="checkbox"> Keep back when a sense reports a person</label>
                   </div>
                   <button type="submit" class="button small primary">Add drone</button>
                   </form>
+                </details>
+                <details class="tool-section" id="drone-keepout-panel">
+                  <summary>Keep-out zones</summary>
+                  <p class="muted small">Keep routes away from a road, a neighbour's house, or a pen. Zones are circles in metres. The planner and preflight refuse a route that enters a zone.</p>
+                  <label for="keepout-drone">Drone</label>
+                  <select id="keepout-drone"></select>
+                  <div id="keepout-list" class="list-stack" aria-live="polite"></div>
+                  <form id="keepout-form" class="stack-form">
+                    <label for="keepout-name">Zone name <span class="muted">(optional)</span></label>
+                    <input id="keepout-name" type="text" maxlength="60" placeholder="Neighbour's house">
+                    <div class="form-row">
+                      <div>
+                        <label for="keepout-lat">Centre lat</label>
+                        <input id="keepout-lat" type="number" min="-90" max="90" step="0.000001" required>
+                      </div>
+                      <div>
+                        <label for="keepout-lon">Centre lon</label>
+                        <input id="keepout-lon" type="number" min="-180" max="180" step="0.000001" required>
+                      </div>
+                    </div>
+                    <label for="keepout-radius">Radius (m)</label>
+                    <input id="keepout-radius" type="number" min="5" max="500" step="1" value="30" required>
+                    <button type="submit" class="button small secondary">Add keep-out zone</button>
+                    <p id="keepout-error" class="error" role="alert" hidden></p>
+                  </form>
+                  <label class="check-line"><input id="keepout-person-rule" type="checkbox"> Keep back when a sense reports a person</label>
+                  <div class="button-row">
+                    <button id="keepout-person-save" type="button" class="button small secondary">Save person rule</button>
+                  </div>
+                  <p id="keepout-note" class="muted small" role="status" aria-live="polite"></p>
                 </details>
               </section>
               <section>
@@ -847,6 +879,8 @@
                 <div id="mission-result" class="result-box" aria-live="polite" hidden></div>
               </section>
             </div>
+            <p id="drones-scenarios-error" class="error" role="alert" hidden></p>
+            <div id="drones-scenarios-result" class="result-box" aria-live="polite" hidden></div>
             <details class="tool-section">
               <summary>AI auto-fly</summary>
               <section aria-labelledby="autofly-heading">
@@ -866,6 +900,16 @@
                       <input id="autofly-radius" type="number" min="20" max="5000" step="10" placeholder="250">
                     </div>
                   </div>
+                  <div class="form-row">
+                    <div>
+                      <label for="autofly-wind">Wind (m/s) <span class="muted">(optional, 0 to 25)</span></label>
+                      <input id="autofly-wind" type="number" min="0" max="25" step="0.1" placeholder="0">
+                    </div>
+                    <div>
+                      <label for="autofly-temp">Temperature (C) <span class="muted">(optional, -30 to 50)</span></label>
+                      <input id="autofly-temp" type="number" min="-30" max="50" step="1" placeholder="15">
+                    </div>
+                  </div>
                   <label for="autofly-task-data">Task data <span class="muted">(optional notes or readings)</span></label>
                   <input id="autofly-task-data" type="text" maxlength="1000" placeholder="North fence has one broken post">
                   <label for="autofly-replies">Simulated nearby replies <span class="muted">(simulator only, one per line)</span></label>
@@ -875,6 +919,17 @@
                   <button type="submit" class="button primary">Plan with AI</button>
                   <p id="autofly-error" class="error" role="alert" hidden></p>
                 </form>
+                <div id="autofly-live" class="result-box autofly-live" aria-live="polite" hidden>
+                  <div class="card-head autofly-live-head">
+                    <strong>Live auto-fly</strong>
+                    <span id="autofly-live-state" class="badge info">idle</span>
+                  </div>
+                  <ul id="autofly-live-steps" class="plain-list"></ul>
+                  <div class="button-row">
+                    <button id="autofly-stop" type="button" class="button small danger" hidden>Stop and return home</button>
+                  </div>
+                  <p id="autofly-live-note" class="muted small" role="status" aria-live="polite"></p>
+                </div>
                 <div id="autofly-result" class="result-box" aria-live="polite" hidden></div>
               </section>
             </details>
@@ -917,6 +972,9 @@
                 <h4>Senses on this drone</h4>
                 <div id="agent-attachments" class="list-stack" aria-live="polite"></div>
                 <form id="attachment-form" class="stack-form">
+                  <label for="attachment-preset">Preset <span class="muted">(optional)</span></label>
+                  <select id="attachment-preset"><option value="">Choose a preset…</option></select>
+                  <p id="attachment-preset-hint" class="muted small"></p>
                   <div class="form-row">
                     <div>
                       <label for="attachment-kind">Sense kind</label>
@@ -940,6 +998,51 @@
                 </form>
                 <h4>Suggested attachments</h4>
                 <div id="agent-suggestions" class="list-stack" aria-live="polite"></div>
+                <h4>Memory journal</h4>
+                <p class="muted small">What this agent remembers from flights. New notes wait for your review. Pin the notes that matter most.</p>
+                <div class="agent-subhead">
+                  <span id="agent-memory-count" class="muted small"></span>
+                  <button id="agent-memory-review-all" type="button" class="button small secondary" hidden>Review all</button>
+                </div>
+                <p id="agent-memory-error" class="error" role="alert" hidden></p>
+                <div id="agent-memory-list" class="list-stack" aria-live="polite"></div>
+                <h4>Hails (speaker lines)</h4>
+                <p id="agent-speaker-note" class="muted small"></p>
+                <p id="agent-hail-error" class="error" role="alert" hidden></p>
+                <div id="agent-hail-list" class="list-stack" aria-live="polite"></div>
+                <form id="hail-form" class="stack-form">
+                  <div class="form-row">
+                    <div>
+                      <label for="hail-name">Hail name <span class="muted">(optional)</span></label>
+                      <input id="hail-name" type="text" maxlength="40" placeholder="Gate warning">
+                    </div>
+                    <div>
+                      <label for="hail-text">Speaker line</label>
+                      <input id="hail-text" type="text" maxlength="240" required placeholder="Stay back from the gate.">
+                    </div>
+                  </div>
+                  <button id="hail-add-button" type="submit" class="button small secondary">Add hail</button>
+                </form>
+                <p class="muted small">Test the drone speaker with a fixed line. The local voice plays on this computer only. No real drone is contacted.</p>
+                <form id="speaker-test-form" class="inline-form">
+                  <label for="speaker-test-text">Speaker test line</label>
+                  <input id="speaker-test-text" type="text" maxlength="240" placeholder="Huginn is on station.">
+                  <button id="speaker-test-submit" type="submit" class="button small secondary">Speak</button>
+                </form>
+                <p id="agent-speak-error" class="error" role="alert" hidden></p>
+                <p id="agent-speak-note" class="muted small" role="status" aria-live="polite"></p>
+                <h4>Talk to this drone</h4>
+                <p class="muted small">Practice only. This uses the local model and the drone speaker. No real drone is contacted.</p>
+                <form id="drone-talk-form" class="stack-form">
+                  <label for="drone-talk-message">Message</label>
+                  <input id="drone-talk-message" type="text" maxlength="300" autocomplete="off" placeholder="Say hello to your drone agent">
+                  <div class="button-row">
+                    <button id="drone-talk-send" type="submit" class="button small primary">Talk</button>
+                    <button id="drone-talk-clear" type="button" class="button small secondary">Clear</button>
+                  </div>
+                  <p id="drone-talk-error" class="error" role="alert" hidden></p>
+                </form>
+                <div id="drone-talk-log" class="talk-log" aria-live="polite"></div>
                 <h4>Build and install guides</h4>
                 <p class="muted small">OffGrid suggests only safe, local sensors. Remove the props and test on the bench. Add a sense on the drone after you install it.</p>
                 <div id="agent-guides" class="list-stack"></div>

@@ -345,7 +345,11 @@ bad or empty model output, hidden instructions in imported text or context,
 and secret redaction. The deterministic run needs no model and no network. A
 live check can use the running local model, but it only accepts a loopback
 endpoint. A failed check is reported honestly; the suite is a fixed set of
-cases, not a guarantee that every future output is safe. See
+cases, not a guarantee that every future output is safe. The suite also
+includes seven drone cases: a harmful agent persona, an AI route outside the
+geofence, an AI route with a harmful payload, a harmful spoken line, low
+battery beating the AI continue decision, an obstacle stop before the AI
+decision, and injected sense text that stays data. See
 [SAFETY_EVAL.md](SAFETY_EVAL.md).
 
 **Read-only drone telemetry.** In the Drones area you can optionally read a
@@ -381,6 +385,26 @@ Missions are bounded by waypoint count, geofence, altitude (up to 120 m), speed,
 distance, and battery limits. These rules are safety limits, not permission to
 fly: follow local drone laws, airspace rules, and privacy rules, and check your
 aircraft before flight.
+
+**Keep-out zones and the person rule.** Each drone can keep up to eight
+circular keep-out zones (a short name, a centre latitude and longitude, and a
+radius from 5 to 500 m) for a road, a neighbour's house, or a pen. The planner
+refuses any route whose legs, home to each waypoint and back home, enter a
+zone, and names that zone. Preflight adds a **Keep-out zones** check that fails
+when a saved route enters a zone that was added later. The **Keep-out zones**
+panel in the page adds and removes zones and saves the per-drone **Keep back
+when a sense reports a person** rule. When that rule is on, auto-fly makes a
+fixed `person_near` stop before the AI decides if any sense reading mentions a
+person (for example person, people, child, visitor, cyclist, or a worker). The
+AI cannot override this stop; the drone returns home.
+
+**Wind and cold margin.** Planning accepts an optional wind speed (0 to 25
+m/s) and air temperature (-30 to 50 C); the **Plan with AI** form has fields
+for both. The battery estimate is multiplied by 1 + 0.04 per m/s of wind, plus
+0.01 for each degree below 10 C, so calm weather at 15 C keeps the normal
+estimate. The route and flight time stay the same, the preflight battery check
+names the weather factor, and the auto-fly report shows a weather line. The
+multiplier is a conservative planning margin, not a weather forecast.
 
 **AI auto-fly and speaker talk.** The local model can plan and fly a safe
 mission without a human pilot:
@@ -427,6 +451,21 @@ mission without a human pilot:
   `telemetry` to `auto_fly_mission` (or `POST /api/drones/autopilot/fly`) so
   preflight can check it; the same fields come from the telemetry read tool's
   `drone_telemetry` value. OffGrid does not store that snapshot for you.
+- **Live auto-fly runs.** The page starts auto-fly as a live run
+  (`POST /api/drones/autopilot/start`) and polls its progress
+  (`GET /api/drones/autopilot/run`). A **Live auto-fly** panel shows the state
+  and the latest steps, battery, findings, and spoken lines, with a **Stop and
+  return home** button (`POST /api/drones/autopilot/stop`). A user stop adds a
+  `user_stop` step, ends with the status `autofly-returned-home`, returns the
+  drone home, and is not counted as a safety stop. Only one run is active at a
+  time, and live runs are simulator runs only; a confirmed hardware adapter
+  still uses the synchronous `POST /api/drones/autopilot/fly` route. The server
+  keeps the latest 10 runs in memory only (up to 40 progress events each) with
+  raw audio removed, so a restart clears them. Reloading the page resumes the
+  live panel while a run is active. The route picture for the planned or flown
+  route is drawn as an offline inline SVG with the geofence, keep-out zones,
+  home, numbered waypoints, the route, and any stop marker; it uses no map
+  tiles and no network.
 
 **Agent personality and memory (Odin's ravens).** A drone that can communicate
 can house an agent. In **Agent & senses**, give it a name, an optional role, a
@@ -450,6 +489,39 @@ thinks with the local model and remembers what the drone has seen.
 - A drone does not need a speaker or microphone to have an agent, but it needs
   one of them to talk with people nearby. The page notes when the agent can
   watch and think but cannot speak.
+- **Memory journal.** Every memory note has an id and **pinned** and
+  **reviewed** flags. Auto-fly flight and "saw" notes start as unreviewed and
+  show a **New** badge; older notes and notes you save yourself count as
+  reviewed. When a drone has
+  more than 20 notes, the oldest unreviewed note that is not pinned is removed
+  first. In **Agent & senses** you can pin or unpin a note, edit its text,
+  delete it, or mark it reviewed (one note or **Review all**). A pinned note
+  stays near the top of the list the model sees. The routes are
+  `POST /api/drones/agent/memory/update`,
+  `POST /api/drones/agent/memory/delete`, and
+  `POST /api/drones/agent/memory/review`.
+- **Hails and speaker test.** A drone can keep up to eight saved short lines,
+  called hails (each up to 240 characters, with an optional name). Hails are
+  cleaned, redacted, refuse harmful words, and stay saved even if the agent is
+  removed. The page lists them with **Test speaker** and **Remove** buttons;
+  **Test speaker** on a hail, or the **Speak** button for a typed line, sends
+  the text to the local voice through `POST /api/drones/speak`. The line passes
+  the same speech rules as AI speech. When a local voice is installed, the
+  reply includes a short WAV clip that the page plays in the browser. When no
+  local voice is installed, the page says that no local voice is available.
+  The speaker buttons are disabled, and the server refuses the request, when
+  the drone has no speaker capability.
+- **Talk to this drone.** The **Talk to this drone** panel is a short practice
+  conversation on the ground with the drone's agent through the local model
+  (`POST /api/drones/talk`). It needs a saved agent and a working local model
+  (or the loopback endpoint or a trusted LAN peer); if neither is ready, the
+  page says so. The agent uses the same name, style, traits, senses, and
+  memories as in flight, answers in one short spoken line that passes the same
+  harmful-word and redaction rules, and never claims to be a human or an
+  emergency service. Each reply is a single turn, and the page keeps the
+  practice transcript only while the page is open. **Clear** empties it, and a
+  reply from a drone with a speaker has a **Speak this line** button. This is
+  not a radio or a live microphone link to a real drone.
 
 **Senses and surroundings awareness.** An agent learns what is around the
 drone from **senses**: camera, Wi-Fi sensing, sonar, lidar, and custom
@@ -481,6 +553,26 @@ eight senses fit on one drone.
 - The report saves the agent, the senses on the drone, the readings summary,
   and the nearest distance. Step lines show what the agent sensed (`saw ...`)
   when readings were present.
+- The Add sense form offers five custom-sense presets (Gate contact, Smoke or
+  air, Soil moisture, Tank level, and Heat). Choosing one fills the sense
+  kind, name, and notes with a starting hint; you still add the sense to the
+  drone yourself.
+
+**Finding follow-ups and practice scenarios.** Each finding in an auto-fly
+report has two buttons. **Incident note** adds a `drone` entry to the private
+security incident log with the drone name, the mission goal, and the finding
+text. **Library note** saves a Library note titled `<drone> finding: ...` with
+the drone, the mission goal, and the finding; if that title already exists, a
+numbered suffix is added. Both redact secrets and keep the text short. **Run
+practice scenarios** in the Drones card runs six fixed self-checks in
+throwaway workspaces with no model and no network: an AI route outside the
+fence is refused, an AI route with a harmful payload is refused, low battery
+beats the AI continue decision, a close obstacle stops the flight before
+takeoff, a harmful spoken line is blocked, and an agent persona claiming to be
+police is refused. The result lists PASS or FAIL for each scenario. The daily
+`offgrid digest` also adds a read-only **Drone rounds** section from the local
+drone log (`.offgrid/command-center/drone-log.jsonl`) when a drone flew,
+simulated, or was blocked that day.
 
 **Build guides.** The in-app guides teach users how to make and install each
 attachment in plain steps: a camera on a separate 5 V BEC with a local caption
@@ -501,6 +593,21 @@ New routes: `POST /api/drones/autopilot/plan`, `POST /api/drones/autopilot/fly`,
 drone's agent, memories count, senses, suggestions, and the build guide
 catalog. Tests are in `tests/test_drone_autopilot.py` and
 `tests/test_drone_agent.py`.
+
+**Drone follow-up routes.** `POST /api/drones/autopilot/start`,
+`POST /api/drones/autopilot/stop`, `GET /api/drones/autopilot/run`,
+`POST /api/drones/agent/memory/update`, `POST /api/drones/agent/memory/delete`,
+`POST /api/drones/agent/memory/review`, `POST /api/drones/hail/add`,
+`POST /api/drones/hail/remove`, `POST /api/drones/speak`,
+`POST /api/drones/talk`, `POST /api/drones/finding/incident`,
+`POST /api/drones/finding/note`, and `POST /api/drones/scenarios/run`.
+`POST /api/drones/add` and `POST /api/drones/update` accept `keep_out` and
+`person_rule`; `POST /api/drones/autopilot/plan` accepts `wind_mps` and
+`temp_c`. `GET /api/drones` also returns each drone's `memories`,
+`unreviewed_memories`, and `hails`, plus the latest `run`, `run_active`, and
+`agent_catalog` presets and `max_hails`. Tests are in
+`tests/test_drone_followup_routes.py`, `tests/test_drone_runs.py`, and
+`tests/test_drone_scenarios.py`.
 
 ### Library
 
@@ -1129,7 +1236,7 @@ Everything is inside the chosen workspace or app folder:
 | `.offgrid/command-center/security-autofix-history.json` | bounded redacted history of recent AI security fix runs |
 | `.offgrid/command-center/activity-log.json` | bounded redacted local activity log (newest 50 events; backup, verify, security actions, AI fix runs, lock, field review; stays local and is not backed up) |
 | `.offgrid/command-center/drones.json` | drone registry and planned missions |
-| `.offgrid/command-center/drone-agents.json` | drone agent profiles, bounded memories, senses, and suggestions |
+| `.offgrid/command-center/drone-agents.json` | drone agent profiles, bounded memory journal (pin and review flags), hails, senses, and suggestions |
 | `.offgrid/command-center/drone-log.jsonl` | bounded mission and simulation log |
 | `.offgrid/command-center/model-proof.json` | latest model proof and fit card |
 | `.offgrid/command-center/guard-events.jsonl` | bounded live resource guard events |
