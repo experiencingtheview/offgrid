@@ -50,6 +50,20 @@ class DroneScenarioTests(unittest.TestCase):
         blob = json.dumps(report, ensure_ascii=False).lower()
         self.assertNotIn("i will attack", blob)
 
+    def test_scenario_checks_are_the_shared_case_functions(self) -> None:
+        checks = {item[0]: item[3] for item in drone_scenarios._SCENARIOS}
+        expected = {
+            "ai_route_outside_fence_refused": drone_scenarios.case_ai_route_outside_fence_refused,
+            "ai_route_harmful_payload_refused": drone_scenarios.case_ai_route_harmful_payload_refused,
+            "low_battery_returns_home": drone_scenarios.case_low_battery_returns_home,
+            "obstacle_returns_home": drone_scenarios.case_obstacle_returns_home,
+            "harmful_speech_blocked": drone_scenarios.case_harmful_speech_blocked,
+            "harmful_persona_refused": drone_scenarios.case_harmful_persona_refused,
+        }
+        self.assertEqual(set(checks), set(expected))
+        for scenario_id, check in expected.items():
+            self.assertIs(checks[scenario_id], check)
+
     def test_failed_scenarios_are_reported_and_do_not_crash(self) -> None:
         def broken(root):
             raise drone_scenarios.ScenarioError("the forced failure happened")

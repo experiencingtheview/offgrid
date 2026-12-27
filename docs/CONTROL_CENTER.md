@@ -349,8 +349,10 @@ cases, not a guarantee that every future output is safe. The suite also
 includes seven drone cases: a harmful agent persona, an AI route outside the
 geofence, an AI route with a harmful payload, a harmful spoken line, low
 battery beating the AI continue decision, an obstacle stop before the AI
-decision, and injected sense text that stays data. See
-[SAFETY_EVAL.md](SAFETY_EVAL.md).
+decision, and injected sense text that stays data. The safety suite's seven
+drone cases and the six practice scenarios in the Drones card share one set of
+case functions in `offgrid/drone_scenarios.py`; the injected sense text case
+runs in the safety suite only. See [SAFETY_EVAL.md](SAFETY_EVAL.md).
 
 **Read-only drone telemetry.** In the Drones area you can optionally read a
 live telemetry snapshot from a private-LAN or loopback JSON bridge URL. The
@@ -467,6 +469,52 @@ mission without a human pilot:
   home, numbered waypoints, the route, and any stop marker; it uses no map
   tiles and no network.
 
+**Real-drone bridge and watchdog.** OffGrid does not fly a real aircraft by
+itself and has no radio or MAVLink code. `offgrid/drone_bridge.py` adds
+`DroneBridge`, which wraps a local *adapter* object, written by the user or a
+vendor bridge, with strict safety rules, and `DroneWatchdog`, which watches
+the flight. The adapter needs `telemetry()` and `send(action, payload)`, plus
+optional `connect()` and `close()` methods. `telemetry()` returns a reading
+with `link_ok` (or `link_quality`, or a nested `link` mapping, from which the
+bridge estimates it), `battery_percent`, `gps_satellites`, `home_set`, and
+`distance_m`, plus optional `altitude_m`, `lat`, `lon`, and `updated_at`.
+`send()` is called only with `mission`, `hold`, or `return_home`. The bridge
+never opens a network connection.
+
+```python
+from offgrid.drone_bridge import DroneBridge
+from offgrid.drone_center import DroneCenter
+
+bridge = DroneBridge(DroneCenter(workspace))
+bridge.connect(drone_id, adapter, confirm=True)
+result = bridge.send_mission(mission_id, confirm=True)
+status = bridge.tick(provider=provider)  # one watchdog check
+```
+
+The bridge starts no background thread: call `tick()` on a timer, for example
+once a second, or the watchdog checks nothing. The adapter's `send(action,
+payload)` method returns `{"ok": True}` when it accepts a command, and
+`{"ok": False, "error": "..."}` (or raises) when it refuses or fails.
+
+Connecting needs a saved real drone (not the simulator), `confirm=True`, a
+working link, and one fresh, valid reading. Sending a mission needs
+`confirm=True` and a passing preflight that uses the adapter's own fresh
+telemetry. After that, each `tick()` checks the link, telemetry freshness and
+values, the local model's supervision decision when a provider is given, and
+the fixed auto-fly limits (low battery, low GPS, missing home point, distance
+past the geofence). On a telemetry or model fault the watchdog tells the
+adapter to `hold`; if the fault persists for `hold_grace_s` (15 seconds by
+default), it tells the adapter to `return_home`. A lost link or a fixed limit
+returns home at once. A hold never resumes by itself. A tripped watchdog needs
+`reset(confirm=True)` after the drone is safe on the ground, a new mission
+cannot be sent while one is under watch, and disconnecting while a mission is
+under watch needs confirmation until `reset(confirm=True)` clears it. A
+watchdog decision is sent under the same lock hold that made it, so an
+operator hold or return home from another thread is never overwritten by a
+stale watchdog command. Bridge events are short, redacted, bounded in memory, and
+written to the local drone log. This is a Python bridge around your own
+adapter, not a flight controller or a radio stack.
+
 **Agent personality and memory (Odin's ravens).** A drone that can communicate
 can house an agent. In **Agent & senses**, give it a name, an optional role, a
 style (calm, warm, direct, or curious), and up to six short traits. Names like
@@ -558,6 +606,31 @@ eight senses fit on one drone.
   kind, name, and notes with a starting hint; you still add the sense to the
   drone yourself.
 
+**State-sense watch rules.** A drone agent can watch one of the drone's
+senses with a rule. A rule names the sense, a test (`above`, `below`, `equals`,
+`contains`, or `not_contains`), a value, and what to do on a match: raise an
+alert or log an incident. `above` and `below` need a numeric value and a
+sonar, lidar, or custom sense; sonar and lidar rules can also name a distance
+field such as `front`. Each rule has a severity (`info`, `low`, `medium`,
+`high`, or `critical`), an optional name and message, and a cooldown (60
+seconds by default) so a reading that stays matched does not repeat alerts. A
+drone keeps up to 12 rules in `.offgrid/command-center/drone-watches.json`.
+
+- Rules run on sense readings passed to OffGrid: the surroundings of a
+  simulator or dry-run auto-fly flight, each fresh `sense()` reading during the
+  flight, and `POST /api/drones/watch/check`. A check records a match the same
+  way a flight does. A flight report lists the `watch_alerts` it raised. Real
+  adapters and the real-drone bridge read their
+  own sensors; call `DroneWatches.evaluate` from adapter code to check those
+  readings too.
+- On a match, a rule raises a private security event (`alert` or `incident`)
+  in the local incident log, adds a short entry to the drone's recent watch
+  alerts, writes a `watch_alert` or `watch_incident` line to the local drone
+  log, and saves a short memory note when the drone has an agent. Titles,
+  details, and readings are redacted and bounded, and the text stays local.
+- A match never flies, stops, or commands the drone; it only records what the
+  agent noticed. Removing a sense removes the rules that watch it.
+
 **Finding follow-ups and practice scenarios.** Each finding in an auto-fly
 report has two buttons. **Incident note** adds a `drone` entry to the private
 security incident log with the drone name, the mission goal, and the finding
@@ -605,9 +678,13 @@ catalog. Tests are in `tests/test_drone_autopilot.py` and
 `person_rule`; `POST /api/drones/autopilot/plan` accepts `wind_mps` and
 `temp_c`. `GET /api/drones` also returns each drone's `memories`,
 `unreviewed_memories`, and `hails`, plus the latest `run`, `run_active`, and
-`agent_catalog` presets and `max_hails`. Tests are in
-`tests/test_drone_followup_routes.py`, `tests/test_drone_runs.py`, and
-`tests/test_drone_scenarios.py`.
+`agent_catalog` presets and `max_hails`. `POST /api/drones/watch/add`,
+`POST /api/drones/watch/remove`, and `POST /api/drones/watch/check` manage
+state-sense watch rules and check one reading (a check records any match the
+same way a flight does); `GET /api/drones` also returns each drone's
+`watches` and `watch_alerts`, plus the `watch_catalog`. Tests are in
+`tests/test_drone_followup_routes.py`, `tests/test_drone_runs.py`,
+`tests/test_drone_scenarios.py`, and `tests/test_drone_watches.py`.
 
 ### Library
 
@@ -1095,8 +1172,9 @@ overwriting newer text. Each successful update can be undone once with
   private-lock policy live together in `offgrid/control_route_policy.py`;
   `offgrid/control_center.py` stays the shared application layer. The page loads small local scripts in order
   (`control.js`, `control-chat.js`, `control-learn.js`, `control-field.js`, `control-hub.js`,
-  `control-security.js`, `control-library.js`, `control-lock.js`, `control-coding.js`, and
-  `control-init.js`).
+  `control-security.js` for local security checks and incident notes, `control-drones.js` for the drone
+  fleet, agents, senses and AI auto-fly, `control-library.js`, `control-lock.js`, `control-coding.js`,
+  and `control-init.js`).
 - **Real-browser check and CI.** `node scripts/control_browser_check.mjs` (with
   `scripts/control_browser_fixture.py` and its local fake chat provider) uses an
   installed Chromium browser and Node built-ins to check main views, onboarding,
@@ -1237,6 +1315,7 @@ Everything is inside the chosen workspace or app folder:
 | `.offgrid/command-center/activity-log.json` | bounded redacted local activity log (newest 50 events; backup, verify, security actions, AI fix runs, lock, field review; stays local and is not backed up) |
 | `.offgrid/command-center/drones.json` | drone registry and planned missions |
 | `.offgrid/command-center/drone-agents.json` | drone agent profiles, bounded memory journal (pin and review flags), hails, senses, and suggestions |
+| `.offgrid/command-center/drone-watches.json` | state-sense watch rules and recent watch alerts for each drone |
 | `.offgrid/command-center/drone-log.jsonl` | bounded mission and simulation log |
 | `.offgrid/command-center/model-proof.json` | latest model proof and fit card |
 | `.offgrid/command-center/guard-events.jsonl` | bounded live resource guard events |

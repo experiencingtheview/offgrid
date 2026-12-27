@@ -15,6 +15,7 @@
   <script src="./control-field.js" defer></script>
   <script src="./control-hub.js" defer></script>
   <script src="./control-security.js" defer></script>
+  <script src="./control-drones.js" defer></script>
   <script src="./control-library.js" defer></script>
   <script src="./control-lock.js" defer></script>
   <script src="./control-coding.js" defer></script>
@@ -996,6 +997,66 @@
                   <button type="submit" class="button small secondary">Add sense</button>
                   <p id="attachment-error" class="error" role="alert" hidden></p>
                 </form>
+                <h4>State-sense watch rules</h4>
+                <p class="muted small">Watch a sense and raise an alert or log an incident when a reading matches a rule. Rules run on sense readings during simulator and dry-run auto-fly.</p>
+                <p id="agent-watch-error" class="error" role="alert" hidden></p>
+                <div id="agent-watch-list" class="list-stack" aria-live="polite"></div>
+                <form id="watch-form" class="stack-form">
+                  <div class="form-row">
+                    <div>
+                      <label for="watch-sense">Sense</label>
+                      <select id="watch-sense"></select>
+                    </div>
+                    <div>
+                      <label for="watch-operator">Rule</label>
+                      <select id="watch-operator">
+                        <option value="above">Above</option>
+                        <option value="below">Below</option>
+                        <option value="equals">Equals</option>
+                        <option value="contains">Contains</option>
+                        <option value="not_contains">Does not contain</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div class="form-row">
+                    <div>
+                      <label for="watch-value">Value</label>
+                      <input id="watch-value" type="text" maxlength="100" required placeholder="20 or open">
+                    </div>
+                    <div>
+                      <label for="watch-field">Field <span class="muted">(sonar or lidar, optional)</span></label>
+                      <input id="watch-field" type="text" maxlength="20" placeholder="front">
+                    </div>
+                  </div>
+                  <div class="form-row">
+                    <div>
+                      <label for="watch-action">When it matches</label>
+                      <select id="watch-action">
+                        <option value="alert">Raise an alert</option>
+                        <option value="incident">Log an incident</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label for="watch-severity">Severity</label>
+                      <select id="watch-severity">
+                        <option value="info">Info</option>
+                        <option value="low">Low</option>
+                        <option value="medium" selected>Medium</option>
+                        <option value="high">High</option>
+                        <option value="critical">Critical</option>
+                      </select>
+                    </div>
+                  </div>
+                  <label for="watch-name">Rule name <span class="muted">(optional)</span></label>
+                  <input id="watch-name" type="text" maxlength="60" placeholder="Soil too dry">
+                  <label for="watch-message">Message <span class="muted">(optional)</span></label>
+                  <input id="watch-message" type="text" maxlength="200" placeholder="Check the garden beds">
+                  <label for="watch-cooldown">Cooldown seconds <span class="muted">(0 to 3600)</span></label>
+                  <input id="watch-cooldown" type="number" min="0" max="3600" step="1" value="60">
+                  <button type="submit" class="button small secondary">Add watch rule</button>
+                </form>
+                <h4>Recent watch alerts</h4>
+                <div id="agent-watch-alerts" class="list-stack" aria-live="polite"></div>
                 <h4>Suggested attachments</h4>
                 <div id="agent-suggestions" class="list-stack" aria-live="polite"></div>
                 <h4>Memory journal</h4>

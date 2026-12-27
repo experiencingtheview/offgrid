@@ -968,7 +968,7 @@ class AgentWebDocsTests(unittest.TestCase):
             encoding="utf-8"
         )
         script = (
-            REPO_ROOT / "offgrid" / "web" / "control" / "control-security.js"
+            REPO_ROOT / "offgrid" / "web" / "control" / "control-drones.js"
         ).read_text(encoding="utf-8")
         doc = " ".join(
             (REPO_ROOT / "docs" / "CONTROL_CENTER.md").read_text(encoding="utf-8").split()

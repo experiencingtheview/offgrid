@@ -243,6 +243,7 @@
     bindField();
     bindHub();
     bindSecurity();
+    bindDrones();
     bindLibrary();
     bindCoding();
     setActiveView(state.activeView);

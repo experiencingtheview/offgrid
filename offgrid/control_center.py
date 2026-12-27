@@ -95,6 +95,7 @@ from .control_sections import (
 from .drone_agent import DroneAgentError, DroneAgents, normalize_surroundings
 from .drone_autopilot import DroneAutopilot, DroneAutopilotError
 from .drone_center import DroneCenter, DroneError
+from .drone_watch import DEFAULT_COOLDOWN_S, DroneWatchError, DroneWatches
 from .drone_runs import DroneRunError, DroneRunRegistry
 from .drone_telemetry import (
     DroneTelemetryError,
@@ -856,8 +857,18 @@ class ControlCenterApp:
         self.drone_agents = DroneAgents(
             self.root, drones=self.drones, clock=self.clock
         )
+        self.drone_watches = DroneWatches(
+            self.root,
+            drones=self.drones,
+            agents=self.drone_agents,
+            security=self.security,
+            clock=self.clock,
+        )
         self.autopilot = DroneAutopilot(
-            self.drones, clock=self.clock, agents=self.drone_agents
+            self.drones,
+            clock=self.clock,
+            agents=self.drone_agents,
+            watches=self.drone_watches,
         )
         self.drone_runs = DroneRunRegistry()
         self.library = (
@@ -1039,7 +1050,7 @@ class ControlCenterApp:
             if "already running" in lowered or "already finished" in lowered:
                 return self._error(409, message)
             return self._error(400, message)
-        if isinstance(exc, (DroneError, DroneAutopilotError, DroneAgentError)):
+        if isinstance(exc, (DroneError, DroneAutopilotError, DroneAgentError, DroneWatchError)):
             message = str(exc)
             lowered = message.lower()
             if (
@@ -2657,6 +2668,12 @@ class ControlCenterApp:
             )
         except Exception:  # noqa: BLE001 - keep the drone list usable
             views = {}
+        try:
+            watch_views = self.drone_watches.views(
+                [item for item in drone_list if isinstance(item, dict)]
+            )
+        except Exception:  # noqa: BLE001 - keep the drone list usable
+            watch_views = {}
         merged_drones: List[Dict[str, Any]] = []
         for drone in drone_list:
             if not isinstance(drone, dict):
@@ -2672,6 +2689,9 @@ class ControlCenterApp:
             item["attachment_suggestions"] = copy.deepcopy(
                 view.get("attachment_suggestions") or []
             )
+            watch_view = watch_views.get(str(drone.get("id") or ""), {})
+            item["watches"] = copy.deepcopy(watch_view.get("watches") or [])
+            item["watch_alerts"] = copy.deepcopy(watch_view.get("watch_alerts") or [])
             merged_drones.append(item)
         telemetry: Dict[str, Any] = {}
         for drone in drone_list:
@@ -2692,6 +2712,7 @@ class ControlCenterApp:
             "log": log if isinstance(log, list) else [],
             "telemetry": telemetry,
             "agent_catalog": catalog,
+            "watch_catalog": self.drone_watches.catalog(),
             "run": self.drone_runs.latest(),
             "run_active": self.drone_runs.active(),
         }
@@ -2814,6 +2835,9 @@ class ControlCenterApp:
             "/api/drones/scenarios/run": self._post_drone_scenarios_run,
             "/api/drones/attachment/add": self._post_drone_attachment_add,
             "/api/drones/attachment/remove": self._post_drone_attachment_remove,
+            "/api/drones/watch/add": self._post_drone_watch_add,
+            "/api/drones/watch/remove": self._post_drone_watch_remove,
+            "/api/drones/watch/check": self._post_drone_watch_check,
             "/api/library/import": self._post_library_import,
             "/api/library/search": self._post_library_search,
             "/api/library/read": self._post_library_read,
@@ -5138,6 +5162,10 @@ class ControlCenterApp:
             self.drone_agents.remove_for_drone(drone_id.strip())
         except DroneAgentError:
             pass
+        try:
+            self.drone_watches.remove_for_drone(drone_id.strip())
+        except DroneWatchError:
+            pass
         return 200, {"ok": True, "removed": True}
 
     def _post_drone_telemetry(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
@@ -5453,11 +5481,105 @@ class ControlCenterApp:
         )
         if not removed:
             return self._error(404, "no saved sense with that id on this drone")
+        removed_watches = 0
+        try:
+            removed_watches = self.drone_watches.remove_for_sense(
+                drone_id.strip(), attachment_id.strip()
+            )
+        except DroneWatchError:
+            removed_watches = 0
         return 200, {
             "ok": True,
             "removed": True,
+            "removed_watches": removed_watches,
             "attachments": self.drone_agents.attachments(drone_id.strip()),
         }
+
+    # -- state-sense watch rules -----------------------------------------
+    def _post_drone_watch_add(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {
+            "drone_id",
+            "sense_id",
+            "operator",
+            "value",
+            "field",
+            "action",
+            "name",
+            "message",
+            "severity",
+            "cooldown_s",
+            "enabled",
+        }
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown watch field: " + ", ".join(unknown))
+        drone_id = body.get("drone_id")
+        if not isinstance(drone_id, str) or not drone_id.strip():
+            raise RequestError("drone_id is required")
+        clean_id = drone_id.strip()
+        watch = self.drone_watches.add_watch(
+            clean_id,
+            sense_id=body.get("sense_id"),
+            operator=body.get("operator"),
+            value=body.get("value"),
+            field=body.get("field", ""),
+            action=body.get("action", "alert"),
+            name=body.get("name", ""),
+            message=body.get("message", ""),
+            severity=body.get("severity", ""),
+            cooldown_s=body.get("cooldown_s", DEFAULT_COOLDOWN_S),
+            enabled=body.get("enabled", True),
+        )
+        return 200, {
+            "ok": True,
+            "watch": watch,
+            "watches": self.drone_watches.watches(clean_id),
+        }
+
+    def _post_drone_watch_remove(
+        self, body: Dict[str, Any]
+    ) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"drone_id", "watch_id"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown watch field: " + ", ".join(unknown))
+        drone_id = body.get("drone_id")
+        watch_id = body.get("watch_id")
+        if not isinstance(drone_id, str) or not drone_id.strip():
+            raise RequestError("drone_id is required")
+        if not isinstance(watch_id, str) or not watch_id.strip():
+            raise RequestError("watch_id is required")
+        if not self.drone_watches.remove_watch(drone_id.strip(), watch_id.strip()):
+            return self._error(404, "no saved watch rule with that id on this drone")
+        return 200, {
+            "ok": True,
+            "removed": True,
+            "watches": self.drone_watches.watches(drone_id.strip()),
+        }
+
+    def _post_drone_watch_check(
+        self, body: Dict[str, Any]
+    ) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"drone_id", "surroundings", "mission_id"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown watch field: " + ", ".join(unknown))
+        drone_id = body.get("drone_id")
+        if not isinstance(drone_id, str) or not drone_id.strip():
+            raise RequestError("drone_id is required")
+        if body.get("surroundings") is None:
+            raise RequestError("surroundings is required")
+        mission_id = body.get("mission_id", "")
+        if mission_id is not None and not isinstance(mission_id, str):
+            raise RequestError("mission_id must be text")
+        clean_id = drone_id.strip()
+        result = self.drone_watches.evaluate(
+            clean_id, body.get("surroundings"), mission_id=mission_id or ""
+        )
+        out = copy.deepcopy(result)
+        out["watches"] = self.drone_watches.watches(clean_id)
+        out["watch_alerts"] = self.drone_watches.alerts(clean_id)
+        return 200, out
 
     # -- live auto-fly runs ----------------------------------------------
     def _post_drone_autopilot_start(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:

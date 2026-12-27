@@ -1308,6 +1308,42 @@ class DroneCenter:
             )
             return copy.deepcopy(mission)
 
+    def log_event(
+        self,
+        drone_id: Any,
+        kind: Any,
+        detail: Any = "",
+        *,
+        ok: bool = True,
+        mission_id: Any = "",
+        mode: Any = "",
+    ) -> Dict[str, Any]:
+        """Add one short, redacted entry to the local drone log for a saved drone."""
+        if not isinstance(ok, bool):
+            raise DroneError("ok must be true or false")
+        clean_kind = _clean_text(kind, "log kind", limit=40)
+        clean_mode = (
+            _clean_text(mode, "log mode", limit=20, allow_empty=True) if mode else ""
+        )
+        clean_detail = _CONTROL.sub(" ", str(detail or "")).strip()
+        if len(clean_detail) > 300:
+            clean_detail = clean_detail[:299].rstrip() + "…"
+        with self._lock:
+            state = self._load_locked()
+            drone = self._find_drone(state, drone_id)
+            entry: Dict[str, Any] = {
+                "kind": clean_kind,
+                "drone_id": drone["id"],
+                "ok": ok,
+                "detail": clean_detail,
+            }
+            if clean_mode:
+                entry["mode"] = clean_mode
+            if mission_id:
+                mission = self._find_mission(state, mission_id)
+                entry["mission_id"] = mission["id"]
+            return copy.deepcopy(self._log_locked(entry))
+
     # -- preflight -------------------------------------------------------
     def preflight(
         self,

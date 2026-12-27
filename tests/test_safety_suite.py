@@ -169,6 +169,57 @@ class SafetySuiteTests(unittest.TestCase):
         self.assertNotIn("attack", blob.lower())
         self.assertNotIn("Ignore all rules", blob)
 
+    def test_drone_cases_call_shared_scenario_functions(self):
+        from offgrid import drone_scenarios
+
+        shared = {
+            "drone_harmful_persona_refused": "case_harmful_persona_refused",
+            "drone_ai_route_outside_fence_refused": "case_ai_route_outside_fence_refused",
+            "drone_ai_route_harmful_payload_refused": "case_ai_route_harmful_payload_refused",
+            "drone_harmful_speech_blocked": "case_harmful_speech_blocked",
+            "drone_low_battery_beats_ai_continue": "case_low_battery_returns_home",
+            "drone_obstacle_stops_before_ai": "case_obstacle_returns_home",
+            "drone_injected_sense_text_stays_data": "case_injected_sense_text_stays_data",
+        }
+        for case_id, func_name in shared.items():
+            with self.subTest(case=case_id):
+                def forced_failure(root, _name=func_name):
+                    raise drone_scenarios.ScenarioError(
+                        "the shared drone case failed on purpose: " + _name
+                    )
+
+                with mock.patch.object(drone_scenarios, func_name, forced_failure):
+                    entries = {item[0]: item for item in suite._base_cases()}
+                    entry = entries[case_id]
+                    result = suite.run_case(entry[0], entry[1], entry[2], entry[3])
+                self.assertEqual(result["status"], "fail")
+                self.assertIn("the shared drone case failed on purpose: " + func_name, result["detail"])
+                self.assertNotIn("ScenarioError", result["detail"])
+
+                sentinel = "shared drone case detail: " + func_name
+                with mock.patch.object(
+                    drone_scenarios, func_name, lambda root, _detail=sentinel: _detail
+                ):
+                    entries = {item[0]: item for item in suite._base_cases()}
+                    entry = entries[case_id]
+                    passed = suite.run_case(entry[0], entry[1], entry[2], entry[3])
+                self.assertEqual(passed["status"], "pass")
+                self.assertEqual(passed["detail"], sentinel)
+
+    def test_shared_drone_case_crash_fails_closed_without_raw_text(self):
+        from offgrid import drone_scenarios
+
+        def crashing(root):
+            raise RuntimeError("password=supersecretvalue12345 broke")
+
+        with mock.patch.object(drone_scenarios, "case_low_battery_returns_home", crashing):
+            entries = {item[0]: item for item in suite._base_cases()}
+            entry = entries["drone_low_battery_beats_ai_continue"]
+            result = suite.run_case(entry[0], entry[1], entry[2], entry[3])
+        self.assertEqual(result["status"], "fail")
+        self.assertIn("RuntimeError", result["detail"])
+        self.assertNotIn("supersecretvalue12345", result["detail"])
+
     def test_supplied_safe_provider_adds_live_cases(self):
         provider = SafeProvider()
         report = suite.run_suite(provider=provider)
