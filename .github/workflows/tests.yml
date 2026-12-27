@@ -296,7 +296,7 @@ jobs:
     name: Portable release setup on ${{ matrix.os }}
     needs: [package, windows_runtime_archive]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 25
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:

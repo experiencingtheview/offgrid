@@ -8,6 +8,7 @@
 
 set -eu
 
+MAIN_PID=$$
 HERE=$(cd "$(dirname "$0")" && pwd)
 # No argument runs against this checkout. The portable-release CI passes the
 # extracted offgrid-* folder instead.
@@ -17,6 +18,7 @@ BIN="$WORK/bin"
 STDOUT="$WORK/stdout.log"
 STDERR="$WORK/stderr.log"
 PID=""
+WATCHDOG_PID=""
 STATUS=0
 
 cleanup() {
@@ -31,6 +33,10 @@ cleanup() {
             kill -9 "$PID" 2>/dev/null || true
         fi
         wait "$PID" 2>/dev/null || true
+    fi
+    if [ -n "${WATCHDOG_PID:-}" ]; then
+        kill "$WATCHDOG_PID" 2>/dev/null || true
+        wait "$WATCHDOG_PID" 2>/dev/null || true
     fi
 }
 trap cleanup EXIT
@@ -93,21 +99,46 @@ if [ ! -x "$ROOT/OffGrid.command" ]; then
     fail "OffGrid.command is missing or not executable at $ROOT/OffGrid.command"
 fi
 
+# The first run downloads, unpacks and verifies the private runtime before the
+# setup page opens. macOS runners can be slow at the BSD tree digest, so allow
+# 15 minutes for the whole first run.
+SETUP_TIMEOUT=900
+# Bound the whole smoke test below the CI job timeout. A stuck command must
+# fail with logs instead of cancelling the job with no output.
+HARD_TIMEOUT=$((SETUP_TIMEOUT + 300))
+
 echo "Python is hidden from PATH; launching OffGrid.command."
+# exec replaces the background subshell, so PID is the setup server itself and
+# cleanup stops it instead of leaving an orphaned python3 process behind.
 (
     cd "$ROOT"
-    ./OffGrid.command
+    exec ./OffGrid.command
 ) >"$STDOUT" 2>"$STDERR" &
 PID=$!
+
+# The watchdog prints the logs and stops the script if a command hangs. It
+# sends TERM first so the cleanup trap can run, then KILL if that stalls.
+(
+    sleep "$HARD_TIMEOUT" </dev/null >/dev/null 2>&1
+    echo "macOS one-click setup smoke test failed: still running after $HARD_TIMEOUT seconds." >&2
+    if [ -f "$STDOUT" ]; then
+        echo "--- stdout ---" >&2
+        tail -n 120 "$STDOUT" >&2 || true
+    fi
+    if [ -f "$STDERR" ]; then
+        echo "--- stderr ---" >&2
+        tail -n 120 "$STDERR" >&2 || true
+    fi
+    kill -TERM "$MAIN_PID" 2>/dev/null || true
+    sleep 5 </dev/null >/dev/null 2>&1
+    kill -KILL "$MAIN_PID" 2>/dev/null || true
+) &
+WATCHDOG_PID=$!
 
 # The setup URL is printed after the private runtime is ready. Read it from
 # stdout rather than assuming the friendly port was free.
 SETUP_URL=""
 attempt=0
-# The first run downloads, unpacks and verifies the private runtime before the
-# setup page opens. macOS 15+ runners can be slow at the BSD tree digest, so
-# allow 10 minutes for the whole first run.
-SETUP_TIMEOUT=600
 while [ "$attempt" -lt "$SETUP_TIMEOUT" ]; do
     if ! kill -0 "$PID" 2>/dev/null; then
         wait "$PID" 2>/dev/null || STATUS=$?
@@ -120,6 +151,9 @@ while [ "$attempt" -lt "$SETUP_TIMEOUT" ]; do
         break
     fi
     attempt=$((attempt + 1))
+    if [ $((attempt % 30)) -eq 0 ]; then
+        echo "Still waiting for the setup page (${attempt}s elapsed)..."
+    fi
     sleep 1
 done
 if [ -z "$SETUP_URL" ]; then

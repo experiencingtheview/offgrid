@@ -2620,6 +2620,38 @@ printf '{"percentage": %s, "status": "DISCHARGING", "plugged": "UNPLUGGED", "tem
             script = (REPO_ROOT / "tests" / name).read_text(encoding="utf-8")
             self.assertIn('ROOT=$(cd "${1:-$HERE/..}" && pwd)', script)
 
+    def test_easy_smokes_bound_the_launcher_wait_and_clean_it_up(self):
+        workflow = (
+            REPO_ROOT / ".github" / "workflows" / "tests.yml"
+        ).read_text(encoding="utf-8")
+        start = workflow.index("portable_easy_bootstrap:")
+        end = workflow.index("\n  platform-smoke:", start)
+        job = workflow[start:end]
+        # The watchdog caps a macOS run at 20 minutes and a Linux run at 10,
+        # so both must fail with logs before the 30 minute job timeout.
+        self.assertIn("timeout-minutes: 30", job)
+
+        cases = (
+            ("macos_easy_smoke.sh", "macOS", "OffGrid.command", "900"),
+            ("linux_easy_smoke.sh", "Linux", "OffGrid.sh", "300"),
+        )
+        for name, label, launcher, timeout in cases:
+            script = (REPO_ROOT / "tests" / name).read_text(encoding="utf-8")
+            # The launcher must replace the background subshell so cleanup
+            # stops the setup server itself instead of leaving an orphan.
+            self.assertIn(f"exec ./{launcher}", script)
+            self.assertIn(f"SETUP_TIMEOUT={timeout}", script)
+            self.assertIn("HARD_TIMEOUT=$((SETUP_TIMEOUT + 300))", script)
+            self.assertIn("Still waiting for the setup page", script)
+            self.assertIn(f'echo "{label} one-click setup smoke test failed: still running', script)
+            self.assertIn('kill -TERM "$MAIN_PID"', script)
+            self.assertIn('kill -KILL "$MAIN_PID"', script)
+            self.assertIn('kill "$WATCHDOG_PID"', script)
+            # The watchdog sleeps must not inherit the step output pipes, or a
+            # leftover sleep keeps the CI step open after the script exits.
+            self.assertIn('sleep "$HARD_TIMEOUT" </dev/null >/dev/null 2>&1', script)
+            self.assertIn("sleep 5 </dev/null >/dev/null 2>&1", script)
+
     @unittest.skipUnless(os.name == "posix", "shell launchers are POSIX-only")
     def test_smoke_scripts_parse_with_sh(self):
         for name in (

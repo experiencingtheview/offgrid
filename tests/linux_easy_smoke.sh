@@ -8,6 +8,7 @@
 
 set -eu
 
+MAIN_PID=$$
 HERE=$(cd "$(dirname "$0")" && pwd)
 # No argument runs against this checkout. The portable-release CI passes the
 # extracted offgrid-* folder instead.
@@ -17,6 +18,7 @@ BIN="$WORK/bin"
 STDOUT="$WORK/stdout.log"
 STDERR="$WORK/stderr.log"
 PID=""
+WATCHDOG_PID=""
 STATUS=0
 
 cleanup() {
@@ -31,6 +33,10 @@ cleanup() {
             kill -9 "$PID" 2>/dev/null || true
         fi
         wait "$PID" 2>/dev/null || true
+    fi
+    if [ -n "${WATCHDOG_PID:-}" ]; then
+        kill "$WATCHDOG_PID" 2>/dev/null || true
+        wait "$WATCHDOG_PID" 2>/dev/null || true
     fi
 }
 trap cleanup EXIT
@@ -111,18 +117,44 @@ if [ ! -x "$ROOT/OffGrid.sh" ]; then
     fail "OffGrid.sh is missing or not executable at $ROOT/OffGrid.sh"
 fi
 
+# Bound the whole smoke test below the CI job timeout. A stuck command must
+# fail with logs instead of cancelling the job with no output.
+SETUP_TIMEOUT=300
+HARD_TIMEOUT=$((SETUP_TIMEOUT + 300))
+
 echo "Python is hidden from PATH; launching OffGrid.sh."
+# exec replaces the background subshell, so PID is the setup server itself and
+# cleanup stops it instead of leaving an orphaned python process behind.
 (
     cd "$ROOT"
-    ./OffGrid.sh
+    exec ./OffGrid.sh
 ) >"$STDOUT" 2>"$STDERR" &
 PID=$!
+
+# The watchdog prints the logs and stops the script if a command hangs. It
+# sends TERM first so the cleanup trap can run, then KILL if that stalls.
+(
+    sleep "$HARD_TIMEOUT" </dev/null >/dev/null 2>&1
+    echo "Linux one-click setup smoke test failed: still running after $HARD_TIMEOUT seconds." >&2
+    if [ -f "$STDOUT" ]; then
+        echo "--- stdout ---" >&2
+        tail -n 120 "$STDOUT" >&2 || true
+    fi
+    if [ -f "$STDERR" ]; then
+        echo "--- stderr ---" >&2
+        tail -n 120 "$STDERR" >&2 || true
+    fi
+    kill -TERM "$MAIN_PID" 2>/dev/null || true
+    sleep 5 </dev/null >/dev/null 2>&1
+    kill -KILL "$MAIN_PID" 2>/dev/null || true
+) &
+WATCHDOG_PID=$!
 
 # The setup URL is printed after the private runtime is ready. Read it from
 # stdout rather than assuming the friendly port was free.
 SETUP_URL=""
 attempt=0
-while [ "$attempt" -lt 300 ]; do
+while [ "$attempt" -lt "$SETUP_TIMEOUT" ]; do
     if ! kill -0 "$PID" 2>/dev/null; then
         wait "$PID" 2>/dev/null || STATUS=$?
         fail "OffGrid.sh exited before the setup page opened (status $STATUS)"
@@ -134,10 +166,13 @@ while [ "$attempt" -lt 300 ]; do
         break
     fi
     attempt=$((attempt + 1))
+    if [ $((attempt % 30)) -eq 0 ]; then
+        echo "Still waiting for the setup page (${attempt}s elapsed)..."
+    fi
     sleep 1
 done
 if [ -z "$SETUP_URL" ]; then
-    fail "the setup page did not open within 300 seconds"
+    fail "the setup page did not open within $SETUP_TIMEOUT seconds"
 fi
 
 BASE="${SETUP_URL%/}"

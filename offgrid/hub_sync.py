@@ -21,12 +21,13 @@ import secrets
 import ssl
 import threading
 from datetime import datetime, timezone
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional
 from urllib.parse import urlparse
 
 from . import phone
+from .http_servers import OffGridHTTPServer
 from .private import ensure_private_dir, harden_file, write_private_text
 
 SYNC_DIR = Path(".offgrid") / "hub-sync"
@@ -422,7 +423,7 @@ def start_sync_server(
         raise SyncError(f"local TLS certificate is needed for encrypted sync: {exc}") from None
     expected_code = _code_for_cert_sha(hashlib.sha256(_cert_der(cert)).hexdigest())
     handler = _handler_for(root, expected_code, ident)
-    httpd = ThreadingHTTPServer((bind_host, port), handler)
+    httpd = OffGridHTTPServer((bind_host, port), handler)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(str(cert), str(key))

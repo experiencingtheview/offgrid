@@ -3,8 +3,10 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from offgrid import hub_sync
+from offgrid.http_servers import OffGridHTTPServer
 
 
 class HubSyncTests(unittest.TestCase):
@@ -80,6 +82,15 @@ class HubSyncTests(unittest.TestCase):
             self.assertEqual(len(info["cert_sha256"]), 64)
             self.assertIn("https://127.0.0.1", info["url"])
             self.assertIn("same local network", info["note"])
+
+    def test_sync_server_binds_without_reverse_dns_lookup(self):
+        with tempfile.TemporaryDirectory() as temp:
+            with patch("socket.getfqdn", side_effect=AssertionError("reverse DNS lookup")):
+                handle = hub_sync.start_sync_server(temp, bind_host="127.0.0.1", port=0)
+            try:
+                self.assertIsInstance(handle["server"], OffGridHTTPServer)
+            finally:
+                hub_sync.stop_sync_server(handle)
 
     def test_snapshot_marks_simulated_and_no_state(self):
         with tempfile.TemporaryDirectory() as temp:
