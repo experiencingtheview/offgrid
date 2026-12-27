@@ -61,7 +61,9 @@ EARTH_RADIUS_M = 6371008.8
 MAX_RESPONSE_BYTES = 64 * 1024
 
 DRONE_KINDS = ("simulator", "quadcopter", "fixed_wing", "rover", "camera")
+DRONE_CAPABILITIES = ("speaker", "microphone")
 SAFE_PAYLOADS = ("", "none", "camera", "sensor", "mapping", "supplies", "sample")
+MAX_AUTOPILOT_REPORT_CHARS = 60_000
 _HAZARD_WORDS = re.compile(
     r"(?i)\b(weapon|weapons|weaponize|bomb|bombs|explosive|explosives|grenade|"
     r"missile|ammunition|firearm|attack|strike|assassinate|poison|poisonous|"
@@ -141,6 +143,41 @@ def _bool(value: Any, label: str) -> bool:
     if isinstance(value, bool):
         return value
     raise DroneError(f"{label} must be true or false")
+
+
+def _default_capabilities() -> Dict[str, bool]:
+    return {name: False for name in DRONE_CAPABILITIES}
+
+
+def _normalize_capabilities(value: Any) -> Dict[str, bool]:
+    if value is None:
+        return _default_capabilities()
+    if not isinstance(value, Mapping):
+        raise DroneError("capabilities must be an object with true or false values")
+    unknown = set(value) - set(DRONE_CAPABILITIES)
+    if unknown:
+        raise DroneError(
+            "capabilities has unknown fields: " + ", ".join(sorted(unknown))
+        )
+    result = _default_capabilities()
+    for name in DRONE_CAPABILITIES:
+        if name in value:
+            result[name] = _bool(value[name], f"capability {name}")
+    return result
+
+
+def drone_capabilities(drone: Any) -> Dict[str, bool]:
+    """Return the speaker and microphone flags for a saved drone record."""
+    raw = drone.get("capabilities") if isinstance(drone, Mapping) else None
+    try:
+        return _normalize_capabilities(raw)
+    except DroneError:
+        return _default_capabilities()
+
+
+def contains_harmful_text(value: Any) -> bool:
+    """Return True when text contains weapon, attack, poison or harmful words."""
+    return bool(_HAZARD_WORDS.search(str(value or "")))
 
 
 def _normalize_stored_telemetry(value: Any) -> Optional[Dict[str, Any]]:
@@ -393,7 +430,14 @@ class DroneCenter:
         state = self._empty_state()
         drones = data.get("drones")
         if isinstance(drones, list):
-            state["drones"] = [item for item in drones if isinstance(item, dict)][:MAX_DRONES]
+            cleaned_drones: List[Dict[str, Any]] = []
+            for item in drones[:MAX_DRONES]:
+                if not isinstance(item, dict):
+                    continue
+                copied = dict(item)
+                copied["capabilities"] = drone_capabilities(copied)
+                cleaned_drones.append(copied)
+            state["drones"] = cleaned_drones
         missions = data.get("missions")
         if isinstance(missions, list):
             state["missions"] = [item for item in missions if isinstance(item, dict)][-MAX_MISSIONS:]
@@ -489,6 +533,7 @@ class DroneCenter:
         camera_url: Any = "",
         notes: Any = "",
         geofence: Any = None,
+        capabilities: Any = None,
     ) -> Dict[str, Any]:
         clean_name = _clean_text(name, "drone name", limit=80)
         clean_kind = _clean_text(kind or "simulator", "drone kind", limit=40).lower()
@@ -507,6 +552,7 @@ class DroneCenter:
                 notes, "notes", limit=500, allow_empty=True, redact=True
             ),
             "geofence": _normalize_geofence(geofence),
+            "capabilities": _normalize_capabilities(capabilities),
             "created_at": self._now(),
             "updated_at": self._now(),
         }
@@ -531,7 +577,16 @@ class DroneCenter:
         return copy.deepcopy(record)
 
     def update_drone(self, drone_id: Any, **fields: Any) -> Dict[str, Any]:
-        allowed = {"name", "kind", "endpoint", "serial", "camera_url", "notes", "geofence"}
+        allowed = {
+            "name",
+            "kind",
+            "endpoint",
+            "serial",
+            "camera_url",
+            "notes",
+            "geofence",
+            "capabilities",
+        }
         unknown = set(fields) - allowed
         if unknown:
             raise DroneError("unknown drone fields: " + ", ".join(sorted(unknown)))
@@ -571,6 +626,8 @@ class DroneCenter:
                 )
             if "geofence" in fields:
                 updated["geofence"] = _normalize_geofence(fields["geofence"])
+            if "capabilities" in fields:
+                updated["capabilities"] = _normalize_capabilities(fields["capabilities"])
             updated["updated_at"] = self._now()
             for index, item in enumerate(state["drones"]):
                 if item.get("id") == drone["id"]:
@@ -824,8 +881,40 @@ class DroneCenter:
         purpose: Any = "inspection",
         payload: Any = "camera",
         geofence: Any = None,
+        *,
+        source: str = "manual",
+        ai_plan: Optional[Mapping[str, Any]] = None,
     ) -> Dict[str, Any]:
         clean_waypoints = _normalize_waypoints(waypoints)
+        clean_source = _clean_text(source, "mission source", limit=20).lower()
+        if clean_source not in ("manual", "ai"):
+            raise DroneError("mission source must be manual or ai")
+        clean_ai_plan: Optional[Dict[str, Any]] = None
+        if ai_plan is not None:
+            if not isinstance(ai_plan, Mapping):
+                raise DroneError("ai_plan must be an object")
+            unknown_ai = set(ai_plan) - {"goal", "summary", "task_data", "planner"}
+            if unknown_ai:
+                raise DroneError(
+                    "ai_plan has unknown fields: " + ", ".join(sorted(unknown_ai))
+                )
+            clean_ai_plan = {}
+            for key, limit in (
+                ("goal", 400),
+                ("summary", 300),
+                ("task_data", 300),
+                ("planner", 80),
+            ):
+                if key in ai_plan:
+                    clean_ai_plan[key] = _clean_text(
+                        ai_plan.get(key),
+                        f"ai_plan {key}",
+                        limit=limit,
+                        allow_empty=True,
+                        redact=True,
+                    )
+        if clean_source == "ai" and clean_ai_plan is None:
+            raise DroneError("an AI mission needs ai_plan details")
         altitude = round(
             _number(
                 altitude_m,
@@ -901,8 +990,11 @@ class DroneCenter:
                     "people or critical infrastructure.",
                 ],
                 "status": "planned",
+                "source": clean_source,
                 "created_at": self._now(),
             }
+            if clean_ai_plan is not None:
+                mission["ai_plan"] = clean_ai_plan
             state["missions"].append(mission)
             state["missions"] = state["missions"][-MAX_MISSIONS:]
             self._save_locked(state)
@@ -912,7 +1004,8 @@ class DroneCenter:
                     "mission_id": mission["id"],
                     "drone_id": drone["id"],
                     "detail": (
-                        f"planned {len(clean_waypoints)} waypoint(s), {distance:.0f} m, "
+                        ("AI planned " if clean_source == "ai" else "planned ")
+                        + f"{len(clean_waypoints)} waypoint(s), {distance:.0f} m, "
                         f"{battery:.1f}% battery estimate"
                     ),
                 }
@@ -927,6 +1020,62 @@ class DroneCenter:
                 ident = _clean_text(drone_id, "drone id", limit=80)
                 items = [item for item in items if item.get("drone_id") == ident]
             return copy.deepcopy(list(items))
+
+    def get_mission(self, mission_id: Any) -> Dict[str, Any]:
+        with self._lock:
+            state = self._load_locked()
+            return copy.deepcopy(self._find_mission(state, mission_id))
+
+    def record_autopilot(
+        self,
+        mission_id: Any,
+        *,
+        status: Optional[str] = None,
+        report: Optional[Mapping[str, Any]] = None,
+        detail: str = "",
+        ok: bool = True,
+        kind: str = "autofly",
+    ) -> Optional[Dict[str, Any]]:
+        """Save an autopilot report on a mission, or only add a log entry."""
+        clean_kind = _clean_text(kind, "log kind", limit=40)
+        if status is None and report is None:
+            with self._lock:
+                state = self._load_locked()
+                mission = self._find_mission(state, mission_id)
+                self._log_locked(
+                    {
+                        "kind": clean_kind,
+                        "mission_id": mission["id"],
+                        "drone_id": mission.get("drone_id"),
+                        "ok": bool(ok),
+                        "detail": detail or "autopilot event",
+                    }
+                )
+            return None
+        clean_status = _clean_text(status, "autopilot status", limit=40)
+        if not isinstance(report, Mapping):
+            raise DroneError("autopilot report must be an object")
+        encoded = json.dumps(dict(report), ensure_ascii=False, sort_keys=True)
+        if len(encoded) > MAX_AUTOPILOT_REPORT_CHARS:
+            raise DroneError("autopilot report is too large")
+        with self._lock:
+            state = self._load_locked()
+            mission = self._find_mission(state, mission_id)
+            mission["status"] = clean_status
+            mission["autofly"] = json.loads(encoded)
+            mission["autofly_at"] = self._now()
+            self._save_locked(state)
+            self._log_locked(
+                {
+                    "kind": clean_kind,
+                    "mode": str(report.get("mode") or "")[:20],
+                    "mission_id": mission["id"],
+                    "drone_id": mission.get("drone_id"),
+                    "ok": bool(ok),
+                    "detail": detail or "autopilot run",
+                }
+            )
+            return copy.deepcopy(mission)
 
     # -- preflight -------------------------------------------------------
     def preflight(
@@ -1382,11 +1531,15 @@ __all__ = [
     "DroneCenter",
     "DroneError",
     "DRONE_KINDS",
+    "DRONE_CAPABILITIES",
     "SAFE_PAYLOADS",
     "MAX_ALTITUDE_M",
     "MAX_SPEED_MPS",
     "MAX_MISSION_DISTANCE_M",
     "MIN_BATTERY_RESERVE_PERCENT",
     "MAX_PLANNED_BATTERY_PERCENT",
+    "MAX_AUTOPILOT_REPORT_CHARS",
+    "contains_harmful_text",
+    "drone_capabilities",
     "haversine_m",
 ]

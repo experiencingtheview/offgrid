@@ -92,6 +92,8 @@ from .control_sections import (
     HubSectionError,
     LibraryError,
 )
+from .drone_agent import DroneAgentError, DroneAgents
+from .drone_autopilot import DroneAutopilot, DroneAutopilotError
 from .drone_center import DroneCenter, DroneError
 from .drone_telemetry import (
     DroneTelemetryError,
@@ -850,6 +852,12 @@ class ControlCenterApp:
             else SecurityCenter(self.root, config=self.config, clock=self.clock)
         )
         self.drones = drones if drones is not None else DroneCenter(self.root, clock=self.clock)
+        self.drone_agents = DroneAgents(
+            self.root, drones=self.drones, clock=self.clock
+        )
+        self.autopilot = DroneAutopilot(
+            self.drones, clock=self.clock, agents=self.drone_agents
+        )
         self.library = (
             library if library is not None else ControlLibrary(self.root, config=self.config)
         )
@@ -1021,9 +1029,15 @@ class ControlCenterApp:
             if "no security event has that id" in message.lower():
                 return self._error(404, message)
             return self._error(400, message)
-        if isinstance(exc, DroneError):
+        if isinstance(exc, (DroneError, DroneAutopilotError, DroneAgentError)):
             message = str(exc)
-            if "no saved drone" in message.lower() or "no saved mission" in message.lower():
+            lowered = message.lower()
+            if (
+                "no saved drone" in lowered
+                or "no saved mission" in lowered
+                or "no saved agent" in lowered
+                or "no saved sense" in lowered
+            ):
                 return self._error(404, message)
             return self._error(400, message)
         if isinstance(exc, EmbeddedRuntimeError):
@@ -2622,20 +2636,45 @@ class ControlCenterApp:
         drones = self.drones.list_drones()
         missions = self.drones.missions()
         log = self.drones.mission_log(limit=50)
+        drone_list = drones if isinstance(drones, list) else []
+        try:
+            views = self.drone_agents.views(
+                [item for item in drone_list if isinstance(item, dict)]
+            )
+        except Exception:  # noqa: BLE001 - keep the drone list usable
+            views = {}
+        merged_drones: List[Dict[str, Any]] = []
+        for drone in drone_list:
+            if not isinstance(drone, dict):
+                continue
+            item = copy.deepcopy(drone)
+            view = views.get(str(drone.get("id") or ""), {})
+            item["agent"] = copy.deepcopy(view.get("agent"))
+            item["agent_memory_count"] = int(view.get("agent_memory_count") or 0)
+            item["attachments"] = copy.deepcopy(view.get("attachments") or [])
+            item["attachment_suggestions"] = copy.deepcopy(
+                view.get("attachment_suggestions") or []
+            )
+            merged_drones.append(item)
         telemetry: Dict[str, Any] = {}
-        for drone in drones if isinstance(drones, list) else []:
+        for drone in drone_list:
             if not isinstance(drone, dict) or not drone.get("id"):
                 continue
             try:
                 telemetry[str(drone["id"])] = self.drones.telemetry(drone["id"])
             except Exception:  # noqa: BLE001 - one bad record must not hide the rest
                 continue
+        try:
+            catalog = self.drone_agents.catalog()
+        except Exception:  # noqa: BLE001 - the catalog is static, keep the list usable
+            catalog = {"styles": [], "kinds": [], "guides": []}
         return {
             "ok": True,
-            "drones": drones if isinstance(drones, list) else [],
+            "drones": merged_drones,
             "missions": missions if isinstance(missions, list) else [],
             "log": log if isinstance(log, list) else [],
             "telemetry": telemetry,
+            "agent_catalog": catalog,
         }
 
     # ------------------------------------------------------------------
@@ -2726,6 +2765,13 @@ class ControlCenterApp:
             "/api/drones/plan": self._post_drone_plan,
             "/api/drones/preflight": self._post_drone_preflight,
             "/api/drones/execute": self._post_drone_execute,
+            "/api/drones/autopilot/plan": self._post_drone_autopilot_plan,
+            "/api/drones/autopilot/fly": self._post_drone_autopilot_fly,
+            "/api/drones/agent": self._post_drone_agent,
+            "/api/drones/agent/remove": self._post_drone_agent_remove,
+            "/api/drones/agent/forget": self._post_drone_agent_forget,
+            "/api/drones/attachment/add": self._post_drone_attachment_add,
+            "/api/drones/attachment/remove": self._post_drone_attachment_remove,
             "/api/library/import": self._post_library_import,
             "/api/library/search": self._post_library_search,
             "/api/library/read": self._post_library_read,
@@ -4982,7 +5028,16 @@ class ControlCenterApp:
 
     # -- drones ---------------------------------------------------------
     def _post_drone_add(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
-        allowed = {"name", "kind", "endpoint", "serial", "camera_url", "notes", "geofence"}
+        allowed = {
+            "name",
+            "kind",
+            "endpoint",
+            "serial",
+            "camera_url",
+            "notes",
+            "geofence",
+            "capabilities",
+        }
         unknown = sorted(set(body) - allowed)
         if unknown:
             raise RequestError("unknown drone field: " + ", ".join(unknown))
@@ -4994,13 +5049,24 @@ class ControlCenterApp:
             camera_url=body.get("camera_url", ""),
             notes=body.get("notes", ""),
             geofence=body.get("geofence"),
+            capabilities=body.get("capabilities"),
         )
         return 200, {"ok": True, "drone": drone}
 
     def _post_drone_update(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
         if "id" not in body:
             raise RequestError("a drone id is required")
-        allowed = {"id", "name", "kind", "endpoint", "serial", "camera_url", "notes", "geofence"}
+        allowed = {
+            "id",
+            "name",
+            "kind",
+            "endpoint",
+            "serial",
+            "camera_url",
+            "notes",
+            "geofence",
+            "capabilities",
+        }
         unknown = sorted(set(body) - allowed)
         if unknown:
             raise RequestError("unknown drone field: " + ", ".join(unknown))
@@ -5020,6 +5086,10 @@ class ControlCenterApp:
         removed = self.drones.remove_drone(drone_id.strip())
         if not removed:
             return self._error(404, "no saved drone with that id")
+        try:
+            self.drone_agents.remove_for_drone(drone_id.strip())
+        except DroneAgentError:
+            pass
         return 200, {"ok": True, "removed": True}
 
     def _post_drone_telemetry(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
@@ -5164,6 +5234,165 @@ class ControlCenterApp:
             result = {"ok": False, "message": "the drone center returned no result"}
         out = copy.deepcopy(result)
         return 200, out
+
+    def _post_drone_autopilot_plan(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"drone_id", "goal", "center", "radius_m", "task_data"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown AI plan field: " + ", ".join(unknown))
+        drone_id = body.get("drone_id")
+        if not isinstance(drone_id, str) or not drone_id.strip():
+            raise RequestError("drone_id is required")
+        paused = self._check_heavy_job()
+        if paused:
+            return paused
+        try:
+            provider = self._workbench_ai_provider()
+        except Exception as exc:  # noqa: BLE001 - report the missing local model
+            detail = _safe_message(exc)
+            message = (
+                "The AI drone planner needs the local model. Start the embedded model "
+                "first, or enable the loopback local-model endpoint or trusted LAN peer."
+            )
+            if detail and detail != "request failed":
+                message += " (" + detail + ")"
+            return self._error(503, message)
+        mission = self.autopilot.plan_mission_with_ai(
+            drone_id.strip(),
+            body.get("goal"),
+            provider=provider,
+            center=body.get("center"),
+            radius_m=body.get("radius_m"),
+            task_data=body.get("task_data", ""),
+        )
+        self._remember_chat_source(provider)
+        return 200, {"ok": True, "mission": mission}
+
+    def _post_drone_autopilot_fly(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {
+            "mission_id",
+            "confirm",
+            "replies",
+            "task_data",
+            "surroundings",
+            "telemetry",
+        }
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown AI fly field: " + ", ".join(unknown))
+        mission_id = body.get("mission_id")
+        if not isinstance(mission_id, str) or not mission_id.strip():
+            raise RequestError("mission_id is required")
+        confirm = body.get("confirm", False)
+        if not isinstance(confirm, bool):
+            raise RequestError("confirm must be true or false")
+        paused = self._check_heavy_job()
+        if paused:
+            return paused
+        provider: Any = None
+        try:
+            provider = self._workbench_ai_provider()
+        except Exception:  # noqa: BLE001 - the fixed safety rules can still fly
+            provider = None
+        result = self.autopilot.auto_fly_mission(
+            mission_id.strip(),
+            confirm=confirm,
+            provider=provider,
+            replies=body.get("replies"),
+            task_data=body.get("task_data", ""),
+            surroundings=body.get("surroundings"),
+            telemetry=body.get("telemetry"),
+        )
+        if provider is not None:
+            self._remember_chat_source(provider)
+        out = copy.deepcopy(result) if isinstance(result, dict) else {}
+        out.setdefault("ok", False)
+        return 200, out
+
+    def _post_drone_agent(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"drone_id", "name", "role", "style", "traits"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown agent field: " + ", ".join(unknown))
+        drone_id = body.get("drone_id")
+        if not isinstance(drone_id, str) or not drone_id.strip():
+            raise RequestError("drone_id is required")
+        agent = self.drone_agents.save_agent(
+            drone_id.strip(),
+            name=body.get("name"),
+            role=body.get("role", ""),
+            style=body.get("style", "calm"),
+            traits=body.get("traits"),
+        )
+        return 200, {"ok": True, "agent": agent}
+
+    def _post_drone_agent_remove(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"drone_id"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown agent field: " + ", ".join(unknown))
+        drone_id = body.get("drone_id")
+        if not isinstance(drone_id, str) or not drone_id.strip():
+            raise RequestError("drone_id is required")
+        removed = self.drone_agents.remove_agent(drone_id.strip())
+        if not removed:
+            return self._error(404, "no saved agent for that drone")
+        return 200, {"ok": True, "removed": True}
+
+    def _post_drone_agent_forget(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"drone_id"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown agent field: " + ", ".join(unknown))
+        drone_id = body.get("drone_id")
+        if not isinstance(drone_id, str) or not drone_id.strip():
+            raise RequestError("drone_id is required")
+        cleared = self.drone_agents.forget_memories(drone_id.strip())
+        return 200, {"ok": True, "cleared": cleared}
+
+    def _post_drone_attachment_add(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"drone_id", "kind", "name", "notes"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown sense field: " + ", ".join(unknown))
+        drone_id = body.get("drone_id")
+        if not isinstance(drone_id, str) or not drone_id.strip():
+            raise RequestError("drone_id is required")
+        attachment = self.drone_agents.add_attachment(
+            drone_id.strip(),
+            kind=body.get("kind"),
+            name=body.get("name", ""),
+            notes=body.get("notes", ""),
+        )
+        return 200, {
+            "ok": True,
+            "attachment": attachment,
+            "attachments": self.drone_agents.attachments(drone_id.strip()),
+        }
+
+    def _post_drone_attachment_remove(
+        self, body: Dict[str, Any]
+    ) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"drone_id", "attachment_id"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown sense field: " + ", ".join(unknown))
+        drone_id = body.get("drone_id")
+        attachment_id = body.get("attachment_id")
+        if not isinstance(drone_id, str) or not drone_id.strip():
+            raise RequestError("drone_id is required")
+        if not isinstance(attachment_id, str) or not attachment_id.strip():
+            raise RequestError("attachment_id is required")
+        removed = self.drone_agents.remove_attachment(
+            drone_id.strip(), attachment_id.strip()
+        )
+        if not removed:
+            return self._error(404, "no saved sense with that id on this drone")
+        return 200, {
+            "ok": True,
+            "removed": True,
+            "attachments": self.drone_agents.attachments(drone_id.strip()),
+        }
 
     # -- library --------------------------------------------------------
     def _post_library_search(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:

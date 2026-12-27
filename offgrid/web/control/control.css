@@ -356,6 +356,11 @@ input:focus:not(:focus-visible), select:focus:not(:focus-visible), textarea:focu
 .result-box p { margin: 0.22rem 0; }
 .result-box ul { margin: 0.25rem 0 0; padding-left: 1.1rem; }
 .item-actions { display: flex; gap: 0.3rem; flex-wrap: wrap; align-items: center; }
+/* Keep scrolled-to drone sections, guides and messages clear of the sticky top bar. */
+#view-security { --security-scroll-margin: 5.25rem; }
+#view-security .card, #view-security details.tool-section, #view-security .result-box, #view-security .error { scroll-margin-top: var(--security-scroll-margin); }
+/* The top bar wraps onto more lines on narrower screens, so leave more room there. */
+@media (max-width: 1200px) { #view-security { --security-scroll-margin: 8rem; } }
 .action-detail { color: var(--muted); font-size: 0.8rem; margin: 0.22rem 0; }
 .action-steps { margin: 0.25rem 0 0; padding-left: 1.1rem; color: var(--muted); font-size: 0.8rem; }
 .target-row { display: flex; justify-content: space-between; gap: 0.45rem; align-items: center; flex-wrap: wrap; padding: 0.28rem 0; border-top: 1px dashed var(--line-soft); }

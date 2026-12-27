@@ -546,6 +546,11 @@
         const id = String(drone.id || "");
         const telemetry = (drone.telemetry && typeof drone.telemetry === "object" ? drone.telemetry : telemetryMap[id]) || null;
         const detailParts = [drone.kind || "simulator", drone.endpoint || "local simulator", drone.serial ? "serial " + drone.serial : ""];
+        if (drone.capabilities && drone.capabilities.speaker) detailParts.push("speaker");
+        if (drone.capabilities && drone.capabilities.microphone) detailParts.push("microphone");
+        if (drone.agent && drone.agent.name) detailParts.push("agent " + String(drone.agent.name));
+        const droneSenses = Array.isArray(drone.attachments) ? drone.attachments : [];
+        if (droneSenses.length) detailParts.push(droneSenses.length + (droneSenses.length === 1 ? " sense" : " senses"));
         if (telemetry) {
           detailParts.push(
             "battery " + (telemetry.battery_percent !== undefined ? telemetry.battery_percent + "%" : "?") +
@@ -586,6 +591,7 @@
       });
       if (current && drones.some((drone) => String(drone.id) === current)) select.value = current;
     }
+    renderAgentPanel(drones, payload);
     const missionsBox = byId("drones-missions");
     if (missionsBox) {
       clearNode(missionsBox);
@@ -597,6 +603,7 @@
           mission.distance_m !== undefined ? formatNumber(mission.distance_m, 0) + " m" : "",
           mission.estimated_seconds !== undefined ? formatNumber(mission.estimated_seconds, 0) + " s" : "",
           mission.battery_estimate_percent !== undefined ? "battery est. " + formatNumber(mission.battery_estimate_percent, 0) + "%" : "",
+          mission.source === "ai" ? "AI planned" : "",
           mission.status || "planned"
         ].filter(Boolean).join(" · ");
         missionsBox.appendChild(
@@ -617,6 +624,12 @@
                 className: "button small secondary",
                 text: "Simulate",
                 on: { click: () => executeMission(id, false) }
+              }),
+              make("button", {
+                type: "button",
+                className: "button small primary",
+                text: "AI auto-fly",
+                on: { click: (event) => autoFlyMission(id, event && event.currentTarget) }
               })
             ])
           ])
@@ -829,6 +842,49 @@
       });
     }
     if (data && data.message) box.appendChild(make("p", { text: String(data.message) }));
+    if (data && data.report && typeof data.report === "object") renderAutoflyDetails(box, data.report);
+  };
+
+  const renderAutoflyDetails = (box, report) => {
+    if (!box || !report || typeof report !== "object") return;
+    const outcome = report.outcome && typeof report.outcome === "object" ? report.outcome : {};
+    const lines = [];
+    if (report.agent && typeof report.agent === "object" && report.agent.name) lines.push("Agent: " + String(report.agent.name) + (report.agent.style ? " (" + String(report.agent.style) + ")" : ""));
+    const senses = Array.isArray(report.attachments) ? report.attachments : [];
+    if (senses.length) lines.push("Senses: " + senses.map((item) => String((item && (item.name || item.kind)) || "sense")).join(", "));
+    if (report.surroundings && typeof report.surroundings === "object" && report.surroundings.summary) {
+      lines.push("Surroundings" + (report.surroundings.simulated ? " (simulated)" : "") + ": " + String(report.surroundings.summary));
+    }
+    if (outcome.waypoints_reached !== undefined) lines.push("Waypoints reached: " + String(outcome.waypoints_reached) + (outcome.waypoint_count !== undefined ? " of " + String(outcome.waypoint_count) : ""));
+    if (outcome.battery_after_percent !== undefined) lines.push("Battery left: " + formatNumber(outcome.battery_after_percent, 1) + "%");
+    if (outcome.returned_home) lines.push("Returned home: yes");
+    if (outcome.safety_stop) lines.push("Safety stop: " + String(outcome.safety_stop));
+    if (outcome.stop_reason) lines.push("Stop reason: " + String(outcome.stop_reason));
+    lines.push("AI decisions used: " + (report.ai_used ? "yes" : "no"));
+    lines.forEach((line) => box.appendChild(make("p", { text: line })));
+    const steps = Array.isArray(report.steps) ? report.steps : [];
+    steps.forEach((step) => {
+      if (!step || typeof step !== "object") return;
+      const parts = [String(step.action || "step")];
+      if (step.waypoint && typeof step.waypoint === "object") parts.push("lat " + formatNumber(step.waypoint.lat, 5) + ", lon " + formatNumber(step.waypoint.lon, 5));
+      if (step.battery_percent !== undefined) parts.push("battery " + formatNumber(step.battery_percent, 1) + "%");
+      if (step.distance_m !== undefined) parts.push("home " + formatNumber(step.distance_m, 0) + " m");
+      if (step.nearest_m !== undefined) parts.push("nearest " + formatNumber(step.nearest_m, 2) + " m");
+      if (step.sight) parts.push("saw " + String(step.sight));
+      if (step.ai) parts.push("AI");
+      box.appendChild(make("p", { className: "muted small", text: "Step " + String(step.step || "") + ": " + parts.join(" · ") + (step.reason ? " — " + String(step.reason) : "") }));
+    });
+    const findings = Array.isArray(report.findings) ? report.findings : [];
+    findings.forEach((finding) => box.appendChild(make("p", { text: "Finding: " + String(finding) })));
+    const conversation = Array.isArray(report.conversation) ? report.conversation : [];
+    conversation.forEach((event) => {
+      if (!event || typeof event !== "object") return;
+      const who = event.speaker === "drone" ? "Drone speaker" : "Nearby";
+      const audio = event.speaker === "drone" ? (event.audio_available ? " [audio ready]" : " [text only: no local voice]") : "";
+      box.appendChild(make("p", { text: who + ": " + String(event.text || "") + audio + (event.simulated ? " (simulated)" : "") }));
+    });
+    const notes = Array.isArray(report.notes) ? report.notes : [];
+    notes.forEach((note) => box.appendChild(make("p", { className: "muted small", text: "Note: " + String(note) })));
   };
 
   const checkDroneTelemetry = async (id) => {
@@ -960,6 +1016,411 @@
     }
   };
 
+  const parseSurroundingsText = (text) => {
+    const lines = String(text || "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    if (!lines.length) return null;
+    if (lines.length > 20) throw new Error("Use 20 surroundings lines or fewer.");
+    const result = {};
+    lines.forEach((line) => {
+      const splitAt = line.indexOf(":");
+      if (splitAt < 1) throw new Error("Each surroundings line must look like: camera: one person at the gate");
+      const left = line.slice(0, splitAt).trim();
+      const right = line.slice(splitAt + 1).trim();
+      if (!right) throw new Error("Each surroundings line needs a reading after the colon.");
+      const leftParts = left.split(/\s+/);
+      const kind = leftParts[0].toLowerCase();
+      const label = leftParts.slice(1).join(" ").trim();
+      if (!["camera", "wifi", "sonar", "lidar", "custom", "notes"].includes(kind)) {
+        throw new Error("Unknown sense kind: " + kind + ". Use camera, wifi, sonar, lidar, custom, or notes.");
+      }
+      if (kind === "sonar" || kind === "lidar") {
+        const value = Number(right);
+        if (!Number.isFinite(value) || value < 0) {
+          throw new Error("Sonar and lidar lines need a distance in metres, for example sonar front_m: 2.4");
+        }
+        const key = ((label || "nearest").toLowerCase().replace(/\s+/g, "_").replace(/_m$/, "")) + "_m";
+        if (!result[kind] || typeof result[kind] !== "object") result[kind] = {};
+        result[kind][key] = value;
+        return;
+      }
+      if (kind === "custom") {
+        if (!label) throw new Error("Custom lines must look like: custom probe: 22% moisture");
+        if (!Array.isArray(result.custom)) result.custom = [];
+        result.custom.push({ name: label, reading: right });
+        return;
+      }
+      if (!Array.isArray(result[kind])) result[kind] = [];
+      result[kind].push(right);
+    });
+    return Object.keys(result).length ? result : null;
+  };
+
+  const showAutoflyError = (message, focusId) => {
+    setError("autofly-error", message);
+    const form = byId("autofly-form");
+    const details = form ? form.closest("details") : null;
+    if (details) details.open = true;
+    const errorNode = byId("autofly-error");
+    if (errorNode && typeof errorNode.scrollIntoView === "function") {
+      try { errorNode.scrollIntoView({ behavior: "smooth", block: "center" }); } catch (ignored) { /* ignore */ }
+    }
+    const field = focusId ? byId(focusId) : null;
+    if (field && typeof field.focus === "function") {
+      try { field.focus({ preventScroll: true }); } catch (ignored) { /* ignore */ }
+    }
+  };
+
+  const planWithAi = async (event) => {
+    event.preventDefault();
+    setError("autofly-error", "");
+    const resultBox = byId("autofly-result");
+    if (resultBox) {
+      clearNode(resultBox);
+      resultBox.hidden = true;
+    }
+    const droneId = byId("mission-drone") ? byId("mission-drone").value : "";
+    if (!droneId) {
+      setError("autofly-error", "Add and select a drone first.");
+      return;
+    }
+    const goal = byId("autofly-goal") ? byId("autofly-goal").value.trim() : "";
+    if (!goal) {
+      setError("autofly-error", "Enter a task goal.");
+      return;
+    }
+    const body = { drone_id: droneId, goal };
+    const taskData = byId("autofly-task-data") ? byId("autofly-task-data").value.trim() : "";
+    if (taskData) body.task_data = taskData;
+    const centerText = byId("autofly-center") ? byId("autofly-center").value.trim() : "";
+    if (centerText) {
+      const parts = centerText.split(",").map((part) => part.trim());
+      const lat = Number(parts[0]);
+      const lon = Number(parts[1]);
+      if (parts.length !== 2 || parts.some((part) => part === "") || !Number.isFinite(lat) || !Number.isFinite(lon)) {
+        setError("autofly-error", "Centre must look like: 40.0,-105.0");
+        return;
+      }
+      body.center = { lat, lon };
+    }
+    const radiusText = byId("autofly-radius") ? byId("autofly-radius").value.trim() : "";
+    if (radiusText) {
+      const radius = Number(radiusText);
+      if (!Number.isFinite(radius) || radius <= 0) {
+        setError("autofly-error", "Enter a valid radius in metres.");
+        return;
+      }
+      body.radius_m = radius;
+    }
+    const button = event.target.querySelector("button[type=submit]");
+    setBusy(button, true, "Planning…", "Plan with AI");
+    try {
+      const data = await request("/api/drones/autopilot/plan", { method: "POST", body, timeout: 120000 });
+      const mission = data && data.mission ? data.mission : data;
+      if (resultBox && mission && typeof mission === "object") {
+        clearNode(resultBox);
+        resultBox.hidden = false;
+        resultBox.appendChild(make("strong", { text: "AI mission " + String(mission.id || "") }));
+        const summary = mission.ai_plan && mission.ai_plan.summary ? String(mission.ai_plan.summary) : "";
+        if (summary) resultBox.appendChild(make("p", { text: "AI summary: " + summary }));
+        const lines = [];
+        if (mission.waypoint_count !== undefined) lines.push("Waypoints: " + String(mission.waypoint_count));
+        if (mission.distance_m !== undefined) lines.push("Distance: " + formatNumber(mission.distance_m, 0) + " m");
+        if (mission.estimated_seconds !== undefined) lines.push("Time estimate: " + formatNumber(mission.estimated_seconds, 0) + " s");
+        if (mission.battery_estimate_percent !== undefined) lines.push("Battery estimate: " + formatNumber(mission.battery_estimate_percent, 0) + "%");
+        if (mission.geofence_source) lines.push("Geofence from: " + String(mission.geofence_source));
+        lines.forEach((line) => resultBox.appendChild(make("p", { text: line })));
+        resultBox.appendChild(make("p", { className: "muted small", text: "Review the plan, then use Preflight and AI auto-fly in the missions list. No real drone was contacted." }));
+        if (typeof resultBox.scrollIntoView === "function") {
+          try { resultBox.scrollIntoView({ behavior: "smooth", block: "nearest" }); } catch (ignored) { /* ignore */ }
+        }
+      }
+      toast("AI planned the mission. Check preflight before auto-fly.");
+      await loadDrones();
+    } catch (error) {
+      setError("autofly-error", friendlyApiError(error, "The AI could not plan the mission."));
+    } finally {
+      setBusy(button, false, "Planning…", "Plan with AI");
+    }
+  };
+
+  let autoflyBusy = false;
+
+  const autoFlyMission = async (id, button) => {
+    if (autoflyBusy) {
+      toast("AI auto-fly is already running. Wait for it to finish.");
+      return;
+    }
+    autoflyBusy = true;
+    const trigger = button || null;
+    setError("mission-error", "");
+    setError("autofly-error", "");
+    const repliesRaw = byId("autofly-replies") ? byId("autofly-replies").value : "";
+    const replies = repliesRaw.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).slice(0, 6);
+    const taskData = byId("autofly-task-data") ? byId("autofly-task-data").value.trim() : "";
+    const body = { mission_id: id, confirm: false };
+    if (replies.length) body.replies = replies;
+    if (taskData) body.task_data = taskData;
+    const surroundingsRaw = byId("autofly-surroundings") ? byId("autofly-surroundings").value : "";
+    try {
+      const surroundings = parseSurroundingsText(surroundingsRaw);
+      if (surroundings) body.surroundings = surroundings;
+    } catch (error) {
+      autoflyBusy = false;
+      showAutoflyError((error && error.message) || "Surroundings could not be read.", "autofly-surroundings");
+      return;
+    }
+    const busyLabel = "Flying…";
+    setBusy(trigger, true, busyLabel, "AI auto-fly");
+    try {
+      const data = await request("/api/drones/autopilot/fly", { method: "POST", body, timeout: 120000 });
+      showMissionResult(data);
+      const box = byId("mission-result");
+      if (box) {
+        box.hidden = false;
+        box.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+      toast(data.message || "Auto-fly finished.");
+      await loadDrones();
+    } catch (error) {
+      showAutoflyError(friendlyApiError(error, "The AI auto-fly run could not start."));
+    } finally {
+      autoflyBusy = false;
+      if (trigger && document.body.contains(trigger)) setBusy(trigger, false, busyLabel, "AI auto-fly");
+    }
+  };
+
+  const currentAgentDrone = () => {
+    const payload = state.drones || {};
+    const drones = Array.isArray(payload.drones) ? payload.drones : [];
+    const select = byId("agent-drone");
+    const id = select ? select.value : "";
+    return drones.find((drone) => String(drone.id || "") === id) || null;
+  };
+
+  const fillAgentForm = (drone) => {
+    const agent = drone && drone.agent && typeof drone.agent === "object" ? drone.agent : null;
+    if (byId("agent-name")) byId("agent-name").value = agent ? String(agent.name || "") : "";
+    if (byId("agent-role")) byId("agent-role").value = agent ? String(agent.role || "") : "";
+    if (byId("agent-style")) byId("agent-style").value = agent ? String(agent.style || "calm") : "calm";
+    if (byId("agent-traits")) byId("agent-traits").value = agent && Array.isArray(agent.traits) ? agent.traits.join(", ") : "";
+    if (byId("agent-remove")) byId("agent-remove").disabled = !agent;
+    if (byId("agent-forget")) byId("agent-forget").disabled = !agent || !Number(drone && drone.agent_memory_count);
+    setText("agent-note", agent
+      ? "Saved agent: " + String(agent.name || "") + " · remembers " + String(Number(drone && drone.agent_memory_count) || 0) + " note(s)."
+      : "No agent yet. Pick a name, like Huginn or Muninn.");
+  };
+
+  const openAgentGuide = (id) => {
+    const node = byId("agent-guide-" + id);
+    if (!node) return;
+    node.open = true;
+    if (typeof node.scrollIntoView === "function") node.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  };
+
+  const renderAgentGuides = () => {
+    const box = byId("agent-guides");
+    if (!box) return;
+    clearNode(box);
+    const payload = state.drones || {};
+    const catalog = payload.agent_catalog && typeof payload.agent_catalog === "object" ? payload.agent_catalog : {};
+    const guides = Array.isArray(catalog.guides) ? catalog.guides : [];
+    if (!guides.length) {
+      renderListEmpty(box, "No build guides were returned.");
+      return;
+    }
+    const list = (items) => {
+      const ul = make("ul", { className: "guide-list" });
+      (Array.isArray(items) ? items : []).forEach((item) => ul.appendChild(make("li", { text: String(item) })));
+      return ul;
+    };
+    guides.forEach((guide) => {
+      const details = make("details", { className: "tool-section", id: "agent-guide-" + String(guide.id || "") });
+      details.appendChild(make("summary", { text: String(guide.name || guide.kind || "Guide") + (guide.difficulty ? " · " + String(guide.difficulty) : "") }));
+      details.appendChild(make("p", { text: String(guide.summary || "") }));
+      if (guide.best_for) details.appendChild(make("p", { className: "muted small", text: "Best for: " + String(guide.best_for) }));
+      [["Parts", guide.parts], ["Tools", guide.tools], ["Make it", guide.steps], ["Install it on the drone", guide.install], ["Safety", guide.safety]].forEach(([title, items]) => {
+        if (!Array.isArray(items) || !items.length) return;
+        details.appendChild(make("h5", { text: title }));
+        details.appendChild(list(items));
+      });
+      if (guide.limits) details.appendChild(make("p", { className: "muted small", text: "Limits: " + String(guide.limits) }));
+      if (guide.privacy) details.appendChild(make("p", { className: "muted small", text: "Privacy: " + String(guide.privacy) }));
+      if (guide.offgrid) details.appendChild(make("p", { text: "OffGrid hookup: " + String(guide.offgrid) }));
+      box.appendChild(details);
+    });
+  };
+
+  const syncAgentSelection = () => {
+    setError("agent-error", "");
+    setError("attachment-error", "");
+    const drone = currentAgentDrone();
+    fillAgentForm(drone);
+    const attachmentsBox = byId("agent-attachments");
+    const suggestionsBox = byId("agent-suggestions");
+    const attachments = drone && Array.isArray(drone.attachments) ? drone.attachments : [];
+    const suggestions = drone && Array.isArray(drone.attachment_suggestions) ? drone.attachment_suggestions : [];
+    if (attachmentsBox) {
+      clearNode(attachmentsBox);
+      if (!drone) renderListEmpty(attachmentsBox, "Add a drone first.");
+      else if (!attachments.length) renderListEmpty(attachmentsBox, "No senses added yet.");
+      attachments.forEach((item) => {
+        attachmentsBox.appendChild(
+          make("div", { className: "list-item" }, [
+            make("div", { className: "item-main" }, [
+              make("strong", { text: String(item.name || item.kind || "Sense") }),
+              make("span", { className: "item-detail", text: [String(item.kind || ""), item.notes ? String(item.notes) : ""].filter(Boolean).join(" · ") })
+            ]),
+            make("div", { className: "item-actions" }, [
+              make("button", { type: "button", className: "button small danger", text: "Remove", on: { click: () => removeAttachment(String(item.id || ""), String(item.name || item.kind || "this sense")) } })
+            ])
+          ])
+        );
+      });
+    }
+    if (suggestionsBox) {
+      clearNode(suggestionsBox);
+      if (!drone) renderListEmpty(suggestionsBox, "Add a drone to see suggestions.");
+      else if (!suggestions.length) renderListEmpty(suggestionsBox, "This drone has every suggested sense.");
+      suggestions.forEach((item) => {
+        suggestionsBox.appendChild(
+          make("div", { className: "list-item" }, [
+            make("div", { className: "item-main" }, [
+              make("strong", { text: String(item.name || item.kind || "Sense") }),
+              make("span", { className: "item-detail", text: String(item.reason || "") })
+            ]),
+            make("div", { className: "item-actions" }, [
+              make("button", { type: "button", className: "button small secondary", text: "Show guide", on: { click: () => openAgentGuide(String(item.id || "")) } })
+            ])
+          ])
+        );
+      });
+    }
+  };
+
+  const renderAgentPanel = (drones, payload) => {
+    const select = byId("agent-drone");
+    if (select) {
+      const current = select.value;
+      clearNode(select);
+      drones.forEach((drone) => {
+        const id = String(drone.id || "");
+        const label = String(drone.name || id || "Drone") + (drone.agent && drone.agent.name ? " · " + String(drone.agent.name) : "");
+        select.appendChild(make("option", { value: id, text: label }));
+      });
+      if (current && drones.some((drone) => String(drone.id || "") === current)) {
+        select.value = current;
+      } else if (drones.length) {
+        select.value = String(drones[0].id || "");
+      }
+    }
+    renderAgentGuides();
+    syncAgentSelection();
+  };
+
+  const saveAgent = async (event) => {
+    event.preventDefault();
+    setError("agent-error", "");
+    const drone = currentAgentDrone();
+    if (!drone) {
+      setError("agent-error", "Add and select a drone first.");
+      return;
+    }
+    const name = byId("agent-name") ? byId("agent-name").value.trim() : "";
+    if (!name) {
+      setError("agent-error", "Enter an agent name.");
+      return;
+    }
+    const body = {
+      drone_id: String(drone.id || ""),
+      name,
+      role: byId("agent-role") ? byId("agent-role").value.trim() : "",
+      style: byId("agent-style") ? byId("agent-style").value : "calm",
+      traits: byId("agent-traits") ? byId("agent-traits").value.split(",").map((part) => part.trim()).filter(Boolean) : []
+    };
+    const button = event.target.querySelector("button[type=submit]");
+    setBusy(button, true, "Saving…", "Save agent");
+    try {
+      await request("/api/drones/agent", { method: "POST", body, timeout: 30000 });
+      toast("Agent saved on " + String(drone.name || "the drone") + ".");
+      await loadDrones();
+    } catch (error) {
+      setError("agent-error", friendlyApiError(error, "The agent could not be saved."));
+    } finally {
+      setBusy(button, false, "Saving…", "Save agent");
+    }
+  };
+
+  const removeAgent = async () => {
+    const drone = currentAgentDrone();
+    if (!drone || !drone.agent) return;
+    if (!window.confirm("Remove the agent “" + String(drone.agent.name || "") + "” and its memories from this drone?")) return;
+    setError("agent-error", "");
+    try {
+      await request("/api/drones/agent/remove", { method: "POST", body: { drone_id: String(drone.id || "") }, timeout: 30000 });
+      toast("Agent removed.");
+      await loadDrones();
+    } catch (error) {
+      setError("agent-error", friendlyApiError(error, "The agent could not be removed."));
+    }
+  };
+
+  const forgetAgentMemories = async () => {
+    const drone = currentAgentDrone();
+    if (!drone || !drone.agent) return;
+    if (!window.confirm("Forget what " + String(drone.agent.name || "this agent") + " remembers from earlier flights?")) return;
+    setError("agent-error", "");
+    try {
+      const data = await request("/api/drones/agent/forget", { method: "POST", body: { drone_id: String(drone.id || "") }, timeout: 30000 });
+      toast(data && data.cleared ? "Cleared " + String(data.cleared) + " memory note(s)." : "No memories to clear.");
+      await loadDrones();
+    } catch (error) {
+      setError("agent-error", friendlyApiError(error, "The memories could not be cleared."));
+    }
+  };
+
+  const addAttachment = async (event) => {
+    event.preventDefault();
+    setError("attachment-error", "");
+    const drone = currentAgentDrone();
+    if (!drone) {
+      setError("attachment-error", "Add and select a drone first.");
+      return;
+    }
+    const body = {
+      drone_id: String(drone.id || ""),
+      kind: byId("attachment-kind") ? byId("attachment-kind").value : "camera",
+      name: byId("attachment-name") ? byId("attachment-name").value.trim() : "",
+      notes: byId("attachment-notes") ? byId("attachment-notes").value.trim() : ""
+    };
+    const button = event.target.querySelector("button[type=submit]");
+    setBusy(button, true, "Adding…", "Add sense");
+    try {
+      await request("/api/drones/attachment/add", { method: "POST", body, timeout: 30000 });
+      if (byId("attachment-name")) byId("attachment-name").value = "";
+      if (byId("attachment-notes")) byId("attachment-notes").value = "";
+      toast("Sense added.");
+      await loadDrones();
+    } catch (error) {
+      setError("attachment-error", friendlyApiError(error, "The sense could not be added."));
+    } finally {
+      setBusy(button, false, "Adding…", "Add sense");
+    }
+  };
+
+  const removeAttachment = async (id, name) => {
+    const drone = currentAgentDrone();
+    if (!drone || !id) return;
+    if (!window.confirm("Remove the sense “" + String(name || id) + "” from this drone?")) return;
+    setError("attachment-error", "");
+    try {
+      await request("/api/drones/attachment/remove", { method: "POST", body: { drone_id: String(drone.id || ""), attachment_id: id }, timeout: 30000 });
+      toast("Sense removed.");
+      await loadDrones();
+    } catch (error) {
+      setError("attachment-error", friendlyApiError(error, "The sense could not be removed."));
+    }
+  };
+
   const executeMission = async (id, confirmHardware) => {
     setError("mission-error", "");
     if (confirmHardware && !window.confirm("Run this mission on connected hardware? Confirm the preflight checks and keep a person ready to stop it.")) return;
@@ -990,6 +1451,18 @@
     if (clearHistory) clearHistory.addEventListener("click", clearSecurityFixHistory);
     const telemetryForm = byId("drone-telemetry-read-form");
     if (telemetryForm) telemetryForm.addEventListener("submit", readDroneTelemetry);
+    const autoflyForm = byId("autofly-form");
+    if (autoflyForm) autoflyForm.addEventListener("submit", planWithAi);
+    const agentDrone = byId("agent-drone");
+    if (agentDrone) agentDrone.addEventListener("change", syncAgentSelection);
+    const agentForm = byId("agent-form");
+    if (agentForm) agentForm.addEventListener("submit", saveAgent);
+    const agentRemove = byId("agent-remove");
+    if (agentRemove) agentRemove.addEventListener("click", removeAgent);
+    const agentForget = byId("agent-forget");
+    if (agentForget) agentForget.addEventListener("click", forgetAgentMemories);
+    const attachmentForm = byId("attachment-form");
+    if (attachmentForm) attachmentForm.addEventListener("submit", addAttachment);
     const ackAll = byId("security-ack-all");
     if (ackAll) ackAll.addEventListener("click", () => acknowledgeSecurity(""));
     const eventForm = byId("security-event-form");
@@ -1034,13 +1507,19 @@
             name: byId("drone-name") ? byId("drone-name").value.trim() : "",
             kind: byId("drone-kind") ? byId("drone-kind").value : "simulator",
             endpoint: byId("drone-endpoint") ? byId("drone-endpoint").value.trim() : "",
-            notes: byId("drone-notes") ? byId("drone-notes").value.trim() : ""
+            notes: byId("drone-notes") ? byId("drone-notes").value.trim() : "",
+            capabilities: {
+              speaker: Boolean(byId("drone-cap-speaker") && byId("drone-cap-speaker").checked),
+              microphone: Boolean(byId("drone-cap-microphone") && byId("drone-cap-microphone").checked)
+            }
           },
           timeout: 30000
         });
         if (byId("drone-name")) byId("drone-name").value = "";
         if (byId("drone-endpoint")) byId("drone-endpoint").value = "";
         if (byId("drone-notes")) byId("drone-notes").value = "";
+        if (byId("drone-cap-speaker")) byId("drone-cap-speaker").checked = false;
+        if (byId("drone-cap-microphone")) byId("drone-cap-microphone").checked = false;
         toast("Drone added.");
         await loadDrones();
       } catch (error) {

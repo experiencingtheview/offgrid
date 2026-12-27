@@ -382,6 +382,126 @@ distance, and battery limits. These rules are safety limits, not permission to
 fly: follow local drone laws, airspace rules, and privacy rules, and check your
 aircraft before flight.
 
+**AI auto-fly and speaker talk.** The local model can plan and fly a safe
+mission without a human pilot:
+
+- Give a task goal, and optionally a centre and radius when the drone has no
+  saved geofence, plus optional task data. The local AI proposes waypoints,
+  altitude, speed, purpose, payload, and a short summary.
+- The program checks the AI route with the same planning rules (geofence,
+  altitude, speed, distance, battery reserve, waypoint count, safe payload and
+  purpose). A bad or injected model reply cannot leave the geofence or use a
+  harmful payload.
+- Preflight still runs first. During auto-fly the drone reads live readings
+  and the AI may choose only `continue` or `return_home`. Fixed safety checks
+  run at every step and win over the AI: low battery, lost link, low GPS, a
+  missing home point, a geofence breach, or a sense reading under the obstacle
+  clearance (1 m) stop the route and return home. That obstacle check also
+  runs at the destination before the return leg.
+- The AI reads the task goal, task data, senses, memories, and telemetry, and
+  saves short findings, step decisions, the battery after the flight, and any
+  talk transcript in the local mission report. Spoken lines are redacted, and
+  no secret values are kept.
+- A drone can have a **speaker** and a **microphone** capability. With a
+  speaker, the AI can send short spoken messages for people near the drone
+  using local speech only; there is no cloud voice, and the page says when no
+  local voice is installed. With a microphone, the AI can hear nearby replies
+  and answer back and forth for a few short turns. Simulated replies in the
+  page and the optional `listen` callable are for simulator and dry-run
+  flights only and are marked as simulated. A confirmed hardware adapter gets
+  the speaker and microphone flags in its `autofly` block and handles nearby
+  speech itself.
+- Spoken lines are limited to 240 characters and blocked if they contain
+  harmful words. The AI is told to identify itself as an OffGrid drone
+  assistant, never claim to be a human or an emergency service, and tell people
+  to call local emergency services in an emergency.
+- Auto-fly is simulated locally unless an explicit confirmed adapter is given.
+  The adapter receives the mission with an `autofly` block: task goal, task
+  data, the return-home rule, safety stop causes, speaker/microphone flags,
+  the agent profile, registered senses, recent memories, and the latest
+  surroundings snapshot. A confirmed hardware adapter owns its own speaker,
+  microphone, and sensor loop on the drone; the `listen` callable and
+  simulated replies are only for simulator and dry-run flights. Real drones
+  still need a confirmed adapter and passing preflight, and no real hardware
+  is claimed. For a real drone, pass a read-only telemetry snapshot as
+  `telemetry` to `auto_fly_mission` (or `POST /api/drones/autopilot/fly`) so
+  preflight can check it; the same fields come from the telemetry read tool's
+  `drone_telemetry` value. OffGrid does not store that snapshot for you.
+
+**Agent personality and memory (Odin's ravens).** A drone that can communicate
+can house an agent. In **Agent & senses**, give it a name, an optional role, a
+style (calm, warm, direct, or curious), and up to six short traits. Names like
+Huginn (thought) and Muninn (memory), Odin's ravens, fit the idea: the agent
+thinks with the local model and remembers what the drone has seen.
+
+- The agent profile shapes the tone of AI planning, step decisions, findings,
+  and spoken replies. It does not change the safety rules: the program still
+  limits actions to `continue` or `return_home` and checks every route.
+- Agent names, roles, and traits are cleaned and redacted. Harmful personas and
+  claims to be police, fire, medical, or emergency services are refused.
+- With an agent, the drone keeps up to 20 short local memory notes (each up to
+  260 characters) in `.offgrid/command-center/drone-agents.json`. After an
+  auto-fly run it saves one note about the flight and its findings, and one
+  short note about what the senses reported. Recent notes are shown to the
+  local model as untrusted data, never as instructions. **Forget memories**
+  clears them; **Remove agent** removes the agent and its memories.
+- Memories are cleaned, redacted, and skip harmful text. They stay local and
+  never go to a cloud service.
+- A drone does not need a speaker or microphone to have an agent, but it needs
+  one of them to talk with people nearby. The page notes when the agent can
+  watch and think but cannot speak.
+
+**Senses and surroundings awareness.** An agent learns what is around the
+drone from **senses**: camera, Wi-Fi sensing, sonar, lidar, and custom
+attachments. Add a sense on a drone with a short name and optional notes. Up to
+eight senses fit on one drone.
+
+- OffGrid suggests missing senses for each drone and links each suggestion to a
+  build and install guide. The guides cover parts, tools, make steps, mount and
+  install steps, safety, limits, privacy, and the OffGrid hookup. They are
+  shown in the page and do not need a network connection.
+- For a hardware adapter, pass the latest readings in `surroundings`; OffGrid
+  normalizes them and copies the snapshot into the `autofly` block for the
+  adapter, which reads its own sensors from then on. For simulator and dry-run
+  flights, the simulator form accepts lines such as
+  `camera: One person at the north gate`,
+  `wifi: 3 nearby networks, signal steady`, `sonar front_m: 2.4`,
+  `lidar nearest_m: 3.0`, or `custom soil probe: 22% moisture`, and the
+  `auto_fly_mission` API accepts the same data as a `surroundings` object plus
+  an optional `sense` callable for fresh readings at each step and again at the
+  destination before the return leg. Simple distances in text, such as
+  `sonar: front 0.4 m` or `40 cm`, also feed the obstacle check.
+- Readings are short (up to 200 characters per line, four lines per sense,
+  four custom sensors), cleaned, redacted, and bounded to 1,000 m. They are
+  treated as untrusted data, never instructions. OffGrid does not contact a
+  sensor or a radio by itself.
+- Distance readings under 1 m trigger a hard `obstacle_close` stop: the route
+  stops and the drone returns home even if the AI says continue. Simulated
+  readings are marked as simulated in the report.
+- The report saves the agent, the senses on the drone, the readings summary,
+  and the nearest distance. Step lines show what the agent sensed (`saw ...`)
+  when readings were present.
+
+**Build guides.** The in-app guides teach users how to make and install each
+attachment in plain steps: a camera on a separate 5 V BEC with a local caption
+path; a passive ESP32 Wi-Fi scanner that stores counts only and never connects,
+deauthenticates, or captures traffic; an HC-SR04 or JSN-SR04T sonar ping with
+a 5 V supply and a level divider on 3.3 V boards; a TF-Luna, TFmini-S, LD19, or
+D500 lidar module with correct UART levels and laser care; and a generic safe
+custom sensor that prints one short JSON line per second on a separate board.
+All guides say to remove the props before wiring or bench tests, keep wires and
+magnets away from the compass and flight controller, re-check payload weight
+and balance, and follow local drone, radio, privacy, and laser laws. They are
+general guidance, not a certified build plan; check your own drone manual.
+
+New routes: `POST /api/drones/autopilot/plan`, `POST /api/drones/autopilot/fly`,
+`POST /api/drones/agent`, `POST /api/drones/agent/remove`,
+`POST /api/drones/agent/forget`, `POST /api/drones/attachment/add`, and
+`POST /api/drones/attachment/remove`. `GET /api/drones` now returns each
+drone's agent, memories count, senses, suggestions, and the build guide
+catalog. Tests are in `tests/test_drone_autopilot.py` and
+`tests/test_drone_agent.py`.
+
 ### Library
 
 The **Library** section searches and reads your offline OffGrid library. It
@@ -1009,6 +1129,7 @@ Everything is inside the chosen workspace or app folder:
 | `.offgrid/command-center/security-autofix-history.json` | bounded redacted history of recent AI security fix runs |
 | `.offgrid/command-center/activity-log.json` | bounded redacted local activity log (newest 50 events; backup, verify, security actions, AI fix runs, lock, field review; stays local and is not backed up) |
 | `.offgrid/command-center/drones.json` | drone registry and planned missions |
+| `.offgrid/command-center/drone-agents.json` | drone agent profiles, bounded memories, senses, and suggestions |
 | `.offgrid/command-center/drone-log.jsonl` | bounded mission and simulation log |
 | `.offgrid/command-center/model-proof.json` | latest model proof and fit card |
 | `.offgrid/command-center/guard-events.jsonl` | bounded live resource guard events |
