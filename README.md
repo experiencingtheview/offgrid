@@ -701,8 +701,10 @@ has a bundled model server, it starts that first and goes straight to Studio.
 The same files are in `launch/` for scripts that already use that path. No
 Python, terminal or model server is needed for a fresh download: setup can
 fetch a private Python runtime, llama.cpp and a starter model into the folder.
-The browser setup defaults to the tiny Qwen2.5-Coder 0.5B (about 0.4 GB) and
-offers 3B for more capable code changes; you can also connect an existing
+The browser setup reads this device's real RAM, free disk and chip and picks the
+highest model that runs properly: Qwen2.5-Coder 0.5B on a small machine,
+Qwen3.5-2B on a 6 GB phone, or 3B on a capable computer. You can still change
+the choice, or connect an existing
 Ollama/LM Studio server or open Studio without a model and add one later. An
 installed copy can run `offgrid-launch`, which is the same entry point.
 
@@ -2006,6 +2008,28 @@ public read-only status endpoint, and the workflow publishes the latest result
 for `main` there, so viewing it does not require a GitHub sign-in. Once that
 result is more than a week old the badge reports `stale` instead of the last
 result, so a badge that stopped updating does not keep looking green.
+
+## Auto model picker, tier stacking and safe upgrades
+
+- **Auto picker:** `offgrid models pick` (and the `hardware` report) reads real
+  RAM, free disk, chip type and video memory and names the highest model that
+  runs properly with honest sizing: file size plus working RAM plus headroom for
+  the system and cooling. Virtual RAM (zram/swap) never counts. The browser
+  setup uses the same pick and preselects 0.5B, Qwen3.5-2B (6 GB phones) or 3B.
+  Full details: [docs/MODEL_KITS.md](docs/MODEL_KITS.md).
+- **Tier stacking:** `offgrid tiers show` and `offgrid tiers route "your question"`
+  keep the phone as the always-on ears and mouth and hand hard or long questions
+  to the next online LAN layer (`offgrid fleet`). Adding hardware adds a layer,
+  never replaces a smaller tier. No cloud, no account, no telemetry.
+- **Safe upgrades:** `offgrid upgrade offer`, `stage KEY`, `selftest ...`,
+  `promote`, `rollback`, `revert`. A new model is offered, never forced; it
+  is staged alongside the old one and the old file is kept; it becomes the
+  default only after the self-test (load, tokens/sec, RAM, temperature,
+  OffGrid tasks) passes on this hardware; the old model is one-tap rollback;
+  crash, thermal or repeated error reverts automatically. State:
+  `.offgrid/model-upgrades.json`. Limits are listed in
+  [docs/MODEL_KITS.md](docs/MODEL_KITS.md): the download itself comes from
+  setup, and the chat runtime does not read the state file yet.
 
 ## Limits, honestly
 

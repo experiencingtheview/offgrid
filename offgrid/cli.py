@@ -445,8 +445,11 @@ def build_parser() -> argparse.ArgumentParser:
         "action",
         nargs="?",
         default="list",
-        choices=["list", "names", "add", "remove", "rename"],
-        help="list live models, list names, or edit the named-model registry",
+        choices=["list", "names", "add", "remove", "rename", "pick"],
+        help=(
+            "list live models, list names, edit the named-model registry, "
+            "or pick the best model for this device"
+        ),
     )
     models.add_argument("name", nargs="?", default="", help="name to add, remove or rename")
     models.add_argument("new_name", nargs="?", default="", help="new name for rename")
@@ -1276,6 +1279,63 @@ def build_parser() -> argparse.ArgumentParser:
     hardware.add_argument("--refresh", action="store_true", help="re-measure instead of using the cached result")
     hardware.add_argument("--json", action="store_true", help="machine-readable report")
     add_common(hardware)
+
+    tiers = subparsers.add_parser(
+        "tiers",
+        help="tier stacking: the phone stays ears and mouth, hard questions go up the LAN",
+    )
+    tiers.add_argument(
+        "action",
+        nargs="?",
+        default="show",
+        choices=["show", "route"],
+        help="show the stacked layers, or route one question to the right layer",
+    )
+    tiers.add_argument(
+        "text",
+        nargs="*",
+        help="question to route (for 'tiers route')",
+    )
+    tiers.add_argument("--json", action="store_true", help="machine-readable output")
+    add_common(tiers)
+
+    upgrade = subparsers.add_parser(
+        "upgrade",
+        help="offer a better model, self-test it on this hardware, roll back safely",
+    )
+    upgrade.add_argument(
+        "action",
+        nargs="?",
+        default="status",
+        choices=[
+            "status",
+            "offer",
+            "stage",
+            "selftest",
+            "promote",
+            "rollback",
+            "revert",
+            "retry",
+        ],
+        help="upgrade step (default: status)",
+    )
+    upgrade.add_argument(
+        "model",
+        nargs="*",
+        help="model key (stage, retry) or reason text (revert)",
+    )
+    upgrade.add_argument("--json", action="store_true", help="machine-readable output")
+    upgrade.add_argument("--tokens-per-sec", type=float, default=None, help="measured generation speed")
+    upgrade.add_argument("--load-seconds", type=float, default=None, help="measured cold load time")
+    upgrade.add_argument("--load-failed", action="store_true", help="the model did not load")
+    upgrade.add_argument("--ram-peak-gb", type=float, default=None, help="measured peak RAM while serving")
+    upgrade.add_argument("--ram-total-gb", type=float, default=None, help="real RAM on this device")
+    upgrade.add_argument("--temperature-c", type=float, default=None, help="measured device temperature")
+    upgrade.add_argument("--tasks-passed", type=int, default=None, help="OffGrid self-test tasks passed")
+    upgrade.add_argument("--tasks-total", type=int, default=None, help="OffGrid self-test tasks run")
+    upgrade.add_argument("--kind", default="error", help="misbehavior kind for revert (crash, thermal, unsafe, error)")
+    upgrade.add_argument("--reason", default="", help="plain-word reason for a revert")
+    add_common(upgrade)
 
     fleet = subparsers.add_parser("fleet", help="borrow computing power from your other devices")
     fleet.add_argument(
@@ -4167,6 +4227,18 @@ def cmd_models(args: argparse.Namespace) -> int:
         ui.warn(warning)
     action = str(getattr(args, "action", "list") or "list").strip().lower()
     as_json = bool(getattr(args, "json", False))
+    if action == "pick":
+        from .hardware import probe
+        from .model_picker import pick_for_capability, plain_lines
+
+        capability = probe(config.workspace)
+        picked = pick_for_capability(capability)
+        if as_json:
+            print(json.dumps(picked, indent=2))
+            return 0
+        for line in plain_lines(picked):
+            print("  " + line)
+        return 0
     if action == "names":
         payload = [entry.as_dict() for entry in registry.entries]
         if as_json:
@@ -5246,6 +5318,9 @@ def cmd_hardware(args: argparse.Namespace) -> int:
     profile = resolve_effort(config)
     effort = adjust_effort(profile, capacity) if config.scale else profile
     suggestion = recommend(capability)
+    from .model_picker import pick_for_capability, plain_lines as picker_lines
+
+    picked = pick_for_capability(capability)
 
     if getattr(args, "json", False):
         print(
@@ -5253,6 +5328,7 @@ def cmd_hardware(args: argparse.Namespace) -> int:
                 {
                     "capability": capability.as_dict(),
                     "recommendation": suggestion,
+                    "pick": picked,
                     "capacity": capacity.as_dict() if config.scale else None,
                     "effort": effort.as_dict(),
                 },
@@ -5266,12 +5342,112 @@ def cmd_hardware(args: argparse.Namespace) -> int:
         print("  " + line)
     print()
     print(f"  model       {suggestion}")
+    for line in picker_lines(picked):
+        print(f"  auto pick   {line}")
     if config.scale:
         print(f"  capacity    {describe_capacity(capacity, effort)}")
     else:
         print("  capacity    scaling is off (--no-scale): the effort profile is used as written")
     print(f"  effort      {effort.name} - {effort.description}")
     print()
+    return 0
+
+
+def cmd_tiers(args: argparse.Namespace) -> int:
+    config, ui, workspace = prepare(args)
+    from .fleet import Fleet
+    from .hardware import probe
+    from .tiers import build_stack, route, route_lines
+
+    action = str(getattr(args, "action", "show") or "show").strip().lower()
+    as_json = bool(getattr(args, "json", False))
+    capability = probe(config.workspace)
+    fleet = Fleet(config).load()
+    stack = build_stack(capability, fleet.peers)
+    if action == "route":
+        question = " ".join(str(part) for part in (getattr(args, "text", None) or [])).strip()
+        if not question:
+            ui.error('give a question to route: offgrid tiers route "plan a refactor"')
+            return 2
+        decision = route(question, stack)
+        if as_json:
+            print(json.dumps(decision, indent=2))
+            return 0
+        for line in route_lines(decision):
+            print("  " + line)
+        return 0
+    if as_json:
+        print(json.dumps(stack, indent=2))
+        return 0
+    print()
+    for line in stack["plain"]:
+        print("  " + line)
+    print()
+    return 0
+
+
+def cmd_upgrade(args: argparse.Namespace) -> int:
+    config, ui, workspace = prepare(args)
+    from . import model_upgrade as upgrades
+    from .hardware import probe
+
+    action = str(getattr(args, "action", "status") or "status").strip().lower()
+    as_json = bool(getattr(args, "json", False))
+    words = [str(item) for item in (getattr(args, "model", None) or [])]
+    root = workspace.root
+    try:
+        if action == "status":
+            payload = upgrades.status(root)
+        elif action == "offer":
+            capability = probe(str(root))
+            payload = upgrades.offer(root, capability)
+        elif action == "stage":
+            if not words:
+                ui.error("give the model key to stage: offgrid upgrade stage 2b")
+                return 2
+            capability = probe(str(root))
+            payload = upgrades.stage(root, words[0], capability)
+        elif action == "selftest":
+            capability = probe(str(root))
+            measurements = {
+                "tokens_per_sec": args.tokens_per_sec,
+                "load_seconds": args.load_seconds,
+                "load_failed": bool(args.load_failed),
+                "loaded": not bool(args.load_failed),
+                "ram_peak_gb": args.ram_peak_gb,
+                "ram_total_gb": args.ram_total_gb,
+                "temperature_c": args.temperature_c,
+                "tasks_passed": args.tasks_passed,
+                "tasks_total": args.tasks_total,
+            }
+            payload = upgrades.record_self_test(
+                root, measurements, phone=bool(capability.android)
+            )
+        elif action == "promote":
+            payload = upgrades.promote(root)
+        elif action == "rollback":
+            payload = upgrades.rollback(root)
+        elif action == "revert":
+            reason = str(getattr(args, "reason", "") or " ".join(words)).strip()
+            payload = upgrades.report_misbehavior(
+                root, reason, kind=str(getattr(args, "kind", "error") or "error")
+            )
+        elif action == "retry":
+            if not words:
+                ui.error("give the model key to clear: offgrid upgrade retry 2b")
+                return 2
+            payload = upgrades.retry(root, words[0])
+        else:
+            ui.error(f"unknown upgrade action '{action}'")
+            return 2
+    except upgrades.UpgradeError as exc:
+        ui.error(str(exc))
+        return 2
+    if as_json:
+        print(json.dumps(payload, indent=2))
+        return 0
+    for line in payload.get("plain") or []:
+        print("  " + line)
     return 0
 
 
@@ -9568,6 +9744,8 @@ COMMANDS = {
     "research": cmd_research,
     "council": cmd_council,
     "hardware": cmd_hardware,
+    "tiers": cmd_tiers,
+    "upgrade": cmd_upgrade,
     "fleet": cmd_fleet,
     "sync": cmd_sync,
     "security": cmd_security,

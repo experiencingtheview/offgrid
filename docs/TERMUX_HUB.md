@@ -901,3 +901,18 @@ typed chat works without either path. More detail is in
 For one complete manual proof run on one real Android phone, follow
 [REAL_DEVICE_PROOF.md](REAL_DEVICE_PROOF.md). Start with
 `sh scripts/termux_real_check.sh` for a read-only summary that writes no files.
+## 9. Tier stacking from the phone
+
+The phone is the always-on ears and mouth. Adding a laptop, Pi or mini PC as a
+LAN peer adds a thinking layer; it never replaces the phone.
+
+- `offgrid tiers show` lists this phone's layer and each registered peer
+  (`offgrid fleet add NAME --url http://LAN-IP:8776`).
+- `offgrid tiers route "plan a refactor"` keeps alerts, status, reminders and
+  short questions on the phone and hands hard or long questions to the next
+  online layer on the local network.
+- No higher layer online: the question stays on the phone and says so.
+- No cloud, no account, no telemetry. Peers must be private LAN addresses.
+
+`offgrid models pick` names the phone model (Qwen3.5-2B on 6 GB real RAM, 0.5B
+below that). Virtual RAM (zram) is never counted.

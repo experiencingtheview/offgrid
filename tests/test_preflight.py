@@ -461,13 +461,13 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(controller.status()["stage"], "preflight")
         ensure_runtime.assert_not_called()
 
-    def test_status_offers_a_tiny_starter_and_the_3b_option(self):
+    def test_status_offers_a_tiny_starter_the_phone_2b_and_the_3b_option(self):
         with tempfile.TemporaryDirectory() as tmp:
             controller = self._controller(Path(tmp))
             status = controller.status()
         self.assertEqual(status["model_key"], "0.5b")
         self.assertIn("0.4 GB", status["model_size"])
-        self.assertEqual([item["key"] for item in status["models"]], ["0.5b", "3b"])
+        self.assertEqual([item["key"] for item in status["models"]], ["0.5b", "2b", "3b"])
         self.assertFalse(status["deferred"])
 
     def test_choose_model_rejects_unknown_values(self):

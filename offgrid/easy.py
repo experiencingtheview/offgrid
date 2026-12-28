@@ -79,6 +79,12 @@ MODEL_CHOICES: Dict[str, Dict[str, Any]] = {
         "required_bytes": 1024 ** 3,
         "note": "fastest download; good for trying OffGrid and quick questions",
     },
+    "2b": {
+        "label": "Qwen3.5-2B (phone hub)",
+        "size": "about 1.3 GB",
+        "required_bytes": int(2.3 * 1024 ** 3),
+        "note": "tested phone-hub model for 6 GB phones; short answers, always on",
+    },
     "3b": {
         "label": "Qwen2.5-Coder 3B",
         "size": "about 2 GB",
@@ -394,9 +400,11 @@ class EasyController:
         workspace_root: Path,
         *,
         allow_disk_model: bool = False,
+        auto_pick: bool = False,
     ) -> None:
         self.config = config
         self.allow_disk_model = bool(allow_disk_model)
+        self.auto_pick = bool(auto_pick)
         self.workspace_root = Path(workspace_root).expanduser().resolve()
         self.app_root = self._find_app_root()
         self._lock = threading.RLock()
@@ -424,6 +432,54 @@ class EasyController:
         self._model_context = MODEL_CONTEXT_DEFAULT
         self._disk_warning = ""
         self._runtime_cleanup_pending = False
+        self._pick: Optional[Dict[str, Any]] = None
+        if self.auto_pick:
+            self._apply_auto_pick()
+
+    def _apply_auto_pick(self) -> None:
+        """Read this device and choose the best model that runs properly.
+
+        Only the real installer (``run_easy``) turns this on, so the pick
+        follows the measured RAM, disk and chip of the machine being set up.
+        The simple installer offers 0.5B, Qwen3.5-2B (phones) and 3B; larger
+        rungs are named by ``offgrid models pick`` for full bundles.
+        """
+        try:
+            from .hardware import probe
+            from .model_picker import fits_properly, pick_for_capability, plain_lines
+
+            capability = probe(str(self.workspace_root))
+        except Exception:  # noqa: BLE001 - setup must still work if probing fails
+            return
+        picked = pick_for_capability(capability)
+        key = STARTER_MODEL
+        for candidate in ("3b", "2b", "0.5b"):
+            if candidate not in MODEL_CHOICES:
+                continue
+            try:
+                if fits_properly(candidate, capability)["fits"]:
+                    key = candidate
+                    break
+            except Exception:  # noqa: BLE001
+                continue
+        self._selected_model = key
+        lines = plain_lines(picked)
+        if picked.get("model_key") and picked.get("model_key") != key:
+            lines.append(
+                f"Setup will install {MODEL_CHOICES[key]['label']} - the highest model in "
+                "the simple installer that runs properly here. Run 'offgrid models pick' "
+                "for the larger full-bundle options."
+            )
+        self._pick = {
+            "device_tier": picked.get("device_tier"),
+            "device_label": picked.get("device_label"),
+            "ram_gb": picked.get("ram_gb"),
+            "recommended_model_key": picked.get("model_key"),
+            "recommended_model": picked.get("model"),
+            "selected_model_key": key,
+            "selected_model": MODEL_CHOICES[key]["label"],
+            "plain": lines,
+        }
 
     # -- paths -----------------------------------------------------------
     def _find_app_root(self) -> Path:
@@ -619,6 +675,7 @@ class EasyController:
                 "disk_warning": self._disk_warning,
                 "deferred": self._deferred,
                 "models": models,
+                "local_pick": self._pick,
                 "preflight": self._preflight.as_dict() if self._preflight else None,
                 "progress": {
                     "done": self._done,
@@ -1147,6 +1204,13 @@ class EasyController:
             key = STARTER_MODEL
         choice = MODEL_CHOICES[key]
         resolved = resolve_model(key, False)
+        if not resolved and key == "2b":
+            # The phone-hub model is not in the desktop full-bundle catalogue;
+            # its facts live in model_picker (same file, size and checksum).
+            from .model_picker import download_spec
+
+            spec = download_spec(key)
+            resolved = (spec["url"], spec["file"], {"sha256": spec["sha256"]})
         if not resolved:
             raise EasyError("the starter model is not available; try again later")
         url, name, spec = resolved
@@ -1582,7 +1646,7 @@ def run_easy(
 ) -> int:
     """Run the setup page, or Studio directly when a model is already ready."""
     controller = EasyController(
-        config, workspace_root, allow_disk_model=allow_disk_model
+        config, workspace_root, allow_disk_model=allow_disk_model, auto_pick=True
     )
 
     def _stop_on_signal(_signum: int, _frame: Any) -> None:

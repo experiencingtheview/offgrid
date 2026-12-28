@@ -30,6 +30,7 @@
   let busy = false;
   let selectedModel = null;
   let modelChoices = [];
+  let autostartTried = false;
   let modelFingerprint = "";
   let lastPreflight = "";
   let lastStage = "";
@@ -142,12 +143,27 @@
     const models = Array.isArray(status.models) ? status.models : [];
     if (!models.length) return;
     modelChoices = models;
-    const fingerprint = JSON.stringify(models.map((item) => [
-      item.key, item.label, item.size, item.note,
-    ]));
+    const pick = status.local_pick && Array.isArray(status.local_pick.plain)
+      ? status.local_pick.plain
+      : [];
+    const fingerprint = JSON.stringify([
+      models.map((item) => [item.key, item.label, item.size, item.note]),
+      pick,
+    ]);
     if (fingerprint !== modelFingerprint) {
       modelFingerprint = fingerprint;
       modelOptions.textContent = "";
+      if (pick.length) {
+        const pickBox = document.createElement("div");
+        pickBox.className = "model-choices-hint";
+        pickBox.id = "local-pick";
+        pick.forEach((line) => {
+          const row = document.createElement("p");
+          row.textContent = line;
+          pickBox.appendChild(row);
+        });
+        modelOptions.appendChild(pickBox);
+      }
       const legend = document.createElement("p");
       legend.className = "model-choices-hint";
       legend.textContent = "Choose one model to download:";
@@ -239,6 +255,22 @@
     errorBox.textContent = isError ? (status.error || status.message || "Please try again.") : "";
     install.hidden = isReady || isError || isBlocked || busy || working;
     modelOptions.hidden = isReady || working;
+    // Setup reads this device and installs the best model that runs properly.
+    // The page starts that download once, without an extra click. The user can
+    // still switch the choice before the download finishes.
+    if (
+      status.local_pick &&
+      !isReady &&
+      !isError &&
+      !isBlocked &&
+      !working &&
+      !busy &&
+      !status.deferred &&
+      !autostartTried
+    ) {
+      autostartTried = true;
+      installModel();
+    }
     open.hidden = !isReady && !status.studio_url;
     defer.hidden = isReady || working || Boolean(status.deferred);
     retry.hidden = !isError;

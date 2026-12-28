@@ -500,3 +500,94 @@ the GPU, driver, runtime, model digest, OS build or kit layout changes.
    - Only after all gates pass may Muse Glimmer 1.5 be added to a kit for sale.
      If any gate fails, keep it parked as a candidate and keep the small tiers
      on small models. This plan does not change prices or enable checkout.
+## Auto model picker, tier stacking and safe upgrades
+
+The picker reads this device's real RAM, free disk, chip type and (if reported)
+video memory, then chooses the highest rung on the ladder that runs properly.
+The user does not need model knowledge. Commands:
+
+- `offgrid hardware` prints the auto pick with the hardware report.
+- `offgrid models pick` prints the pick in plain words; `--json` for scripts.
+- The browser setup (`OffGrid.sh`) runs the same pick and preselects the model:
+  0.5B on a small machine, Qwen3.5-2B on a 6 GB phone, 3B on a capable computer.
+  The simple installer offers 0.5B, Qwen3.5-2B and 3B; larger rungs are named by
+  `offgrid models pick` for USB builds (`--model 7b`, `12b`, `14b`, `35b`, `80b`).
+
+Honest sizing (all parts are shown to the user):
+
+| Part | Rule |
+|---|---|
+| File size | model download plus 1 GB unpack/scratch room must fit on free disk |
+| Working RAM | model working RAM must fit in **real** RAM with headroom left for the OS |
+| Heat and power | phone rungs need short answers; Qwen3.5-2B measured skin 53.5 C, SoC 76.4 C, battery 33.2 C and -59 mAh over 282 s on a 2.5 W USB link |
+| Virtual RAM | zram, swap and page files never count: they are slower and hotter, and they hide memory pressure |
+
+Tier map used by the picker:
+
+| Tier | Device | Highest rung that runs properly | Can | Cannot |
+|---|---|---|---|---|
+| phone-hub | Android phone, 6 GB real RAM | Qwen3.5-2B (0.5B below 5 GB real RAM) | short alerts, status, simple questions, ears and mouth | long essays, deep planning, full agent tasks; keep output short for heat |
+| small computer workhorse | Pi 5 / 8 GB mini PC | Qwen2.5-Coder 3B | scripts, single-file edits | multi-file changes, longer reasoning |
+| workhorse | 16 GB laptop or desktop | Mellum 12B-A2.5B (7B on small disk; 14B from 20 GB) | multi-file edits, plans, reviews | phones and 8 GB small computers |
+| server / High-kit | 32 GB+ RAM or 24 GB GPU | Glimmer candidate above 35B; 80B at 64 GB | large plans, reviews, images (candidate) | Glimmer is a candidate only: not bundled, not auto-installed, not promised in a kit for sale |
+
+Phone: keep 3B off 6 GB phones until it is tested there. Full details of the
+2B measurements are above ("Phone-hub tier: Qwen3.5-2B").
+
+### Tier stacking: adding hardware adds a layer
+
+- `offgrid tiers show` prints the layers: this device plus every LAN peer from
+  `offgrid fleet`. Adding bigger hardware adds a layer; it never replaces the
+  phone, which stays the always-on ears and mouth.
+- `offgrid tiers route "plan a multi-file refactor"` shows where a question
+  goes: simple things (alert, status, remind, short questions) stay on the local
+  layer; hard or long questions hand up to the next online layer on the local
+  network.
+- If no higher layer is online, the question stays local and says so. There is
+  no cloud fallback, no account, no telemetry. Fleet peers must be private LAN
+  addresses, as `fleet.py` already enforces.
+- Peers advertise their own tier, RAM and VRAM through the fleet registry; an
+  offline peer (last call failed) is skipped by the router.
+
+### Safe model upgrades
+
+Upgrades are offered, never forced.
+
+| Step | Command | What happens |
+|---|---|---|
+| Check | `offgrid upgrade offer` | names the best bundled model that fits properly and is not active; nothing is downloaded |
+| Stage | `offgrid upgrade stage 2b` | records the new model alongside the old one; the old default stays active; refuses a model that does not fit properly |
+| Self-test | `offgrid upgrade selftest --tokens-per-sec 4.0 --load-seconds 13.7 --ram-peak-gb 2.39 --ram-total-gb 5.62 --temperature-c 33.2 --tasks-passed 2 --tasks-total 2` | scores load, speed (>= 1.0 tokens/sec), RAM (<= 90% of real RAM), temperature (<= 40 C device) and real OffGrid tasks; a fail keeps the old default and blocks that model |
+| Promote | `offgrid upgrade promote` | only after every self-test check passed; the old model stays installed for rollback |
+| Rollback | `offgrid upgrade rollback` | one tap back to the old model; the new one stays installed, not default |
+| Auto-revert | `offgrid upgrade revert "server crashed" --kind crash` | a crash, thermal, unsafe or load failure reverts at once; ordinary errors revert on the second report in a row |
+| Retry | `offgrid upgrade retry 2b` | clears a blocked model after a fix |
+
+State lives in `.offgrid/model-upgrades.json` in the workspace (private file mode
+0600 on POSIX). The self-test numbers come from measured probes; the test suite
+uses the measured phone numbers above. Limits are explicit in the
+`selftest --json` output.
+
+What the self-test does not prove: long-run thermal stability beyond the test
+duration, every possible prompt, or a different device. A phone that passes may
+still heat up on long outputs; keep phone answers short.
+
+### Current limits (honest wiring status)
+
+- **Setup picker:** the browser setup (`run_easy`) reads the device, preselects
+  0.5B, Qwen3.5-2B or 3B and starts that download once without an extra click
+  when no model is installed yet. If a model file is already present, setup
+  starts it and does not silently replace it; the upgrade commands below handle
+  a change. Larger rungs (7B, 12B, 14B, 35B, 80B) are full-bundle keys; the
+  simple installer does not download them.
+- **Tier routing:** `offgrid tiers show|route` and the `tiers` module choose a
+  layer per question with a local, deterministic rule set. Chat turns use the
+  existing fleet provider (`fleet.py`) when fleet is enabled; the router is not
+  yet called inside every chat turn.
+- **Upgrades:** `stage` records the new model and keeps the old one; the model
+  file itself comes from the setup installer or a manual download. `selftest`
+  scores measured numbers passed on the command line or through the module API;
+  there is no built-in runner that starts the staged model and measures it yet.
+  The state file is the source of truth for the `upgrade` commands; the chat
+  runtime does not yet read it to pick the active model, and only the manual
+  `offgrid upgrade revert` path reports misbehaviour today.
