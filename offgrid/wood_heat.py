@@ -117,12 +117,23 @@ def sweep(
     state = _state(workspace)
     previous = state.get("sweeps") if isinstance(state.get("sweeps"), list) else []
     record = {"on": when.isoformat(), "by": who, "notes": note}
-    state["sweep"] = {"last_swept_on": when.isoformat(), "swept_by": who, "notes": note}
+    existing = state.get("sweep") if isinstance(state.get("sweep"), dict) else {}
+    keep_new = True
+    if existing.get("last_swept_on"):
+        try:
+            keep_new = when >= common.parse_date(existing["last_swept_on"], "last sweep date")
+        except common.Round16Error:
+            keep_new = True
+    if keep_new:
+        state["sweep"] = {"last_swept_on": when.isoformat(), "swept_by": who, "notes": note}
     previous.append(record)
     state["sweeps"] = previous
     state["updated_at"] = common.now_iso(now)
     common.save_state(workspace, FILENAME, state)
-    return {"message": f"Recorded chimney inspection/sweep on {when.isoformat()} by {who}.", "sweep": record}
+    message = f"Recorded chimney inspection/sweep on {when.isoformat()} by {who}."
+    if not keep_new:
+        message += " A newer sweep is already on file, so status keeps the newer date."
+    return {"message": message, "sweep": record, "latest_sweep": state["sweep"]}
 
 
 def wood(

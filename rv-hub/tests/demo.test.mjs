@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -46,6 +46,82 @@ test("normal mode is not labelled demo", async () => {
     assert.deepEqual(tour.steps, []);
   } finally {
     await hub.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("demo mode refuses a folder that holds real state or history", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "rv-hub-demo-real-"));
+  const realState = JSON.stringify({ simulated: false, marker: "REAL", power: { batteryPct: 55 } });
+  const realHistory = JSON.stringify({ simulated: false, samples: [{ at: new Date().toISOString(), batteryPct: 55 }] });
+  await writeFile(join(dir, "state.json"), realState);
+  await writeFile(join(dir, "history.json"), realHistory);
+  try {
+    await assert.rejects(
+      () => createHub({ dataDir: dir, tickMs: 10, demo: true }),
+      /demo mode refuses this folder/i,
+    );
+    assert.equal(await readFile(join(dir, "state.json"), "utf8"), realState);
+    assert.equal(await readFile(join(dir, "history.json"), "utf8"), realHistory);
+    const parsed = JSON.parse(await readFile(join(dir, "state.json"), "utf8"));
+    assert.equal(parsed.simulated, false);
+    assert.equal(parsed.marker, "REAL");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("demo mode refuses unmarked legacy files in a shared folder", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "rv-hub-demo-legacy-"));
+  const legacy = JSON.stringify({ marker: "possibly real" });
+  await writeFile(join(dir, "history.json"), legacy);
+  try {
+    await assert.rejects(
+      () => createHub({ dataDir: dir, tickMs: 0, demo: true }),
+      /demo mode refuses this folder/i,
+    );
+    assert.equal(await readFile(join(dir, "history.json"), "utf8"), legacy);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("demo mode refuses a folder that holds a real command ledger", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "rv-hub-demo-ledger-"));
+  const realLedger = JSON.stringify({ "cmd-123": { status: "applied" } });
+  await writeFile(join(dir, "commands.json"), realLedger);
+  try {
+    await assert.rejects(
+      () => createHub({ dataDir: dir, tickMs: 0, demo: true }),
+      /demo mode refuses this folder/i,
+    );
+    assert.equal(await readFile(join(dir, "commands.json"), "utf8"), realLedger);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("demo command ledger is marked simulated and reusable", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "rv-hub-demo-ledger-ok-"));
+  try {
+    let hub = await createHub({ dataDir: dir, tickMs: 0, demo: true });
+    try {
+      const base = await listen(hub);
+      const response = await fetch(`${base}/api/action`, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: base },
+        body: JSON.stringify({ type: "toggleShore", requestId: "demo-cmd-123" }),
+      });
+      assert.equal(response.status, 200);
+    } finally {
+      await hub.close();
+    }
+    const ledger = JSON.parse(await readFile(join(dir, "commands.json"), "utf8"));
+    assert.equal(ledger.simulated, true);
+    assert.equal(ledger.entries["demo-cmd-123"].status, "applied");
+    hub = await createHub({ dataDir: dir, tickMs: 0, demo: true });
+    await hub.close();
+  } finally {
     await rm(dir, { recursive: true, force: true });
   }
 });

@@ -1,9 +1,11 @@
 """Multi-hub household sync on the local network with no cloud.
 
-Two hubs pair by a short code that is shown on the serving hub's screen and
+Two hubs pair by a random short code shown on the serving hub's screen and
 typed on the joining hub. Traffic uses TLS on the local network, and the
-joining hub pins the serving hub's certificate fingerprint; the short code is
-derived from that certificate fingerprint so a wrong peer is refused.
+joining hub pins the serving hub's certificate fingerprint. A pairing request
+must also be approved on the serving hub by a local person before a token is
+issued. Pairing requests are rate-limited and expire; a paired hub can be
+removed or revoked.
 
 Only alerts and a small status snapshot are shared. Notes, chats, settings,
 camera images, files, location, and keys never leave the hub. Pairing and
@@ -17,9 +19,12 @@ import hmac
 import http.client
 import ipaddress
 import json
+import os
 import secrets
 import ssl
 import threading
+import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
@@ -28,15 +33,28 @@ from urllib.parse import urlparse
 
 from . import phone
 from .http_servers import OffGridHTTPServer
-from .private import ensure_private_dir, harden_file, write_private_text
+from .private import create_private_file, ensure_private_dir, write_private_text
 
 SYNC_DIR = Path(".offgrid") / "hub-sync"
 IDENTITY_FILE = "identity.json"
 PEERS_FILE = "peers.json"
+PAIRING_FILE = "pairing.json"
+PENDING_FILE = "pending.json"
 SCHEMA = "offgrid.hub-sync/1"
+PAIR_REQUEST_TTL_SECONDS = 600
+PAIR_MAX_FAILURES = 5
+PAIR_FAILURE_WINDOW_SECONDS = 300
+PAIR_LOCKOUT_SECONDS = 300
+PAIR_POLL_SECONDS = 90
 DEFAULT_PORT = 8792
 MAX_BODY = 64 * 1024
 MAX_REPLY = 512 * 1024
+
+# Serialize hub sync state read-modify-write across threads and processes.
+_STATE_LOCK = threading.RLock()
+_THREAD_STATE = threading.local()
+STATE_LOCK_FILE = ".state.lock"
+STATE_LOCK_TIMEOUT_SECONDS = 10.0
 
 SHARED_FIELDS = [
     "Alert title, severity, plain detail, alert key, and simulator/real flag",
@@ -64,41 +82,283 @@ def _sync_dir(workspace: Any) -> Path:
     return Path(workspace).expanduser() / SYNC_DIR
 
 
-def _read_private_json(path: Path, default: Any) -> Any:
+def _acquire_state_file_lock(workspace: Any) -> int:
+    path = _sync_dir(workspace) / STATE_LOCK_FILE
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (FileNotFoundError, OSError, ValueError):
-        return default
-    return data if isinstance(data, dict) else default
+        create_private_file(path)
+    except FileExistsError:
+        pass
+    except OSError as exc:
+        raise SyncError(f"could not open the hub sync state lock: {exc}") from None
+    try:
+        fd = os.open(str(path), os.O_RDWR)
+    except OSError as exc:
+        raise SyncError(f"could not open the hub sync state lock: {exc}") from None
+    deadline = time.time() + STATE_LOCK_TIMEOUT_SECONDS
+    while True:
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                if os.fstat(fd).st_size == 0:
+                    os.write(fd, b"\0")
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fd
+        except OSError:
+            if time.time() >= deadline:
+                os.close(fd)
+                raise SyncError("hub sync state is busy in another process; try again shortly") from None
+            time.sleep(0.05)
+
+
+def _release_state_file_lock(fd: int) -> None:
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    except OSError:
+        pass
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+@contextmanager
+def _locked_state(workspace: Any):
+    """Serialize one hub's sync state across threads and processes."""
+    root = Path(workspace).expanduser()
+    key = os.path.normcase(os.path.abspath(str(_sync_dir(root))))
+    held = getattr(_THREAD_STATE, "held", None)
+    if held is None:
+        held = {}
+        _THREAD_STATE.held = held
+    if held.get(key, 0) > 0:
+        held[key] += 1
+        try:
+            yield
+        finally:
+            held[key] -= 1
+        return
+    with _STATE_LOCK:
+        fd = _acquire_state_file_lock(root)
+        held[key] = 1
+        try:
+            yield
+        finally:
+            held.pop(key, None)
+            _release_state_file_lock(fd)
+
+
+def _read_private_json(path: Path, default: Any) -> Any:
+    for attempt in range(5):
+        try:
+            raw = path.read_text(encoding="utf-8")
+            break
+        except FileNotFoundError:
+            return default
+        except PermissionError as exc:
+            # Windows can briefly deny a read while another thread tightens
+            # the file's owner-only permissions. Retry shortly.
+            if attempt == 4:
+                raise SyncError(f"could not read hub sync file {path.name}: {exc}. The file was left unchanged.") from None
+            time.sleep(0.02)
+        except OSError as exc:
+            raise SyncError(f"could not read hub sync file {path.name}: {exc}. The file was left unchanged.") from None
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        raise SyncError(
+            f"hub sync file {path.name} is not valid JSON. The file was left unchanged; restore it or move it aside."
+        ) from None
+    if not isinstance(data, dict):
+        raise SyncError(f"hub sync file {path.name} is not a JSON object. The file was left unchanged.")
+    return data
 
 
 def _write_private_json(path: Path, data: Mapping[str, Any]) -> None:
     try:
         ensure_private_dir(path.parent)
         write_private_text(path, json.dumps(data, indent=2, sort_keys=True) + "\n")
-        harden_file(path)
     except OSError as exc:
         raise SyncError(f"could not save hub sync data: {exc}") from None
 
 
 def identity(workspace: Any) -> Dict[str, Any]:
-    path = _sync_dir(workspace) / IDENTITY_FILE
-    data = _read_private_json(path, {})
-    if data.get("hub_id") and data.get("schema") == SCHEMA:
+    with _locked_state(workspace):
+        path = _sync_dir(workspace) / IDENTITY_FILE
+        data = _read_private_json(path, {})
+        if data.get("hub_id") and data.get("schema") == SCHEMA:
+            return data
+        data = {
+            "schema": SCHEMA,
+            "hub_id": secrets.token_hex(8),
+            "name": "OffGrid RV Hub",
+            "created_at": _now_iso(),
+        }
+        _write_private_json(path, data)
         return data
-    data = {
-        "schema": SCHEMA,
-        "hub_id": secrets.token_hex(8),
-        "name": "OffGrid RV Hub",
-        "created_at": _now_iso(),
-    }
-    _write_private_json(path, data)
-    return data
 
 
-def _code_for_cert_sha(sha_hex: str) -> str:
-    raw = sha_hex.upper()[:8]
+def _new_code() -> str:
+    raw = secrets.token_hex(4).upper()
     return f"{raw[:4]}-{raw[4:]}"
+
+
+def _pairing_path(workspace: Any) -> Path:
+    return _sync_dir(workspace) / PAIRING_FILE
+
+
+def pairing_code(workspace: Any) -> str:
+    """Return this hub's random pairing code. It is not derived from the TLS cert."""
+    with _locked_state(workspace):
+        path = _pairing_path(workspace)
+        data = _read_private_json(path, {})
+        code = str(data.get("code") or "").strip().upper()
+        try:
+            normalized = _normalize_code(code) if code else ""
+        except SyncError:
+            normalized = ""
+        if normalized:
+            return normalized
+        code = _new_code()
+        _write_private_json(
+            path,
+            {"schema": SCHEMA, "code": code, "created_at": _now_iso()},
+        )
+        return code
+
+
+def rotate_pairing_code(workspace: Any) -> Dict[str, Any]:
+    """Create a fresh random pairing code and cancel pending pairing requests."""
+    with _locked_state(workspace):
+        code = _new_code()
+        _write_private_json(_pairing_path(workspace), {"schema": SCHEMA, "code": code, "created_at": _now_iso()})
+        _write_private_json(_pending_path(workspace), {"schema": SCHEMA, "requests": {}})
+        return {"code": code, "message": "New random pairing code saved. Old pending requests were cancelled."}
+
+
+def _pending_path(workspace: Any) -> Path:
+    return _sync_dir(workspace) / PENDING_FILE
+
+
+def _load_pending(workspace: Any) -> Dict[str, Any]:
+    data = _read_private_json(_pending_path(workspace), {})
+    requests = data.get("requests") if isinstance(data.get("requests"), dict) else {}
+    cutoff = time.time() - PAIR_REQUEST_TTL_SECONDS
+    clean: Dict[str, Any] = {}
+    for request_id, entry in requests.items():
+        if not isinstance(entry, Mapping):
+            continue
+        try:
+            created = float(entry.get("created_epoch", 0))
+        except (TypeError, ValueError):
+            created = 0.0
+        if created >= cutoff:
+            clean[str(request_id)] = dict(entry)
+    return {"schema": SCHEMA, "requests": clean}
+
+
+def _save_pending(workspace: Any, data: Mapping[str, Any]) -> None:
+    _write_private_json(_pending_path(workspace), data)
+
+
+def _approval_response(workspace: Path, request_id: str, ident: Mapping[str, Any]) -> tuple:
+    """Return the HTTP status and JSON body for one pairing approval poll."""
+    pending = _load_pending(workspace)
+    entry = pending["requests"].get(request_id)
+    if not isinstance(entry, dict):
+        return 404, {"ok": False, "error": "unknown or expired pairing request"}
+    if entry.get("denied"):
+        return 403, {"ok": False, "error": "pairing request was denied on the serving hub"}
+    if not entry.get("approved") or not entry.get("token"):
+        return 202, {"ok": True, "pending": True, "request_id": request_id}
+    token = str(entry.get("token") or "")
+    hub_id = str(entry.get("serving_hub_id") or ident["hub_id"])
+    name = str(entry.get("serving_name") or ident["name"])
+    pending["requests"].pop(request_id, None)
+    _save_pending(workspace, pending)
+    return 200, {"ok": True, "approved": True, "hub_id": hub_id, "name": name, "token": token}
+
+
+def list_pairing_requests(workspace: Any) -> List[Dict[str, Any]]:
+    """List pending pairing requests waiting for local approval on this hub."""
+    requests = _load_pending(workspace)["requests"]
+    rows = []
+    for request_id, entry in requests.items():
+        if entry.get("approved") or entry.get("denied"):
+            continue
+        rows.append(
+            {
+                "request_id": request_id,
+                "hub_id": entry.get("hub_id"),
+                "name": entry.get("name"),
+                "peer_host": entry.get("peer_host"),
+                "requested_at": entry.get("requested_at"),
+            }
+        )
+    return rows
+
+
+def approve_pairing(workspace: Any, request_id: Any, *, approve: bool = True) -> Dict[str, Any]:
+    """Approve or deny one pending pairing request on the serving hub."""
+    with _locked_state(workspace):
+        key = str(request_id or "").strip()
+        pending = _load_pending(workspace)
+        requests = pending["requests"]
+        entry = requests.get(key)
+        if not isinstance(entry, dict):
+            raise SyncError(f"no pending pairing request with id {key!r}")
+        if entry.get("approved") or entry.get("denied"):
+            raise SyncError("that pairing request was already handled")
+        if not approve:
+            entry["denied"] = True
+            entry["denied_at"] = _now_iso()
+            requests[key] = entry
+            _save_pending(workspace, pending)
+            return {"ok": True, "approved": False, "request_id": key, "message": "Pairing request denied."}
+        ident = identity(workspace)
+        peer_id = str(entry.get("hub_id") or "").strip()[:64] or secrets.token_hex(6)
+        token = secrets.token_hex(24)
+        peer_name = str(entry.get("name") or "Paired hub").strip()[:80] or "Paired hub"
+        peers = _load_peers(workspace)
+        peers["peers"][peer_id] = {
+            "hub_id": peer_id,
+            "name": peer_name,
+            "url": "",
+            "cert_sha256": "",
+            "token": token,
+            "paired_at": _now_iso(),
+            "approved_by": "local user",
+        }
+        _save_peers(workspace, peers)
+        entry["approved"] = True
+        entry["approved_at"] = _now_iso()
+        entry["token"] = token
+        entry["serving_hub_id"] = ident["hub_id"]
+        entry["serving_name"] = ident["name"]
+        requests[key] = entry
+        _save_pending(workspace, pending)
+        return {
+            "ok": True,
+            "approved": True,
+            "request_id": key,
+            "hub_id": peer_id,
+            "name": peer_name,
+            "message": f"Pairing request from {peer_name} approved. A one-time token is ready for that hub.",
+        }
 
 
 def _cert_der(cert_path: Path) -> bytes:
@@ -110,7 +370,7 @@ def _cert_der(cert_path: Path) -> bytes:
 
 
 def pairing_info(workspace: Any, address: str = "127.0.0.1", port: int = DEFAULT_PORT) -> Dict[str, Any]:
-    """Return the short pairing code shown on this hub's screen and its URL."""
+    """Return the random pairing code shown on this hub's screen and its URL."""
     ident = identity(workspace)
     cert, _key = phone.ensure_phone_certificate(workspace, address)
     sha = hashlib.sha256(_cert_der(cert)).hexdigest()
@@ -119,10 +379,13 @@ def pairing_info(workspace: Any, address: str = "127.0.0.1", port: int = DEFAULT
         "schema": SCHEMA,
         "hub_id": ident["hub_id"],
         "name": ident["name"],
-        "code": _code_for_cert_sha(sha),
+        "code": pairing_code(workspace),
         "url": f"https://{host}:{port}",
         "cert_sha256": sha,
-        "note": "Type this short code on the other hub while it is on the same local network. The code changes when the local certificate is renewed.",
+        "note": (
+            "Type this random short code on the other hub while it is on the same local network. "
+            "The code is not derived from the TLS certificate. Approve the request on this hub before pairing finishes."
+        ),
     }
 
 
@@ -135,9 +398,15 @@ def _normalize_code(code: Any) -> str:
 
 def _validate_peer_url(url: Any) -> str:
     text = str(url or "").strip().rstrip("/")
-    parsed = urlparse(text)
+    try:
+        parsed = urlparse(text)
+        port = parsed.port
+    except ValueError:
+        raise SyncError("peer URL has an invalid port") from None
     if parsed.scheme != "https":
         raise SyncError("peer URL must use https:// on the local network; plain http is refused")
+    if port is not None and not (1 <= port <= 65535):
+        raise SyncError("peer URL port must be from 1 to 65535")
     host = parsed.hostname or ""
     if host == "localhost":
         return text
@@ -199,6 +468,8 @@ def _https_json(
     path = parsed.path or ""
     if not path.startswith("/hub-sync"):
         path = "/hub-sync" + (path if path.startswith("/") else "/" + path)
+    if parsed.query:
+        path += "?" + parsed.query
     context = ssl._create_unverified_context()
     conn = http.client.HTTPSConnection(host, port, timeout=timeout, context=context)
     try:
@@ -244,17 +515,17 @@ def _local_hub_state(workspace: Path, hub_url: str = "", hub_token: str = "") ->
 
         try:
             return meshtastic.read_hub_state(hub_url, token=hub_token), "hub_url"
-        except meshtastic.MeshtasticError as exc:
-            return None, f"hub read failed: {exc}"
+        except meshtastic.MeshtasticError:
+            return None, "hub_unavailable"
     data_file = workspace / "rv-hub" / "data" / "state.json"
     try:
         if data_file.is_file() and not data_file.is_symlink() and data_file.stat().st_size <= 2 * 1024 * 1024:
             raw = json.loads(data_file.read_text(encoding="utf-8"))
             if isinstance(raw, dict):
-                return raw, str(data_file)
+                return raw, "local_file"
     except (OSError, ValueError):
         pass
-    return None, "no saved RV Hub state found"
+    return None, "unavailable"
 
 
 def shared_snapshot(
@@ -276,7 +547,7 @@ def shared_snapshot(
         "name": ident["name"],
         "shared_at": _now_iso(),
         "state_available": isinstance(state, Mapping),
-        "source": source,
+        "source": source if source in ("supplied", "hub_url", "local_file") else "unavailable",
         "simulated": False,
         "alerts": [],
         "power": {},
@@ -315,7 +586,9 @@ def shared_snapshot(
     return payload
 
 
-def _handler_for(workspace: Path, expected_code: str, ident: Mapping[str, Any]):
+def _handler_for(workspace: Path, ident: Mapping[str, Any]):
+    pair_attempts: Dict[str, Dict[str, Any]] = {}
+
     class Handler(BaseHTTPRequestHandler):
         server_version = "OffGridHubSync/1"
 
@@ -336,15 +609,36 @@ def _handler_for(workspace: Path, expected_code: str, ident: Mapping[str, Any]):
             if not header.startswith("Bearer "):
                 return None
             token = header[7:].strip()
+            if not token:
+                return None
+            token_bytes = token.encode("utf-8")
             for peer in (_load_peers(workspace)["peers"].values()):
-                if isinstance(peer, Mapping) and hmac.compare_digest(str(peer.get("token") or ""), token):
+                if not isinstance(peer, Mapping):
+                    continue
+                expected = str(peer.get("token") or "")
+                if expected and hmac.compare_digest(expected.encode("utf-8"), token_bytes):
                     return dict(peer)
             return None
 
         def do_GET(self) -> None:  # noqa: N802
-            path = urlparse(self.path).path
+            try:
+                self._handle_get()
+            except SyncError as exc:
+                self._send(500, {"ok": False, "error": str(exc)})
+
+        def _handle_get(self) -> None:
+            parsed = urlparse(self.path)
+            path = parsed.path
             if path == "/hub-sync/info":
                 self._send(200, {"ok": True, "schema": SCHEMA, "hub_id": ident["hub_id"], "name": ident["name"]})
+                return
+            if path == "/hub-sync/approval":
+                from urllib.parse import parse_qs
+
+                request_id = (parse_qs(parsed.query).get("request_id") or [""])[0]
+                with _locked_state(workspace):
+                    status, reply = _approval_response(workspace, request_id, ident)
+                self._send(status, reply)
                 return
             if path == "/hub-sync/status":
                 if self._auth_peer() is None:
@@ -355,7 +649,26 @@ def _handler_for(workspace: Path, expected_code: str, ident: Mapping[str, Any]):
             self._send(404, {"ok": False, "error": "not found"})
 
         def do_POST(self) -> None:  # noqa: N802
+            try:
+                self._handle_post()
+            except SyncError as exc:
+                self._send(500, {"ok": False, "error": str(exc)})
+
+        def _handle_post(self) -> None:
             path = urlparse(self.path).path
+            if path == "/hub-sync/revoke":
+                peer = self._auth_peer()
+                if peer is None:
+                    self._send(401, {"ok": False, "error": "pairing required"})
+                    return
+                with _locked_state(workspace):
+                    peers = _load_peers(workspace)
+                    peer_id = str(peer.get("hub_id") or "")
+                    if peer_id in peers["peers"]:
+                        peers["peers"].pop(peer_id, None)
+                        _save_peers(workspace, peers)
+                self._send(200, {"ok": True, "revoked": True})
+                return
             if path != "/hub-sync/pair":
                 self._send(404, {"ok": False, "error": "not found"})
                 return
@@ -374,30 +687,65 @@ def _handler_for(workspace: Path, expected_code: str, ident: Mapping[str, Any]):
             if not isinstance(body, dict):
                 self._send(400, {"ok": False, "error": "invalid request"})
                 return
-            code = _normalize_code(body.get("code")) if body.get("code") else ""
-            if not code or not hmac.compare_digest(code, expected_code):
-                self._send(403, {"ok": False, "error": "pairing code does not match this hub"})
-                return
-            peer_id = str(body.get("hub_id") or "").strip()[:64] or secrets.token_hex(6)
-            if not peer_id.replace("-", "").replace("_", "").isalnum():
-                self._send(400, {"ok": False, "error": "invalid hub id"})
-                return
-            peer_name = str(body.get("name") or "Paired hub").strip()[:80] or "Paired hub"
-            token = secrets.token_hex(24)
-            peers = _load_peers(workspace)
-            peers["peers"][peer_id] = {
-                "hub_id": peer_id,
-                "name": peer_name,
-                "url": "",
-                "cert_sha256": "",
-                "token": token,
-                "paired_at": _now_iso(),
-            }
-            _save_peers(workspace, peers)
-            self._send(
-                200,
-                {"ok": True, "hub_id": ident["hub_id"], "name": ident["name"], "token": token},
-            )
+            with _locked_state(workspace):
+                peer_host = str(self.client_address[0])
+                now_epoch = time.time()
+                attempt = pair_attempts.get(peer_host)
+                if attempt and attempt["locked_until"] > now_epoch:
+                    retry = int(attempt["locked_until"] - now_epoch) + 1
+                    self._send(429, {"ok": False, "error": f"too many pairing attempts; try again in {retry} seconds"})
+                    return
+                try:
+                    code = _normalize_code(body.get("code")) if body.get("code") else ""
+                except SyncError:
+                    code = ""
+                expected = pairing_code(workspace)
+                if not code or not hmac.compare_digest(code, expected):
+                    if attempt is None:
+                        if len(pair_attempts) >= 64:
+                            pair_attempts.pop(next(iter(pair_attempts)))
+                        attempt = {"failures": [], "locked_until": 0.0}
+                        pair_attempts[peer_host] = attempt
+                    failures = [stamp for stamp in attempt["failures"] if now_epoch - stamp < PAIR_FAILURE_WINDOW_SECONDS]
+                    failures.append(now_epoch)
+                    if len(failures) >= PAIR_MAX_FAILURES:
+                        attempt["failures"] = []
+                        attempt["locked_until"] = now_epoch + PAIR_LOCKOUT_SECONDS
+                        self._send(429, {"ok": False, "error": "too many wrong pairing codes; pairing is locked here for a few minutes"})
+                        return
+                    attempt["failures"] = failures
+                    self._send(403, {"ok": False, "error": "pairing code does not match this hub"})
+                    return
+                pair_attempts.pop(peer_host, None)
+                peer_id = str(body.get("hub_id") or "").strip()[:64] or secrets.token_hex(6)
+                if not peer_id.replace("-", "").replace("_", "").isalnum():
+                    self._send(400, {"ok": False, "error": "invalid hub id"})
+                    return
+                peer_name = str(body.get("name") or "Paired hub").strip()[:80] or "Paired hub"
+                pending = _load_pending(workspace)
+                if len(pending["requests"]) >= 20:
+                    self._send(429, {"ok": False, "error": "too many pending pairing requests; approve or deny them first"})
+                    return
+                request_id = secrets.token_hex(8)
+                pending["requests"][request_id] = {
+                    "hub_id": peer_id,
+                    "name": peer_name,
+                    "peer_host": peer_host,
+                    "requested_at": _now_iso(),
+                    "created_epoch": now_epoch,
+                    "approved": False,
+                    "denied": False,
+                }
+                _save_pending(workspace, pending)
+                self._send(
+                    202,
+                    {
+                        "ok": True,
+                        "pending": True,
+                        "request_id": request_id,
+                        "error": "pairing request waits for local approval on the serving hub",
+                    },
+                )
 
     return Handler
 
@@ -421,8 +769,8 @@ def start_sync_server(
         cert, key = phone.ensure_phone_certificate(root, address)
     except phone.PhoneError as exc:
         raise SyncError(f"local TLS certificate is needed for encrypted sync: {exc}") from None
-    expected_code = _code_for_cert_sha(hashlib.sha256(_cert_der(cert)).hexdigest())
-    handler = _handler_for(root, expected_code, ident)
+    expected_code = pairing_code(root)
+    handler = _handler_for(root, ident)
     httpd = OffGridHTTPServer((bind_host, port), handler)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
@@ -453,43 +801,129 @@ def stop_sync_server(handle: Mapping[str, Any]) -> None:
             pass
 
 
-def join_hub(workspace: Any, peer_url: str, code: Any, *, name: str = "") -> Dict[str, Any]:
-    """Pair with a hub using the short code shown on its screen."""
+def join_hub(
+    workspace: Any,
+    peer_url: str,
+    code: Any,
+    *,
+    name: str = "",
+    on_pending: Optional[Any] = None,
+    wait_seconds: float = PAIR_POLL_SECONDS,
+) -> Dict[str, Any]:
+    """Ask to pair with a hub, then wait until a local person approves it there."""
     ident = identity(workspace)
     url = _validate_peer_url(peer_url)
     expected = _normalize_code(code)
     status, info, cert_sha = _https_json(url + "/hub-sync/info")
     if status != 200 or not info.get("ok"):
         raise SyncError("the peer hub did not answer the pairing request")
-    derived = _code_for_cert_sha(cert_sha)
-    if not hmac.compare_digest(expected, derived):
-        raise SyncError(
-            "the code does not match the certificate on the other hub. Check the code shown on its screen; nothing was paired."
-        )
     status, paired, _sha = _https_json(
         url + "/hub-sync/pair",
         method="POST",
         body={"code": expected, "hub_id": ident["hub_id"], "name": str(name or ident["name"])[:80]},
         pinned_sha256=cert_sha,
     )
-    if status != 200 or not paired.get("ok") or not paired.get("token"):
+    if status == 403:
+        raise SyncError(
+            "the pairing code does not match this hub. Check the random code shown on its screen; nothing was paired."
+        )
+    if status == 429:
+        raise SyncError(str(paired.get("error") or "the serving hub is rate-limiting pairing attempts; try again later"))
+    if status not in (200, 202) or not paired.get("ok"):
         raise SyncError(str(paired.get("error") or "the peer refused pairing"))
-    remote_id = str(paired.get("hub_id") or info.get("hub_id") or "")
+    request_id = str(paired.get("request_id") or "")
+    approved: Mapping[str, Any] = paired
+    if status == 202 and request_id:
+        if callable(on_pending):
+            on_pending({"request_id": request_id, "url": url})
+        deadline = time.time() + max(1.0, float(wait_seconds))
+        while True:
+            status, reply, _sha = _https_json(
+                url + "/hub-sync/approval?request_id=" + request_id,
+                pinned_sha256=cert_sha,
+                timeout=8.0,
+            )
+            if status == 200 and reply.get("ok") and reply.get("token"):
+                approved = reply
+                break
+            if status == 403:
+                raise SyncError(str(reply.get("error") or "the pairing request was denied on the serving hub"))
+            if status not in (200, 202):
+                raise SyncError(str(reply.get("error") or "could not check pairing approval"))
+            if time.time() >= deadline:
+                raise SyncError(
+                    f"pairing request {request_id} was not approved on the serving hub in time. On that hub run: offgrid hub-sync approve {request_id}"
+                )
+            time.sleep(0.2)
+    if not approved.get("token"):
+        raise SyncError("the peer did not issue a pairing token; pairing was refused")
+    remote_id = str(approved.get("hub_id") or info.get("hub_id") or "")
     if not remote_id:
         raise SyncError("the peer did not send its hub id")
     peer = {
         "hub_id": remote_id,
-        "name": str(paired.get("name") or info.get("name") or "Paired hub"),
+        "name": str(approved.get("name") or info.get("name") or "Paired hub"),
         "url": url,
         "cert_sha256": cert_sha,
-        "token": str(paired["token"]),
+        "token": str(approved["token"]),
         "paired_at": _now_iso(),
         "code_verified": True,
     }
-    peers = _load_peers(workspace)
-    peers["peers"][remote_id] = peer
-    _save_peers(workspace, peers)
+    with _locked_state(workspace):
+        peers = _load_peers(workspace)
+        peers["peers"][remote_id] = peer
+        _save_peers(workspace, peers)
     return _public_peer(peer)
+
+
+def revoke_peer(workspace: Any, peer_key: Any) -> Dict[str, Any]:
+    """Remove a paired hub from this serving hub so its token stops working now."""
+    with _locked_state(workspace):
+        peer = _find_peer(workspace, peer_key)
+        peer_id = str(peer.get("peer_id") or "")
+        peers = _load_peers(workspace)
+        if peer_id in peers["peers"]:
+            peers["peers"].pop(peer_id)
+            _save_peers(workspace, peers)
+    return {"ok": True, "revoked": True, "peer_id": peer_id, "message": "Pairing revoked on this hub. The old token no longer works."}
+
+
+def unpair_hub(workspace: Any, peer_key: Any) -> Dict[str, Any]:
+    """Forget a paired hub locally and ask it to revoke this hub's token when reachable."""
+    with _locked_state(workspace):
+        peer = _find_peer(workspace, peer_key)
+    peer_id = str(peer.get("peer_id") or "")
+    revoked = False
+    warning = ""
+    url = str(peer.get("url") or "")
+    token = str(peer.get("token") or "")
+    if url and token:
+        try:
+            status, reply, _sha = _https_json(
+                url + "/hub-sync/revoke",
+                method="POST",
+                body={},
+                token=token,
+                pinned_sha256=str(peer.get("cert_sha256") or "") or None,
+            )
+            revoked = status == 200 and bool(reply.get("ok"))
+            if not revoked:
+                warning = "The other hub did not confirm revocation; this hub forgot the pairing locally."
+        except SyncError as exc:
+            warning = f"Could not reach the other hub to revoke: {exc}. This hub forgot the pairing locally."
+    with _locked_state(workspace):
+        peers = _load_peers(workspace)
+        if peer_id in peers["peers"]:
+            peers["peers"].pop(peer_id)
+            _save_peers(workspace, peers)
+    return {
+        "ok": True,
+        "unpaired": True,
+        "peer_id": peer_id,
+        "remote_revoked": revoked,
+        "warning": warning,
+        "message": "Pairing removed from this hub" + (" and revoked on the other hub." if revoked else "."),
+    }
 
 
 def _find_peer(workspace: Any, key_or_url: Any) -> Dict[str, Any]:

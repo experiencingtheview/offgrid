@@ -44,6 +44,9 @@ SAFETY_KEYS = {
     "slide-brake",
     "engine-hot",
     "load-shed",
+    "river_watch_flood",
+    "dust_storm",
+    "elder_fall_watch",
 }
 DEFAULT_CONFIG: Dict[str, Any] = {
     "schema": 1,
@@ -203,10 +206,20 @@ def _is_quiet_time(quiet: Mapping[str, Any], now: datetime) -> bool:
 def _load_state(workspace: Any) -> Dict[str, Any]:
     path = _state_path(workspace)
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (FileNotFoundError, OSError, ValueError):
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
         return {"schema": 1, "alerts": {}}
-    return data if isinstance(data, dict) else {"schema": 1, "alerts": {}}
+    except OSError as exc:
+        raise AlertRoutingError(f"could not read alert routing state: {exc}. The file was left unchanged.") from None
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        raise AlertRoutingError(
+            "the alert routing state file is not valid JSON. It was left unchanged; restore it or move it aside before saving new alerts."
+        ) from None
+    if not isinstance(data, dict):
+        raise AlertRoutingError("the alert routing state file is not a JSON object. It was left unchanged.")
+    return data
 
 
 def _save_state(workspace: Any, data: Mapping[str, Any]) -> None:
@@ -226,7 +239,7 @@ def route_alert(
     now: Optional[datetime] = None,
     acknowledged: bool = False,
 ) -> Dict[str, Any]:
-    """Return the plain delivery plan for one alert. Critical alerts are never suppressed."""
+    """Return the plain delivery plan for one alert. Critical and safety alerts are never held back by quiet hours."""
     moment = now or datetime.now(timezone.utc)
     severity = str(alert.get("severity") or "warning").strip().lower()
     if severity not in SEVERITIES:
@@ -235,7 +248,7 @@ def route_alert(
     title = str(alert.get("title") or key or "Sensor alert")
     is_safety = key in SAFETY_KEYS
     quiet_active = _is_quiet_time(config.get("quiet_hours") or {}, moment)
-    never_block = severity == "critical" or is_safety and severity == "critical"
+    never_block = severity == "critical" or is_safety
     deliveries: List[Dict[str, Any]] = []
     suppressed: List[Dict[str, Any]] = []
     for recipient in config.get("recipients") or []:
@@ -277,7 +290,9 @@ def route_alert(
                     "woken": True,
                     "reason": (
                         "critical alert: quiet hours never block it"
-                        if quiet_active and never_block
+                        if quiet_active and severity == "critical"
+                        else "safety alert: quiet hours never block it"
+                        if quiet_active and is_safety
                         else "recipient chose this channel for this severity"
                     ),
                 }
@@ -297,14 +312,16 @@ def route_alert(
         "alert": {"key": key, "title": title, "severity": severity, "safety": is_safety},
         "severity": severity,
         "quiet_hours_active": quiet_active,
-        "critical_never_suppressed": True if never_block else False,
+        "critical_never_suppressed": severity == "critical",
+        "safety_never_suppressed": is_safety,
+        "plan_only": True,
         "acknowledged": bool(acknowledged),
         "deliveries": deliveries,
         "suppressed": suppressed,
         "woken_recipients": sorted({item["recipient"] for item in deliveries if item.get("woken")}),
         "escalation_minutes": int(escalation) if escalation else 0,
         "escalation_note": (
-            f"If nobody acknowledges within {escalation} minutes, send again to all configured channels and mark critical."
+            f"Escalation plan only: if nobody acknowledges within {escalation} minutes, the plan marks the alert to be sent again to all configured channels. OffGrid does not send messages itself."
             if escalation
             else "No escalation is set for this severity."
         ),
@@ -323,7 +340,12 @@ def record_alert(
     plan = route_alert(alert, config, now=moment)
     state = _load_state(workspace)
     alerts = state.setdefault("alerts", {})
-    alert_id = str(alert.get("id") or f"{plan['alert']['key'] or 'alert'}-{moment.strftime('%Y%m%dT%H%M%SZ')}")
+    base_id = str(alert.get("id") or f"{plan['alert']['key'] or 'alert'}-{moment.strftime('%Y%m%dT%H%M%SZ')}")
+    alert_id = base_id
+    suffix = 2
+    while alert_id in alerts:
+        alert_id = f"{base_id}-{suffix}"
+        suffix += 1
     alerts[alert_id] = {
         "id": alert_id,
         "key": plan["alert"]["key"],
@@ -393,13 +415,13 @@ def describe_routes(config: Mapping[str, Any]) -> List[str]:
     """Plain summary of who will be woken up for what."""
     quiet = config.get("quiet_hours") or {}
     escalation = config.get("escalation_minutes") or {}
-    lines = ["Who gets which alert:"]
+    lines = ["Who gets which alert (local delivery plan; OffGrid does not send messages itself):"]
     for recipient in config.get("recipients") or []:
         channels = recipient.get("channels") or []
         wake_channels = [CHANNEL_WORDS.get(ch, ch) for ch in channels if ch != "in_app"]
         lines.append(
-            f"  - {recipient.get('name')}: receives {recipient.get('min_severity')} and above. "
-            f"In-app record: yes. Wakes for: "
+            f"  - {recipient.get('name')}: plan includes {recipient.get('min_severity')} and above. "
+            f"In-app record: yes. Planned wake channels: "
             + (", ".join(wake_channels) if wake_channels else "in-app only (no wake-up channel)")
         )
     lines.append("")
@@ -412,15 +434,22 @@ def describe_routes(config: Mapping[str, Any]) -> List[str]:
     else:
         lines.append("Quiet hours: off.")
     lines.append(
-        "Critical alerts: ALWAYS delivered in-app and to every configured channel. "
-        "Quiet hours never suppress a critical alert. "
+        "Critical alerts: ALWAYS kept in the delivery plan for every configured channel. "
+        "Quiet hours never suppress a critical or safety alert. "
         if config.get("quiet_hours_never_block_critical", True)
-        else "Critical alerts: delivered in-app."
+        else "Critical alerts: kept in the in-app record."
     )
     lines.append(
-        f"Escalation if unacknowledged: critical after {escalation.get('critical', 5)} minutes, "
+        "Safety alerts (smoke, carbon monoxide, propane, flood, dust storm, fall): "
+        "quiet hours never hold them back."
+    )
+    lines.append(
+        f"Escalation plan if unacknowledged: critical after {escalation.get('critical', 5)} minutes, "
         f"warning after {escalation.get('warning', 30)} minutes. "
-        "Escalation sends the same alert again to all configured channels; it never hides it."
+        "The plan then marks the same alert for all configured channels; it never hides it."
+    )
+    lines.append(
+        "PLAN ONLY: OffGrid writes and records this delivery plan. It does not send radio or network messages by itself."
     )
     lines.append(
         "A radio alert is not a substitute for emergency services. For a critical alert, call "
@@ -432,13 +461,13 @@ def describe_routes(config: Mapping[str, Any]) -> List[str]:
 def format_plan(plan: Mapping[str, Any]) -> List[str]:
     alert = plan.get("alert") or {}
     lines = [
-        f"Alert routing plan: {alert.get('title', 'Alert')} [{str(plan.get('severity', 'warning')).upper()}]",
-        "  Deliveries:",
+        f"Alert routing plan (not sent by OffGrid): {alert.get('title', 'Alert')} [{str(plan.get('severity', 'warning')).upper()}]",
+        "  Deliveries planned:",
     ]
     for item in plan.get("deliveries") or []:
         lines.append(
             f"    - {item['recipient']} via {CHANNEL_WORDS.get(item['channel'], item['channel'])}"
-            + (" (wakes)" if item.get("woken") else " (visible record only)")
+            + (" (wake channel planned)" if item.get("woken") else " (visible record only)")
             + f": {item.get('reason', '')}"
         )
     if plan.get("suppressed"):
@@ -446,6 +475,6 @@ def format_plan(plan: Mapping[str, Any]) -> List[str]:
         for item in plan["suppressed"]:
             lines.append(f"    - {item['recipient']} via {CHANNEL_WORDS.get(item['channel'], item['channel'])}: {item.get('reason', '')}")
     if plan.get("quiet_hours_active"):
-        lines.append("  Quiet hours are active. Critical alerts are never suppressed.")
+        lines.append("  Quiet hours are active. Critical alerts are never suppressed; safety alerts are never suppressed.")
     lines.append("  " + str(plan.get("escalation_note", "")))
     return lines

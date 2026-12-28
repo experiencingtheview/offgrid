@@ -70,7 +70,7 @@ def _load(workspace: Any) -> Dict[str, Any]:
         "outage_mode": data.get("outage_mode") is True,
         "schedule": [str(item) for item in schedule][:8],
         "max_chars": int(data.get("max_chars") or 240),
-        "items": [item for item in items if isinstance(item, dict)][-MAX_ITEMS:],
+        "items": [item for item in items if isinstance(item, dict)],
         "updated_at": str(data.get("updated_at") or ""),
     }
 
@@ -177,7 +177,12 @@ def add_item(
     else:
         expiry = parse_datetime(expires_at, "expires at").strftime("%Y-%m-%dT%H:%M:%SZ")
     data = _load(workspace)
-    item_id = f"item-{len(data['items']) + 1}"
+    existing_ids = {str(existing.get("id") or "") for existing in data["items"] if isinstance(existing, Mapping)}
+    number = len(data["items"]) + 1
+    item_id = f"item-{number}"
+    while item_id in existing_ids:
+        number += 1
+        item_id = f"item-{number}"
     item = {
         "id": item_id,
         "section": section_key,
@@ -186,7 +191,7 @@ def add_item(
         "added_at": now_iso(moment),
         "expires_at": expiry,
     }
-    data["items"] = (data["items"] + [item])[-MAX_ITEMS:]
+    data["items"] = data["items"] + [item]
     _save(workspace, data)
     return {"ok": True, "item": item, "message": f"Saved {SECTIONS[section_key]} item until {expiry}."}
 

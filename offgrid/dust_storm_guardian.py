@@ -113,7 +113,7 @@ def record(
         "notes": common.clean_text(notes, 300, "notes"),
     }
     readings.append(row)
-    state["readings"] = readings[-500:]
+    state["readings"] = readings
     common.save_state(workspace, FILENAME, state)
     evaluation = _evaluate(state, config, now=current)
     return {

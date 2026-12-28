@@ -423,10 +423,11 @@ def cmd_seed_stories(args: Any) -> int:
                 _print(args, card, [card["text"]])
             return 0
         if action == "story":
-            if len(positional) < 2:
-                raise Round14Error("give SEED_ID and TITLE (or use --body): offgrid seed-stories story SEED_ID TITLE BODY")
-            title = positional[1]
-            body = " ".join(positional[2:]) if len(positional) > 2 else args.body
+            title_flag = str(getattr(args, "title", "") or "").strip()
+            title = title_flag or (positional[1] if len(positional) > 1 else "")
+            body = " ".join(positional[2:]) if len(positional) > 2 else str(getattr(args, "body", "") or "")
+            if not positional or not title:
+                raise Round14Error("give SEED_ID and TITLE (or use --title --body): offgrid seed-stories story SEED_ID TITLE BODY")
             result = seed_stories.add_story(root, positional[0], title, body, told_by=args.told_by, on=args.on or None)
             _print(args, result, [result["message"]])
             return 0

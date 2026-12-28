@@ -1,7 +1,7 @@
 # Round Fifteen: Phone Hub Follow-Ups
 
 Round fifteen adds five phone-hub tools in build order 2, 10, 9, 3, 1. They
-build on existing modules instead of repeating earlier rounds. Everything is
+build on existing modules and keep their own local state. Everything is
 local, free, and offline: no account, API key, telemetry, cloud, or phone
 password storage. OffGrid does not configure a phone hotspot, run a phone NPU,
 control a charger, switch Zigbee, or control cameras, lights, locks, or
@@ -186,8 +186,8 @@ Rules:
 
 ## Safety card
 
-Round fifteen adds `rig_watch` ("Rig cameras, lights, and alerts"), bringing
-the total to 20 cards. Sources checked on 2026-12-21:
+Round fifteen adds `rig_watch` ("Rig cameras, lights, and alerts") as part of
+the 39-card set. Sources checked on 2026-12-21:
 
 - U.S. Federal Trade Commission, "How To Secure Your Home Security Cameras":
   https://consumer.ftc.gov/articles/how-secure-your-home-security-cameras
@@ -203,8 +203,8 @@ safe steps, a stop line, and the checked sources.
 - Reuses existing modules: `health_dashboard`, `machine_first_aid`,
   `evac_drills`, `decade_archive`, `scavenger_route`, `alert_routing`,
   `safety_cards`, `phone.qr_svg`, and `voice.speak`.
-- No learning content (thread C) and no test infrastructure, FleetServer, voice
-  bridge, Termux hub, or Glimmer changes (thread B).
+- No learning content and no test infrastructure, FleetServer, voice bridge,
+  Termux hub, or Glimmer changes are added.
 - No phone hotspot setup, Wi-Fi password storage, NPU control, charger control,
   Zigbee enabling, camera/light/alarm/lock control, live price lookup, or sale
   listing is added.

@@ -60,8 +60,17 @@ def demo_environment(
     base_env: Optional[Dict[str, str]] = None,
 ) -> Dict[str, str]:
     env = dict(os.environ if base_env is None else base_env)
-    # Remove any real hardware adapter settings so the demo stays simulated.
-    for key in ("RV_HUB_ADAPTER_URL", "RV_HUB_ADAPTER_MODULE", "RV_HUB_ADAPTER_TOKEN"):
+    # Remove real hardware and real-hub auth/proxy settings so the demo stays
+    # simulated and can always reach its own loopback health check.
+    for key in (
+        "RV_HUB_ADAPTER_URL",
+        "RV_HUB_ADAPTER_MODULE",
+        "RV_HUB_ADAPTER_TOKEN",
+        "RV_HUB_TOKEN",
+        "RV_HUB_PIN",
+        "RV_HUB_PUBLIC_ORIGIN",
+        "RV_HUB_TRUST_PROXY",
+    ):
         env.pop(key, None)
     env["RV_HUB_DEMO"] = "1"
     env["RV_HUB_DATA"] = str(demo_data_dir(workspace))
@@ -102,6 +111,24 @@ def demo_instructions(workspace: Any, port: int = DEFAULT_PORT) -> Dict[str, Any
     }
 
 
+def _node_version(node: str) -> Optional[tuple]:
+    """Return the Node major/minor version, or None when it cannot be read."""
+    try:
+        result = subprocess.run(
+            [node, "--version"], capture_output=True, text=True, timeout=5, check=False
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    text = str(result.stdout or "").strip()
+    if not text.startswith("v") or result.returncode != 0:
+        return None
+    parts = text[1:].split(".")
+    try:
+        return int(parts[0]), int(parts[1])
+    except (IndexError, ValueError):
+        return None
+
+
 def _wait_for_demo(url: str, timeout: float = 20.0) -> bool:
     deadline = time.time() + timeout
     opener = local_http_opener()
@@ -137,6 +164,12 @@ def run_demo_mode(
     if not node:
         out("  Node.js 20.10 or newer is needed for the RV Hub demo and was not found.")
         out("  Install Node from your OS package manager or nodejs.org, then run again.")
+        out("  Nothing was changed. Use --tour to read the guided tour now.")
+        return 1
+    version = _node_version(node)
+    if version is None or version < (20, 10):
+        out("  Node.js 20.10 or newer is needed for the RV Hub demo.")
+        out("  Install or upgrade Node from your OS package manager or nodejs.org, then run again.")
         out("  Nothing was changed. Use --tour to read the guided tour now.")
         return 1
     data_dir = Path(info["data_dir"])

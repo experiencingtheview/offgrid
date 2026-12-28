@@ -97,7 +97,7 @@ def identify(workspace: Any, traits: Any, *, where: str = "unknown", now: Option
         "at": common.now_iso(now),
     }
     state = _state(workspace)
-    state["identifications"] = (list(state.get("identifications") or []) + [record])[-50:]
+    state["identifications"] = list(state.get("identifications") or []) + [record]
     state["last_identification"] = record
     common.save_state(workspace, FILENAME, state)
     lines = ", ".join(f"{row['name']} ({int(row['confidence'] * 100)}%)" for row in candidates)
@@ -164,7 +164,7 @@ def respond(
         "stop_line": card["stop_line"],
     }
     state = _state(workspace)
-    state["responses"] = (list(state.get("responses") or []) + [record])[-50:]
+    state["responses"] = list(state.get("responses") or []) + [record]
     state["last_response"] = record
     common.save_state(workspace, FILENAME, state)
     return {"message": f"{row['name']}: {verdict}. {plain}", "response": record, "safety": card}

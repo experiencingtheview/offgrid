@@ -1445,6 +1445,46 @@ test("a failed adapter write does not commit the command", async () => {
   }
 });
 
+test("a bare legacy real-mode command ledger still blocks a repeated action", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "rv-hub-legacy-ledger-"));
+  await writeFile(
+    join(dir, "commands.json"),
+    JSON.stringify({ "legacy-cmd-123": { status: "applied" } }),
+  );
+  let writes = 0;
+  const adapter = {
+    name: "legacy-ledger",
+    async read() {
+      return completeSnapshot();
+    },
+    async write() {
+      writes += 1;
+    },
+  };
+  const hub = await createHub({ dataDir: dir, tickMs: 10, adapter });
+  try {
+    await new Promise((resolveListen) => hub.server.listen(0, "127.0.0.1", resolveListen));
+    const base = `http://127.0.0.1:${hub.server.address().port}`;
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      await new Promise((resolveWait) => setTimeout(resolveWait, 20));
+      const health = await (await fetch(`${base}/api/health`)).json();
+      if (health.telemetry.complete) break;
+    }
+    const response = await fetch(`${base}/api/action`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: base },
+      body: JSON.stringify({ type: "toggleShore", requestId: "legacy-cmd-123" }),
+    });
+    assert.equal(response.status, 200);
+    const state = await (await fetch(`${base}/api/state`)).json();
+    assert.equal(state.power.shoreConnected, false);
+    assert.equal(writes, 0, "a repeated legacy request must not reach the adapter");
+  } finally {
+    await hub.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("a ledger failure after an adapter write is audited", async () => {
   const dir = await mkdtemp(join(tmpdir(), "rv-hub-"));
   const ledger = join(dir, "commands.json");

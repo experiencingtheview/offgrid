@@ -98,11 +98,19 @@ def _default_state() -> Dict[str, Any]:
 def _load(workspace: Any) -> Dict[str, Any]:
     path = _state_path(workspace)
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (FileNotFoundError, OSError, ValueError):
+        raw_text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
         return _default_state()
+    except OSError as exc:
+        raise MaintenanceError(f"could not read maintenance reminders: {exc}. The file was left unchanged.") from None
+    try:
+        raw = json.loads(raw_text)
+    except ValueError:
+        raise MaintenanceError(
+            "the maintenance reminders file is not valid JSON. It was left unchanged; restore it or move it aside before saving new reminders."
+        ) from None
     if not isinstance(raw, dict) or not isinstance(raw.get("tasks"), dict):
-        return _default_state()
+        raise MaintenanceError("the maintenance reminders file is not valid state. It was left unchanged.")
     state = _default_state()
     for key in TASKS:
         entry = raw["tasks"].get(key)
@@ -110,7 +118,7 @@ def _load(workspace: Any) -> Dict[str, Any]:
             state["tasks"][key] = {
                 "last_done_at": str(entry.get("last_done_at") or ""),
                 "snoozed_until": str(entry.get("snoozed_until") or ""),
-                "history": list(entry.get("history") or [])[-100:],
+                "history": list(entry.get("history") or []),
             }
     return state
 
@@ -218,7 +226,7 @@ def mark_done(
     clean_note = str(note or "").strip()[:300]
     entry["last_done_at"] = stamp
     entry["snoozed_until"] = ""
-    entry["history"] = (list(entry.get("history") or []) + [{"done_at": stamp, "note": clean_note}])[-100:]
+    entry["history"] = list(entry.get("history") or []) + [{"done_at": stamp, "note": clean_note}]
     _save(workspace, state)
     return {
         "ok": True,

@@ -118,16 +118,36 @@ def _is_url(source: str) -> bool:
     return source.startswith("http://") or source.startswith("https://")
 
 
+def _https_url(url: str) -> str:
+    text = str(url or "")
+    if not text.lower().startswith("https://"):
+        raise UpdateError("update URLs must use https://; plain http is refused")
+    return text
+
+
 def _source_label(source: str) -> str:
     return "person's release folder" if not _is_url(source) else "release source"
 
 
+class _HttpsOnlyRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not str(newurl).lower().startswith("https://"):
+            raise urllib.error.URLError("update redirect to a non-https address was refused")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _https_opener() -> urllib.request.OpenerDirector:
+    """Build an opener that refuses any redirect away from https."""
+    return urllib.request.build_opener(_HttpsOnlyRedirect)
+
+
 def _default_fetch(url: str, max_bytes: int, timeout: float) -> bytes:
     request = urllib.request.Request(
-        url, headers={"user-agent": "offgrid-update-check/1", "accept": "application/json, application/octet-stream"}
+        _https_url(url),
+        headers={"user-agent": "offgrid-update-check/1", "accept": "application/json, application/octet-stream"},
     )
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with _https_opener().open(request, timeout=timeout) as response:
             data = response.read(max_bytes + 1)
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         raise ConnectionError(str(exc) or exc.__class__.__name__) from None
@@ -145,7 +165,7 @@ def _read_meta(
     name_m = MANIFEST_NAME
     name_s = SIGNATURE_NAME
     if _is_url(source):
-        base = source.rstrip("/") + "/"
+        base = _https_url(source).rstrip("/") + "/"
         fetch = fetcher or _default_fetch
         manifest_data = fetch(base + name_m, MAX_META_BYTES, timeout)
         signature_data = fetch(base + name_s, MAX_SIG_BYTES, timeout)
@@ -347,12 +367,15 @@ def download_update(
     public_keys: Optional[Mapping[str, Any]] = None,
     fetcher: Optional[Callable[[str, int, float], bytes]] = None,
     timeout: float = HTTP_TIMEOUT,
-    downloader: Callable[..., Path] = downloads.download,
+    downloader: Optional[Callable[..., Path]] = None,
 ) -> Dict[str, Any]:
     """Download and verify a pending update only when the user asks."""
     source_text = str(source or "").strip()
     if not source_text:
         raise UpdateError("an update source is required (a release folder or https URL)")
+    if _is_url(source_text):
+        source_text = _https_url(source_text)
+    target_downloader = downloads.download if downloader is None else downloader
     keys = _keys(public_keys)
     manifest_data, signature_data = _read_meta(source_text, fetcher=fetcher, timeout=timeout)
     manifest = _verify_manifest_signature(manifest_data, signature_data, keys)
@@ -392,14 +415,15 @@ def download_update(
     if not reusable:
         if _is_url(source_text):
             url = source_text.rstrip("/") + "/" + name
+            download_kwargs: Dict[str, Any] = {
+                "expected_sha256": expected_hash,
+                "timeout": 120,
+                "user_agent": "offgrid-update-download/1",
+            }
+            if target_downloader is downloads.download:
+                download_kwargs["opener"] = _https_opener()
             try:
-                downloader(
-                    url,
-                    zip_path,
-                    expected_sha256=expected_hash,
-                    timeout=120,
-                    user_agent="offgrid-update-download/1",
-                )
+                target_downloader(url, zip_path, **download_kwargs)
             except (downloads.DownloadError, OSError, ValueError) as exc:
                 raise UpdateError(f"download failed: {exc}") from None
         else:

@@ -126,8 +126,8 @@ def plan_harvest(
                 "gross": volume_out(gross_l),
                 "first_flush_discarded": volume_out(flush_l),
                 "harvest_estimate": volume_out(harvest_l),
-                "use_estimate": round(use, 1),
-                "harvest_minus_use": round(volume_out(harvest_l) - use, 1),
+                "use_estimate": round(use_month, 1),
+                "harvest_minus_use": round(volume_out(harvest_l) - use_month, 1),
                 "largest_overflow_risk": round(overflow_risk, 1) if tank_limit is not None else None,
             }
         )

@@ -254,7 +254,7 @@ function historyFile(dataDir) {
   return resolve(dataDir, "history.json");
 }
 
-async function loadCommandLedger(dataDir) {
+async function loadCommandLedger(dataDir, { simulated = null } = {}) {
   const ledger = new Map();
   let raw;
   try {
@@ -266,7 +266,19 @@ async function loadCommandLedger(dataDir) {
     return ledger;
   }
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return ledger;
-  for (const [id, record] of Object.entries(raw)) {
+  let entries = raw;
+  const wrapped =
+    raw.entries && typeof raw.entries === "object" && !Array.isArray(raw.entries);
+  if (wrapped) {
+    // Simulated and real command ledgers never share entries. A legacy bare
+    // ledger has no marker and stays real-only.
+    if (simulated === true && raw.simulated !== true) return ledger;
+    if (simulated === false && raw.simulated === true) return ledger;
+    entries = raw.entries;
+  } else if (simulated === true) {
+    return ledger;
+  }
+  for (const [id, record] of Object.entries(entries)) {
     if (
       !REQUEST_ID_RE.test(id) ||
       !record ||
@@ -281,11 +293,15 @@ async function loadCommandLedger(dataDir) {
   return ledger;
 }
 
-async function saveCommandLedger(dataDir, ledger) {
+async function saveCommandLedger(dataDir, ledger, { simulated = false } = {}) {
   await mkdir(dataDir, { recursive: true });
   const file = commandLedgerFile(dataDir);
   const temporary = `${file}.${process.pid}.tmp`;
-  await writeFile(temporary, `${JSON.stringify(Object.fromEntries(ledger), null, 2)}\n`, {
+  const payload = {
+    simulated: simulated === true,
+    entries: Object.fromEntries(ledger),
+  };
+  await writeFile(temporary, `${JSON.stringify(payload, null, 2)}\n`, {
     encoding: "utf8",
     mode: 0o600,
   });
@@ -333,6 +349,46 @@ async function saveState(dataDir, state) {
     mode: 0o600,
   });
   await rename(temporary, file);
+}
+
+async function assertDemoFolderSafe(dataDir) {
+  // Demo mode must never load over real state or history and then save fake
+  // values into the same files. Refuse a folder unless every existing marker
+  // explicitly says it is simulated data.
+  const checks = [
+    ["state", stateFile(dataDir), false],
+    ["history", historyFile(dataDir), false],
+    ["commands", commandLedgerFile(dataDir), true],
+  ];
+  for (const [label, file, requireEntries] of checks) {
+    let raw;
+    try {
+      raw = await readFile(file, "utf8");
+    } catch (error) {
+      if (error && error.code === "ENOENT") continue;
+      throw new Error(`demo mode could not check ${label} file safety: ${error.message}`);
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      throw new Error(
+        `demo mode refuses this folder: ${label}.json is unreadable and may hold real data. Use a separate demo data folder.`,
+      );
+    }
+    const safe =
+      parsed &&
+      typeof parsed === "object" &&
+      !Array.isArray(parsed) &&
+      parsed.simulated === true &&
+      (!requireEntries ||
+        (parsed.entries && typeof parsed.entries === "object" && !Array.isArray(parsed.entries)));
+    if (!safe) {
+      throw new Error(
+        `demo mode refuses this folder because ${label}.json may hold real data (simulated is not true). Use a separate demo data folder.`,
+      );
+    }
+  }
 }
 
 async function loadHistory(dataDir, { simulated = null } = {}) {
@@ -471,6 +527,7 @@ export async function createHub({
   };
   const simulated = adapter.simulated === true;
   const demoMode = Boolean(demo) && simulated;
+  if (demoMode) await assertDemoFolderSafe(dataDir);
   let state = await loadState(dataDir, { simulated });
   state.simulated = simulated;
   let historySamples = await loadHistory(dataDir, { simulated });
@@ -486,7 +543,7 @@ export async function createHub({
   let adapterLastReadAt = null;
   let adapterError = simulated ? null : "waiting for first telemetry";
   let adapterGroups = [];
-  const seenRequests = await loadCommandLedger(dataDir);
+  const seenRequests = await loadCommandLedger(dataDir, { simulated });
 
   const persistHistory = async () => {
     if (!historyDirty) return true;
@@ -531,7 +588,7 @@ export async function createHub({
       if (oldest) seenRequests.delete(oldest);
     }
     try {
-      await saveCommandLedger(dataDir, seenRequests);
+      await saveCommandLedger(dataDir, seenRequests, { simulated });
     } catch (error) {
       // The command is not sent until the pending entry is durable. Drop the
       // in-memory entry so a same-ID retry can run instead of returning a

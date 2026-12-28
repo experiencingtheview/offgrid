@@ -17,9 +17,10 @@ offgrid meshtastic send --from-hub --gateway http://127.0.0.1:8788/send
 - Put the channel key in a private file (16 or 32 bytes, hex or base64). The
   channel is saved under `.offgrid/meshtastic/channel.json` with private
   permissions. The key is never printed; only a short fingerprint is shown.
-- Public LongFast is a **bonus only** and requires both `--public-longfast` and
-  the explicit choice. Test output warns that public messages can be read by
-  anyone in range.
+- Public LongFast is a **bonus only** and requires `--public-longfast` and no
+  key file. The saved status reports it as PUBLIC and prints a warning that
+  nearby Meshtastic users can read the alerts. A private channel still needs
+  `--key-file`.
 - A private channel is still a radio signal. It is not a guarantee of secrecy
   against someone who has the key or a receiver and patience.
 

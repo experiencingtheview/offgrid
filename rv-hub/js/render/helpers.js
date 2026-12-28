@@ -3,7 +3,7 @@ import { $ } from "../dom.js";
 
 export function setText(id, value) {
   const element = $(id);
-  if (element) element.textContent = value;
+  if (element && element.textContent !== value) element.textContent = value;
 }
 
 export function setPressed(id, pressed) {
@@ -34,7 +34,7 @@ export function setBlocked(button, reason, { idle = "", blocked = "" } = {}) {
 export function setPill(id, text, tone = "") {
   const element = $(id);
   if (!element) return;
-  element.textContent = text;
+  if (element.textContent !== text) element.textContent = text;
   element.classList.remove("is-good", "is-warn", "is-danger");
   if (tone) element.classList.add(`is-${tone}`);
 }

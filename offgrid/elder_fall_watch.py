@@ -170,7 +170,7 @@ def check_in(workspace: Any, *, at: Any = None, note: str = "", now: Optional[da
         "note": common.clean_text(note, 300, "note"),
     }
     checkins.append(row)
-    state["checkins"] = checkins[-500:]
+    state["checkins"] = checkins
     common.save_state(workspace, FILENAME, state)
     evaluation = _evaluate(state, config, now=current)
     return {

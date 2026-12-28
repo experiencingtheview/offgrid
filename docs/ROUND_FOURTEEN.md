@@ -6,14 +6,11 @@ free of accounts, API keys, telemetry, and cloud calls. Every command accepts
 private permissions. No tool sends data, publishes, deletes user files, or
 adds prices or checkout.
 
-Round twelve code was not present in this workspace, so these are new modules
-and commands without changes to earlier round modules. The shared contact
-points are `offgrid/cli.py`, `offgrid/safety_cards.py`, `README.md`,
-`CHANGELOG.md`, `pyproject.toml`, and this file. Rebase and keep both sides if
-another thread also edits them.
+Round fourteen modules reuse existing alert routing, evacuation, safety-card,
+and voice helpers while keeping their own state under `.offgrid/round14/`.
 
-Seven new safety cards were added to `offgrid/safety_cards.py` (19 cards
-total). Each has the hazard why, signs to recognize, safe steps, a **STOP AND
+Seven new safety cards were added to `offgrid/safety_cards.py`, bringing the
+full set to 39 cards. Each has the hazard why, signs to recognize, safe steps, a **STOP AND
 GET HELP** line, and official sources checked on 2026-12-21. OffGrid does not
 fetch those pages at runtime. Check the current edition and local rules.
 
@@ -292,12 +289,12 @@ offgrid decade-archive status
 
 ## Shared behavior and limits
 
-- No round twelve modules were present in this workspace. Nothing here
-  duplicates round six's salvage route planner, doctor bag, neighborhood
-  watch, blackout radio, or water harvest optimizer: this round adds vehicle
-  dwelling safety, evacuation drills, solar food safety, blurred mesh coverage,
-  seed stories, workshop projects, radio legal checks, water rules learning,
-  machine temp-repair labels, and archive checksums.
+- Nothing here duplicates the round six salvage route planner, doctor bag,
+  neighborhood watch, blackout radio, or water harvest optimizer: this round
+  adds vehicle dwelling safety, evacuation drills, solar food safety, blurred
+  mesh coverage, seed stories, workshop projects, radio legal checks, water
+  rules learning, machine temp-repair labels, and archive checksums. Related
+  tools with overlapping topics keep separate state; see the README list.
 - All ten tools keep state local under `.offgrid/round14/` with private file
   permissions on POSIX. Local state is not encrypted by these modules; use
   OffGrid command backup for an encrypted backup if needed.

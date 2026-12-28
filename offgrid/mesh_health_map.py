@@ -41,7 +41,9 @@ def enable(workspace: Any, *, consent: bool = False, grid_degrees: Any = 1.0) ->
         raise HealthMapError("explicit consent is required to enable the mesh health map. Use --consent after you understand it shares only blurred cell counts.")
     grid = _grid(grid_degrees)
     state = _state(workspace)
-    changed = state.get("enabled") and float(state.get("grid_degrees", 1.0)) != grid
+    old_grid = float(state.get("grid_degrees", 1.0))
+    changed = old_grid != grid
+    had_cells = bool(state.get("cells"))
     state["enabled"] = True
     state["consent"] = True
     state["grid_degrees"] = grid
@@ -49,7 +51,7 @@ def enable(workspace: Any, *, consent: bool = False, grid_degrees: Any = 1.0) ->
         state["cells"] = {}
     common.save_state(workspace, FILENAME, state)
     message = f"Mesh health map enabled at {grid} degree grid cells. Only blurred cell counts are shared."
-    if changed:
+    if changed and had_cells:
         message += " Grid size changed, so old cells were cleared."
     return {"message": message, "enabled": True, "grid_degrees": grid, "blurred": True}
 
@@ -62,11 +64,17 @@ def disable(workspace: Any) -> Dict[str, Any]:
     return {"message": "Mesh health map sharing is off. Local blurred counts stay on this computer.", "enabled": False}
 
 
+def _grid_counts(grid: float) -> tuple[int, int]:
+    """Return count of latitude and longitude cells covering the whole globe."""
+    return max(1, int(math.ceil(180.0 / grid - 1e-9))), max(1, int(math.ceil(360.0 / grid - 1e-9)))
+
+
 def cell_for(lat: Any, lon: Any, grid: float) -> str:
     latitude = common.as_number(lat, "latitude", low=-90.0, high=90.0)
     longitude = common.as_number(lon, "longitude", low=-180.0, high=180.0)
-    a = math.floor((latitude + 90.0) / grid)
-    b = math.floor((longitude + 180.0) / grid)
+    lat_cells, lon_cells = _grid_counts(grid)
+    a = min(lat_cells - 1, max(0, math.floor((latitude + 90.0) / grid)))
+    b = min(lon_cells - 1, max(0, math.floor((longitude + 180.0) / grid)))
     return f"{a},{b}"
 
 
@@ -75,9 +83,8 @@ def cell_center(cell: str, grid: float) -> tuple[float, float]:
     if not match:
         raise HealthMapError("cell id is not a blurred grid cell")
     a, b = int(match.group(1)), int(match.group(2))
-    max_a = int(round(180.0 / grid)) - 1
-    max_b = int(round(360.0 / grid)) - 1
-    if a < 0 or a > max_a or b < 0 or b > max_b:
+    lat_cells, lon_cells = _grid_counts(grid)
+    if a < 0 or a >= lat_cells or b < 0 or b >= lon_cells:
         raise HealthMapError("cell id is outside the allowed grid")
     lat = min(90.0, -90.0 + (a + 0.5) * grid)
     lon = min(180.0, -180.0 + (b + 0.5) * grid)
@@ -229,7 +236,6 @@ def receive_bulletin(workspace: Any, payload: Any) -> Dict[str, Any]:
         clean_cells.append({"cell": cell, "center_lat": lat, "center_lon": lon, "nodes": nodes, **counts})
     received = state.setdefault("received", [])
     received.append({"received_at": common.now_iso(), "grid_degrees": grid, "cells": clean_cells})
-    state["received"] = received[-20:]
     common.save_state(workspace, FILENAME, state)
     return {
         "message": f"Received blurred map with {len(clean_cells)} cell(s). Counts saved locally as unconfirmed reports.",

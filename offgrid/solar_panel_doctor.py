@@ -124,7 +124,7 @@ def check(
     }
     state = _state(workspace)
     state["next_id"] = int(state.get("next_id", 1)) + 1
-    state["history"] = (list(state.get("history") or []) + [record])[-50:]
+    state["history"] = list(state.get("history") or []) + [record]
     state["last"] = record
     common.save_state(workspace, FILENAME, state)
     card = _card()

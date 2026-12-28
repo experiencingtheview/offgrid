@@ -108,7 +108,6 @@ def build_bag(workspace: Any, target_dir: Any, *, label: Any = "") -> Dict[str, 
         "version": "1.0",
         "created_at": created_at,
         "label": clean_label,
-        "state_dir": str((Path(workspace).expanduser() / ".offgrid" / "round6").resolve()) if workspace else "",
         "files": files,
         "read_only_helper": True,
         "ships_operating_system": False,
@@ -144,14 +143,25 @@ def verify_bag(bag_dir: Any) -> Dict[str, Any]:
     if not isinstance(manifest, dict) or manifest.get("schema") != SCHEMA:
         raise DoctorBagError("This manifest is not an OffGrid Doctor's Bag manifest.")
     listed = manifest.get("files") if isinstance(manifest.get("files"), dict) else {}
-    missing, mismatched = [], []
+    missing, mismatched, unsafe = [], [], []
+    resolved_root = root.resolve()
     for name, expected in sorted(listed.items()):
-        path = root / name
-        if not path.is_file() or path.is_symlink():
-            missing.append(name)
+        raw_name = str(name)
+        path = root / raw_name
+        try:
+            resolved = path.resolve()
+            resolved.relative_to(resolved_root)
+        except (OSError, ValueError):
+            unsafe.append(raw_name)
+            continue
+        if not isinstance(expected, dict):
+            unsafe.append(raw_name)
+            continue
+        if path.is_symlink() or not path.is_file():
+            missing.append(raw_name)
             continue
         if path.stat().st_size != expected.get("size") or _sha256(path) != expected.get("sha256"):
-            mismatched.append(name)
+            mismatched.append(raw_name)
     extra = sorted(
         str(path.relative_to(root))
         for path in root.rglob("*")
@@ -160,7 +170,7 @@ def verify_bag(bag_dir: Any) -> Dict[str, Any]:
     baseline = {"manifest.json", "checksums.sha256"}
     listed_names = set(listed) | baseline
     extra = [name for name in extra if name not in listed_names]
-    ok = not missing and not mismatched
+    ok = not missing and not mismatched and not unsafe
     return {
         "ok": ok,
         "bag_dir": str(root),
@@ -168,6 +178,7 @@ def verify_bag(bag_dir: Any) -> Dict[str, Any]:
         "listed_files": len(listed),
         "missing": missing,
         "mismatched": mismatched,
+        "unsafe": unsafe,
         "unlisted": extra,
         "ships_operating_system": False,
         "note": (
@@ -186,6 +197,8 @@ def format_verify(report: Dict[str, Any]) -> List[str]:
         lines.append("  Missing: " + ", ".join(report["missing"]))
     if report["mismatched"]:
         lines.append("  Changed: " + ", ".join(report["mismatched"]))
+    if report.get("unsafe"):
+        lines.append("  Unsafe paths refused: " + ", ".join(report["unsafe"]))
     if report["unlisted"]:
         lines.append("  Unlisted files: " + ", ".join(report["unlisted"]))
     lines.append("  " + report["note"])

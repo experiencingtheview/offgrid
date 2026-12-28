@@ -559,3 +559,19 @@ summary:focus-visible {
   .actions .button { width: 100%; }
   .status { padding: 0.95rem; }
 }
+
+.protection-status {
+  margin: 0.55rem 0 0;
+  padding: 0.55rem 0.7rem;
+  border-radius: 0.45rem;
+  background: #eef2f6;
+  color: #26323f;
+  font-size: 0.92rem;
+  line-height: 1.45;
+}
+.protection-status:empty { display: none; }
+.protection-status.is-protected {
+  background: #e5f4ea;
+  color: #164a2a;
+  border-left: 4px solid #2f8f4e;
+}

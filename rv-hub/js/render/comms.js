@@ -60,7 +60,13 @@ export function renderComms(state, derived) {
     setText("checkin-status", "No check-ins yet");
   }
   const outbox = $("outbox-list");
+  const outboxSignature = JSON.stringify(
+    state.comms.outbox.map((item) => [item.id, item.to || "", item.channel || "", item.text || ""]),
+  );
+  const outboxHasChildren = (outbox.childNodes?.length ?? outbox.children?.length ?? 0) > 0;
+  if (outboxHasChildren && outbox.dataset?.outboxSignature === outboxSignature) return;
   outbox.replaceChildren();
+  if (outbox.dataset) outbox.dataset.outboxSignature = outboxSignature;
   if (!state.comms.outbox.length) {
     outbox.append(makeElement("p", "outbox-empty", "No local drafts."));
   } else {

@@ -61,7 +61,8 @@ OffGrid - a free, offline, multi-agent coding team on your own machine.
   offgrid alerts summary|add-recipient|route|ack     household alert routing, quiet hours, escalation
   offgrid export [OUTPUT] [--verify DIR]             one-click export of your data in CSV, JSON, and Markdown
   offgrid accessibility                               static accessibility audit and keyboard-only checklist
-  offgrid hub-sync info|serve|join|peers|status       two-hub local-network sync with short-code pairing and TLS
+  offgrid hub-sync info|serve|join|requests|approve|deny|peers|unpair|revoke|rotate-code|status
+                                                     two-hub local-network sync with random code and local approval
   offgrid maintenance status|done|snooze|history      local seasonal checklists with gentle reminders
   offgrid kit-graduation start|status|complete|graduate  first-week kit checks and graduation record
   offgrid scavenger-route add|plan|map|passport       legal salvage sources, seasonal finds, fuel plan, offline map sketch
@@ -120,6 +121,16 @@ OffGrid - a free, offline, multi-agent coding team on your own machine.
   offgrid tow-plan check ...                      payload, GCWR, and tongue-weight check from ratings you enter
   offgrid wood-heat setup|sweep|wood|status|checklist  wood stove, chimney, dry wood, and alarm safety planner
   offgrid pantry-rotation household|add|use|status  deep pantry food and water rotation, no prices or uploads
+  offgrid salvage-passport add|check|list|show|card  local safety record for salvaged items, not a certification
+  offgrid second-life-battery grade|history|show  conservative second-life battery grades from your tests
+  offgrid rig-clearance rig|add|check|list       low-clearance check from your own route records
+  offgrid caregiver-checkin start|contact|log|status|show|revoke|card  consent-based local check-in plan and log
+  offgrid solar-shed add|list|plan               plan-only solar load priorities and shed order
+  offgrid water-quality-log record|history|status  local water readings and review flags, never a safety verdict
+  offgrid pantry-brain household|add|use|status  use-first rotation plan in a separate local pantry store
+  offgrid fire-ready setup|status|checklist      local home fire-readiness self-check record
+  offgrid quiet-guardian start|log|status|script|revoke  consent-based quiet-hours noise notes and calm scripts
+  offgrid barter-board start|add|list|match|close|status|revoke  consent-based local barter listings, no payments
   offgrid models [list|names|add|remove|rename]      list or name local models
   offgrid agents                                    show the team roster
   offgrid devices [list|read|set|diagnose]            sensors, gauges, lights and relays
@@ -2418,8 +2429,11 @@ def build_parser() -> argparse.ArgumentParser:
     hub_sync = subparsers.add_parser(
         "hub-sync", help="multi-hub household sync on the local network with short-code pairing and TLS"
     )
-    hub_sync.add_argument("action", choices=["info", "serve", "join", "peers", "status"])
-    hub_sync.add_argument("args", nargs="*", help="join: URL CODE; other actions need no arguments")
+    hub_sync.add_argument(
+        "action",
+        choices=["info", "serve", "join", "requests", "approve", "deny", "peers", "unpair", "revoke", "rotate-code", "status"],
+    )
+    hub_sync.add_argument("args", nargs="*", help="join: URL CODE; approve/deny: REQUEST_ID; unpair/revoke: PEER_ID")
     hub_sync.add_argument("--address", default="127.0.0.1", help="local LAN IP address for pairing code/URL")
     hub_sync.add_argument("--bind", default="127.0.0.1", help="address to listen on for serve")
     hub_sync.add_argument("--port", type=int, default=8792, help="local port (default 8792)")
@@ -2446,6 +2460,7 @@ def build_parser() -> argparse.ArgumentParser:
     from . import round14_cli
     from . import round15_cli
     from . import round16_cli
+    from . import round4_cli
     from . import wow_cli
 
     round6_cli.add_parsers(subparsers, add_common)
@@ -2454,6 +2469,7 @@ def build_parser() -> argparse.ArgumentParser:
     round14_cli.add_parsers(subparsers, add_common)
     round15_cli.add_parsers(subparsers, add_common)
     round16_cli.add_parsers(subparsers, add_common)
+    round4_cli.add_parsers(subparsers, add_common)
     wow_cli.add_parsers(subparsers, add_common)
     # Round-two field follow-ups (items 1-9).  Each module owns its arguments
     # and output so the features stay in separate files.
@@ -9694,6 +9710,15 @@ def cmd_data_safety(args: Any) -> int:
     target = str(getattr(args, "path", "") or "").strip()
     try:
         if action in ("backup", "drill"):
+            if not target:
+                if action == "backup":
+                    print("Give a backup file: offgrid data-safety backup BACKUP --passphrase-file FILE")
+                else:
+                    print("Give a backup file: offgrid data-safety drill BACKUP --passphrase-file FILE")
+                return 2
+            if action == "backup" and bool(getattr(args, "keep", False)):
+                print("--keep is only for data-safety drill, not backup.")
+                return 2
             passphrase = _read_command_backup_passphrase(
                 args, confirm=(action == "backup")
             )
@@ -9702,9 +9727,6 @@ def cmd_data_safety(args: Any) -> int:
                     workspace.root, target, passphrase, overwrite=bool(args.overwrite)
                 )
             else:
-                if not target:
-                    print("Give a backup file: offgrid data-safety drill BACKUP --passphrase-file FILE")
-                    return 2
                 verdict = data_safety.run_drill(
                     target, passphrase, keep=bool(args.keep)
                 )
@@ -9771,27 +9793,44 @@ def cmd_meshtastic(args: Any) -> int:
                     print(line)
             return 0
         if action == "setup-channel":
+            channel_name = str(args.channel_name or "").strip()
+            is_public = channel_name.lower() == mesh.PUBLIC_CHANNEL.lower()
             key_file = str(getattr(args, "key_file", "") or "").strip()
-            if not key_file:
-                print("Give a private key file: offgrid meshtastic setup-channel --channel-name NAME --key-file PATH")
-                return 2
-            key_path = Path(key_file).expanduser()
-            if key_path.is_symlink() or not key_path.is_file():
-                print("The key file must be a regular private file, not a folder or shortcut.")
-                return 2
-            key_text = key_path.read_text(encoding="utf-8").strip()
+            key_text = ""
+            if not is_public:
+                if not key_file:
+                    print("Give a private key file: offgrid meshtastic setup-channel --channel-name NAME --key-file PATH")
+                    return 2
+                key_path = Path(key_file).expanduser()
+                if key_path.is_symlink() or not key_path.is_file():
+                    print("The key file must be a regular private file, not a folder or shortcut.")
+                    return 2
+                try:
+                    key_text = key_path.read_text(encoding="utf-8").strip()
+                except OSError as exc:
+                    print(f"Meshtastic alert bridge: could not read the key file: {exc}")
+                    return 1
+            elif not bool(getattr(args, "public_longfast", False)):
+                # Let validate_channel produce its explicit refusal message.
+                key_text = ""
             data = mesh.save_channel(
                 workspace.root,
-                args.channel_name,
+                channel_name,
                 key_text,
-                allow_public=bool(args.public_longfast),
+                allow_public=bool(getattr(args, "public_longfast", False)),
             )
             if args.json:
                 print(json.dumps(data, indent=2))
             else:
-                print(f"Alert channel saved (private, local): {data['name']}")
-                print(f"  Public LongFast allowed: {'yes (bonus only)' if data.get('public_longfast') else 'no'}")
-                print("  The channel key is not shown. Keep the key file private.")
+                public = bool(data.get("public"))
+                print(f"Alert channel saved ({'PUBLIC' if public else 'private, local'}): {data['name']}")
+                print(f"  Public LongFast allowed: {'yes (bonus only)' if public else 'no'}")
+                if data.get("warning"):
+                    print(f"  WARNING: {data['warning']}")
+                if not public:
+                    print("  The channel key is not shown. Keep the key file private.")
+                else:
+                    print("  This is a public channel. Anyone nearby with Meshtastic can read these alerts.")
             return 0
         hub_state = None
         hub_token = ""
@@ -10199,10 +10238,10 @@ def cmd_sensor_wiring(args: Any) -> int:
             return 0
         hub_url = str(getattr(args, "hub_url", "") or "").strip()
         if not hub_url:
-            print("Give --hub-url http://127.0.0.1:8787 to check a real reading. Here is the wiring guide first:")
+            print("No reading was checked. Give --hub-url http://127.0.0.1:8787 to check a real reading. Here is the wiring guide:")
             for line in sensor_wiring.format_guide(sensor_wiring.get_guide(args.sensor)):
                 print(line)
-            return 0
+            return 2
         token_env = str(getattr(args, "hub_token_env", "") or "").strip()
         token = os.environ.get(token_env, "") if token_env else ""
         state = meshtastic.read_hub_state(hub_url, token=token)
@@ -10292,16 +10331,23 @@ def cmd_alerts(args: Any) -> int:
             config = alert_routing.add_recipient(
                 workspace.root, args.args[0], channels, min_severity=args.min_severity
             )
-            print("Recipient saved locally.")
-            for line in alert_routing.describe_routes(config):
-                print(line)
+            if args.json:
+                print(json.dumps({"config": config, "summary": alert_routing.describe_routes(config)}, indent=2))
+            else:
+                print("Recipient saved locally.")
+                for line in alert_routing.describe_routes(config):
+                    print(line)
             return 0
         if action == "quiet-hours":
             config = alert_routing.configure_quiet_hours(
                 workspace.root, start=args.start, end=args.end, enabled=True
             )
-            print(f"Quiet hours set: {config['quiet_hours']['start']} to {config['quiet_hours']['end']}.")
-            print("Critical alerts are never suppressed by quiet hours.")
+            if args.json:
+                print(json.dumps({"config": config, "summary": alert_routing.describe_routes(config)}, indent=2))
+            else:
+                print(f"Quiet hours set: {config['quiet_hours']['start']} to {config['quiet_hours']['end']}.")
+                print("Critical alerts are never suppressed by quiet hours. Safety alerts are never held back either.")
+                print("OffGrid records and prints this plan locally; it does not send messages itself.")
             return 0
         if action in ("route", "record"):
             key = str(args.alert_key or (args.args[0] if args.args else "")).strip()
@@ -10414,7 +10460,40 @@ def cmd_hub_sync(args: Any) -> int:
                 print(f"  This hub: {info['name']} ({info['hub_id']})")
                 print(f"  On the other hub run: offgrid hub-sync join {info['url']} {info['code']}")
                 print("  " + info["note"])
+                print("  Then approve on this hub: offgrid hub-sync requests ; offgrid hub-sync approve REQUEST_ID")
                 print("  Shared: alerts and a small status snapshot only. Not shared: notes, chats, settings, files, camera, keys.")
+            return 0
+        if action == "requests":
+            rows = hub_sync.list_pairing_requests(workspace.root)
+            if args.json:
+                print(json.dumps(rows, indent=2))
+            elif not rows:
+                print("No pairing requests are waiting for approval.")
+            else:
+                for row in rows:
+                    print(
+                        f"Request {row['request_id']}: {row['name']} ({row['hub_id']}) from {row['peer_host']} "
+                        f"at {row['requested_at']}"
+                    )
+                print("Approve with: offgrid hub-sync approve REQUEST_ID ; deny with: offgrid hub-sync deny REQUEST_ID")
+            return 0
+        if action in ("approve", "deny"):
+            if not args.args:
+                print(f"Usage: offgrid hub-sync {action} REQUEST_ID")
+                return 2
+            result = hub_sync.approve_pairing(workspace.root, args.args[0], approve=(action == "approve"))
+            if args.json:
+                print(json.dumps(result, indent=2))
+            else:
+                print(result["message"])
+            return 0
+        if action == "rotate-code":
+            result = hub_sync.rotate_pairing_code(workspace.root)
+            if args.json:
+                print(json.dumps(result, indent=2))
+            else:
+                print(f"New pairing code: {result['code']}")
+                print(result["message"])
             return 0
         if action == "serve":
             ident = hub_sync.identity(workspace.root)
@@ -10432,6 +10511,7 @@ def cmd_hub_sync(args: Any) -> int:
             info = hub_sync.pairing_info(workspace.root, address=args.address, port=handle["port"])
             print(f"Hub sync listening on {handle['url']} (local network only, TLS)")
             print(f"Pairing code shown on this screen: {info['code']}")
+            print("Pairing needs local approval: offgrid hub-sync requests then offgrid hub-sync approve REQUEST_ID")
             print("Shared: alerts and a small status snapshot only. Press Ctrl+C to stop.")
             try:
                 import time
@@ -10448,13 +10528,33 @@ def cmd_hub_sync(args: Any) -> int:
             if len(args.args) < 2:
                 print("Usage: offgrid hub-sync join https://PEER_IP:8792 CODE")
                 return 2
-            peer = hub_sync.join_hub(workspace.root, args.args[0], args.args[1], name=args.name)
+            def _pending(info_row: Dict[str, Any]) -> None:
+                if not args.json:
+                    print(f"Pairing request {info_row['request_id']} sent. On the serving hub run: offgrid hub-sync approve {info_row['request_id']}")
+                    print("Waiting for local approval on the serving hub...")
+
+            peer = hub_sync.join_hub(workspace.root, args.args[0], args.args[1], name=args.name, on_pending=_pending)
             if args.json:
                 print(json.dumps(peer, indent=2))
             else:
-                print(f"Paired with {peer['name']} at {peer['url']} using the short code shown on its screen.")
+                print(f"Paired with {peer['name']} at {peer['url']} using the random code shown on its screen and local approval.")
                 print("  Traffic uses TLS and pins the peer certificate fingerprint.")
                 print("  Shared: alerts and a small status snapshot only. Not shared: notes, chats, settings, files, camera, keys.")
+            return 0
+        if action in ("unpair", "revoke"):
+            if not args.args:
+                print(f"Usage: offgrid hub-sync {action} PEER_ID_OR_NAME")
+                return 2
+            if action == "unpair":
+                result = hub_sync.unpair_hub(workspace.root, args.args[0])
+            else:
+                result = hub_sync.revoke_peer(workspace.root, args.args[0])
+            if args.json:
+                print(json.dumps(result, indent=2))
+            else:
+                print(result["message"])
+                if result.get("warning"):
+                    print("  " + result["warning"])
             return 0
         if action == "peers":
             peers = hub_sync.list_peers(workspace.root)
@@ -10464,7 +10564,7 @@ def cmd_hub_sync(args: Any) -> int:
                 print("No paired hubs yet. On this hub run: offgrid hub-sync info")
             else:
                 for peer in peers:
-                    print(f"{peer['name']} at {peer['url']} (paired {peer['paired_at']}, certificate pinned: {bool(peer['cert_sha256'])})")
+                    print(f"{peer['peer_id']}  {peer['name']} at {peer['url']} (paired {peer['paired_at']}, certificate pinned: {bool(peer['cert_sha256'])})")
             return 0
         if action == "status":
             token_env = str(getattr(args, "hub_token_env", "") or "").strip()
@@ -10989,6 +11089,7 @@ from . import round12_cli as _round12_cli
 from . import round14_cli as _round14_cli
 from . import round15_cli as _round15_cli
 from . import round16_cli as _round16_cli
+from . import round4_cli as _round4_cli
 from . import wow_cli as _wow_cli
 
 COMMANDS.update(_round6_cli.HANDLERS)
@@ -10997,6 +11098,7 @@ COMMANDS.update(_round12_cli.HANDLERS)
 COMMANDS.update(_round14_cli.HANDLERS)
 COMMANDS.update(_round15_cli.HANDLERS)
 COMMANDS.update(_round16_cli.HANDLERS)
+COMMANDS.update(_round4_cli.HANDLERS)
 COMMANDS.update(_wow_cli.HANDLERS)
 
 

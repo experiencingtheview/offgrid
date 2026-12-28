@@ -274,12 +274,10 @@ offgrid legacy revoke
 
 ## Limits and conflicts to know
 
-- Round four or five modules were not present in this workspace, so these
-  tools were added as new modules and commands without changing earlier
-  round-three code. `offgrid/cli.py`, `README.md`, `CHANGELOG.md`,
-  `pyproject.toml`, and `docs/ROUND_SIX.md` are shared contact points that
-  another parallel thread may also edit; rebase and keep both sides if they
-  conflict.
+- These tools reuse existing safety cards and modules where noted and keep
+  their own local state. Related commands such as `blackout-radio` and
+  `fuel-prophet` have overlapping topics with older field tools but use
+  separate stores; see the README list of related tools with separate state.
 - No network feature was added. The tools build text, files, and reports
   locally; sharing over mesh or USB copies is done by the user.
 - The Doctor's Bag is not bootable media. Boot a scavenged laptop from a

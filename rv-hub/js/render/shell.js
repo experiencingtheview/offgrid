@@ -27,12 +27,32 @@ function renderAlerts(derived, simulated = false) {
   const list = $("alert-list");
   const count = $("alert-count");
   const alerts = derived.alerts;
+  const signature = JSON.stringify([
+    simulated,
+    alerts.map((alert) => [
+      alert.key || "",
+      alert.severity || "",
+      alert.title || "",
+      alert.detail || "",
+      alert.explanation || null,
+    ]),
+  ]);
+  const hasChildren = (list.childNodes?.length ?? list.children?.length ?? 0) > 0;
+  if (hasChildren && list.dataset?.renderSignature === signature) {
+    return;
+  }
   count.textContent = String(alerts.length);
   panel.classList.toggle(
     "has-critical",
     alerts.some((alert) => alert.severity === "critical"),
   );
+  const openWhy = new Set(
+    typeof list.querySelectorAll === "function"
+      ? [...list.querySelectorAll("details.alert-why[open]")].map((item) => item.dataset.alertKey || "")
+      : [],
+  );
   list.replaceChildren();
+  if (list.dataset) list.dataset.renderSignature = signature;
   if (simulated) {
     list.append(
       makeElement(
@@ -61,6 +81,9 @@ function renderAlerts(derived, simulated = false) {
     if (why) {
       const details = document.createElement("details");
       details.className = "alert-why";
+      const alertKey = String(alert.key || alert.title || "");
+      details.dataset.alertKey = alertKey;
+      if (openWhy.has(alertKey)) details.open = true;
       details.append(makeElement("summary", "", "Why did it do that?"));
       details.append(
         makeElement(
@@ -82,11 +105,12 @@ function renderPlainSummary(state, derived, telemetry = {}) {
   const mode = telemetry.simulated ? " SIMULATED data (fake demo, not real sensors)." : "";
   const alerts = derived.alerts.length;
   const critical = derived.alerts.filter((alert) => alert.severity === "critical").length;
-  summary.textContent =
+  const nextText =
     `Plain status: battery ${Math.round(derived.batteryPct)}%, fresh water ${Math.round(state.water.freshPct)}%, ` +
     `${alerts} alert${alerts === 1 ? "" : "s"}` +
     (critical ? ` (${critical} critical)` : "") +
     `.${mode}`;
+  if (summary.textContent !== nextText) summary.textContent = nextText;
 }
 
 function renderMode(state) {
@@ -141,7 +165,7 @@ function renderTransport({ transport, connectionNote, telemetry }) {
   } else if (partial) {
     statusText = `Adapter · ${liveGroups.length}/${TELEMETRY_GROUP_KEYS.length} telemetry groups live · commands locked`;
   }
-  status.textContent = statusText;
+  if (status.textContent !== statusText) status.textContent = statusText;
   status.classList.toggle(
     "is-offline",
     transport === "local" ||

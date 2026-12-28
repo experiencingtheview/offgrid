@@ -1,10 +1,10 @@
 # Round Ten: Community, Safety, and Private Memory Follow-Ups
 
 Round ten adds ten local-first tools in build order 4, 5, 9 first, then the
-rest. It builds on existing modules instead of repeating earlier rounds.
-Everything stays local, free, and offline: no accounts, API keys, telemetry,
-cloud, uploads, or automatic deletions. An explicit menu choice picks the
-priority tools first.
+rest. It reuses existing safety, alert routing, evacuation, and voice modules
+and keeps its own state. Everything stays local, free, and offline: no
+accounts, API keys, telemetry, cloud, uploads, or automatic deletions. An
+explicit menu choice picks the priority tools first.
 
 ## Priority 4. River & Arroyo Watch (`offgrid river-watch`)
 
@@ -73,7 +73,7 @@ settings, or acidity numbers.
   `--vmp`, `--imp`, `--voc`, `--measured-voc`, and `--condition` refine it.
 - The safe measurement gate requires `--safety-ack`: keep the panel dry, do
   not climb on a roof, and use a qualified person for live DC wiring.
-- Saves the last 50 diagnoses locally and shows the solar panel safety card.
+- Saves each diagnosis locally, with no automatic deletion, and shows the solar panel safety card.
 - Limit: it is a planning guess from your readings, not a certified
   electrical test, and it controls no hardware or meter.
 
@@ -183,8 +183,8 @@ settings, or acidity numbers.
 ## Safety cards
 
 Four local safety cards were added with official https sources checked on
-2026-12-21: `solar_panel` (24 cards total), `pest_response`, `preservation`,
-and `elder_tech` (passwords, scams, and tech help). Each has hazard why, signs
+2026-12-21: `solar_panel`, `pest_response`, `preservation`, and `elder_tech`
+(passwords, scams, and tech help). The full set now has 39 cards. Each has hazard why, signs
 to recognize, safe steps, a `STOP AND GET HELP` line, and checked sources.
 The Elder Tech Translator uses the registered `elder_tech` card and prints its
 sources with every safety answer. Aliases: `panel`/`pv` point to
@@ -195,9 +195,10 @@ sources with every safety answer. Aliases: `panel`/`pv` point to
 ## State and limits
 
 All state is stored privately under `.offgrid/round10/` in the workspace and
-is local to that workspace. No round 8 or 9 code existed in this branch, so
-round ten was built as new modules reusing existing safety cards, alert
-routing, evacuation drills, and voice modules. OffGrid does not control
+is local to that workspace. Round ten reuses existing safety cards, alert
+routing, evacuation drills, and voice modules. `tool-library` keeps its own
+records in `.offgrid/round10/tool_library.json`; it does not read or migrate
+`offgrid tools` (`.offgrid/field/tools.json`). OffGrid does not control
 hardware, fetch weather or official warnings, upload data, or act as a
 certified electrical, medical, legal, or food-safety authority. The
 big-button Elder Translator page was not visually reviewed in a browser in

@@ -5,6 +5,7 @@ import io
 import json
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from offgrid import cli
@@ -87,9 +88,12 @@ class Round10CliTests(unittest.TestCase):
             self.assertEqual(code, 0, out)
             code, out = self.run_cli("tool-library", "checkout", "tool-1", "Sam", "--workspace", ws)
             self.assertEqual(code, 1, out)
-            code, out = self.run_cli("tool-library", "sign-off", "Sam", "tool-1", "--skill", "Uses guard", "--signed-by", "Zach", "--safety-card-ack", "--expires-on", "2027-06-01", "--workspace", ws)
+            today = datetime.now(timezone.utc).date()
+            expires_on = (today + timedelta(days=365)).isoformat()
+            due_on = (today + timedelta(days=3)).isoformat()
+            code, out = self.run_cli("tool-library", "sign-off", "Sam", "tool-1", "--skill", "Uses guard", "--signed-by", "Zach", "--safety-card-ack", "--expires-on", expires_on, "--workspace", ws)
             self.assertEqual(code, 0, out)
-            code, out = self.run_cli("tool-library", "checkout", "tool-1", "Sam", "--signoff-id", "signoff-1", "--due-on", "2026-12-28", "--workspace", ws)
+            code, out = self.run_cli("tool-library", "checkout", "tool-1", "Sam", "--signoff-id", "signoff-1", "--due-on", due_on, "--workspace", ws)
             self.assertEqual(code, 0, out)
             code, out = self.run_cli("tool-library", "return", "tool-1", "--condition", "damaged", "--workspace", ws)
             self.assertEqual(code, 0, out)

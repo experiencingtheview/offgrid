@@ -146,6 +146,7 @@ def download(
     progress: Optional[Callable[[int, Optional[int]], None]] = None,
     sleep: Callable[[float], None] = time.sleep,
     user_agent: str = "offgrid-download/1",
+    opener: Optional[urllib.request.OpenerDirector] = None,
 ) -> Path:
     """Download *url* into *destination* reliably.
 
@@ -198,7 +199,10 @@ def download(
         request = urllib.request.Request(url, headers=headers)
 
         try:
-            response = urllib.request.urlopen(request, timeout=timeout)
+            if opener is not None:
+                response = opener.open(request, timeout=timeout)
+            else:
+                response = urllib.request.urlopen(request, timeout=timeout)
         except urllib.error.HTTPError as exc:
             try:
                 exc.close()

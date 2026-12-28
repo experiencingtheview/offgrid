@@ -137,8 +137,8 @@ Guidance first. No autonomous driving claim.
 ## Safety cards
 
 Three local safety cards were added with official https sources checked on
-2026-12-21: `user_clone`, `drone_delivery`, and `rig_spotter` (34 total). Each
-has a hazard why, signs to recognize, safe steps, a `STOP AND GET HELP` line,
+2026-12-21: `user_clone`, `drone_delivery`, and `rig_spotter`, part of the
+39-card set. Each has a hazard why, signs to recognize, safe steps, a `STOP AND GET HELP` line,
 and checked sources. Aliases: `clone`, `ai_clone`, and `user_clone` point to
 `user_clone`; `drone` and `drone_delivery` to `drone_delivery`; `spotter`,
 `rig_spotter`, and `backing` to `rig_spotter`. Predict the Breakdown reuses

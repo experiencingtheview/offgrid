@@ -146,8 +146,6 @@ def record_reading(
     entry = {"at": when.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "level": value, "note": clean_text(note, 160, "note")}
     readings.append(entry)
     readings.sort(key=lambda item: item["at"])
-    if len(readings) > MAX_READINGS:
-        readings = readings[-MAX_READINGS:]
     tank["readings"] = readings
     _save(workspace, data)
     return {
@@ -173,7 +171,10 @@ def _intervals(readings: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
             continue
         drop = float(first.get("level", 0)) - float(second.get("level", 0))
         if drop < 0:
-            continue  # refill resets the burn baseline; do not produce negative burn
+            # A refill resets the burn baseline. Discard older use intervals so
+            # the estimate reflects only use since the last refill.
+            rows.clear()
+            continue
         rows.append({"from": first["at"], "to": second["at"], "days": days, "drop": drop, "per_day": drop / days})
     return rows
 

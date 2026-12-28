@@ -162,18 +162,19 @@ def classify_tier(raw: Dict[str, Any]) -> Tuple[str, str]:
             "on a machine that reports RAM, or enter it yourself.",
         )
 
+    if android:
+        return (
+            "broke_boy",
+            "This is an Android phone or tablet. OffGrid keeps phone-class "
+            "devices on small models, whatever memory it reports.",
+        )
+
     if vram >= 24 or ram >= 32:
         detail = (
             f"{_disc(vram)} GB of graphics memory"
             if vram >= 24
             else f"{_disc(ram)} GB of RAM"
         )
-        if android and ram < 32:
-            return (
-                "broke_boy",
-                "This is an Android phone or tablet. OffGrid keeps phone-class "
-                "devices on small models.",
-            )
         return (
             "high",
             f"Meets the High / small-server-room gate with {detail}"
@@ -189,10 +190,8 @@ def classify_tier(raw: Dict[str, Any]) -> Tuple[str, str]:
         )
 
     arm_board = machine in ("aarch64", "arm64", "armv7l", "armv8l") and not gpu
-    if android or arm_board or (ram < 8 and vram < 4):
-        if android:
-            why = "This is an Android phone or tablet, so OffGrid keeps it on small models."
-        elif arm_board:
+    if arm_board or (ram < 8 and vram < 4):
+        if arm_board:
             why = (
                 "This looks like a small-board computer (for example a Raspberry Pi) "
                 "with no graphics chip, so OffGrid keeps it on small models."

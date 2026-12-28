@@ -236,13 +236,6 @@ def qr(workspace: Any, *, pair_url: str = "", base_url: str = "", output: Any = 
     if not _local_url_ok(url):
         raise ValueError("the QR link must point to a local address on your own network (private IP, localhost, or .local). Public links are refused.")
     svg = phone.qr_svg(url)
-    state = _state(workspace)
-    session = state.get("session")
-    if session and not session.get("completed"):
-        session["qr_generated"] = True
-        session["qr_host"] = urllib.parse.urlsplit(url).hostname or ""
-        state["session"] = session
-        common.save_state(workspace, FILENAME, state)
     saved = ""
     if output not in (None, ""):
         path = Path(output).expanduser()
@@ -254,6 +247,13 @@ def qr(workspace: Any, *, pair_url: str = "", base_url: str = "", output: Any = 
         except OSError as exc:
             raise ValueError(f"could not write QR file: {exc}") from None
         saved = str(path)
+    state = _state(workspace)
+    session = state.get("session")
+    if session and not session.get("completed"):
+        session["qr_generated"] = True
+        session["qr_host"] = urllib.parse.urlsplit(url).hostname or ""
+        state["session"] = session
+        common.save_state(workspace, FILENAME, state)
     return {
         "message": "QR pairing code ready. Scan it with the phone camera only after you check the local address.",
         "url": url,

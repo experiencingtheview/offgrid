@@ -138,7 +138,15 @@ def record_test(
         "recorded_at": common.now_iso(current),
     }
     lot.setdefault("tests", []).append(row)
-    lot["last_test"] = row
+    last = lot.get("last_test")
+    keep_new = True
+    if isinstance(last, Mapping) and last.get("tested_on"):
+        try:
+            keep_new = day >= common.parse_date(last.get("tested_on"), "tested on")
+        except common.Round12Error:
+            keep_new = True
+    if keep_new:
+        lot["last_test"] = row
     common.save_state(workspace, FILENAME, state)
     verdict = "LOW_VIABILITY" if pct < 70.0 else "OK_TEST"
     return {

@@ -153,7 +153,6 @@ def assess(
         "recorded_at": common.now_iso(current),
     }
     state.setdefault("assessments", []).append(row)
-    state["assessments"] = state["assessments"][-200:]
     common.save_state(workspace, FILENAME, state)
     return {
         "message": f"{assessment_id} saved: {verdict}. Not a lab certification and not safe to drink without local health department advice.",

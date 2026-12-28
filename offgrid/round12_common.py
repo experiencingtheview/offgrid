@@ -133,10 +133,20 @@ def state_path(workspace: Any, filename: str) -> Path:
 def load_state(workspace: Any, filename: str, default: Callable[[], Dict[str, Any]]) -> Dict[str, Any]:
     path = state_path(workspace, filename)
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (FileNotFoundError, OSError, ValueError):
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
         return default()
-    return data if isinstance(data, dict) else default()
+    except OSError as exc:
+        raise Round12Error(f"could not read local state file {filename}: {exc}. The file was left unchanged.") from None
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        raise Round12Error(
+            f"local state file {filename} is not valid JSON. The file was left unchanged; restore it or move it aside before saving new data."
+        ) from None
+    if not isinstance(data, dict):
+        raise Round12Error(f"local state file {filename} is not a JSON object. The file was left unchanged.")
+    return data
 
 
 def save_state(workspace: Any, filename: str, data: Mapping[str, Any]) -> Path:

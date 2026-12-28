@@ -5,8 +5,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.request
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
 from offgrid import _ed25519, install_manifest, install_transaction, release, update_manager
 
@@ -155,6 +157,39 @@ class UpdateCheckTests(unittest.TestCase):
                 subprocess.check_output([sys.executable, str(app / "offgrid.pyz"), "--version"], text=True).strip(),
                 "1.0.0",
             )
+
+    def test_url_artifact_download_uses_https_only_opener(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = _release_dir(root, "2.0.0")
+            ws = root / "ws"
+            ws.mkdir()
+            manifest_data = (source / update_manager.MANIFEST_NAME).read_bytes()
+            signature_data = (source / update_manager.SIGNATURE_NAME).read_bytes()
+            artifact_name = release.parse_manifest(manifest_data)["artifact"]["name"]
+
+            def fetcher(url, max_bytes, timeout):
+                if url.endswith("/" + update_manager.MANIFEST_NAME):
+                    return manifest_data
+                if url.endswith("/" + update_manager.SIGNATURE_NAME):
+                    return signature_data
+                raise AssertionError(url)
+
+            captured = {}
+
+            def fake_download(url, destination, **kwargs):
+                captured["url"] = url
+                captured["kwargs"] = kwargs
+                shutil.copy2(source / artifact_name, destination)
+                return Path(destination)
+
+            with patch.object(update_manager.downloads, "download", fake_download):
+                result = update_manager.download_update(
+                    ws, source="https://example.test/release", public_keys=KEYS, fetcher=fetcher
+                )
+            self.assertTrue(result["ok"])
+            self.assertEqual(captured["url"], f"https://example.test/release/{artifact_name}")
+            self.assertIsInstance(captured["kwargs"]["opener"], urllib.request.OpenerDirector)
 
     def test_apply_without_pending_or_rollback_without_archive_fails_plainly(self):
         with tempfile.TemporaryDirectory() as temp:

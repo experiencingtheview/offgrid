@@ -38,9 +38,40 @@ FORBIDDEN_FIELD_PARTS = (
     "record",
     "stream",
 )
-MAX_BUCKETS = 400
-MAX_RECEIVED = 50
 SEVERITIES = ("info", "warning", "critical")
+# Only fixed, non-identifying alert keys are shared. Any unknown key or a key
+# that looks like a person, place, or camera term becomes the generic key.
+SHAREABLE_KEYS = {
+    "motion",
+    "door",
+    "window",
+    "glass",
+    "smoke-alarm",
+    "co-alarm",
+    "propane-alarm",
+    "water-leak",
+    "water-leak-pump",
+    "security-alarm",
+    "heater-dry",
+    "shore-lost",
+    "battery-hot",
+    "battery-low",
+    "jacks-brake",
+    "slide-brake",
+    "engine-hot",
+    "load-shed",
+    "river_watch_flood",
+    "dust_storm",
+    "elder_fall_watch",
+    "fresh-low",
+    "grey-full",
+    "black-full",
+    "solar-low",
+    "power-out",
+    "weather",
+    "unknown-alert",
+}
+SAFE_FALLBACK_KEY = "other-alert"
 
 
 class WatchError(Round6Error):
@@ -71,7 +102,7 @@ def _load(workspace: Any) -> Dict[str, Any]:
         "consent_at": str(data.get("consent_at") or ""),
         "revoked_at": str(data.get("revoked_at") or ""),
         "buckets": buckets,
-        "received": received[-MAX_RECEIVED:],
+        "received": received,
         "updated_at": str(data.get("updated_at") or ""),
     }
 
@@ -181,7 +212,8 @@ def ingest_alerts(workspace: Any, alerts: Sequence[Mapping[str, Any]], *, now: O
         if not isinstance(alert, Mapping):
             raise WatchError("each alert must be an object with key and severity")
         _no_media(alert, "alert")
-        key = slug(alert.get("key") or alert.get("name") or "unknown-alert", "alert key", 48)
+        raw_key = str(alert.get("key") or alert.get("name") or "unknown-alert").strip().lower()
+        key = raw_key if raw_key in SHAREABLE_KEYS else SAFE_FALLBACK_KEY
         severity = str(alert.get("severity") or "warning").strip().lower()
         if severity not in SEVERITIES:
             raise WatchError("alert severity must be info, warning, or critical")
@@ -195,9 +227,6 @@ def ingest_alerts(workspace: Any, alerts: Sequence[Mapping[str, Any]], *, now: O
         else:
             data["buckets"][compound] = {"bucket": bucket, "key": key, "severity": severity, "count": 1}
         added += 1
-    if len(data["buckets"]) > MAX_BUCKETS:
-        ordered = sorted(data["buckets"].items(), key=lambda pair: pair[1].get("bucket", ""), reverse=True)
-        data["buckets"] = dict(ordered[:MAX_BUCKETS])
     _save(workspace, data)
     return {"ok": True, "alerts_counted": added, "bucket_count": len(data["buckets"]), "note": "Only alert keys, severities, and counts were stored. Raw text and media were not saved."}
 
@@ -310,7 +339,8 @@ def receive_bulletin(workspace: Any, payload: Any) -> Dict[str, Any]:
     for item in raw_patterns[:20]:
         if not isinstance(item, Mapping):
             raise WatchError("each pattern must be an object")
-        key = slug(item.get("key"), "pattern key", 48)
+        raw_key = str(item.get("key") or "").strip().lower()
+        key = raw_key if raw_key in SHAREABLE_KEYS else SAFE_FALLBACK_KEY
         entry = {"key": key}
         for field in ("info", "warning", "critical", "total"):
             try:
@@ -324,7 +354,7 @@ def receive_bulletin(workspace: Any, payload: Any) -> Dict[str, Any]:
         patterns.append(entry)
     data = _load(workspace)
     received = {"received_at": now_iso(), "neighborhood": neighborhood, "window_hours": int(payload.get("window_hours") or 24), "window_end": str(payload.get("window_end") or "")[:30], "patterns": patterns}
-    data["received"] = (data["received"] + [received])[-MAX_RECEIVED:]
+    data["received"] = data["received"] + [received]
     _save(workspace, data)
     return {"ok": True, "received_count": len(data["received"]), "patterns": patterns, "note": "Saved locally without a sender identity."}
 

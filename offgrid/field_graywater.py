@@ -109,8 +109,8 @@ LOCAL_RULES_NOTE = (
 )
 PRIVACY_NOTE = (
     "Gray water notes stay on this machine in an unencrypted local file. "
-    "OffGrid sends nothing to the cloud. Keep the device private if your "
-    "notes include details about your home or household."
+    "OffGrid does not upload these notes to the cloud. Keep the device "
+    "private if your notes include details about your home or household."
 )
 
 

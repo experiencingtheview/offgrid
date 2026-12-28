@@ -138,7 +138,6 @@ def plan(
         "created_at": common.now_iso(current),
     }
     state.setdefault("plans", []).append(row)
-    state["plans"] = state["plans"][-100:]
     common.save_state(workspace, FILENAME, state)
     return {
         "message": f"{plan_id} saved for {situation_key} ({vehicle_key}, {surface_key}): {verdict}.",

@@ -129,7 +129,8 @@ def plain_status(
     if protected:
         headline = "You are protected."
         detail = (
-            "OffGrid is using a model on this computer and sends nothing to the cloud."
+            "OffGrid is using a model on this computer for chats; chat prompts stay on this machine. "
+            "Optional online features such as research, council, fleet, or hub sync run only when you turn them on."
         )
         next_step = (
             "Send one test message in Studio or with `offgrid chat`. That is your first success."

@@ -182,10 +182,10 @@ def record_check(
     if parsed > current:
         raise ValueError("checked on date cannot be in the future")
     clean_notes = common.clean_text(notes, 600, "notes", required=True)
-    topic_key = ""
-    if str(topic or "").strip():
-        topic_key = str(topic).strip().lower()
-        _topic(topic_key)
+    topic_key = str(topic or "").strip().lower()
+    if not topic_key:
+        topic_key = str(state["profile"].get("source_type") or "").strip().lower()
+    _topic(topic_key)
     check_id = f"water-check-{int(state.get('next_check', 1))}"
     state["next_check"] = int(state.get("next_check", 1)) + 1
     record = {
@@ -207,7 +207,13 @@ def status(workspace: Any, *, now: Optional[datetime] = None) -> Dict[str, Any]:
     state = _state(workspace)
     profile = state.get("profile")
     current = now.date() if isinstance(now, datetime) else (now or common.today())
-    checks = sorted(state.get("checks", []), key=lambda row: str(row.get("checked_on") or ""))
+    topic = str((profile or {}).get("source_type") or "").strip().lower()
+    checks = [
+        row
+        for row in state.get("checks", [])
+        if not topic or str(row.get("topic") or "").strip().lower() == topic
+    ]
+    checks = sorted(checks, key=lambda row: str(row.get("checked_on") or ""))
     latest = checks[-1] if checks else None
     age_days = (current - common.parse_date(latest["checked_on"], "checked on")).days if latest else None
     current_law_check = bool(latest and age_days is not None and 0 <= age_days <= CURRENT_DAYS)

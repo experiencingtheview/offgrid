@@ -359,19 +359,29 @@ def verify_export(export_dir: Any) -> Dict[str, Any]:
         raise ExportError("that folder does not contain an OffGrid export manifest")
     missing: List[str] = []
     mismatched: List[str] = []
+    unsafe: List[str] = []
+    resolved_root = root.resolve()
     for entry in manifest.get("files") or []:
-        path = root / entry.get("path", "")
-        if not path.is_file():
-            missing.append(str(entry.get("path")))
+        raw_name = str(entry.get("path") or "")
+        path = root / raw_name
+        try:
+            resolved = path.resolve()
+            resolved.relative_to(resolved_root)
+        except (OSError, ValueError):
+            unsafe.append(raw_name)
+            continue
+        if path.is_symlink() or not path.is_file():
+            missing.append(raw_name)
             continue
         if hashlib.sha256(path.read_bytes()).hexdigest() != entry.get("sha256"):
-            mismatched.append(str(entry.get("path")))
+            mismatched.append(raw_name)
     return {
-        "ok": not missing and not mismatched,
+        "ok": not missing and not mismatched and not unsafe,
         "export_dir": str(root),
         "checked": len(manifest.get("files") or []),
         "missing": missing,
         "mismatched": mismatched,
+        "unsafe": unsafe,
     }
 
 

@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from . import safety_cards
+from .private import ensure_private_dir, harden_file
 from .round6_common import (
     Round6Error,
     clean_long_text,
@@ -311,17 +312,23 @@ def export_handover(
         raise LegacyError(f"Refusing to overwrite existing folder {target}. Choose a new folder.")
     try:
         target.mkdir(parents=True, exist_ok=False)
-        (target / "HANDOVER.md").write_text(_handover_markdown(handover), encoding="utf-8")
-        (target / "handover.json").write_text(json.dumps(handover, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        ensure_private_dir(target)
+        files = {
+            "HANDOVER.md": _handover_markdown(handover),
+            "handover.json": json.dumps(handover, indent=2, ensure_ascii=False) + "\n",
+        }
         story_lines = [f"# Stories from {handover['owner_name'] or 'the owner'}", ""]
         for story in handover["stories"]:
             story_lines += [f"## {story['title']} ({story['told_on']})", "", story["body"], ""]
-        (target / "stories.md").write_text("\n".join(story_lines), encoding="utf-8")
-        (target / "README.txt").write_text(
+        files["stories.md"] = "\n".join(story_lines)
+        files["README.txt"] = (
             "Private handover folder. Keep it with an encrypted backup and a trusted person.\n"
-            "No passwords are included. This is not a legal will or medical order.\n",
-            encoding="utf-8",
+            "No passwords are included. This is not a legal will or medical order.\n"
         )
+        for name, text in files.items():
+            path = target / name
+            path.write_text(text, encoding="utf-8")
+            harden_file(path)
     except OSError as exc:
         raise LegacyError(f"Could not write the handover folder: {exc}") from None
     return {

@@ -15,7 +15,7 @@ offgrid update rollback --install-dir APP_FOLDER
 ```
 
 - `check` reports `current`, `update available`, `offline`, or `error`.
-- `download` shows the size and needs your consent before downloading.
+- `check` shows the size before download. `download` is the explicit consent step; running that command starts the download.
 - Releases are verified with the existing Ed25519 signature check before
   anything is staged. A change without a trusted signature is refused.
 - `apply` uses the existing install transaction, health-checks the new copy,
@@ -117,14 +117,18 @@ offgrid alerts ack ALERT_ID --member Alex
 
 - Channels are `in_app`, `meshtastic`, and `local_network`.
 - The default is one local recipient on the in-app screen only.
-- Quiet hours hold back non-critical Meshtastic and local-network deliveries,
-  but every alert still appears in the in-app record.
-- Critical and safety alerts are never suppressed by quiet hours. They go to
-  every configured channel for recipients whose minimum severity allows it.
+- Quiet hours hold back non-critical Meshtastic and local-network plan items,
+  but every alert still stays in the in-app record.
+- Critical and safety alerts are never suppressed by quiet hours. They stay in
+  the plan for every configured channel whose minimum severity allows it.
+  Safety keys include smoke, carbon monoxide, propane, water leak, load shed,
+  river flood, dust storm, and elder fall.
 - Unacknowledged alerts appear in `escalations` with the elapsed time and
-  next step. Critical alerts escalate after 5 minutes.
+  next step. Critical alerts escalate after 5 minutes in the plan.
 - `summary` prints who gets which alert in plain language. Config and state
   stay in `.offgrid/alerts/`.
+- **Plan only:** OffGrid builds and records the local delivery plan. It does
+  not send radio or network messages by itself; a hub or bridge can act on it.
 - OffGrid does not call emergency services. For a real emergency, call your
   local emergency number.
 
@@ -185,20 +189,27 @@ offgrid hub-sync peers
 offgrid hub-sync status
 ```
 
-- Hub A prints a short pairing code derived from its local TLS certificate.
-- Hub B must type that code. It checks the code against the certificate the
-  peer presents, then pins that certificate fingerprint and keeps a token.
+- Hub A prints a random short pairing code stored locally. The code is not
+  derived from the TLS certificate; rotate it with `hub-sync rotate-code`.
+- Hub B types that code. After a valid code, the request waits as pending.
+  A local person on Hub A must approve it with `hub-sync requests` and
+  `hub-sync approve REQUEST_ID` (or deny it). Only then does Hub A issue a
+  token. Hub B pins the certificate fingerprint and saves the token.
+- Pairing attempts are rate-limited and pending requests expire after 10
+  minutes. Remove a paired hub with `hub-sync unpair PEER_ID`; revoke a peer's
+  token on the serving hub with `hub-sync revoke PEER_ID`.
 - Traffic uses TLS and is accepted only on loopback or private local-network
   addresses. A plain `http://` URL or a public domain name is refused.
 - Shared: alerts (title, severity, detail, key, simulated flag), battery
-  percent, solar watts, tank percentages, hub name/id, and snapshot time.
+  percent, solar watts, tank percentages, hub name/id, and snapshot time. The
+  snapshot has no local file path or workspace path.
 - Not shared: notes, chats, guides, learning progress, settings, secrets,
   camera images, files, backups, location, and map packs.
 - `status` combines local and paired hub alerts and prints both shared and
   not-shared lists. It works on the local network when the internet is down.
 - Pairing tokens and peers stay in `.offgrid/hub-sync/peers.json` with
-  private permissions. The certificate is local and self-signed; the short
-  code is what proves you paired with the right hub.
+  private permissions. The certificate is local and self-signed; the random
+  code, local approval, and pinned certificate confirm the pairing.
 - Plan limit: this is a command-line sync endpoint. The RV Hub web screen does
   not yet show the pairing code or the combined list; use the commands above.
 

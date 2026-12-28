@@ -1,10 +1,10 @@
 # Round Twelve: Community, Safety, and System Follow-Ups
 
 Round twelve adds ten local-first tools in build order 4, 7, 10 first, then
-the rest. It builds on existing safety cards, alert routing, and the round ten
-state pattern instead of repeating earlier rounds. Everything stays local,
-free, and offline: no accounts, API keys, telemetry, cloud, uploads, or
-automatic deletions.
+the rest. It reuses existing safety cards, alert routing, and the round ten
+state pattern while keeping its own state. Everything stays local, free, and
+offline: no accounts, API keys, telemetry, cloud, uploads, or automatic
+deletions.
 
 ## Priority 4. Elder Fall Watch (`offgrid elder-fall-watch`)
 
@@ -200,8 +200,8 @@ Shared solar metering and fair allocation, local only.
 
 Seven local safety cards were added with official https sources checked on
 2026-12-21: `dust_storm`, `elder_fall`, `workshop_air`, `vehicle_recovery`,
-`seed_vault`, `foraging`, and `annual_audit` (31 cards total). Each has a
-hazard why, signs to recognize, safe steps, a `STOP AND GET HELP` line, and
+`seed_vault`, `foraging`, and `annual_audit`. The full set now has 39 cards.
+Each has a hazard why, signs to recognize, safe steps, a `STOP AND GET HELP` line, and
 checked sources. Aliases: `dust`/`duststorm` point to `dust_storm`,
 `fall_watch`/`elder_fall`/`fall_alert` to `elder_fall`,
 `wood_dust`/`fumes`/`ventilation` to `workshop_air`,
@@ -214,9 +214,9 @@ the rainwater screen reuses `rainwater`, and the story lesson reuses
 ## State and limits
 
 All state is stored privately under `.offgrid/round12/` in the workspace and
-is local to that workspace. No round 11 code existed in this branch, so round
-twelve was built as new modules reusing existing safety cards and alert
-routing. OffGrid controls no hardware, fetches no weather or official
+is local to that workspace. Round twelve reuses existing safety cards and alert
+routing. `seed-vault` keeps its own records in `.offgrid/round12/seed_vault.json`;
+it does not read or migrate `offgrid seeds` (`.offgrid/field/seeds.json`). OffGrid controls no hardware, fetches no weather or official
 warnings, uploads nothing, and gives no certified electrical, medical, legal,
 food-safety, plant-health, or recovery authority. Follow local officials,
 qualified people, and current official sources.

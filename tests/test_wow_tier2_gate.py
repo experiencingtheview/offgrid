@@ -111,7 +111,7 @@ class WowTier2GateTests(unittest.TestCase):
             "offgrid rig-spotter",
             "autonomous driving",
             "STOP AND GET HELP",
-            "34 total",
+            "part of the 39-card set",
             "no accounts, API keys, telemetry, cloud, uploads, prices, checkout",
         ):
             with self.subTest(phrase=phrase):
@@ -125,7 +125,7 @@ class WowTier2GateTests(unittest.TestCase):
         self.assertIn("no autonomous driving claim", flat_readme)
         unreleased = changelog.split("## [Unreleased]", 1)[1].split("### Changed", 1)[0]
         self.assertIn("Wow Tier 2 part 1", unreleased)
-        for phrase in ("user-clone", "predict-breakdown", "drone-delivery", "camp-pack", "rig-spotter", "34 total"):
+        for phrase in ("user-clone", "predict-breakdown", "drone-delivery", "camp-pack", "rig-spotter", "part of the 39-card set"):
             self.assertIn(phrase, unreleased)
 
 
