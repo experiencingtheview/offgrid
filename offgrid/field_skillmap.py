@@ -25,7 +25,15 @@ from .field_p5common import (
     save_state,
     stamp,
 )
-from .field_print import html_document, html_escape, normalize_format, write_export
+from .field_print import (
+    export_printable_copy,
+    html_document,
+    html_escape,
+    html_header,
+    html_note_sections,
+    text_header,
+    text_note_sections,
+)
 from .field_sources import source_records
 
 STATE_FILENAME = "skillmap.json"
@@ -57,6 +65,11 @@ PRIVACY_NOTE = (
     "Neighbor names, area labels, skills and consent records stay on this "
     "machine. Use only contact preferences people agree to share. No account, "
     "cloud service, telemetry or location service is used."
+)
+
+PRINT_NOTE_SECTIONS: Tuple[Tuple[str, str], ...] = (
+    ("Limits", LIMITS),
+    ("Privacy", PRIVACY_NOTE),
 )
 
 SAFETY = safety_block(
@@ -327,15 +340,12 @@ class NeighborSkillMap:
 
     def render_text(self) -> str:
         rows = self._export_rows()
-        lines = [
+        lines = text_header(
             "NEIGHBOR SKILL MAP (OPT-IN ONLY)",
-            "=" * 32,
-            "",
+            32,
             "Local area labels and optional owner-entered grid cells only. No GPS or tracking.",
-            "Generated locally on this computer. Nothing was uploaded, sent or published.",
-            "",
             f"Opt-in neighbors: {len(rows)}",
-        ]
+        )
         if not rows:
             lines.append("- none")
         current_area = None
@@ -351,26 +361,17 @@ class NeighborSkillMap:
                 lines.append("  Contact preference: " + str(row.get("contact_preference")))
             if row.get("note"):
                 lines.append("  Note: " + str(row.get("note")))
-        lines.extend(
-            [
-                "",
-                "Limits:",
-                LIMITS,
-                "",
-                "Privacy:",
-                PRIVACY_NOTE,
-            ]
-        )
+        lines.extend(text_note_sections(PRINT_NOTE_SECTIONS))
         return "\n".join(lines).strip() + "\n"
 
     def render_html(self) -> str:
         rows = self._export_rows()
         esc = html_escape
-        parts = [
-            "<h1>Neighbor Skill Map (opt-in only)</h1>",
-            '<p class="generated">Local area labels and optional owner-entered grid cells only. No GPS or tracking. Generated locally on this computer. Nothing was uploaded, sent or published.</p>',
+        parts = html_header(
+            "Neighbor Skill Map (opt-in only)",
+            "Local area labels and optional owner-entered grid cells only. No GPS or tracking.",
             f"<h2>Opt-in neighbors ({len(rows)})</h2>",
-        ]
+        )
         if not rows:
             parts.append("<p>No opt-in neighbors are saved.</p>")
         areas: Dict[str, List[Dict[str, Any]]] = {}
@@ -391,43 +392,23 @@ class NeighborSkillMap:
                     f'<div class="note">Skills: {esc(skills)}</div>{extra}</li>'
                 )
             parts.append("</ul></section>")
-        parts.extend(
-            [
-                "<h2>Limits</h2>",
-                f'<p class="note">{esc(LIMITS)}</p>',
-                "<h2>Privacy</h2>",
-                f'<p class="note">{esc(PRIVACY_NOTE)}</p>',
-            ]
-        )
+        parts.extend(html_note_sections(PRINT_NOTE_SECTIONS))
         return html_document("Neighbor Skill Map", "\n".join(parts))
 
     def export(self, out_path: Any, *, fmt: Any = "text") -> Dict[str, Any]:
-        label = normalize_format(fmt, SkillMapError)
-        body = self.render_text() if label == "text" else self.render_html()
-        info = write_export(
+        return export_printable_copy(
             out_path,
-            body,
-            fmt=label,
+            fmt=fmt,
             error_cls=SkillMapError,
             refused_cls=SkillMapRefused,
+            render_text=self.render_text,
+            render_html=self.render_html,
+            log=self._log,
+            log_title="Neighbor skill map printable copy exported",
+            subject="neighbor skill sheet",
+            limits=LIMITS,
+            privacy_note=PRIVACY_NOTE,
         )
-        self._log(
-            "action",
-            "Neighbor skill map printable copy exported",
-            str(info["path"]),
-            format=label,
-            bytes=info["bytes"],
-        )
-        return {
-            "ok": True,
-            "path": info["path"],
-            "format": label,
-            "bytes": info["bytes"],
-            "uploaded": False,
-            "message": f"Exported {label} neighbor skill sheet to {info['path']}. Nothing was uploaded or sent.",
-            "limits": LIMITS,
-            "privacy_note": PRIVACY_NOTE,
-        }
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:

@@ -1,4 +1,4 @@
-# Field tools: update, health, digest, guardian, power, voice, convoy, parts, repair, round-five, round-seven, round-eight, round-nine, round-ten, round-eleven, round-twelve and round-three community tools
+# Field tools: update, health, digest, guardian, power, voice, convoy, parts, repair, round-five, round-seven, round-eight, round-nine, round-ten, round-eleven, round-twelve, round-three community, round-thirteen and round-eight household tools
 
 The first nine tools are the round-two field set. The scavenging upgrades in
 sections 8 and 9 add safety and recycling depth. Sections 10 to 19 add the ten
@@ -12,7 +12,14 @@ Guardian Angel, Time Machine for Your Land, Convoy Telepathy, Blackout Town
 Square and House That Heals Itself. Sections 45 to 49 add the five round-ten
 Tier 2 phone-hub tools, and the round-eleven and round-twelve sections add
 local follow-ups for those five tools. The round-three community-layer section
-at the end adds ten local-first community tools.
+adds ten local-first community tools, and the round-thirteen section adds ten
+more local-first tools for wells, community meals, lightning, salvaged lumber,
+mental health check-ins, small livestock, watershed notes, sharpening, barter
+reserves and newcomer welcome visits. The round-eight household and community
+field tools section at the end adds ten more local-first tools for compost,
+rain barrels, fence lines, herb gardens, load securing, community bulletins,
+shared tool batteries, wildfire smoke plans, skill trees and pen pal letters;
+the earlier round-eight label above refers only to the five phone-hub tools.
 
 These tools help a person run an off-grid rig without a cloud account.
 Everything stays on this machine. There is no sign-in, no API key, no telemetry,
@@ -1918,7 +1925,8 @@ python3 -m unittest tests.test_field_health tests.test_field_digest \
   tests.test_field_meshnet tests.test_field_garden tests.test_field_swarm \
   tests.test_field_overwatch tests.test_field_wifisense \
   tests.test_field_round10_cli tests.test_field_round11 tests.test_field_round12 \
-  tests.test_field_round11_priority5
+  tests.test_field_round11_priority5 tests.test_field_round13 \
+  tests.test_field_round8_tools
 ```
 
 All sensor, valve, generator, convoy, voice, weather, greenhouse, livestock,
@@ -2081,3 +2089,201 @@ test; `doctoring` runs read-only hub summary checks on the requester's own hub
 only after helper approval, gives the helper no remote access, commands or
 auto-fix, and gives no medical advice; and `emergency-card` reuses
 `field_mode` cards, stores local plaintext, and is not a medical record.
+
+## Round-thirteen field tools
+
+Ten local-first, offline tools keep the same guardrails: no account, API key,
+cloud call, telemetry, upload, price, checkout, hardware control or silent
+deletion. Every tool needs explicit revocable consent where personal or
+community data is involved, shows plain safety stop lines, refuses at its
+history cap without trimming, refuses over-limit text instead of cutting it,
+and preserves a corrupt state file (including malformed inner lists) unchanged
+instead of overwriting it. State stays local and unencrypted under
+`.offgrid/field/`; keep the device private.
+
+```console
+offgrid well-guardian [well-add|well-list|well-revoke|well-reconsent|check-add|check-list|test-add|test-list|ack|status|safety|sources]
+offgrid kitchen-scheduler [cook-add|cook-list|cook-revoke|cook-reconsent|slot-add|slot-list|slot-cancel|slot-done|prep-add|prep-list|status|safety|sources]
+offgrid lightning [observe|observe-list|plan-set|plan-list|plan-revoke|plan-reconsent|status|safety|sources]
+offgrid lumber-grader [piece-add|piece-list|defect-add|defect-list|screen|status|safety|sources]
+offgrid mind-check [checkin-add|checkin-list|checkin-show|checkin-revoke|checkin-reconsent|summary|status|safety|sources]
+offgrid coop-brain [group-add|group-list|group-archive|group-restore|check-add|check-list|ack|production-add|production-list|status|safety|sources]
+offgrid watershed [site-add|site-list|site-revoke|site-reconsent|feature-add|feature-list|map|guide|status|safety|sources]
+offgrid sharpening [tool-add|tool-list|session-add|session-list|coach|status|safety|sources]
+offgrid barter-reserve [plan-set|plan-revoke|plan-reconsent|item-add|item-list|skill-add|skill-list|plan|status|safety|sources]
+offgrid welcome-wagon [newcomer-add|newcomer-list|newcomer-revoke|newcomer-reconsent|visit-add|visit-list|visit-done|welcome|status|safety|sources]
+```
+
+- `well-guardian` keeps consent-based well profiles, owner checks for power,
+  water, sanitary and hardware items, water-test records and open/acknowledged
+  alerts. It refuses to work on electrical or pump hardware and gives no
+  electrical, water-treatment or repair procedure; owner text is a log, not a
+  measured value. A failed water test or problem check stays open until `ack`
+  with a note. Revoking well consent hides the well, checks and tests while
+  keeping them for reconsent.
+- `kitchen-scheduler` keeps consent-based cooks, meal slots, overlap refusal,
+  prep safety checks and slot completion. `slot-done` requires the latest prep
+  check for that slot to be safe; it refuses without one. The prep check is a
+  self-report, not a food inspection or laboratory test. Revoking cook consent
+  hides the cook and slots; hidden slots cannot be marked done, do not block
+  new bookings, and show an overlap warning if consent returns beside a newer
+  slot.
+- `lightning` records owner-log thunder or lightning observations and applies
+  a 30-minute wait from the last logged event. With no observations it never
+  says all-clear, and it always keeps `official_all_clear` false: it has no
+  weather feed, radar, lightning detector or official alert. A shelter plan
+  needs consent, refuses addresses and coordinates, and can be revoked or
+  renewed.
+- `lumber-grader` records salvaged piece dimensions, context and owner-found
+  defects, then screens for nonstructural or workshop use only. It never
+  issues a grade stamp and always keeps `structural_use_approved` false; any
+  structural use requires a qualified grader. Paint, rot, mold, fire or char
+  and similar stop defects make screening reject the piece and show a stop
+  line.
+- `mind-check` is a private self check-in log, not a diagnosis, risk score,
+  therapy or crisis service. Each check-in needs consent; `danger-now yes`
+  shows urgent crisis steps. It always shows 988 and 911 crisis resources and
+  never contacts anyone. Revoking consent hides the entry for list, show and
+  summary;   action log entries omit scores and notes, and hidden markers omit the
+  check-in time. It is not a medical record.
+- `coop-brain` keeps small chicken and goat groups, health or housing checks
+  with signs, alerts, production records and archive/restore. Health watch or
+  problem checks show a veterinarian stop line. It gives no diagnosis,
+  medication, dose or treatment and is not a veterinarian. Production records
+  are owner-entered counts only.
+- `watershed` keeps consent-based local site labels and owner observations of
+  streams, wells, ponds, springs, low spots and similar features. It stores no
+  GPS, coordinates, addresses, map link or water-test result, and makes no map
+  lookup, survey or flow measurement. `guide` lists local observation steps and
+  official lookup targets without using the network; `map` prints a simple
+  text order, not a scale drawing. Revoking site consent hides the site and
+  its features.
+- `sharpening` logs tools and hand-sharpening sessions, and gives hand-tool
+  coaching for knives, axes, pruners, hoes, mower blades, chains and other
+  tools. Grinder, bench grinder and mower-blade coaching is only a stop card
+  with no powered steps; a grinder session is refused unless guard, eye
+  protection and wheel inspection are all confirmed. It gives no powered
+  sharpening instruction and changes no machine.
+- `barter-reserve` keeps a private reserve plan with an owner-chosen cash
+  coverage band, barter item quantities and trade skills. It gives no
+  financial, legal or tax advice and stores no prices or exact cash amounts.
+  Common currency amounts (including written-out amounts), currency units,
+  addresses, coordinates and hiding-place phrases are refused before saving. A
+  bare five-digit number is treated as a possible ZIP code, while a five-digit
+  quantity with a common unit is allowed. A note that is only a number is also
+  refused; other numbers without a currency label are not treated as money.
+  The screen cannot catch every possible amount or location, so keep private
+  details out of notes. Revoking plan consent hides the plan, items and skills
+  while keeping them.
+- `welcome-wagon` keeps consent-based newcomer records, welcome, follow-up or
+  check-in visits, outcomes and a plain welcome checklist. It refuses
+  addresses, ZIP codes, coordinates and location hints. It runs no background
+  check, vets no one, and sends no message, publication or money; "declined"
+  tells the visitor to respect the no. Revoking newcomer consent hides the
+  newcomer and visits while keeping the stored history.
+
+Each Round-thirteen tool has a local action log, an explicit `safety` action
+with hazard, why, recognition, safe procedure, stop-and-get-help and official
+sources, and a `sources` action. New verified official sources live in
+`offgrid/field_sources.py` (`ROUND13_SOURCES`) from CDC, EPA, USDA FSIS, U.S.
+Forest Service Forest Products Laboratory, NWS, SAMHSA, 988 Suicide & Crisis
+Lifeline, APHIS, USGS, OSHA, Ready.gov and the FTC. Tests in
+`tests/test_field_round13.py` cover registration, help and docs action lists,
+no-network imports, official sources, safety blocks, corrupt and wrong-version
+state preservation, cap refusal, consent and revocation, privacy refusals and
+domain behavior. These tools have no hardware sensor, network, account, map,
+payment or emergency-service connection, and no tool replaces a qualified
+electrician, well contractor, food-safety professional, qualified lumber
+grader, clinician or crisis line, veterinarian, hydrologist, qualified
+sharpening mechanic, financial adviser or emergency service.
+
+## Round-eight household and community field tools
+
+Ten local-first, offline household and community tools keep the same guardrails:
+no account, API key, telemetry, cloud call, upload, price, checkout, hardware
+control or silent deletion. Each tool needs explicit consent for its first
+record, shows a clear privacy note, can hide records by revoking consent while
+keeping them, and requires a new explicit consent to show them again. Each has
+a local action log, an explicit `safety` action with hazard, why, recognition,
+safe procedure, stop-and-get-help and official sources, and a `sources` action.
+New verified official sources live in `offgrid/field_sources.py`
+(`ROUND8_LOCAL_SOURCES`) from EPA, CDC, Ready.gov, AirNow, CPSC, FMCSA, NCCIH,
+FTC and Poison Help. Tests in `tests/test_field_round8_tools.py` cover
+registration, help and docs action lists, no-network imports, official sources,
+safety blocks, corrupt, wrong-version and malformed state preservation, cap
+refusal, strict text refusal, consent and revocation, contact privacy refusals,
+printable HTML escaping and domain behavior. None of these tools replaces a
+qualified electrician, utility, clinician, poison center, veterinarian,
+fire department, emergency service, cargo-securement professional or legal
+adviser.
+
+```console
+offgrid compost-brain [pile-add|pile-list|obs-add|obs-list|coach|guide|revoke|reconsent|status|safety|sources]
+offgrid rain-barrels [barrel-add|barrel-list|reading-add|reading-list|network|guide|revoke|reconsent|status|safety|sources]
+offgrid fence-line [line-add|line-list|inspection-add|inspection-list|guide|revoke|reconsent|status|safety|sources]
+offgrid herb-garden [bed-add|bed-list|plant-add|plant-list|plan|guide|revoke|reconsent|status|safety|sources]
+offgrid load-secure [load-add|load-list|guide|revoke|reconsent|status|safety|sources]
+offgrid bulletin [bulletin-add|bulletin-list|bulletin-withdraw|export|revoke|reconsent|status|safety|sources]
+offgrid battery-commons [battery-add|battery-list|loan-add|loan-return|loan-list|guide|revoke|reconsent|status|safety|sources]
+offgrid smoke-guardian [plan-set|plan-list|observation-add|observation-list|advice|revoke|reconsent|status|safety|sources]
+offgrid skill-tree [node-add|node-status|link-add|node-list|link-list|tree|next|revoke|reconsent|status|safety|sources]
+offgrid pen-pal [pal-add|pal-list|letter-add|letter-list|letter-show|export|guide|revoke|reconsent|status|safety|sources]
+```
+
+- `compost-brain` keeps a local pile list, owner observations and simple
+  coaching rules of thumb with no sensor, lab test, guaranteed recipe or safe-use
+  guarantee. It refuses to coach meat, bones, grease, dairy, pet waste,
+  diseased plants, seeded weeds, charcoal or coal ash and treated or pressed
+  wood. Piles cap at 60 and observations at 1000; records refuse instead of
+  trimming. Revoking consent hides piles and observations while keeping them.
+- `rain-barrels` keeps consent-based barrels and owner readings, estimates
+  available water from the last level and capacity, and warns about missing
+  screens, mosquitoes and overflow. Rain barrel water is never marked potable;
+  it gives no drinking-water approval, pump or valve control. Barrels cap at
+  100 and readings at 2000. Revoking consent hides barrels and readings while
+  keeping them.
+- `fence-line` keeps local fence lines and owner inspections with downed-wire,
+  wildlife, electric-energizer and lightning stop lines. It refuses addresses,
+  coordinates, email, phone numbers and web links. Lines cap at 100 and
+  inspections at 2000; the latest inspection sets the line status, and a
+  problem or downed-wire report becomes a stop line. Revoking consent hides
+  lines and inspections while keeping them.
+- `herb-garden` keeps consent-based beds, plants and a simple garden plan. It
+  gives no medical advice, diagnosis, cure claim, dosage, preparation recipe or
+  treatment instruction, and refuses dosage or medical-claim wording. Beds cap
+  at 100 and plants at 1000. Revoking consent hides beds and plants while
+  keeping them.
+- `load-secure` checks owner-entered load weight, tiedown count, working load
+  limit, edge protection and tiedown damage, then shows plain warnings. It
+  never certifies legal compliance or gives engineering approval. Loads cap at
+  500. Revoking consent hides loads while keeping them.
+- `bulletin` keeps consent-based community notices, lets the owner withdraw a
+  notice, and prints local plain-text or escaped HTML copies with a print
+  stylesheet. It refuses addresses, ZIP codes, coordinates, phone numbers,
+  email addresses and web links, does not publish or send, and refuses to
+  overwrite an existing export file. Bulletins cap at 200. Withdrawn notices
+  and notices hidden by revoked consent are kept as hidden markers and omitted
+  from new exports; revoking consent blocks export.
+- `battery-commons` keeps shared power tool battery records and loans.
+  Damaged, swollen, hot, wet or modified batteries show stop lines and cannot be
+  loaned. It does not charge, test, repair or control batteries or chargers and
+  does not replace a smoke alarm. Batteries cap at 200 and loans at 2000.
+  Revoking consent hides batteries and loans while keeping them.
+- `smoke-guardian` keeps a consent-based household smoke plan and owner-entered
+  AQI and symptom notes, then gives local advice steps. It has no live air
+  quality, weather, wildfire, smoke-sensor or evacuation feed, no location
+  lookup and no medical diagnosis; AQI bands are based only on the owner's
+  entries. Plans cap at 100 and observations at 2000. Revoking consent hides
+  the plan and observations while keeping them.
+- `skill-tree` keeps consent-based skill nodes, statuses and prerequisite
+  links, prints a simple text tree, lists unlocked and blocked skills, and
+  refuses prerequisite cycles. It is a learning map only, not training, a
+  certificate, a license or a safety approval. Nodes cap at 300 and links at
+  1000. Revoking consent hides nodes and links while keeping them.
+- `pen-pal` keeps consent-based pen pals and letters, shows letter bodies only
+  on demand, and prints local plain-text or escaped HTML copies with a print
+  stylesheet. It refuses addresses, ZIP codes, coordinates, phone numbers,
+  email addresses and web links; it does not match people, verify identity or
+  age, send, mail, publish or receive letters, and refuses to overwrite an
+  existing export file. Pals cap at 100 and letters at 2000. Revoking consent
+  hides pals and letters, keeps them and blocks export.

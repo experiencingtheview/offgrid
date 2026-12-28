@@ -31,7 +31,15 @@ from .field_p5common import (
     save_state,
     stamp,
 )
-from .field_print import html_document, html_escape, normalize_format, write_export
+from .field_print import (
+    export_printable_copy,
+    html_document,
+    html_escape,
+    html_header,
+    html_note_sections,
+    text_header,
+    text_note_sections,
+)
 from .field_sources import source_records
 
 STATE_FILENAME = "heritage.json"
@@ -97,6 +105,12 @@ SAFETY = safety_block(
         "trying a hazardous skill yourself."
     ),
     source_ids=SOURCE_IDS,
+)
+
+PRINT_NOTE_SECTIONS: Tuple[Tuple[str, str], ...] = (
+    ("Stop and get help", str(SAFETY["stop_and_get_help"])),
+    ("Limits", LIMITS),
+    ("Privacy", PRIVACY_NOTE),
 )
 
 
@@ -401,15 +415,12 @@ class HeritageArchive:
         by_elder: Dict[str, List[Dict[str, Any]]] = {str(row.get("id")): [] for row in elders}
         for demo in demos:
             by_elder.setdefault(str(demo.get("elder_id")), []).append(demo)
-        lines = [
+        lines = text_header(
             "HERITAGE SKILLS ARCHIVE",
-            "=" * 24,
-            "",
+            24,
             "Text-only archive of elder demonstrations with active consent.",
-            "Generated locally on this computer. Nothing was uploaded, sent or published.",
-            "",
             f"Elders with active consent: {len(elders)}  Active demonstrations: {len(demos)}",
-        ]
+        )
         if not elders:
             lines.append("- none")
         for elder in elders:
@@ -430,19 +441,7 @@ class HeritageArchive:
                 if demo.get("safety_note"):
                     lines.append("  Elder safety note: " + str(demo.get("safety_note")))
                 lines.append("")
-        lines.extend(
-            [
-                "",
-                "Stop and get help:",
-                str(SAFETY["stop_and_get_help"]),
-                "",
-                "Limits:",
-                LIMITS,
-                "",
-                "Privacy:",
-                PRIVACY_NOTE,
-            ]
-        )
+        lines.extend(text_note_sections(PRINT_NOTE_SECTIONS))
         return "\n".join(lines).strip() + "\n"
 
     def render_html(self) -> str:
@@ -451,11 +450,11 @@ class HeritageArchive:
         by_elder: Dict[str, List[Dict[str, Any]]] = {str(row.get("id")): [] for row in elders}
         for demo in demos:
             by_elder.setdefault(str(demo.get("elder_id")), []).append(demo)
-        parts = [
-            "<h1>Heritage Skills Archive</h1>",
-            '<p class="generated">Text-only archive of elder demonstrations with active consent. Generated locally on this computer. Nothing was uploaded, sent or published.</p>',
-            f"<p class=\"note\">Elders with active consent: {len(elders)}. Active demonstrations: {len(demos)}.</p>",
-        ]
+        parts = html_header(
+            "Heritage Skills Archive",
+            "Text-only archive of elder demonstrations with active consent.",
+            f'<p class="note">Elders with active consent: {len(elders)}. Active demonstrations: {len(demos)}.</p>',
+        )
         if not elders:
             parts.append("<p>No elders with active consent are saved.</p>")
         for elder in elders:
@@ -477,45 +476,23 @@ class HeritageArchive:
                     parts.append(f'<p class="note">Elder safety note: {esc(demo.get("safety_note"))}</p>')
                 parts.append("</div>")
             parts.append("</section>")
-        parts.extend(
-            [
-                "<h2>Stop and get help</h2>",
-                f'<p class="note">{esc(SAFETY["stop_and_get_help"])}</p>',
-                "<h2>Limits</h2>",
-                f'<p class="note">{esc(LIMITS)}</p>',
-                "<h2>Privacy</h2>",
-                f'<p class="note">{esc(PRIVACY_NOTE)}</p>',
-            ]
-        )
+        parts.extend(html_note_sections(PRINT_NOTE_SECTIONS))
         return html_document("Heritage Skills Archive", "\n".join(parts))
 
     def export(self, out_path: Any, *, fmt: Any = "text") -> Dict[str, Any]:
-        label = normalize_format(fmt, HeritageError)
-        body = self.render_text() if label == "text" else self.render_html()
-        info = write_export(
+        return export_printable_copy(
             out_path,
-            body,
-            fmt=label,
+            fmt=fmt,
             error_cls=HeritageError,
             refused_cls=HeritageRefused,
+            render_text=self.render_text,
+            render_html=self.render_html,
+            log=self._log,
+            log_title="Heritage printable copy exported",
+            subject="heritage sheet",
+            limits=LIMITS,
+            privacy_note=PRIVACY_NOTE,
         )
-        self._log(
-            "action",
-            "Heritage printable copy exported",
-            str(info["path"]),
-            format=label,
-            bytes=info["bytes"],
-        )
-        return {
-            "ok": True,
-            "path": info["path"],
-            "format": label,
-            "bytes": info["bytes"],
-            "uploaded": False,
-            "message": f"Exported {label} heritage sheet to {info['path']}. Nothing was uploaded or sent.",
-            "limits": LIMITS,
-            "privacy_note": PRIVACY_NOTE,
-        }
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:

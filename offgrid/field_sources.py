@@ -36,6 +36,8 @@ OFFICIAL_HOSTS = (
     "ready.gov",
     "usda.gov",
     "ams.usda.gov",
+    "samhsa.gov",
+    "988lifeline.org",
     "extension.illinois.edu",
     "extension.missouri.edu",
     "yardandgarden.extension.iastate.edu",
@@ -59,6 +61,9 @@ OFFICIAL_HOSTS = (
     "faa.gov",
     "fcc.gov",
     "nist.gov",
+    "fmcsa.dot.gov",
+    "airnow.gov",
+    "nccih.nih.gov",
 )
 
 FIELD_SOURCES: Dict[str, Dict[str, str]] = {
@@ -1058,6 +1063,420 @@ ROUND10_SOURCES: Dict[str, Dict[str, str]] = {
     },
 }
 
+ROUND13_SOURCES: Dict[str, Dict[str, str]] = {
+    "cdc-well-testing": {
+        "publisher": "Centers for Disease Control and Prevention (CDC)",
+        "title": "Guidelines for Testing Well Water",
+        "url": "https://www.cdc.gov/drinking-water/safety/guidelines-for-testing-well-water.html",
+        "supports": (
+            "Test private well water at least once every year for total coliform "
+            "bacteria, nitrates, total dissolved solids and pH, and contact the "
+            "local health department about other germs or chemicals to test for "
+            "in that area. Use a state-certified laboratory and ask the health "
+            "department for help understanding results and next steps."
+        ),
+    },
+    "cdc-well-emergency": {
+        "publisher": "Centers for Disease Control and Prevention (CDC)",
+        "title": "How to Disinfect Wells After an Emergency",
+        "url": "https://www.cdc.gov/water-emergency/about/how-to-disinfect-wells-after-an-emergency.html",
+        "supports": (
+            "Before clearing debris near a well, turn off all electricity to the "
+            "well area. Do not attempt to repair the water system unless you are "
+            "experienced with that work because electrical shock can occur. "
+            "Inspect electrical connections for breaks in insulation and for "
+            "moisture; connections must be dry and unbroken. Contact a qualified "
+            "electrician, well contractor or pump contractor if you are not "
+            "experienced."
+        ),
+    },
+    "epa-private-well": {
+        "publisher": "U.S. Environmental Protection Agency (EPA)",
+        "title": "Protect Your Home's Water",
+        "url": "https://www.epa.gov/privatewells/protect-your-homes-water",
+        "supports": (
+            "Test a private well every year for total coliform bacteria, nitrates, "
+            "total dissolved solids and pH, and test for other contaminants when "
+            "local conditions or nearby activities raise a concern. Ask the local "
+            "health department what substances may be common in local groundwater."
+        ),
+    },
+    "fsis-community-meals": {
+        "publisher": "USDA Food Safety and Inspection Service (FSIS)",
+        "title": "7 Food Safety Steps for Successful Community Meals",
+        "url": "https://www.fsis.usda.gov/sites/default/files/media_file/2021-02/7_Steps_Community_Meals.pdf",
+        "supports": (
+            "Community meal organizers should plan enough oven, refrigerator, "
+            "freezer, work space and clean water; refrigerate or freeze perishable "
+            "food within 2 hours (1 hour when the temperature is above 90 F); keep "
+            "raw and cooked food separate; wash hands with soap and warm water for "
+            "at least 20 seconds; cook food to safe minimum internal temperatures; "
+            "and keep hot food hot and cold food cold."
+        ),
+    },
+    "nws-lightning-tips": {
+        "publisher": "National Weather Service (NWS)",
+        "title": "Lightning Tips",
+        "url": "https://www.weather.gov/safety/lightning-tips",
+        "supports": (
+            "No place outside is safe when thunderstorms are in the area. If you "
+            "hear thunder, lightning is close enough to strike you. Move to a "
+            "substantial building with electricity or plumbing or an enclosed, "
+            "metal-topped vehicle with windows up, and stay there at least 30 "
+            "minutes after the last thunder. Indoors, avoid corded phones, "
+            "electrical equipment, plumbing, windows, doors, porches and concrete "
+            "floors. Outdoors, avoid elevated areas, isolated trees, water, metal "
+            "objects and open spaces, and never lie flat on the ground."
+        ),
+    },
+    "nws-lightning-overview": {
+        "publisher": "National Weather Service (NWS)",
+        "title": "Overview: Lightning Safety",
+        "url": "https://www.weather.gov/safety/lightning-safety-overview",
+        "supports": (
+            "When thunder roars, go indoors. Once inside, avoid corded phones, "
+            "electrical equipment, plumbing, windows and doors; cell phones and "
+            "cordless phones are safe. Wait 30 minutes after the last lightning or "
+            "thunder before going back outside."
+        ),
+    },
+    "nws-lightning-indoors": {
+        "publisher": "National Weather Service (NWS)",
+        "title": "Lightning Indoors",
+        "url": "https://www.weather.gov/safety/lightning-indoors",
+        "supports": (
+            "Safe shelters are buildings with electricity and plumbing or metal-topped "
+            "vehicles with the windows closed. Picnic shelters, dugouts and small "
+            "buildings without plumbing or electricity are not safe. Stay off "
+            "corded phones, avoid electrical equipment and plumbing, stay away "
+            "from exterior windows and doors, and stay off balconies, porches and "
+            "open garages or car ports."
+        ),
+    },
+    "usfs-reclaimed-lumber": {
+        "publisher": "U.S. Forest Service, Forest Products Laboratory",
+        "title": "Engineering Properties of Douglas-fir Lumber Reclaimed from Deconstructed Buildings",
+        "url": "https://research.fs.usda.gov/treesearch/33418",
+        "supports": (
+            "Reclaimed lumber should be regraded before reuse. Existing lumber "
+            "grading rules do not specifically address characteristics common in "
+            "reclaimed lumber such as multiple nail holes, long-term use damage "
+            "and dismantling damage, and the effect of those characteristics on "
+            "strength has not been quantified."
+        ),
+    },
+    "usfs-wood-assessment": {
+        "publisher": "U.S. Forest Service, Forest Products Laboratory",
+        "title": "Wood and Timber Condition Assessment Manual: Third Edition",
+        "url": "https://research.fs.usda.gov/treesearch/69136",
+        "supports": (
+            "Removal or degradation of wood from a structural member likely "
+            "requires regrading to determine allowable properties and residual "
+            "load capacity, including after char is removed. When reclaimed "
+            "lumber is used for structural purposes, evaluation of the load "
+            "history and condition of individual members is important."
+        ),
+    },
+    "samhsa-crisis": {
+        "publisher": "Substance Abuse and Mental Health Services Administration (SAMHSA)",
+        "title": "Crisis Help: Suicide, Mental Health, Drug, and Alcohol Issues",
+        "url": "https://www.samhsa.gov/find-support/in-crisis",
+        "supports": (
+            "If you or someone you know is in danger or having a medical emergency, "
+            "call 911 or go to the nearest emergency room. The 988 Suicide & Crisis "
+            "Lifeline offers help by call or text to 988 and chat at "
+            "988lifeline.org with trained crisis counselors, any time of day or night."
+        ),
+    },
+    "988-lifeline": {
+        "publisher": "988 Suicide & Crisis Lifeline",
+        "title": "988 Lifeline: If you need to talk, the 988 Lifeline is here",
+        "url": "https://988lifeline.org/",
+        "supports": (
+            "The 988 Suicide & Crisis Lifeline is available 24/7/365 for mental "
+            "health struggles, emotional distress, alcohol or drug use concerns or "
+            "when someone just needs to talk. Call or text 988 or chat; services are "
+            "free and confidential."
+        ),
+    },
+    "cdc-mental-health-resources": {
+        "publisher": "Centers for Disease Control and Prevention (CDC)",
+        "title": "Mental Health Resources",
+        "url": "https://www.cdc.gov/mentalhealth/tools-resources",
+        "supports": (
+            "If you need help now, call a crisis hotline for immediate emergency "
+            "counseling. The 988 Suicide & Crisis Lifeline offers free, confidential, "
+            "24/7 help by call or text to 988 and chat at 988lifeline.org; TTY users "
+            "can use their preferred relay service or dial 711 then 988."
+        ),
+    },
+    "aphis-poultry-biosecurity": {
+        "publisher": "USDA Animal and Plant Health Inspection Service (APHIS)",
+        "title": "Defend the Flock: Biosecurity Basics",
+        "url": "https://www.aphis.usda.gov/livestock-poultry-disease/avian/defend-the-flock/biosecurity-basics",
+        "supports": (
+            "Biosecurity is the set of steps that help protect birds from disease, "
+            "including routines, boundaries and clean habits that reduce the chance "
+            "pathogens enter a flock area. Limit visitors around birds, wear clean "
+            "dedicated clothing and footwear, and keep wild birds and other "
+            "wildlife away from poultry, feed and water."
+        ),
+    },
+    "aphis-goat-biosecurity": {
+        "publisher": "USDA Animal and Plant Health Inspection Service (APHIS)",
+        "title": "Goat and Sheep Biosecurity",
+        "url": "https://www.aphis.usda.gov/livestock-poultry-disease/sheep-goat/biosecurity",
+        "supports": (
+            "Biosecurity practices help prevent disease entering and spreading in "
+            "a herd. Keep a closed flock when possible; if new animals are added, "
+            "only buy animals that appear healthy and have been inspected by a "
+            "veterinarian within the last 30 days, and keep them separate from the "
+            "flock for at least 30 days. Restrict access to the premises and use a "
+            "clean/dirty line."
+        ),
+    },
+    "usgs-watersheds": {
+        "publisher": "U.S. Geological Survey (USGS)",
+        "title": "Watersheds and Drainage Basins",
+        "url": "https://www.usgs.gov/water-science-school/science/watersheds-and-drainage-basins",
+        "supports": (
+            "A watershed is an area of land that drains all streams and rainfall to "
+            "a common outlet such as a reservoir, bay, or any point along a stream "
+            "channel. Watersheds can be as small as a footprint or large enough to "
+            "cover a major river basin, and ridges and hills separate watersheds."
+        ),
+    },
+    "usgs-hucs": {
+        "publisher": "U.S. Geological Survey (USGS)",
+        "title": "Understanding & Finding Hydrologic Unit Codes (HUCs)",
+        "url": "https://www.usgs.gov/water-science-school/understanding-finding-hydrologic-unit-codes-hucs",
+        "supports": (
+            "Hydrologic Unit Codes (HUCs) describe watershed scales, and USGS "
+            "provides tools, including the National Map and Watershed Boundary "
+            "Dataset, to look up the HUC for a chosen location and compare local "
+            "and regional watersheds."
+        ),
+    },
+    "epa-hows-my-waterway": {
+        "publisher": "U.S. Environmental Protection Agency (EPA)",
+        "title": "How's My Waterway",
+        "url": "https://www.epa.gov/waterdata/hows-my-waterway",
+        "supports": (
+            "How's My Waterway gives the public information about the condition of "
+            "local waters based on data that states, federal, tribal and local "
+            "agencies provide, shown at community, state and national scales. More "
+            "recent or detailed water information may exist outside EPA databases."
+        ),
+    },
+    "osha-1910-215": {
+        "publisher": "Occupational Safety and Health Administration (OSHA)",
+        "title": "1910.215 Abrasive wheel machinery",
+        "url": "https://www.osha.gov/laws-regs/regulations/standardnumber/1910/1910.215",
+        "supports": (
+            "Abrasive wheels must be used only on machines fitted with safety "
+            "guards as defined in the standard, except for limited cases. The "
+            "safety guard must cover the spindle end, nut and flange projections "
+            "and stay aligned with the wheel; wheels must be inspected and ring "
+            "tested before mounting, and the spindle speed must not exceed the "
+            "maximum operating speed marked on the wheel."
+        ),
+    },
+    "ready-financial": {
+        "publisher": "Ready.gov (FEMA)",
+        "title": "Financial Preparedness",
+        "url": "https://www.ready.gov/financial-preparedness",
+        "supports": (
+            "Consider an emergency savings account and keep a small amount of cash "
+            "at home in a safe place, including small bills, because ATMs and credit "
+            "cards may not work during a disaster. Be cautious about sharing "
+            "personal financial information, do not click links in texts or emails "
+            "from people you do not know, and remember the government will not "
+            "call or text about owing money or receiving payments."
+        ),
+    },
+    "ftc-avoid-scam": {
+        "publisher": "Federal Trade Commission (FTC)",
+        "title": "How To Avoid a Scam",
+        "url": "https://consumer.ftc.gov/articles/how-avoid-scam",
+        "supports": (
+            "Common signs of a scam include pretending to be from an organization "
+            "you know, claiming you won a prize or money, pressuring you to act "
+            "immediately, and asking for a specific payment method. Do not give "
+            "personal or financial information in response to an unexpected "
+            "request, block unwanted calls and text messages, and report scams to "
+            "ReportFraud.ftc.gov."
+        ),
+    },
+}
+
+ROUND8_LOCAL_SOURCES: Dict[str, Dict[str, str]] = {
+    "epa-rain-barrels": {
+        "publisher": "U.S. Environmental Protection Agency (EPA)",
+        "title": "Soak Up the Rain: Rain Barrels",
+        "url": "https://www.epa.gov/soakuptherain/soak-rain-rain-barrels",
+        "supports": (
+            "Rain barrels capture water from a roof and hold it for later use "
+            "such as on lawns, gardens or indoor plants. Rain water that flows "
+            "over a roof can pick up pollutants such as bacteria from birds and "
+            "other animals and chemicals from roof materials, which are factors "
+            "to consider before using rain barrel water on edible plantings."
+        ),
+    },
+    "epa-watering-tips": {
+        "publisher": "U.S. Environmental Protection Agency (EPA)",
+        "title": "Watering Tips",
+        "url": "https://www.epa.gov/watersense/watering-tips",
+        "supports": (
+            "Rain barrels or cisterns can be used to harvest rain water for "
+            "irrigation and other outdoor water uses. Some states might have "
+            "laws that prohibit collection of rainwater, so check with your "
+            "state's water resource agency before implementing a rainwater "
+            "collection system."
+        ),
+    },
+    "epa-on-lot-treatment": {
+        "publisher": "U.S. Environmental Protection Agency (EPA)",
+        "title": "NPDES: Stormwater Best Management Practice, On-Lot Treatment",
+        "url": "https://www.epa.gov/system/files/documents/2021-11/bmp-on-lot-treatment.pdf",
+        "supports": (
+            "Rain barrels and cisterns require maintenance to prevent freezing "
+            "or cracking. Clean the tank about once per year and periodically "
+            "check that rain barrels and cisterns are properly sealed to prevent "
+            "mosquito breeding."
+        ),
+    },
+    "cdc-wildfire-smoke": {
+        "publisher": "Centers for Disease Control and Prevention (CDC)",
+        "title": "Safety Guidelines: Wildfires and Wildfire Smoke",
+        "url": "https://www.cdc.gov/wildfires/safety/how-to-safely-stay-safe-during-a-wildfire.html",
+        "supports": (
+            "Pay attention to local weather forecasts and air quality at "
+            "airnow.gov, follow instructions from local emergency management "
+            "officials, and stay inside if told to do so. Wildfire smoke "
+            "irritates the eyes, nose, throat and lungs and can make it hard to "
+            "breathe. To keep smoke outside, choose a room that can be closed "
+            "off and use a portable air cleaner or filter. If you must go "
+            "outside, wear a NIOSH-approved respirator."
+        ),
+    },
+    "cdc-wildfire-chronic": {
+        "publisher": "Centers for Disease Control and Prevention (CDC)",
+        "title": "Wildfire Smoke and People with Chronic Conditions",
+        "url": "https://www.cdc.gov/wildfires/risk-factors/wildfire-smoke-and-people-with-chronic-conditions.html",
+        "supports": (
+            "Follow your healthcare provider's advice and asthma action plan. "
+            "Think about evacuating if you have trouble breathing or other "
+            "symptoms that do not get better. Stay inside as much as possible, "
+            "close windows and doors, use an HVAC filter or portable air filter, "
+            "and wear a NIOSH-approved N95 respirator if you must go outdoors "
+            "during a wildfire smoke event."
+        ),
+    },
+    "ready-wildfires": {
+        "publisher": "Ready.gov (FEMA)",
+        "title": "Wildfires",
+        "url": "https://www.ready.gov/wildfires",
+        "supports": (
+            "Make an emergency plan, know your evacuation zone and routes, and "
+            "follow instructions from local authorities. Designate a room that "
+            "can be closed off from outside air, close doors and windows, and "
+            "set up a portable air cleaner for smoky conditions."
+        ),
+    },
+    "airnow-aqi-basics": {
+        "publisher": "AirNow (U.S. EPA, NOAA, NPS and partners)",
+        "title": "Air Quality Index (AQI) Basics",
+        "url": "https://airnow.gov/aqi/aqi-basics/",
+        "supports": (
+            "The Air Quality Index (AQI) is a color-coded index for reporting "
+            "daily air quality and how clean or polluted the air is. The AQI "
+            "runs from 0 to 500 and is grouped into six categories: Good, "
+            "Moderate, Unhealthy for Sensitive Groups, Unhealthy, Very Unhealthy "
+            "and Hazardous."
+        ),
+    },
+    "cpsc-lithium-battery": {
+        "publisher": "U.S. Consumer Product Safety Commission (CPSC)",
+        "title": "Micromobility Battery Charging Safety",
+        "url": "https://www.cpsc.gov/node/65775",
+        "supports": (
+            "Always be present when charging micromobility products, never "
+            "while sleeping, and only use the supplied charger. Only use an "
+            "approved replacement battery pack. Follow the manufacturer's "
+            "instructions for proper charging and unplug the device when done. "
+            "Never use a battery pack that has been modified or reworked by "
+            "unqualified personnel or with repurposed or used cells. Never "
+            "throw lithium batteries into the trash or general recycling; take "
+            "them to a local battery recycler or hazardous waste collection "
+            "center."
+        ),
+    },
+    "fmcsa-cargo-securement": {
+        "publisher": "Federal Motor Carrier Safety Administration (FMCSA)",
+        "title": "Cargo Securement Rules",
+        "url": "https://www.fmcsa.dot.gov/regulations/cargo-securement/cargo-securement-rules",
+        "supports": (
+            "Each tiedown must be attached and secured in a manner that prevents "
+            "it from becoming loose, unfastening, opening or releasing while the "
+            "vehicle is in transit. Use edge protection whenever a tiedown would "
+            "be subject to abrasion or cutting at the point where it touches "
+            "cargo. All devices and systems used to secure cargo must be in "
+            "proper working order with no damaged or weakened components, and "
+            "cargo must be firmly immobilized or secured by structures of "
+            "adequate strength."
+        ),
+    },
+    "nccih-herbs": {
+        "publisher": "National Center for Complementary and Integrative Health (NCCIH), NIH",
+        "title": "Herbs at a Glance",
+        "url": "https://www.nccih.nih.gov/health/herbsataglance",
+        "supports": (
+            "Herbs at a Glance fact sheets give basic information about specific "
+            "herbs or botanicals, including common names, what the science says, "
+            "potential side effects and cautions, and resources for more "
+            "information. They also link to information about herb-drug "
+            "interactions."
+        ),
+    },
+    "nccih-supplements": {
+        "publisher": "National Center for Complementary and Integrative Health (NCCIH), NIH",
+        "title": "Dietary and Herbal Supplements",
+        "url": "https://www.nccih.nih.gov/health/dietary-and-herbal-supplements",
+        "supports": (
+            "Dietary supplements may interact with medications or pose risks if "
+            "you have certain medical problems or are going to have surgery. "
+            "Many dietary supplements have not been tested in pregnant women, "
+            "nursing mothers or children. What is listed on the label may not be "
+            "what is in the product, and natural does not always mean safe."
+        ),
+    },
+    "nccih-interactions": {
+        "publisher": "National Center for Complementary and Integrative Health (NCCIH), NIH",
+        "title": "How Medications and Supplements Can Interact",
+        "url": "https://www.nccih.nih.gov/health/know-science/how-medications-and-supplements-can-interact",
+        "supports": (
+            "Medications and supplements can interact in harmful ways: a "
+            "supplement can increase a medication's effects, decrease its "
+            "effects, or interact with the medication in a harmful way. Talk "
+            "with your health care providers about all dietary supplements and "
+            "medications you take."
+        ),
+    },
+    "ftc-romance-scams": {
+        "publisher": "Federal Trade Commission (FTC)",
+        "title": "What To Know About Romance Scams",
+        "url": "https://consumer.ftc.gov/articles/what-know-about-romance-scams",
+        "supports": (
+            "Romance scammers create fake profiles and build trust quickly, "
+            "then say they cannot meet in person and ask for money for a "
+            "travel ticket, medical emergency or another urgent need. They "
+            "tell the person how to pay. Never send money or gifts to someone "
+            "you have not met in person, talk to someone you trust, cut off "
+            "contact if it is a scam and report it to the FTC."
+        ),
+    },
+}
+
 ROUND11_SOURCES: Dict[str, Dict[str, str]] = {
     "nws-snowloads": {
         "publisher": "National Weather Service (NWS)",
@@ -1153,9 +1572,11 @@ SOURCES.update(_HAZARD_SOURCES)
 SOURCES.update(FIELD_SOURCES)
 SOURCES.update(ROUND7_SOURCES)
 SOURCES.update(ROUND8_SOURCES)
+SOURCES.update(ROUND8_LOCAL_SOURCES)
 SOURCES.update(ROUND9_SOURCES)
 SOURCES.update(ROUND10_SOURCES)
 SOURCES.update(ROUND11_SOURCES)
+SOURCES.update(ROUND13_SOURCES)
 
 
 def source_record(source_id: str) -> Dict[str, str]:
@@ -1215,10 +1636,12 @@ __all__ = [
     "FIELD_SOURCES",
     "OFFICIAL_HOSTS",
     "ROUND7_SOURCES",
+    "ROUND8_LOCAL_SOURCES",
     "ROUND8_SOURCES",
     "ROUND9_SOURCES",
     "ROUND10_SOURCES",
     "ROUND11_SOURCES",
+    "ROUND13_SOURCES",
     "SOURCES",
     "source_line",
     "source_record",

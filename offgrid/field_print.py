@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import html
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Callable, Dict, List, Sequence, Tuple
 
 from .path_safety import is_link_like
 
@@ -47,6 +47,10 @@ LOCAL_NOTE = (
     "Generated locally on this computer from local OffGrid data. Nothing was "
     "uploaded, sent or published. Check official sources and local services "
     "for important decisions."
+)
+
+_GENERATED_TEXT = (
+    "Generated locally on this computer. Nothing was uploaded, sent or published."
 )
 
 
@@ -86,6 +90,37 @@ def html_document(title: str, body: str) -> str:
     )
 
 
+def text_header(title: str, rule_width: int, intro: str, *details: str) -> List[str]:
+    """Return the shared title block for a plain-text printable copy."""
+    return [title, "=" * rule_width, "", intro, _GENERATED_TEXT, "", *details]
+
+
+def html_header(title: str, intro: str, *details: str) -> List[str]:
+    """Return the shared title block for an HTML printable copy."""
+    return [
+        f"<h1>{html_escape(title)}</h1>",
+        f'<p class="generated">{html_escape(intro)} {html_escape(_GENERATED_TEXT)}</p>',
+        *details,
+    ]
+
+
+def text_note_sections(sections: Sequence[Tuple[str, str]]) -> List[str]:
+    """Return blank-line-separated label and body sections for plain text."""
+    lines: List[str] = []
+    for label, body in sections:
+        lines.extend(["", f"{label}:", body])
+    return lines
+
+
+def html_note_sections(sections: Sequence[Tuple[str, str]]) -> List[str]:
+    """Return heading and note-paragraph HTML for shared footer sections."""
+    parts: List[str] = []
+    for label, body in sections:
+        parts.append(f"<h2>{html_escape(label)}</h2>")
+        parts.append(f'<p class="note">{html_escape(body)}</p>')
+    return parts
+
+
 def write_export(
     out_path: Any,
     body: str,
@@ -123,12 +158,60 @@ def write_export(
     return {"path": str(target), "format": label, "bytes": len(data)}
 
 
+def export_printable_copy(
+    out_path: Any,
+    *,
+    fmt: Any,
+    error_cls: Any,
+    refused_cls: Any,
+    render_text: Callable[[], str],
+    render_html: Callable[[], str],
+    log: Callable[..., Any],
+    log_title: str,
+    subject: str,
+    limits: str,
+    privacy_note: str,
+) -> Dict[str, Any]:
+    """Write one local copy, log it and return the shared export result."""
+    label = normalize_format(fmt, error_cls)
+    body = render_text() if label == "text" else render_html()
+    info = write_export(
+        out_path,
+        body,
+        fmt=label,
+        error_cls=error_cls,
+        refused_cls=refused_cls,
+    )
+    log(
+        "action",
+        log_title,
+        str(info["path"]),
+        format=label,
+        bytes=info["bytes"],
+    )
+    return {
+        "ok": True,
+        "path": info["path"],
+        "format": label,
+        "bytes": info["bytes"],
+        "uploaded": False,
+        "message": f"Exported {label} {subject} to {info['path']}. Nothing was uploaded or sent.",
+        "limits": limits,
+        "privacy_note": privacy_note,
+    }
+
+
 __all__ = [
     "ALLOWED_FORMATS",
     "LOCAL_NOTE",
     "PRINT_CSS",
+    "export_printable_copy",
     "html_document",
     "html_escape",
+    "html_header",
+    "html_note_sections",
     "normalize_format",
+    "text_header",
+    "text_note_sections",
     "write_export",
 ]

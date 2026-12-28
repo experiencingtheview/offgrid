@@ -528,6 +528,72 @@ offgrid emergency-card show
 offgrid emergency-card export --format text --out emergency-card.txt
 ```
 
+## Round-thirteen field tools
+
+Ten local-first, offline tools cover a well and pump check log, a consent-based
+community kitchen scheduler, a lightning safety timer and shelter plan,
+salvaged lumber defect screening, a private mental health check-in, a small
+flock and goat coop log, a watershed observation notebook, a hand-tool
+sharpening coach, a private cash coverage and barter reserve planner, and a
+consent-based newcomer welcome wagon. They stay local with no account, API
+key, telemetry, cloud call, upload, price, checkout, hardware control or silent
+deletion. Consent is explicit and revocable where personal or community data
+is involved; every tool has a plain safety block and stop line, refuses at its
+history cap without trimming, and preserves a corrupt state file unchanged.
+Mental Health Check-In is not a diagnosis or crisis service and always shows
+988 and 911 resources. Barter Reserve refuses common prices, exact cash
+amounts, currency units and location details, but it cannot catch every
+possible amount or location, so review your own notes; Lightning never claims
+official all-clear and has no weather feed; Lumber Grader never approves
+structural use. See
+[docs/FIELD_TOOLS.md](docs/FIELD_TOOLS.md).
+
+```console
+offgrid well-guardian well-add "North well" --consent --consent-by Sam
+offgrid kitchen-scheduler cook-add Maya --consent --consent-by Maya
+offgrid lightning observe --heard yes
+offgrid lumber-grader piece-add "Old joist" --length-ft 8 --thickness-in 2 --width-in 8 --context structural
+offgrid mind-check checkin-add --mood 3 --energy 3 --consent --consent-by Sam
+offgrid coop-brain group-add Hens --species chicken --count 6
+offgrid watershed site-add "South field" --consent --consent-by Sam
+offgrid sharpening coach axe
+offgrid barter-reserve plan-set --coverage 3-to-7-days --consent --consent-by Sam
+offgrid welcome-wagon newcomer-add Pat --consent --consent-by Pat
+```
+
+## Round-eight household and community field tools
+
+Ten local-first, offline household and community tools cover a compost pile
+log and coach, a shared rain barrel network, a fence line inspection log, an
+herb and medicine garden planner, a load securing coach, a printable community
+bulletin printer, a power tool battery lending commons, a wildfire smoke plan
+and owner-entered AQI notebook, a skill tree visualizer and a pen pal letter
+notebook. They stay local with no account, API key, telemetry, cloud call,
+upload, price, checkout, hardware control or silent deletion. Each tool needs
+explicit revocable consent for its records, has a plain safety block and stop
+lines, refuses at its history cap without trimming, refuses overlong text
+instead of truncating, and preserves corrupt, wrong-version or malformed state
+unchanged. Rain barrel water is never marked potable; Herb Garden gives no
+medical advice or dosage; Load Securing gives no legal or engineering approval;
+Bulletin and Pen Pal refuse contact details and do not send or publish, and
+their HTML exports are escaped with no links or forms; Smoke Guardian has no
+live feed or medical diagnosis; Skill Tree makes no training or certification
+claim. See
+[docs/FIELD_TOOLS.md](docs/FIELD_TOOLS.md).
+
+```console
+offgrid compost-brain pile-add "Backyard" --kind hot --consent --consent-by Sam
+offgrid rain-barrels barrel-add "North barrel" --capacity-gal 55 --use garden --consent --consent-by Sam
+offgrid fence-line line-add "North pasture" --kind wire --consent --consent-by Sam
+offgrid herb-garden bed-add "Kitchen bed" --sun full --soil moist --consent --consent-by Sam
+offgrid load-secure load-add "Lumber load" --kind lumber --weight-lb 800 --tiedowns 2 --wll-lb 500 --edge-protection yes --damaged no --consent --consent-by Sam
+offgrid bulletin bulletin-add "Tool library open" --body "Bring hand tools to the hall on Saturday." --consent --consent-by Sam
+offgrid battery-commons battery-add "18V pack" --chemistry li-ion --voltage-v 18 --condition good --consent --consent-by Sam
+offgrid smoke-guardian plan-set --household "two adults" --clean-room "Front room" --filter yes --consent --consent-by Sam
+offgrid skill-tree node-add "Garden basics" --status practiced --category food --consent --consent-by Sam
+offgrid pen-pal pal-add "Pen Pal Sam" --interests books --consent --consent-by Sam
+```
+
 ## Property and rig control
 
 The same team can read a property's sensors and gauges and, when you explicitly

@@ -37,7 +37,15 @@ from .field_p5common import (
     save_state,
     stamp,
 )
-from .field_print import html_document, html_escape, normalize_format, write_export
+from .field_print import (
+    export_printable_copy,
+    html_document,
+    html_escape,
+    html_header,
+    html_note_sections,
+    text_header,
+    text_note_sections,
+)
 from .field_sources import source_records
 
 STATE_FILENAME = "laundry.json"
@@ -77,6 +85,12 @@ HYGIENE_NOTE = (
     "person's laundry with other people's items. Never mix bleach with "
     "ammonia or another cleaner. Use gloves and eye protection when handling "
     "bleach and keep the area ventilated."
+)
+
+PRINT_NOTE_SECTIONS: Tuple[Tuple[str, str], ...] = (
+    ("Hygiene", HYGIENE_NOTE),
+    ("Limits", LIMITS),
+    ("Privacy", PRIVACY_NOTE),
 )
 
 SAFETY = safety_block(
@@ -371,15 +385,12 @@ class LaundryCommons:
 
     def render_text(self) -> str:
         machines, slots = self._export_rows()
-        lines = [
+        lines = text_header(
             "COMMUNITY LAUNDRY COMMONS",
-            "=" * 25,
-            "",
+            25,
             "Shared laundry slots on one local machine.",
-            "Generated locally on this computer. Nothing was uploaded, sent or published.",
-            "",
             f"Machines ({len(machines)}):",
-        ]
+        )
         if not machines:
             lines.append("- none")
         for machine in machines:
@@ -400,29 +411,17 @@ class LaundryCommons:
             if row.get("note"):
                 line += f"  note: {row.get('note')}"
             lines.append(line)
-        lines.extend(
-            [
-                "",
-                "Hygiene:",
-                HYGIENE_NOTE,
-                "",
-                "Limits:",
-                LIMITS,
-                "",
-                "Privacy:",
-                PRIVACY_NOTE,
-            ]
-        )
+        lines.extend(text_note_sections(PRINT_NOTE_SECTIONS))
         return "\n".join(lines).strip() + "\n"
 
     def render_html(self) -> str:
         machines, slots = self._export_rows()
         esc = html_escape
-        parts = [
-            "<h1>Community Laundry Commons</h1>",
-            '<p class="generated">Shared laundry slots on one local machine. Generated locally on this computer. Nothing was uploaded, sent or published.</p>',
+        parts = html_header(
+            "Community Laundry Commons",
+            "Shared laundry slots on one local machine.",
             f"<h2>Machines ({len(machines)})</h2>",
-        ]
+        )
         if machines:
             parts.append('<ul class="item">')
             for machine in machines:
@@ -452,45 +451,23 @@ class LaundryCommons:
             parts.append("</ul>")
         else:
             parts.append("<p>No active laundry slots are saved.</p>")
-        parts.extend(
-            [
-                "<h2>Hygiene</h2>",
-                f'<p class="note">{esc(HYGIENE_NOTE)}</p>',
-                "<h2>Limits</h2>",
-                f'<p class="note">{esc(LIMITS)}</p>',
-                "<h2>Privacy</h2>",
-                f'<p class="note">{esc(PRIVACY_NOTE)}</p>',
-            ]
-        )
+        parts.extend(html_note_sections(PRINT_NOTE_SECTIONS))
         return html_document("Community Laundry Commons", "\n".join(parts))
 
     def export(self, out_path: Any, *, fmt: Any = "text") -> Dict[str, Any]:
-        label = normalize_format(fmt, LaundryError)
-        body = self.render_text() if label == "text" else self.render_html()
-        info = write_export(
+        return export_printable_copy(
             out_path,
-            body,
-            fmt=label,
+            fmt=fmt,
             error_cls=LaundryError,
             refused_cls=LaundryRefused,
+            render_text=self.render_text,
+            render_html=self.render_html,
+            log=self._log,
+            log_title="Laundry printable copy exported",
+            subject="laundry sheet",
+            limits=LIMITS,
+            privacy_note=PRIVACY_NOTE,
         )
-        self._log(
-            "action",
-            "Laundry printable copy exported",
-            str(info["path"]),
-            format=label,
-            bytes=info["bytes"],
-        )
-        return {
-            "ok": True,
-            "path": info["path"],
-            "format": label,
-            "bytes": info["bytes"],
-            "uploaded": False,
-            "message": f"Exported {label} laundry sheet to {info['path']}. Nothing was uploaded or sent.",
-            "limits": LIMITS,
-            "privacy_note": PRIVACY_NOTE,
-        }
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:

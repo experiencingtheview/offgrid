@@ -127,6 +127,26 @@ OffGrid - a free, offline, multi-agent coding team on your own machine.
   offgrid water-budget [tank-add|tank-list|level-set|tank-disable|use-add|use-list|window-set|estimate|status|safety|sources]  tank levels, daily water use and days-remaining estimate
   offgrid doctoring [request|receive|outgoing|incoming|approve|diagnose|advise|revoke|show|flush|status|safety|sources]  consented read-only OffGrid hub help over the mesh
   offgrid emergency-card [profile-set|profile-revoke|profile-reconsent|contact-add|contact-list|contact-revoke|contact-reconsent|show|export|cards|card|status|safety|sources]  printable emergency card reusing existing field-mode cards
+  offgrid well-guardian [well-add|well-list|well-revoke|well-reconsent|check-add|check-list|test-add|test-list|ack|status|safety|sources]  local well and pump check log with electrical and water stop lines
+  offgrid kitchen-scheduler [cook-add|cook-list|cook-revoke|cook-reconsent|slot-add|slot-list|slot-cancel|slot-done|prep-add|prep-list|status|safety|sources]  consent-based community kitchen slots with food-safety checks
+  offgrid lightning [observe|observe-list|plan-set|plan-list|plan-revoke|plan-reconsent|status|safety|sources]  owner-log lightning coach with a 30-minute wait timer and shelter plan
+  offgrid lumber-grader [piece-add|piece-list|defect-add|defect-list|screen|status|safety|sources]  salvaged lumber defect screening without a grade stamp or structural approval
+  offgrid mind-check [checkin-add|checkin-list|checkin-show|checkin-revoke|checkin-reconsent|summary|status|safety|sources]  private mental health check-in with crisis resources and no diagnosis
+  offgrid coop-brain [group-add|group-list|group-archive|group-restore|check-add|check-list|ack|production-add|production-list|status|safety|sources]  small-flock coop and barn log with animal health stop lines
+  offgrid watershed [site-add|site-list|site-revoke|site-reconsent|feature-add|feature-list|map|guide|status|safety|sources]  local watershed observation notebook with no GPS, map lookup or water test
+  offgrid sharpening [tool-add|tool-list|session-add|session-list|coach|status|safety|sources]  hand-tool sharpening log and stop cards with no powered instructions
+  offgrid barter-reserve [plan-set|plan-revoke|plan-reconsent|item-add|item-list|skill-add|skill-list|plan|status|safety|sources]  private cash coverage band and barter reserve plan with no amounts or locations
+  offgrid welcome-wagon [newcomer-add|newcomer-list|newcomer-revoke|newcomer-reconsent|visit-add|visit-list|visit-done|welcome|status|safety|sources]  consent-based newcomer welcome visit notebook with a local checklist
+  offgrid compost-brain [pile-add|pile-list|obs-add|obs-list|coach|guide|revoke|reconsent|status|safety|sources]  local compost pile log and simple compost coaching with no sensors
+  offgrid rain-barrels [barrel-add|barrel-list|reading-add|reading-list|network|guide|revoke|reconsent|status|safety|sources]  consent-based shared rain barrel network with non-potable water stop lines
+  offgrid fence-line [line-add|line-list|inspection-add|inspection-list|guide|revoke|reconsent|status|safety|sources]  local fence inspection log with downed-wire, wildlife and lightning stop lines
+  offgrid herb-garden [bed-add|bed-list|plant-add|plant-list|plan|guide|revoke|reconsent|status|safety|sources]  herb garden planner with medical, dose and poisoning stop lines
+  offgrid load-secure [load-add|load-list|guide|revoke|reconsent|status|safety|sources]  local load securing coach with tiedown and edge-protection warnings
+  offgrid bulletin [bulletin-add|bulletin-list|bulletin-withdraw|export|revoke|reconsent|status|safety|sources]  consent-based local community bulletin printer with contact privacy checks
+  offgrid battery-commons [battery-add|battery-list|loan-add|loan-return|loan-list|guide|revoke|reconsent|status|safety|sources]  shared power tool battery log with charging, swelling and fire stop lines
+  offgrid smoke-guardian [plan-set|plan-list|observation-add|observation-list|advice|revoke|reconsent|status|safety|sources]  local wildfire smoke plan and owner-entered AQI notes with no live feed
+  offgrid skill-tree [node-add|node-status|link-add|node-list|link-list|tree|next|revoke|reconsent|status|safety|sources]  consent-based skill tree visualizer with no certification claim
+  offgrid pen-pal [pal-add|pal-list|letter-add|letter-list|letter-show|export|guide|revoke|reconsent|status|safety|sources]  consent-based local pen pal letter notebook with printable copies and no sending
   offgrid whats-new [--version V] [--limit N]               show recent changes from the local changelog
   offgrid safety-eval [--json] [--endpoint URL]     safety and hidden-instruction checks
   offgrid memory [list|search|insights|add|forget|review|reject|forgive|rejected] what it remembers
@@ -2395,6 +2415,132 @@ def build_parser() -> argparse.ArgumentParser:
         "emergency-card", help="printable emergency card reusing existing field-mode cards"
     )
     _field_emergencycard.add_arguments(emergency_card)
+
+    # Round-thirteen field tools.  Each module owns its own --workspace and
+    # --json arguments and uses local state only.
+    from . import field_barterreserve as _field_barterreserve
+    from . import field_coopbrain as _field_coopbrain
+    from . import field_kitchenscheduler as _field_kitchenscheduler
+    from . import field_lightning as _field_lightning
+    from . import field_lumbergrader as _field_lumbergrader
+    from . import field_mindcheck as _field_mindcheck
+    from . import field_sharpening as _field_sharpening
+    from . import field_watershed as _field_watershed
+    from . import field_welcomewagon as _field_welcomewagon
+    from . import field_wellguardian as _field_wellguardian
+
+    well_guardian = subparsers.add_parser(
+        "well-guardian", help="local well and pump check log with electrical and water stop lines"
+    )
+    _field_wellguardian.add_arguments(well_guardian)
+
+    kitchen_scheduler = subparsers.add_parser(
+        "kitchen-scheduler", help="consent-based community kitchen slots with food-safety checks"
+    )
+    _field_kitchenscheduler.add_arguments(kitchen_scheduler)
+
+    lightning = subparsers.add_parser(
+        "lightning", help="owner-log lightning coach with a 30-minute wait timer and shelter plan"
+    )
+    _field_lightning.add_arguments(lightning)
+
+    lumber_grader = subparsers.add_parser(
+        "lumber-grader", help="salvaged lumber defect screening without a grade stamp or structural approval"
+    )
+    _field_lumbergrader.add_arguments(lumber_grader)
+
+    mind_check = subparsers.add_parser(
+        "mind-check", help="private mental health check-in with crisis resources and no diagnosis"
+    )
+    _field_mindcheck.add_arguments(mind_check)
+
+    coop_brain = subparsers.add_parser(
+        "coop-brain", help="small-flock coop and barn log with animal health stop lines"
+    )
+    _field_coopbrain.add_arguments(coop_brain)
+
+    watershed = subparsers.add_parser(
+        "watershed", help="local watershed observation notebook with no GPS, map lookup or water test"
+    )
+    _field_watershed.add_arguments(watershed)
+
+    sharpening = subparsers.add_parser(
+        "sharpening", help="hand-tool sharpening log and stop cards with no powered instructions"
+    )
+    _field_sharpening.add_arguments(sharpening)
+
+    barter_reserve = subparsers.add_parser(
+        "barter-reserve", help="private cash coverage band and barter reserve plan with no amounts or locations"
+    )
+    _field_barterreserve.add_arguments(barter_reserve)
+
+    welcome_wagon = subparsers.add_parser(
+        "welcome-wagon", help="consent-based newcomer welcome visit notebook with a local checklist"
+    )
+    _field_welcomewagon.add_arguments(welcome_wagon)
+
+    # Round-eight household and community field tools.  Each module owns its
+    # own --workspace and --json arguments and uses local state only.
+    from . import field_batterycommons as _field_batterycommons
+    from . import field_bulletin as _field_bulletin
+    from . import field_compost as _field_compost
+    from . import field_fenceline as _field_fenceline
+    from . import field_herbgarden as _field_herbgarden
+    from . import field_loadsecure as _field_loadsecure
+    from . import field_penpal as _field_penpal
+    from . import field_rainbarrels as _field_rainbarrels
+    from . import field_skilltree as _field_skilltree
+    from . import field_smokeguardian as _field_smokeguardian
+
+    compost = subparsers.add_parser(
+        "compost-brain", help="local compost pile log and simple compost coaching with no sensors"
+    )
+    _field_compost.add_arguments(compost)
+
+    rain_barrels = subparsers.add_parser(
+        "rain-barrels", help="consent-based shared rain barrel network with non-potable water stop lines"
+    )
+    _field_rainbarrels.add_arguments(rain_barrels)
+
+    fence_line = subparsers.add_parser(
+        "fence-line", help="local fence inspection log with downed-wire, wildlife and lightning stop lines"
+    )
+    _field_fenceline.add_arguments(fence_line)
+
+    herb_garden = subparsers.add_parser(
+        "herb-garden", help="herb garden planner with medical, dose and poisoning stop lines"
+    )
+    _field_herbgarden.add_arguments(herb_garden)
+
+    load_secure = subparsers.add_parser(
+        "load-secure", help="local load securing coach with tiedown and edge-protection warnings"
+    )
+    _field_loadsecure.add_arguments(load_secure)
+
+    bulletin = subparsers.add_parser(
+        "bulletin", help="consent-based local community bulletin printer with contact privacy checks"
+    )
+    _field_bulletin.add_arguments(bulletin)
+
+    battery_commons = subparsers.add_parser(
+        "battery-commons", help="shared power tool battery log with charging, swelling and fire stop lines"
+    )
+    _field_batterycommons.add_arguments(battery_commons)
+
+    smoke_guardian = subparsers.add_parser(
+        "smoke-guardian", help="local wildfire smoke plan and owner-entered AQI notes with no live feed"
+    )
+    _field_smokeguardian.add_arguments(smoke_guardian)
+
+    skill_tree = subparsers.add_parser(
+        "skill-tree", help="consent-based skill tree visualizer with no certification claim"
+    )
+    _field_skilltree.add_arguments(skill_tree)
+
+    pen_pal = subparsers.add_parser(
+        "pen-pal", help="consent-based local pen pal letter notebook with printable copies and no sending"
+    )
+    _field_penpal.add_arguments(pen_pal)
 
     return parser
 
@@ -9593,6 +9739,126 @@ def cmd_emergency_card(args: argparse.Namespace) -> int:
     return field_emergencycard.handle_cli(args)
 
 
+def cmd_well_guardian(args: argparse.Namespace) -> int:
+    from . import field_wellguardian
+
+    return field_wellguardian.handle_cli(args)
+
+
+def cmd_kitchen_scheduler(args: argparse.Namespace) -> int:
+    from . import field_kitchenscheduler
+
+    return field_kitchenscheduler.handle_cli(args)
+
+
+def cmd_lightning(args: argparse.Namespace) -> int:
+    from . import field_lightning
+
+    return field_lightning.handle_cli(args)
+
+
+def cmd_lumber_grader(args: argparse.Namespace) -> int:
+    from . import field_lumbergrader
+
+    return field_lumbergrader.handle_cli(args)
+
+
+def cmd_mind_check(args: argparse.Namespace) -> int:
+    from . import field_mindcheck
+
+    return field_mindcheck.handle_cli(args)
+
+
+def cmd_coop_brain(args: argparse.Namespace) -> int:
+    from . import field_coopbrain
+
+    return field_coopbrain.handle_cli(args)
+
+
+def cmd_watershed(args: argparse.Namespace) -> int:
+    from . import field_watershed
+
+    return field_watershed.handle_cli(args)
+
+
+def cmd_sharpening(args: argparse.Namespace) -> int:
+    from . import field_sharpening
+
+    return field_sharpening.handle_cli(args)
+
+
+def cmd_barter_reserve(args: argparse.Namespace) -> int:
+    from . import field_barterreserve
+
+    return field_barterreserve.handle_cli(args)
+
+
+def cmd_welcome_wagon(args: argparse.Namespace) -> int:
+    from . import field_welcomewagon
+
+    return field_welcomewagon.handle_cli(args)
+
+
+def cmd_compost_brain(args: argparse.Namespace) -> int:
+    from . import field_compost
+
+    return field_compost.handle_cli(args)
+
+
+def cmd_rain_barrels(args: argparse.Namespace) -> int:
+    from . import field_rainbarrels
+
+    return field_rainbarrels.handle_cli(args)
+
+
+def cmd_fence_line(args: argparse.Namespace) -> int:
+    from . import field_fenceline
+
+    return field_fenceline.handle_cli(args)
+
+
+def cmd_herb_garden(args: argparse.Namespace) -> int:
+    from . import field_herbgarden
+
+    return field_herbgarden.handle_cli(args)
+
+
+def cmd_load_secure(args: argparse.Namespace) -> int:
+    from . import field_loadsecure
+
+    return field_loadsecure.handle_cli(args)
+
+
+def cmd_bulletin(args: argparse.Namespace) -> int:
+    from . import field_bulletin
+
+    return field_bulletin.handle_cli(args)
+
+
+def cmd_battery_commons(args: argparse.Namespace) -> int:
+    from . import field_batterycommons
+
+    return field_batterycommons.handle_cli(args)
+
+
+def cmd_smoke_guardian(args: argparse.Namespace) -> int:
+    from . import field_smokeguardian
+
+    return field_smokeguardian.handle_cli(args)
+
+
+def cmd_skill_tree(args: argparse.Namespace) -> int:
+    from . import field_skilltree
+
+    return field_skilltree.handle_cli(args)
+
+
+def cmd_pen_pal(args: argparse.Namespace) -> int:
+    from . import field_penpal
+
+    return field_penpal.handle_cli(args)
+
+
 def cmd_mesh_internet(args: argparse.Namespace) -> int:
     from . import field_meshnet
 
@@ -9715,6 +9981,26 @@ COMMANDS = {
     "water-budget": cmd_water_budget,
     "doctoring": cmd_doctoring,
     "emergency-card": cmd_emergency_card,
+    "well-guardian": cmd_well_guardian,
+    "kitchen-scheduler": cmd_kitchen_scheduler,
+    "lightning": cmd_lightning,
+    "lumber-grader": cmd_lumber_grader,
+    "mind-check": cmd_mind_check,
+    "coop-brain": cmd_coop_brain,
+    "watershed": cmd_watershed,
+    "sharpening": cmd_sharpening,
+    "barter-reserve": cmd_barter_reserve,
+    "welcome-wagon": cmd_welcome_wagon,
+    "compost-brain": cmd_compost_brain,
+    "rain-barrels": cmd_rain_barrels,
+    "fence-line": cmd_fence_line,
+    "herb-garden": cmd_herb_garden,
+    "load-secure": cmd_load_secure,
+    "bulletin": cmd_bulletin,
+    "battery-commons": cmd_battery_commons,
+    "smoke-guardian": cmd_smoke_guardian,
+    "skill-tree": cmd_skill_tree,
+    "pen-pal": cmd_pen_pal,
     "whats-new": cmd_whats_new,
     "safety-eval": cmd_safety_eval,
     "config": cmd_config,
