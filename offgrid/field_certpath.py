@@ -503,7 +503,12 @@ class CertificationPath:
     def status(self) -> Dict[str, Any]:
         state = self._load()
         active_enrollments = [row for row in state["enrollments"] if row.get("consent")]
-        active_verifications = [row for row in state["verifications"] if row.get("status") == "verified"]
+        active_ids = {row.get("id") for row in active_enrollments}
+        active_verifications = [
+            row
+            for row in state["verifications"]
+            if row.get("status") == "verified" and row.get("enrollment_id") in active_ids
+        ]
         return {
             "ok": True,
             "path_count": len(state["paths"]),

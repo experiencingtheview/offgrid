@@ -27,6 +27,7 @@ from offgrid import (
 )
 from offgrid import field_pack
 from offgrid.field_convoy import Convoy
+from offgrid.learning_game import LearningGame
 from offgrid.field_telepathy import KINDS as TELEPATHY_KINDS
 from offgrid.field_telepathy import Telepathy
 
@@ -619,6 +620,47 @@ class ClassInABoxTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("index.html", data["error"])
 
+    def test_package_does_not_copy_personal_learning_profile(self) -> None:
+        game = LearningGame(self.root)
+        game.save_profile(
+            {
+                "goals": ["water"],
+                "project": "SECRET-PROJECT-731",
+                "region": "SECRET-REGION-731",
+                "emergency_number": "+1 555 0199",
+                "units": "metric",
+            }
+        )
+        code, data = _ws(self.root, "class-in-a-box", "courses")
+        self.assertEqual(code, 0, data)
+        course = data["courses"][0]["id"]
+        package = self.root / "profile-safe-package"
+        code, data = _ws(self.root, "class-in-a-box", "build", "--course", course, "--out", str(package))
+        self.assertEqual(code, 0, data)
+        sentinels = (
+            "SECRET-PROJECT-731",
+            "SECRET-REGION-731",
+            "+1 555 0199",
+            "555 0199",
+            "Your saved local emergency number",
+            "Your saved region",
+            "Your project:",
+        )
+        for path in package.rglob("*"):
+            if not path.is_file():
+                continue
+            text = path.read_text(encoding="utf-8")
+            for sentinel in sentinels:
+                self.assertNotIn(sentinel, text, f"{sentinel!r} leaked into {path.name}")
+        lesson_paths = sorted((package / "lessons").glob("*.json"))
+        self.assertTrue(lesson_paths)
+        lesson = json.loads(lesson_paths[0].read_text(encoding="utf-8"))
+        self.assertEqual(
+            lesson["local_note"],
+            "Local manuals, local rules and local emergency services come first.",
+        )
+        self.assertEqual(game.profile()["project"], "SECRET-PROJECT-731")
+
     def test_verify_rejects_drive_paths_and_oversized_files(self) -> None:
         code, data = _ws(self.root, "class-in-a-box", "courses")
         course = data["courses"][0]["id"]
@@ -811,6 +853,11 @@ class CertPathTests(unittest.TestCase):
         code, data = _ws(self.root, "certification-path", "learner-revoke", "--path", path_id, "--learner", "Alex")
         self.assertEqual(code, 0, data)
         self.assertEqual(data["hidden_verifications"], 2)
+        code, data = _ws(self.root, "certification-path", "status")
+        self.assertEqual(data["active_learner_count"], 0)
+        self.assertEqual(data["revoked_learner_count"], 1)
+        self.assertEqual(data["active_verification_count"], 0)
+        self.assertEqual(data["revoked_verification_count"], 4)
         code, data = _ws(self.root, "certification-path", "show", "--path", path_id)
         self.assertEqual(data["learners"], [])
         raw = json.loads((self.root / ".offgrid" / "field" / "certpath.json").read_text(encoding="utf-8"))
@@ -829,6 +876,10 @@ class CertPathTests(unittest.TestCase):
             "Alex",
         )
         self.assertEqual(code, 0, data)
+        code, data = _ws(self.root, "certification-path", "status")
+        self.assertEqual(data["active_learner_count"], 1)
+        self.assertEqual(data["active_verification_count"], 2)
+        self.assertEqual(data["revoked_verification_count"], 2)
         code, data = _ws(self.root, "certification-path", "show", "--path", path_id)
         self.assertEqual(data["learners"][0]["completed"], 2)
 
@@ -942,6 +993,14 @@ class ApprenticeTests(unittest.TestCase):
         code, data = _ws(self.root, "apprentice-mode", "show", revoked_id)
         self.assertEqual(data["session"]["apprentice"], "withdrawn")
         self.assertEqual(data["session"]["mentor"], "withdrawn")
+        self.assertFalse(data["session"]["consent"])
+        self.assertEqual(data["session"]["consent_by"], "withdrawn")
+        self.assertNotIn("Taylor", json.dumps(data))
+        self.assertNotIn("Jordan", json.dumps(data))
+        raw = json.loads((self.root / ".offgrid" / "field" / "apprentice.json").read_text(encoding="utf-8"))
+        stored = next(row for row in raw["sessions"] if row["id"] == revoked_id)
+        self.assertFalse(stored["consent"])
+        self.assertEqual(stored["consent_by"], "withdrawn")
         code, data = _ws(self.root, "apprentice-mode", "step-done", revoked_id, "--step", "1")
         self.assertEqual(code, 1)
         self.assertTrue(data["refused"])
@@ -1424,6 +1483,165 @@ class DoctoringTests(unittest.TestCase):
         self.assertFalse(data["remote_access"])
         self.assertFalse(data["remote_commands_accepted"])
         self.assertFalse(data["auto_fix"])
+
+    def test_broadcast_helper_revoke_before_approval_is_accepted(self) -> None:
+        code, data = self._request("Broadcast request")
+        self.assertEqual(code, 0, data)
+        request_id = data["request"]["id"]
+        code, data = self._receive(self.helper)
+        self.assertIn(request_id, [item["request_id"] for item in data["accepted"]])
+        code, data = _ws(self.helper, "doctoring", "revoke", request_id, "--radio", str(self.radio))
+        self.assertEqual(code, 0, data)
+        code, data = self._receive(self.requester)
+        self.assertIn("revoke", [item["kind"] for item in data["accepted"]])
+        code, data = _ws(self.requester, "doctoring", "show", request_id, "--radio", str(self.radio))
+        self.assertTrue(data["request"]["content_hidden"])
+        self.assertEqual(data["request"]["status"], "revoked")
+
+    def test_revoke_stays_local_when_unpaired_or_outbox_full(self) -> None:
+        code, data = self._request("Revoke with full outbox")
+        self.assertEqual(code, 0, data)
+        first_id = data["request"]["id"]
+        with mock.patch.object(field_doctoring, "MAX_OUTBOX", 0), mock.patch.object(
+            field_doctoring.HubDoctoring, "_send_envelope", return_value="radio down"
+        ):
+            code, data = _ws(self.requester, "doctoring", "revoke", first_id, "--radio", str(self.radio))
+        self.assertEqual(code, 0, data)
+        self.assertFalse(data["peer_notified"])
+        self.assertFalse(data["peer_queued"])
+        self.assertIn("not notified", data["message"])
+        code, data = _ws(self.requester, "doctoring", "show", first_id, "--radio", str(self.radio))
+        self.assertTrue(data["request"]["content_hidden"])
+        raw = json.loads((self.requester / ".offgrid" / "field" / "doctoring.json").read_text(encoding="utf-8"))
+        stored = next(row for row in raw["outgoing"] if row["id"] == first_id)
+        self.assertEqual(stored["status"], "revoked")
+        self.assertEqual(stored["need"], "Revoke with full outbox")
+
+        code, data = self._request("Revoke while unpaired")
+        self.assertEqual(code, 0, data)
+        second_id = data["request"]["id"]
+        with mock.patch.object(
+            field_doctoring.HubDoctoring,
+            "_pairing",
+            side_effect=field_doctoring.DoctoringRefused("This rig is not paired."),
+        ):
+            code, data = _ws(self.requester, "doctoring", "revoke", second_id, "--radio", str(self.radio))
+        self.assertEqual(code, 0, data)
+        self.assertFalse(data["peer_notified"])
+        self.assertIn("not paired", data["peer_error"].lower())
+        code, data = _ws(self.requester, "doctoring", "show", second_id, "--radio", str(self.radio))
+        self.assertTrue(data["request"]["content_hidden"])
+        self.assertEqual(data["request"]["status"], "revoked")
+
+    def test_revoke_cancels_queued_messages_and_flush_skips_revoked(self) -> None:
+        requester_state = self.requester / ".offgrid" / "field" / "doctoring.json"
+        helper_state = self.helper / ".offgrid" / "field" / "doctoring.json"
+        # Requester queues a request, then revokes while the radio is down.
+        with mock.patch.object(field_doctoring.HubDoctoring, "_send_envelope", return_value="radio down"):
+            code, data = self._request("Queued requester request")
+            self.assertEqual(code, 0, data)
+            self.assertTrue(data["queued"])
+            request_id = data["request"]["id"]
+            raw = json.loads(requester_state.read_text(encoding="utf-8"))
+            self.assertEqual([row["payload"]["kind"] for row in raw["outbox"]], ["request"])
+            code, data = _ws(self.requester, "doctoring", "revoke", request_id, "--radio", str(self.radio))
+            self.assertEqual(code, 0, data)
+            self.assertFalse(data["peer_notified"])
+            self.assertTrue(data["peer_queued"])
+            raw = json.loads(requester_state.read_text(encoding="utf-8"))
+            self.assertEqual([row["payload"]["kind"] for row in raw["outbox"]], ["revoke"])
+        code, data = _ws(self.requester, "doctoring", "flush", "--radio", str(self.radio))
+        self.assertEqual(code, 0, data)
+        self.assertEqual(data["sent"], 1)
+        code, data = self._receive(self.helper)
+        self.assertEqual(code, 0, data)
+        self.assertEqual(data["accepted"], [])
+        code, data = _ws(self.helper, "doctoring", "incoming", "--radio", str(self.radio))
+        self.assertEqual(data["incoming"], [])
+
+        # Helper queues an approval, then revokes; the approval is cancelled.
+        code, data = self._request("Queued helper approval")
+        self.assertEqual(code, 0, data)
+        helper_request_id = data["request"]["id"]
+        code, data = self._receive(self.helper)
+        self.assertIn(helper_request_id, [item["request_id"] for item in data["accepted"]])
+        with mock.patch.object(field_doctoring.HubDoctoring, "_send_envelope", return_value="radio down"):
+            code, data = _ws(
+                self.helper,
+                "doctoring",
+                "approve",
+                helper_request_id,
+                "--radio",
+                str(self.radio),
+                "--consent",
+            )
+            self.assertEqual(code, 0, data)
+            self.assertTrue(data["queued"])
+            raw = json.loads(helper_state.read_text(encoding="utf-8"))
+            self.assertEqual([row["payload"]["kind"] for row in raw["outbox"]], ["approve"])
+            code, data = _ws(self.helper, "doctoring", "revoke", helper_request_id, "--radio", str(self.radio))
+            self.assertEqual(code, 0, data)
+            self.assertTrue(data["peer_queued"])
+            raw = json.loads(helper_state.read_text(encoding="utf-8"))
+            self.assertEqual([row["payload"]["kind"] for row in raw["outbox"]], ["revoke"])
+        code, data = _ws(self.helper, "doctoring", "flush", "--radio", str(self.radio))
+        self.assertEqual(code, 0, data)
+        self.assertEqual(data["sent"], 1)
+        code, data = self._receive(self.requester)
+        self.assertIn("revoke", [item["kind"] for item in data["accepted"]])
+        code, data = _ws(self.requester, "doctoring", "show", helper_request_id, "--radio", str(self.radio))
+        self.assertTrue(data["request"]["content_hidden"])
+
+        # A queued summary is not sent after a remote helper revoke arrives.
+        code, data = self._request("Remote revoke queued summary")
+        self.assertEqual(code, 0, data)
+        remote_id = data["request"]["id"]
+        code, data = self._receive(self.helper)
+        self.assertIn(remote_id, [item["request_id"] for item in data["accepted"]])
+        code, data = _ws(
+            self.helper,
+            "doctoring",
+            "approve",
+            remote_id,
+            "--radio",
+            str(self.radio),
+            "--consent",
+        )
+        self.assertEqual(code, 0, data)
+        code, data = self._receive(self.requester)
+        self.assertIn("approve", [item["kind"] for item in data["accepted"]])
+        with mock.patch.object(field_doctoring.HubDoctoring, "_send_envelope", return_value="radio down"):
+            code, data = _ws(self.requester, "doctoring", "diagnose", remote_id, "--radio", str(self.radio))
+            self.assertEqual(code, 0, data)
+            self.assertTrue(data["queued"])
+            raw = json.loads(requester_state.read_text(encoding="utf-8"))
+            self.assertEqual([row["payload"]["kind"] for row in raw["outbox"]], ["summary"])
+        code, data = _ws(self.helper, "doctoring", "revoke", remote_id, "--radio", str(self.radio))
+        self.assertEqual(code, 0, data)
+        code, data = self._receive(self.requester)
+        self.assertIn("revoke", [item["kind"] for item in data["accepted"]])
+        code, data = _ws(self.requester, "doctoring", "show", remote_id, "--radio", str(self.radio))
+        self.assertTrue(data["request"]["content_hidden"])
+        code, data = _ws(self.requester, "doctoring", "flush", "--radio", str(self.radio))
+        self.assertEqual(code, 0, data)
+        self.assertEqual(data["sent"], 0)
+        self.assertEqual(data["remaining"], 0)
+        code, data = self._receive(self.helper)
+        self.assertEqual(code, 0, data)
+        self.assertEqual(data["accepted"], [])
+
+    def test_incoming_cap_keeps_earlier_messages_from_same_batch(self) -> None:
+        for label in ("One", "Two", "Three"):
+            code, data = self._request("Request " + label)
+            self.assertEqual(code, 0, data)
+        with mock.patch.object(field_doctoring, "MAX_REQUESTS", 2):
+            code, data = self._receive(self.helper)
+        self.assertEqual(code, 0, data)
+        self.assertEqual(len(data["accepted"]), 2)
+        self.assertEqual(data["rejected"]["list_full"], 1)
+        code, data = _ws(self.helper, "doctoring", "incoming", "--radio", str(self.radio))
+        self.assertEqual(len(data["incoming"]), 2)
+        self.assertTrue(all(row["status"] == "pending" for row in data["incoming"]))
 
 
 class EmergencyCardTests(unittest.TestCase):

@@ -61,8 +61,10 @@ LIMITS = (
 
 PRIVACY_NOTE = (
     "The package is built on this machine from built-in lessons and any custom "
-    "topics already saved in your local Learning Center. It writes only to the "
-    "folder you name. No account, cloud service, telemetry or upload is used."
+    "topics already saved in your local Learning Center. Saved goals, project, "
+    "region, emergency number and units are not copied into the package. It "
+    "writes only to the folder you name. No account, cloud service, telemetry "
+    "or upload is used."
 )
 
 SAFETY = safety_block(
@@ -351,13 +353,16 @@ class ClassInABox:
                 "the output folder is not empty; choose a new folder. No files were deleted."
             )
         clean_title = clean(title, MAX_TITLE) or f"{course_name} course"
-        profile, _custom = self._profile()
+        # A package is meant to be shared.  Build plain lessons with no saved
+        # personal profile fields (goal, project, region, emergency number or
+        # units) while still keeping any custom topics the owner chose.
+        shared_profile: Dict[str, Any] = {}
         lessons: List[Dict[str, Any]] = []
         items: List[Tuple[str, Dict[str, Any], Dict[str, Any]]] = []
         used_names: set = set()
         for topic in topics:
             try:
-                lesson = learning_content.fallback_lesson(topic, profile=profile, mastery=0.0, style="mixed")
+                lesson = learning_content.fallback_lesson(topic, profile=shared_profile, mastery=0.0, style="mixed")
             except Exception as exc:  # noqa: BLE001 - report the first lesson that cannot build
                 raise ClassUsbError(f"lesson could not be built for {topic.get('id')}: {exc}") from None
             base = _slug(topic.get("id"), "lesson")

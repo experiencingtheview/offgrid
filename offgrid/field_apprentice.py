@@ -4,7 +4,7 @@ The guided tasks reuse the existing offline field checklists from
 :mod:`offgrid.field_mode`, so safety text is not copied into a second place.
 Starting a session saves a snapshot of the checklist steps and stop lines.
 The apprentice and mentor names need explicit consent, and consent can be
-withdrawn; withdrawn sessions keep their record with hidden labels.
+withdrawn; withdrawn sessions keep the record, hide the labels and consenting-person label, and mark consent withdrawn.
 
 This is a checklist helper, not a course, certificate or proof of competence.
 It never performs a physical task, runs commands or contacts anyone.
@@ -52,8 +52,8 @@ LIMITS = (
     "or proof that a person is competent. A mentor must watch and stop unsafe "
     "work. The guided tasks reuse the offline field checklists and keep their "
     "stop lines. Apprentice and mentor names need explicit consent and can be "
-    "withdrawn; withdrawn sessions hide the labels and are not deleted. Data "
-    "stays local and unencrypted."
+    "withdrawn; withdrawn sessions hide the labels and consent marker and keep "
+    "the record. Data stays local and unencrypted."
 )
 
 PRIVACY_NOTE = (
@@ -185,6 +185,10 @@ class ApprenticeMode:
         item["stop_lines"] = list(row.get("stop_lines") or [])
         if item.get("names_withdrawn"):
             item["names_hidden"] = True
+            item["apprentice"] = "withdrawn"
+            item["mentor"] = "withdrawn"
+            item["consent"] = False
+            item["consent_by"] = "withdrawn"
         else:
             item["names_hidden"] = False
         return item
@@ -332,6 +336,8 @@ class ApprenticeMode:
             raise ApprenticeRefused("those names are already withdrawn")
         row["apprentice"] = "withdrawn"
         row["mentor"] = "withdrawn"
+        row["consent"] = False
+        row["consent_by"] = "withdrawn"
         row["names_withdrawn"] = True
         row["names_withdrawn_at"] = self._now()
         if row.get("status") == "active":
@@ -343,7 +349,7 @@ class ApprenticeMode:
         return {
             "ok": True,
             "session": self._view(row),
-            "message": "Names withdrawn. The session record is kept with hidden labels.",
+            "message": "Names withdrawn. The session record is kept; labels and the consent marker are hidden.",
         }
 
     def show(self, session_id: Any) -> Dict[str, Any]:

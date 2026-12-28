@@ -2007,8 +2007,10 @@ with `index.html`, `README.txt`, JSON and plain-text lessons, and a
 hashes, offline flags and rejects extra files or links. The package contains
 no programs, scripts, zip archives or network calls, does not detect or write
 to USB hardware, and refuses a non-empty output folder without deleting
-anything. Lessons reuse the offline Learning Center and keep safety text; the
-package is not a certificate.
+anything. Lessons reuse the offline Learning Center and keep safety text.
+Saved personal learning profile fields (goals, project, region, emergency
+number and units) are not copied into the package; custom topics the owner
+chose are included. The package is not a certificate.
 - `certification-path` stores local paths with ordered milestones and plain
 criteria. A learner needs explicit consent; a different local verifier must
 confirm evidence for each milestone in order. Revoking a verification keeps
@@ -2021,8 +2023,9 @@ There is no central authority, license or recognized certificate.
 steps only in order, and completes only when every step is done, the session
 was not stopped and the mentor confirms. `stop` closes a session with a
 reason. `session-revoke` withdraws apprentice and mentor names, hides the
-labels and stops an active session; the record is kept. It is a checklist
-helper, not a course or proof of competence.
+labels and the consenting-person label, marks consent withdrawn and stops an
+active session; the record is kept. It is a checklist helper, not a course or
+proof of competence.
 - `blackout-mode` saves a one-command low-power posture plan from owner-entered
 loads and watts. Medical, communication and critical loads always stay in the
 plan; comfort and deferrable loads are shed by priority while they fit the
@@ -2051,9 +2054,11 @@ contents, keys, passwords or contacts, and OffGrid accepts no remote
 commands, shell commands, edits, resets, installs or auto-fixes. Doctoring
 uses the existing convoy pairing and radio file with a separate `doc-`
 envelope prefix, derived key and MAC domain, so Telepathy ignores it. Either
-side can revoke; revoked requests, summaries and advice are hidden, not
-deleted. Radio delivery is not guaranteed. It is hub help only, not medical
-advice.
+side can revoke; local revocation is saved even when the rig is unpaired, the
+radio is unavailable or the outbox is full, and cancels any queued request,
+approval, summary or advice message for that request. Revoked request records,
+summaries and advice are hidden, not deleted. Radio delivery is not
+guaranteed. It is hub help only, not medical advice.
 - `emergency-card` adds household emergency info and consented contacts and
 reuses the existing `field_mode` emergency cards directly for first aid,
 water, fire and power guidance; it does not copy that guidance. The owner

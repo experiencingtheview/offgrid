@@ -870,6 +870,7 @@ class HubDoctoring:
             "duplicate": 0,
             "not_addressed": 0,
             "not_approved": 0,
+            "list_full": 0,
         }
         accepted: List[Dict[str, Any]] = []
         with self._lock:
@@ -926,9 +927,10 @@ class HubDoctoring:
                         rejected["bad_payload"] += 1
                         continue
                     if len(state["incoming"]) >= MAX_REQUESTS:
-                        raise DoctoringRefused(
-                            "incoming request list is full; no requests were deleted"
-                        )
+                        # Keep earlier accepted messages from this batch and
+                        # count this request as over the cap. Nothing is trimmed.
+                        rejected["list_full"] += 1
+                        continue
                     state["incoming"].append(
                         {
                             "id": request_id,
@@ -1037,7 +1039,11 @@ class HubDoctoring:
                     outgoing = self._find_outgoing(state, request_id)
                     incoming = self._find_incoming(state, request_id)
                     changed_revoke = False
-                    if outgoing is not None and outgoing.get("status") != "revoked" and outgoing.get("helper_id") == sender:
+                    if (
+                        outgoing is not None
+                        and outgoing.get("status") != "revoked"
+                        and (not outgoing.get("helper_id") or outgoing.get("helper_id") == sender)
+                    ):
                         outgoing["status"] = "revoked"
                         outgoing["revoked_at"] = now
                         changed_revoke = True
@@ -1069,7 +1075,6 @@ class HubDoctoring:
 
     def revoke(self, request_id: Any) -> Dict[str, Any]:
         with self._lock:
-            self._pairing()
             state = self._load()
             outgoing = self._find_outgoing(state, request_id)
             incoming = self._find_incoming(state, request_id)
@@ -1077,37 +1082,57 @@ class HubDoctoring:
                 raise DoctoringError("request not found: " + (clean(request_id, 60) or "(missing)"))
             acted = False
             target_id = ""
-            if outgoing is not None:
-                if outgoing.get("status") == "revoked":
-                    raise DoctoringRefused("that request consent is already revoked")
+            now = self._now()
+            if outgoing is not None and outgoing.get("status") != "revoked":
                 outgoing["status"] = "revoked"
-                outgoing["revoked_at"] = self._now()
+                outgoing["revoked_at"] = now
                 target_id = str(outgoing.get("helper_id") or "")
                 acted = True
-            if incoming is not None:
-                if incoming.get("status") == "revoked":
-                    if not acted:
-                        raise DoctoringRefused("that request consent is already revoked")
-                else:
-                    incoming["status"] = "revoked"
-                    incoming["revoked_at"] = self._now()
-                    target_id = target_id or str(incoming.get("from_id") or "")
-                    acted = True
+            if incoming is not None and incoming.get("status") != "revoked":
+                incoming["status"] = "revoked"
+                incoming["revoked_at"] = now
+                target_id = target_id or str(incoming.get("from_id") or "")
+                acted = True
+            if not acted:
+                raise DoctoringRefused("that request consent is already revoked")
+            ident = clean(request_id, MAX_REQUEST_ID)
+            kept_outbox: List[Any] = []
+            for queued in state.get("outbox") or []:
+                payload = queued.get("payload") if isinstance(queued, Mapping) else None
+                if (
+                    isinstance(payload, Mapping)
+                    and clean(payload.get("request_id"), MAX_REQUEST_ID) == ident
+                ):
+                    continue
+                kept_outbox.append(dict(queued) if isinstance(queued, Mapping) else queued)
+            state["outbox"] = kept_outbox
             delivered = {"sent": False, "queued": False, "error": ""}
-            if acted:
+            try:
                 delivered = self._send_or_queue(
                     state,
                     "revoke",
                     {"kind": "revoke", "request_id": clean(request_id, MAX_REQUEST_ID), "to_id": target_id},
                 )
+            except (DoctoringError, ConvoyError, OSError, ValueError) as exc:
+                # A local revocation must never depend on radio pairing, a
+                # working link or room in the outbox.
+                delivered["error"] = clean(str(exc), 160)
             self._save(state)
             self._log("decision", "Doctoring consent revoked", clean(request_id, 60))
+        message = "Consent revoked. The request, summary and advice are hidden and not deleted."
+        if not delivered["sent"]:
+            if delivered["queued"]:
+                message += " The peer notice is queued."
+            elif delivered.get("error"):
+                message += " The peer was not notified: " + str(delivered["error"])
         return {
             "ok": True,
             "request_id": clean(request_id, MAX_REQUEST_ID),
             "status": "revoked",
             "peer_notified": delivered["sent"],
-            "message": "Consent revoked. The request, summary and advice are hidden and not deleted.",
+            "peer_queued": delivered["queued"],
+            "peer_error": str(delivered.get("error") or ""),
+            "message": message,
             "limits": LIMITS,
         }
 
@@ -1125,6 +1150,14 @@ class HubDoctoring:
                 payload = item.get("payload")
                 if kind not in MESSAGE_KINDS or not isinstance(payload, Mapping):
                     continue
+                request_id = clean(payload.get("request_id"), MAX_REQUEST_ID)
+                if request_id and kind != "revoke":
+                    outgoing = self._find_outgoing(state, request_id)
+                    incoming = self._find_incoming(state, request_id)
+                    if (outgoing is not None and outgoing.get("status") == "revoked") or (
+                        incoming is not None and incoming.get("status") == "revoked"
+                    ):
+                        continue
                 try:
                     envelope = _seal_doc(pairing, kind, payload, now=self._now())
                 except DoctoringError:
