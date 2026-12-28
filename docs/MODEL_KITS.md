@@ -8,16 +8,159 @@ The facts about Meta's Muse Glimmer 1.5 below come from the OffGrid fit note
 dated December 20, 2026. They have not been verified by OffGrid tests yet. Test
 them again on the exact hardware before any sale copy mentions them.
 
+The phone-hub tier facts below come from one OffGrid hardware test on a real
+phone on December 28, 2026. They apply to that exact phone and build; test the
+exact phone again before any sale copy mentions them.
+
 ## Tier map
 
 | Tier | Model fit | Muse Glimmer 1.5 |
 |---|---|---|
-| Phone / Pi / Broke Boy | small models only, such as the 0.5B and 3B starters | **No.** Do not install it or promise it on this tier. |
+| Phone hub (small-model phone, Termux) | **Qwen3.5-2B** Q4_K_M at 2k context on a 6 GB phone (tested); 0.5B starter on 2–4 GB phones | **No.** Do not install it or promise it on this tier. |
+| Pi / Broke Boy | small models only, such as the 0.5B starter | **No.** Do not install it or promise it on this tier. |
 | Laptop / desktop | the smaller and mid-size models in the README model guide | Not the default. Test only as an optional local endpoint on supported hardware. |
 | High kit / small-server-room | named candidate brain for this tier after all gates pass | **Parked candidate only.** Not included, not promised for sale. |
 
 Small tiers stay on small models. A larger model never becomes the default
 just because it can be downloaded.
+
+## Phone-hub tier: Qwen3.5-2B (tested December 28, 2026)
+
+This is the small-model phone tier: the OffGrid phone-hub brain for alerts,
+plain-language house status answers and sensor questions, with no cloud, no
+account and no telemetry. It stays loaded at about 2.4 GiB between answers;
+long continuous runs are not supported (see the heat result). It is not for the
+High kit; Muse Glimmer 1.5 stays a High-tier candidate only.
+
+### Model and download
+
+- **Model:** Qwen3.5-2B (Qwen, 2026), 1.88B parameters, text and image input
+  (this test used text only).
+- **Quantization:** Q4_K_M GGUF, `Qwen3.5-2B-Q4_K_M.gguf`.
+- **Licence:** Apache 2.0, not gated.
+- **Context:** 262,144 tokens on the model card; the phone-hub tier uses
+  **2,048 tokens** (`-c 2048`).
+- **Download:** 1,270,808,032 bytes (1.27 GB) from
+  `https://huggingface.co/lmstudio-community/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf`.
+- **SHA-256 (verified on the phone):**
+  `0bfe35afc9f05b7fac3fa04925e051ac7939a42a8a17ea11afc99701bea826cc`.
+- **Runner:** Termux `llama-cpp` 1.1.1-1 (llama.cpp v1.1.1, December 4, 2026),
+  CPU only, 8 threads. The package prints "no usable GPU found" on this phone.
+
+### Test phone
+
+- DOOGEE S41 Max (M21TU), Android 14 (SDK 34), build 20241018.
+- Unisoc T606 (ums9230), 8 cores: 2× Cortex-A75 + 6× Cortex-A55 at 1.61 GHz;
+  arm64-v8a with the dot-product instruction; Mali-G57 GPU (not used).
+- **Real RAM: 5.62 GiB** (MemTotal 5,888,424 kB), **virtual RAM: 3.48 GiB**
+  zram swap (SwapTotal 3,650,816 kB). Real RAM is not 10 GB and virtual RAM
+  is not 6 GB on this unit. zram is compressed swap inside real RAM; it is
+  not extra memory.
+- Storage: 214 GiB free of 226 GiB. Termux 0.118.3 from F-Droid, Wi-Fi 5 GHz.
+- Power: 23% battery, USB port only (max 500 mA at 5 V, 2.5 W), not a wall
+  charger.
+
+### Exact command used
+
+```console
+llama-server -m ~/models/Qwen3.5-2B-Q4_K_M.gguf -c 2048 -ngl 0 -t 8 -tb 8 \
+  --host 127.0.0.1 --port 8080 --jinja --reasoning off
+```
+
+`--reasoning off` keeps the 2B model in short non-thinking answers, which cuts
+time, heat and tokens for alerts. Text only: no vision file (mmproj) and no
+drafter are loaded. Bind to `127.0.0.1` so the hub brain stays on the phone.
+
+To place the model on a phone:
+
+```console
+mkdir -p ~/models
+curl -L -C - -o ~/models/Qwen3.5-2B-Q4_K_M.gguf \
+  https://huggingface.co/lmstudio-community/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf
+sha256sum ~/models/Qwen3.5-2B-Q4_K_M.gguf
+# expect 0bfe35afc9f05b7fac3fa04925e051ac7939a42a8a17ea11afc99701bea826cc
+```
+
+The tested hub already keeps its model as a symlink in `~/offgrid-0.1.0/models/`
+(its `switch-model.sh` lists 3b and 0.5b only). To use Qwen3.5-2B with that hub
+layout, place the file in shared storage and point
+`~/offgrid-0.1.0/models/` at it, then start `sh scripts/termux_hub.sh`. That
+hub-plus-2B combination was not part of this test.
+
+### Measured results
+
+Thread choice (llama-bench, 128-token prompt / 64-token generation): generation
+was 3.69 tokens/s at 2 threads, 3.72 at 3, 3.81 at 4, 4.13 at 6 and 4.36 at 8;
+prompt processing was 5.49 tokens/s at 2 threads and 11.57 at 8 threads. 8
+threads was the best setting for both prompt and generation on this chip.
+
+| Check | Measured | Limit for this tier | Result |
+|---|---|---|---|
+| Cold load, `/health` ready | **13.7 s** (model loaded at 13.3 s) | ≤ 120 s | Pass |
+| Download | 154 s at about 8.3 MB/s; size and SHA-256 match | — | Pass |
+| First token, 93-token alert prompt | **9.2 s** | ≤ 30 s | Pass |
+| First token, 113-token status prompt (31 cached) | **7.9 s** | ≤ 30 s | Pass |
+| Generation speed | **3.7–4.4 tokens/s** (3.74 and 3.79 in the sustained requests, 4.07 in the status answer, 4.35 in the alert rewrite; 4.36 in bench) | ≥ 1 token/s | Pass |
+| Prompt processing | about 10 prompt tokens/s (9.8–10.6 measured) | — | Keep prompts short |
+| Model RAM | llama-server RSS **2.23 GiB peak at cold load**, about 2.0 GiB right after load, 2.20–2.39 GiB while serving | no kill, ≥ 0.5 GiB swap free | Pass |
+| Free RAM | 3.78 GiB before load, 2.93 GiB idle with the model, **2.50 GiB lowest** during sustained load | no kill, ≥ 0.5 GiB swap free | Pass |
+| Swap (zram) | 2.43–2.45 GiB free; swap use grew by less than 0.02 GiB during the run | no sustained swap growth | Pass |
+| Temperature, cool start | skin 33.6 °C, SoC 39.6 °C, GPU 32.6 °C, battery 30.0 °C, thermal status 0 | — | — |
+| Temperature, 282 s of continuous generation | skin **53.5 °C**, SoC **76.4 °C**, GPU 61.7 °C, battery **33.2 °C**; thermal status 1 at 75 s, status 2 (moderate) at 270 s | battery ≤ 40 °C, skin ≤ 45 °C, SoC ≤ 55 °C, thermal status ≤ 1 | **Fail for long runs** |
+| Battery drain, 282 s of generation on 2.5 W USB | charge counter 1,300,200 → 1,241,100 µAh = **−59.1 mAh** (about −755 mA net); level 22% → 21% | wall power for long use | Use a wall charger |
+| Short hub task, alert rewrite (12 tokens) | total **11.9 s** | ≤ 5 min | Pass |
+| Short hub task, status answer (22 tokens) | total **13.3 s** | ≤ 5 min | Pass |
+
+Heat is the limit for this tier: the phone handles short hub answers, not long
+continuous generation. Android raised thermal status to moderate (2) before
+5 minutes, and the skin reached 53.5 °C. After generation stopped, thermal
+status fell back to 1 and then 0 within about 3 minutes. The hub's existing
+battery and thermal guard was not part of this test.
+
+### Hub-brain task outputs (verbatim)
+
+These prompts went directly to `llama-server` on `127.0.0.1:8080` (through an
+ADB-forwarded port), the first local endpoint OffGrid probes. They were not run
+through Studio or the keyed hub.
+
+System prompt: "You are the OffGrid home hub brain. Answer in plain language
+with short sentences. No markdown. Use only the facts given."
+
+1. Alert, JSON:
+   `{"alert":"garage_door","state":"open","minutes":25,"time":"02:14","battery":"low","device":"garage_sensor"}`
+   Output: **"The garage door is open and your battery is low."**
+   Misses: it dropped "25 minutes" and "02:14", and it said "your battery"
+   instead of the garage sensor's battery.
+2. Status, JSON:
+   `{"front_door":"unlocked","back_door":"locked","living_room_temp_c":19.4,"living_room_humidity_pct":47,"hallway_motion":false,"hub_battery_pct":24,"hub_charging":true}`
+   Question: "Is the front door locked, and what is the living room
+   temperature?"
+   Output: **"No, the front door is unlocked. The living room temperature is
+   19.4 degrees Celsius."** Both facts correct.
+3. A 439-token home safety checklist finished in 120.7 s at 3.64 tokens/s.
+
+### What this tier can and cannot do
+
+- **Can:** keep a 2.4 GiB model loaded on a 5.6 GiB phone; answer short
+  structured questions from JSON correctly; turn an alert into a short plain
+  sentence; run offline with no account, API key, cloud fallback or telemetry.
+- **Cannot:** keep every field from a longer alert; stay cool during
+  multi-minute generation; process prompts quickly (about 10 prompt tokens/s,
+  so a 100-token prompt costs about 10 seconds before the first token); offload
+  to the GPU with the Termux build; handle images (not loaded); or match a
+  High-tier model. It is not a Glimmer replacement.
+- **3B models:** keep them off 6 GB phones until tested. The README notes say
+  3B needs roughly 6 GB; this phone has 5.62 GiB real RAM plus zram, so a 3B
+  file leaves almost no headroom for the model server and the system.
+- **Do not count virtual RAM as real RAM.** On this phone zram added 3.48 GiB
+  of compressed swap, and the model still used about 2.4 GiB RSS in real RAM.
+
+### Sources
+
+- <https://huggingface.co/Qwen/Qwen3.5-2B>
+- <https://huggingface.co/lmstudio-community/Qwen3.5-2B-GGUF>
+- <https://huggingface.co/unsloth/Qwen3.5-2B-GGUF>
+- <https://github.com/ggml-org/llama.cpp/releases/tag/v1.1.1>
 
 ## Candidate: Meta Muse Glimmer 1.5
 

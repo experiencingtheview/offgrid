@@ -860,7 +860,7 @@ cd ~/storage/downloads/offgrid-0.1.0
 sh scripts/termux_setup.sh
 ```
 
-The script installs Termux's `python` and `llama-cpp` packages, then opens the same browser setup. Setup downloads only the model into the OffGrid folder and starts the native Android `llama-server`; it deliberately does not fetch the incompatible desktop engine. The 0.5B starter needs about 2 GB of RAM, and 3B needs about 6 GB. Keep Termux open and the screen on during the first download. Inference is CPU-only, so expect phone-speed output rather than laptop speed. If the browser does not open automatically, copy the printed `http://127.0.0.1:...` address into the phone's browser.
+The script installs Termux's `python` and `llama-cpp` packages, then opens the same browser setup. Setup downloads only the model into the OffGrid folder and starts the native Android `llama-server`; it deliberately does not fetch the incompatible desktop engine. The 0.5B starter needs about 2 GB of RAM, and 3B needs about 6 GB. On a 6 GB phone, the tested Qwen3.5-2B phone-hub tier (1.27 GB download, Apache 2.0) runs at 2k context with about 2.4 GiB peak RAM and 3.7–4.4 tokens/second; see [docs/MODEL_KITS.md](docs/MODEL_KITS.md). Keep Termux open and the screen on during the first download. Inference is CPU-only, so expect phone-speed output rather than laptop speed. If the browser does not open automatically, copy the printed `http://127.0.0.1:...` address into the phone's browser.
 
 To keep the phone running as a keyed hub for other devices on the same Wi-Fi, start it with:
 
@@ -982,6 +982,7 @@ Anything on an OpenAI-compatible local endpoint works: llama.cpp, Ollama, LM Stu
 | Model | Disk | RAM | Feels like |
 |---|---|---|---|
 | `Qwen2.5-Coder-0.5B` (Q4_K_M) | ~0.4 GB | 2 GB | tiny first-run starter; fastest way to try OffGrid |
+| `Qwen3.5-2B` (Q4_K_M, **phone-hub tier**) | ~1.3 GB | 3 GB | 2k-context phone hub brain for 6 GB phones; Apache-2.0; text only; tested on a 5.62 GiB DOOGEE S41 Max at 13.7 s load and 3.7–4.4 tokens/second; see [docs/MODEL_KITS.md](docs/MODEL_KITS.md) |
 | `qwen2.5-coder:3b` | ~2 GB | 6 GB | fine for one-file changes and quick questions |
 | `qwen2.5-coder:7b` | ~4.7 GB | 10 GB | **default recommendation** — decent plans, reliable tool calls |
 | `Mellum2.1-12B-A2.5B-Thinking` (Q4_K_M) | ~8.1 GB | 16 GB | 12B total with ~2.5B active (MoE), Apache-2.0; the strongest laptop-class option, tuned for long agentic coding runs |

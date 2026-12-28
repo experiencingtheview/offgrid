@@ -19,12 +19,38 @@ needed.
 
 - A 64-bit Android phone. OffGrid's local engine does not support 32-bit
   Android.
-- The 0.5B starter model is the practical choice with 2–4 GB of RAM. The 3B
-  model needs roughly 6 GB.
+- The 0.5B starter model is the practical choice with 2–4 GB of RAM. On a
+  6 GB phone, the tested phone-hub model is **Qwen3.5-2B** (Q4_K_M, 1.27 GB
+  download, Apache 2.0) at 2k context. The 3B model needs roughly 6 GB and is
+  a tight fit. See [Phone-hub tier](MODEL_KITS.md#phone-hub-tier-qwen35-2b-tested-december-28-2026).
 - Termux installed from **F-Droid**, not the outdated Play Store build.
 - The OffGrid portable ZIP, or a source checkout, on the phone.
 - The phone and the device you will use to reach it on the same Wi-Fi, or the
   other device connected to the phone's hotspot.
+
+### Phone-hub model tier (measured on a real phone)
+
+| Phone RAM | Model | Download | Notes |
+|---|---|---|---|
+| 2–4 GB | Qwen2.5-Coder-0.5B starter (Q4_K_M) | ~0.4 GB | fastest and lightest |
+| 6 GB (5.62 GiB visible) | **Qwen3.5-2B** (Q4_K_M) | 1.27 GB, SHA-256 `0bfe35af…26cc` | 2k context, 13.7 s load, 3.7–4.4 tokens/s, 2.4 GiB peak RSS |
+| 8 GB+ | 3B models | ~2 GB | only after a test on the exact phone |
+
+A December 28, 2026 test on a DOOGEE S41 Max (Android 14, Unisoc T606, Termux
+0.118.3, Termux `llama-cpp` 1.1.1-1) loaded Qwen3.5-2B directly in
+`llama-server` (port 8080) in 13.7 s on 8 threads with
+`-c 2048 -ngl 0 --jinja --reasoning off`. A 113-token status question was
+answered correctly in 13.3 s (7.9 s to first token); generation ran at
+3.7–4.4 tokens/s. The model stayed in about 2.4 GiB of real RAM and swap use
+did not grow. This test drove `llama-server` directly; the keyed hub and Studio
+were not part of it.
+
+Heat is the limit: 282 s of continuous generation took the skin to 53.5 °C, the
+SoC to 76.4 °C and Android thermal status to 2 (moderate), while draining
+59.1 mAh on a 2.5 W USB port. Keep hub answers short, use a wall charger for
+long use, and do not promise continuous generation on this tier. Full numbers,
+the exact command and the known misses are in
+[MODEL_KITS.md](MODEL_KITS.md#phone-hub-tier-qwen35-2b-tested-december-28-2026).
 
 ## 1. Install Termux without Google services
 
@@ -776,9 +802,13 @@ error remains, run `pkg install -y libc++` and start the setup again.
 shell launchers now pass the live model endpoint to Studio. Re-extract the
 current portable ZIP, or start the hub with the updated `launch/offgrid.sh`.
 
-**The model is slow or the phone gets hot** — use the 0.5B model, keep the phone
-charged, and avoid long 3B sessions on a small phone. This is CPU inference, not
-a desktop GPU.
+**The model is slow or the phone gets hot** — use the 0.5B model or the tested
+Qwen3.5-2B phone-hub model, keep the phone charged, and avoid long 3B or long
+2B sessions on a small phone. In the December 28, 2026 DOOGEE S41 Max test,
+282 s of continuous Qwen3.5-2B generation took the skin to 53.5 °C, the SoC to
+76.4 °C and Android thermal status to 2 (moderate), so keep hub answers short
+and expect throttling on long runs. This is CPU inference, not a desktop GPU.
+See [MODEL_KITS.md](MODEL_KITS.md#phone-hub-tier-qwen35-2b-tested-december-28-2026).
 
 ## 7. What still has to be tested on the actual phone
 
