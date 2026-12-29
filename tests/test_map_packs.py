@@ -1,11 +1,16 @@
 """Offline map packs verify integrity, show coverage/storage, and keep no tracking."""
 
 import tempfile
+import threading
 import unittest
+import urllib.error
 import zipfile
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
+from unittest.mock import patch
 
 from offgrid import _ed25519, map_packs, release
+from offgrid.http_servers import OffGridHTTPServer
 
 SEED = bytes.fromhex("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb")
 PUBLIC = _ed25519.public_key(SEED)
@@ -103,8 +108,107 @@ class MapPackTests(unittest.TestCase):
             with self.assertRaises(map_packs.MapPackError) as caught:
                 map_packs.fetch_map_pack(temp, "http://example.com/a.ogmap")
             self.assertIn("https", str(caught.exception))
+            called = []
+            with self.assertRaises(map_packs.MapPackError) as caught:
+                map_packs.fetch_map_pack(temp, "https://", fetcher=lambda *args: called.append(args))
+            self.assertIn("URL", str(caught.exception))
+            self.assertEqual(called, [])
             with self.assertRaises(map_packs.MapPackError):
                 map_packs.fetch_map_pack(temp, "")
+
+    def test_fetch_refuses_non_https_redirects(self):
+        locations = {
+            "/to-http": "http://127.0.0.1:1/evil.ogmap",
+            "/to-file": "file:///etc/hosts",
+            "/to-ftp": "ftp://example.test/evil.ogmap",
+        }
+
+        class RedirectHandler(BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802
+                self.send_response(302)
+                self.send_header("Location", locations.get(self.path, "http://127.0.0.1:1/evil.ogmap"))
+                self.end_headers()
+
+            def log_message(self, *args):
+                return
+
+        server = OffGridHTTPServer(("127.0.0.1", 0), RedirectHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            base = f"http://127.0.0.1:{server.server_address[1]}"
+            for path in locations:
+                with self.subTest(location=locations[path]):
+                    with self.assertRaises(urllib.error.URLError) as caught:
+                        map_packs._https_opener().open(base + path, timeout=5)
+                    error = caught.exception
+                    text = str(error)
+                    if hasattr(error, "close"):
+                        error.close()
+                    self.assertRegex(text, r"non-https|not allowed")
+            with tempfile.TemporaryDirectory() as temp:
+                target = Path(temp) / "download.ogmap"
+                with self.assertRaises(map_packs.MapPackError) as caught:
+                    map_packs._download_to_file(base + "/to-http", target, timeout=5)
+                self.assertIn("https", str(caught.exception))
+                self.assertFalse(target.exists())
+                called = []
+                with self.assertRaises(map_packs.MapPackError) as caught:
+                    map_packs.fetch_map_pack(temp, base + "/to-http", fetcher=lambda *args: called.append(args))
+                self.assertIn("https", str(caught.exception))
+                self.assertEqual(called, [])
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+        self._assert_fetch_redirect_refusal_is_wrapped()
+
+    def _assert_fetch_redirect_refusal_is_wrapped(self):
+        class RefusingOpener:
+            def open(self, request, timeout=None):
+                raise urllib.error.URLError("request redirect to a non-https address was refused")
+
+        with tempfile.TemporaryDirectory() as temp:
+            with patch.object(map_packs, "_https_opener", return_value=RefusingOpener()):
+                with self.assertRaises(map_packs.MapPackError) as caught:
+                    map_packs.fetch_map_pack(temp, "https://example.test/start.ogmap")
+            self.assertIn("non-https", str(caught.exception))
+
+    def test_https_opener_is_used_for_download_and_bad_url_is_plain(self):
+        calls = []
+
+        class FakeResponse:
+            def __init__(self, data):
+                self.data = data
+                self.sent = False
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read(self, size):
+                if self.sent:
+                    return b""
+                self.sent = True
+                return self.data
+
+        class FakeOpener:
+            def open(self, request, timeout=None):
+                calls.append((request.full_url, timeout))
+                return FakeResponse(b"opaque-map-pack")
+
+        with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp) / "download.ogmap"
+            map_packs._download_to_file(
+                "https://example.test/region.ogmap", target, timeout=4.5, opener=FakeOpener()
+            )
+            self.assertEqual(calls, [("https://example.test/region.ogmap", 4.5)])
+            self.assertEqual(target.read_bytes(), b"opaque-map-pack")
+            with self.assertRaises(map_packs.MapPackError) as caught:
+                map_packs._download_to_file("https://[bad", Path(temp) / "bad.ogmap")
+            self.assertIn("URL", str(caught.exception))
 
     def test_fetch_expected_sha_and_existing_different_pack_are_refused(self):
         with tempfile.TemporaryDirectory() as temp:

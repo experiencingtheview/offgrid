@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Mapping, Optional, Tuple
 
 from . import __version__, downloads, install_manifest, install_transaction, release
+from .https_only import https_opener as _https_opener
 from .private import ensure_private_dir, harden_file, write_private_text
 
 STATE_DIR = Path(".offgrid") / "update-manager"
@@ -127,18 +128,6 @@ def _https_url(url: str) -> str:
 
 def _source_label(source: str) -> str:
     return "person's release folder" if not _is_url(source) else "release source"
-
-
-class _HttpsOnlyRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if not str(newurl).lower().startswith("https://"):
-            raise urllib.error.URLError("update redirect to a non-https address was refused")
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
-
-
-def _https_opener() -> urllib.request.OpenerDirector:
-    """Build an opener that refuses any redirect away from https."""
-    return urllib.request.build_opener(_HttpsOnlyRedirect)
 
 
 def _default_fetch(url: str, max_bytes: int, timeout: float) -> bytes:

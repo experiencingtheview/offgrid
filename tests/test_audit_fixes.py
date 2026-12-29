@@ -2,7 +2,6 @@
 
 import contextlib
 import hashlib
-import http.server
 import io
 import json
 import os
@@ -12,6 +11,7 @@ import threading
 import unittest
 import urllib.error
 from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from unittest.mock import patch
 
@@ -52,6 +52,7 @@ from offgrid import (
     wood_heat,
 )
 from offgrid.config import Config
+from offgrid.http_servers import OffGridHTTPServer
 
 NOW = datetime(2026, 6, 15, 12, 0, tzinfo=timezone.utc)
 NIGHT = datetime(2026, 1, 1, 23, 30, tzinfo=timezone.utc)
@@ -541,7 +542,7 @@ class MediumFixTests(unittest.TestCase):
                 update_manager._default_fetch("http://127.0.0.1:1/meta", 100, 1.0)
 
     def test_update_artifact_download_refuses_non_https_redirect(self):
-        class RedirectHandler(http.server.BaseHTTPRequestHandler):
+        class RedirectHandler(BaseHTTPRequestHandler):
             def do_GET(self):  # noqa: N802
                 self.send_response(302)
                 self.send_header("Location", "http://127.0.0.1:1/artifact.zip")
@@ -550,7 +551,7 @@ class MediumFixTests(unittest.TestCase):
             def log_message(self, *args):
                 return
 
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), RedirectHandler)
+        server = OffGridHTTPServer(("127.0.0.1", 0), RedirectHandler)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:

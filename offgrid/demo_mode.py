@@ -115,7 +115,7 @@ def _node_version(node: str) -> Optional[tuple]:
     """Return the Node major/minor version, or None when it cannot be read."""
     try:
         result = subprocess.run(
-            [node, "--version"], capture_output=True, text=True, timeout=5, check=False
+            [node, "--version"], capture_output=True, text=True, encoding="utf-8", timeout=5, check=False
         )
     except (OSError, subprocess.SubprocessError):
         return None

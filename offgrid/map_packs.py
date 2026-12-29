@@ -7,8 +7,9 @@ An optional Ed25519 detached signature (``map-manifest.json.sig``) can be
 verified with a trusted key.
 
 Nothing here tracks which areas a user downloads. There is no download
-history, no remote logging, and no phone-home. After a pack is saved, listing,
-verifying, and reading it work with no network. No code here deletes a pack.
+history, no remote logging, and no phone-home. Downloads require https and
+refuse any redirect away from https. After a pack is saved, listing, verifying,
+and reading it work with no network. No code here deletes a pack.
 """
 
 from __future__ import annotations
@@ -24,8 +25,10 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Mapping, Optional, Sequence
+from urllib.parse import urlsplit
 
 from . import _ed25519, release
+from .https_only import https_opener as _https_opener
 from .private import ensure_private_dir, harden_file, write_private_text
 
 MAPS_DIR = "offgrid-maps"
@@ -52,6 +55,24 @@ def _sha256_bytes(data: bytes) -> str:
 
 def _maps_root(workspace: Any) -> Path:
     return Path(workspace).expanduser() / MAPS_DIR
+
+
+def _is_url(source: str) -> bool:
+    lower = str(source or "").lower()
+    return lower.startswith("http://") or lower.startswith("https://")
+
+
+def _https_url(url: str) -> str:
+    text = str(url or "")
+    if not text.lower().startswith("https://"):
+        raise MapPackError("map pack URLs must use https://; plain http is refused")
+    try:
+        host = urlsplit(text).hostname
+    except ValueError as exc:
+        raise MapPackError(f"map pack download URL is not valid: {exc}") from None
+    if not host:
+        raise MapPackError("map pack download URL is not valid: missing host")
+    return text
 
 
 def _safe_region_id(region_id: Any) -> str:
@@ -340,13 +361,23 @@ def verify_map_pack(
     }
 
 
-def _download_to_file(source: str, target: Path, timeout: float = HTTP_TIMEOUT) -> None:
-    request = urllib.request.Request(
-        source,
-        headers={"user-agent": "offgrid-map-pack/1"},
-    )
+def _download_to_file(
+    source: str,
+    target: Path,
+    timeout: float = HTTP_TIMEOUT,
+    opener: Optional[Any] = None,
+) -> None:
+    url = _https_url(source)
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        request = urllib.request.Request(
+            url,
+            headers={"user-agent": "offgrid-map-pack/1"},
+        )
+    except ValueError as exc:
+        raise MapPackError(f"map pack download URL is not valid: {exc}") from None
+    active_opener = opener if opener is not None else _https_opener()
+    try:
+        with active_opener.open(request, timeout=timeout) as response:
             with target.open("wb") as handle:
                 total = 0
                 while True:
@@ -384,9 +415,8 @@ def fetch_map_pack(
         raise MapPackError(f"could not create the local map folder: {exc}") from None
     temp_path = root / f".download-{os.getpid()}.ogmap.tmp"
     try:
-        if source_text.startswith(("http://", "https://")):
-            if source_text.startswith("http://"):
-                raise MapPackError("map pack download needs an https URL; plain http is refused")
+        if _is_url(source_text):
+            _https_url(source_text)
             if fetcher is not None:
                 fetcher(source_text, temp_path)
             else:

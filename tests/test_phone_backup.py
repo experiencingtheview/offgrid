@@ -621,6 +621,7 @@ class CommandLineTests(unittest.TestCase):
             env=env,
             capture_output=True,
             text=True,
+            input="",
             timeout=60,
         )
 
