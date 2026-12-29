@@ -870,11 +870,20 @@ class Sentinel:
 
     @staticmethod
     def _deny(handler: Any, retry_after: int) -> None:
-        body = b"Request blocked by the OffGrid immune system.\n"
+        wait = max(1, int(retry_after))
+        if wait >= 120:
+            minutes = max(1, math.ceil(wait / 60))
+            wait_text = f"{minutes} minutes"
+        else:
+            wait_text = f"{wait} seconds"
+        body = (
+            "This device sent too many requests or failed sign-ins. "
+            f"Access is blocked for {wait_text}. Wait, then try again.\n"
+        ).encode("utf-8")
         try:
             handler.send_response(429)
             handler.send_header("Content-Type", "text/plain; charset=utf-8")
-            handler.send_header("Retry-After", str(max(1, int(retry_after))))
+            handler.send_header("Retry-After", str(wait))
             handler.send_header("Content-Length", str(len(body)))
             handler.send_header("Connection", "close")
             handler.end_headers()

@@ -415,3 +415,115 @@ fill in this table:
 Leave the proof as passed only for items you saw work on the phone. Mark other
 items `not exercised` or `blocked` with the reason. One phone and one Android
 version do not prove every phone, carrier network, or Android battery manager.
+
+## Private LAN phone-hub test record - December 29, 2026
+
+This is a workspace-side test record. It is not a finished phone proof. The
+hub answered on the private LAN, but this workspace could not sign in to it
+and had no ADB connection. Signed-in and on-device checks are marked blocked
+below. Do not read this section as proof of chat, battery, heat, or offline
+use on the phone.
+
+### Test setup
+
+- Laptop address: `192.168.1.110` on Wi-Fi (private `192.168.1.0/24`).
+- Phone hub address: `192.168.1.216`, TCP port `8099` (`Server: OffGrid`).
+- Time of the LAN probes: 01:20 to 01:24 UTC, December 29, 2026
+  (18:20 to 18:24, December 28, 2026 local time).
+- ADB: `adb devices -l` showed no device over USB. `adb connect` to
+  `192.168.1.216` on ports `5555`, `5556`, `5557`, and `37001` was refused.
+  Windows USB device list showed no Android or DOOGEE device.
+- Hub access key: not present on the laptop. The key is only at
+  `$HOME/.offgrid/termux-hub/studio-key` on the phone.
+
+### Results that were seen on the real phone hub
+
+| Check | Result | Exact evidence |
+| --- | --- | --- |
+| Hub reachable on the LAN | pass | `GET http://192.168.1.216:8099/health` returned `200` with `{"status": "ok", "app": "OffGrid Studio"}`. |
+| Only the hub port is open | pass | A full TCP scan of ports `1-65535` on `192.168.1.216` found only `8099` open. No ADB or SSH port answered. |
+| Sign-in is required | pass | `GET /` returned `302` to `/login`. `GET /login` returned `200`. `GET /v1/offgrid/status`, `/index.html`, `/offgrid.js`, `/offgrid-hub.js`, and `/control/index.html` returned `401` (`login required` or the access-key error). |
+| Wrong key is refused in plain words | pass | `POST /v1/offgrid/session` with a wrong key returned `401` and `{"error": {"message": "access key was not accepted", ...}}`. |
+| Security headers are present | pass | Responses had `X-Frame-Options: DENY`, `Content-Security-Policy: frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'`, `Cross-Origin-Resource-Policy: same-origin`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and `Cache-Control: no-store`. No `Access-Control-Allow-Origin` header was seen on those responses. The `OPTIONS` probe was itself blocked, so this does not prove CORS behavior for allowed requests. |
+| Brute-force protection works | pass | Eight unauthorized responses from `192.168.1.110` in five minutes caused a `429` block for that laptop address with `Retry-After: 899` (15 minutes). This was caused by the test probes. The block clears by itself, or the owner can clear it. |
+| Command Center on the LAN | not available by design | `offgrid command --host 0.0.0.0` refuses with `cannot start Command Center on 0.0.0.0:8098: the Command Center only binds to a loopback address`. The LAN page is OffGrid Studio, not the Command Center. |
+| Plain-language blocked message | fail, fixed in source | The running phone returned the raw text `Request blocked by the OffGrid immune system.` with no wait time. The source now returns `This device sent too many requests or failed sign-ins. Access is blocked for 15 minutes. Wait, then try again.` The phone needs an update to use the new text. |
+
+### Checks that stayed blocked in this workspace
+
+| Check | Status | Reason |
+| --- | --- | --- |
+| Studio page on a phone or laptop screen, mobile layout | blocked on phone | Needs a signed-in session key or a pairing code from the phone. |
+| Wall lock and quick PIN | blocked on phone | The control exists under Studio **Hub -> Wall lock**, but the page needs sign-in. |
+| Field mode on the Studio LAN page | not present there | Field mode is in the local Command Center (loopback) and in the optional Phone page at `/phone/field/` (its own pairing code, when phone access is started). Neither was started or tested here. |
+| Qwen status answer, latency, tokens/second, RAM, temperature, battery | blocked on phone | Needs the hub key and on-device access. No reading was taken, so this record has no measured chat numbers. |
+| Internet pulled, LAN kept up, hub and companion still work | blocked on phone | No ADB or Termux console access from this workspace, and the router was not changed. |
+| Leaving-Home and nightly report | not present | No such feature was found in this build's commands, code, or docs. Other local alert tools exist (for example battery-watch and the hub battery guard), but they were not tested on the phone. |
+| Public exposure and router port forwarding | not checked | Router settings were not opened. Confirm that no rule forwards port `8099` or any other hub port from the internet. |
+
+### Local check only (not the phone)
+
+`node scripts/control_browser_check.mjs` ran on this laptop with a temporary
+loopback Command Center and headless Edge or Chrome, and printed
+`CONTROL_BROWSER_CHECK_OK`. It checks the main sections, a narrow phone
+viewport, and the Field large-text layout. This is a local fixture, not the
+phone hub and not a real phone screen.
+
+A search of `offgrid/web` found no `http://` or `https://` asset URLs. This
+supports the offline design, but it does not prove the phone works with the
+internet pulled.
+
+### Finish these checks on the phone and laptop
+
+Run these in Termux, in the same OffGrid folder that runs the hub. The first
+command clears the test block on the laptop if it is still active.
+
+```console
+python3 -m offgrid security sentinel --unblock 192.168.1.110
+sh scripts/termux_hub.sh --status
+sh scripts/termux_hub.sh --pair "LAN test laptop"
+python3 scripts/termux_battery.py probe
+python3 scripts/termux_bench.py --json
+```
+
+Do not paste the hub key into a chat, a URL, or a public note. A one-time
+pairing code is safer for the laptop. If the key is needed, read it on the
+phone with `cat "$HOME/.offgrid/termux-hub/studio-key"` and type it only into
+the Studio sign-in page.
+
+On the laptop, open the LAN page in a browser:
+
+```text
+http://192.168.1.216:8099
+```
+
+Then do these checks and write down the exact result of each one:
+
+1. Sign in with the pairing code or the phone key. Confirm that the Studio
+   page loads from the laptop on the LAN.
+2. Use a phone-size browser window or a phone. Check that the chat, badge, and
+   Hub controls fit the screen and can be tapped.
+3. Open **Hub -> Wall lock**. Set a 4 to 8 digit PIN, choose **Lock now**,
+   reload the page, refuse a wrong PIN, then unlock with the right PIN.
+4. Ask the Studio chat: `In two short sentences, what is the OffGrid hub
+   status? Use only facts you can see.` Record the reply, the wall time, and
+   the numbers from `python3 scripts/termux_bench.py --json` (hub and model
+   RSS, battery percent, battery temperature, CPU temperature, chat latency).
+   For tokens per second, record the completion token count and the time from
+   the reply, or read the model server log. Label end-to-end time separately
+   from generation speed.
+5. Pull the router's internet only, and keep the Wi-Fi and LAN up: unplug the
+   router WAN or ONT cable, or turn off internet in the router. To keep the
+   phone from using mobile data, also turn on Airplane Mode on the phone and
+   then turn Wi-Fi back on. On the laptop, confirm that
+   `curl -m 5 https://example.com` fails while
+   `curl http://192.168.1.216:8099/health` still returns `200`. Reload Studio
+   and ask one status question again. Restore the router internet and turn
+   Airplane Mode off when finished. Do not turn off Wi-Fi or change the Wi-Fi
+   password.
+6. Open the router settings and confirm that no port-forward, DMZ, or tunnel
+   rule exposes port `8099` or the phone to the internet. Keep the hub on the
+   trusted Wi-Fi or the phone hotspot only.
+
+Mark each item pass, fail, or blocked with the exact output. Do not mark an
+item pass without seeing it work on the real phone and laptop.

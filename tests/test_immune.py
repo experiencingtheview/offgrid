@@ -183,6 +183,36 @@ class SentinelTests(unittest.TestCase):
         self.assertEqual(handler.status, 429)
         self.assertIn(b"blocked", handler.wfile.getvalue())
 
+    def test_gate_block_message_is_plain_with_the_wait_time(self) -> None:
+        class Handler:
+            client_address = ("203.0.113.14", 1234)
+            command = "GET"
+            path = "/"
+            headers = {"Host": "127.0.0.1:8099"}
+            wfile = io.BytesIO()
+            close_connection = False
+            status = 0
+            sent_headers = {}
+
+            def send_response(self, code, message=None):
+                self.status = code
+
+            def send_header(self, key, value):
+                self.sent_headers[key] = value
+
+            def end_headers(self):
+                return None
+
+        handler = Handler()
+        self.sentinel.block("203.0.113.14", seconds=900)
+        self.assertFalse(self.sentinel.gate(handler, "studio"))
+        self.assertEqual(handler.status, 429)
+        self.assertEqual(handler.sent_headers.get("Retry-After"), "900")
+        body = handler.wfile.getvalue().decode("utf-8")
+        self.assertIn("too many requests or failed sign-ins", body)
+        self.assertIn("blocked for 15 minutes", body)
+        self.assertNotIn("immune system", body.lower())
+
     def test_gate_resets_the_per_request_recording_flag(self) -> None:
         class Handler:
             client_address = ("203.0.113.13", 1234)
