@@ -16,10 +16,13 @@ low or the vendor battery manager is aggressive. Set Termux's battery use to
 **Unrestricted** and keep its notification visible. See the battery and thermal
 guard in [TERMUX_HUB.md](TERMUX_HUB.md).
 
-The page links `offgrid.webmanifest`, so Chrome can install it with **Add to
-Home screen**. The shortcut opens Studio standalone. The manifest uses the
-existing `offgrid.svg` icon; some Android versions want a PNG icon for a full
-install, but the shortcut and fullscreen mode still work.
+The page links `offgrid.webmanifest`, so Chrome can install it with
+**Install app** or **Add to Home screen**. The shortcut opens Studio
+standalone. The manifest loads without sign-in and lists 192 px and 512 px
+PNG icons plus the `offgrid.svg` icon. Update the hub to get these files. If
+the browser shows no install item, open the signed-in page in Chrome and
+reload it once. The shortcut and fullscreen behavior still need a check on
+the real phone browser.
 
 ### Helper commands
 

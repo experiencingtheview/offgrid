@@ -24,11 +24,19 @@ class WallModeTests(unittest.TestCase):
         self.assertEqual(manifest["display"], "standalone")
         self.assertEqual(manifest["background_color"], "#111316")
         self.assertEqual(manifest["theme_color"], "#111316")
-        self.assertEqual(len(manifest["icons"]), 1)
-        icon = manifest["icons"][0]
-        self.assertEqual(icon["src"], "offgrid.svg")
-        self.assertEqual(icon["sizes"], "any")
-        self.assertEqual(icon["type"], "image/svg+xml")
+        icons = manifest["icons"]
+        png_sizes = {
+            icon["sizes"]
+            for icon in icons
+            if icon["type"] == "image/png" and icon["purpose"] == "any"
+        }
+        self.assertEqual(png_sizes, {"192x192", "512x512"})
+        self.assertTrue(
+            any(icon.get("purpose") == "maskable" for icon in icons)
+        )
+        svg = next(icon for icon in icons if icon["type"] == "image/svg+xml")
+        self.assertEqual(svg["src"], "/offgrid.svg")
+        self.assertEqual(svg["sizes"], "any")
 
     def test_javascript_adds_the_button_before_logout(self):
         script = WALL_JS.read_text(encoding="utf-8")

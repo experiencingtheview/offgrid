@@ -432,7 +432,12 @@ use on the phone.
   (18:20 to 18:24, December 28, 2026 local time).
 - ADB: `adb devices -l` showed no device over USB. `adb connect` to
   `192.168.1.216` on ports `5555`, `5556`, `5557`, and `37001` was refused.
-  Windows USB device list showed no Android or DOOGEE device.
+  Windows USB device list showed no Android or DOOGEE device. Wireless
+  debugging was enabled on the phone later. At 01:50 to 01:53 UTC on
+  December 29, a full TCP scan of `192.168.1.216` again found only port
+  `8099`, and mDNS queries for `_adb-tls-connect._tcp` and
+  `_adb-tls-pairing._tcp` got no answer. No ADB port was reachable from the
+  laptop.
 - Hub access key: not present on the laptop. The key is only at
   `$HOME/.offgrid/termux-hub/studio-key` on the phone.
 
@@ -455,6 +460,8 @@ use on the phone.
 | --- | --- | --- |
 | Studio page on a phone or laptop screen, mobile layout | blocked on phone | Needs a signed-in session key or a pairing code from the phone. |
 | Wall lock and quick PIN | blocked on phone | The control exists under Studio **Hub -> Wall lock**, but the page needs sign-in. |
+| Home-screen shortcut for Studio | locally verified only | Headless Chrome reports no installability errors on loopback after the manifest and PNG icon fix. Install on the real phone browser was not tested. |
+| Field page offline reload | blocked on phone | The Field page service worker needs HTTPS or localhost. With the default open LAN HTTP pairing URL it cannot cache the page for offline reload. This is separate from the Studio hub WAN test. |
 | Field mode on the Studio LAN page | not present there | Field mode is in the local Command Center (loopback) and in the optional Phone page at `/phone/field/` (its own pairing code, when phone access is started). Neither was started or tested here. |
 | Qwen status answer, latency, tokens/second, RAM, temperature, battery | blocked on phone | Needs the hub key and on-device access. No reading was taken, so this record has no measured chat numbers. |
 | Internet pulled, LAN kept up, hub and companion still work | blocked on phone | No ADB or Termux console access from this workspace, and the router was not changed. |
@@ -472,6 +479,17 @@ phone hub and not a real phone screen.
 A search of `offgrid/web` found no `http://` or `https://` asset URLs. This
 supports the offline design, but it does not prove the phone works with the
 internet pulled.
+
+Headless Edge or Chrome, signed in to a local loopback Studio, reported the
+Studio page was **not installable** before the December 29 fix:
+`manifest-parsing-or-network-error`, `start-url-not-valid`,
+`manifest-missing-name-or-short-name`, `manifest-display-not-supported`,
+`manifest-missing-suitable-icon` and `no-acceptable-icon`. The manifest was
+returned `401` without a session cookie, was sent as
+`application/octet-stream`, and listed only an SVG icon. After the fix, the
+same check returned `installabilityErrors: []`. This is a local loopback
+check with a desktop browser, not the phone browser or a real home-screen
+shortcut.
 
 ### Finish these checks on the phone and laptop
 
@@ -512,15 +530,19 @@ Then do these checks and write down the exact result of each one:
    For tokens per second, record the completion token count and the time from
    the reply, or read the model server log. Label end-to-end time separately
    from generation speed.
-5. Pull the router's internet only, and keep the Wi-Fi and LAN up: unplug the
-   router WAN or ONT cable, or turn off internet in the router. To keep the
-   phone from using mobile data, also turn on Airplane Mode on the phone and
-   then turn Wi-Fi back on. On the laptop, confirm that
-   `curl -m 5 https://example.com` fails while
+5. Keep the router powered and its Wi-Fi on. Pull only the internet cable
+   (WAN or ONT) from the router, or turn off internet in the router. On the
+   phone, turn mobile data off and leave Wi-Fi on. Do **not** use Airplane
+   Mode for this test: it turns Wi-Fi off and removes the phone from the LAN,
+   so the laptop cannot reach the hub. On the phone browser, open
+   `http://127.0.0.1:8099` to confirm the hub still works on the phone. On the
+   laptop, confirm that `curl -m 5 https://example.com` fails while
    `curl http://192.168.1.216:8099/health` still returns `200`. Reload Studio
-   and ask one status question again. Restore the router internet and turn
-   Airplane Mode off when finished. Do not turn off Wi-Fi or change the Wi-Fi
-   password.
+   and ask one status question again. If the phone drops Wi-Fi or says the
+   network has no internet, choose the stay-connected option for that Wi-Fi
+   and turn off any auto-switch to mobile data, then reload. Restore the
+   router internet and mobile data when finished. Do not turn off the router
+   power or Wi-Fi, and do not change the Wi-Fi password.
 6. Open the router settings and confirm that no port-forward, DMZ, or tunnel
    rule exposes port `8099` or the phone to the internet. Keep the hub on the
    trusted Wi-Fi or the phone hotspot only.

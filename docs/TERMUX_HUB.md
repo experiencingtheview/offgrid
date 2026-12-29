@@ -292,12 +292,15 @@ termux-clipboard-set < "$HOME/.offgrid/termux-hub/studio-key"
    asks for the key on the sign-in page, `http://127.0.0.1:8099/login`. Paste
    the key into the Access key field and tap **Open Studio**. Do not put the
    key in the address bar.
-2. In Chrome's menu, tap **Add to Home screen**. Name the shortcut
-   **OffGrid Studio** and tap **Add**.
+2. In Chrome's menu, tap **Install app** or **Add to Home screen**. Name the
+   shortcut **OffGrid Studio** and tap **Add**.
 
 The shortcut points to `http://127.0.0.1:8099` when you make it from the Studio
 page. A shortcut made from the sign-in page also works: after sign-in, the
-server sends the browser to Studio.
+server sends the browser to Studio. The manifest and its PNG icons load
+without sign-in. Update the hub first if the browser shows no install item,
+then reload the signed-in page. This still needs a check on the real phone
+browser.
 
 The hub keeps the sign-in across a restart, including a battery pause. By
 default a sign-in ends after 7 days without use, or after 30 days in total. To

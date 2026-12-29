@@ -115,6 +115,7 @@ All notable changes to OffGrid are recorded here.
 
 ### Changed
 
+- Studio can now install as a home-screen app: `/offgrid.webmanifest` and the 192 px and 512 px PNG icons `/icon-192.png` and `/icon-512.png` load without sign-in, the manifest is sent as `application/manifest+json`, and the Studio and sign-in pages link the manifest and icons. Before this, the manifest returned `401` without a cookie, used `application/octet-stream`, and had no PNG icon, so Chrome reported installability errors and offered no shortcut. Headless Chrome now reports no installability errors on loopback; the real phone shortcut still needs a manual check. The phone LAN test steps now say to keep Wi-Fi on and turn off mobile data instead of using Airplane Mode, which drops the phone off the LAN.
 - A blocked client on Studio, the phone hub, fleet or setup now gets a plain message that says how long the wait is, instead of `Request blocked by the OffGrid immune system.` The private LAN phone-hub test record adds the real LAN reach and sign-in gate results from December 29, 2026, and marks the signed-in, chat, measurement and offline checks as blocked because the workspace had no hub key or ADB. See [docs/REAL_DEVICE_PROOF.md](docs/REAL_DEVICE_PROOF.md).
 - Every third-party GitHub Actions use in `.github/workflows/` is pinned to a full commit SHA, a test enforces the pins, and the build tool pin moves to `setuptools` 84.1.0 to clear two Dependabot alerts. See [docs/CI.md](docs/CI.md).
 - The full test suite runs in balanced parallel shards on Ubuntu and Windows,

@@ -179,8 +179,16 @@ CONTENT_TYPES = {
     ".mjs": "text/javascript; charset=utf-8",
     ".svg": "image/svg+xml",
     ".txt": "text/plain; charset=utf-8",
+    ".webmanifest": "application/manifest+json",
     ".woff2": "font/woff2",
 }
+
+# Small install assets that must load before sign-in so a browser can read the
+# app manifest and icons. They contain no workspace data, chat text or keys.
+STUDIO_ICON_ASSETS = {"/icon-192.png": 192, "/icon-512.png": 512}
+PUBLIC_STUDIO_ASSETS = frozenset(
+    {"/offgrid.svg", "/offgrid.webmanifest", *STUDIO_ICON_ASSETS}
+)
 
 
 class StudioError(Exception):
@@ -1799,6 +1807,7 @@ class StudioServer:
         )
         self.verbose = False
         self._assets = _StaticAssetCache()
+        self._public_icons: Dict[int, bytes] = {}
         # New hub features keep their own private state next to Studio's
         # workspace.  A read-only or unusual workspace must not stop Studio
         # from serving chat: a broken optional store becomes unavailable on
@@ -2855,7 +2864,23 @@ class StudioServer:
         if path == "/health":
             self._send_json(handler, 200, {"status": "ok", "app": "OffGrid Studio"})
             return
-        if self.api_key and path != "/offgrid.svg":
+        icon_size = STUDIO_ICON_ASSETS.get(path)
+        if icon_size is not None:
+            body = self._public_icons.get(icon_size)
+            if body is None:
+                from .app_icons import app_icon_png
+
+                body = app_icon_png(icon_size)
+                self._public_icons[icon_size] = body
+            self._send(
+                handler,
+                200,
+                "image/png",
+                body,
+                cache="public, max-age=86400",
+            )
+            return
+        if self.api_key and path not in PUBLIC_STUDIO_ASSETS:
             api_request = path.startswith("/v1/") or path.startswith("/models/")
             if not self._authorized(handler, touch=not api_request):
                 if api_request:

@@ -2635,6 +2635,47 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("image/svg+xml", headers["Content-Type"])
 
+    def test_app_manifest_and_icons_are_public_for_install(self):
+        server = self.start_keyed()
+        status, headers, body = request(server.port, "/offgrid.webmanifest")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["Content-Type"], "application/manifest+json")
+        manifest = json.loads(body)
+        self.assertEqual(manifest["display"], "standalone")
+        png_sizes = {
+            icon["sizes"]
+            for icon in manifest["icons"]
+            if icon["type"] == "image/png" and icon["purpose"] == "any"
+        }
+        self.assertEqual(png_sizes, {"192x192", "512x512"})
+        for path, size in (("/icon-192.png", 192), ("/icon-512.png", 512)):
+            status, headers, body = request(server.port, path)
+            self.assertEqual(status, 200)
+            self.assertIn("image/png", headers["Content-Type"])
+            self.assertEqual(body[:8], b"\x89PNG\r\n\x1a\n")
+            width = int.from_bytes(body[16:20], "big")
+            height = int.from_bytes(body[20:24], "big")
+            self.assertEqual((width, height), (size, size))
+        # Private Studio files stay gated when a key is set.
+        status, _, _ = request(server.port, "/bundle.js")
+        self.assertEqual(status, 401)
+        status, _, _ = request(server.port, "/index.html")
+        self.assertEqual(status, 401)
+
+    def test_studio_and_login_pages_link_install_assets(self):
+        status, _, body = request(self.port, "/")
+        self.assertEqual(status, 200)
+        text = body.decode("utf-8")
+        self.assertIn('rel="manifest"', text)
+        self.assertIn('rel="apple-touch-icon"', text)
+        self.assertIn("./icon-192.png", text)
+        login = (ROOT / "offgrid" / "web" / "login.html").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn('rel="manifest"', login)
+        self.assertIn("./offgrid.webmanifest", login)
+        self.assertIn("./icon-192.png", login)
+
     def test_static_cache_reloads_when_the_file_changes(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "asset.js"
