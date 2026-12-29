@@ -1,5 +1,12 @@
 # OffGrid
 
+> **Beta software — use at your own risk.** OffGrid is free and open source
+> (MIT License, see `LICENSE`), and use is subject to our
+> [Terms of Use](TERMS.md). OffGrid is **not** a certified alarm, medical,
+> or emergency system and is never a substitute for listed detectors or 911.
+> Name and logo: see [NOTICE.md](NOTICE.md). Privacy: local-first, no
+> account, no telemetry — your data stays on your hub.
+
 [![Tests](https://site-936361bbc8d4492da54f8727d27c6b06.freebuff.page/badge.svg)](https://site-936361bbc8d4492da54f8727d27c6b06.freebuff.page/status)
 
 **Project homepage:** [site-936361bbc8d4492da54f8727d27c6b06.freebuff.page](https://site-936361bbc8d4492da54f8727d27c6b06.freebuff.page)
