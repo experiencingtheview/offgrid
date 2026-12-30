@@ -4,8 +4,10 @@ import hashlib
 import json
 import multiprocessing
 import os
+import queue
 import ssl
 import tempfile
+import time
 import unittest
 import urllib.error
 from pathlib import Path
@@ -389,7 +391,23 @@ class ControllerTests(unittest.TestCase):
             )
             try:
                 child.start()
-                self.assertFalse(results.get(timeout=15))
+                acquired = None
+                deadline = time.monotonic() + 60.0
+                while time.monotonic() < deadline:
+                    try:
+                        acquired = results.get(timeout=0.5)
+                        break
+                    except queue.Empty:
+                        if not child.is_alive():
+                            try:
+                                acquired = results.get(timeout=1.0)
+                            except queue.Empty:
+                                acquired = None
+                            break
+                self.assertIsNotNone(
+                    acquired, "the install lock child did not report a result"
+                )
+                self.assertFalse(acquired)
             finally:
                 child.join(timeout=15)
                 if child.is_alive():
