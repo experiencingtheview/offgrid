@@ -1142,6 +1142,7 @@ vm.runInNewContext(source, {
     }
   },
   navigator: fakeNavigator,
+  URLSearchParams,
   URL: {
     createObjectURL: (blob) => {
       lastDownloadBlob = blob;

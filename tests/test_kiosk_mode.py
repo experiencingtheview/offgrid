@@ -800,7 +800,7 @@ class TermuxKioskScriptTests(unittest.TestCase):
             "Meshtastic",
             "MeshCore",
             "ATAK",
-            "screen pinning",
+            "Lock task mode",
             "dpm set-device-owner com.example.kiosk/.Admin",
             "confirm-lockdown",
         ):
@@ -813,6 +813,14 @@ class TermuxKioskScriptTests(unittest.TestCase):
         state = json.loads((self.workspace / ".offgrid" / "kiosk" / "kiosk.json").read_text(encoding="utf-8"))
         self.assertFalse(state["phone"]["enabled"])
         self.assertTrue((self.workspace / ".offgrid" / "kiosk" / "allowlist.txt").is_file())
+
+    def test_lock_setup_without_device_owner_lists_screen_pinning(self):
+        result = self.run_script("install")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lock = self.run_script("lock-setup")
+        self.assertEqual(lock.returncode, 0, lock.stderr)
+        self.assertIn("No device-owner component is saved", lock.stdout)
+        self.assertIn("screen pinning", lock.stdout)
 
     def test_exit_pin_lockout_blocks_even_correct_pin_until_backoff(self):
         self.assertEqual(self.run_script("install").returncode, 0)
@@ -875,6 +883,7 @@ class TermuxKioskScriptTests(unittest.TestCase):
             "        self.end_headers(); self.wfile.write(body)\n"
             "    def log_message(self, *args):\n"
             "        return\n"
+            "ready.write_text('started', encoding='utf-8')\n"
             "OffGridHTTPServer(('127.0.0.1', port), Handler).serve_forever()\n",
             encoding="utf-8",
         )
