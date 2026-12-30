@@ -11,25 +11,34 @@ WAKE_URL="https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/she
 WAKE_SHA256="f170013b4716e41b62b9bfd809687c207cef798ef9bc6534d524e17af9b6561a"
 TTS_DIR="${OFFGRID_TTS_MODEL_DIR:-${HOME:-$ROOT}/.offgrid/voice/tts}"
 export OFFGRID_TTS_MODEL_DIR="$TTS_DIR"
+TTS_DIR_ES="${OFFGRID_TTS_MODEL_DIR_ES:-${HOME:-$ROOT}/.offgrid/voice/tts-es}"
+export OFFGRID_TTS_MODEL_DIR_ES="$TTS_DIR_ES"
 TTS_URL="https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-en_US-amy-low-int8.tar.bz2"
 TTS_SHA256="93070ac9fadf512e56c46bdd0c5d2ce96b424fdc4e683d560167410bd2c4df7d"
 TTS_LEXICON_URL="https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/lexicon-en-us.txt"
 TTS_LEXICON_SHA256="8b67ae549a465eee78f92ecb74644ad90c3c58ce65f19c68baf85878a10ef73a"
+TTS_URL_ES="https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-es_ES-davefx-medium-int8.tar.bz2"
+TTS_SHA256_ES="8bb8ac1cefb727caec9bd9c6c3185c673c8b42c53bd29bb25d5a7715dac37125"
 INSTALL=0
 WAKE=0
 TTS=0
+TTS_ES=0
 TMP_DIR=""
 
 usage() {
   cat <<'EOF'
-Usage: sh scripts/termux_voice_setup.sh [--install] [--wake-model] [--tts-model] [--help]
+Usage: sh scripts/termux_voice_setup.sh [--install] [--wake-model] [--tts-model] [--tts-model-es] [--help]
 
 Check the local voice helper. With --install, create a private Python
 environment and install sherpa-onnx into it. With --wake-model, download the
 small English sherpa-onnx keyword-spotting model and write a keywords.txt for
 the phrase "hey offgrid". With --tts-model, download the small English Piper
 voice (about 20 MB) and its pronunciation lexicon (about 6 MB) for local
-spoken replies with no browser speech service and no network.
+spoken replies with no browser speech service and no network. With
+--tts-model-es, download the optional small Spanish (Spain) Piper voice
+(about 21 MB) into its own folder for Spanish reply speech. Spanish speech
+is optional and is not claimed as verified on a phone until a device check
+runs.
 
 The local speech-to-text model is not downloaded: put a sherpa-onnx transducer
 model in the model folder yourself:
@@ -43,7 +52,8 @@ Apache-2.0 from k2-fsa/sherpa-onnx. The reply voice and lexicon are pinned by
 SHA-256 and installed into the private TTS model folder.
 
 Set OFFGRID_VOICE_MODEL_DIR, OFFGRID_WAKE_MODEL_DIR, OFFGRID_WAKE_KEYWORDS,
-OFFGRID_WAKE_PHRASE or OFFGRID_TTS_MODEL_DIR to use other paths or a phrase.
+OFFGRID_WAKE_PHRASE, OFFGRID_TTS_MODEL_DIR or OFFGRID_TTS_MODEL_DIR_ES to use
+other paths or a phrase.
 A custom phrase must use tokens that exist in the model's tokens.txt; the setup
 prints an error when it cannot build the phrase.
 EOF
@@ -59,6 +69,7 @@ for argument in "$@"; do
     --install) INSTALL=1 ;;
     --wake-model) WAKE=1 ;;
     --tts-model|--tts) TTS=1 ;;
+    --tts-model-es|--tts-es) TTS_ES=1 ;;
     --help|-h) usage; exit 0 ;;
     *) echo "unknown option: $argument (try --help)" >&2; exit 2 ;;
   esac
@@ -175,12 +186,27 @@ PY
 }
 
 install_tts_model() {
-  if [ -L "$TTS_DIR" ]; then
-    echo "The reply speech model folder is a symbolic link: $TTS_DIR" >&2
+  tts_lang="${1:-en}"
+  if [ "$tts_lang" = "es" ]; then
+    tts_dir="$TTS_DIR_ES"
+    tts_url="$TTS_URL_ES"
+    tts_sha="$TTS_SHA256_ES"
+    tts_check_flag="--check-tts-es"
+    tts_label="Spanish"
+  else
+    tts_lang="en"
+    tts_dir="$TTS_DIR"
+    tts_url="$TTS_URL"
+    tts_sha="$TTS_SHA256"
+    tts_check_flag="--check-tts"
+    tts_label="English"
+  fi
+  if [ -L "$tts_dir" ]; then
+    echo "The reply speech model folder is a symbolic link: $tts_dir" >&2
     exit 1
   fi
-  mkdir -p "$TTS_DIR"
-  chmod 700 "$TTS_DIR" 2>/dev/null || true
+  mkdir -p "$tts_dir"
+  chmod 700 "$tts_dir" 2>/dev/null || true
   if [ -n "$TMP_DIR" ]; then
     rm -rf "$TMP_DIR"
   fi
@@ -189,30 +215,33 @@ install_tts_model() {
     exit 1
   }
   archive="$TMP_DIR/tts.tar.bz2"
-  lexicon="$TMP_DIR/lexicon-en-us.txt"
-  echo "Downloading the local reply speech model (about 20 MB)..."
-  fetch "$TTS_URL" "$archive" || {
+  lexicon=""
+  echo "Downloading the local $tts_label reply speech model..."
+  fetch "$tts_url" "$archive" || {
     echo "Could not download the reply speech model." >&2
     exit 1
   }
   actual=$(sha256 "$archive")
-  if [ "$actual" != "$TTS_SHA256" ]; then
+  if [ "$actual" != "$tts_sha" ]; then
     echo "Reply speech model checksum mismatch." >&2
-    echo "expected $TTS_SHA256" >&2
+    echo "expected $tts_sha" >&2
     echo "got      $actual" >&2
     exit 1
   fi
-  echo "Downloading the English pronunciation lexicon (about 6 MB)..."
-  fetch "$TTS_LEXICON_URL" "$lexicon" || {
-    echo "Could not download the reply speech lexicon." >&2
-    exit 1
-  }
-  actual=$(sha256 "$lexicon")
-  if [ "$actual" != "$TTS_LEXICON_SHA256" ]; then
-    echo "Reply speech lexicon checksum mismatch." >&2
-    echo "expected $TTS_LEXICON_SHA256" >&2
-    echo "got      $actual" >&2
-    exit 1
+  if [ "$tts_lang" = "en" ]; then
+    lexicon="$TMP_DIR/lexicon-en-us.txt"
+    echo "Downloading the English pronunciation lexicon (about 6 MB)..."
+    fetch "$TTS_LEXICON_URL" "$lexicon" || {
+      echo "Could not download the reply speech lexicon." >&2
+      exit 1
+    }
+    actual=$(sha256 "$lexicon")
+    if [ "$actual" != "$TTS_LEXICON_SHA256" ]; then
+      echo "Reply speech lexicon checksum mismatch." >&2
+      echo "expected $TTS_LEXICON_SHA256" >&2
+      echo "got      $actual" >&2
+      exit 1
+    fi
   fi
   mkdir -p "$TMP_DIR/extract"
   "$PY" - "$archive" "$TMP_DIR/extract" <<'PY' || {
@@ -269,35 +298,37 @@ PY
     echo "The reply speech model archive has no tokens.txt." >&2
     exit 1
   fi
-  cp "$source_dir/tokens.txt" "$TTS_DIR/"
+  cp "$source_dir/tokens.txt" "$tts_dir/"
   if [ -f "$source_dir/MODEL_CARD" ]; then
-    cp "$source_dir/MODEL_CARD" "$TTS_DIR/"
+    cp "$source_dir/MODEL_CARD" "$tts_dir/"
   fi
   for file in "$source_dir"/*.onnx; do
     [ -f "$file" ] || continue
-    cp "$file" "$TTS_DIR/"
+    cp "$file" "$tts_dir/"
   done
   for file in "$source_dir"/*.onnx.json; do
     [ -f "$file" ] || continue
-    cp "$file" "$TTS_DIR/"
+    cp "$file" "$tts_dir/"
   done
   if [ -d "$source_dir/espeak-ng-data" ]; then
-    if [ -L "$TTS_DIR/espeak-ng-data" ] || [ -f "$TTS_DIR/espeak-ng-data" ]; then
-      echo "The reply speech data folder is not a directory: $TTS_DIR/espeak-ng-data" >&2
+    if [ -L "$tts_dir/espeak-ng-data" ] || [ -f "$tts_dir/espeak-ng-data" ]; then
+      echo "The reply speech data folder is not a directory: $tts_dir/espeak-ng-data" >&2
       exit 1
     fi
-    rm -rf "$TTS_DIR/espeak-ng-data"
-    cp -R "$source_dir/espeak-ng-data" "$TTS_DIR/espeak-ng-data"
+    rm -rf "$tts_dir/espeak-ng-data"
+    cp -R "$source_dir/espeak-ng-data" "$tts_dir/espeak-ng-data"
   fi
-  cp "$lexicon" "$TTS_DIR/lexicon-en-us.txt"
-  chmod 700 "$TTS_DIR" 2>/dev/null || true
-  find "$TTS_DIR" -type d -exec chmod 700 {} + 2>/dev/null || true
-  find "$TTS_DIR" -type f -exec chmod 600 {} + 2>/dev/null || true
+  if [ -n "$lexicon" ]; then
+    cp "$lexicon" "$tts_dir/lexicon-en-us.txt"
+  fi
+  chmod 700 "$tts_dir" 2>/dev/null || true
+  find "$tts_dir" -type d -exec chmod 700 {} + 2>/dev/null || true
+  find "$tts_dir" -type f -exec chmod 600 {} + 2>/dev/null || true
   rm -rf "$TMP_DIR"
   TMP_DIR=""
-  echo "Installed the local reply speech model in $TTS_DIR."
-  if "$ROOT/scripts/termux_voice.sh" --check-tts; then
-    echo "Local reply speech is ready."
+  echo "Installed the local $tts_label reply speech model in $tts_dir."
+  if "$ROOT/scripts/termux_voice.sh" "$tts_check_flag"; then
+    echo "Local $tts_label reply speech is ready."
   else
     echo "Model files are installed. Run: sh scripts/termux_voice_setup.sh --install"
   fi
@@ -307,7 +338,10 @@ if [ "$WAKE" -eq 1 ]; then
   install_wake_model
 fi
 if [ "$TTS" -eq 1 ]; then
-  install_tts_model
+  install_tts_model en
+fi
+if [ "$TTS_ES" -eq 1 ]; then
+  install_tts_model es
 fi
 
 mkdir -p "$MODEL_DIR"

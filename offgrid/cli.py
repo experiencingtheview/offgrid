@@ -118,6 +118,7 @@ OffGrid - a free, offline, multi-agent coding team on your own machine.
   offgrid night-power [load-add|load-list|load-disable|mode-enable|mode-disable|plan|status|safety|sources]  quiet power night mode load priority planner with no hardware control
   offgrid whats-new [--version V] [--limit N]               show recent changes from the local changelog
   offgrid safety-eval [--json] [--endpoint URL]     safety and hidden-instruction checks
+  offgrid translate [status|languages|phrasebook|text|mesh|proof]  offline English/Spanish translation, phrasebook and proofs
   offgrid memory [list|search|insights|add|forget|review|reject|forgive|rejected] what it remembers
   offgrid library [list|search|verify|index|import|manuals|manual-search|manual-read|manual-remove]  offline library and local manuals
   offgrid images [compress]                         lossless PNG / JPEG metadata optimization
@@ -1138,6 +1139,42 @@ def build_parser() -> argparse.ArgumentParser:
     safety_eval.add_argument(
         "--model", default="", help="optional model name for --endpoint"
     )
+
+    translate_cmd = subparsers.add_parser(
+        "translate",
+        help="offline English/Spanish translation, phrasebook, mesh text and language proofs",
+    )
+    translate_cmd.add_argument(
+        "action",
+        nargs="?",
+        default="status",
+        choices=["status", "languages", "phrasebook", "text", "mesh", "proof"],
+        help="what to do (default: status)",
+    )
+    translate_cmd.add_argument(
+        "words", nargs="*", help="text to translate or phrasebook search words"
+    )
+    translate_cmd.add_argument("--text", default="", help="text to translate")
+    translate_cmd.add_argument("--to", dest="target", default="es", help="target language (en or es)")
+    translate_cmd.add_argument("--from", dest="source", default="en", help="source language (en or es)")
+    translate_cmd.add_argument("--lang", default="en", help="phrasebook language (en or es)")
+    translate_cmd.add_argument("--model", default="", help="local model name for --endpoint")
+    translate_cmd.add_argument(
+        "--endpoint",
+        default="",
+        help="local OpenAI-compatible model endpoint (loopback or private LAN only)",
+    )
+    translate_cmd.add_argument(
+        "--model-file",
+        default="",
+        help="proof: model file whose real size in GB is recorded (not uploaded)",
+    )
+    translate_cmd.add_argument(
+        "--device-label", default="", help="proof: short device name, for example pixel-8"
+    )
+    translate_cmd.add_argument("--limit", type=int, default=8, help="phrasebook search limit")
+    translate_cmd.add_argument("--root", default="", metavar="DIR", help="workspace folder for proof cards")
+    translate_cmd.add_argument("--json", action="store_true", help="machine-readable output")
 
     memory = subparsers.add_parser("memory", help="inspect or edit long-term memory")
     memory.add_argument(
@@ -9123,6 +9160,193 @@ def cmd_safety_eval(args: argparse.Namespace) -> int:
     return safety_suite.main(argv)
 
 
+def _translation_provider(args: argparse.Namespace):
+    """Build a local-only provider for the translate command."""
+    from dataclasses import replace
+    import ipaddress
+    import urllib.parse
+
+    from .providers import LocalProvider
+
+    config = Config()
+    endpoint = str(getattr(args, "endpoint", "") or "").strip().rstrip("/")
+    if endpoint:
+        parsed = urllib.parse.urlsplit(endpoint)
+        host = (parsed.hostname or "").lower()
+        if parsed.scheme not in ("http", "https") or not host:
+            raise ProviderError("--endpoint must be an http:// or https:// URL")
+        local = host in ("localhost",) or host.endswith(".local")
+        if not local:
+            try:
+                address = ipaddress.ip_address(host)
+                local = bool(address.is_loopback or address.is_private)
+            except ValueError:
+                local = False
+        if not local:
+            raise ProviderError(
+                "--endpoint must be loopback or a private LAN address; OffGrid does not use cloud services"
+            )
+        config = replace(
+            config,
+            endpoint=endpoint,
+            model=str(getattr(args, "model", "") or "").strip(),
+            allow_remote=True,
+            request_timeout=120,
+        )
+    else:
+        config = replace(
+            config,
+            model=str(getattr(args, "model", "") or "").strip(),
+            request_timeout=120,
+        )
+    provider = LocalProvider(config)
+    ok, message = provider.health()
+    if not ok:
+        raise ProviderError(message)
+    return provider
+
+
+def cmd_translate(args: argparse.Namespace) -> int:
+    from . import phrasebook, translate
+
+    action = str(getattr(args, "action", "status") or "status").lower()
+    as_json = bool(getattr(args, "json", False))
+    root_arg = str(getattr(args, "root", "") or "").strip()
+    root = Path(root_arg).expanduser() if root_arg else Path.cwd()
+    lang = str(getattr(args, "lang", "en") or "en").strip().lower()
+    try:
+        if action in ("status", "languages"):
+            payload = translate.languages_payload(root)
+            if action == "status":
+                book = phrasebook.payload(lang)
+                payload["phrasebook"] = {
+                    "language": book["locale"],
+                    "count": book["count"],
+                    "pronunciation_note": book["pronunciation_note"],
+                }
+            if as_json:
+                print(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True))
+                return 0
+            for row in payload["languages"]:
+                if row.get("role") == "base":
+                    print(f"{row['native_name']} ({row['code']}): base language")
+                else:
+                    print(f"{row['native_name']} ({row['code']}): {row['label']} [{row['claim']}]")
+                    if row.get("reason") == "proof_is_for_another_device":
+                        print(f"  saved proof is for: {row.get('proof_platform') or 'another device'}")
+            print(f"Device: {payload['current_platform']}")
+            print("Policy: " + payload["policy"])
+            print("Draft note: " + payload["draft_note"])
+            return 0
+        if action == "phrasebook":
+            words = " ".join(str(word) for word in getattr(args, "words", []) or []).strip()
+            use_es = lang.startswith("es")
+            if words:
+                matches = phrasebook.search_phrases(
+                    words,
+                    locale="es" if use_es else "en",
+                )[: max(1, int(getattr(args, "limit", 8) or 8))]
+                if as_json:
+                    print(json.dumps({"ok": True, "language": "es" if use_es else "en", "query": words, "phrases": matches}, ensure_ascii=False, indent=2, sort_keys=True))
+                    return 0
+                if not matches:
+                    print("No phrasebook entry matches those words.")
+                    return 0
+                for item in matches:
+                    print(f"{item['es']}  [{item['id']}]")
+                    print(f"  en: {item['en']}")
+                    if item.get("say"):
+                        print(f"  say: {item['say']}")
+                return 0
+            payload = phrasebook.payload(lang)
+            if as_json:
+                print(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True))
+                return 0
+            labels = {item["id"]: item["label"] for item in payload["categories"]}
+            current = ""
+            for item in payload["phrases"]:
+                if item["category"] != current:
+                    current = item["category"]
+                    print(f"{labels.get(current, current)}:")
+                print(f"  {item['es']}  [{item['id']}]")
+                print(f"    en: {item['en']}")
+                if item.get("say"):
+                    print(f"    say: {item['say']}")
+            print("Phrasebook text is human-written; it is not a model verification claim.")
+            return 0
+        if action in ("text", "mesh"):
+            text = str(getattr(args, "text", "") or "").strip()
+            if not text:
+                text = " ".join(str(word) for word in getattr(args, "words", []) or []).strip()
+            if not text:
+                print("OffGrid: give text to translate, for example: offgrid translate text --text 'Where is the hospital?'", file=sys.stderr)
+                return 2
+            provider = _translation_provider(args)
+            result = translate.translate_text(
+                translate.make_translate_fn(provider),
+                text,
+                source=str(getattr(args, "source", "en") or "en"),
+                target=str(getattr(args, "target", "es") or "es"),
+                mode=action,
+            )
+            verification = translate.language_status(root, result["language"])
+            result["verification"] = verification
+            result["model"] = str(getattr(args, "model", "") or "") or "local"
+            if as_json:
+                print(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True))
+                return 0
+            print(result["text"])
+            if action == "mesh":
+                print(f"[mesh: {result['bytes']}/{result['mesh_limit_bytes']} bytes]")
+            if not verification.get("verified"):
+                print(f"Verification: {verification['label']}. Treat this translation as a draft.")
+            else:
+                print("Verification: verified on this device by saved proof (spot-check only).")
+            return 0
+        if action == "proof":
+            provider = _translation_provider(args)
+            model_file_arg = str(getattr(args, "model_file", "") or "").strip()
+            if model_file_arg:
+                model_path = Path(model_file_arg).expanduser()
+                if not model_path.is_file():
+                    print(f"OffGrid: model file not found or not a regular file: {model_file_arg}", file=sys.stderr)
+                    return 2
+            else:
+                model_path = translate.model_file_from_workspace(
+                    root, str(getattr(args, "model", "") or "")
+                )
+            size = translate.model_size_gb_from_file(model_path) if model_path else None
+            card = translate.run_language_proof(
+                root,
+                "es",
+                translate.make_translate_fn(provider),
+                model_key=str(getattr(args, "model", "") or "") or "local",
+                model_size_gb=size,
+                model_file=model_path,
+                device_label=str(getattr(args, "device_label", "") or "") or "cli",
+            )
+            if as_json:
+                print(json.dumps(card, ensure_ascii=False, indent=2, sort_keys=True))
+            else:
+                print(f"Spanish proof: {card['claim']} ({card['reason']})")
+                print(card["message"])
+                accuracy = card.get("accuracy") or {}
+                print(f"Spot-checks: {accuracy.get('passed')}/{accuracy.get('total')}")
+                elapsed = card.get("elapsed_seconds") or {}
+                print(f"Average time: {elapsed.get('average')} s (limit: {card['limits']['max_avg_seconds']} s)")
+                print(f"Model size: {card.get('model_size_gb')} GB (limit: {card['limits']['max_model_gb']} GB)")
+                print(f"Model file: {card.get('model_file') or 'missing'}; SHA-256: {card.get('model_sha256') or 'missing'}")
+                print(f"Device: {card.get('platform')} (bound to this workspace device id); proof saved: {card.get('saved')}")
+                if not card.get("ok"):
+                    print("The language stays unverified on this device.")
+            return 0 if card.get("ok") else 1
+        print(f"OffGrid: unknown translate action '{action}'", file=sys.stderr)
+        return 2
+    except (translate.TranslationError, ProviderError) as exc:
+        print(f"OffGrid: {exc}", file=sys.stderr)
+        return 1
+
+
 def cmd_update(args: argparse.Namespace) -> int:
     from . import safe_update
 
@@ -9560,6 +9784,7 @@ COMMANDS = {
     "night-power": cmd_night_power,
     "whats-new": cmd_whats_new,
     "safety-eval": cmd_safety_eval,
+    "translate": cmd_translate,
     "config": cmd_config,
     "memory": cmd_memory,
     "lexicon": cmd_lexicon,

@@ -72,6 +72,26 @@ can check the files and routes, but they cannot replace a check on real phones.
 3. Confirm that the "New Field version ready" banner appears and that "Refresh
    to update" loads the page again.
 
+## Spanish language check
+
+1. Open the Language selector on the Field page and choose **Español**.
+2. Confirm that the page title, toolbar, buttons, pairing status and privacy
+   line show Spanish text. Reload and confirm the choice is kept.
+3. Open every emergency card (Primeros auxilios, Agua, Fuego, Electricidad)
+   and every checklist. Confirm that the Spanish title, steps, stop conditions
+   and disclaimer are readable and nothing is cut off.
+4. Open a phrasebook entry. Confirm it shows the Spanish phrase, the English
+   line and the rough pronunciation guide.
+5. Tap "Leer en voz alta" / "Read aloud" on a Spanish card. Confirm that the
+   phone tries the Spanish voice (`es-ES`). If no voice is available, confirm
+   the page says so and the full text stays visible.
+6. Switch back to **English** and confirm the English text returns.
+7. Optional local voice: after
+   `sh scripts/termux_voice_setup.sh --install --tts-model-es`, test
+   **Speak translation** in Studio. Record whether real Spanish audio plays
+   and how long it takes. Do not mark the Spanish voice verified until this
+   passes on the phone.
+
 ## Results
 
 Record each result on both phones. Use "Pass", "Fail", or "Not checked".
@@ -85,6 +105,9 @@ Record each result on both phones. Use "Pass", "Fail", or "Not checked".
 | Offline reload works on HTTPS or localhost |  |  |  |
 | Large text stays readable and is kept |  |  |  |
 | Read aloud starts and stops |  |  |  |
+| Spanish selector localizes labels, 4 cards and 5 checklists |  |  |  |
+| Spanish phrasebook opens and reads aloud |  |  |  |
+| Optional Spanish local voice plays (not yet verified) |  |  |  |
 | Text stays visible without a phone voice |  |  |  |
 | Update notice appears and refresh works |  |  |  |
 

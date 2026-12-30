@@ -71,6 +71,7 @@ class TTSModel:
     data_dir: str = "espeak-ng-data"
     license: str = "Piper voice model; see MODEL_CARD in the archive"
     description: str = "Small English Piper voice (int8)"
+    lang: str = "en"
 
     def as_dict(self) -> Dict[str, Any]:
         return {
@@ -87,6 +88,8 @@ class TTSModel:
             "data_dir": self.data_dir,
             "license": self.license,
             "description": self.description,
+            "lang": self.lang,
+            "model_id": self.id,
         }
 
 
@@ -111,11 +114,55 @@ TTS_MODELS: Dict[str, TTSModel] = {
         model_file="en_US-amy-low.onnx",
         tokens_file="tokens.txt",
         lexicon_file="lexicon-en-us.txt",
-    )
+    ),
+    "piper-es-es-davefx-medium-int8": TTSModel(
+        id="piper-es-es-davefx-medium-int8",
+        archive_url=(
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/"
+            "tts-models/vits-piper-es_ES-davefx-medium-int8.tar.bz2"
+        ),
+        archive_sha256="8bb8ac1cefb727caec9bd9c6c3185c673c8b42c53bd29bb25d5a7715dac37125",
+        archive_size=21171632,
+        lexicon_url="",
+        lexicon_sha256="",
+        lexicon_size=0,
+        model_file="es_ES-davefx-medium.onnx",
+        tokens_file="tokens.txt",
+        lexicon_file="",
+        data_dir="espeak-ng-data",
+        description="Small Spanish (Spain) Piper voice (int8); uses espeak-ng-data, no lexicon file",
+        lang="es",
+    ),
+}
+
+# Language code to default local speech model.  Spanish is optional and must
+# be installed with --tts-model-es; it is not claimed as verified until a
+# device check runs.
+MODEL_IDS_BY_LANG: Dict[str, str] = {
+    "en": DEFAULT_MODEL_ID,
+    "es": "piper-es-es-davefx-medium-int8",
 }
 
 
-def default_model_dir() -> str:
+def normalize_tts_lang(lang: Any) -> str:
+    code = str(lang or "en").strip().lower().replace("_", "-").split("-", 1)[0]
+    if code not in MODEL_IDS_BY_LANG:
+        raise LocalTTSError(
+            "unknown speech language %r; choose en or es" % (lang,), status=400
+        )
+    return code
+
+
+def model_id_for_lang(lang: str = "en") -> str:
+    return MODEL_IDS_BY_LANG[normalize_tts_lang(lang)]
+
+
+def default_model_dir(lang: str = "en") -> str:
+    if normalize_tts_lang(lang) == "es":
+        return os.environ.get(
+            "OFFGRID_TTS_MODEL_DIR_ES",
+            str(Path.home() / ".offgrid" / "voice" / "tts-es"),
+        )
     return os.environ.get(
         "OFFGRID_TTS_MODEL_DIR", str(Path.home() / ".offgrid" / "voice" / "tts")
     )
@@ -165,9 +212,9 @@ def verify_sha256(path: Any, expected_sha256: Any) -> str:
     return actual
 
 
-def model_paths(model_dir: Any = None) -> Optional[Dict[str, str]]:
+def model_paths(model_dir: Any = None, lang: str = "en") -> Optional[Dict[str, str]]:
     """Return local TTS model paths, or None when the core files are missing."""
-    root = Path(model_dir or default_model_dir()).expanduser()
+    root = Path(model_dir or default_model_dir(lang)).expanduser()
     if not root.is_dir() or is_link_like(root):
         return None
     tokens = root / "tokens.txt"
@@ -188,7 +235,12 @@ def model_paths(model_dir: Any = None) -> Optional[Dict[str, str]]:
                 return matches[0]
         return None
 
-    model = first("en_US-amy-low.onnx", "*.onnx") or models[0]
+    preferred = (
+        ("es_ES-davefx-medium.onnx", "*.onnx")
+        if normalize_tts_lang(lang) == "es"
+        else ("en_US-amy-low.onnx", "*.onnx")
+    )
+    model = first(*preferred) or models[0]
     lexicon = first("lexicon-en-us.txt", "lexicon*.txt")
     data_dir = root / "espeak-ng-data"
     if is_link_like(data_dir) or not data_dir.is_dir():
@@ -247,8 +299,11 @@ def tts_health(
     mock: bool = False,
     command: Optional[str] = None,
     which: Optional[Callable[[str], Optional[str]]] = None,
+    lang: str = "en",
 ) -> Dict[str, Any]:
     """Report whether local reply speech can run, without loading the model."""
+    code = normalize_tts_lang(lang)
+    setup_flag = "--tts-model-es" if code == "es" else "--tts-model"
     if _engine_mock_requested(mock):
         return {
             "ok": True,
@@ -275,16 +330,17 @@ def tts_health(
             "executable": executable,
             "detail": "runs a local speech command; text is sent on stdin",
         }
-    root = Path(model_dir or default_model_dir()).expanduser()
-    paths = model_paths(root)
+    root = Path(model_dir or default_model_dir(code)).expanduser()
+    paths = model_paths(root, code)
     if paths is None:
         return {
             "ok": False,
             "backend": "unconfigured",
             "detail": (
                 "local speech model is missing; run "
-                "sh scripts/termux_voice_setup.sh --tts-model"
+                f"sh scripts/termux_voice_setup.sh {setup_flag}"
             ),
+            "lang": code,
             "model_dir": str(root),
         }
     if not paths.get("lexicon") and not paths.get("data_dir"):
@@ -293,8 +349,9 @@ def tts_health(
             "backend": "unconfigured",
             "detail": (
                 "local speech model needs lexicon-en-us.txt or espeak-ng-data; run "
-                "sh scripts/termux_voice_setup.sh --tts-model"
+                f"sh scripts/termux_voice_setup.sh {setup_flag}"
             ),
+            "lang": code,
             "model_dir": str(root),
         }
     try:
@@ -306,11 +363,13 @@ def tts_health(
             "ok": False,
             "backend": "unconfigured",
             "detail": "sherpa-onnx is not installed; run sh scripts/termux_voice_setup.sh --install",
+            "lang": code,
             "model_dir": str(root),
         }
     return {
         "ok": True,
         "backend": "sherpa-onnx",
+        "lang": code,
         "model_dir": str(root),
         "detail": "uses the local sherpa-onnx speech model",
     }
@@ -615,16 +674,18 @@ def _load_sherpa_tts(paths: Dict[str, str]) -> Any:
     return tts
 
 
-def _synthesize_sherpa(spoken: str, model_dir: Any) -> bytes:
-    paths = model_paths(model_dir)
+def _synthesize_sherpa(spoken: str, model_dir: Any, lang: str = "en") -> bytes:
+    code = normalize_tts_lang(lang)
+    setup_flag = "--tts-model-es" if code == "es" else "--tts-model"
+    paths = model_paths(model_dir, code)
     if paths is None:
         raise LocalTTSError(
-            "local speech model is missing; run sh scripts/termux_voice_setup.sh --tts-model"
+            f"local speech model is missing; run sh scripts/termux_voice_setup.sh {setup_flag}"
         )
     if not paths.get("lexicon") and not paths.get("data_dir"):
         raise LocalTTSError(
             "local speech model needs lexicon-en-us.txt or espeak-ng-data; "
-            "run sh scripts/termux_voice_setup.sh --tts-model"
+            f"run sh scripts/termux_voice_setup.sh {setup_flag}"
         )
     try:
         tts = _load_sherpa_tts(paths)
@@ -683,14 +744,18 @@ def synthesize_wav(
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     runner: Optional[Callable[..., Any]] = None,
     which: Optional[Callable[[str], Optional[str]]] = None,
+    lang: str = "en",
 ) -> bytes:
     """Make mono WAV speech locally and return its bytes.
 
     ``out_path`` writes the same bytes atomically.  The command engine receives
     cleaned text on stdin and never in its command line.  ``{out}`` in the
     command template receives a temporary WAV path; without it, stdout must be
-    a WAV file.
+    a WAV file.  ``lang`` selects the English or Spanish voice folder.
     """
+    code = normalize_tts_lang(lang)
+    if model_dir is None or not str(model_dir).strip():
+        model_dir = default_model_dir(code)
     spoken = _validate_text(text)
     if _engine_mock_requested(mock):
         data = _mock_wav(spoken)
@@ -713,12 +778,12 @@ def synthesize_wav(
                 runner=runner,
             )
         else:
-            status = tts_health(model_dir, command=None, which=which)
+            status = tts_health(model_dir, command=None, which=which, lang=code)
             if not status.get("ok"):
                 raise LocalTTSError(
                     str(status.get("detail") or "local speech is not configured")
                 )
-            data = _synthesize_sherpa(spoken, model_dir)
+            data = _synthesize_sherpa(spoken, model_dir, code)
     if out_path is not None:
         _write_atomic(out_path, data)
     return data
@@ -877,7 +942,8 @@ def install_model(
     else:
         parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     pin = normalize_sha256(model.archive_sha256)
-    lexicon_pin = normalize_sha256(model.lexicon_sha256)
+    has_lexicon = bool(model.lexicon_url and model.lexicon_file and model.lexicon_sha256)
+    lexicon_pin = normalize_sha256(model.lexicon_sha256) if has_lexicon else ""
     with tempfile.TemporaryDirectory(prefix="offgrid-tts-install-") as tmp:
         work = Path(tmp)
         archive = Path(archive_path).expanduser() if archive_path else work / "model.tar.bz2"
@@ -905,17 +971,20 @@ def install_model(
         tokens = source_dir / "tokens.txt"
         if not tokens.is_file():
             raise LocalTTSError("speech model archive has no tokens.txt")
-        lexicon = Path(lexicon_path).expanduser() if lexicon_path else work / "lexicon-en-us.txt"
-        if lexicon_path:
-            verify_sha256(lexicon, lexicon_pin)
-        else:
-            download_verified(
-                model.lexicon_url,
-                lexicon,
-                lexicon_pin,
-                fetch=fetch,
-                max_bytes=max(model.lexicon_size * 2, MAX_DOWNLOAD_BYTES),
-            )
+        lexicon: Optional[Path] = None
+        if has_lexicon:
+            if lexicon_path:
+                lexicon = Path(lexicon_path).expanduser()
+                verify_sha256(lexicon, lexicon_pin)
+            else:
+                lexicon = work / (model.lexicon_file or "lexicon.txt")
+                download_verified(
+                    model.lexicon_url,
+                    lexicon,
+                    lexicon_pin,
+                    fetch=fetch,
+                    max_bytes=max(model.lexicon_size * 2, MAX_DOWNLOAD_BYTES),
+                )
         staging = Path(
             tempfile.mkdtemp(prefix=".%s.install-" % root.name, dir=str(root.parent))
         )
@@ -928,8 +997,11 @@ def install_model(
             files = [
                 (source_model, staging / model.model_file),
                 (tokens, staging / model.tokens_file),
-                (lexicon, staging / model.lexicon_file),
             ]
+            if lexicon is not None and model.lexicon_file:
+                files.append((lexicon, staging / model.lexicon_file))
+                # A shipped lexicon inside the archive is not required; the
+                # model's data folder is what the Spanish voice needs.
             for extra in sorted(source_dir.glob("*.onnx.json")) + sorted(source_dir.glob("MODEL_CARD")):
                 if extra.is_file():
                     files.append((extra, staging / extra.name))
@@ -961,6 +1033,7 @@ def install_model(
                 json.dumps(
                     {
                         "id": model.id,
+                        "lang": model.lang,
                         "archive_sha256": pin,
                         "lexicon_sha256": lexicon_pin,
                         "license": model.license,
@@ -1000,6 +1073,7 @@ __all__ = [
     "DEFAULT_MODEL_ID",
     "MAX_TTS_CHARS",
     "MAX_TTS_INPUT_CHARS",
+    "MODEL_IDS_BY_LANG",
     "LocalTTSError",
     "TTS_MODELS",
     "TTSModel",
@@ -1007,8 +1081,10 @@ __all__ = [
     "default_model_dir",
     "download_verified",
     "install_model",
+    "model_id_for_lang",
     "model_paths",
     "normalize_sha256",
+    "normalize_tts_lang",
     "safe_extract_archive",
     "sha256_file",
     "synthesize_wav",

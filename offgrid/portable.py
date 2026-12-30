@@ -585,6 +585,7 @@ def build_bundle(
             "LICENSE",
             "docs/CONTROL_CENTER.md",
             "docs/PHONE_FIELD_CHECKLIST.md",
+            "docs/TRANSLATION.md",
             "docs/MODEL_PROOF.md",
             "docs/MODEL_KITS.md",
             "docs/FIELD_PACK.md",

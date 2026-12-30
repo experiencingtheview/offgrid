@@ -1,0 +1,299 @@
+# Offline translation and Spanish localization
+
+OffGrid can translate short English and Spanish text on the local device, keep
+short field messages within a 200-byte text budget, show an emergency
+phrasebook, and use Spanish in the Phone Field page. It uses no cloud service,
+no account, no API key and no telemetry. It does not send audio, text or usage
+data to OffGrid or to any other service.
+
+## What is in this round
+
+### Phone Field page in Spanish
+
+Open the Phone Field page and use the **Language** selector (`English` or
+`Español`). The page then shows Spanish for:
+
+- all Field page labels, buttons, status lines, pairing messages and install
+  text;
+- all four emergency cards: first aid, water, fire and power;
+- all five field checklists: before work, water, fire, first aid and power;
+- the emergency phrasebook categories and labels.
+
+The Spanish text is human-written in `offgrid/i18n.py`. It is not a model
+claim and does not need a language proof. English stays the default and the
+fallback. The Field page URL accepts `?lang=es` (for example
+`/phone/field/?lang=es`), and the choice is saved on that phone. Spanish
+read-aloud uses the browser voice with `es-ES`, or the local phone voice
+helper when it is started.
+
+The Field page still serves text when read-aloud is not available. Always call
+the local emergency number for your area first. The cards are general
+guidance, not medical or professional advice. See
+[PHONE_FIELD_CHECKLIST.md](PHONE_FIELD_CHECKLIST.md) for the manual phone
+checks.
+
+### Emergency phrasebook
+
+`offgrid/phrasebook.py` has 33 human-written English and Spanish phrases in six
+categories: emergency help, medical, water and food, shelter, navigation and
+safety. Each phrase has an English line, a Spanish line and a rough
+pronunciation guide for English speakers. Some medical or safety phrases add a
+gender note.
+
+```console
+offgrid translate phrasebook
+offgrid translate phrasebook --lang es --json
+offgrid translate phrasebook hospital
+```
+
+The phrasebook works on the Phone Field page, in the Studio **Translate**
+panel, and from the command line. It needs no model, no network and no account.
+The pronunciation guide is a rough aid, not a substitute for a local speaker.
+
+### Text and mesh text translation
+
+The Studio **Translate** panel and `offgrid translate` translate with a local
+model only. English to Spanish and Spanish to English are available.
+
+```console
+offgrid translate text --text "Where is the nearest hospital?" --to es
+offgrid translate mesh --text "I need water." --to es
+offgrid translate text --text "Necesito ayuda." --from es --to en
+```
+
+Translation uses the configured local model server, or the endpoint given with
+`--endpoint`. The endpoint must be loopback or a private LAN address; OffGrid
+refuses a public internet endpoint. The model receives a strict instruction to
+return only the translation. Leading labels such as `Translation:` and code
+fences are removed, and a reply that repeats a long input unchanged is
+rejected.
+
+**Mesh text** is a short-message mode, not a radio stack. OffGrid has no radio
+transport for this feature. Mesh mode limits the input and translated output
+to **200 UTF-8 bytes** so the text can fit a short radio text channel. Longer
+input is refused before the model is called; a longer translation is refused
+with a message to use shorter words.
+
+### Studio Translate panel and phone hub
+
+Studio has a **Translate** button next to **Voice**. The panel provides:
+
+- source and target language selectors with a swap button;
+- a mode selector for **Text** and **Mesh text (short)** with a live byte
+  counter;
+- a model name field (empty uses the default local model);
+- a translate form with a result box and a **Speak translation** button;
+- **Voice: record** for voice-to-voice translation through the phone hub,
+  which relays to its loopback voice helper on `127.0.0.1:8100`
+  (`/transcribe`, local translation, then `/tts`);
+- a verification banner that shows whether the target language is verified on
+  this device;
+- the emergency phrasebook with **Use English** and **Speak Spanish** actions.
+
+The panel labels stay in English in this round. See the gaps below.
+
+The phone hub exposes these authenticated Studio endpoints:
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/v1/offgrid/translate?lang=en` | Language verification status, phrasebook and mode list |
+| `POST` | `/v1/offgrid/translate` | Translate `text` with `source`, `target`, `mode` (`text` or `mesh`) and optional `model` |
+| `POST` | `/v1/offgrid/translate/proof` | Run the Spanish spot-check proof with a real model file in the workspace `models/` folder and optional `device_label` |
+| `POST` | `/v1/offgrid/translate/transcribe` | Relay base64 WAV audio to the loopback voice helper `/transcribe` |
+| `POST` | `/v1/offgrid/translate/speech` | Relay text and `lang` to the loopback voice helper `/tts` and return WAV audio |
+
+All five endpoints need the normal Studio sign-in when an access key is set.
+The server calls the same local model server that chat uses. It does not call a
+cloud provider. The relay endpoints keep voice working from another device on
+the LAN: the browser calls the hub, and the hub calls the helper on its own
+loopback address. They refuse non-loopback destinations and oversized audio.
+
+### Voice-to-voice translation
+
+Voice translation is a chain of local steps:
+
+1. The browser records a short message and posts it to the Studio hub on
+   `/v1/offgrid/translate/transcribe`.
+2. The hub relays the audio to its loopback phone voice helper
+   (`127.0.0.1:8100/transcribe`) and gets the text back.
+3. Studio translates the text with the local model.
+4. The hub relays the translation to the local `/tts` helper through
+   `/v1/offgrid/translate/speech`, or the browser speech voice is the fallback.
+
+The speech-to-text model is supplied by the user on the phone. The helper
+`/transcribe` call has no source-language switch, so the quality of a Spanish
+recording depends on the installed speech model. The voice path has not been
+verified on a phone in this round.
+
+Voice accuracy and Spanish voice quality have **not** been verified on phone
+hardware in this round. The speech-to-text model is supplied by the user on the
+phone, and the browser voice may use its own network voice service. The
+panel says this in plain text. Use the typed text path when voice is not
+verified.
+
+### Optional Spanish reply voice
+
+The local reply voice catalog now includes an optional Spanish (Spain) Piper
+voice:
+
+- model id: `piper-es-es-davefx-medium-int8`
+- archive: `vits-piper-es_ES-davefx-medium-int8.tar.bz2`
+- archive size: 21,171,632 bytes (about 21 MB)
+- SHA-256: `8bb8ac1cefb727caec9bd9c6c3185c673c8b42c53bd29bb25d5a7715dac37125`
+- model file: `es_ES-davefx-medium.onnx`
+- extra files: `tokens.txt`, `espeak-ng-data/` (no separate lexicon file)
+
+Install it on the phone with:
+
+```console
+sh scripts/termux_voice_setup.sh --install --tts-model-es
+sh scripts/termux_voice_setup.sh --check-tts-es
+```
+
+Spanish voice files go to `OFFGRID_TTS_MODEL_DIR_ES` (default
+`~/.offgrid/voice/tts-es`), separate from the English voice. The loopback
+helper accepts `{"text": "...", "lang": "es"}` on `POST /tts`. The downloaded
+archive is checked against the SHA-256 pin before files are installed.
+
+**Status:** the Spanish voice model files and wiring are tested with a fake
+archive and mock audio on a desktop. The real Spanish voice has **not** been
+heard or timed on a phone. Do not claim it as verified on a phone until it is
+installed and checked there.
+
+## Language verification rules
+
+Every non-English language OffGrid offers must pass a saved proof on the
+device before the UI marks it **verified**. English is the base language and is
+not a model claim. Spanish is the only non-English language in this round.
+
+Exact rules (`offgrid/translate.py`):
+
+- **Model file:** the proof needs a real local model file from `--model-file`
+  or the workspace `models/` folder. It records the file name, its real size
+  and its SHA-256. A size typed by the caller is not accepted for a passing
+  proof.
+- **Model size:** the real model file size must be greater than 0 GB and no
+  more than **2.5 GB**.
+- **Speed:** the average time for the short spot-check phrases must be no more
+  than **8.0 seconds**.
+- **Accuracy:** all **8** spot-checks in the suite must pass (4 English to
+  Spanish and 4 Spanish to English). Each check requires the key words for
+  meaning in the output, with accents and punctuation ignored.
+- **Device:** the proof is bound to this workspace's device id file
+  (`.offgrid/command-center/translation-proofs/device.id`) and to the current
+  platform. A proof copied from another workspace or platform does not verify
+  this device. `device_label` is only a note; two Android phones with the same
+  platform label have different device ids. Creating a new workspace gives it
+  a new device id, so run the proof again there.
+- **Suite version:** a proof with a different suite version is not accepted.
+
+Run the proof on the target device after the model is installed:
+
+```console
+offgrid translate proof --model-file /path/to/model.gguf --device-label pixel-8
+offgrid translate status
+offgrid translate status --json
+```
+
+The proof card is saved at
+`.offgrid/command-center/translation-proofs/es.json` with owner-only file
+permissions where the platform supports them. A failed proof is also saved,
+with `ok: false`, and the language stays **unverified**. The proof records
+model name, model file name, model SHA-256, model size, device id, platform,
+per-check outputs, missing keyword groups, per-check seconds, average and total
+time. The proof card is a local JSON file owned by the user; it is a record,
+not a tamper-proof certificate. It also does not prove that the model server
+loaded the exact same file bytes that were hashed, so check the model name and
+server log during a real proof.
+
+A passing proof is a spot-check, not a guarantee for every sentence. The
+Studio panel, the CLI and the docs must still say "draft" for translations
+when no passing proof exists for the current device.
+
+### Current status in this repository
+
+- **English to Spanish and Spanish to English model translation:** code and
+  proof gate exist. **No model proof has been run on phone hardware in this
+  round.** Spanish therefore shows as **NOT verified on this device** until a
+  real proof passes there.
+- **Human-written Spanish UI, cards, checklists and phrasebook:** reviewed text
+  in the repository. This is not a model claim and is not gated by a proof.
+- **Spanish Piper reply voice:** pinned files and wiring only. Not verified or
+  heard on a phone.
+- **Voice-to-voice translation:** local wiring and helper support exist. Not
+  verified on a phone.
+
+## Localization coverage and gaps
+
+Covered in Spanish in this round:
+
+- the complete Phone Field page interface;
+- all 4 Field emergency cards and all 5 Field checklists;
+- the emergency phrasebook (English and Spanish for every phrase);
+- the Spanish read-aloud path in the Field page.
+
+Not covered yet (still English):
+
+- Studio **Translate** panel labels, buttons and messages;
+- Studio chat, settings, login page, phone hub controls and wall mode text;
+- Command Center panels other than the Phone Field page;
+- Learning Center lessons and Library documents;
+- setup and CLI help text.
+
+`offgrid/i18n.py` reports this as `claim: "partial"`. OffGrid does not claim
+full Spanish coverage of the whole app yet. The Phone Field page is the
+complete offline Spanish surface in this round.
+
+## Privacy and offline rules
+
+- No translation module imports a cloud SDK or calls a public endpoint.
+- Text translation only talks to the configured local model server or a
+  loopback/private-LAN endpoint you give. `offgrid translate` refuses a public
+  internet endpoint.
+- The phone helper is loopback only (`127.0.0.1:8100`).
+- The translate endpoints use the same sign-in and same-origin checks as the
+  rest of Studio.
+- Proof cards store the model name, size, platform label, spot-check text and
+  outputs. The platform label is derived locally and is not sent anywhere.
+- Error text in proof cards redacts values that look like tokens, passwords or
+  secrets.
+- No account, no telemetry and no upload are added.
+
+## Manual checks on the real phone
+
+Run these only on the device you want to verify:
+
+1. Install the phone hub and local voice helper as in
+   [TERMUX_HUB.md](TERMUX_HUB.md).
+2. Install a local multilingual model. Record its real file size.
+3. Run `offgrid translate proof --model-file <model.gguf> --device-label <name>`
+   on the phone. Confirm size, average speed and all 8 spot-checks pass.
+4. Open Studio **Translate** and confirm the Spanish banner says verified on
+   this device. Translate 5 short phrases and check them with a Spanish
+   speaker.
+5. Test a mesh-mode message at 200 bytes and just over 200 bytes. Confirm the
+   exact byte limit and the refusal message.
+6. On the Phone Field page, switch to **Español** and check all 4 cards, all 5
+   checklists, the phrasebook, read-aloud and the pairing/install messages.
+7. Install the optional Spanish voice with
+   `sh scripts/termux_voice_setup.sh --install --tts-model-es`, then check
+   `/tts` and the **Speak translation** button. Record real speed and quality.
+8. Test voice-to-voice translation with a Spanish speaker. Confirm each step
+   shows when the local helper is off and falls back honestly.
+
+Automated tests use fakes for the model and the voice helper. They can show
+the gates and wiring work; they cannot prove real model speed, real voice
+quality or real phone behavior. Linux automated tests cover the POSIX shell
+paths, and Windows skips them.
+
+## Related files
+
+- `offgrid/translate.py`: language cards, spot-checks, proof cards, byte limit
+- `offgrid/phrasebook.py`: 33 human-written English/Spanish phrases
+- `offgrid/i18n.py`: Field UI EN/ES, Spanish cards and checklists, coverage
+- `offgrid/studio.py`: Translate panel endpoints and local model calls
+- `offgrid/web/offgrid-translate.js` and `.css`: Studio Translate panel
+- `offgrid/web/phone/field.html` and `field.js`: Field language selector
+- `offgrid/local_tts.py`: Spanish Piper voice catalog entry
+- `scripts/termux_voice_setup.sh` and `scripts/termux_voice.py`: Spanish voice setup and `/tts`
+- `tests/test_translate.py`: phrasebook, localization, proof gate, endpoints, voice catalog

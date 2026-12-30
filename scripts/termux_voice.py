@@ -130,6 +130,7 @@ def health(
     tts_model_dir=None,
     tts_command=None,
     tts_mock=None,
+    tts_model_dir_es=None,
 ):
     if mock:
         status = {
@@ -170,6 +171,12 @@ def health(
         tts_model_dir,
         mock=mock if tts_mock is None else bool(tts_mock),
         command=tts_command,
+    )
+    status["tts_es"] = local_tts.tts_health(
+        tts_model_dir_es,
+        mock=mock if tts_mock is None else bool(tts_mock),
+        command=tts_command,
+        lang="es",
     )
     return status
 
@@ -611,13 +618,23 @@ class VoiceHandler(BaseHTTPRequestHandler):
                 )
                 return
             voice = payload.get("voice") if isinstance(payload.get("voice"), str) else ""
+            requested_lang = payload.get("lang") or payload.get("language") or "en"
+            try:
+                lang = local_tts.normalize_tts_lang(requested_lang)
+            except local_tts.LocalTTSError as error:
+                self._json(400, {"error": str(error), "detail": str(error)})
+                return
+            voice_dir = (
+                self.server.tts_model_dir_es if lang == "es" else self.server.tts_model_dir
+            )
             try:
                 audio = local_tts.synthesize_wav(
                     text,
                     voice=voice,
                     mock=self.server.mock,
                     command=self.server.tts_command,
-                    model_dir=self.server.tts_model_dir,
+                    model_dir=voice_dir,
+                    lang=lang,
                 )
             except local_tts.LocalTTSError as error:
                 self._json(
@@ -626,9 +643,10 @@ class VoiceHandler(BaseHTTPRequestHandler):
                         "error": str(error),
                         "detail": str(error),
                         "tts": local_tts.tts_health(
-                            self.server.tts_model_dir,
+                            voice_dir,
                             mock=self.server.mock,
                             command=self.server.tts_command,
+                            lang=lang,
                         ),
                     },
                 )
@@ -734,6 +752,11 @@ def parse_args(argv=None):
         help="folder with the local reply speech model",
     )
     parser.add_argument(
+        "--tts-model-dir-es",
+        default=local_tts.default_model_dir("es"),
+        help="folder with the optional local Spanish reply speech model",
+    )
+    parser.add_argument(
         "--tts-command",
         default=os.environ.get("OFFGRID_TTS_COMMAND", ""),
         help="local speech command template (text is sent on stdin; {out} gets a temp WAV path)",
@@ -743,6 +766,11 @@ def parse_args(argv=None):
     parser.add_argument("--check-wake", action="store_true", help="print wake health and exit")
     parser.add_argument(
         "--check-tts", action="store_true", help="print local reply speech health and exit"
+    )
+    parser.add_argument(
+        "--check-tts-es",
+        action="store_true",
+        help="print optional Spanish reply speech health and exit",
     )
     parser.add_argument(
         "--write-wake-keywords",
@@ -786,6 +814,15 @@ def main(argv=None):
         )
         print(json.dumps(status, sort_keys=True))
         return 0 if status["ok"] else 1
+    if getattr(args, "check_tts_es", False):
+        status = local_tts.tts_health(
+            args.tts_model_dir_es,
+            mock=args.mock,
+            command=args.tts_command,
+            lang="es",
+        )
+        print(json.dumps(status, sort_keys=True))
+        return 0 if status["ok"] else 1
     if args.check:
         status = health(
             args.model_dir,
@@ -794,6 +831,7 @@ def main(argv=None):
             keywords,
             args.tts_model_dir,
             args.tts_command,
+            tts_model_dir_es=args.tts_model_dir_es,
         )
         print(json.dumps(status, sort_keys=True))
         return 0 if status["ok"] else 1
@@ -807,6 +845,7 @@ def main(argv=None):
     server.wake_model_dir = args.wake_model_dir
     server.wake_keywords = keywords
     server.tts_model_dir = args.tts_model_dir
+    server.tts_model_dir_es = args.tts_model_dir_es
     server.tts_command = args.tts_command
     server.mock = args.mock
     url = "http://%s:%d" % (args.host, server.server_address[1])
