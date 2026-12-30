@@ -46,6 +46,7 @@ from . import ar
 from . import private
 from ._qrcodegen import QrCode
 from .companion_apps import ChecklistError, ChecklistStore
+from .companion_link import CompanionLinkError, refuses_personal_phone_action
 from .devices import DeviceError, DeviceManager
 from .http_servers import OffGridHTTPServer
 from .field_mode import (
@@ -72,7 +73,7 @@ MAX_SESSIONS = 8
 MAX_BODY = 8192
 COOKIE_NAME = "offgrid_phone"
 SAFE_CONTROL_KINDS = ("light", "switch", "fan")
-FIELD_ASSET_VERSION = "2026-12-30.1"
+FIELD_ASSET_VERSION = "2026-12-30.2"
 FIELD_CACHE_NAME = "offgrid-phone-v2"
 FIELD_INSTALL_NOTE = (
     "Install needs HTTPS or localhost. On an open LAN HTTP link, "
@@ -806,6 +807,7 @@ class PhoneGateway:
                     )
                     if companion_pairing
                     else 0,
+                    "link": self._companion_backend().link_status(),
                 },
             }
 
@@ -1077,6 +1079,14 @@ class PhoneGateway:
             self._companion_apps = ChecklistStore(self.root)
         return self._companion_apps
 
+    def companion_link(self) -> Any:
+        """Return the shared CompanionLink backend for link routes."""
+        return self._companion_backend().companion_link()
+
+    def companion_push_relay(self) -> Dict[str, Any]:
+        """Push sealed companion packets to the configured relay."""
+        return self._companion_backend().push_relay()
+
     def companion_snapshot(self, platform: str = "android", online: bool = True) -> Dict[str, Any]:
         try:
             return self._companion_backend().snapshot(platform=platform, online=online)
@@ -1087,6 +1097,10 @@ class PhoneGateway:
         if not isinstance(body, dict):
             raise PhoneError("Send a JSON object with an action.", 400)
         action = str(body.get("action") or "")
+        if refuses_personal_phone_action(action):
+            raise PhoneError(
+                "OffGrid never locks or takes over your personal phone.", 403
+            )
         companion = self._companion_backend()
         try:
             if action == "mode":
@@ -1103,7 +1117,20 @@ class PhoneGateway:
                 return companion.set_fallback(body.get("enabled"))
             if action == "run_fallback":
                 return companion.queue_meshtastic_fallback()
+            if action == "link_probe":
+                if "lan_up" not in body or "relay_up" not in body:
+                    raise PhoneError("Send lan_up and relay_up true or false.", 400)
+                result = companion.update_link(body.get("lan_up"), body.get("relay_up"))
+                out = dict(result)
+                out["link"] = companion.link_status()
+                return out
+            if action == "relay_push":
+                return companion.push_relay()
+            if action == "link_alerts":
+                return companion.queue_link_alerts()
         except CompanionError as exc:
+            raise PhoneError(str(exc), 400) from exc
+        except CompanionLinkError as exc:
             raise PhoneError(str(exc), 400) from exc
         except ChecklistError as exc:
             raise PhoneError(str(exc), 400) from exc

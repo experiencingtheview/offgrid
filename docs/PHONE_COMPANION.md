@@ -153,6 +153,79 @@ companion page has no external address written into its own files.
 Plain safety notes are shown for each app (local radio rules, firmware and app
 updates, and offline tile coverage).
 
+## 4. Encrypted phone link (tunnel, relay, WAN policy)
+
+The companion stays a normal app on your personal phone. OffGrid never locks
+the screen, never kiosk-locked the phone and never takes over the display. Wall
+or lock style actions (`kiosk`, `wall_lock`, `fullscreen`, `lock_screen`,
+`pin_lock`) are refused by the local gateway with HTTP 403.
+
+Open **Command Center → Hub → Phone companion → Secure remote link**. The
+panel prepares a WireGuard-class encrypted tunnel and sealed alert relay for a
+personal phone:
+
+- **Relay endpoint**: public UDP `host:port` for the WireGuard relay. Private,
+  loopback and `.local` relay endpoints are refused; tests may pass
+  `allow_private` in code only.
+- **Home LAN subnet**: one or more private home LAN subnets (default
+  `192.168.1.0/24`). Public subnets, `0.0.0.0/0`, loopback, link-local and the
+  tunnel subnet `10.77.0.0/24` are refused.
+- **Alert relay URL**: optional HTTPS URL for the sealed packet relay. Plain
+  HTTP is accepted only on loopback for tests.
+- **Starlink WAN plan**: **Starlink Residential (unlimited)** is the WAN plan
+  now; **Starlink Mini (metered)** is selectable for later.
+
+**Set up secure tunnel** writes three WireGuard configs to
+`.offgrid/companion-link/` (`hub.conf`, `relay.conf`, `phone.conf`) and keys to
+`.offgrid/companion-link/keys.json`. Private keys never appear in snapshots.
+
+- The hub config has no `ListenPort` and uses `PersistentKeepalive = 25`. The
+  home hub dials out to the relay, so this is **Starlink CGNAT** safe,
+  **outbound only** and needs **no port forwarding**.
+- The phone config is split tunnel: `AllowedIPs = 10.77.0.0/24, <home LAN>`. It
+  never routes `0.0.0.0/0` or `::/0`, so **local traffic never leaves the LAN**
+  and ordinary phone traffic does not use the tunnel.
+- The relay config has `ListenPort` and the hub and phone peers.
+- **Show link QR code** makes a single-use `offgrid-link:` pairing QR code.
+  The phone claims it with its own X25519 key; both sides derive the same
+  shared key (X25519, HKDF-SHA256, ChaCha20 with HMAC-SHA256) and the hub keeps
+  only key digests and sealed packets.
+- Relay server: `python -m offgrid.companion_relay` binds loopback by default.
+  Public relay use needs HTTPS. Push and pull use separate keys; the relay
+  stores ciphertext only, with envelope, mailbox and expiry caps.
+
+### Path policy
+
+- Home Wi-Fi wins whenever it works. Local traffic never leaves the LAN, even
+  when the WAN is up.
+- A **WAN drop** while the phone is on home Wi-Fi keeps the companion on the
+  local network.
+- When the phone is away, sealed alerts go through the relay tunnel.
+- When no path works, reconnect attempts back off 1, 2, 4, ... up to 60 seconds
+  and reset when a path returns.
+
+### Alert and WAN policy
+
+- **Alerts are tiny sealed packets**: alert cap 768 bytes, message cap 512
+  bytes, report summary cap 768 bytes and ack cap 192 bytes.
+- **Video stays on demand** and is never queued or relayed.
+- The **packet-size audit** (`GET /api/companion/link`) measures worst-case
+  sealed packets, checks every relayed packet stays at or below 1024 bytes, and
+  estimates about 20 alerts, 10 messages and 1 report summary per day.
+- While mode is **Leaving**, unacknowledged warning and critical alerts queue
+  for the encrypted phone link as well as any Meshtastic fallback. In Home mode
+  they stay local.
+
+### Honest limits
+
+- OffGrid prepares WireGuard configs and keys and tracks the path the phone
+  reports. It does not run WireGuard, does not install apps, does not host a
+  relay and does not prove carrier, tunnel or radio behavior.
+- Delivery is not confirmed: a push only means the relay accepted the sealed
+  packet.
+- The companion page still works on the home Wi-Fi without the tunnel. Away
+  from home the page needs the tunnel or relay.
+
 ## Manual checks on real phones
 
 1. **Stranger setup**: on a computer with no devices, open Command Center →
@@ -185,6 +258,19 @@ updates, and offline tile coverage).
    internet, tap another store link, and confirm it is queued and not installed.
 8. **Skip and resume**: skip one app and confirm it never says installed. Skip
    first-open steps on a verified app and confirm that is shown honestly.
+9. **Secure link setup**: in Command Center → Hub → Secure remote link, enter a
+   public relay endpoint and your home LAN subnet, press **Set up secure
+   tunnel**, and confirm the phone config QR code appears and the packet-size
+   audit passes. Confirm a private relay endpoint or `0.0.0.0/0` is refused.
+10. **Tunnel and pairing**: import the phone config in the WireGuard app, put
+    the relay config on a reachable relay host, press **Show link QR code**,
+    and pair the phone link. Confirm the hub config has no `ListenPort`.
+11. **Path fallback**: on home Wi-Fi confirm the path is Home Wi-Fi. Drop the
+    WAN and confirm the path stays local. Switch to mobile data and confirm the
+    path uses the relay, then confirm reconnect backoff when both paths fail.
+12. **Personal phone stays yours**: open the Companion page and confirm it
+    never locks the screen, never enters a kiosk mode and leaves the phone
+    normal. Confirm a lock action is refused by the gateway.
 
 ## Automated tests
 
@@ -196,6 +282,12 @@ updates, and offline tile coverage).
 - `tests/test_phone_companion.py`: QR pairing, one-time codes, loopback-only
   pairing pages, companion API actions, PWA asset rules, talk-to-house, nightly
   report schedule, Meshtastic fallback queue, and no-secret snapshots.
+- `tests/test_companion_link.py`: RFC 7748 X25519 and RFC 8439 ChaCha20
+  vectors, sealed packet tamper checks, WireGuard hub/relay/phone configs
+  (outbound only, split tunnel, no `0.0.0.0/0`), tunnel input refusals,
+  single-use pairing, encrypted relay round trip with ciphertext-only store,
+  tunnel reconnect backoff, WAN-drop local fallback, packet-size audit,
+  metered WAN policy and personal-phone no-kiosk guards.
 - `tests/test_companion_integration.py`: Command Center routes and cards,
-  real-gateway pairing route, Android phone-hub `/api/apps`, and setup page
-  markers.
+  real-gateway pairing route, `/api/companion/link` setup, pairing, probe and
+  audit routes, Android phone-hub `/api/apps`, and setup page markers.

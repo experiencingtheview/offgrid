@@ -113,6 +113,133 @@ class ControlCompanionTests(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertIn("action is required", data["error"])
 
+    def test_companion_link_routes_expose_snapshot_tunnel_pairing_and_audit(self) -> None:
+        status, data = self.app.handle_get("/api/companion/link")
+        self.assertEqual(status, 200)
+        self.assertTrue(data["ok"])
+        self.assertFalse(data["link"]["paired"])
+        self.assertTrue(data["packet_audit"]["ok"])
+        self.assertTrue(data["packet_audit"]["local_traffic_stays_on_lan"])
+        rows = {row["kind"]: row for row in data["packet_audit"]["rows"]}
+        self.assertFalse(rows["video"]["relayed"])
+        self.assertTrue(rows["video"]["on_demand"])
+        for kind in ("alert", "message", "report_summary", "ack"):
+            self.assertLessEqual(rows[kind]["limit"], 1024)
+            self.assertLessEqual(rows[kind]["bytes"], rows[kind]["limit"])
+
+        status, data = self.app.handle_post(
+            "/api/companion/link",
+            {
+                "action": "configure_tunnel",
+                "relay": "relay.example.net:51820",
+                "lan_cidrs": "192.168.1.0/24",
+                "relay_url": "relay.example.net",
+            },
+        )
+        self.assertEqual(status, 200, data)
+        tunnel = data["link"]["tunnel"]
+        self.assertTrue(tunnel["configured"])
+        self.assertTrue(tunnel["cgnat_safe"])
+        self.assertTrue(tunnel["outbound_only"])
+        self.assertFalse(tunnel["port_forwarding_required"])
+        self.assertEqual(
+            tunnel["phone_allowed_ips"], ["10.77.0.0/24", "192.168.1.0/24"]
+        )
+        self.assertTrue(data["phone_qr_svg"].startswith("<svg"))
+        self.assertTrue(data["packet_audit"]["ok"])
+        self.assertNotIn("push_key", json.dumps(data["link"]))
+        conf = (self.root / ".offgrid" / "companion-link" / "hub.conf").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn("ListenPort", conf)
+        self.assertIn("PersistentKeepalive = 25", conf)
+        self.assertNotIn("0.0.0.0/0", conf)
+        keys = json.loads(
+            (self.root / ".offgrid" / "companion-link" / "keys.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        snapshot_text = json.dumps(data["link"])
+        for private_name in ("hub_private", "phone_private", "relay_private"):
+            self.assertNotIn(keys["tunnel"][private_name], snapshot_text)
+        self.assertNotIn(keys["tunnel"]["hub_private"], json.dumps(data))
+        self.assertNotIn(keys["tunnel"]["relay_private"], json.dumps(data))
+        self.assertEqual(data["phone_config"], (self.root / ".offgrid" / "companion-link" / "phone.conf").read_text(encoding="utf-8"))
+
+        status, data = self.app.handle_post(
+            "/api/companion/link",
+            {"action": "configure_tunnel", "relay": "192.168.1.9:51820"},
+        )
+        self.assertEqual(status, 400)
+        status, data = self.app.handle_post(
+            "/api/companion/link",
+            {
+                "action": "configure_tunnel",
+                "relay": "relay.example.net:51820",
+                "lan_cidrs": "0.0.0.0/0",
+            },
+        )
+        self.assertEqual(status, 400)
+
+        status, data = self.app.handle_post(
+            "/api/companion/link", {"action": "wan_mode", "mode": "metered"}
+        )
+        self.assertEqual(status, 200)
+        self.assertIn("Mini", data["link"]["wan"]["label"])
+        self.assertFalse(data["link"]["wan"]["video_relayed"])
+        status, data = self.app.handle_post(
+            "/api/companion/link", {"action": "wan_mode", "mode": "free"}
+        )
+        self.assertEqual(status, 400)
+
+        status, data = self.app.handle_post(
+            "/api/companion/link", {"action": "link_pairing"}
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(data["qr_text"].startswith("offgrid-link:"))
+        self.assertTrue(data["qr_svg"].startswith("<svg"))
+        self.assertNotIn("push_key", data)
+
+        status, data = self.app.handle_post(
+            "/api/companion/link",
+            {"action": "link_probe", "lan_up": True, "relay_up": False},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(data["link"]["path"], "lan")
+        self.assertFalse(data["link"]["wan_available"])
+        self.assertTrue(data["link"]["local_only"])
+        self.assertIn("WAN is down", data["message"])
+        self.assertTrue(data["packet_audit"]["ok"])
+
+        status, data = self.app.handle_post(
+            "/api/companion/link",
+            {"action": "link_probe", "lan_up": False, "relay_up": True},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(data["link"]["path"], "relay")
+
+        status, data = self.app.handle_post(
+            "/api/companion/link", {"action": "relay_push"}
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(data["status"], "not_paired")
+        self.assertIn("packet_audit", data)
+
+        status, data = self.app.handle_post(
+            "/api/companion/link", {"action": "explode"}
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("unknown companion link action", data["error"])
+        status, data = self.app.handle_post(
+            "/api/companion/link",
+            {"action": "wan_mode", "mode": "metered", "extra": 1},
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("unknown companion link field", data["error"])
+        status, data = self.app.handle_post("/api/companion/link", {})
+        self.assertEqual(status, 400)
+        self.assertIn("action is required", data["error"])
+
     def test_companion_pair_route_returns_qr_payload(self) -> None:
         status, data = self.app.handle_post("/api/companion/pair", {})
         self.assertEqual(status, 200)
@@ -180,6 +307,22 @@ class ControlCompanionTests(unittest.TestCase):
             'id="companion-pair-expiry"',
             'id="companion-pair-test"',
             'id="companion-error"',
+            'id="companion-link-panel"',
+            'id="companion-link-relay"',
+            'id="companion-link-lan"',
+            'id="companion-link-relay-url"',
+            'id="companion-link-wan-mode"',
+            'id="companion-link-setup"',
+            'id="companion-link-pair"',
+            'id="companion-link-push"',
+            'id="companion-link-refresh"',
+            'id="companion-link-config-qr"',
+            'id="companion-link-pair-qr"',
+            'id="companion-link-status"',
+            'id="companion-link-tunnel"',
+            'id="companion-link-audit"',
+            'id="companion-link-note"',
+            'id="companion-link-error"',
             'id="guided-setup-card"',
             'id="guided-progress"',
             'id="guided-title"',
@@ -204,6 +347,13 @@ class ControlCompanionTests(unittest.TestCase):
         for marker in (
             "/api/guided-setup",
             "/api/companion/pair",
+            "/api/companion/link",
+            "configure_tunnel",
+            "wan_mode",
+            "link_pairing",
+            "relay_push",
+            "renderCompanionLink",
+            "bindCompanionLink",
             "DOMParser",
             "companion-pair-url",
             "guided-token",
@@ -504,6 +654,20 @@ class CompanionDocsTests(unittest.TestCase):
             "com.atakmap.app.civ",
             "tak.gov",
             "Manual checks on real phones",
+            "Encrypted phone link",
+            "WireGuard-class",
+            "Starlink CGNAT",
+            "outbound only",
+            "no port forwarding",
+            "never kiosk-locked",
+            "Starlink Residential",
+            "Starlink Mini",
+            "metered",
+            "tiny sealed packets",
+            "Video stays on demand",
+            "local traffic never leaves the LAN",
+            "packet-size audit",
+            "tests/test_companion_link.py",
         ):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, doc)
@@ -514,6 +678,8 @@ class CompanionDocsTests(unittest.TestCase):
         self.assertIn("[docs/PHONE_COMPANION.md](docs/PHONE_COMPANION.md)", readme)
         self.assertIn("Show me more", readme)
         self.assertIn("Guided setup, phone companion and auto-install checklist round", changelog)
+        self.assertIn("Companion app priority round", changelog)
+        self.assertIn("tests/test_companion_link.py", changelog)
         self.assertIn("docs/PHONE_COMPANION.md", changelog)
         self.assertIn('"docs/PHONE_COMPANION.md"', pyproject)
 

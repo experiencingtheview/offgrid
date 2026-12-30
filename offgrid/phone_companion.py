@@ -3,8 +3,10 @@
 Everything here runs on the hub computer and stays on the local network.  The
 companion has no account and no cloud service.  When the phone is away from the
 local network, unacknowledged warning and critical alerts can be queued to the
-convoy radio bridge (Meshtastic).  OffGrid does not claim that real radio
-hardware delivered a message; the bridge is local and delivery is not confirmed.
+convoy radio bridge (Meshtastic) and to the sealed encrypted phone link
+(companion_link).  OffGrid does not claim that real radio hardware delivered a
+message, and the sealed relay only confirms that the relay accepted a packet;
+the bridge is local and delivery is not confirmed.
 """
 
 from __future__ import annotations
@@ -224,12 +226,14 @@ class PhoneCompanion:
         clock: Optional[Callable[[], float]] = None,
         apps: Any = None,
         convoy: Any = None,
+        link: Any = None,
     ) -> None:
         self.root = Path(root).expanduser()
         self.config = config
         self.clock = clock
         self._apps = apps
         self._convoy_instance = convoy
+        self._link_instance = link
         self._lock = threading.RLock()
         self.path = self.root / STATE_DIRECTORY / STATE_FILENAME
 
@@ -271,6 +275,101 @@ class PhoneCompanion:
         if self._convoy_instance is None:
             self._convoy_instance = Convoy(self.root, clock=self.clock)
         return self._convoy_instance
+
+    def companion_link(self) -> Any:
+        """Return the sealed encrypted phone link backend (lazy)."""
+        if self._link_instance is None:
+            from .companion_link import CompanionLink
+
+            self._link_instance = CompanionLink(self.root, clock=self.clock)
+        return self._link_instance
+
+    def link_status(self) -> Dict[str, Any]:
+        """Public link state for the companion snapshot; never raises."""
+        try:
+            snapshot = self.companion_link().snapshot()
+            if isinstance(snapshot, dict):
+                return snapshot
+        except Exception as exc:  # noqa: BLE001 - keep the companion page usable
+            return {
+                "ok": False,
+                "paired": False,
+                "path": "unknown",
+                "message": _clean(f"Encrypted link state is not available: {exc}", 160),
+            }
+        return {"ok": False, "paired": False, "path": "unknown", "message": ""}
+
+    def update_link(self, lan_up: Any, relay_up: Any) -> Dict[str, Any]:
+        """Record the phone's path report and update reconnect state."""
+        try:
+            return self.companion_link().update_reachability(
+                lan_up=lan_up, relay_up=relay_up
+            )
+        except CompanionError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - explain a bad report plainly
+            raise CompanionError(_clean(str(exc), 240)) from None
+
+    def push_relay(self) -> Dict[str, Any]:
+        """Push sealed packets from the local outbox to the alert relay."""
+        try:
+            result = self.companion_link().push_outbox()
+        except Exception as exc:  # noqa: BLE001 - explain a relay problem plainly
+            raise CompanionError(_clean(str(exc), 240)) from None
+        out = dict(result) if isinstance(result, Mapping) else {}
+        out["link"] = self.link_status()
+        return out
+
+    def queue_link_alerts(self, *, now: Optional[float] = None) -> Dict[str, Any]:
+        """Queue unacknowledged warning and critical alerts when leaving."""
+        state = self._load()
+        if state["mode"] != "leaving":
+            return {
+                "ok": True,
+                "queued": 0,
+                "status": "home",
+                "message": "Home mode is on. Alerts stay on the local network.",
+            }
+        try:
+            snapshot = self.companion_link().snapshot(now=now)
+        except Exception:  # noqa: BLE001 - no link state is not an error
+            snapshot = {}
+        if not snapshot.get("paired"):
+            return {
+                "ok": True,
+                "queued": 0,
+                "status": "not_paired",
+                "message": "Encrypted phone link is not paired yet. Nothing was queued.",
+            }
+        queued = 0
+        for alert in state["alerts"]:
+            if alert.get("read") or alert.get("level") not in ("warning", "critical"):
+                continue
+            try:
+                result = self.companion_link().queue_alert(
+                    {
+                        "id": alert.get("id"),
+                        "level": alert.get("level"),
+                        "title": alert.get("title") or "Alert",
+                        "body": alert.get("body") or "",
+                        "created_at": alert.get("created_at") or "",
+                    },
+                    now=now,
+                )
+            except Exception:  # noqa: BLE001 - a link problem must not break alerts
+                continue
+            if isinstance(result, Mapping) and result.get("ok") and not result.get("duplicate"):
+                queued += 1
+        return {
+            "ok": True,
+            "queued": queued,
+            "status": "queued" if queued else "idle",
+            "message": (
+                f"Queued {queued} sealed alert(s) for your encrypted phone link."
+                if queued
+                else "Sealed alert queue is up to date."
+            ),
+        }
 
     # -- alerts ----------------------------------------------------------
     def add_alert(
@@ -314,6 +413,11 @@ class PhoneCompanion:
             state["alerts"].append(alert)
             state["alerts"] = state["alerts"][-MAX_ALERTS:]
             self._save(state)
+            if state["mode"] == "leaving" and alert["level"] in ("warning", "critical"):
+                try:
+                    self.queue_link_alerts()
+                except Exception:  # noqa: BLE001 - relay queue must not break alerts
+                    pass
             return dict(alert)
 
     def _alert_list(self, state: Mapping[str, Any]) -> List[Dict[str, Any]]:
@@ -352,17 +456,25 @@ class PhoneCompanion:
                 state["mode_history"] = state["mode_history"][-MAX_HISTORY:]
                 self._save(state)
             fallback = self.meshtastic_status()
+            link_paired = bool(self.link_status().get("paired"))
             if chosen == "leaving":
-                message = (
-                    "Leaving mode is on. "
-                    + (
-                        "Unacknowledged alerts will also go to your Meshtastic "
-                        "convoy bridge."
-                        if fallback["enabled"] and fallback["ready"]
-                        else "Meshtastic fallback is not ready, so alerts stay on "
-                        "the local network only."
+                if fallback["enabled"] and fallback["ready"]:
+                    message = (
+                        "Leaving mode is on. Unacknowledged alerts will also go to "
+                        "your Meshtastic convoy bridge."
                     )
-                )
+                    if link_paired:
+                        message += " They also queue for your encrypted phone link."
+                elif link_paired:
+                    message = (
+                        "Leaving mode is on. Unacknowledged alerts queue for your "
+                        "encrypted phone link. Meshtastic fallback is not ready."
+                    )
+                else:
+                    message = (
+                        "Leaving mode is on. Meshtastic fallback is not ready, so "
+                        "alerts stay on the local network only."
+                    )
             else:
                 message = "Home mode is on. Alerts stay on the local network."
             return {
@@ -702,6 +814,11 @@ class PhoneCompanion:
             if added:
                 state["alerts"] = state["alerts"][-MAX_ALERTS:]
                 self._save(state)
+                if state["mode"] == "leaving":
+                    try:
+                        self.queue_link_alerts()
+                    except Exception:  # noqa: BLE001 - relay queue must not break alerts
+                        pass
         return {"ok": True, "added": added, "source": "home"}
 
     def _build_report(
@@ -983,6 +1100,10 @@ class PhoneCompanion:
             except Exception:  # noqa: BLE001 - a bridge problem must not break the page
                 pass
             try:
+                self.queue_link_alerts(now=current)
+            except Exception:  # noqa: BLE001 - a relay queue must not break the page
+                pass
+            try:
                 state = self._load()
             except Exception:  # noqa: BLE001 - keep a readable snapshot
                 state = _empty_state()
@@ -1023,6 +1144,7 @@ class PhoneCompanion:
             "talks": [dict(item) for item in reversed(state["talks"][-10:])],
             "home": home,
             "fallback": self.meshtastic_status(),
+            "link": self.link_status(),
             "apps": apps,
             "privacy": PRIVACY_NOTE,
             "offline_note": (

@@ -30,6 +30,14 @@
     talks: document.getElementById("companion-talks"),
     fallbackStatus: document.getElementById("companion-fallback-status"),
     fallbackToggle: document.getElementById("companion-fallback-toggle"),
+    linkStatus: document.getElementById("companion-link-status"),
+    linkTunnel: document.getElementById("companion-link-tunnel"),
+    linkWan: document.getElementById("companion-link-wan"),
+    linkPolicy: document.getElementById("companion-link-policy"),
+    linkQueue: document.getElementById("companion-link-queue"),
+    linkHome: document.getElementById("companion-link-home"),
+    linkAway: document.getElementById("companion-link-away"),
+    linkPush: document.getElementById("companion-link-push"),
     apps: document.getElementById("companion-apps"),
     privacy: document.getElementById("companion-privacy"),
   };
@@ -246,6 +254,7 @@
     renderReport(snap.report || {});
     renderTalks(Array.isArray(snap.talks) ? snap.talks : []);
     renderFallback(snap.fallback || {});
+    renderLink(snap.link || {});
     renderApps(snap.apps || {});
   }
 
@@ -326,6 +335,54 @@
     }
     els.fallbackStatus.textContent = parts.join(" ") + " " + (fallback.note || "");
     els.fallbackToggle.textContent = fallback.enabled ? "Turn off" : "Turn on";
+  }
+
+  function renderLink(linkBox) {
+    const info = linkBox && typeof linkBox === "object" ? linkBox : {};
+    const device = info.device && typeof info.device === "object" ? info.device : {};
+    const parts = [];
+    parts.push(
+      info.paired
+        ? "Linked to " + (device.label || "this phone") + "."
+        : "No encrypted link pairing yet. Show the link QR code on the hub computer."
+    );
+    if (info.path_label) parts.push(String(info.path_label) + ".");
+    if (info.message) parts.push(String(info.message));
+    if (els.linkStatus) els.linkStatus.textContent = parts.join(" ");
+
+    const tunnel = info.tunnel && typeof info.tunnel === "object" ? info.tunnel : {};
+    if (els.linkTunnel) {
+      if (tunnel.configured) {
+        const routes = Array.isArray(tunnel.phone_allowed_ips) ? tunnel.phone_allowed_ips.join(", ") : "";
+        els.linkTunnel.textContent =
+          "Encrypted tunnel is set up. Relay endpoint " + String(tunnel.relay_endpoint || "") +
+          ". This phone routes only " + routes +
+          " through the tunnel. Outbound only, no port forwarding, safe behind Starlink CGNAT.";
+      } else {
+        els.linkTunnel.textContent =
+          "Encrypted tunnel is not set up yet. Set it up on the hub computer, then import the phone config in the WireGuard app.";
+      }
+    }
+
+    const wan = info.wan && typeof info.wan === "object" ? info.wan : {};
+    if (els.linkWan) {
+      els.linkWan.textContent = wan.label
+        ? "Internet plan: " + String(wan.label) + ". Alerts are tiny sealed packets, video stays on demand, and local traffic never leaves the LAN."
+        : "";
+    }
+
+    const phone = info.personal_phone && typeof info.personal_phone === "object" ? info.personal_phone : {};
+    if (els.linkPolicy) {
+      els.linkPolicy.textContent =
+        phone.policy || "Your personal phone stays yours. OffGrid never locks the screen or takes over the display.";
+    }
+
+    const relay = info.relay && typeof info.relay === "object" ? info.relay : {};
+    if (els.linkQueue) {
+      els.linkQueue.textContent = relay.configured
+        ? "Relay: " + String(relay.endpoint || "") + ". Sealed packets waiting: " + String(relay.queued || 0) + "."
+        : "No alert relay is set yet. Alerts wait in the local queue.";
+    }
   }
 
   function renderApps(appsBox) {
@@ -652,6 +709,21 @@
         state.snapshot && state.snapshot.fallback ? state.snapshot.fallback : {};
       companionAction({ action: "fallback", enabled: !fallback.enabled });
     });
+    if (els.linkHome) {
+      els.linkHome.addEventListener("click", () => {
+        companionAction({ action: "link_probe", lan_up: true, relay_up: navigator.onLine !== false });
+      });
+    }
+    if (els.linkAway) {
+      els.linkAway.addEventListener("click", () => {
+        companionAction({ action: "link_probe", lan_up: false, relay_up: navigator.onLine !== false });
+      });
+    }
+    if (els.linkPush) {
+      els.linkPush.addEventListener("click", () => {
+        companionAction({ action: "relay_push" });
+      });
+    }
     window.addEventListener("online", () => refresh());
     window.addEventListener("offline", () => {
       show(els.offline, true);

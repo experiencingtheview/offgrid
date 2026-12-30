@@ -523,7 +523,12 @@ words, with **Show me more**, **I've got this** and **Skip ahead** controls.
 Both the companion and the Android phone-hub setup page include the
 Meshtastic, MeshCore and ATAK auto-install checklist: one-tap official store
 links, open verification, first-open steps, skips, and honest offline
-deferral. See [docs/PHONE_COMPANION.md](docs/PHONE_COMPANION.md).
+deferral. The same Hub card has a **Secure remote link** panel for a
+WireGuard-class encrypted tunnel and sealed alert relay that works behind
+Starlink CGNAT with outbound connections only and no port forwarding, a
+packet-size audit, Starlink Residential or Mini metered WAN plans, and a
+personal phone that is never kiosk-locked or taken over. See
+[docs/PHONE_COMPANION.md](docs/PHONE_COMPANION.md).
 
 For a phone on the same Wi-Fi, open **Phone** in Studio and show the one-time
 QR code. The separate local page has no cloud account, exposes only home status

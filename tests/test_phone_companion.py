@@ -122,6 +122,15 @@ class CompanionAssetTests(unittest.TestCase):
             'id="companion-report-text"',
             'id="companion-talk-form"',
             'id="companion-fallback-toggle"',
+            'id="companion-link-status"',
+            'id="companion-link-tunnel"',
+            'id="companion-link-wan"',
+            'id="companion-link-policy"',
+            'id="companion-link-queue"',
+            'id="companion-link-home"',
+            'id="companion-link-away"',
+            'id="companion-link-push"',
+            "Encrypted phone link",
             'id="companion-apps"',
             'href="./companion-manifest.webmanifest"',
             'src="./companion.js"',
@@ -169,6 +178,9 @@ class CompanionAssetTests(unittest.TestCase):
         self.assertIn("user_confirmed", self.js)
         self.assertIn("No internet now - queue it", self.js)
         self.assertIn("online: false", self.js)
+        self.assertIn("renderLink", self.js)
+        self.assertIn("link_probe", self.js)
+        self.assertIn("relay_push", self.js)
         self.assertNotIn("speechSynthesis", self.js)
         self.assertNotIn("SpeechRecognition", self.js)
         for url in re.findall(r'href="([^"]+)"', self.html):
@@ -433,6 +445,70 @@ class CompanionGatewayTests(unittest.TestCase):
         status, body = self._post("/phone/api/companion", cookie, {"action": "explode"})
         self.assertEqual(status, 400)
         self.assertIn("Unknown companion action", error_message(body))
+
+    def test_companion_link_actions_and_personal_phone_refusal(self) -> None:
+        _pairing, cookie = self._companion_session()
+        snap = self._get_companion(cookie)
+        link = snap["link"]
+        self.assertFalse(link["paired"])
+        self.assertFalse(link["personal_phone"]["kiosk_locked"])
+        self.assertIn("never locks", link["personal_phone"]["policy"])
+        self.assertTrue(link["tunnel"]["outbound_only"])
+        self.assertTrue(link["tunnel"]["cgnat_safe"])
+        self.assertTrue(link["wan"]["local_traffic_never_leaves_lan"])
+        self.assertFalse(link["wan"]["video_relayed"])
+
+        status, body = self._post(
+            "/phone/api/companion",
+            cookie,
+            {"action": "link_probe", "lan_up": True, "relay_up": False},
+        )
+        self.assertEqual(status, 200, body[:200])
+        probed = json.loads(body)
+        self.assertEqual(probed["link"]["path"], "lan")
+        self.assertFalse(probed["link"]["wan_available"])
+        self.assertTrue(probed["link"]["local_only"])
+        self.assertIn("WAN is down", probed["message"])
+
+        status, body = self._post(
+            "/phone/api/companion",
+            cookie,
+            {"action": "link_probe", "lan_up": False, "relay_up": True},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["link"]["path"], "relay")
+
+        status, body = self._post(
+            "/phone/api/companion", cookie, {"action": "relay_push"}
+        )
+        self.assertEqual(status, 200)
+        pushed = json.loads(body)
+        self.assertEqual(pushed["status"], "not_paired")
+        self.assertFalse(pushed["link"]["paired"])
+
+        status, body = self._post(
+            "/phone/api/companion",
+            cookie,
+            {"action": "link_probe", "lan_up": "yes", "relay_up": True},
+        )
+        self.assertEqual(status, 400)
+        status, body = self._post(
+            "/phone/api/companion", cookie, {"action": "link_probe", "lan_up": True}
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("lan_up and relay_up", error_message(body))
+
+        for action in ("kiosk", "wall_lock", "fullscreen", "lock_screen", "pin_lock"):
+            with self.subTest(action=action):
+                status, body = self._post(
+                    "/phone/api/companion", cookie, {"action": action}
+                )
+                self.assertEqual(status, 403)
+                self.assertIn("never locks", error_message(body))
+
+        summary = self.gateway.summary()
+        self.assertIn("link", summary["companion"])
+        self.assertFalse(summary["companion"]["link"]["paired"])
 
     def test_companion_apps_checklist_over_http(self) -> None:
         _pairing, cookie = self._companion_session()

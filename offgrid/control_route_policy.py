@@ -119,6 +119,7 @@ ALLOWED_POST_PATHS = frozenset(
         "/api/hub/fleet-wake",
         "/api/guided-setup",
         "/api/companion/pair",
+        "/api/companion/link",
     }
 )
 ALLOWED_GET_PATHS = frozenset(
@@ -152,6 +153,7 @@ ALLOWED_GET_PATHS = frozenset(
         "/api/coding/git",
         "/api/hub",
         "/api/guided-setup",
+        "/api/companion/link",
         "/api/field-mode",
         "/api/field-mode/presets",
         "/api/system/readiness",

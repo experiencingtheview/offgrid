@@ -212,7 +212,165 @@ const pairPhoneCompanion = async () => {
   }
 };
 
+const companionLinkState = {
+  snapshot: null,
+  audit: null,
+  busy: false
+};
+
+const showCompanionQr = (boxId, svg) => {
+  const box = byId(boxId);
+  if (!box) return;
+  clearNode(box);
+  try {
+    const doc = new DOMParser().parseFromString(String(svg || ""), "image/svg+xml");
+    const root = doc && doc.documentElement;
+    if (root && String(root.nodeName || "").toLowerCase() === "svg") {
+      box.appendChild(document.importNode(root, true));
+    }
+  } catch (error) {
+    clearNode(box);
+  }
+};
+
+const renderCompanionLink = (data) => {
+  const payload = data && typeof data === "object" ? data : {};
+  const link = payload.link && typeof payload.link === "object" ? payload.link : payload;
+  const audit = payload.packet_audit && typeof payload.packet_audit === "object" ? payload.packet_audit : companionLinkState.audit;
+  companionLinkState.snapshot = link;
+  companionLinkState.audit = audit;
+
+  const tunnel = link.tunnel && typeof link.tunnel === "object" ? link.tunnel : {};
+  const relay = link.relay && typeof link.relay === "object" ? link.relay : {};
+  const wan = link.wan && typeof link.wan === "object" ? link.wan : {};
+  const device = link.device && typeof link.device === "object" ? link.device : {};
+  const parts = [];
+  parts.push(link.paired ? "Paired with " + String(device.label || "personal phone") + " (sealed packets only)." : "No encrypted link paired yet.");
+  parts.push("Path: " + String(link.path_label || "Not checked") + ".");
+  if (link.message) parts.push(String(link.message));
+  setText("companion-link-status", parts.join(" "));
+
+  if (tunnel.configured) {
+    const routes = Array.isArray(tunnel.phone_allowed_ips) ? tunnel.phone_allowed_ips.join(", ") : "";
+    setText(
+      "companion-link-tunnel",
+      "Tunnel ready: relay " + String(tunnel.relay_endpoint || "") + ", phone routes only " + routes +
+        ". Outbound only, no port forwarding, Starlink CGNAT safe. Hub config has no listen port and keepalive " +
+        String(tunnel.persistent_keepalive || 25) + " seconds."
+    );
+  } else {
+    setText("companion-link-tunnel", "No tunnel yet. Enter a public relay endpoint and set up the secure tunnel.");
+  }
+
+  if (audit && Array.isArray(audit.rows)) {
+    const rows = audit.rows.map((row) => {
+      const item = row && typeof row === "object" ? row : {};
+      return String(item.kind || "packet") + " " + String(item.bytes || 0) +
+        (item.relayed ? "/" + String(item.limit || 0) + " B" : " B (not relayed)");
+    });
+    setText(
+      "companion-link-audit",
+      "Packet-size audit: " + (audit.ok ? "pass" : "check") + " - " + rows.join("; ") + "."
+    );
+  } else {
+    setText("companion-link-audit", "");
+  }
+
+  setText(
+    "companion-link-note",
+    payload.message || link.note || (relay.configured ? "Alert relay: " + String(relay.endpoint || "") + ", sealed packets waiting: " + String(relay.queued || 0) + "." : "No alert relay URL is set yet.")
+  );
+
+  const modeSelect = byId("companion-link-wan-mode");
+  if (modeSelect && wan.mode && (wan.mode === "unlimited" || wan.mode === "metered")) {
+    modeSelect.value = wan.mode;
+  }
+};
+
+const loadCompanionLink = async () => {
+  setError("companion-link-error", "");
+  try {
+    const data = await request("/api/companion/link");
+    renderCompanionLink(data);
+  } catch (error) {
+    setError("companion-link-error", friendlyApiError(error, "The secure link state could not load."));
+  }
+};
+
+const runCompanionLinkAction = async (payload, button, busyLabel, idleLabel) => {
+  if (companionLinkState.busy) return;
+  companionLinkState.busy = true;
+  setError("companion-link-error", "");
+  if (button) setBusy(button, true, busyLabel, idleLabel);
+  try {
+    const data = await request("/api/companion/link", { method: "POST", body: payload });
+    if (payload.action === "configure_tunnel" && data && data.phone_qr_svg) {
+      showCompanionQr("companion-link-config-qr", data.phone_qr_svg);
+      const box = byId("companion-link-config-result");
+      if (box) box.hidden = false;
+    }
+    if (payload.action === "link_pairing" && data && data.qr_svg) {
+      showCompanionQr("companion-link-pair-qr", data.qr_svg);
+      const box = byId("companion-link-pair-result");
+      if (box) box.hidden = false;
+    }
+    renderCompanionLink(data);
+  } catch (error) {
+    setError("companion-link-error", friendlyApiError(error, "The secure link action failed."));
+  } finally {
+    companionLinkState.busy = false;
+    if (button) setBusy(button, false, busyLabel, idleLabel);
+  }
+};
+
+const bindCompanionLink = () => {
+  const setup = byId("companion-link-setup");
+  if (setup) {
+    setup.addEventListener("click", () => {
+      const relayInput = byId("companion-link-relay");
+      const lanInput = byId("companion-link-lan");
+      const urlInput = byId("companion-link-relay-url");
+      runCompanionLinkAction(
+        {
+          action: "configure_tunnel",
+          relay: relayInput ? relayInput.value : "",
+          lan_cidrs: lanInput ? lanInput.value : "",
+          relay_url: urlInput ? urlInput.value : ""
+        },
+        setup,
+        "Saving...",
+        "Set up secure tunnel"
+      );
+    });
+  }
+  const pair = byId("companion-link-pair");
+  if (pair) {
+    pair.addEventListener("click", () => {
+      const urlInput = byId("companion-link-relay-url");
+      const payload = { action: "link_pairing" };
+      if (urlInput && urlInput.value) payload.relay_url = urlInput.value;
+      runCompanionLinkAction(payload, pair, "Making code...", "Show link QR code");
+    });
+  }
+  const push = byId("companion-link-push");
+  if (push) {
+    push.addEventListener("click", () => {
+      runCompanionLinkAction({ action: "relay_push" }, push, "Sending...", "Send queued packets");
+    });
+  }
+  const refresh = byId("companion-link-refresh");
+  if (refresh) refresh.addEventListener("click", () => loadCompanionLink());
+  const modeSelect = byId("companion-link-wan-mode");
+  if (modeSelect) {
+    modeSelect.addEventListener("change", () => {
+      runCompanionLinkAction({ action: "wan_mode", mode: modeSelect.value }, null, "", "");
+    });
+  }
+  loadCompanionLink();
+};
+
 const bindCompanion = () => {
   const button = byId("companion-pair-button");
   if (button) button.addEventListener("click", () => pairPhoneCompanion());
+  bindCompanionLink();
 };

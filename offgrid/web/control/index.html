@@ -702,6 +702,40 @@
             <p id="companion-status-line" class="muted small" role="status" aria-live="polite"></p>
             <p id="companion-note" class="muted small"></p>
             <p id="companion-error" class="error" role="alert" hidden></p>
+            <div id="companion-link-panel">
+              <h3>Secure remote link</h3>
+              <p class="muted small">WireGuard-class encrypted tunnel and sealed alert relay. Outbound only, so it works behind Starlink CGNAT with no port forwarding. Your personal phone is never locked or taken over. Local traffic never leaves the LAN.</p>
+              <label class="muted small" for="companion-link-relay">Relay endpoint (UDP host:port)</label>
+              <input id="companion-link-relay" type="text" placeholder="relay.example.net:51820" autocomplete="off">
+              <label class="muted small" for="companion-link-lan">Home LAN subnet</label>
+              <input id="companion-link-lan" type="text" value="192.168.1.0/24" autocomplete="off">
+              <label class="muted small" for="companion-link-relay-url">Alert relay URL (optional, HTTPS)</label>
+              <input id="companion-link-relay-url" type="text" placeholder="relay.example.net" autocomplete="off">
+              <label class="muted small" for="companion-link-wan-mode">Starlink WAN plan</label>
+              <select id="companion-link-wan-mode">
+                <option value="unlimited">Starlink Residential (unlimited)</option>
+                <option value="metered">Starlink Mini (metered)</option>
+              </select>
+              <div class="button-row">
+                <button id="companion-link-setup" type="button" class="button small primary">Set up secure tunnel</button>
+                <button id="companion-link-pair" type="button" class="button small secondary">Show link QR code</button>
+                <button id="companion-link-push" type="button" class="button small secondary">Send queued packets</button>
+                <button id="companion-link-refresh" type="button" class="button small secondary">Refresh link</button>
+              </div>
+              <div id="companion-link-config-result" class="pair-result" hidden>
+                <div id="companion-link-config-qr" class="pair-qr"></div>
+                <p class="muted small">Scan this code in the phone WireGuard app. It contains the phone private key, so show it only on this computer.</p>
+              </div>
+              <div id="companion-link-pair-result" class="pair-result" hidden>
+                <div id="companion-link-pair-qr" class="pair-qr"></div>
+                <p class="muted small">Scan this code to pair the sealed alert link. It is single use and expires.</p>
+              </div>
+              <p id="companion-link-status" class="muted small" role="status" aria-live="polite"></p>
+              <p id="companion-link-tunnel" class="muted small"></p>
+              <p id="companion-link-audit" class="muted small"></p>
+              <p id="companion-link-note" class="muted small"></p>
+              <p id="companion-link-error" class="error" role="alert" hidden></p>
+            </div>
           </div>
         </section>
 
