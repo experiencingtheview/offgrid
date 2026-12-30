@@ -917,11 +917,13 @@ class GuardTests(HubFeatureTestBase):
             {"messages": [{"role": "user", "content": "third rejected question"}]},
         )
         self.assertEqual(status, 429, body)
-        self.assertEqual(headers.get("retry-after"), "5")
+        self.assertGreaterEqual(int(headers.get("retry-after", "0")), 1)
         self.assertIn("queue is full", json.loads(body)["error"]["message"])
+        self.assertEqual(json.loads(body)["backpressure"]["level"], "full")
         guard_payload = json.loads(
             request(server.port, "/v1/offgrid/guard")[2]
         )
+        self.assertEqual(guard_payload["backpressure"]["level"], "full")
         self.assertIn("queue full", guard_payload["last_event"])
         self.assertTrue(guard_payload["events"]["last_unavailable"])
 

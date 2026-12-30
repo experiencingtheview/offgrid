@@ -2014,22 +2014,46 @@ result, so a badge that stopped updating does not keep looking green.
 - **Auto picker:** `offgrid models pick` (and the `hardware` report) reads real
   RAM, free disk, chip type and video memory and names the highest model that
   runs properly with honest sizing: file size plus working RAM plus headroom for
-  the system and cooling. Virtual RAM (zram/swap) never counts. The browser
-  setup uses the same pick and preselects 0.5B, Qwen3.5-2B (6 GB phones) or 3B.
-  Full details: [docs/MODEL_KITS.md](docs/MODEL_KITS.md).
+  the system and cooling. Virtual RAM (zram/swap) never counts. Pass
+  `--tokens-per-sec` and `--temperature-c` to apply measured speed and heat
+  guardrails: 0.5B steps down below 0.4 tokens/sec or above 45 C, the 1.5B phone
+  fallback needs 0.7 tokens/sec and 42 C or less (4 GB real RAM; manual install,
+  no pinned download), 2B needs 1.0 tokens/sec and 40 C or less, and 3B is
+  blocked on phones. The browser setup uses the same pick and preselects 0.5B,
+  Qwen3.5-2B (6 GB phones), 1.5B (4-5 GB phones) or 3B. Full details:
+  [docs/MODEL_KITS.md](docs/MODEL_KITS.md).
 - **Tier stacking:** `offgrid tiers show` and `offgrid tiers route "your question"`
-  keep the phone as the always-on ears and mouth and hand hard or long questions
-  to the next online LAN layer (`offgrid fleet`). Adding hardware adds a layer,
-  never replaces a smaller tier. No cloud, no account, no telemetry.
+  keep the phone as the always-on ears and mouth (alerts and voice stay on the
+  phone) and hand hard or long questions to the next online LAN layer
+  (`offgrid fleet`), naming scrap cluster, Pi, mini-PC and server kinds. Use
+  `--to KIND` to choose a kind, or `--hand-down-from NAME --reason TEXT` to move
+  a failed, busy, overloaded, hot or low-battery layer down to the next online
+  layer and finally back to the phone. Adding hardware adds a layer, never
+  replaces a smaller tier. No cloud, no account, no telemetry.
+- **Context, burst and throttle:** Studio chat keeps the newest turns, summarizes
+  older turns locally (with a deterministic summary and an injectable summarizer
+  that falls back on error), retrieves matching older lines, and recalls matching
+  local memory notes when `.offgrid/memory.db` exists. `/v1/offgrid/guard` shows
+  backpressure (idle, busy, cooling, full) and a plain thermal/battery throttle
+  status; a full queue returns HTTP 429 with a dynamic `Retry-After`; low battery
+  or heat caps replies at 96 tokens or pauses heavy chat with a plain HTTP 503
+  message that says alerts and voice stay on; a queued chat is checked again
+  when it gets the active slot. Throttling is automatic on
+  Termux/Android (`OFFGRID_THROTTLE=0|1` overrides). Limits are listed in
+  [docs/MODEL_KITS.md](docs/MODEL_KITS.md).
 - **Safe upgrades:** `offgrid upgrade offer`, `stage KEY`, `selftest ...`,
   `promote`, `rollback`, `revert`. A new model is offered, never forced; it
   is staged alongside the old one and the old file is kept; it becomes the
   default only after the self-test (load, tokens/sec, RAM, temperature,
-  OffGrid tasks) passes on this hardware; the old model is one-tap rollback;
-  crash, thermal or repeated error reverts automatically. State:
-  `.offgrid/model-upgrades.json`. Limits are listed in
+  OffGrid tasks; a staged 1.5B uses its 0.7 tokens/sec / 42 C guardrail)
+  passes on this hardware; the old model is one-tap rollback;
+  crash, thermal or repeated error reverts automatically. `run_self_test`
+  accepts a probe callable or measurement mapping; a probe crash or bad return
+  keeps the old model active, blocks the candidate and reports the fallback in
+  plain words. State: `.offgrid/model-upgrades.json`. Limits are listed in
   [docs/MODEL_KITS.md](docs/MODEL_KITS.md): the download itself comes from
-  setup, and the chat runtime does not read the state file yet.
+  setup (or by hand for 1.5B), and the chat runtime does not read the state file
+  yet.
 
 ## Limits, honestly
 

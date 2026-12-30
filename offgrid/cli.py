@@ -465,6 +465,18 @@ def build_parser() -> argparse.ArgumentParser:
         default="",
         help="model identifier on that endpoint (default: first the server reports)",
     )
+    models.add_argument(
+        "--tokens-per-sec",
+        type=float,
+        default=None,
+        help="models pick: measured generation speed for the speed guardrail",
+    )
+    models.add_argument(
+        "--temperature-c",
+        type=float,
+        default=None,
+        help="models pick: measured device temperature for the heat guardrail",
+    )
     models.add_argument("--json", action="store_true", help="machine-readable output")
     add_common(models)
 
@@ -1277,6 +1289,18 @@ def build_parser() -> argparse.ArgumentParser:
 
     hardware = subparsers.add_parser("hardware", help="what this machine can do, and what it will run")
     hardware.add_argument("--refresh", action="store_true", help="re-measure instead of using the cached result")
+    hardware.add_argument(
+        "--tokens-per-sec",
+        type=float,
+        default=None,
+        help="measured generation speed for the auto-pick speed guardrail",
+    )
+    hardware.add_argument(
+        "--temperature-c",
+        type=float,
+        default=None,
+        help="measured device temperature for the auto-pick heat guardrail",
+    )
     hardware.add_argument("--json", action="store_true", help="machine-readable report")
     add_common(hardware)
 
@@ -1295,6 +1319,21 @@ def build_parser() -> argparse.ArgumentParser:
         "text",
         nargs="*",
         help="question to route (for 'tiers route')",
+    )
+    tiers.add_argument(
+        "--to",
+        default="",
+        help="route to this layer kind: scrap_cluster, pi, mini_pc or server",
+    )
+    tiers.add_argument(
+        "--hand-down-from",
+        default="",
+        help="layer that failed or was too busy; hand the question down from it",
+    )
+    tiers.add_argument(
+        "--reason",
+        default="",
+        help="plain reason the layer could not take the question",
     )
     tiers.add_argument("--json", action="store_true", help="machine-readable output")
     add_common(tiers)
@@ -4229,10 +4268,18 @@ def cmd_models(args: argparse.Namespace) -> int:
     as_json = bool(getattr(args, "json", False))
     if action == "pick":
         from .hardware import probe
-        from .model_picker import pick_for_capability, plain_lines
+        from .model_picker import PickerError, pick_for_capability, plain_lines
 
         capability = probe(config.workspace)
-        picked = pick_for_capability(capability)
+        try:
+            picked = pick_for_capability(
+                capability,
+                tokens_per_sec=getattr(args, "tokens_per_sec", None),
+                temperature_c=getattr(args, "temperature_c", None),
+            )
+        except PickerError as exc:
+            ui.error(str(exc))
+            return 2
         if as_json:
             print(json.dumps(picked, indent=2))
             return 0
@@ -5318,9 +5365,17 @@ def cmd_hardware(args: argparse.Namespace) -> int:
     profile = resolve_effort(config)
     effort = adjust_effort(profile, capacity) if config.scale else profile
     suggestion = recommend(capability)
-    from .model_picker import pick_for_capability, plain_lines as picker_lines
+    from .model_picker import PickerError, pick_for_capability, plain_lines as picker_lines
 
-    picked = pick_for_capability(capability)
+    try:
+        picked = pick_for_capability(
+            capability,
+            tokens_per_sec=getattr(args, "tokens_per_sec", None),
+            temperature_c=getattr(args, "temperature_c", None),
+        )
+    except PickerError as exc:
+        ui.error(str(exc))
+        return 2
 
     if getattr(args, "json", False):
         print(
@@ -5357,7 +5412,7 @@ def cmd_tiers(args: argparse.Namespace) -> int:
     config, ui, workspace = prepare(args)
     from .fleet import Fleet
     from .hardware import probe
-    from .tiers import build_stack, route, route_lines
+    from .tiers import TierError, build_stack, hand_down, route, route_lines
 
     action = str(getattr(args, "action", "show") or "show").strip().lower()
     as_json = bool(getattr(args, "json", False))
@@ -5369,7 +5424,22 @@ def cmd_tiers(args: argparse.Namespace) -> int:
         if not question:
             ui.error('give a question to route: offgrid tiers route "plan a refactor"')
             return 2
-        decision = route(question, stack)
+        failed = str(getattr(args, "hand_down_from", "") or "").strip()
+        try:
+            if failed:
+                decision = hand_down(
+                    question,
+                    stack,
+                    failed=failed,
+                    reason=str(getattr(args, "reason", "") or ""),
+                )
+            else:
+                decision = route(
+                    question, stack, prefer=str(getattr(args, "to", "") or "")
+                )
+        except TierError as exc:
+            ui.error(str(exc))
+            return 2
         if as_json:
             print(json.dumps(decision, indent=2))
             return 0

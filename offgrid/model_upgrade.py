@@ -45,6 +45,15 @@ LIMITS: Dict[str, float] = {
     "max_temp_c": 40.0,             # device/battery temperature ceiling
 }
 
+# The staged model's own rung guardrails override the speed/heat limits, so a
+# 1.5B or 0.5B that passes the picker guardrail can also pass its self-test.
+MODEL_SELF_TEST_LIMITS: Dict[str, Dict[str, float]] = {
+    "0.5b": {"min_tokens_per_sec": 0.4, "max_temp_c": 45.0},
+    "1.5b": {"min_tokens_per_sec": 0.7, "max_temp_c": 42.0},
+    "2b": {"min_tokens_per_sec": 1.0, "max_temp_c": 40.0},
+    "3b": {"min_tokens_per_sec": 1.0, "max_temp_c": 40.0},
+}
+
 # Reversibility: any one of these kinds reverts at once; ordinary errors need
 # ``threshold`` in a row.
 IMMEDIATE_REVERT_KINDS = ("crash", "thermal", "unsafe", "load_failed")
@@ -285,6 +294,17 @@ def stage(
         f"kept {active or 'none'} as active; new model installed alongside",
     )
     save_state(workspace, state)
+    file_name = str(file_path or model["file"] or "").strip()
+    if file_name:
+        install_line = (
+            f"Download {file_name} into the models folder, then run the self-test "
+            "on this hardware. The default changes only if every check passes."
+        )
+    else:
+        install_line = (
+            "Install the model file into the models folder by hand, then run the "
+            "self-test on this hardware. The default changes only if every check passes."
+        )
     return {
         "staged": key,
         "label": model["label"],
@@ -297,8 +317,7 @@ def stage(
                 f"({active or 'none'}). The old model file is kept."
             ),
             "This step recorded the choice; no model file was downloaded and the current default has not changed.",
-            f"Download {model['file']} into the models folder, then run the self-test on this hardware. "
-            "The default changes only if every check passes.",
+            install_line,
         ],
     }
 
@@ -308,10 +327,14 @@ def evaluate_self_test(
     *,
     phone: bool = False,
     limits: Optional[Mapping[str, float]] = None,
+    model_key: str = "",
 ) -> Dict[str, Any]:
     """Score a self-test from measured numbers.  Every check must pass."""
 
     applied = dict(LIMITS)
+    rung = MODEL_SELF_TEST_LIMITS.get(str(model_key or "").strip().lower())
+    if rung:
+        applied.update(rung)
     if limits:
         for key, value in limits.items():
             if key in applied:
@@ -446,21 +469,111 @@ def record_self_test(
     if not isinstance(pending, dict) or not pending.get("model_key"):
         raise UpgradeError("no model is staged; stage one with 'offgrid upgrade stage KEY'")
     key = str(pending["model_key"])
-    result = evaluate_self_test(measurements, phone=phone, limits=limits)
+    result = evaluate_self_test(
+        measurements, phone=phone, limits=limits, model_key=key
+    )
     pending["self_test"] = result
     state["pending"] = pending
+    label = pending.get("label") or BY_KEY.get(key, {}).get("label") or key
+    old = state.get("active")
     if result["passed"]:
-        result["active"] = state.get("active")
+        result["active"] = old
         result["reverted"] = False
+        result["plain"] = [
+            f"{label} passed every self-test check on this hardware.",
+            (
+                f"The old model ({old}) is still the default until you promote "
+                "the new one: offgrid upgrade promote"
+                if old
+                else "Promote it with: offgrid upgrade promote"
+            ),
+        ]
         _record(state, "self-test-pass", key, "all checks passed; ready to promote")
     else:
         failed = ", ".join(result["failed"])
         state["blocked"][key] = f"self-test failed: {failed}"
-        result["active"] = state.get("active")
+        result["active"] = old
         result["reverted"] = True
         result["action"] = "kept the old model as the default"
+        result["plain"] = [
+            f"{label} failed the self-test: {failed}.",
+            (
+                f"The old model ({old}) stays the default; {key} is blocked from "
+                "being offered again."
+                if old
+                else f"{key} is blocked from being offered again."
+            ),
+            f"After a fix, clear it with: offgrid upgrade retry {key}",
+        ]
         _record(state, "self-test-fail", key, f"failed: {failed}; old model stays default")
     save_state(workspace, state)
+    return result
+
+
+def run_self_test(
+    workspace: str | Path,
+    probe: Any,
+    *,
+    phone: bool = False,
+    limits: Optional[Mapping[str, float]] = None,
+) -> Dict[str, Any]:
+    """Run an injected self-test probe for the staged model and record it.
+
+    ``probe`` is either a mapping of measurements or a callable
+    ``probe(model_key, active_model)`` that starts the staged model through a
+    real or simulated harness and returns measurements.  If the probe raises
+    or returns something other than a mapping, the run is recorded as a load
+    failure: the old model stays active, the candidate is blocked, and no
+    exception escapes.  ``record_self_test`` still scores every check.
+    """
+
+    state = load_state(workspace)
+    pending = state.get("pending")
+    if not isinstance(pending, dict) or not pending.get("model_key"):
+        raise UpgradeError("no model is staged; stage one with 'offgrid upgrade stage KEY'")
+    key = str(pending["model_key"])
+    active = state.get("active")
+    probe_error = ""
+    if callable(probe):
+        try:
+            measurements = probe(key, active)
+        except Exception as exc:  # noqa: BLE001 - a crash must fall back safely
+            probe_error = f"probe failed: {type(exc).__name__}: {exc}"[:240]
+            measurements = {}
+    else:
+        measurements = probe
+    if not isinstance(measurements, Mapping) or probe_error:
+        if not probe_error:
+            probe_error = "probe did not return a measurements mapping"
+        safe = dict(measurements) if isinstance(measurements, Mapping) else {}
+        safe.update(
+            {
+                "loaded": False,
+                "load_failed": True,
+                "tasks_passed": 0,
+                "tasks_total": 0,
+            }
+        )
+        measurements = safe
+    result = record_self_test(
+        workspace, measurements, phone=phone, limits=limits
+    )
+    if probe_error:
+        result["probe_error"] = probe_error
+    label = pending.get("label") or BY_KEY.get(key, {}).get("label") or key
+    result["fallback"] = {
+        "used": not bool(result.get("passed")),
+        "active": result.get("active"),
+        "candidate": key,
+        "blocked": key in (load_state(workspace).get("blocked") or {}),
+        "plain": (
+            f"Self-test failed, so the old model ({result.get('active') or 'none'}) "
+            f"stays active and {label} is blocked. Nothing was promoted."
+            if not result.get("passed")
+            else f"Self-test passed; the old model ({result.get('active') or 'none'}) "
+            "stays active until promote."
+        ),
+    }
     return result
 
 

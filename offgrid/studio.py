@@ -37,6 +37,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from .agents import ROSTER, load_custom_agents
 from .config import Config
+from .context_scale import plan_context, profile_for as context_profile_for
 from .guide import (
     MAX_GUIDE_BYTES,
     GuideError,
@@ -85,6 +86,7 @@ from .load_guard import (
 )
 from .phone import DEFAULT_PORT as PHONE_DEFAULT_PORT
 from .phone import PhoneError, PhoneGateway, qr_svg
+from .throttle import ThermalBatteryThrottle
 from .private import mode_of, write_private_text
 from .providers import ProviderError, open_provider
 from .session import SessionLog
@@ -1399,6 +1401,47 @@ class StudioChatRunner:
         self._providers: Dict[str, Any] = {}
         self._fleet: Any = None
         self._fleet_lock = threading.Lock()
+        self._memory_store: Any = None
+        self.context_profile = context_profile_for(
+            context_chars=getattr(config, "context_chars", -1)
+        )
+
+    def _memory_notes(self, query: str) -> List[str]:
+        """Recall saved local notes only when a memory database already exists."""
+
+        if not getattr(self.config, "memory", True):
+            return []
+        try:
+            db_path = (
+                Path(self.workspace.root)
+                / str(getattr(self.config, "memory_dir", ".offgrid"))
+                / "memory.db"
+            )
+            if not db_path.is_file():
+                return []
+            if self._memory_store is None:
+                from .memory import MemoryStore
+
+                self._memory_store = MemoryStore(db_path)
+            rows = self._memory_store.recall(query, limit=4)
+            return [str(row.text) for row in rows]
+        except Exception:  # noqa: BLE001 - memory recall must not stop chat
+            return []
+
+    def context_status(self) -> Dict[str, Any]:
+        return self.context_profile.as_dict()
+
+    def close(self) -> None:
+        """Close the optional local memory database opened for recall."""
+
+        with self._lock:
+            store = self._memory_store
+            self._memory_store = None
+        if store is not None:
+            try:
+                store.close()
+            except Exception:  # noqa: BLE001 - cleanup must not mask shutdown
+                pass
 
     def _fleet_registry(self) -> Any:
         with self._fleet_lock:
@@ -1455,9 +1498,18 @@ class StudioChatRunner:
         with self._lock:
             provider = self._provider(key, config)
             history = self._histories.setdefault(key, [])
+            context = plan_context(
+                history,
+                task,
+                profile=self.context_profile,
+                memory_notes=self._memory_notes(task),
+            )
             messages = [
                 Message("system", CHAT_ONLY_SYSTEM),
-                *history,
+                *[
+                    Message(str(item["role"]), str(item["content"]))
+                    for item in context["messages"]
+                ],
                 Message("user", task),
             ]
             completion = provider.chat(
@@ -1500,6 +1552,7 @@ class StudioChatRunner:
                 "completion_tokens": completion_tokens,
                 "total_tokens": prompt_tokens + completion_tokens,
             },
+            "context": context["stats"],
             "meta": {
                 "changed": [],
                 "verify": {"command": "", "ok": None},
@@ -1791,6 +1844,7 @@ class StudioServer:
         session_file: Optional[Path] = None,
         https: bool = False,
         tls_address: str = "",
+        throttle: Optional[Any] = None,
     ) -> None:
         self.host = str(host or "").strip()
         self.runner = runner
@@ -1862,6 +1916,9 @@ class StudioServer:
         )
         self.chat_queue_timeout = _env_float(
             "OFFGRID_CHAT_QUEUE_TIMEOUT", CHAT_QUEUE_TIMEOUT_SECONDS, 1.0, 3600.0
+        )
+        self.throttle = (
+            throttle if throttle is not None else ThermalBatteryThrottle()
         )
 
         self.uses_https = bool(https)
@@ -1935,6 +1992,8 @@ class StudioServer:
                 self.runner.phone_shutdown()
             except Exception:
                 pass
+        if isinstance(self.runner, StudioChatRunner):
+            self.runner.close()
 
     # -- helpers ---------------------------------------------------------
     @staticmethod
@@ -2357,14 +2416,101 @@ class StudioServer:
             self.guard_state_dir is not None
             and (self.guard_state_dir / "battery-pause").is_file()
         )
+        context_payload: Any = None
+        profile = getattr(self.runner, "context_profile", None)
+        if profile is not None and hasattr(profile, "as_dict"):
+            context_payload = profile.as_dict()
+        try:
+            throttle_payload: Any = self.throttle.status()
+        except Exception as exc:  # noqa: BLE001 - keep guard status available
+            throttle_payload = {
+                "enabled": False,
+                "level": "ok",
+                "plain": ["Throttle status is not available: " + type(exc).__name__],
+            }
         return {
             "load": self.load_guard.status(),
+            "backpressure": self.load_guard.backpressure(),
+            "throttle": throttle_payload,
+            "context": context_payload,
             "events": summary,
             "recent": recent,
             "last_event": last_line,
             "paused_marker": paused_marker,
             "tls": bool(self.uses_https),
         }
+
+    def _throttle_decision(self) -> Dict[str, Any]:
+        if self.throttle is None:
+            return {
+                "level": "ok",
+                "plain": [],
+                "max_tokens": None,
+                "retry_after_seconds": 0,
+            }
+        try:
+            return self.throttle.check()
+        except Exception as exc:  # noqa: BLE001 - a broken probe must not stop chat
+            self._record_guard_event(
+                "unavailable", "throttle check failed", type(exc).__name__
+            )
+            return {
+                "level": "ok",
+                "plain": [],
+                "max_tokens": None,
+                "retry_after_seconds": 0,
+                "error": type(exc).__name__,
+            }
+
+    @staticmethod
+    def _apply_throttle_cap(
+        decision: Dict[str, Any], requested: Optional[int]
+    ) -> Optional[int]:
+        if str(decision.get("level") or "ok") != "reduce":
+            return requested
+        cap = decision.get("max_tokens")
+        if isinstance(cap, int) and not isinstance(cap, bool) and cap > 0:
+            return cap if requested is None else min(requested, cap)
+        return requested
+
+    def _send_throttle_pause(
+        self, handler: BaseHTTPRequestHandler, decision: Dict[str, Any]
+    ) -> None:
+        plain = " ".join(
+            str(line).strip()
+            for line in (decision.get("plain") or [])
+            if str(line).strip()
+        )
+        if not plain:
+            plain = (
+                "Heavy model work is paused to save power or reduce heat. "
+                "Alerts and voice stay on."
+            )
+        retry_after = max(1, int(decision.get("retry_after_seconds") or 60))
+        reasons = decision.get("reasons") or ["paused"]
+        self._record_guard_event(
+            "unavailable", "thermal/battery throttle", str(reasons[0])[:120]
+        )
+        self._send_json(
+            handler,
+            503,
+            {
+                "error": {
+                    "message": plain,
+                    "type": "offgrid_throttled",
+                    "code": 503,
+                },
+                "throttle": {
+                    "level": "pause",
+                    "plain": plain,
+                    "retry_after_seconds": retry_after,
+                },
+            },
+            extra={
+                "Retry-After": str(retry_after),
+                "X-OffGrid-Throttle": "pause",
+            },
+        )
 
     @staticmethod
     def _history_messages_from(raw_messages: Any) -> List[Dict[str, Any]]:
@@ -3918,6 +4064,15 @@ class StudioServer:
             self._send_error(handler, 400, f"no model named '{selected_model}' is configured")
             return
         response_model = selected_model or MODEL_ID
+        base_requested_max_tokens = requested_max_tokens
+        throttle_decision = self._throttle_decision()
+        throttle_level = str(throttle_decision.get("level") or "ok")
+        if throttle_level == "pause":
+            self._send_throttle_pause(handler, throttle_decision)
+            return
+        requested_max_tokens = self._apply_throttle_cap(
+            throttle_decision, base_requested_max_tokens
+        )
         client_request_id, request_error = self._request_id_from_chat_body(body)
         if request_error:
             self._send_error(handler, 400, request_error)
@@ -3946,6 +4101,15 @@ class StudioServer:
                 continue
             except QueueFullError as exc:
                 self._record_guard_event("unavailable", "chat queue full", str(exc))
+                pressure = self.load_guard.backpressure()
+                retry_after = max(
+                    1,
+                    int(
+                        exc.retry_after
+                        or pressure.get("retry_after_seconds")
+                        or 1
+                    ),
+                )
                 self._send_json(
                     handler,
                     429,
@@ -3954,9 +4118,19 @@ class StudioServer:
                             "message": "the chat queue is full; try again shortly",
                             "type": "offgrid_error",
                             "code": 429,
-                        }
+                        },
+                        "backpressure": {
+                            "level": pressure.get("level"),
+                            "queue_depth": pressure.get("queue_depth"),
+                            "queue_limit": pressure.get("queue_limit"),
+                            "retry_after_seconds": retry_after,
+                            "plain": pressure.get("plain"),
+                        },
                     },
-                    extra={"Retry-After": "5"},
+                    extra={
+                        "Retry-After": str(retry_after),
+                        "X-OffGrid-Throttle": throttle_level,
+                    },
                 )
                 return
             except LoadGuardError as exc:
@@ -3971,6 +4145,10 @@ class StudioServer:
             self._record_guard_event(
                 "unavailable", "chat queue wait timed out", request_id
             )
+            pressure = self.load_guard.backpressure()
+            retry_after = max(
+                10, min(120, int(pressure.get("retry_after_seconds") or 10))
+            )
             self._send_json(
                 handler,
                 429,
@@ -3981,13 +4159,26 @@ class StudioServer:
                         "code": 429,
                     }
                 },
-                extra={"Retry-After": "10"},
+                extra={
+                    "Retry-After": str(retry_after),
+                    "X-OffGrid-Throttle": throttle_level,
+                },
             )
             return
         except LoadGuardError as exc:
             self._send_error(handler, 409, str(exc))
             return
-        # This request now owns the one active chat slot.
+        # This request now owns the one active chat slot.  Check battery/heat
+        # again: a burst may have queued this chat before a pause started.
+        throttle_decision = self._throttle_decision()
+        throttle_level = str(throttle_decision.get("level") or "ok")
+        if throttle_level == "pause":
+            self.load_guard.finish(request_id)
+            self._send_throttle_pause(handler, throttle_decision)
+            return
+        requested_max_tokens = self._apply_throttle_cap(
+            throttle_decision, base_requested_max_tokens
+        )
         self._save_chat_history(conversation_id, history_messages)
         if bool(body.get("stream")):
             self._stream(
@@ -4001,6 +4192,7 @@ class StudioServer:
                 conversation_id=conversation_id,
                 history_messages=history_messages,
                 max_tokens=requested_max_tokens,
+                throttle_level=throttle_level,
             )
             return
         try:
@@ -4040,10 +4232,12 @@ class StudioServer:
                         }
                     ],
                     "usage": reply.get("usage") or {},
+                    "context": reply.get("context"),
                 },
                 extra={
                     "X-OffGrid-Conversation": conversation_id,
                     "X-OffGrid-Request-Id": request_id,
+                    "X-OffGrid-Throttle": throttle_level,
                 },
             )
         finally:
@@ -4162,6 +4356,7 @@ class StudioServer:
         conversation_id: str = "",
         history_messages: Optional[List[Dict[str, Any]]] = None,
         max_tokens: Optional[int] = None,
+        throttle_level: str = "ok",
     ) -> None:
         """Stream one guard-owned chat reply.
 
@@ -4179,6 +4374,8 @@ class StudioServer:
             if conversation_id:
                 handler.send_header("X-OffGrid-Conversation", conversation_id)
             handler.send_header("X-OffGrid-Request-Id", request_id)
+            if throttle_level and throttle_level != "ok":
+                handler.send_header("X-OffGrid-Throttle", throttle_level)
             handler.end_headers()
             handler.close_connection = True
             self._sse(

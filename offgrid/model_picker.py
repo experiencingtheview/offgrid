@@ -21,6 +21,7 @@ the High-kit / server tier.
 
 from __future__ import annotations
 
+import math
 from typing import Any, Dict, List, Optional
 
 from .fullbundle import MODELS
@@ -28,8 +29,22 @@ from .hardware import Capability
 
 # Rungs from smallest to largest.  Order matters: the picker uses it to choose
 # the highest rung that fits.
+PHONE_FALLBACK_KEY = "1.5b"
 PHONE_MODEL_KEY = "2b"
 GLIMMER_KEY = "glimmer"
+
+# Phone guardrails: measured speed and heat can move the picker down a rung,
+# even when the model file fits in RAM.  These are OffGrid test limits, not
+# promises about every phone.  3B stays off phones until a real phone test
+# passes; desktops and small computers can still pick it.
+FALLBACK_MIN_TOKENS_PER_SEC = 0.7
+FALLBACK_MAX_TEMP_C = 42.0
+TINY_MIN_TOKENS_PER_SEC = 0.4
+TINY_MAX_TEMP_C = 45.0
+PHONE_2B_MIN_TOKENS_PER_SEC = 1.0
+PHONE_2B_MAX_TEMP_C = 40.0
+THREE_B_MIN_TOKENS_PER_SEC = 1.0
+THREE_B_MAX_TEMP_C = 40.0
 
 PHONE_UPLOAD_REPO = "lmstudio-community/Qwen3.5-2B-GGUF"
 PHONE_MODEL_FILE = "Qwen3.5-2B-Q4_K_M.gguf"
@@ -75,6 +90,7 @@ def _entry(
     measured_on: str = "",
     speed_note: str = "",
     heat_note: str = "",
+    guardrails: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     return {
         "key": key,
@@ -97,6 +113,7 @@ def _entry(
         "measured_on": measured_on,
         "speed_note": speed_note,
         "heat_note": heat_note,
+        "guardrails": dict(guardrails or {}),
     }
 
 
@@ -142,6 +159,38 @@ LADDER: List[Dict[str, Any]] = [
         can=["quick questions, short answers, tiny edits", "runs on almost any phone or computer"],
         cannot=["weak at multi-file changes, planning and longer answers"],
         speed_note="fastest to download and load",
+        guardrails={
+            "min_tokens_per_sec": TINY_MIN_TOKENS_PER_SEC,
+            "max_temperature_c": TINY_MAX_TEMP_C,
+            "phone_allowed": True,
+        },
+    ),
+    _entry(
+        PHONE_FALLBACK_KEY,
+        label="Qwen2.5-Coder 1.5B (phone fallback)",
+        tiers=["phone"],
+        file_gb=1.0,
+        working_ram_gb=1.8,
+        min_real_ram_gb=4.0,
+        bundled=False,
+        license_name="Apache-2.0",
+        can=[
+            "short answers on a 4-5 GB phone",
+            "takes over when the tested 2B is too slow or too hot",
+        ],
+        cannot=[
+            "long answers or deep planning",
+            "only for phones; desktops and small computers use the 3B or larger rungs",
+        ],
+        measured_on="not yet measured on the phone hub; guardrails are conservative test limits",
+        speed_note="needs at least 0.7 tokens/sec in a measured profile",
+        heat_note="kept at or below 42 C in a measured profile",
+        note="phone fallback: not bundled and no pinned download; install a 1.5B Q4_K_M GGUF by hand",
+        guardrails={
+            "min_tokens_per_sec": FALLBACK_MIN_TOKENS_PER_SEC,
+            "max_temperature_c": FALLBACK_MAX_TEMP_C,
+            "phone_allowed": True,
+        },
     ),
     _entry(
         PHONE_MODEL_KEY,
@@ -172,6 +221,11 @@ LADDER: List[Dict[str, Any]] = [
             "-59 mAh on a 2.5 W USB link; short answers only"
         ),
         note="phone-hub tier: tested on real hardware; not bundled in the desktop catalogue",
+        guardrails={
+            "min_tokens_per_sec": PHONE_2B_MIN_TOKENS_PER_SEC,
+            "max_temperature_c": PHONE_2B_MAX_TEMP_C,
+            "phone_allowed": True,
+        },
     ),
     _from_bundle(
         "3b",
@@ -180,7 +234,12 @@ LADDER: List[Dict[str, Any]] = [
         working_ram_gb=2.8,
         min_real_ram_gb=6.0,
         can=["scripts and single-file edits", "small computers (Pi 5, 8 GB mini PC)"],
-        cannot=["multi-file changes and long reasoning"],
+        cannot=["multi-file changes and long reasoning", "phones: 3B stays off phones until a real phone test passes"],
+        guardrails={
+            "min_tokens_per_sec": THREE_B_MIN_TOKENS_PER_SEC,
+            "max_temperature_c": THREE_B_MAX_TEMP_C,
+            "phone_allowed": False,
+        },
     ),
     _from_bundle(
         "7b",
@@ -260,7 +319,18 @@ LADDER: List[Dict[str, Any]] = [
 
 # Glimmer is a candidate: name it only above the tested bundled High-kit rung
 # (35B) and below the opt-in 80B maximum.
-_LADDER_ORDER = ["0.5b", "2b", "3b", "7b", "12b", "14b", "35b", "glimmer", "80b"]
+_LADDER_ORDER = [
+    "0.5b",
+    "1.5b",
+    "2b",
+    "3b",
+    "7b",
+    "12b",
+    "14b",
+    "35b",
+    "glimmer",
+    "80b",
+]
 LADDER.sort(key=lambda item: _LADDER_ORDER.index(item["key"]))
 BY_KEY: Dict[str, Dict[str, Any]] = {item["key"]: item for item in LADDER}
 
@@ -293,12 +363,64 @@ def device_tier(
     return "workhorse"
 
 
+def _clean_measurement(
+    value: Any, name: str, *, minimum: float, maximum: float
+) -> Optional[float]:
+    """Validate an optional measured profile number; never guess a value."""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise PickerError(f"{name} must be a number")
+    try:
+        number = float(value)
+    except (TypeError, ValueError) as exc:
+        raise PickerError(f"{name} must be a number") from exc
+    if not math.isfinite(number) or number < minimum or number > maximum:
+        raise PickerError(
+            f"{name} must be a finite number from {minimum:g} to {maximum:g}"
+        )
+    return number
+
+
+def _guardrail_failures(
+    model: Dict[str, Any],
+    *,
+    tokens_per_sec: Optional[float] = None,
+    temperature_c: Optional[float] = None,
+) -> List[str]:
+    guard = model.get("guardrails") or {}
+    reasons: List[str] = []
+    min_tps = guard.get("min_tokens_per_sec")
+    if (
+        tokens_per_sec is not None
+        and min_tps is not None
+        and tokens_per_sec < float(min_tps)
+    ):
+        reasons.append(
+            f"measured {tokens_per_sec:.2f} tokens/sec is below the "
+            f"{float(min_tps):.1f} tokens/sec guardrail"
+        )
+    max_temp = guard.get("max_temperature_c")
+    if (
+        temperature_c is not None
+        and max_temp is not None
+        and temperature_c > float(max_temp)
+    ):
+        reasons.append(
+            f"measured {temperature_c:.1f} C is above the "
+            f"{float(max_temp):g} C heat guardrail"
+        )
+    return reasons
+
+
 def model_fits(
     model: Dict[str, Any],
     *,
     ram_gb: float,
     disk_free_gb: float = 0.0,
     vram_gb: float = 0.0,
+    tokens_per_sec: Optional[float] = None,
+    temperature_c: Optional[float] = None,
 ) -> bool:
     """True when a model runs properly here (not just loads)."""
 
@@ -314,10 +436,70 @@ def model_fits(
             return False
     if disk > 0 and disk < float(model["disk_needed_gb"]):
         return False
+    if _guardrail_failures(
+        model, tokens_per_sec=tokens_per_sec, temperature_c=temperature_c
+    ):
+        return False
     return True
 
 
-def fits_properly(model_key: str, capability: Capability) -> Dict[str, Any]:
+def _fit_reasons(
+    model: Dict[str, Any],
+    *,
+    tier: str,
+    ram_gb: float,
+    disk_free_gb: float,
+    vram_gb: float,
+    tokens_per_sec: Optional[float] = None,
+    temperature_c: Optional[float] = None,
+) -> List[str]:
+    """All the reasons a model does not fit properly on this profile."""
+    label = model["label"]
+    guard = model.get("guardrails") or {}
+    reasons: List[str] = []
+    if (
+        tier == "phone"
+        and guard.get("phone_allowed") is False
+        and "phone" not in model["tiers"]
+    ):
+        reasons.append(
+            f"{label} is blocked on phones by the 3B phone guardrail; "
+            "3B stays off phones until a real phone test passes"
+        )
+    elif tier not in model["tiers"]:
+        reasons.append(f"{label} is not for the {TIER_LABELS[tier]} tier")
+    min_vram = float(model.get("min_vram_gb") or 0.0)
+    vram_ok = min_vram > 0 and vram_gb >= min_vram
+    if not vram_ok:
+        if ram_gb < float(model["min_real_ram_gb"]):
+            reasons.append(
+                f"{label} needs {model['min_real_ram_gb']:.1f} GB real RAM; "
+                f"this device has {ram_gb:.1f} GB"
+            )
+        elif ram_gb < float(model["working_ram_gb"]):
+            reasons.append(
+                f"{label} needs {model['working_ram_gb']:.1f} GB of working RAM"
+            )
+    if 0 < disk_free_gb < float(model["disk_needed_gb"]):
+        reasons.append(
+            f"{label} needs {model['disk_needed_gb']:.1f} GB free disk; "
+            f"this device has {disk_free_gb:.1f} GB"
+        )
+    reasons.extend(
+        _guardrail_failures(
+            model, tokens_per_sec=tokens_per_sec, temperature_c=temperature_c
+        )
+    )
+    return reasons
+
+
+def fits_properly(
+    model_key: str,
+    capability: Capability,
+    *,
+    tokens_per_sec: Optional[float] = None,
+    temperature_c: Optional[float] = None,
+) -> Dict[str, Any]:
     """Check one model key against a probed device, with plain-word reasons."""
 
     model = BY_KEY.get(model_key)
@@ -332,32 +514,28 @@ def fits_properly(model_key: str, capability: Capability) -> Dict[str, Any]:
         ram_gb=ram,
         vram_gb=vram,
     )
-    reasons: List[str] = []
-    if device not in model["tiers"]:
-        reasons.append(
-            f"{model['label']} is not for the {TIER_LABELS[device]} tier"
-        )
-    if not model_fits(model, ram_gb=ram, disk_free_gb=disk, vram_gb=vram):
-        if float(model.get("min_vram_gb") or 0.0) > 0 and vram >= float(model["min_vram_gb"]):
-            pass
-        elif ram < float(model["min_real_ram_gb"]):
-            reasons.append(
-                f"{model['label']} needs {model['min_real_ram_gb']:.1f} GB real RAM; "
-                f"this device has {ram:.1f} GB"
-            )
-        elif ram < float(model["working_ram_gb"]):
-            reasons.append(f"{model['label']} needs {model['working_ram_gb']:.1f} GB of working RAM")
-        if 0 < disk < float(model["disk_needed_gb"]):
-            reasons.append(
-                f"{model['label']} needs {model['disk_needed_gb']:.1f} GB free disk; "
-                f"this device has {disk:.1f} GB"
-            )
+    measured_tps = _clean_measurement(
+        tokens_per_sec, "tokens_per_sec", minimum=0.0, maximum=10_000.0
+    )
+    measured_temp = _clean_measurement(
+        temperature_c, "temperature_c", minimum=-50.0, maximum=150.0
+    )
+    reasons = _fit_reasons(
+        model,
+        tier=device,
+        ram_gb=ram,
+        disk_free_gb=disk,
+        vram_gb=vram,
+        tokens_per_sec=measured_tps,
+        temperature_c=measured_temp,
+    )
     return {
         "model_key": model_key,
         "label": model["label"],
         "fits": not reasons,
         "reasons": reasons,
         "device_tier": device,
+        "guardrails_checked": measured_tps is not None or measured_temp is not None,
     }
 
 
@@ -369,6 +547,8 @@ def _plain_words(
     disk_free_gb: float,
     vram_gb: float,
     virtual_ram_gb: float,
+    tokens_per_sec: Optional[float] = None,
+    temperature_c: Optional[float] = None,
 ) -> List[str]:
     label = model["label"]
     headroom = round(ram_gb - float(model["working_ram_gb"]), 1)
@@ -406,10 +586,31 @@ def _plain_words(
         lines.append("Speed: " + str(model["speed_note"]) + ".")
     if model.get("heat_note"):
         lines.append("Heat/power: " + str(model["heat_note"]) + ".")
+    guard = model.get("guardrails") or {}
+    if guard.get("min_tokens_per_sec") is not None:
+        line = f"Speed guardrail: needs at least {float(guard['min_tokens_per_sec']):.1f} tokens/sec"
+        if tokens_per_sec is not None:
+            line += f"; measured {tokens_per_sec:.2f} tokens/sec"
+        lines.append(line + ".")
+    if guard.get("max_temperature_c") is not None:
+        line = f"Heat guardrail: at most {float(guard['max_temperature_c']):g} C"
+        if temperature_c is not None:
+            line += f"; measured {temperature_c:.1f} C"
+        lines.append(line + ".")
+    if guard and tokens_per_sec is None and temperature_c is None:
+        lines.append(
+            "No speed or heat measurement was given; this pick used RAM and disk "
+            "only. Pass measured tokens/sec and temperature to apply the guardrails."
+        )
     if model.get("candidate"):
         lines.append(
             "This is a candidate model: OffGrid does not download it for you and "
             "does not make it a default."
+        )
+    elif model["key"] == PHONE_FALLBACK_KEY:
+        lines.append(
+            "Not bundled and no pinned download: install a 1.5B Q4_K_M GGUF "
+            "model file by hand into the models folder."
         )
     return lines
 
@@ -423,47 +624,63 @@ def pick(
     machine: str = "",
     cpu_count: int = 1,
     virtual_ram_gb: float = 0.0,
+    tokens_per_sec: Optional[float] = None,
+    temperature_c: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Choose the best model that runs properly on this device.
 
     ``virtual_ram_gb`` is accepted only so the result can say it was ignored.
-    It is never added to the real RAM used for sizing.
+    It is never added to the real RAM used for sizing.  ``tokens_per_sec`` and
+    ``temperature_c`` are optional measured profile numbers; when given, the
+    1.5B/2B/3B guardrails can move the pick down to a safer rung.
     """
 
     ram = max(0.0, float(ram_gb or 0.0))
     disk = max(0.0, float(disk_free_gb or 0.0))
     vram = max(0.0, float(vram_gb or 0.0))
     virtual = max(0.0, float(virtual_ram_gb or 0.0))
+    measured_tps = _clean_measurement(
+        tokens_per_sec, "tokens_per_sec", minimum=0.0, maximum=10_000.0
+    )
+    measured_temp = _clean_measurement(
+        temperature_c, "temperature_c", minimum=-50.0, maximum=150.0
+    )
     tier = device_tier(android=android, machine=machine, ram_gb=ram, vram_gb=vram)
 
     fitting: List[Dict[str, Any]] = []
     too_big: List[Dict[str, Any]] = []
+    same_tier_rejected: List[Dict[str, Any]] = []
     for model in LADDER:
-        if tier not in model["tiers"]:
+        tier_ok = tier in model["tiers"]
+        reasons = _fit_reasons(
+            model,
+            tier=tier,
+            ram_gb=ram,
+            disk_free_gb=disk,
+            vram_gb=vram,
+            tokens_per_sec=measured_tps,
+            temperature_c=measured_temp,
+        )
+        if not reasons:
+            fitting.append(model)
+            continue
+        if not tier_ok:
             if TIER_ORDER.get(model["tiers"][-1], 0) > TIER_ORDER.get(tier, 0):
                 too_big.append(
                     {
                         "model_key": model["key"],
                         "label": model["label"],
-                        "reason": f"not for the {TIER_LABELS[tier]} tier",
+                        "reason": "; ".join(reasons),
                     }
                 )
             continue
-        if model_fits(model, ram_gb=ram, disk_free_gb=disk, vram_gb=vram):
-            fitting.append(model)
-        else:
-            reason = (
-                f"needs {model['min_real_ram_gb']:.1f} GB real RAM"
-                if ram < float(model["min_real_ram_gb"])
-                else (
-                    f"needs {model['disk_needed_gb']:.1f} GB free disk"
-                    if 0 < disk < float(model["disk_needed_gb"])
-                    else f"needs {model['working_ram_gb']:.1f} GB working RAM"
-                )
-            )
-            too_big.append(
-                {"model_key": model["key"], "label": model["label"], "reason": reason}
-            )
+        row = {
+            "model_key": model["key"],
+            "label": model["label"],
+            "reason": "; ".join(reasons),
+        }
+        too_big.append(row)
+        same_tier_rejected.append(row)
 
     warnings: List[str] = []
     if virtual > 0:
@@ -476,6 +693,7 @@ def pick(
         warnings.append("real RAM could not be read; using the tiny starter is not confirmed safe")
 
     chosen = fitting[-1] if fitting else None
+    chosen_guard = (chosen.get("guardrails") or {}) if chosen else {}
     result: Dict[str, Any] = {
         "device_tier": tier,
         "device_label": TIER_LABELS[tier],
@@ -485,6 +703,16 @@ def pick(
         "disk_free_gb": round(disk, 2),
         "cpu_count": int(cpu_count or 0),
         "android": bool(android),
+        "measurements": {
+            "tokens_per_sec": measured_tps,
+            "temperature_c": measured_temp,
+        },
+        "guardrail": {
+            "min_tokens_per_sec": chosen_guard.get("min_tokens_per_sec"),
+            "max_temperature_c": chosen_guard.get("max_temperature_c"),
+            "phone_allowed": chosen_guard.get("phone_allowed"),
+        },
+        "guardrails_checked": measured_tps is not None or measured_temp is not None,
         "fits": chosen is not None,
         "model_key": chosen["key"] if chosen else None,
         "model": chosen["label"] if chosen else "",
@@ -512,13 +740,26 @@ def pick(
             disk_free_gb=disk,
             vram_gb=vram,
             virtual_ram_gb=virtual,
+            tokens_per_sec=measured_tps,
+            temperature_c=measured_temp,
         )
+        measured_note = ""
+        if measured_tps is not None:
+            measured_note += f" Measured speed: {measured_tps:.2f} tokens/sec."
+        if measured_temp is not None:
+            measured_note += f" Measured heat: {measured_temp:.1f} C."
         result["why"] = (
             f"{chosen['label']} uses about {chosen['working_ram_gb']:.1f} GB while it works "
             f"on this {ram:.1f} GB {TIER_LABELS[tier]} device; it is the highest rung that "
             "runs properly here with room left for the system and cooling."
+            + measured_note
         )
-        if too_big:
+        if same_tier_rejected:
+            nxt = same_tier_rejected[0]
+            result["next_step"] = (
+                f"Next model up: {nxt['label']} ({nxt['reason']})."
+            )
+        elif too_big:
             nxt = too_big[0]
             result["next_step"] = (
                 f"Next model up: {nxt['label']} ({nxt['reason']})."
@@ -537,7 +778,12 @@ def pick(
     return result
 
 
-def pick_for_capability(capability: Capability) -> Dict[str, Any]:
+def pick_for_capability(
+    capability: Capability,
+    *,
+    tokens_per_sec: Optional[float] = None,
+    temperature_c: Optional[float] = None,
+) -> Dict[str, Any]:
     """Pick for a measured :class:`offgrid.hardware.Capability`."""
 
     return pick(
@@ -547,6 +793,8 @@ def pick_for_capability(capability: Capability) -> Dict[str, Any]:
         android=capability.android,
         machine=capability.machine,
         cpu_count=capability.cpu_count,
+        tokens_per_sec=tokens_per_sec,
+        temperature_c=temperature_c,
     )
 
 

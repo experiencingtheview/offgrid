@@ -508,10 +508,16 @@ The user does not need model knowledge. Commands:
 
 - `offgrid hardware` prints the auto pick with the hardware report.
 - `offgrid models pick` prints the pick in plain words; `--json` for scripts.
+- Pass measured profile numbers to apply the speed and heat guardrails:
+  `offgrid models pick --tokens-per-sec 3.2 --temperature-c 33`. The `hardware`
+  command takes the same flags. A missing number means RAM and disk only (the
+  result says no measurement was given); a non-finite or out-of-range number
+  is refused with exit code 2.
 - The browser setup (`OffGrid.sh`) runs the same pick and preselects the model:
-  0.5B on a small machine, Qwen3.5-2B on a 6 GB phone, 3B on a capable computer.
-  The simple installer offers 0.5B, Qwen3.5-2B and 3B; larger rungs are named by
-  `offgrid models pick` for USB builds (`--model 7b`, `12b`, `14b`, `35b`, `80b`).
+  0.5B on a small machine, Qwen3.5-2B on a 6 GB phone, 1.5B on a 4-5 GB phone,
+  3B on a capable computer. The simple installer offers 0.5B, Qwen3.5-2B and 3B;
+  larger rungs are named by `offgrid models pick` for USB builds (`--model 7b`,
+  `12b`, `14b`, `35b`, `80b`).
 
 Honest sizing (all parts are shown to the user):
 
@@ -526,28 +532,53 @@ Tier map used by the picker:
 
 | Tier | Device | Highest rung that runs properly | Can | Cannot |
 |---|---|---|---|---|
-| phone-hub | Android phone, 6 GB real RAM | Qwen3.5-2B (0.5B below 5 GB real RAM) | short alerts, status, simple questions, ears and mouth | long essays, deep planning, full agent tasks; keep output short for heat |
+| phone-hub | Android phone, 6 GB real RAM | Qwen3.5-2B (1.5B fallback on 4-5 GB; 0.5B below 4 GB real RAM) | short alerts, status, simple questions, ears and mouth | long essays, deep planning, full agent tasks; keep output short for heat |
 | small computer workhorse | Pi 5 / 8 GB mini PC | Qwen2.5-Coder 3B | scripts, single-file edits | multi-file changes, longer reasoning |
 | workhorse | 16 GB laptop or desktop | Mellum 12B-A2.5B (7B on small disk; 14B from 20 GB) | multi-file edits, plans, reviews | phones and 8 GB small computers |
 | server / High-kit | 32 GB+ RAM or 24 GB GPU | Glimmer candidate above 35B; 80B at 64 GB | large plans, reviews, images (candidate) | Glimmer is a candidate only: not bundled, not auto-installed, not promised in a kit for sale |
 
-Phone: keep 3B off 6 GB phones until it is tested there. Full details of the
-2B measurements are above ("Phone-hub tier: Qwen3.5-2B").
+Full details of the 2B measurements are above ("Phone-hub tier: Qwen3.5-2B").
+
+Measured guardrails (OffGrid test limits, not promises about every phone):
+
+| Rung | Minimum speed | Maximum temperature | Other limits |
+|---|---|---|---|
+| 0.5B | 0.4 tokens/sec | 45 C | any tier; 2.0 GB real RAM floor |
+| 1.5B phone fallback | 0.7 tokens/sec | 42 C | phones only; 4.0 GB real RAM floor, 1.8 GB working RAM, 1.0 GB file; **not bundled, no pinned download and no pinned SHA-256** - install a 1.5B Q4_K_M GGUF file by hand; not yet measured on the phone hub |
+| Qwen3.5-2B | 1.0 tokens/sec | 40 C | phones only; 5.0 GB real RAM floor; tested 2B file, repo and SHA-256 are pinned |
+| 3B | 1.0 tokens/sec | 40 C | blocked on phones; allowed on a capable small computer, Pi or mini-PC |
+
+When a measured guardrail fails, the picker steps down to the next rung that
+fits and names the failed guardrail and next step in plain words. A hot phone
+(46 C) has no fitting rung and is reported as a thin client. Virtual RAM is
+never counted.
 
 ### Tier stacking: adding hardware adds a layer
 
 - `offgrid tiers show` prints the layers: this device plus every LAN peer from
   `offgrid fleet`. Adding bigger hardware adds a layer; it never replaces the
-  phone, which stays the always-on ears and mouth.
+  phone, which stays the always-on ears and mouth and keeps alerts and voice.
 - `offgrid tiers route "plan a multi-file refactor"` shows where a question
   goes: simple things (alert, status, remind, short questions) stay on the local
   layer; hard or long questions hand up to the next online layer on the local
-  network.
+  network. Layer kinds are named when known: scrap cluster, Pi, mini-PC or
+  server. A peer can declare `kind`; otherwise its name and tier give a
+  conservative label.
+- `--to KIND` asks for a layer kind (`scrap_cluster`, `pi`, `mini_pc` or
+  `server`). If no online layer of that kind is above this device, the question
+  stays local and says so.
+- `--hand-down-from NAME --reason TEXT` hands a question down after a layer
+  fails, is offline, overloaded, busy, too hot (40 C or more) or low on battery
+  (20% or less and not charging). It moves to the next lower online layer and
+  finally back to the phone. `offgrid.tiers.hand_down(...)` is the same logic
+  for code callers. Alerts and voice commands never leave the phone, even
+  during hand-up or hand-down.
 - If no higher layer is online, the question stays local and says so. There is
   no cloud fallback, no account, no telemetry. Fleet peers must be private LAN
   addresses, as `fleet.py` already enforces.
 - Peers advertise their own tier, RAM and VRAM through the fleet registry; an
-  offline peer (last call failed) is skipped by the router.
+  offline peer (last call failed) is skipped by the router, and the stack marks
+  its plain reason (`queue is full`, `too hot`, `battery low`, `busy`).
 
 ### Safe model upgrades
 
@@ -557,7 +588,7 @@ Upgrades are offered, never forced.
 |---|---|---|
 | Check | `offgrid upgrade offer` | names the best bundled model that fits properly and is not active; nothing is downloaded |
 | Stage | `offgrid upgrade stage 2b` | records the new model alongside the old one; the old default stays active; refuses a model that does not fit properly |
-| Self-test | `offgrid upgrade selftest --tokens-per-sec 4.0 --load-seconds 13.7 --ram-peak-gb 2.39 --ram-total-gb 5.62 --temperature-c 33.2 --tasks-passed 2 --tasks-total 2` | scores load, speed (>= 1.0 tokens/sec), RAM (<= 90% of real RAM), temperature (<= 40 C device) and real OffGrid tasks; a fail keeps the old default and blocks that model |
+| Self-test | `offgrid upgrade selftest --tokens-per-sec 4.0 --load-seconds 13.7 --ram-peak-gb 2.39 --ram-total-gb 5.62 --temperature-c 33.2 --tasks-passed 2 --tasks-total 2` | scores load, speed, RAM (<= 90% of real RAM), temperature and real OffGrid tasks; a fail keeps the old default and blocks that model. Staged self-tests use the model's picker guardrail: 1.5B needs >= 0.7 tokens/sec and <= 42 C, 0.5B needs >= 0.4 tokens/sec and <= 45 C; 2B, 3B and larger need >= 1.0 tokens/sec and <= 40 C |
 | Promote | `offgrid upgrade promote` | only after every self-test check passed; the old model stays installed for rollback |
 | Rollback | `offgrid upgrade rollback` | one tap back to the old model; the new one stays installed, not default |
 | Auto-revert | `offgrid upgrade revert "server crashed" --kind crash` | a crash, thermal, unsafe or load failure reverts at once; ordinary errors revert on the second report in a row |
@@ -568,9 +599,110 @@ State lives in `.offgrid/model-upgrades.json` in the workspace (private file mod
 uses the measured phone numbers above. Limits are explicit in the
 `selftest --json` output.
 
+For a probe harness, `offgrid.model_upgrade.run_self_test(workspace, probe,
+phone=False, limits=None)` accepts a callable `probe(model_key, active_model)` or
+a measurement mapping. A staged 1.5B that passes the picker guardrail (for
+example 0.75 tokens/sec and 41 C) also passes its self-test, because the
+self-test reads the staged model's rung limits. If the probe raises or returns something other than a
+mapping, the run is recorded as a load failure: the old model stays active, the
+candidate is blocked, nothing is promoted, and no exception escapes. The plain
+result says which old model stayed active and the exact `offgrid upgrade retry
+KEY` command to clear the block. Staging the 1.5B fallback says plainly that its
+file must be installed by hand (there is no bundled download or pinned hash).
+
 What the self-test does not prove: long-run thermal stability beyond the test
 duration, every possible prompt, or a different device. A phone that passes may
 still heat up on long outputs; keep phone answers short.
+
+### Context and memory scaling: summarize and retrieve
+
+`offgrid/context_scale.py` keeps the newest turns, writes a bounded summary of
+older turns, retrieves the few older lines that match the current question, and
+adds only the saved local memory notes that match the question. It is wired into
+`StudioChatRunner` (the single-model Studio chat path) for every chat turn.
+
+| Profile | Device | Budget (characters) | Newest turns kept | Summary cap | Retrieved older lines | Memory notes |
+|---|---|---|---|---|---|---|
+| phone_low | phone under 4.5 GB | 2400 | 2 | 280 | 2 | 2 |
+| phone | phone hub | 5000 | 4 | 450 | 3 | 2 |
+| small | small computer | 10000 | 6 | 700 | 4 | 3 |
+| workhorse | laptop or desktop | 16000 | 6 | 800 | 4 | 3 |
+| workstation | 32 GB+ or server | 28000 | 8 | 1100 | 6 | 4 |
+
+The profile is picked from the phone/Termux environment or the device tier when
+known. `OFFGRID_CONTEXT=N` (or a positive `context_chars` setting) caps the
+profile budget; budgets never go below 400 characters. The budget covers the
+kept turns, summary, retrieved lines, memory notes and the current question; the
+fixed chat system prompt is separate.
+
+- The default summary is deterministic and local (first sentences of older
+turns, newest first, bounded). It makes no model call. A caller can inject a
+`summarizer(messages, limit)` callback; if it raises, OffGrid falls back to the
+deterministic summary and records the error in the stats.
+- Retrieval is word-overlap ranking, not embeddings, and never calls the
+network. Saved notes come from the local memory database only when
+`<workspace>/.offgrid/memory.db` already exists; OffGrid does not create a
+memory database just to answer chat.
+- `StudioChatRunner` returns context stats in the chat response (`profile`,
+`kept_messages`, `summarized_messages`, `summary_source`, `retrieved_messages`,
+`retrieved_notes`, `output_chars`, `within_budget`, `errors`). `/v1/offgrid/guard`
+shows the active context profile.
+
+### Burst queue and backpressure
+
+`ChatLoadGuard` already admits one chat at a time and keeps a bounded waiting
+queue. It now records the last 20 job durations (average service time) and
+reports a plain backpressure view from `backpressure()` and
+`/v1/offgrid/guard` (`backpressure`):
+
+- `idle`: queue empty and ready; retry estimate 0 seconds.
+- `busy`: a chat is running or waiting; estimate = (running + waiting) x average
+  service time (5 seconds per job before any sample exists).
+- `cooling`: the cooldown after a heavy reply is still active; a new request may
+  wait in the queue, and the estimate includes the cooldown.
+- `full`: the waiting queue reached its limit; `QueueFullError.retry_after`
+  carries the same estimate and nothing new is queued.
+
+Estimates are capped at 300 seconds and are plain guesses from recent jobs, not
+service guarantees. The existing `status()` shape used by callers is unchanged.
+A full Studio queue returns HTTP 429 with a dynamic `Retry-After` header and a
+`backpressure` object; a queue-wait timeout returns 429 with the larger of 10
+seconds and the estimate (capped at 120 seconds).
+
+### Thermal and battery throttling in plain language
+
+`offgrid/throttle.py` turns battery and temperature readings into three levels:
+
+| Level | When | Effect on a Studio chat request |
+|---|---|---|
+| ok | battery and heat are in the normal range, or readings are missing | normal reply budget |
+| reduce | battery below 30% and not charging, or device temperature above 35 C (and below the pause limits) | reply `max_tokens` is capped at 96 (a smaller request stays smaller); HTTP 200 with `X-OffGrid-Throttle: reduce` |
+| pause | battery at or below 20% and not charging, or device temperature at or above 40 C | HTTP 503 with a plain message, `Retry-After: 60`, and `X-OffGrid-Throttle: pause`; no model call is made |
+
+Pause uses hysteresis: after a pause, heavy work resumes only when the battery
+is at least 30% (or charging) and the device is at 35 C or below. The throttle
+is checked when a request arrives and again after a queued chat gets the one
+active chat slot, so a burst that was admitted before a battery drop or heat
+rise cannot run through a pause; the queued request gets the same plain 503 and
+releases the slot. The plain message says why the level changed and always says
+alerts and voice stay on.
+Alerts and voice are not handled by the heavy model request path, so pausing
+heavy chat work does not turn them off. Missing readings never cause a pause;
+the status says which reading was not reported. A raising sampler is treated as
+a missing reading and never stops chat.
+
+- Throttling is enabled automatically on Termux/Android and off elsewhere so a
+  desktop or CI machine is not throttled by a stray sysfs file.
+  `OFFGRID_THROTTLE=1` forces it on; `OFFGRID_THROTTLE=0` forces it off.
+- Readings use the existing Linux battery and thermal sysfs helpers; on systems
+  without those files both readings are missing and the level stays `ok`.
+- `GET /v1/offgrid/guard` includes the current `throttle` decision, reasons,
+  thresholds, measured flags and plain lines. Responses carry
+  `X-OffGrid-Throttle: ok|reduce|pause` (successful non-stream responses always
+  include it; streaming responses include it when not ok; the header reflects
+  the decision when the request owns the active slot).
+- These thresholds are OffGrid defaults, not a battery maker's limits and not
+  hardware-safety certification.
 
 ### Current limits (honest wiring status)
 
@@ -578,16 +710,38 @@ still heat up on long outputs; keep phone answers short.
   0.5B, Qwen3.5-2B or 3B and starts that download once without an extra click
   when no model is installed yet. If a model file is already present, setup
   starts it and does not silently replace it; the upgrade commands below handle
-  a change. Larger rungs (7B, 12B, 14B, 35B, 80B) are full-bundle keys; the
-  simple installer does not download them.
+  a change. The 1.5B phone fallback is never downloaded by setup: it has no
+  bundled download spec or pinned SHA-256 and must be installed by hand. Larger
+  rungs (7B, 12B, 14B, 35B, 80B) are full-bundle keys; the simple installer does
+  not download them. The measured speed/heat guardrails apply when the caller
+  passes `--tokens-per-sec` and `--temperature-c` (or calls the picker module
+  with them); `hardware`, `tiers` and `upgrade` calls that do not pass
+  measurements use RAM and disk only; `models pick` and `hardware` say that no
+  measurement was given.
 - **Tier routing:** `offgrid tiers show|route` and the `tiers` module choose a
-  layer per question with a local, deterministic rule set. Chat turns use the
-  existing fleet provider (`fleet.py`) when fleet is enabled; the router is not
-  yet called inside every chat turn.
+  layer per question with a local, deterministic rule set, including hand-up to
+  scrap cluster / Pi / mini-PC / server kinds and hand-down to the next lower
+  online layer or the phone. Chat turns use the existing fleet provider
+  (`fleet.py`) when fleet is enabled; the router and `hand_down` are not called
+  automatically inside every chat turn, and the Studio server does not switch
+  models or peers per question yet.
+- **Context scaling:** summarize-and-retrieve is wired into `StudioChatRunner`
+  only. The full team runner (`StudioRunner`) still uses its own windowing.
+  The default summary is deterministic and extractive, not model-written; a
+  model-backed summary is available only when a caller injects a summarizer.
+  Retrieval is word-overlap ranking, not semantic embeddings.
+- **Burst and throttle:** `ChatLoadGuard.backpressure()`, Studio's dynamic
+  Retry-After and the throttle checks are on the Studio HTTP chat path. They do
+  not guard other front ends unless those use `ChatLoadGuard` or
+  `ThermalBatteryThrottle`. The pause message says alerts and voice stay on
+  because they are outside the heavy chat path; this module does not itself
+  start, stop or test an alert or voice service.
 - **Upgrades:** `stage` records the new model and keeps the old one; the model
-  file itself comes from the setup installer or a manual download. `selftest`
-  scores measured numbers passed on the command line or through the module API;
-  there is no built-in runner that starts the staged model and measures it yet.
-  The state file is the source of truth for the `upgrade` commands; the chat
-  runtime does not yet read it to pick the active model, and only the manual
-  `offgrid upgrade revert` path reports misbehaviour today.
+  file itself comes from the setup installer or a manual download (1.5B by
+  hand). `selftest` scores measured numbers passed on the command line or
+  through the module API. `run_self_test` accepts a probe mapping or callable
+  for a harness, including crash fallback, but there is still no built-in
+  runner that starts the staged model and measures it by itself. The state file
+  is the source of truth for the `upgrade` commands; the chat runtime does not
+  yet read it to pick the active model, and only `report_misbehavior` / the
+  manual `offgrid upgrade revert` path handles misbehaviour today.

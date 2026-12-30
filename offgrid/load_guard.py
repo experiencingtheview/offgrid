@@ -36,6 +36,10 @@ class LoadGuardError(Exception):
 class QueueFullError(LoadGuardError):
     """The waiting queue already has the maximum number of jobs."""
 
+    def __init__(self, message: str, retry_after: Optional[int] = None) -> None:
+        super().__init__(message)
+        self.retry_after = int(retry_after) if retry_after is not None else None
+
 
 class ChatCancelled(LoadGuardError):
     """A job was cancelled before or during its turn."""
@@ -89,6 +93,10 @@ class ChatLoadGuard:
     A first job is always admitted when the guard is idle.  Times are measured
     with ``clock`` (wall time by default) so tests can inject a fake clock;
     ``timeout`` and condition waits use the real monotonic clock.
+
+    Recent job durations feed a plain backpressure estimate: when a burst
+    fills the queue, ``backpressure()`` and the queue-full error say how many
+    seconds a new request should wait before retrying.
     """
 
     def __init__(
@@ -98,6 +106,7 @@ class ChatLoadGuard:
         heavy_seconds: float = 20.0,
         clock: Callable[[], float] = time.time,
         poll_interval: float = 0.02,
+        default_service_seconds: float = 5.0,
     ) -> None:
         if isinstance(max_queue, bool):
             raise LoadGuardError("max_queue must be an integer >= 0")
@@ -117,6 +126,9 @@ class ChatLoadGuard:
         self.poll_interval = _finite_number(
             poll_interval, "poll_interval", minimum=0.001
         )
+        self.default_service_seconds = _finite_number(
+            default_service_seconds, "default_service_seconds", minimum=0.0
+        )
         if not callable(clock):
             raise LoadGuardError("clock must be callable")
         self.clock = clock
@@ -128,6 +140,7 @@ class ChatLoadGuard:
         self._cooldown_until: float = 0.0
         self._events: Dict[str, threading.Event] = {}
         self._cancelled: Set[str] = set()
+        self._durations: Deque[float] = deque(maxlen=20)
 
     # -- ids -------------------------------------------------------------
     @staticmethod
@@ -154,7 +167,8 @@ class ChatLoadGuard:
                 limit = max(limit, 1)
             if len(self._waiting) >= limit:
                 raise QueueFullError(
-                    f"chat queue is full ({self.max_queue} waiting jobs)"
+                    f"chat queue is full ({self.max_queue} waiting jobs)",
+                    retry_after=self._retry_after_locked(),
                 )
             self._waiting.append(rid)
             self._events[rid] = threading.Event()
@@ -294,6 +308,7 @@ class ChatLoadGuard:
             now = float(self.clock())
             started = self._active_started if self._active_started is not None else now
             elapsed = max(0.0, now - started)
+            self._durations.append(elapsed)
             is_heavy = bool(heavy) or elapsed >= self.heavy_seconds
             if is_heavy and self.cooldown_seconds > 0:
                 self._cooldown_until = max(self._cooldown_until, now + self.cooldown_seconds)
@@ -352,6 +367,76 @@ class ChatLoadGuard:
             now = float(self.clock())
             return max(0.0, self._cooldown_until - now)
 
+    def _average_service_seconds_locked(self) -> float:
+        if self._durations:
+            return sum(self._durations) / len(self._durations)
+        return float(self.default_service_seconds)
+
+    def _retry_after_locked(self) -> int:
+        """Whole seconds a new job should wait when the guard is congested."""
+        now = float(self.clock())
+        cooldown = max(0.0, self._cooldown_until - now)
+        ahead = len(self._waiting) + (1 if self._active is not None else 0)
+        wait = cooldown + ahead * self._average_service_seconds_locked()
+        if wait <= 0:
+            return 0
+        return max(1, min(300, int(math.ceil(wait))))
+
+    def backpressure(self) -> Dict[str, Any]:
+        """Plain burst/backpressure view for the browser and status pages.
+
+        ``status()`` keeps its small fixed shape for existing callers; this
+        adds the queue depth, an average service time and a retry estimate.
+        """
+        with self._condition:
+            now = float(self.clock())
+            cooldown = max(0.0, self._cooldown_until - now)
+            depth = len(self._waiting)
+            limit = self.max_queue
+            if self._active is None and not self._waiting:
+                limit = max(limit, 1)
+            accepting = depth < limit
+            if not accepting:
+                level = "full"
+            elif cooldown > 0:
+                level = "cooling"
+            elif self._active is not None or depth:
+                level = "busy"
+            else:
+                level = "idle"
+            avg = self._average_service_seconds_locked()
+            retry_after = 0 if level == "idle" else max(1, self._retry_after_locked())
+            if level == "idle":
+                plain = "The chat queue is idle and ready."
+            elif level == "full":
+                plain = (
+                    f"The chat queue is full with {depth} waiting. "
+                    f"A new chat should wait about {retry_after} seconds."
+                )
+            elif level == "cooling":
+                plain = (
+                    f"The phone is cooling down after a heavy reply. "
+                    f"A new chat should wait about {retry_after} seconds."
+                )
+            else:
+                active_note = "1 chat running" if self._active is not None else "no chat running"
+                plain = (
+                    f"The phone is busy ({active_note}, {depth} waiting). "
+                    f"A new chat should wait about {retry_after} seconds."
+                )
+            return {
+                "level": level,
+                "accepting": bool(accepting),
+                "active": self._active is not None,
+                "queue_depth": depth,
+                "queue_limit": self.max_queue,
+                "cooldown_remaining": float(cooldown),
+                "average_service_seconds": round(float(avg), 2),
+                "samples": len(self._durations),
+                "retry_after_seconds": int(retry_after),
+                "plain": plain,
+            }
+
     def status(self) -> Dict[str, Any]:
         """Return timing/count data with no chat text or personal content."""
         with self._condition:
@@ -386,6 +471,7 @@ class ChatLoadGuard:
             self._active = None
             self._active_started = None
             self._cooldown_until = 0.0
+            self._durations.clear()
             self._condition.notify_all()
 
 

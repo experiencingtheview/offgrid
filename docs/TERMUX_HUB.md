@@ -910,16 +910,50 @@ For one complete manual proof run on one real Android phone, follow
 `sh scripts/termux_real_check.sh` for a read-only summary that writes no files.
 ## 9. Tier stacking from the phone
 
-The phone is the always-on ears and mouth. Adding a laptop, Pi or mini PC as a
-LAN peer adds a thinking layer; it never replaces the phone.
+The phone is the always-on ears and mouth. Adding a laptop, Pi, mini PC, scrap
+cluster or server as a LAN peer adds a thinking layer; it never replaces the
+phone, which keeps alerts and voice.
 
 - `offgrid tiers show` lists this phone's layer and each registered peer
   (`offgrid fleet add NAME --url http://LAN-IP:8776`).
 - `offgrid tiers route "plan a refactor"` keeps alerts, status, reminders and
   short questions on the phone and hands hard or long questions to the next
-  online layer on the local network.
+  online layer on the local network. Add `--to pi` (or `scrap_cluster`,
+  `mini_pc`, `server`) to ask for a layer kind.
+- `offgrid tiers route "plan a refactor" --hand-down-from rack1 --reason "timed out"`
+  moves a failed or busy question to the next lower online layer and finally
+  back to the phone. Offline, overloaded, busy, hot (40 C or more) or low-battery
+  (20% or less, not charging) peers are skipped. Alerts and voice commands never
+  leave the phone.
 - No higher layer online: the question stays on the phone and says so.
 - No cloud, no account, no telemetry. Peers must be private LAN addresses.
 
-`offgrid models pick` names the phone model (Qwen3.5-2B on 6 GB real RAM, 0.5B
-below that). Virtual RAM (zram) is never counted.
+`offgrid models pick` names the phone model (Qwen3.5-2B on 6 GB real RAM, 1.5B
+fallback on 4-5 GB, 0.5B below that). Virtual RAM (zram) is never counted. Pass
+measured numbers to apply the speed and heat guardrails, for example
+`offgrid models pick --tokens-per-sec 3.2 --temperature-c 33`. The 1.5B fallback
+is not bundled and has no pinned download: install a 1.5B Q4_K_M GGUF file by
+hand. 3B is blocked on phones.
+
+Studio chat scaling on the hub:
+
+- **Context and memory:** `StudioChatRunner` keeps the newest turns, writes a
+  deterministic local summary of older turns, retrieves the few older lines that
+  match the question, and adds matching local memory notes when
+  `.offgrid/memory.db` already exists (the Studio chat runner closes that
+  database on server shutdown). `OFFGRID_CONTEXT=N` caps the context budget
+  (phone hub default 5000 characters).
+- **Burst queue:** `/v1/offgrid/guard` reports `backpressure` (idle, busy,
+  cooling, full, queue depth and a retry estimate). A full queue returns HTTP
+  429 with a dynamic `Retry-After` header.
+- **Thermal/battery throttle:** battery at or below 20% (not charging) or 40 C   or more pauses heavy chat with HTTP 503 and a plain message; below 30% battery
+  (not charging) or above 35 C caps replies at 96 tokens. The throttle is
+  checked again when a queued chat gets the active slot, so a burst cannot run
+  through a pause that started while it waited. The message says alerts and
+  voice stay on. Throttling is automatic on Termux/Android;
+  `OFFGRID_THROTTLE=0` turns it off and `OFFGRID_THROTTLE=1` forces it on.
+  `/v1/offgrid/guard` includes the plain `throttle` status. Thresholds are
+  OffGrid defaults, not a battery maker's limits.
+- **Measured limit:** context compaction is wired into the single-model
+  `StudioChatRunner`, not the full team runner; the default summary is
+  extractive and retrieval is word overlap, not embeddings.

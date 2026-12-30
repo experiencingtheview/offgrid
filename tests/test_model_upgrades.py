@@ -149,7 +149,11 @@ class UpgradeTests(unittest.TestCase):
         self.assertIn("2b", state["blocked"])
         with self.assertRaises(up.UpgradeError):
             up.promote(self.root)
-        self.assertFalse(up.offer(self.root, cap())["available"])
+        # The failed 2B is not offered again, but the smaller phone fallback
+        # (1.5B) still runs properly on this phone and may be offered.
+        fallback = up.offer(self.root, cap())
+        self.assertTrue(fallback["available"])
+        self.assertEqual(fallback["model_key"], "1.5b")
 
     def test_promote_requires_a_passed_self_test(self):
         self._activate_old("0.5b")
