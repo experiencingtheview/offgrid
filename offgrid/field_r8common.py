@@ -30,7 +30,17 @@ _EMAIL_RE = re.compile(
 )
 _URL_RE = re.compile(r"(?:https?://|www\.)\S+", re.IGNORECASE)
 _PHONE_RE = re.compile(
-    r"(?<!\d)(?:\+?1[\s.-]?)?(?:\(?\d{3}\)?[\s.-]?)\d{3}[\s.-]?\d{4}(?!\d)"
+    # Require phone formatting: a country-code plus, a bracketed area code,
+    # US-style 3-3-4 groups with separators, or 2-2-4-4 international groups.
+    # A bare run of 10 digits is not a phone number; it can be a quantity,
+    # lot code or other plain number.  A shaped group like 100 200 3000 is
+    # still refused, because it matches the US phone shape.
+    r"(?<!\d)(?:"
+    r"\(\d{3}\)[\s.-]?\d{3}[\s.-]?\d{4}"
+    r"|(?:\+?1[\s.-])?\d{3}[\s.-]\d{3}[\s.-]\d{4}"
+    r"|(?:00)?\d{2}[\s.-]\d{2}[\s.-]\d{4}[\s.-]\d{4}"
+    r"|\+\d(?:[\s().-]*\d){6,14}"
+    r")(?!\d)"
 )
 _MALFORMED_CONSENT = (
     "the saved state file has a malformed consent record. OffGrid left it "

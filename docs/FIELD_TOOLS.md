@@ -2212,7 +2212,11 @@ FTC and Poison Help. Tests in `tests/test_field_round8_tools.py` cover
 registration, help and docs action lists, no-network imports, official sources,
 safety blocks, corrupt, wrong-version and malformed state preservation, cap
 refusal, strict text refusal, consent and revocation, contact privacy refusals,
-printable HTML escaping and domain behavior. None of these tools replaces a
+printable HTML escaping and domain behavior. The shared contact screen refuses
+phone numbers in phone format: US-style 3-3-4 groups such as `555-123-4567`,
+a bracketed area code, 2-2-4-4 international groups, or a leading
+country-code plus. A bare run of 10 digits is not a phone number, so a
+quantity or lot code like `1234567890 gallons` is allowed. None of these tools replaces a
 qualified electrician, utility, clinician, poison center, veterinarian,
 fire department, emergency service, cargo-securement professional or legal
 adviser.

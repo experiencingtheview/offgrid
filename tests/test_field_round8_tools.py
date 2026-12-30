@@ -444,8 +444,30 @@ class Round8RegistrationTests(unittest.TestCase):
 
     def test_contact_detail_helper_refuses_private_contacts(self) -> None:
         self.assertEqual(field_r8common.reject_contact_text("general hall notice", "body", ValueError), "general hall notice")
+        for plain in (
+            "1234567890 gallons",
+            "lot code 5551234567 raised today",
+            "count 1 2 3 4 5 6 7 8 9 0 will not match",
+            "order 12345678901 shipped",
+            "meet on 2027-01-10",
+            "part 1234-5678",
+        ):
+            with self.subTest(plain=plain):
+                self.assertEqual(
+                    field_r8common.reject_contact_text(plain, "body", ValueError), plain
+                )
         for bad in (
             "call 555-123-4567",
+            "call (555) 123-4567",
+            "call (555)123-4567",
+            "call 555.123.4567",
+            "call 555 123 4567",
+            "call 1-555-123-4567",
+            "call +1 555 123 4567",
+            "call +15551234567",
+            "call +44 20 7946 0958",
+            "call 44 20 7946 0958",
+            "call 0044 20 7946 0958",
             "mail helper@example.com",
             "see https://example.test/page",
             "visit 12 Main Street",
