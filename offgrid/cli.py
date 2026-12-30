@@ -137,6 +137,7 @@ OffGrid - a free, offline, multi-agent coding team on your own machine.
   offgrid sharpening [tool-add|tool-list|session-add|session-list|coach|status|safety|sources]  hand-tool sharpening log and stop cards with no powered instructions
   offgrid barter-reserve [plan-set|plan-revoke|plan-reconsent|item-add|item-list|skill-add|skill-list|plan|status|safety|sources]  private cash coverage band and barter reserve plan with no amounts or locations
   offgrid welcome-wagon [newcomer-add|newcomer-list|newcomer-revoke|newcomer-reconsent|visit-add|visit-list|visit-done|welcome|status|safety|sources]  consent-based newcomer welcome visit notebook with a local checklist
+  offgrid drone-repeater [plan-set|plan-list|simulate|checkin|retrieve|runs|status|safety|sources]  simulated drone drop of a Meshtastic or MeshCore repeater with non-GPS fallbacks
   offgrid compost-brain [pile-add|pile-list|obs-add|obs-list|coach|guide|revoke|reconsent|status|safety|sources]  local compost pile log and simple compost coaching with no sensors
   offgrid rain-barrels [barrel-add|barrel-list|reading-add|reading-list|network|guide|revoke|reconsent|status|safety|sources]  consent-based shared rain barrel network with non-potable water stop lines
   offgrid fence-line [line-add|line-list|inspection-add|inspection-list|guide|revoke|reconsent|status|safety|sources]  local fence inspection log with downed-wire, wildlife and lightning stop lines
@@ -2478,6 +2479,16 @@ def build_parser() -> argparse.ArgumentParser:
         "welcome-wagon", help="consent-based newcomer welcome visit notebook with a local checklist"
     )
     _field_welcomewagon.add_arguments(welcome_wagon)
+
+    # Drone repeater deployment simulation.  Simulation only: no drone control,
+    # no radio and no network.  The module owns its own --workspace flag.
+    from . import field_dronerepeater as _field_dronerepeater
+
+    drone_repeater = subparsers.add_parser(
+        "drone-repeater",
+        help="simulated drone drop of a Meshtastic or MeshCore repeater with non-GPS fallbacks",
+    )
+    _field_dronerepeater.add_arguments(drone_repeater)
 
     # Round-eight household and community field tools.  Each module owns its
     # own --workspace and --json arguments and uses local state only.
@@ -9799,6 +9810,12 @@ def cmd_welcome_wagon(args: argparse.Namespace) -> int:
     return field_welcomewagon.handle_cli(args)
 
 
+def cmd_drone_repeater(args: argparse.Namespace) -> int:
+    from . import field_dronerepeater
+
+    return field_dronerepeater.handle_cli(args)
+
+
 def cmd_compost_brain(args: argparse.Namespace) -> int:
     from . import field_compost
 
@@ -9991,6 +10008,7 @@ COMMANDS = {
     "sharpening": cmd_sharpening,
     "barter-reserve": cmd_barter_reserve,
     "welcome-wagon": cmd_welcome_wagon,
+    "drone-repeater": cmd_drone_repeater,
     "compost-brain": cmd_compost_brain,
     "rain-barrels": cmd_rain_barrels,
     "fence-line": cmd_fence_line,

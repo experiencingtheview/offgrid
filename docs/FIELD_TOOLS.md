@@ -1,4 +1,4 @@
-# Field tools: update, health, digest, guardian, power, voice, convoy, parts, repair, round-five, round-seven, round-eight, round-nine, round-ten, round-eleven, round-twelve, round-three community, round-thirteen and round-eight household tools
+# Field tools: update, health, digest, guardian, power, voice, convoy, parts, repair, round-five, round-seven, round-eight, round-nine, round-ten, round-eleven, round-twelve, round-three community, round-thirteen, round-eight household and drone repeater tools
 
 The first nine tools are the round-two field set. The scavenging upgrades in
 sections 8 and 9 add safety and recycling depth. Sections 10 to 19 add the ten
@@ -20,6 +20,9 @@ field tools section at the end adds ten more local-first tools for compost,
 rain barrels, fence lines, herb gardens, load securing, community bulletins,
 shared tool batteries, wildfire smoke plans, skill trees and pen pal letters;
 the earlier round-eight label above refers only to the five phone-hub tools.
+The drone repeater deployment simulation section adds one local, simulation-only
+tool for planning and testing a drone drop of a Meshtastic or MeshCore
+repeater node; it owns, flies and controls no drone.
 
 These tools help a person run an off-grid rig without a cloud account.
 Everything stays on this machine. There is no sign-in, no API key, no telemetry,
@@ -1926,7 +1929,7 @@ python3 -m unittest tests.test_field_health tests.test_field_digest \
   tests.test_field_overwatch tests.test_field_wifisense \
   tests.test_field_round10_cli tests.test_field_round11 tests.test_field_round12 \
   tests.test_field_round11_priority5 tests.test_field_round13 \
-  tests.test_field_round8_tools
+  tests.test_field_round8_tools tests.test_field_drone_repeater
 ```
 
 All sensor, valve, generator, convoy, voice, weather, greenhouse, livestock,
@@ -1964,7 +1967,11 @@ equipment and refuses unsafe cases; `neighbor-skills` has no GPS, identity
 verification or tracking and shows revoked records as inactive markers;
 `migration` has no weather, map or traffic feed; `scrap-metal` gives possible
 matches and safety coaching, not cutting instructions; and `night-power`
-controls no hardware and changes no notification or alarm setting. New
+controls no hardware and changes no notification or alarm setting. The drone
+repeater deployment simulator is a what-if calculation only: it owns, flies
+and controls no drone, releases no payload, uses no radio or GPS receiver, and
+its fixed wind, battery, failsafe and fallback navigation limits are
+simulation defaults, not aircraft maker limits or flight approval. New
 sources were checked on NWS and CDC pages.
 
 ## Round-three community layer
@@ -2196,6 +2203,98 @@ payment or emergency-service connection, and no tool replaces a qualified
 electrician, well contractor, food-safety professional, qualified lumber
 grader, clinician or crisis line, veterinarian, hydrologist, qualified
 sharpening mechanic, financial adviser or emergency service.
+
+## Drone repeater deployment simulation round
+
+One local, simulation-only tool plans and tests a drone carrying, releasing and
+retrieving a Meshtastic or MeshCore repeater node at a treetop or mast position.
+It has no account, API key, cloud call, telemetry, upload, price, checkout,
+hardware control, radio, GPS receiver or network use. It owns no drone, flies
+no drone, releases no payload and never has been tested with a real aircraft,
+Meshtastic or MeshCore radio. All flight, wind, battery, link, failsafe and
+fallback navigation results are simple arithmetic from fixed simulation
+defaults, not aircraft maker limits, weather data or flight approval. State is
+local and unencrypted under `.offgrid/field/`; keep the device private.
+
+```console
+offgrid drone-repeater [plan-set|plan-list|simulate|checkin|retrieve|runs|status|safety|sources]
+```
+
+- `plan-set` saves one active plan for a site label: tree or mast, mount height,
+distance from launch, Meshtastic or MeshCore node, cruise and release altitude,
+speeds, sustained wind and gust limits, battery reserve and low-battery
+threshold, failsafe action (`return` or `land`), link-loss timeout, hover time,
+known landmarks, mesh relays and the non-GPS fallback order. Site labels and
+notes refuse addresses, ZIP codes, coordinates, email addresses, phone numbers
+and web links. A plan without at least one non-GPS fallback is refused: GPS
+must not be the only navigation. `gps` cannot be listed as a fallback. Release
+altitude must be at least 2 m above the mount and not above cruise altitude;
+gust limit must be above the sustained wind limit; the low-battery threshold
+must be above the reserve. Old plans are kept as hidden markers for `plan-list
+--all`; the plan history caps at 200 and refuses instead of trimming.
+- `simulate` runs a deployment: takeoff, outbound cruise, descent to the site,
+station-keeping hover, release, return and landing. `--wind-mps` and
+`--gust-mps` set the weather. The simulation refuses to take off when wind or
+gust is above the plan limits (`no_go_wind`), or when battery is at or below
+the low-battery failsafe threshold or cannot finish the estimated mission
+above that threshold (`no_go_battery`). Each run records battery start and end,
+duration, events, the navigation mode per leg, warnings, `simulated: true`,
+`real_drone_flown: false` and `real_radio_used: false`. Runs cap at 500 and
+refuse instead of trimming.
+- `--fault` and `--fault-phase` inject one fault at the start of `outbound`
+(after takeoff), `site` (after arrival, before release or pickup) or `return`
+(at the site after release or pickup). `link-loss` waits the plan timeout,
+then auto-returns when the reserve allows or auto-lands at the current
+position. `low-battery` applies the low-battery failsafe at the threshold:
+auto-return only when the landing battery stays at or above the reserve,
+otherwise auto-land at the current position. `gust` triggers the same failsafe.
+With `--failsafe land`, link loss, low battery and gust auto-land instead of
+returning. A fault before release leaves `released: false` and
+`node_status: not_deployed`; after release the node stays `deployed` in the
+field. Runs record `landed_at`, `drone_home` and plain warnings when the
+simulated drone lands away from launch.
+- `gps-loss` shows the fallback design. With GPS lost, the simulation picks the
+first usable fallback in plan order. `optical-flow` works only at or below
+15 m altitude and 6 m/s wind; `landmark` needs at least one known landmark;
+`mesh` needs at least one mesh relay and a site within 1000 m. If no fallback
+works at that phase, the simulation holds briefly and auto-lands at the current
+position. `nav_log` records `gps` normally or the fallback mode per leg, and
+`none` when no fallback is usable. `plan-set` warns when the chosen fallbacks
+cannot cover the cruise altitude or distance.
+- `checkin` records a simulated check-in over the Meshtastic or MeshCore mesh
+for the latest deployed node (or `--run RUN_ID`): `--heard yes` marks
+`checked_in`; `--heard no` marks `checkin_missed` and says a miss does not
+prove the node failed. `--hops` is 1 to 8. A multi-hop check-in with too few
+planned mesh relays adds an unverified warning. No real radio is used.
+- `retrieve` simulates a second flight to pick up the node and return it. It
+needs a released deployed node; a node with no recorded check-in still can be
+retrieved, with a warning. `node_returned` is true only when the simulated
+drone brings the node back to launch: a failsafe return after pickup counts,
+while an auto-land after pickup away from launch marks the deployment run
+`with_landed_drone`, removes it from pending nodes and refuses later check-in
+or retrieval of that node. The deployment run's `node_status` becomes
+`retrieved` only when the node comes back to launch.
+- `runs` lists recent simulation runs, newest first, up to `--limit`. `status`
+shows the active plan, pending simulated nodes, the count of nodes with a
+simulated drone that landed away from launch, counts and honest flags:
+`simulation_only: true`, `real_drone_flown: false`, `drone_owned: false`,
+`hardware_control: false`, `network_used: false`, `real_radio_used: false`,
+`gps_required: false` and `gps_only_navigation_allowed: false`.
+- `safety` gives a plain block with hazard, why, recognition, safe procedure,
+stop-and-get-help and official sources. `sources` lists the reused verified
+sources from `offgrid/field_sources.py` (FAA drone and recreational flyer rules,
+NWS wind safety and FCC RF safety); no new source claims were added. The
+tool does not replace a tested aircraft preflight checklist, the aircraft
+maker's limits, FAA rules, local radio rules or emergency services.
+
+Each action writes to the local action log without site labels, plan notes or
+check-in notes. Tests in `tests/test_field_drone_repeater.py` cover
+registration, help and docs action lists, no-network imports, official
+sources, the safety block, corrupt, wrong-version and malformed state
+preservation, plan validation, GPS-only refusal, nominal deploy, check-in and
+retrieval, wind and battery no-go limits, link-loss, low-battery and gust
+failsafes with auto-return and auto-land, optical-flow, landmark and mesh
+fallbacks with GPS loss, retrieval faults, caps and action-log privacy.
 
 ## Round-eight household and community field tools
 

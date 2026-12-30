@@ -561,6 +561,28 @@ offgrid barter-reserve plan-set --coverage 3-to-7-days --consent --consent-by Sa
 offgrid welcome-wagon newcomer-add Pat --consent --consent-by Pat
 ```
 
+## Drone repeater deployment simulation round
+
+One local, simulation-only tool plans and tests a drone carrying, releasing and
+retrieving a Meshtastic or MeshCore repeater node at a treetop or mast. It
+owns, flies and controls no drone, releases no payload and uses no radio, GPS
+receiver, hardware, cloud or network. Flight path, wind, battery, link loss,
+failsafe and fallback navigation results are simple arithmetic from fixed
+simulation defaults, not aircraft maker limits or flight approval. GPS must
+not be the only navigation: a plan needs at least one non-GPS fallback
+(optical flow, landmark or mesh), and GPS loss can be simulated for any phase.
+Failsafes cover link loss, low battery and gust with auto-return or auto-land,
+and retrieval is simulated as a second flight. See
+[docs/FIELD_TOOLS.md](docs/FIELD_TOOLS.md).
+
+```console
+offgrid drone-repeater plan-set "North ridge" --mount-height-m 12 --radio meshtastic
+offgrid drone-repeater simulate --wind-mps 3 --gust-mps 5 --battery-pct 80
+offgrid drone-repeater simulate --fault gps-loss --fault-phase outbound
+offgrid drone-repeater checkin --heard yes --hops 2
+offgrid drone-repeater retrieve
+```
+
 ## Round-eight household and community field tools
 
 Ten local-first, offline household and community tools cover a compost pile
