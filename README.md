@@ -1171,6 +1171,76 @@ cards were added (`shutoffs`, `family_plan`, `towing`, `wood_heat`, `pantry`;
 39 total) with official https sources checked on 2026-12-23. See
 [docs/ROUND_SIXTEEN.md](docs/ROUND_SIXTEEN.md).
 
+### Boot into OffGrid kiosk mode
+
+Kiosk mode boots a phone or home hub straight into the OffGrid Command Center.
+It stays local, free, and offline, with no account, API key, telemetry or cloud.
+The phone tier runs in Termux on an Android phone such as the DOOGEE without
+root, a wipe or a bootloader unlock. OffGrid starts on boot, opens the Command
+Center full screen, restarts after a crash or hang, and exits only with the
+owner PIN or gesture on the kiosk page or in Termux. Meshtastic, MeshCore and
+ATAK are required in the kiosk allowlist. The status check refuses phone UI
+escape paths such as Settings, launchers, browsers and the store; it reports
+the phone as not locked down yet until the owner completes the Android steps
+and records them with `confirm-lockdown`. The battery and heat guardrails give
+24/7 charging guidance, advise reducing heavy work at 40 C, pause the phone
+kiosk at 45 C and resume at 38 C, including while the phone supervisor runs. Uninstall stops the
+supervisor and removes only the OffGrid boot hook while keeping chats, models,
+keys and backups.
+
+The home hub tier installs an autostart system service for the Command Center,
+restarts it after a crash or hang, boots straight to the Command Center with no
+desktop, gives plain-language failure status, and rolls back to the
+last-known-good config. Guided first-boot setup walks a beginner through each
+step; experienced users can skip ahead and get direct, short steps.
+
+```console
+offgrid kiosk guide
+offgrid kiosk setup-phone --url http://127.0.0.1:8098/?kiosk=1
+offgrid kiosk setup-home
+offgrid kiosk home-install --apply
+offgrid kiosk status
+offgrid kiosk guard --charge 85 --temp 41 --charging
+sh scripts/termux_kiosk.sh install
+sh scripts/termux_kiosk.sh confirm-lockdown
+sh scripts/termux_kiosk.sh uninstall
+```
+
+See [docs/KIOSK_MODE.md](docs/KIOSK_MODE.md) for phone and home hub setup,
+the owner PIN/gesture lockout, thermal guardrails, reversible uninstall and
+the desktop test limits. Real phone checks still follow [docs/REAL_DEVICE_PROOF.md](docs/REAL_DEVICE_PROOF.md).
+
+### Agent mailbox
+
+`offgrid mailbox` is a Tinstring-style offline mailbox for local agents. It
+keeps mail, grants and its audit log under `.offgrid/mailbox/`, with no cloud,
+account, API key, telemetry or hidden network call. Owner grants are explicit,
+revocable and off by default: no agent can send or receive until an owner runs
+`grant ... --consent`; on two nodes, each node needs its own grant, and both
+use a shared spool with `--lan-path` or `--meshtastic-path`. Same-node agents
+deliver straight to the local inbox. Messages wait in a local outbox when the
+LAN or Meshtastic transport is offline, then move when `flush` or `receive`
+runs. Tier hand-up and hand-down are local metadata handoffs between phone,
+hub and server tiers with a handoff trail. The local audit log is hash-chained
+and checked with `audit-verify`; revocation blocks queued mail only when no
+active send grant remains and does not recall delivered mail. The default
+transports are local file spools or injected bridges; no real radio or LAN
+bridge is tested or claimed.
+
+```console
+offgrid mailbox configure "Phone mailbox" --tier phone
+offgrid mailbox agent-add alice
+offgrid mailbox agent-add bob
+offgrid mailbox grant alice bob --scopes send,receive --consent
+offgrid mailbox send alice bob --subject "Water check" --body "Check the north tank."
+offgrid mailbox inbox
+offgrid mailbox audit-verify
+```
+
+See [docs/AGENT_MAILBOX.md](docs/AGENT_MAILBOX.md) for grants, revocation,
+LAN and Meshtastic store-and-forward, tier handoff, audit entries and honest
+limits.
+
 ### Put it on your desktop
 
 Create a native shortcut for the copy you are using:

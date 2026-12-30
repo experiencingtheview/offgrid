@@ -518,6 +518,17 @@ input:focus:not(:focus-visible), select:focus:not(:focus-visible), textarea:focu
 .diff-del .diff-sign, .diff-del code { color: #ffcaca; }
 .inline-progress { width: 100%; height: 0.55rem; accent-color: var(--accent-2); margin: 0.25rem 0 0.35rem; }
 .memory-meter { margin: 0.55rem 0; padding: 0.5rem 0.65rem; border: 1px solid var(--line-soft); border-radius: 8px; background: #121820; }
+html.offgrid-kiosk, body.offgrid-kiosk { overscroll-behavior: none; -webkit-user-select: none; user-select: none; }
+html.offgrid-kiosk .skip-link, body.offgrid-kiosk .skip-link { display: none; }
+.offgrid-kiosk-fullscreen-hint { position: fixed; left: 50%; top: 0.75rem; transform: translateX(-50%); z-index: 9998; padding: 0.55rem 0.9rem; border: 1px solid var(--line); border-radius: 999px; background: #121820; color: #f2ddae; font: inherit; cursor: pointer; }
+.offgrid-kiosk-exit-button { position: fixed; right: 0.5rem; bottom: 0.5rem; z-index: 9997; padding: 0.35rem 0.55rem; border: 1px solid var(--line-soft); border-radius: 8px; background: rgba(18, 24, 32, 0.72); color: var(--muted); font: inherit; font-size: 0.72rem; opacity: 0.55; }
+.offgrid-kiosk-exit-button:hover, .offgrid-kiosk-exit-button:focus-visible { opacity: 1; }
+.offgrid-kiosk-exit-modal { position: fixed; inset: 0; z-index: 9999; display: flex; align-items: center; justify-content: center; padding: 1rem; background: rgba(5, 8, 11, 0.82); }
+.offgrid-kiosk-exit-modal[hidden] { display: none; }
+.offgrid-kiosk-exit-form { width: min(100%, 22rem); display: flex; flex-direction: column; gap: 0.55rem; padding: 1rem; border: 1px solid var(--line); border-radius: 12px; background: #121820; color: var(--text); }
+.offgrid-kiosk-exit-form h2 { margin: 0; font-size: 1.05rem; }
+.offgrid-kiosk-exit-form input { min-height: 44px; padding: 0.45rem 0.6rem; border: 1px solid var(--line); border-radius: 8px; background: #0c1114; color: var(--text); font: inherit; }
+.offgrid-kiosk-exit-message { min-height: 1.2em; margin: 0; font-size: 0.85rem; color: #f2ddae; }
 .memory-meter .card-head { margin: 0 0 0.2rem; align-items: center; }
 .memory-meter progress { width: 100%; height: 0.5rem; accent-color: var(--accent-2); }
 .memory-meter p { margin: 0.2rem 0 0; }

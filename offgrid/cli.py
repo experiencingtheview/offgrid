@@ -140,6 +140,8 @@ OffGrid - a free, offline, multi-agent coding team on your own machine.
   offgrid easy                                      one-click setup in your browser (start here)
   offgrid studio                                    the team in one local browser app
   offgrid command [--check-loopback]                local control terminal: limits, learning, hub, security, drones, library, coding
+  offgrid kiosk [setup-phone|setup-home|status|guide|exit-set|exit|guard|home-install|recover|rollback|uninstall-plan]  boot-into-OffGrid kiosk mode for phones and home hubs
+  offgrid mailbox [configure|agent-add|grant|grants|grant-revoke|send|flush|receive|outbox|inbox|hand-up|hand-down|audit|audit-verify|status]  offline agent mailbox with owner grants and store-and-forward
   offgrid model-proof [--model KEY] [--allow-download] [--json]  prove the embedded model works and save a fit card
   offgrid field-pack [build|verify|describe|list|install|update|sign|keygen|rollback]  build, sign, update, roll back or install a USB field pack
   offgrid command-backup [create|inspect|preview|restore|drill|cleanup-drills]  encrypted Command Center backup, restore, restore drill and drill cleanup
@@ -2459,6 +2461,7 @@ def build_parser() -> argparse.ArgumentParser:
     from . import round12_cli
     from . import round14_cli
     from . import round15_cli
+    from . import kiosk_cli
     from . import round16_cli
     from . import round4_cli
     from . import wow_cli
@@ -2469,6 +2472,7 @@ def build_parser() -> argparse.ArgumentParser:
     round14_cli.add_parsers(subparsers, add_common)
     round15_cli.add_parsers(subparsers, add_common)
     round16_cli.add_parsers(subparsers, add_common)
+    kiosk_cli.add_parsers(subparsers, add_common)
     round4_cli.add_parsers(subparsers, add_common)
     wow_cli.add_parsers(subparsers, add_common)
     # Round-two field follow-ups (items 1-9).  Each module owns its arguments
@@ -2839,6 +2843,13 @@ def build_parser() -> argparse.ArgumentParser:
         "night-power", help="quiet power night mode load priority planner with no hardware control"
     )
     _field_nightpower.add_arguments(night_power)
+
+    from . import agent_mailbox as _agent_mailbox
+
+    mailbox = subparsers.add_parser(
+        "mailbox", help="offline agent mailbox with owner grants and store-and-forward"
+    )
+    _agent_mailbox.add_arguments(mailbox)
 
     return parser
 
@@ -10966,6 +10977,12 @@ def cmd_wifi_sensing(args: argparse.Namespace) -> int:
     return field_wifisense.handle_cli(args)
 
 
+def cmd_mailbox(args: argparse.Namespace) -> int:
+    from . import agent_mailbox
+
+    return agent_mailbox.handle_cli(args)
+
+
 COMMANDS = {
     "run": cmd_run,
     "chat": cmd_chat,
@@ -11049,6 +11066,7 @@ COMMANDS = {
     "migration": cmd_migration,
     "scrap-metal": cmd_scrap_metal,
     "night-power": cmd_night_power,
+    "mailbox": cmd_mailbox,
     "whats-new": cmd_whats_new,
     "safety-eval": cmd_safety_eval,
     "config": cmd_config,
@@ -11088,10 +11106,12 @@ from . import round10_cli as _round10_cli
 from . import round12_cli as _round12_cli
 from . import round14_cli as _round14_cli
 from . import round15_cli as _round15_cli
+from . import kiosk_cli as _kiosk_cli
 from . import round16_cli as _round16_cli
 from . import round4_cli as _round4_cli
 from . import wow_cli as _wow_cli
 
+COMMANDS.update(_kiosk_cli.HANDLERS)
 COMMANDS.update(_round6_cli.HANDLERS)
 COMMANDS.update(_round10_cli.HANDLERS)
 COMMANDS.update(_round12_cli.HANDLERS)

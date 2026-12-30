@@ -2775,6 +2775,7 @@ class ControlCenterApp:
             "/api/hub/revoke": self._post_hub_revoke,
             "/api/hub/revoke-all": self._post_hub_revoke_all,
             "/api/hub/fleet-wake": self._post_hub_wake,
+            "/api/kiosk/exit": self._post_kiosk_exit,
         }
 
     def _run_post_handler(
@@ -2795,6 +2796,32 @@ class ControlCenterApp:
             return self._map_exception(exc)
 
     # -- onboarding/system ----------------------------------------------
+    def _post_kiosk_exit(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        from . import kiosk_mode
+
+        pin_raw = body.get("pin")
+        gesture_raw = body.get("gesture")
+        pin = str(pin_raw) if isinstance(pin_raw, (str, int)) and not isinstance(pin_raw, bool) else None
+        gesture = gesture_raw if isinstance(gesture_raw, str) else None
+        if not pin and not gesture:
+            return self._error(400, "enter the owner PIN or gesture to exit kiosk mode")
+        try:
+            result = kiosk_mode.exit_kiosk(
+                self.root, pin=pin or None, gesture=gesture or None, clock=self.clock
+            )
+        except kiosk_mode.KioskError as exc:
+            return self._error(400, str(exc))
+        if not result.get("ok"):
+            code = 429 if result.get("locked") else 403
+            return code, {
+                "ok": False,
+                "error": result.get("plain") or "kiosk exit refused",
+                "locked": bool(result.get("locked")),
+                "retry_after_seconds": result.get("retry_after_seconds", 0),
+                "remaining_attempts": result.get("remaining_attempts", 0),
+            }
+        return 200, {"ok": True, "plain": "Owner code accepted. Kiosk mode is closing."}
+
     def _post_onboarding(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
         if body.get("confirm") is not True:
             raise RequestError("confirm=true is required to finish first-run setup")
