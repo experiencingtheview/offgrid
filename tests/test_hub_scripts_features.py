@@ -79,6 +79,7 @@ class HubScriptsStaticTests(unittest.TestCase):
             "OFFGRID_HUB_HTTPS",
             "OFFGRID_HUB_TLS_ADDRESS",
             "OFFGRID_HUB_VOICE_AUTOSTART",
+            "OFFGRID_REASONING",
         ):
             self.assertIn(expected, proc.stdout)
 
@@ -118,6 +119,8 @@ class HubScriptsStaticTests(unittest.TestCase):
             "termux_selftest.py",
             "termux_pair.py",
             "termux_backup.py",
+            'OFFGRID_REASONING="${OFFGRID_REASONING:-off}"',
+            "export OFFGRID_REASONING",
         ):
             self.assertIn(expected, hub)
         # The Studio launch in both the fleet and local branches gets the
@@ -218,6 +221,9 @@ class HubScriptsRuntimeTests(unittest.TestCase):
             "#!/bin/sh\n"
             'printf \'%s\\n\' "$@" > "$OFFGRID_TEST_ARGS"\n'
             'printf \'%s\\n\' "${OFFGRID_HUB_STATE_DIR:-}" > "$OFFGRID_TEST_STATE_ENV"\n'
+            'if [ -n "${OFFGRID_TEST_REASONING_ENV:-}" ]; then\n'
+            '  printf \'%s\\n\' "${OFFGRID_REASONING:-unset}" > "$OFFGRID_TEST_REASONING_ENV"\n'
+            "fi\n"
             "exec sleep 60\n"
         )
         path = self.root / "OffGrid.sh"
@@ -269,6 +275,7 @@ class HubScriptsRuntimeTests(unittest.TestCase):
             "OFFGRID_HUB_BATTERY_INTERVAL",
             "OFFGRID_HUB_CHARGE_OFF",
             "OFFGRID_HUB_CHARGE_ON",
+            "OFFGRID_REASONING",
         ):
             env.pop(name, None)
         env.update(extra)
@@ -281,6 +288,7 @@ class HubScriptsRuntimeTests(unittest.TestCase):
         self.ports.append(port)
         args = self.root / "args"
         state_env = self.root / "state-env"
+        reasoning_env = self.root / "reasoning-env"
         env = self._base_env(
             OFFGRID_HUB_PORT=str(port),
             OFFGRID_HUB_HTTPS="yes",
@@ -289,6 +297,7 @@ class HubScriptsRuntimeTests(unittest.TestCase):
             OFFGRID_TEST_ARGS=str(args),
             OFFGRID_TEST_STATE_ENV=str(state_env),
             OFFGRID_TEST_VOICE_LOG=str(voice_log),
+            OFFGRID_TEST_REASONING_ENV=str(reasoning_env),
         )
         process = self._track(
             subprocess.Popen(
@@ -310,6 +319,7 @@ class HubScriptsRuntimeTests(unittest.TestCase):
         self.assertIn("--tls-address", argv)
         self.assertEqual(argv[argv.index("--tls-address") + 1], "192.168.1.50")
         self.assertEqual(state_env.read_text(encoding="utf-8").strip(), str(self.state))
+        self.assertEqual(reasoning_env.read_text(encoding="utf-8").strip(), "off")
         self.assertEqual(
             (self.state / "hub-https").read_text(encoding="utf-8").strip(), "1"
         )
@@ -343,6 +353,49 @@ class HubScriptsRuntimeTests(unittest.TestCase):
             lambda: "--stop" in voice_log.read_text(encoding="utf-8"),
             message="voice helper stop",
         )
+        process.wait(timeout=10)
+
+    def test_reasoning_override_reaches_studio(self):
+        self._fake_offgrid()
+        port = _free_port()
+        self.ports.append(port)
+        args = self.root / "args"
+        reasoning_env = self.root / "reasoning-env"
+        env = self._base_env(
+            OFFGRID_HUB_PORT=str(port),
+            OFFGRID_REASONING="auto",
+            OFFGRID_TEST_ARGS=str(args),
+            OFFGRID_TEST_STATE_ENV=str(self.root / "state-env"),
+            OFFGRID_TEST_REASONING_ENV=str(reasoning_env),
+        )
+        process = self._track(
+            subprocess.Popen(
+                ["sh", str(self.scripts / "termux_hub.sh")],
+                cwd=self.root,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+            )
+        )
+        _wait_for(
+            lambda: args.is_file() and args.stat().st_size,
+            message="studio args",
+        )
+        _wait_for(
+            lambda: reasoning_env.is_file() and reasoning_env.stat().st_size,
+            message="reasoning env",
+        )
+        self.assertEqual(reasoning_env.read_text(encoding="utf-8").strip(), "auto")
+        stopped = subprocess.run(
+            ["sh", str(self.scripts / "termux_hub.sh"), "--stop"],
+            cwd=self.root,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        self.assertEqual(stopped.returncode, 0, stopped.stderr)
         process.wait(timeout=10)
 
     def test_owner_commands_forward_arguments_and_errors(self):

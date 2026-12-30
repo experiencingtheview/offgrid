@@ -19,6 +19,10 @@ LAN_WATCH_PID=""
 FLEET_WATCH_PID=""
 CHAT_ONLY="${OFFGRID_HUB_CHAT_ONLY:-1}"
 FLEET="${OFFGRID_HUB_FLEET:-0}"
+# The phone-hub tier needs direct answers. Thinking models such as Qwen3.5-2B
+# spend the whole reply budget on hidden reasoning without this.
+OFFGRID_REASONING="${OFFGRID_REASONING:-off}"
+export OFFGRID_REASONING
 UPDATE_HEALTH_TIMEOUT="${OFFGRID_HUB_UPDATE_TIMEOUT:-30}"
 FLEET_INTERVAL="${OFFGRID_HUB_FLEET_INTERVAL:-10}"
 FLEET_LAST_STATE=""
@@ -222,6 +226,9 @@ Environment:
   OFFGRID_HUB_PORT       Studio port (default 8099)
   OFFGRID_HUB_STATE_DIR  private state directory
                          (default $HOME/.offgrid/termux-hub)
+  OFFGRID_REASONING      reasoning mode passed to llama-server when the engine
+                         supports it (default off: direct answers for thinking
+                         models; set auto or on to keep thinking)
   OFFGRID_HUB_KEY_FILE   access-key file (default <state>/studio-key)
   OFFGRID_HUB_SESSION_IDLE_SECONDS
                          sign out after this many seconds without use

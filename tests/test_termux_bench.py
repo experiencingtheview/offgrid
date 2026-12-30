@@ -198,6 +198,8 @@ class ChatTests(unittest.TestCase):
         self.assertGreaterEqual(result["latency_ms"], 0)
         self.assertEqual(self.seen["path"], "/v1/chat/completions")
         self.assertEqual(self.seen["authorization"], "Bearer secret")
+        self.assertEqual(self.seen["body"]["model"], "offgrid")
+        self.assertEqual(self.seen["body"]["max_tokens"], 8)
         self.assertEqual(self.seen["body"]["messages"][0]["role"], "user")
         self.assertFalse(self.seen["body"]["stream"])
 

@@ -112,6 +112,10 @@ On the first start the script:
   Studio key at `$HOME/.offgrid/termux-hub/studio-key` and mode `0600`;
 - binds Studio to `0.0.0.0:8099` instead of loopback;
 - starts Studio in chat-only mode, so the phone runs only the hub and the AI;
+- starts the model server with `--reasoning off` when the engine supports it
+  (set `OFFGRID_REASONING=auto` to keep thinking), so thinking models such as
+  Qwen3.5-2B give short direct answers instead of spending the reply budget on
+  hidden reasoning;
 - starts Studio with `--access-key-file`, so every remote client must sign in;
 - asks Termux for a wake lock, and warns if Android refuses it;
 - supervises Studio and restarts it after an unexpected exit;

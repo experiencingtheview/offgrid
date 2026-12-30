@@ -2123,6 +2123,7 @@ printf '{"percentage": %s, "status": "DISCHARGING", "plugged": "UNPLUGGED", "tem
         self.assertIn("*com.termux*", launcher)
         self.assertIn('command -v llama-server', launcher)
         self.assertIn("OFFGRID_MODEL_PID_FILE", launcher)
+        self.assertIn("OFFGRID_REASONING", launcher)
 
     def test_bootstrap_files_validate_the_runtime(self):
         self.assertTrue((REPO_ROOT / "launch" / "bootstrap.sh").is_file())
@@ -2808,6 +2809,77 @@ class FleetModelLauncherTests(unittest.TestCase):
                 os.kill(pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
+
+    @unittest.skipUnless(os.name == "posix", "shell launchers are POSIX-only")
+    def test_model_start_passes_reasoning_only_when_the_engine_supports_it(self):
+        for help_line in (
+            "  -c N --jinja --reasoning [on|off|auto]",
+            "  -c N --jinja --reasoning-format FORMAT",
+        ):
+            with self.subTest(help_line=help_line), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                self._copy_launcher(root)
+                (root / "models").mkdir()
+                (root / "models" / "test.gguf").write_bytes(b"fake")
+                started = root / "model-started"
+                server_args = root / "server-args.txt"
+                server = root / "runtime" / "llama" / "llama-server"
+                server.parent.mkdir(parents=True)
+                server.write_text(
+                    "#!/bin/sh\n"
+                    'if [ "$1" = "--help" ]; then\n'
+                    f"  printf '%s\\n' {help_line!r}\n"
+                    "  exit 0\n"
+                    "fi\n"
+                    'printf started > "$OFFGRID_TEST_MODEL_STARTED"\n'
+                    'printf \'%s\\n\' "$@" > "$OFFGRID_TEST_SERVER_ARGS"\n'
+                    "exec sleep 60\n",
+                    encoding="utf-8",
+                )
+                server.chmod(0o755)
+                bin_dir = root / "bin"
+                bin_dir.mkdir()
+                python = bin_dir / "python3"
+                python.write_text(
+                    "#!/bin/sh\n"
+                    'if [ "$1" = "-c" ]; then exit 0; fi\n'
+                    'if [ "$1" = "-" ]; then\n'
+                    '  [ -f "$OFFGRID_TEST_MODEL_STARTED" ] && exit 0\n'
+                    "  exit 1\n"
+                    "fi\n",
+                    encoding="utf-8",
+                )
+                python.chmod(0o755)
+                pid_file = root / "run" / "llama.pid"
+                env = {
+                    **os.environ,
+                    "PATH": f"{bin_dir}{os.pathsep}/usr/bin{os.pathsep}/bin",
+                    "OFFGRID_REASONING": "off",
+                    "OFFGRID_TEST_MODEL_STARTED": str(started),
+                    "OFFGRID_TEST_SERVER_ARGS": str(server_args),
+                    "OFFGRID_MODEL_PID_FILE": str(pid_file),
+                }
+                proc = subprocess.run(
+                    ["sh", str(root / "OffGrid.sh"), "__model-start"],
+                    cwd=root,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                recorded = server_args.read_text(encoding="utf-8").splitlines()
+                if "reasoning [" in help_line:
+                    self.assertEqual(
+                        recorded[recorded.index("--reasoning") + 1], "off"
+                    )
+                else:
+                    self.assertNotIn("--reasoning", recorded)
+                pid = int(pid_file.read_text(encoding="utf-8").split()[0])
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
 
     @unittest.skipUnless(os.name == "posix", "shell launchers are POSIX-only")
     def test_two_model_starts_keep_one_model(self):

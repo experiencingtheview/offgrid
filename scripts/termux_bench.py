@@ -284,7 +284,7 @@ def probe_chat(
         return {"ok": False, "error": "studio key is missing"}
     endpoint = url.rstrip("/") + "/v1/chat/completions"
     body = {
-        "model": "local",
+        "model": "offgrid",
         "messages": [{"role": "user", "content": DEFAULT_PROMPT}],
         "max_tokens": 8,
         "n_predict": 8,

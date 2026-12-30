@@ -1439,11 +1439,19 @@ class StudioChatRunner:
             self._providers[key] = provider
         return provider
 
-    def run(self, task: str, model: str = "") -> Dict[str, Any]:
+    def run(
+        self, task: str, model: str = "", max_tokens: Optional[int] = None
+    ) -> Dict[str, Any]:
         task = (task or "").strip()
         if not task:
             raise StudioError("empty message")
         key, config = self._selected(model)
+        budget = config.max_tokens
+        if max_tokens is not None:
+            # A caller can ask for a shorter reply, never a longer one than
+            # the hub's own limit (heat and queue safety on a phone).
+            requested = max(1, int(max_tokens))
+            budget = min(budget, requested) if budget else requested
         with self._lock:
             provider = self._provider(key, config)
             history = self._histories.setdefault(key, [])
@@ -1455,7 +1463,7 @@ class StudioChatRunner:
             completion = provider.chat(
                 messages,
                 temperature=config.temperature,
-                max_tokens=config.max_tokens,
+                max_tokens=budget,
             )
             text = (completion.text or "").strip()
             if not text:
@@ -3879,6 +3887,10 @@ class StudioServer:
         body = self._read_json(handler)
         if body is None:
             return
+        requested_max_tokens, max_tokens_error = self._chat_max_tokens(body)
+        if max_tokens_error:
+            self._send_error(handler, 400, max_tokens_error)
+            return
         task = _last_user_message(body.get("messages"))
         if not task:
             self._send_error(handler, 400, "messages must contain a non-empty user message")
@@ -3988,15 +4000,12 @@ class StudioServer:
                 guard_id=request_id,
                 conversation_id=conversation_id,
                 history_messages=history_messages,
+                max_tokens=requested_max_tokens,
             )
             return
         try:
             try:
-                reply = (
-                    self.runner.run(task, model=selected_model)
-                    if self.runner and selected_model
-                    else self.runner.run(task) if self.runner else None
-                )
+                reply = self._run_chat(task, selected_model, requested_max_tokens)
             except (StudioError, ProviderError) as exc:
                 self._send_error(handler, 502, str(exc))
                 return
@@ -4102,6 +4111,44 @@ class StudioServer:
             return None
         return body
 
+    @staticmethod
+    def _chat_max_tokens(body: Dict[str, Any]) -> Tuple[Optional[int], str]:
+        """Read an optional OpenAI-style output limit from a chat body."""
+        raw = body.get("max_tokens")
+        if raw is None:
+            raw = body.get("max_completion_tokens")
+        if raw is None:
+            return None, ""
+        error = "max_tokens must be a positive whole number, or -1 for no limit"
+        if isinstance(raw, bool):
+            return None, error
+        if isinstance(raw, int):
+            value = raw
+        elif isinstance(raw, float):
+            if not math.isfinite(raw) or not raw.is_integer():
+                return None, error
+            value = int(raw)
+        else:
+            return None, error
+        if value == -1:
+            # The bundled Studio chat page sends -1 for "no limit". The hub
+            # limit still applies in StudioChatRunner.run.
+            return None, ""
+        if value < 1:
+            return None, error
+        return value, ""
+
+    def _run_chat(
+        self, task: str, selected_model: str, max_tokens: Optional[int] = None
+    ) -> Any:
+        if self.runner is None:
+            return None
+        if max_tokens is not None and isinstance(self.runner, StudioChatRunner):
+            return self.runner.run(task, model=selected_model, max_tokens=max_tokens)
+        if selected_model:
+            return self.runner.run(task, model=selected_model)
+        return self.runner.run(task)
+
     def _stream(
         self,
         handler: BaseHTTPRequestHandler,
@@ -4114,6 +4161,7 @@ class StudioServer:
         guard_id: str = "",
         conversation_id: str = "",
         history_messages: Optional[List[Dict[str, Any]]] = None,
+        max_tokens: Optional[int] = None,
     ) -> None:
         """Stream one guard-owned chat reply.
 
@@ -4155,12 +4203,7 @@ class StudioServer:
             def work() -> None:
                 try:
                     results.put(
-                        (
-                            "ok",
-                            self.runner.run(task, model=selected_model)
-                            if self.runner and selected_model
-                            else self.runner.run(task) if self.runner else None,
-                        )
+                        ("ok", self._run_chat(task, selected_model, max_tokens))
                     )
                 except BaseException as exc:  # noqa: BLE001 - reported to the browser
                     results.put(("error", exc))

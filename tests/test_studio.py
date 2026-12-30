@@ -323,6 +323,8 @@ class FakeAIProvider:
                 "messages": list(messages),
                 "tools": tools,
                 "tool_names": tool_names,
+                "temperature": temperature,
+                "max_tokens": max_tokens,
             }
         )
         return Completion(
@@ -876,6 +878,16 @@ class StudioChatRunnerTests(unittest.TestCase):
         self.assertIn("reply 1", contents)
         self.assertEqual(contents[-1], "again")
 
+    def test_a_request_can_lower_the_reply_token_limit(self):
+        self.runner.run("hello", max_tokens=5)
+        self.assertEqual(self.provider.calls[0]["max_tokens"], 5)
+
+    def test_a_request_cannot_raise_the_hub_token_limit(self):
+        self.runner.run("hello", max_tokens=99999)
+        self.assertEqual(
+            self.provider.calls[0]["max_tokens"], self.config.max_tokens
+        )
+
     def test_fleet_wraps_the_default_model(self):
         self.config.fleet = True
         with mock.patch("offgrid.fleet.Fleet") as fleet_class, mock.patch(
@@ -983,6 +995,113 @@ class StudioChatRunnerTests(unittest.TestCase):
                 json.loads(body)["choices"][0]["message"]["content"],
                 "reply 1",
             )
+        finally:
+            server.stop()
+            thread.join(timeout=2)
+
+    def test_server_applies_max_tokens_and_rejects_zero(self):
+        server = StudioServer("127.0.0.1", 0, self.runner)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            status, _, _ = request(
+                server.port,
+                "/v1/chat/completions",
+                "POST",
+                {"messages": [{"role": "user", "content": "short"}], "max_tokens": 5},
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(self.provider.calls[-1]["max_tokens"], 5)
+
+            status, _, _ = request(
+                server.port,
+                "/v1/chat/completions",
+                "POST",
+                {
+                    "messages": [{"role": "user", "content": "streamed"}],
+                    "max_tokens": 6,
+                    "stream": True,
+                },
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(self.provider.calls[-1]["max_tokens"], 6)
+
+            status, _, _ = request(
+                server.port,
+                "/v1/chat/completions",
+                "POST",
+                {"messages": [{"role": "user", "content": "bad"}], "max_tokens": 0},
+            )
+            self.assertEqual(status, 400)
+            self.assertEqual(len(self.provider.calls), 2)
+        finally:
+            server.stop()
+            thread.join(timeout=2)
+
+    def test_server_matches_the_page_token_limit_rules(self):
+        server = StudioServer("127.0.0.1", 0, self.runner)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            # The bundled chat page sends -1 for "no limit". The hub limit
+            # still applies.
+            for stream in (False, True):
+                status, _, _ = request(
+                    server.port,
+                    "/v1/chat/completions",
+                    "POST",
+                    {
+                        "messages": [{"role": "user", "content": "hi"}],
+                        "max_tokens": -1,
+                        "stream": stream,
+                    },
+                )
+                self.assertEqual(status, 200)
+                self.assertEqual(
+                    self.provider.calls[-1]["max_tokens"], self.config.max_tokens
+                )
+
+            status, _, _ = request(
+                server.port,
+                "/v1/chat/completions",
+                "POST",
+                {
+                    "messages": [{"role": "user", "content": "alias"}],
+                    "max_completion_tokens": 7,
+                },
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(self.provider.calls[-1]["max_tokens"], 7)
+
+            status, _, _ = request(
+                server.port,
+                "/v1/chat/completions",
+                "POST",
+                {
+                    "messages": [{"role": "user", "content": "whole float"}],
+                    "max_tokens": 5.0,
+                },
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(self.provider.calls[-1]["max_tokens"], 5)
+
+            calls = len(self.provider.calls)
+            for bad in (0, -5, 5.9, "7", True, float("inf"), float("nan")):
+                with self.subTest(bad=bad):
+                    status, _, _ = request(
+                        server.port,
+                        "/v1/chat/completions",
+                        "POST",
+                        {
+                            "messages": [{"role": "user", "content": "bad"}],
+                            "max_tokens": bad,
+                        },
+                    )
+                    self.assertEqual(status, 400)
+            self.assertEqual(len(self.provider.calls), calls)
+
+            status, _, _ = request(server.port, "/health", "GET")
+            self.assertEqual(status, 200)
         finally:
             server.stop()
             thread.join(timeout=2)

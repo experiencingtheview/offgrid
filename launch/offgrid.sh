@@ -276,9 +276,17 @@ start_model_server() {
   if [ -n "$MODEL" ] && [ -x "$SERVER" ] && [ -z "${OFFGRID_NO_SERVER:-}" ] && [ "$START_MODEL" = 1 ]; then
     if ! probe; then
       echo "OffGrid: loading $(basename "$MODEL") on port $PORT (first token takes a moment)..."
-      "$SERVER" -m "$MODEL" --host 127.0.0.1 --port "$PORT" \
-        -c "${OFFGRID_CONTEXT:-8192}" --jinja \
-        >>"$ROOT/logs/llama.log" 2>&1 &
+      set -- -m "$MODEL" --host 127.0.0.1 --port "$PORT" \
+        -c "${OFFGRID_CONTEXT:-8192}" --jinja
+      # The Termux hub sets OFFGRID_REASONING=off so thinking models answer
+      # short hub questions directly instead of spending the whole reply
+      # budget on hidden reasoning. Older engines without the flag keep the
+      # old behavior.
+      if [ -n "${OFFGRID_REASONING:-}" ] &&
+        "$SERVER" --help 2>&1 | grep -qE -- '(^|[[:space:]])--reasoning([[:space:]=]|$)'; then
+        set -- "$@" --reasoning "$OFFGRID_REASONING"
+      fi
+      "$SERVER" "$@" >>"$ROOT/logs/llama.log" 2>&1 &
       record_model_pid "$!" "$MODEL_PID_FILE"
       waited=0
       while [ "$waited" -lt 180 ]; do
