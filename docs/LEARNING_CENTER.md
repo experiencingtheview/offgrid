@@ -409,6 +409,35 @@ The guides are local text and print offline.
   `tests/test_learning_flow.py`, `tests/test_learn.py` - learning loop,
   projects, spaced review and memory tests.
 
+## Course round: ATAK, Quest AR, FAA flying, drone scanning and scrap server reuse (30 December 2026)
+
+Five in-depth course guides live in `docs/learning/`. They are docs and content
+only: they add no app code and no new buttons. Each guide has a beginner
+step-by-step path, an experienced skip-ahead path, recall checks, a field
+task, a teach-back, spaced-review prompts, a four-part safety block (hazard,
+recognize, procedure, stop line), a privacy line, and sources with checked and
+review dates. Every guide opens with a status box that compares the documents
+with the code on this branch.
+
+| Guide | File |
+| --- | --- |
+| Course hub, audit table and shared standards | [docs/learning/README.md](learning/README.md) |
+| ATAK install, offline maps, markers, geofences, Meshtastic plugin, drone video | [docs/learning/ATAK_FIELD_COURSE.md](learning/ATAK_FIELD_COURSE.md) |
+| Quest AR learning: passthrough highlights, tabletop twin, grab-to-fly, pinch-zoom, comfort levels, failsafes | [docs/learning/QUEST_AR_LEARNING.md](learning/QUEST_AR_LEARNING.md) |
+| FAA legal flying: TRUST, Part 107, registration, Remote ID, sub-250 g myth, airspace | [docs/learning/FAA_LEGAL_FLYING.md](learning/FAA_LEGAL_FLYING.md) |
+| Drone 3D scan, photogrammetry and change detection | [docs/learning/DRONE_SCAN_PHOTOGRAMMETRY.md](learning/DRONE_SCAN_PHOTOGRAMMETRY.md) |
+| Scrap cluster and phone server farm reuse | [docs/learning/SCRAP_CLUSTER_PHONE_SERVER_FARM.md](learning/SCRAP_CLUSTER_PHONE_SERVER_FARM.md) |
+
+Audit result: the only shipped OffGrid pieces covered by these guides are the
+phone AR read-only network HUD, the local swarm grid markers, the drone plan
+geofence and preflight, the read-only drone telemetry snapshot, the Overwatch
+FAA legal notes, the phone hub, the fleet peer and the simple local endpoint
+load balancer. OffGrid has no ATAK integration, no ATAK plugin, no Quest app,
+no registration wizard, no Remote ID support, no airspace map, no
+photogrammetry or change detection, and no cluster or phone server farm. All of
+those are marked roadmap - not shipped. Do not describe them as existing
+features.
+
 ## Adding or changing content
 
 1. Pick the domain and ladder level. Add or update the topic id in
