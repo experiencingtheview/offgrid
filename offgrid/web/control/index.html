@@ -18,6 +18,7 @@
   <script src="./control-library.js" defer></script>
   <script src="./control-lock.js" defer></script>
   <script src="./control-coding.js" defer></script>
+  <script src="./control-companion.js" defer></script>
   <script src="./control-init.js" defer></script>
 </head>
 <body>
@@ -683,6 +684,25 @@
               </ul>
             </details>
           </div>
+          <div class="card" id="companion-card">
+            <div class="card-head">
+              <h2>Phone companion</h2>
+            </div>
+            <p class="muted small">Open your phone companion over local Wi-Fi. No account, no cloud, no data leaves your network. Press the button, then scan the code with your main phone camera.</p>
+            <div class="button-row">
+              <button id="companion-pair-button" type="button" class="button primary">Show companion QR code</button>
+            </div>
+            <div id="companion-pair-result" class="pair-result" hidden>
+              <div id="companion-pair-qr" class="pair-qr"></div>
+              <p class="muted small">If the camera cannot scan the code, open this address on the phone:</p>
+              <code id="companion-pair-url" class="pair-code"></code>
+              <p id="companion-pair-expiry" class="muted small"></p>
+              <p id="companion-pair-test" class="muted small"></p>
+            </div>
+            <p id="companion-status-line" class="muted small" role="status" aria-live="polite"></p>
+            <p id="companion-note" class="muted small"></p>
+            <p id="companion-error" class="error" role="alert" hidden></p>
+          </div>
         </section>
 
         <section id="view-security" class="view" data-view-panel="security" hidden>
@@ -1160,6 +1180,40 @@
         </section>
 
         <section id="view-system" class="view" data-view-panel="system" hidden>
+          <div class="card" id="guided-setup-card">
+            <div class="card-head">
+              <h2>Guided first sensor setup</h2>
+              <button id="guided-refresh" type="button" class="button small secondary">Refresh</button>
+            </div>
+            <p class="muted small">Pair your first sensor step by step in plain words. No account, no cloud, and the sample sensor needs no internet.</p>
+            <p id="guided-progress" class="muted small" role="status" aria-live="polite"></p>
+            <h3 id="guided-title">Pair your first sensor</h3>
+            <ul id="guided-body" class="plain-list"></ul>
+            <p id="guided-detail" class="muted small"></p>
+            <div id="guided-controls" class="button-row"></div>
+            <div id="guided-choices" class="button-row"></div>
+            <form id="guided-connect-form" class="stack-form" hidden>
+              <div>
+                <label for="guided-url">Home Assistant address on your Wi-Fi</label>
+                <input id="guided-url" type="text" maxlength="300" placeholder="homeassistant.local:8123" autocomplete="off">
+              </div>
+              <div>
+                <label for="guided-token">Long-lived access token</label>
+                <input id="guided-token" type="password" maxlength="500" autocomplete="off">
+              </div>
+              <div class="button-row">
+                <button id="guided-connect-submit" type="submit" class="button small primary">Connect</button>
+              </div>
+            </form>
+            <div id="guided-entities" class="button-row"></div>
+            <div class="button-row">
+              <button id="guided-pair" type="button" class="button primary" hidden>Add this sensor</button>
+              <button id="guided-verify" type="button" class="button primary" hidden>Check the reading</button>
+            </div>
+            <p id="guided-reading" class="muted small" role="status"></p>
+            <p id="guided-note" class="muted small" role="status" aria-live="polite"></p>
+            <p id="guided-error" class="error" role="alert" hidden></p>
+          </div>
           <div class="two-column">
             <section class="card">
               <div class="card-head">

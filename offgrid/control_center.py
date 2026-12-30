@@ -124,6 +124,10 @@ from .field_reviews import (
 )
 from .field_pack import FieldPackError, describe_pack, install_pack
 from .fleet import Fleet
+from .companion_apps import ChecklistError
+from .guided_setup import GuidedSetup, GuidedSetupError
+from .phone import PhoneError, PhoneGateway
+from .phone_companion import CompanionError
 from .learning_game import LearningError, LearningGame
 from .manuals import ManualError
 from .model_proof import (
@@ -828,6 +832,8 @@ class ControlCenterApp:
         field_speech: Any = None,
         power_sampler: Optional[Callable[[], Any]] = None,
         coding_check_runner: Optional[Callable[..., Any]] = None,
+        companion_gateway: Any = None,
+        guided_setup: Any = None,
     ) -> None:
         self.root = Path(root).expanduser()
         self.clock = clock or time.time
@@ -864,6 +870,8 @@ class ControlCenterApp:
         self.field_speech = field_speech if field_speech is not None else FieldSpeech()
         self.power_sampler = power_sampler
         self.coding_check_runner = coding_check_runner
+        self._companion_gateway = companion_gateway
+        self._guided_setup = guided_setup
         self._heavy_job_paused = False
         self._heavy_job_pause_causes: List[str] = []
         self._security_actions_instance: Optional[Any] = None
@@ -901,6 +909,11 @@ class ControlCenterApp:
             (RequestError, ScheduleError, LockError, PacketPresetError, FieldReviewError),
         ):
             return self._error(400, exc)
+        if isinstance(exc, (GuidedSetupError, CompanionError, ChecklistError)):
+            return self._error(400, exc)
+        if isinstance(exc, PhoneError):
+            status = int(getattr(exc, "status", 500) or 500)
+            return self._error(status, exc)
         if isinstance(exc, SystemProfileError):
             message = str(exc)
             if "complete first-run" in message.lower():
@@ -2331,6 +2344,8 @@ class ControlCenterApp:
                 return 200, self._overview()
             if route == "/api/onboarding":
                 return 200, self._onboarding_payload()
+            if route == "/api/guided-setup":
+                return 200, self._guided().snapshot()
             if route == "/api/system":
                 profile = self.profiles.load()
                 first_run = not bool(profile.get("completed"))
@@ -2775,6 +2790,8 @@ class ControlCenterApp:
             "/api/hub/revoke": self._post_hub_revoke,
             "/api/hub/revoke-all": self._post_hub_revoke_all,
             "/api/hub/fleet-wake": self._post_hub_wake,
+            "/api/guided-setup": self._post_guided_setup,
+            "/api/companion/pair": self._post_companion_pair,
         }
 
     def _run_post_handler(
@@ -6640,6 +6657,56 @@ class ControlCenterApp:
         return 200, out
 
     # -- hub ------------------------------------------------------------
+    def _guided(self) -> Any:
+        if self._guided_setup is None:
+            self._guided_setup = GuidedSetup(self.root, config=self.config, clock=self.clock)
+        return self._guided_setup
+
+    def _phone_gateway(self) -> Any:
+        if self._companion_gateway is None:
+            self._companion_gateway = PhoneGateway(self.root, self.config)
+        return self._companion_gateway
+
+    def _post_guided_setup(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"action", "source", "url", "token", "entity_id"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown guided setup field: " + ", ".join(unknown))
+        action = body.get("action")
+        if not isinstance(action, str) or not action.strip():
+            raise RequestError("action is required")
+        action = action.strip()
+        guided = self._guided()
+        if action == "begin":
+            return 200, guided.begin()
+        if action == "show_more":
+            return 200, guided.show_more()
+        if action == "got_it":
+            return 200, guided.got_it()
+        if action == "skip_ahead":
+            return 200, guided.skip_ahead()
+        if action == "source":
+            return 200, guided.choose_source(body.get("source"))
+        if action == "connect":
+            return 200, guided.connect_home_assistant(body.get("url"), body.get("token"))
+        if action == "pick":
+            return 200, guided.pick_sensor(body.get("entity_id"))
+        if action == "pair":
+            return 200, guided.pair()
+        if action == "verify":
+            return 200, guided.verify()
+        if action == "restart":
+            return 200, guided.restart()
+        raise RequestError("unknown guided setup action")
+
+    def _post_companion_pair(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        if body:
+            raise RequestError("phone companion pairing takes an empty object")
+        result = self._phone_gateway().pair_companion()
+        out = copy.deepcopy(result) if isinstance(result, dict) else {}
+        out["ok"] = True
+        return 200, out
+
     def _post_hub_pair(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
         allowed = {"label"}
         unknown = sorted(set(body) - allowed)

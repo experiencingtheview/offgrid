@@ -229,7 +229,9 @@ or an environment variable, never a normal argument. See
 [docs/FIELD_TOOLS.md](docs/FIELD_TOOLS.md) for the round-two, scavenging and round-five field tools,
 and [docs/REAL_DEVICE_PROOF.md](docs/REAL_DEVICE_PROOF.md) for the phone hub
 real-device checklist, and [docs/PHONE_FIELD_CHECKLIST.md](docs/PHONE_FIELD_CHECKLIST.md)
-for the real-phone Field page checklist. To measure task quality with a real
+for the real-phone Field page checklist, and
+[docs/PHONE_COMPANION.md](docs/PHONE_COMPANION.md) for guided sensor setup, the
+phone companion and the app install checklist. To measure task quality with a real
 local model, run `python3 scripts/offline_coding_benchmark.py --endpoint
 http://127.0.0.1:8080/v1`; see [docs/CODING_BENCHMARK.md](docs/CODING_BENCHMARK.md).
 
@@ -511,6 +513,18 @@ changes since the previous run, plots recent file and lesson counts, and lists
 pending `training:*` lessons with **Accept** and **Reject** buttons. It uses the
 same config file, workspace confinement, command policy and review gate as
 `offgrid training`; the panel is not a bypass.
+**Companion** in Command Center → Hub pairs your main phone over local Wi-Fi
+with a QR code and no account or cloud. The companion page works on the home
+network, keeps the last screen for offline viewing, and adds alerts, Leaving
+and Home modes, a nightly report, talk-to-house commands, and an optional
+Meshtastic fallback through a paired convoy for alerts off the LAN. **System
+& Model → Guided first sensor setup** pairs one sensor step by step in plain
+words, with **Show me more**, **I've got this** and **Skip ahead** controls.
+Both the companion and the Android phone-hub setup page include the
+Meshtastic, MeshCore and ATAK auto-install checklist: one-tap official store
+links, open verification, first-open steps, skips, and honest offline
+deferral. See [docs/PHONE_COMPANION.md](docs/PHONE_COMPANION.md).
+
 For a phone on the same Wi-Fi, open **Phone** in Studio and show the one-time
 QR code. The separate local page has no cloud account, exposes only home status
 and the lights/fans/simple switches you enabled, and is revoked by **Stop phone
