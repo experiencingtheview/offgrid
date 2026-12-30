@@ -311,6 +311,7 @@ const runCompanionLinkAction = async (payload, button, busyLabel, idleLabel) => 
     }
     if (payload.action === "link_pairing" && data && data.qr_svg) {
       showCompanionQr("companion-link-pair-qr", data.qr_svg);
+      setText("companion-link-pair-text", data.qr_text || "");
       const box = byId("companion-link-pair-result");
       if (box) box.hidden = false;
     }

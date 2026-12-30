@@ -7,6 +7,8 @@
   const APPS_URL = "/phone/api/companion/apps";
   const COPY_KEY = "offgrid-companion-copy-v1";
   const CHECK_KEY = "offgrid-companion-open-checks-v1";
+  const LINK_KEY = "offgrid-companion-link-v1";
+  const INBOX_KEY = "offgrid-companion-inbox-v1";
 
   const els = {
     offline: document.getElementById("companion-offline"),
@@ -38,6 +40,11 @@
     linkHome: document.getElementById("companion-link-home"),
     linkAway: document.getElementById("companion-link-away"),
     linkPush: document.getElementById("companion-link-push"),
+    linkForm: document.getElementById("companion-link-form"),
+    linkCode: document.getElementById("companion-link-code"),
+    linkInboxRefresh: document.getElementById("companion-link-inbox-refresh"),
+    linkInboxNote: document.getElementById("companion-link-inbox-note"),
+    linkInbox: document.getElementById("companion-link-inbox"),
     apps: document.getElementById("companion-apps"),
     privacy: document.getElementById("companion-privacy"),
   };
@@ -47,6 +54,8 @@
     snapshot: null,
     refreshing: false,
     busyApps: {},
+    linkPaired: null,
+    inbox: [],
   };
 
   const ua = String(navigator.userAgent || "");
@@ -337,14 +346,209 @@
     els.fallbackToggle.textContent = fallback.enabled ? "Turn off" : "Turn on";
   }
 
+  function readLinkState() {
+    const value = readJson(LINK_KEY, null);
+    if (value && typeof value === "object" && value.mailbox && value.pull_key && value.shared_key) {
+      return value;
+    }
+    return null;
+  }
+
+  function relayBase(value) {
+    const raw = String(value || "").trim();
+    if (!raw) throw new Error("No alert relay URL is stored yet. Set it on the hub and pair the link again.");
+    let parsed;
+    try {
+      parsed = new URL(raw);
+    } catch (error) {
+      throw new Error("The stored alert relay URL is not valid.");
+    }
+    const protocol = parsed.protocol.toLowerCase();
+    const host = parsed.hostname.toLowerCase();
+    const loopback = host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+    if (protocol !== "https:" && !(protocol === "http:" && loopback)) {
+      throw new Error("The alert relay URL must use HTTPS.");
+    }
+    if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+      throw new Error("The stored alert relay URL is not valid.");
+    }
+    let path = parsed.pathname || "";
+    if (path.endsWith("/")) path = path.slice(0, -1);
+    return protocol + "//" + parsed.netloc + path;
+  }
+
+  async function relayRequest(base, path, method, headers, body) {
+    const response = await fetch(base + path, {
+      method: method,
+      cache: "no-store",
+      credentials: "omit",
+      headers: headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    let data = {};
+    try {
+      data = await response.json();
+    } catch (error) {
+      data = {};
+    }
+    if (!response.ok || !data || data.ok !== true) {
+      const detail = data && data.error ? String(data.error) : "The relay did not answer with a sealed inbox.";
+      throw new Error(detail);
+    }
+    return data;
+  }
+
+  function renderLinkInbox() {
+    if (!els.linkInbox) return;
+    els.linkInbox.replaceChildren();
+    const rows = Array.isArray(state.inbox) ? state.inbox : [];
+    rows.forEach((packet) => {
+      const item = node("li", "alert-item");
+      const head = node("div", "alert-head");
+      const kind = String(packet.kind || "alert");
+      const level = String(packet.level || kind);
+      head.append(node("span", "pill", level.toUpperCase()));
+      head.append(node("strong", "", packet.title || (kind === "report_summary" ? "Nightly report summary" : "Sealed packet")));
+      item.append(head);
+      const body = packet.body || packet.text || packet.summary || "";
+      if (body) item.append(node("p", "muted", body));
+      item.append(node("span", "muted", formatWhen(packet.created_at || packet.date || "")));
+      els.linkInbox.append(item);
+    });
+  }
+
+  async function pairWithLinkCode(text) {
+    const helper = window.OffGridLink;
+    if (!helper) {
+      setNote("The encrypted link helper did not load. Refresh the page.");
+      return false;
+    }
+    let parsed;
+    try {
+      parsed = helper.parsePairingText(text);
+    } catch (error) {
+      setNote(String((error && error.message) || "The link pairing code is not valid."));
+      return false;
+    }
+    const keys = helper.generateKeypair();
+    const data = await postJson(ACTION_URL, {
+      action: "link_pair",
+      qr_text: String(text).trim(),
+      phone_public_key: helper.b64encode(keys.publicKey),
+      label: "Personal phone",
+    });
+    if (!data || data.ok !== true) return false;
+    const hubPublic = helper.b64decode(data.hub_public_key || parsed.hub);
+    const secret = helper.x25519(keys.privateKey, hubPublic);
+    const shared = helper.deriveSharedKey(secret, String(data.pair_id || parsed.pair_id));
+    const record = {
+      v: 1,
+      mailbox: String(data.mailbox || ""),
+      pull_key: String(data.pull_key || ""),
+      shared_key: helper.b64encode(shared),
+      relay: String(data.relay || parsed.relay || ""),
+      hub_public_key: helper.b64encode(hubPublic),
+      pair_id: String(data.pair_id || parsed.pair_id),
+      label: String(data.label || "Personal phone"),
+      paired_at: new Date().toISOString(),
+    };
+    writeJson(LINK_KEY, record);
+    state.linkPaired = record;
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.delete("link");
+      window.history.replaceState({}, "", url.pathname + (url.search ? url.search : "") + (url.hash || ""));
+    } catch (error) {
+      /* keep the address if history is unavailable */
+    }
+    setNote("Encrypted phone link paired. Check the relay inbox for sealed alerts.");
+    await refresh();
+    return true;
+  }
+
+  async function handleLinkParam() {
+    let text = "";
+    try {
+      text = new URLSearchParams(window.location.search || "").get("link") || "";
+    } catch (error) {
+      text = "";
+    }
+    if (text) await pairWithLinkCode(text);
+  }
+
+  async function checkRelayInbox() {
+    const saved = readLinkState();
+    if (!saved) {
+      setNote("Pair this phone with the encrypted link first. Show the link QR code on the hub computer, or paste the offgrid-link code above.");
+      return;
+    }
+    if (!window.OffGridLink) {
+      setNote("The encrypted link helper did not load. Refresh the page.");
+      return;
+    }
+    if (els.linkInboxNote) els.linkInboxNote.textContent = "Checking the sealed relay inbox...";
+    try {
+      const base = relayBase(saved.relay);
+      const pulled = await relayRequest(base, "/v1/relay/pull", "GET", {
+        Accept: "application/json",
+        "X-OffGrid-Mailbox": String(saved.mailbox),
+        "X-OffGrid-Pull": String(saved.pull_key),
+      });
+      const helper = window.OffGridLink;
+      const sharedKey = helper.b64decode(saved.shared_key);
+      const aad = helper.utf8("offgrid-relay:" + saved.mailbox);
+      const envelopes = Array.isArray(pulled.envelopes) ? pulled.envelopes : [];
+      const opened = [];
+      const ackIds = [];
+      let failed = 0;
+      for (const envelope of envelopes) {
+        try {
+          const raw = helper.openSealed(sharedKey, helper.b64decode(envelope.data), aad);
+          const packet = JSON.parse(helper.utf8Decode(raw));
+          packet.envelope_id = String(envelope.id || "");
+          opened.push(packet);
+          ackIds.push(packet.envelope_id);
+        } catch (error) {
+          failed += 1;
+        }
+      }
+      if (ackIds.length) {
+        await relayRequest(base, "/v1/relay/ack", "POST", {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          "X-OffGrid-Mailbox": String(saved.mailbox),
+          "X-OffGrid-Pull": String(saved.pull_key),
+        }, { ids: ackIds });
+      }
+      const existing = readJson(INBOX_KEY, []);
+      const openedIds = new Set(opened.map((packet) => packet.envelope_id));
+      const previous = Array.isArray(existing) ? existing.filter((packet) => !openedIds.has(packet.envelope_id)) : [];
+      state.inbox = opened.concat(previous).slice(0, 20);
+      writeJson(INBOX_KEY, state.inbox);
+      renderLinkInbox();
+      if (els.linkInboxNote) {
+        els.linkInboxNote.textContent = opened.length
+          ? "Opened " + opened.length + " sealed packet(s) from the relay." + (failed ? " " + failed + " packet(s) could not be opened." : "")
+          : failed
+            ? "The relay had " + failed + " packet(s) that could not be opened."
+            : "No sealed packets are waiting on the relay.";
+      }
+    } catch (error) {
+      if (els.linkInboxNote) {
+        els.linkInboxNote.textContent = String((error && error.message) || "The relay inbox could not be reached.");
+      }
+    }
+  }
+
   function renderLink(linkBox) {
     const info = linkBox && typeof linkBox === "object" ? linkBox : {};
     const device = info.device && typeof info.device === "object" ? info.device : {};
+    const local = state.linkPaired || readLinkState();
     const parts = [];
     parts.push(
-      info.paired
-        ? "Linked to " + (device.label || "this phone") + "."
-        : "No encrypted link pairing yet. Show the link QR code on the hub computer."
+      info.paired || local
+        ? "Linked to " + (device.label || (local && local.label) || "this phone") + "."
+        : "No encrypted link pairing yet. Show the link QR code on the hub computer, or paste the offgrid-link code above."
     );
     if (info.path_label) parts.push(String(info.path_label) + ".");
     if (info.message) parts.push(String(info.message));
@@ -379,9 +583,10 @@
 
     const relay = info.relay && typeof info.relay === "object" ? info.relay : {};
     if (els.linkQueue) {
+      const saved = local ? ". This phone holds the link keys; use Check relay inbox for sealed alerts." : "";
       els.linkQueue.textContent = relay.configured
-        ? "Relay: " + String(relay.endpoint || "") + ". Sealed packets waiting: " + String(relay.queued || 0) + "."
-        : "No alert relay is set yet. Alerts wait in the local queue.";
+        ? "Relay: " + String(relay.endpoint || "") + ". Sealed packets waiting on the hub: " + String(relay.queued || 0) + saved
+        : "No alert relay is set yet. Alerts wait in the local queue." + saved;
     }
   }
 
@@ -724,6 +929,23 @@
         companionAction({ action: "relay_push" });
       });
     }
+    if (els.linkForm) {
+      els.linkForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const code = String((els.linkCode && els.linkCode.value) || "").trim();
+        if (!code) {
+          setNote("Paste the offgrid-link pairing code first.");
+          return;
+        }
+        const paired = await pairWithLinkCode(code);
+        if (paired && els.linkCode) els.linkCode.value = "";
+      });
+    }
+    if (els.linkInboxRefresh) {
+      els.linkInboxRefresh.addEventListener("click", () => {
+        checkRelayInbox();
+      });
+    }
     window.addEventListener("online", () => refresh());
     window.addEventListener("offline", () => {
       show(els.offline, true);
@@ -748,12 +970,17 @@
   }
 
   async function start() {
+    state.linkPaired = readLinkState();
+    const savedInbox = readJson(INBOX_KEY, []);
+    state.inbox = Array.isArray(savedInbox) ? savedInbox : [];
     bind();
     await refresh();
     const params = new URLSearchParams(window.location.search || "");
     if (params.get("paired") === "1" && state.snapshot) {
       setNote("Paired. Keep this page on your Home Screen for one-tap access.");
     }
+    await handleLinkParam();
+    renderLinkInbox();
   }
 
   start().catch(() => {

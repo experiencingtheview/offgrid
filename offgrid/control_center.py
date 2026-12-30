@@ -6682,6 +6682,8 @@ class ControlCenterApp:
 
     def _companion_link(self) -> Any:
         gateway = self._companion_gateway
+        if gateway is None:
+            gateway = self._phone_gateway()
         getter = getattr(gateway, "companion_link", None)
         if callable(getter):
             link = getter()
@@ -6775,7 +6777,13 @@ class ControlCenterApp:
             out["packet_audit"] = link.audit_packet_sizes()
             return 200, out
         if action == "link_pairing":
-            pairing = link.create_pairing(relay_url=body.get("relay_url"))
+            gateway = self._companion_gateway
+            maker = getattr(gateway, "pair_companion_link", None)
+            if callable(maker):
+                pairing = maker(body.get("relay_url"))
+                link = self._companion_link()
+            else:
+                pairing = link.create_pairing(relay_url=body.get("relay_url"))
             out = dict(pairing)
             out["ok"] = True
             out["link"] = link.snapshot()

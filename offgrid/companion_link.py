@@ -710,23 +710,29 @@ def _normalize_state(raw: Any) -> Dict[str, Any]:
 
     tunnel = raw.get("tunnel")
     if isinstance(tunnel, Mapping):
-        cidrs: List[str] = []
-        if isinstance(tunnel.get("lan_cidrs"), list):
-            for item in tunnel["lan_cidrs"][:8]:
-                try:
-                    network = ipaddress.ip_network(str(item or ""), strict=False)
-                except ValueError:
-                    continue
-                if network.version == 4 and network.is_private and network.prefixlen > 0:
-                    text = str(network)
-                    if text not in cidrs:
-                        cidrs.append(text)
         configured = bool(tunnel.get("configured"))
+        cidrs: List[str] = []
+        endpoint, host, port = "", "", 0
+        if configured:
+            # Re-check tampered state with the same rules as configure_tunnel.
+            try:
+                cidrs = _validate_lan_cidrs(tunnel.get("lan_cidrs"))
+                endpoint, host, port = _parse_relay_endpoint(
+                    tunnel.get("relay_endpoint"), allow_private=True
+                )
+                if host != _clean(tunnel.get("relay_host"), 200):
+                    raise CompanionLinkError("tunnel relay host mismatch")
+                if port != int(_number(tunnel.get("relay_port"), 0)):
+                    raise CompanionLinkError("tunnel relay port mismatch")
+            except (CompanionLinkError, TypeError, ValueError):
+                configured = False
+                cidrs = []
+                endpoint, host, port = "", "", 0
         state["tunnel"] = {
             "configured": configured,
-            "relay_endpoint": _clean(tunnel.get("relay_endpoint"), 220),
-            "relay_host": _clean(tunnel.get("relay_host"), 200),
-            "relay_port": int(_number(tunnel.get("relay_port"), 0)) % 65536,
+            "relay_endpoint": endpoint,
+            "relay_host": host,
+            "relay_port": port,
             "lan_cidrs": cidrs,
             "tunnel_subnet": TUNNEL_SUBNET,
             "relay_ip": TUNNEL_IPS["relay"],

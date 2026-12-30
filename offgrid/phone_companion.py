@@ -92,6 +92,7 @@ def _empty_state() -> Dict[str, Any]:
             "enabled": False,
             "delay_seconds": DEFAULT_FALLBACK_DELAY,
         },
+        "link_marked": [],
         "updated_at": "",
     }
 
@@ -205,6 +206,14 @@ def _normalize_state(raw: Any) -> Dict[str, Any]:
         except (TypeError, ValueError):
             delay = DEFAULT_FALLBACK_DELAY
         state["fallback"]["delay_seconds"] = max(0.0, min(delay, 86400.0))
+    marked = raw.get("link_marked")
+    if isinstance(marked, list):
+        cleaned_marked: List[str] = []
+        for item in marked[-200:]:
+            text = _clean(item, 60)
+            if text and text not in cleaned_marked:
+                cleaned_marked.append(text)
+        state["link_marked"] = cleaned_marked
     state["updated_at"] = _clean(raw.get("updated_at"), 40)
     return state
 
@@ -342,8 +351,14 @@ class PhoneCompanion:
                 "message": "Encrypted phone link is not paired yet. Nothing was queued.",
             }
         queued = 0
+        existing_marked = [str(item) for item in (state.get("link_marked") or [])]
+        marked = set(existing_marked)
+        newly_marked: List[str] = []
         for alert in state["alerts"]:
             if alert.get("read") or alert.get("level") not in ("warning", "critical"):
+                continue
+            ident = str(alert.get("id") or "")
+            if not ident or ident in marked:
                 continue
             try:
                 result = self.companion_link().queue_alert(
@@ -358,8 +373,17 @@ class PhoneCompanion:
                 )
             except Exception:  # noqa: BLE001 - a link problem must not break alerts
                 continue
-            if isinstance(result, Mapping) and result.get("ok") and not result.get("duplicate"):
-                queued += 1
+            if isinstance(result, Mapping) and result.get("ok"):
+                marked.add(ident)
+                newly_marked.append(ident)
+                if not result.get("duplicate"):
+                    queued += 1
+        if newly_marked:
+            live = {str(alert.get("id") or "") for alert in state["alerts"]}
+            state["link_marked"] = [
+                item for item in existing_marked + newly_marked if item in marked and item in live
+            ][-200:]
+            self._save(state)
         return {
             "ok": True,
             "queued": queued,
@@ -1088,21 +1112,19 @@ class PhoneCompanion:
             state = self._load()
         except Exception:  # noqa: BLE001 - keep a readable snapshot
             state = _empty_state()
-        if (
-            state["mode"] == "leaving"
-            and state["fallback"].get("enabled")
-            and self.meshtastic_status()["ready"]
-        ):
-            # Leaving mode is the honest local stand-in for off-LAN use.  Old
-            # unacknowledged warning and critical alerts go to the convoy bridge.
-            try:
-                self.queue_meshtastic_fallback(now=current)
-            except Exception:  # noqa: BLE001 - a bridge problem must not break the page
-                pass
+        if state["mode"] == "leaving":
+            # Leaving mode queues sealed alerts for the encrypted link even
+            # when the Meshtastic bridge is off or not ready.
             try:
                 self.queue_link_alerts(now=current)
             except Exception:  # noqa: BLE001 - a relay queue must not break the page
                 pass
+            if state["fallback"].get("enabled") and self.meshtastic_status()["ready"]:
+                # Old unacknowledged alerts also go to the convoy bridge.
+                try:
+                    self.queue_meshtastic_fallback(now=current)
+                except Exception:  # noqa: BLE001 - a bridge problem must not break the page
+                    pass
             try:
                 state = self._load()
             except Exception:  # noqa: BLE001 - keep a readable snapshot

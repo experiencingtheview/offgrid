@@ -56,6 +56,22 @@ def _free_port() -> int:
 
 
 class CryptoTests(unittest.TestCase):
+    def test_phone_js_crypto_matches_python_vectors(self) -> None:
+        import shutil
+        import subprocess
+
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node is not installed")
+        result = subprocess.run(
+            [node, str(ROOT / "tests" / "companion_link_crypto.mjs")],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
+        self.assertIn("COMPANION_LINK_CRYPTO_OK", result.stdout)
+
     def test_x25519_matches_rfc7748_vectors(self) -> None:
         vectors = (
             (
@@ -265,6 +281,41 @@ class TunnelTests(unittest.TestCase):
     def test_tunnel_configs_require_setup(self) -> None:
         with self.assertRaises(CompanionLinkError):
             self.link.tunnel_configs()
+
+    def test_tampered_state_with_unsafe_routes_is_dropped(self) -> None:
+        import json
+
+        self.link.configure_tunnel(
+            "relay.example.net:51820", lan_cidrs=["192.168.1.0/24"]
+        )
+        state_path = self.root / ".offgrid" / "companion-link.json"
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        state["tunnel"]["lan_cidrs"] = [
+            "127.0.0.0/8",
+            "10.77.0.0/24",
+            "169.254.0.0/16",
+        ]
+        state_path.write_text(json.dumps(state), encoding="utf-8")
+        snapshot = self.link.snapshot()
+        self.assertFalse(snapshot["tunnel"]["configured"])
+        self.assertEqual(snapshot["tunnel"]["lan_cidrs"], [])
+        with self.assertRaises(CompanionLinkError):
+            self.link.tunnel_configs()
+
+        self.link.configure_tunnel(
+            "relay.example.net:51820", lan_cidrs=["192.168.1.0/24"]
+        )
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        state["tunnel"]["relay_port"] = 51999
+        state_path.write_text(json.dumps(state), encoding="utf-8")
+        self.assertFalse(self.link.snapshot()["tunnel"]["configured"])
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        state["tunnel"]["configured"] = True
+        state["tunnel"]["relay_endpoint"] = "relay.example.net:51999"
+        state["tunnel"]["relay_port"] = 51999
+        state["tunnel"]["lan_cidrs"] = ["192.168.1.0/24"]
+        state_path.write_text(json.dumps(state), encoding="utf-8")
+        self.assertTrue(self.link.snapshot()["tunnel"]["configured"])
 
 
 class PairingTests(unittest.TestCase):
@@ -595,6 +646,46 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(queued["kind"], "alert")
         self.assertEqual(self.link.push_outbox()["status"], "idle")
 
+    def test_relay_allows_cors_preflight_for_phone_fetch(self) -> None:
+        import urllib.error
+        import urllib.request
+
+        request = urllib.request.Request(
+            self.endpoint + "/v1/relay/pull",
+            method="OPTIONS",
+            headers={
+                "Origin": "http://192.168.1.50:8790",
+                "Access-Control-Request-Method": "GET",
+                "Access-Control-Request-Headers": "x-offgrid-mailbox, x-offgrid-pull",
+            },
+        )
+        with urllib.request.urlopen(request, timeout=10) as response:
+            self.assertEqual(response.status, 204)
+            self.assertEqual(response.headers.get("Access-Control-Allow-Origin"), "*")
+            allowed = response.headers.get("Access-Control-Allow-Headers", "")
+            for name in ("X-OffGrid-Mailbox", "X-OffGrid-Pull", "X-OffGrid-Push"):
+                self.assertIn(name, allowed)
+            self.assertIn(
+                "POST", response.headers.get("Access-Control-Allow-Methods", "")
+            )
+        # Normal responses also carry the CORS header so a browser can read them.
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(
+                urllib.request.Request(
+                    self.endpoint + "/v1/relay/pull",
+                    headers={
+                        "X-OffGrid-Mailbox": "missing",
+                        "X-OffGrid-Pull": "missing",
+                    },
+                ),
+                timeout=10,
+            )
+        self.assertEqual(caught.exception.code, 403)
+        self.assertEqual(
+            caught.exception.headers.get("Access-Control-Allow-Origin"), "*"
+        )
+        caught.exception.close()
+
     def test_unpaired_and_unconfigured_push_are_honest(self) -> None:
         result = self.link.push_outbox()
         self.assertEqual(result["status"], "not_paired")
@@ -867,13 +958,18 @@ class PersonalPhoneTests(unittest.TestCase):
 
     def test_companion_assets_do_not_request_kiosk_or_fullscreen(self) -> None:
         js = (PHONE_DIR / "companion.js").read_text(encoding="utf-8")
+        link_js = (PHONE_DIR / "companion-link.js").read_text(encoding="utf-8")
         html = (PHONE_DIR / "companion.html").read_text(encoding="utf-8")
         manifest = json.loads(
             (PHONE_DIR / "companion-manifest.webmanifest").read_text(
                 encoding="utf-8"
             )
         )
-        for name, text in (("companion.js", js), ("companion.html", html)):
+        for name, text in (
+            ("companion.js", js),
+            ("companion-link.js", link_js),
+            ("companion.html", html),
+        ):
             for forbidden in (
                 "requestFullscreen",
                 "exitFullscreen",
@@ -906,6 +1002,55 @@ class PersonalPhoneTests(unittest.TestCase):
 
 
 class PhoneCompanionLinkTests(unittest.TestCase):
+    def test_leaving_snapshot_queues_old_alerts_once_after_push(self) -> None:
+        from offgrid.phone_companion import PhoneCompanion
+
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        server = RelayServer(host="127.0.0.1", port=0)
+        server.start()
+        self.addCleanup(server.stop)
+        link = CompanionLink(root, clock=lambda: 1_800_000_000.0)
+        link.configure_tunnel("127.0.0.1:51820", allow_private=True)
+        link.set_relay_url(server.url_base)
+        pairing = link.create_pairing()
+        _phone_private, phone_public = generate_keypair()
+        claim = link.claim_pairing(pairing["code"], b64e(phone_public))
+        companion = PhoneCompanion(
+            root, link=link, clock=lambda: 1_800_000_000.0
+        )
+
+        companion.add_alert("warning", "Old alert", "Before leaving")
+        companion.set_mode("leaving")
+        snap = companion.snapshot()
+        self.assertEqual(snap["link"]["relay"]["queued"], 1)
+        self.assertEqual(link.outbox()["queued"], 1)
+
+        pushed = companion.push_relay()
+        self.assertEqual(pushed["status"], "pushed")
+        self.assertEqual(pushed["pushed"], 1)
+        self.assertEqual(pushed["queued"], 0)
+
+        # The sent marker stops the next snapshot from re-queueing the alert.
+        again = companion.snapshot()
+        self.assertEqual(again["link"]["relay"]["queued"], 0)
+        self.assertEqual(link.outbox()["queued"], 0)
+        second = companion.push_relay()
+        self.assertEqual(second["pushed"], 0)
+        self.assertEqual(second["status"], "idle")
+
+        pulled = RelayClient(server.url_base).pull(claim["mailbox"], claim["pull_key"])
+        self.assertEqual(len(pulled["envelopes"]), 1)
+
+        # A new alert after leaving still goes out once.
+        companion.add_alert("critical", "New alert", "After leaving")
+        self.assertEqual(link.outbox()["queued"], 1)
+        third = companion.push_relay()
+        self.assertEqual(third["pushed"], 1)
+        pulled = RelayClient(server.url_base).pull(claim["mailbox"], claim["pull_key"])
+        self.assertEqual(len(pulled["envelopes"]), 2)
+
     def test_leaving_mode_queues_unacked_alerts_for_encrypted_link(self) -> None:
         from offgrid.phone_companion import PhoneCompanion
 

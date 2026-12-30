@@ -158,7 +158,8 @@ updates, and offline tile coverage).
 The companion stays a normal app on your personal phone. OffGrid never locks
 the screen, never kiosk-locked the phone and never takes over the display. Wall
 or lock style actions (`kiosk`, `wall_lock`, `fullscreen`, `lock_screen`,
-`pin_lock`) are refused by the local gateway with HTTP 403.
+`pin_lock`) are refused by the local gateway with HTTP 403. The separate Studio
+wall display mode is a different feature and is not used by the companion.
 
 Open **Command Center → Hub → Phone companion → Secure remote link**. The
 panel prepares a WireGuard-class encrypted tunnel and sealed alert relay for a
@@ -185,11 +186,26 @@ personal phone:
 - The phone config is split tunnel: `AllowedIPs = 10.77.0.0/24, <home LAN>`. It
   never routes `0.0.0.0/0` or `::/0`, so **local traffic never leaves the LAN**
   and ordinary phone traffic does not use the tunnel.
+- The hub computer is the bridge into the home LAN (your own router is the LAN
+  core): enable IP forwarding and NAT from `10.77.0.0/24` to the home LAN on
+  the hub, or add a static route `10.77.0.0/24` via `10.77.0.2` on the router,
+  and allow return traffic to `10.77.0.3`. OffGrid writes the configs and does
+  not change router, firewall or NAT settings.
 - The relay config has `ListenPort` and the hub and phone peers.
-- **Show link QR code** makes a single-use `offgrid-link:` pairing QR code.
-  The phone claims it with its own X25519 key; both sides derive the same
-  shared key (X25519, HKDF-SHA256, ChaCha20 with HMAC-SHA256) and the hub keeps
-  only key digests and sealed packets.
+- **Show link QR code** makes a single-use `offgrid-link:` pairing code. The
+  QR opens the already-paired Companion page with the code in its address; the
+  phone generates its own X25519 key pair, sends the public key through
+  `link_pair`, and both sides derive the same shared key (X25519, HKDF-SHA256,
+  ChaCha20 with HMAC-SHA256). If the camera cannot scan the QR, copy the code
+  into the Companion page and press **Pair this phone**. The hub keeps only key
+  digests and sealed packets; the phone keeps its link keys in local storage on
+  that phone.
+- **Check relay inbox** on the Companion page pulls sealed envelopes from the
+  HTTPS relay with the pull key, checks HMAC-SHA256, decrypts alerts, messages
+  and report summaries on the phone, and acknowledges them so the relay drops
+  them. Sealed video is never queued or pulled. The phone-side crypto is pure
+  JS in `companion-link.js` and is checked against the Python vectors in
+  `tests/companion_link_crypto.mjs`.
 - Relay server: `python -m offgrid.companion_relay` binds loopback by default.
   Public relay use needs HTTPS. Push and pull use separate keys; the relay
   stores ciphertext only, with envelope, mailbox and expiry caps.
@@ -225,6 +241,8 @@ personal phone:
   packet.
 - The companion page still works on the home Wi-Fi without the tunnel. Away
   from home the page needs the tunnel or relay.
+- Hub crypto and the relay are pure-Python local-first code, not a constant-time
+  hardened library. Review them and use TLS on the relay before public use.
 
 ## Manual checks on real phones
 
@@ -264,7 +282,9 @@ personal phone:
    audit passes. Confirm a private relay endpoint or `0.0.0.0/0` is refused.
 10. **Tunnel and pairing**: import the phone config in the WireGuard app, put
     the relay config on a reachable relay host, press **Show link QR code**,
-    and pair the phone link. Confirm the hub config has no `ListenPort`.
+    and pair the phone link. Confirm the hub config has no `ListenPort`. On the
+    phone press **Check relay inbox** after a sealed alert was pushed and
+    confirm it opens once and is acknowledged.
 11. **Path fallback**: on home Wi-Fi confirm the path is Home Wi-Fi. Drop the
     WAN and confirm the path stays local. Switch to mobile data and confirm the
     path uses the relay, then confirm reconnect backoff when both paths fail.
@@ -282,8 +302,10 @@ personal phone:
 - `tests/test_phone_companion.py`: QR pairing, one-time codes, loopback-only
   pairing pages, companion API actions, PWA asset rules, talk-to-house, nightly
   report schedule, Meshtastic fallback queue, and no-secret snapshots.
-- `tests/test_companion_link.py`: RFC 7748 X25519 and RFC 8439 ChaCha20
-  vectors, sealed packet tamper checks, WireGuard hub/relay/phone configs
+- `tests/test_companion_link.py` and `tests/companion_link_crypto.mjs`: RFC
+  7748 X25519 and RFC 8439 ChaCha20 vectors on both hub and phone JS, sealed
+  packet tamper checks, phone-side pairing and relay CORS, WireGuard
+  hub/relay/phone configs
   (outbound only, split tunnel, no `0.0.0.0/0`), tunnel input refusals,
   single-use pairing, encrypted relay round trip with ciphertext-only store,
   tunnel reconnect backoff, WAN-drop local fallback, packet-size audit,

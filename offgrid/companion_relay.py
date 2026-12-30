@@ -443,6 +443,20 @@ class _RelayHandler(BaseHTTPRequestHandler):
     def _store(self) -> RelayMailboxStore:
         return self.server.store  # type: ignore[attr-defined]
 
+    def _cors_headers(self) -> None:
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header(
+            "Access-Control-Allow-Headers",
+            "Content-Type, X-OffGrid-Mailbox, X-OffGrid-Pull, X-OffGrid-Push, X-OffGrid-Pull-Verifier",
+        )
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+
+    def do_OPTIONS(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
+        self.send_response(204)
+        self._cors_headers()
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
     def _send_json(self, code: int, payload: Dict[str, Any]) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
@@ -451,6 +465,7 @@ class _RelayHandler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
+        self._cors_headers()
         self.send_header(
             "Content-Security-Policy",
             "default-src 'none'; base-uri 'none'; frame-ancestors 'none'",

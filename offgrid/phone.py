@@ -46,7 +46,13 @@ from . import ar
 from . import private
 from ._qrcodegen import QrCode
 from .companion_apps import ChecklistError, ChecklistStore
-from .companion_link import CompanionLinkError, refuses_personal_phone_action
+from .companion_link import (
+    CompanionLinkError,
+    TUNNEL_IPS,
+    TUNNEL_SUBNET,
+    parse_pairing_qr,
+    refuses_personal_phone_action,
+)
 from .devices import DeviceError, DeviceManager
 from .http_servers import OffGridHTTPServer
 from .field_mode import (
@@ -73,7 +79,7 @@ MAX_SESSIONS = 8
 MAX_BODY = 8192
 COOKIE_NAME = "offgrid_phone"
 SAFE_CONTROL_KINDS = ("light", "switch", "fan")
-FIELD_ASSET_VERSION = "2026-12-30.2"
+FIELD_ASSET_VERSION = "2026-12-30.3"
 FIELD_CACHE_NAME = "offgrid-phone-v2"
 FIELD_INSTALL_NOTE = (
     "Install needs HTTPS or localhost. On an open LAN HTTP link, "
@@ -97,6 +103,11 @@ DEFAULT_CSP = (
     "img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; "
     "manifest-src 'self'; base-uri 'none'; form-action 'self'; "
     "frame-ancestors 'none'"
+)
+
+COMPANION_CSP = DEFAULT_CSP.replace(
+    "connect-src 'self';",
+    "connect-src 'self' https: http://127.0.0.1:*;",
 )
 
 CONTENT_TYPES = {
@@ -1087,6 +1098,23 @@ class PhoneGateway:
         """Push sealed companion packets to the configured relay."""
         return self._companion_backend().push_relay()
 
+    def pair_companion_link(self, relay_url: Any = None) -> Dict[str, Any]:
+        """Create a link pairing code whose QR opens the companion with it."""
+        if not self._fixed_address:
+            self.address = detect_lan_address() or self.address
+        self.start()
+        result = dict(self.companion_link().create_pairing(relay_url=relay_url))
+        qr_text = str(result.get("qr_text") or "")
+        url = (
+            f"{self.url_base}/phone/companion/?link="
+            + urllib.parse.quote(qr_text, safe="")
+        )
+        result["pairing_url"] = url
+        result["url"] = url
+        result["pairing_qr_svg"] = qr_svg(url)
+        result["qr_svg"] = result["pairing_qr_svg"]
+        return result
+
     def companion_snapshot(self, platform: str = "android", online: bool = True) -> Dict[str, Any]:
         try:
             return self._companion_backend().snapshot(platform=platform, online=online)
@@ -1128,6 +1156,16 @@ class PhoneGateway:
                 return companion.push_relay()
             if action == "link_alerts":
                 return companion.queue_link_alerts()
+            if action == "link_pair":
+                qr_text = body.get("qr_text")
+                if not isinstance(qr_text, str) or not qr_text.strip():
+                    raise PhoneError("Paste or scan the offgrid-link code first.", 400)
+                payload = parse_pairing_qr(qr_text)
+                return companion.companion_link().claim_pairing(
+                    payload["code"],
+                    body.get("phone_public_key"),
+                    body.get("label") or "Personal phone",
+                )
         except CompanionError as exc:
             raise PhoneError(str(exc), 400) from exc
         except CompanionLinkError as exc:
@@ -1442,6 +1480,14 @@ class PhoneGateway:
             address = mapped
         if address.is_loopback:
             return True
+        if str(address) == TUNNEL_IPS["hub"]:
+            client = getattr(handler, "client_address", ("", 0))[0]
+            try:
+                client_ip = ipaddress.ip_address(str(client).split("%", 1)[0])
+            except ValueError:
+                client_ip = None
+            if client_ip is not None and client_ip in ipaddress.ip_network(TUNNEL_SUBNET):
+                return True
         try:
             expected = ipaddress.ip_address(str(self.address or ""))
         except ValueError:
@@ -1615,6 +1661,7 @@ class PhoneGateway:
         if path in (
             "/phone/companion/companion.css",
             "/phone/companion/companion.js",
+            "/phone/companion/companion-link.js",
             "/phone/companion/companion-manifest.webmanifest",
             "/phone/companion/manifest.webmanifest",
         ):
@@ -2001,7 +2048,8 @@ class PhoneGateway:
             candidate.suffix.lower(), "application/octet-stream"
         )
         cache = "no-cache" if candidate.suffix.lower() in (".html", ".js", ".css", ".webmanifest") else "public, max-age=3600"
-        self._send(handler, 200, content_type, body, cache=cache)
+        csp = COMPANION_CSP if relative.startswith("companion") else DEFAULT_CSP
+        self._send(handler, 200, content_type, body, cache=cache, csp=csp)
 
     def _read_json(self, handler: BaseHTTPRequestHandler) -> Optional[Dict[str, Any]]:
         if handler.headers.get("Transfer-Encoding"):

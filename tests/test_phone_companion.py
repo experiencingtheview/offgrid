@@ -16,6 +16,13 @@ from pathlib import Path
 from unittest import mock
 
 from offgrid.companion_apps import ALLOWED_LINK_HOSTS
+from offgrid.companion_link import (
+    b64d,
+    b64e,
+    derive_shared_key,
+    generate_keypair,
+    x25519,
+)
 from offgrid.field_convoy import Convoy
 from offgrid.phone import FIELD_ASSET_VERSION, PhoneError, PhoneGateway
 from offgrid.phone_companion import CompanionError, PhoneCompanion
@@ -107,6 +114,7 @@ class CompanionAssetTests(unittest.TestCase):
         self.html = (PHONE_DIR / "companion.html").read_text(encoding="utf-8")
         self.css = (PHONE_DIR / "companion.css").read_text(encoding="utf-8")
         self.js = (PHONE_DIR / "companion.js").read_text(encoding="utf-8")
+        self.link_js = (PHONE_DIR / "companion-link.js").read_text(encoding="utf-8")
         self.manifest = json.loads(
             (PHONE_DIR / "companion-manifest.webmanifest").read_text(encoding="utf-8")
         )
@@ -114,7 +122,12 @@ class CompanionAssetTests(unittest.TestCase):
         self.phone = (ROOT / "offgrid" / "phone.py").read_text(encoding="utf-8")
 
     def test_companion_asset_files_have_required_markers_and_match_version(self) -> None:
+        self.assertIn('src="./companion-link.js"', self.html)
         for marker in (
+            'id="companion-link-form"',
+            'id="companion-link-code"',
+            'id="companion-link-inbox-refresh"',
+            'id="companion-link-inbox"',
             'id="companion-offline"',
             'id="companion-mode-home"',
             'id="companion-mode-leaving"',
@@ -150,6 +163,7 @@ class CompanionAssetTests(unittest.TestCase):
             "/phone/companion/",
             "/phone/companion/companion.css",
             "/phone/companion/companion.js",
+            "/phone/companion/companion-link.js",
             "/phone/companion/companion-manifest.webmanifest",
         ):
             with self.subTest(asset=asset):
@@ -161,6 +175,7 @@ class CompanionAssetTests(unittest.TestCase):
             ("companion.html", self.html),
             ("companion.css", self.css),
             ("companion.js", self.js),
+            ("companion-link.js", self.link_js),
             ("companion-manifest.webmanifest", json.dumps(self.manifest)),
         ):
             with self.subTest(name=name):
@@ -181,6 +196,20 @@ class CompanionAssetTests(unittest.TestCase):
         self.assertIn("renderLink", self.js)
         self.assertIn("link_probe", self.js)
         self.assertIn("relay_push", self.js)
+        for marker in (
+            "offgrid-companion-link-v1",
+            "link_pair",
+            "/v1/relay/pull",
+            "/v1/relay/ack",
+            "pairWithLinkCode",
+            "checkRelayInbox",
+            "openSealed",
+        ):
+            with self.subTest(marker=marker):
+                self.assertIn(marker, self.js)
+        for marker in ("x25519", "openSealed", "deriveSharedKey", "offgrid-link:"):
+            with self.subTest(link_marker=marker):
+                self.assertIn(marker, self.link_js)
         self.assertNotIn("speechSynthesis", self.js)
         self.assertNotIn("SpeechRecognition", self.js)
         for url in re.findall(r'href="([^"]+)"', self.html):
@@ -509,6 +538,67 @@ class CompanionGatewayTests(unittest.TestCase):
         summary = self.gateway.summary()
         self.assertIn("link", summary["companion"])
         self.assertFalse(summary["companion"]["link"]["paired"])
+
+    def test_companion_link_pairs_phone_and_refuses_bad_codes(self) -> None:
+        _pairing, cookie = self._companion_session()
+        link = self.gateway.companion_link()
+        pairing = link.create_pairing()
+        phone_private, phone_public = generate_keypair()
+        status, body = self._post(
+            "/phone/api/companion",
+            cookie,
+            {
+                "action": "link_pair",
+                "qr_text": pairing["qr_text"],
+                "phone_public_key": b64e(phone_public),
+                "label": "Zach phone",
+            },
+        )
+        self.assertEqual(status, 200, body[:200])
+        claimed = json.loads(body)
+        self.assertTrue(claimed["ok"])
+        self.assertTrue(claimed["mailbox"].startswith("mb-"))
+        self.assertTrue(claimed["pull_key"])
+        shared = derive_shared_key(
+            x25519(phone_private, b64d(claimed["hub_public_key"])),
+            claimed["pair_id"],
+        )
+        self.assertEqual(len(shared), 32)
+        snap = self._get_companion(cookie)
+        self.assertTrue(snap["link"]["paired"])
+        self.assertEqual(snap["link"]["device"]["label"], "Zach phone")
+
+        status, body = self._post(
+            "/phone/api/companion",
+            cookie,
+            {
+                "action": "link_pair",
+                "qr_text": pairing["qr_text"],
+                "phone_public_key": b64e(phone_public),
+            },
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("already used", error_message(body))
+
+        status, body = self._post(
+            "/phone/api/companion",
+            cookie,
+            {"action": "link_pair", "qr_text": "not-a-code", "phone_public_key": b64e(phone_public)},
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("not an OffGrid link pairing code", error_message(body))
+
+        fresh = link.create_pairing()
+        status, body = self._post(
+            "/phone/api/companion",
+            cookie,
+            {"action": "link_pair", "qr_text": fresh["qr_text"], "phone_public_key": b64e(b"short")},
+        )
+        self.assertEqual(status, 400)
+        status, body = self._post(
+            "/phone/api/companion", cookie, {"action": "link_pair", "qr_text": fresh["qr_text"]}
+        )
+        self.assertEqual(status, 400)
 
     def test_companion_apps_checklist_over_http(self) -> None:
         _pairing, cookie = self._companion_session()

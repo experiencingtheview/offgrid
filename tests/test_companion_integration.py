@@ -286,6 +286,16 @@ class ControlCompanionTests(unittest.TestCase):
         self.assertIn(f":{gateway.port}/phone/pair/companion?code=", data["url"])
         self.assertIn("/phone/companion/", data["companion_url"])
         self.assertIn("companion", gateway.summary())
+        status, data = app.handle_post("/api/companion/link", {"action": "link_pairing"})
+        self.assertEqual(status, 200, data)
+        self.assertTrue(data["qr_text"].startswith("offgrid-link:"))
+        self.assertTrue(data["qr_svg"].startswith("<svg"))
+        self.assertIn("/phone/companion/?link=", data["url"])
+        self.assertIn("offgrid-link", data["pairing_url"])
+        self.assertFalse(data["link"]["paired"])
+        status, data = app.handle_get("/api/companion/link")
+        self.assertEqual(status, 200)
+        self.assertFalse(data["link"]["paired"])
         status, data = app.handle_get("/api/guided-setup")
         self.assertEqual(status, 200)
         self.assertEqual(data["step"], "start")
@@ -318,6 +328,7 @@ class ControlCompanionTests(unittest.TestCase):
             'id="companion-link-refresh"',
             'id="companion-link-config-qr"',
             'id="companion-link-pair-qr"',
+            'id="companion-link-pair-text"',
             'id="companion-link-status"',
             'id="companion-link-tunnel"',
             'id="companion-link-audit"',
@@ -667,6 +678,9 @@ class CompanionDocsTests(unittest.TestCase):
             "Video stays on demand",
             "local traffic never leaves the LAN",
             "packet-size audit",
+            "Pair this phone",
+            "Check relay inbox",
+            "IP forwarding",
             "tests/test_companion_link.py",
         ):
             with self.subTest(phrase=phrase):
