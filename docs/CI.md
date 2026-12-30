@@ -17,9 +17,15 @@ stops with a non-zero status when any shard fails. CI runs it on Python 3.9,
 3.10 and 3.12 on Ubuntu and Windows.
 
 The `macos_followups` job runs a focused set of runtime update, backup and
-restore drill, field pack and Studio security tests on `macos-latest` with
-Python 3.12. It exercises the POSIX paths and BSD tools that the Ubuntu and
-Windows jobs do not fully cover.
+restore drill, field pack and Studio security tests on `macos-26-intel` (macOS
+26 on Intel) with Python 3.12. It exercises the POSIX paths and BSD tools that
+the Ubuntu and Windows jobs do not fully cover.
+
+Every macOS job uses the Intel runner label `macos-26-intel`. GitHub's hosted
+arm64 macOS runners (`macos-latest`) often stay queued when capacity is short,
+and a queued job is cancelled after about 15 minutes. The Intel image is the
+same macOS release. Existing check names stay the same so the `Tests` ruleset
+does not change.
 
 Check private data before a push:
 
