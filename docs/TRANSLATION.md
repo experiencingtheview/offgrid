@@ -295,7 +295,10 @@ Covered in Spanish in this round:
 - Studio core shell, Translate panel and Voice panel static text
   (`offgrid/web/offgrid-i18n.js`);
 - Command Center core navigation, top bar, dashboard, main panel labels and
-  first-run setup labels (`offgrid/web/control/control-i18n.js`).
+  first-run setup labels (`offgrid/web/control/control-i18n.js`);
+- the Learning Center Language lab panel labels. The lab uses the 33-phrase
+  phrasebook for offline Spanish drills; lesson prompts and phrase pairs stay
+  as learning text.
 
 Not covered yet (still English):
 
@@ -303,7 +306,7 @@ Not covered yet (still English):
   tool labels, dynamic goal tiles and live server messages;
 - AR Field diagnostics dialogs and some dynamic component readouts;
 - Studio chat replies, some settings text and live server messages;
-- Learning Center lessons, Library documents and AI/model output;
+- Learning Center lesson content, Library documents and AI/model output;
 - setup, CLI help text, logs and diagnostic JSON.
 
 Device, control and component data are never passed through the browser

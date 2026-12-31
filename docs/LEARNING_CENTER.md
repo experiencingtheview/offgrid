@@ -379,6 +379,56 @@ answers, a task and a payoff. `survival_study_guide` and
 `scavenging_study_guide` return `None` for topics outside their own domains.
 The guides are local text and print offline.
 
+## Language lab: offline Spanish phrase drills
+
+The Learning Center includes a **Language lab** that turns the human-written
+emergency phrasebook into short, offline Spanish lessons. It reuses the
+Learning Center store (`.offgrid/command-center/learning.json`), XP, streak,
+review scheduler and daily goal, so language progress appears with the rest of
+Learning Center progress. It does not add a second progress store, model,
+account, cloud service, telemetry or browser storage.
+
+* **Source:** all 33 phrases and every pronunciation guide come from
+  `offgrid/phrasebook.py` (reviewed 2026-12-30). Four mastery groups map to
+  the six phrasebook categories: Emergency help, Medical, Travel essentials
+  (water and food, shelter, navigation) and Safety. The phrasebook stays the
+  single owner of the English/Spanish pairs.
+* **Short daily lessons:** the daily lesson has up to 6 phrases (about 5
+  minutes) and mixes all four drill styles: reading, listening, writing and
+  speaking. A short path splits the four groups into 9 lessons of up to 4
+  phrases.
+* **Drills:** reading chooses the meaning; listening chooses the phrase you
+  heard and can play it with the local voice helper; writing types the Spanish
+  phrase and accepts missing accents and punctuation with an exact-spelling
+  note; speaking asks you to say the phrase aloud and check yourself.
+* **Offline honesty:** reading and writing work fully offline. Listening plays
+  audio through the local voice helper when one is installed and otherwise
+  falls back to the phrasebook pronunciation guide. Speaking is a self-check;
+  speech recognition is not available. A Spanish voice and speech recognition
+  are **not verified on phone hardware** in this round, and the payload and UI
+  say so.
+* **Spaced repetition:** each phrase keeps mastery, attempts, skill counts,
+  a review interval and a next-review time. Correct answers raise mastery and
+  reuse the Learning Center review intervals (2 to 30 days); wrong answers
+  lower mastery and schedule a 1-day review. A phrase shows New, Learning,
+  Mastered or Due for review.
+* **Mesh text limit:** every phrase fits in one OffGrid mesh text (200 UTF-8
+  bytes), shown next to writing drills and each phrase row. Writing answers
+  over 200 UTF-8 bytes are refused. Mesh text is message formatting only;
+  OffGrid has no radio transport.
+* **Interface language:** the new panel labels have human-written Spanish
+  entries in `offgrid/web/control/control-i18n.js`. Lesson prompts and phrase
+  text stay in English and Spanish as learning content.
+* **Files and routes:** `offgrid/language_course.py`,
+  `offgrid/web/control/control-language.js`, `GET /api/language`,
+  `POST /api/language/start` and `POST /api/language/answer`. Reset and delete
+  use the existing Learning Center data controls, and export includes
+  `language`.
+* **Tests:** `tests/test_language_course.py` covers phrasebook coverage, the
+  200-byte limit, daily lesson style mix, socket-blocked offline paths,
+  accent-tolerant writing, spaced repetition, streaks, local storage, routes,
+  UI wiring and docs.
+
 ## Where the content lives
 
 * `offgrid/learning_content.py` - core catalog, curated lesson bank, field

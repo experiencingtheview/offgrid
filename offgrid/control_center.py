@@ -124,6 +124,7 @@ from .field_reviews import (
 )
 from .field_pack import FieldPackError, describe_pack, install_pack
 from .fleet import Fleet
+from .language_course import LanguageCourse
 from .learning_game import LearningError, LearningGame
 from .manuals import ManualError
 from .model_proof import (
@@ -844,6 +845,11 @@ class ControlCenterApp:
             )
         )
         self.learning = learning if learning is not None else LearningGame(self.root, clock=self.clock)
+        learning_store = getattr(self.learning, "store", None)
+        self.language = LanguageCourse(
+            learning_store if learning_store is not None else self.root,
+            clock=self.clock,
+        )
         self.security = (
             security
             if security is not None
@@ -2366,6 +2372,8 @@ class ControlCenterApp:
                 return 200, self._global_search_payload(query)
             if route == "/api/learning":
                 return 200, self._learning_payload()
+            if route == "/api/language":
+                return 200, self.language.overview()
             if route == "/api/learning/progress":
                 progress = self._learning_progress()
                 return 200, {"ok": True, "progress": progress, **progress}
@@ -2695,6 +2703,8 @@ class ControlCenterApp:
             "/api/privacy/cleanup": self._post_privacy_cleanup,
             "/api/system/field-pack/preview": self._post_field_pack_preview,
             "/api/system/field-pack/install": self._post_field_pack_install,
+            "/api/language/start": self._post_language_start,
+            "/api/language/answer": self._post_language_answer,
             "/api/learning/profile": self._post_learning_profile,
             "/api/learning/topics": self._post_learning_topic,
             "/api/learning/order": self._post_learning_order,
@@ -4479,6 +4489,67 @@ class ControlCenterApp:
                 local_endpoint_failure_detail(result),
             )
         return 200, result
+
+    # -- language lab ---------------------------------------------------
+    def _post_language_start(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"mode", "group", "limit"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown language lesson field: " + ", ".join(unknown))
+        mode = body.get("mode", "daily")
+        if mode is None:
+            mode = "daily"
+        if not isinstance(mode, str):
+            raise RequestError("mode must be text")
+        group = body.get("group", "")
+        if group is None:
+            group = ""
+        if not isinstance(group, str):
+            raise RequestError("group must be text")
+        limit = body.get("limit")
+        if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int)):
+            raise RequestError("limit must be a whole number between 1 and 8")
+        session = self.language.start_lesson(
+            mode=mode.strip().lower() or "daily",
+            group=group.strip(),
+            limit=limit,
+        )
+        if isinstance(session, dict):
+            return 200, {"ok": True, **copy.deepcopy(session)}
+        return 200, {"ok": True, "lesson": session}
+
+    def _post_language_answer(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"lesson_id", "step_index", "response"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown language answer field: " + ", ".join(unknown))
+        if "step_index" not in body or "response" not in body:
+            raise RequestError("step_index and response are required")
+        lesson_id = body.get("lesson_id")
+        if lesson_id is None or lesson_id == "" or lesson_id == "@active":
+            active = self.language.active_lesson()
+            if not isinstance(active, dict) or not active.get("lesson_id"):
+                return self._error(409, "there is no active language lesson; start a lesson first")
+            lesson_id = active["lesson_id"]
+        if not isinstance(lesson_id, str):
+            raise RequestError("lesson_id must be text")
+        step_index = body.get("step_index")
+        if step_index is None:
+            raise RequestError("step_index must be a whole number")
+        step_number = _bounded_integer(step_index, "step_index", 0, 0, 100_000)
+        try:
+            result = self.language.answer(
+                lesson_id.strip(), step_number, body.get("response")
+            )
+        except LearningError as exc:
+            message = str(exc)
+            lowered = message.lower()
+            if "not active" in lowered or "start a lesson" in lowered:
+                return self._error(409, message)
+            return self._error(400, message)
+        if isinstance(result, dict):
+            return 200, {"ok": True, **copy.deepcopy(result)}
+        return 200, {"ok": True, "result": result}
 
     # -- learning -------------------------------------------------------
     def _post_learning_profile(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:

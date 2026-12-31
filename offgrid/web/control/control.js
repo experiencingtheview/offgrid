@@ -738,7 +738,10 @@
     try {
       if (selected === "home") await loadHome();
       else if (selected === "control") await loadOverview();
-      else if (selected === "learn") await loadLearning();
+      else if (selected === "learn") {
+        await loadLearning();
+        if (typeof loadLanguage === "function") await loadLanguage();
+      }
       else if (selected === "field") await loadFieldMode();
       else if (selected === "hub") await loadHub();
       else if (selected === "security") {

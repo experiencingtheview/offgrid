@@ -499,7 +499,7 @@ def coverage_report() -> Dict[str, Any]:
             "AR Field diagnostics dialogs and some dynamic component readouts can stay in English",
             "Command Center long help text, deep field-tool panels, dynamic goal tiles and live server messages can stay in English",
             "Studio chat replies, model notes and some live server messages can stay in English",
-            "Learning Center lessons and Library documents are not translated",
+            "Learning Center lesson content and Library documents are not translated (Language lab interface labels are translated)",
             "CLI output, setup page, logs and diagnostic JSON stay in English",
         ],
         "claim": "partial",

@@ -1574,9 +1574,11 @@
       state.lesson = null;
       state.lessonComplete = false;
       state.lastAnswer = null;
+      if (typeof resetLanguageLesson === "function") resetLanguageLesson();
       setText("learn-data-note", "Progress reset.");
       showLessonEmpty();
       await loadLearning();
+      if (typeof loadLanguage === "function") await loadLanguage();
     } catch (error) {
       setError("lesson-error", friendlyApiError(error, "Progress could not be reset."));
     }
@@ -1595,11 +1597,13 @@
       state.lesson = null;
       state.lessonComplete = false;
       state.lastAnswer = null;
+      if (typeof resetLanguageLesson === "function") resetLanguageLesson();
       state.chatMessages = [];
       renderHomeChat();
       setText("learn-data-note", "Learning data deleted.");
       showLessonEmpty();
       await loadLearning();
+      if (typeof loadLanguage === "function") await loadLanguage();
     } catch (error) {
       setError("lesson-error", friendlyApiError(error, "Learning data could not be deleted."));
     }

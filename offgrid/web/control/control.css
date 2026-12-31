@@ -589,3 +589,13 @@ input:focus:not(:focus-visible), select:focus:not(:focus-visible), textarea:focu
 .rescue-box h4 { margin: 0.4rem 0 0.15rem; font-size: 0.82rem; }
 .rescue-box p { margin: 0.25rem 0; }
 .field-task-done { margin: 0.35rem 0 0.45rem; }
+
+/* Language lab: offline Spanish phrase drills */
+.language-panel { margin-bottom: 0.8rem; }
+.language-lesson { margin: 0.7rem 0; padding: 0.7rem; border: 1px solid var(--line); border-radius: 8px; background: #121820; }
+.language-prompt { font-weight: 600; margin: 0.35rem 0; }
+.language-source { font-size: 1.05rem; margin: 0.35rem 0; }
+.language-options { display: grid; grid-template-columns: 1fr; gap: 0.4rem; margin: 0.5rem 0; }
+.language-options .language-option { width: 100%; text-align: left; justify-content: flex-start; }
+.language-phrase { align-items: flex-start; gap: 0.5rem; }
+.language-phrase .mastery-track { margin-top: 0.3rem; }

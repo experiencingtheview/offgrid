@@ -477,6 +477,7 @@ def _empty_state(clock: Callable[[], float]) -> Dict[str, Any]:
             "game_stats": {},
         },
         "history": [],
+        "language": {},
         "active_lesson": None,
     }
 
@@ -919,6 +920,38 @@ def _parse_review_time(value: Any) -> Optional[float]:
         return None
 
 
+def advance_streak(progress: Dict[str, Any], clock: Callable[[], float]) -> None:
+    """Update the shared daily streak for one completed lesson."""
+    today = _today(clock)
+    last = str(progress.get("last_completed_date") or "")
+    grace = progress.get("streak_grace_remaining")
+    try:
+        grace = max(0, min(STREAK_GRACE_LIMIT, int(grace)))
+    except (TypeError, ValueError):
+        grace = STREAK_GRACE_LIMIT
+    if last != today:
+        yesterday = datetime.fromtimestamp(float(clock()) - 86400, timezone.utc).strftime("%Y-%m-%d")
+        two_days_ago = datetime.fromtimestamp(float(clock()) - 2 * 86400, timezone.utc).strftime("%Y-%m-%d")
+        if last == yesterday:
+            progress["streak_days"] = int(progress.get("streak_days") or 0) + 1
+        elif last and last == two_days_ago and grace > 0:
+            # Forgiving streak: one missed day can be bridged once.
+            progress["streak_days"] = int(progress.get("streak_days") or 0) + 1
+            grace -= 1
+            progress["streak_grace_used_at"] = today
+        else:
+            progress["streak_days"] = 1
+            if last:
+                last_ts = _parse_review_time(last + "T00:00:00Z")
+                now_ts = float(clock())
+                if last_ts is None or now_ts - last_ts > 7 * 86400:
+                    grace = STREAK_GRACE_LIMIT
+        progress["last_completed_date"] = today
+    elif not progress.get("streak_days"):
+        progress["streak_days"] = 1
+    progress["streak_grace_remaining"] = grace
+
+
 def _dedupe_strings(items: Iterable[Any], limit: int, field: str) -> List[str]:
     out: List[str] = []
     seen = set()
@@ -1205,6 +1238,10 @@ class LearningStore:
             history = data.get("history")
             if isinstance(history, list):
                 base["history"] = [item for item in history if isinstance(item, dict)][-MAX_HISTORY:]
+            language_state = data.get("language")
+            base["language"] = (
+                copy.deepcopy(language_state) if isinstance(language_state, dict) else {}
+            )
             active = data.get("active_lesson")
             lesson = active.get("lesson") if isinstance(active, dict) else None
             steps = lesson.get("steps") if isinstance(lesson, dict) else None
@@ -4321,34 +4358,7 @@ class LearningGame:
             result["xp_awarded"] = int(result["xp_awarded"]) + bonus
             progress = state["progress"]
             progress["completed_lessons"] = int(progress.get("completed_lessons") or 0) + 1
-            today = _today(self.clock)
-            last = str(progress.get("last_completed_date") or "")
-            grace = progress.get("streak_grace_remaining")
-            try:
-                grace = max(0, min(STREAK_GRACE_LIMIT, int(grace)))
-            except (TypeError, ValueError):
-                grace = STREAK_GRACE_LIMIT
-            if last != today:
-                yesterday = datetime.fromtimestamp(float(self.clock()) - 86400, timezone.utc).strftime("%Y-%m-%d")
-                two_days_ago = datetime.fromtimestamp(float(self.clock()) - 2 * 86400, timezone.utc).strftime("%Y-%m-%d")
-                if last == yesterday:
-                    progress["streak_days"] = int(progress.get("streak_days") or 0) + 1
-                elif last and last == two_days_ago and grace > 0:
-                    # Forgiving streak: one missed day can be bridged once.
-                    progress["streak_days"] = int(progress.get("streak_days") or 0) + 1
-                    grace -= 1
-                    progress["streak_grace_used_at"] = today
-                else:
-                    progress["streak_days"] = 1
-                    if last:
-                        last_ts = _parse_review_time(last + "T00:00:00Z")
-                        now_ts = float(self.clock())
-                        if last_ts is None or now_ts - last_ts > 7 * 86400:
-                            grace = STREAK_GRACE_LIMIT
-                progress["last_completed_date"] = today
-            elif not progress.get("streak_days"):
-                progress["streak_days"] = 1
-            progress["streak_grace_remaining"] = grace
+            advance_streak(progress, self.clock)
             primary_topic_id = str(active["topic_id"])
             raw_step_topics = lesson.get("step_topics") if lesson.get("practice") else None
             step_topics = [
@@ -4872,6 +4882,7 @@ class LearningGame:
         state = self.store.load()
         state["progress"] = _empty_state(self.clock)["progress"]
         state["history"] = []
+        state["language"] = {}
         state["active_lesson"] = None
         self.store.save(state)
         return self._progress_snapshot(state)
@@ -4883,6 +4894,8 @@ class LearningGame:
         return None
 
     def export_data(self) -> Dict[str, Any]:
+        from .language_course import normalize_language_state
+
         state = self.store.load()
         return {
             "schema": SCHEMA_VERSION,
@@ -4890,6 +4903,7 @@ class LearningGame:
             "profile": copy.deepcopy(state["profile"]),
             "progress": copy.deepcopy(state["progress"]),
             "history": copy.deepcopy(state["history"]),
+            "language": normalize_language_state(state.get("language"), self.clock),
             "active_lesson": copy.deepcopy(state["active_lesson"]),
         }
 

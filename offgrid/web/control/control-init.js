@@ -241,6 +241,7 @@
     bindSystem();
     bindLearn();
     bindField();
+    bindLanguage();
     bindHub();
     bindSecurity();
     bindLibrary();
