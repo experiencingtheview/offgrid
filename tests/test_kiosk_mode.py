@@ -146,7 +146,10 @@ class ExitPinLockoutTests(TempWorkspaceCase):
         self.assertFalse(allowed["locked"])
 
         raw = self.state_file("kiosk.json").read_text(encoding="utf-8")
-        self.assertNotIn("2468", raw)
+        pin_record = json.loads(raw)["exit"]["pin"]
+        self.assertEqual(set(pin_record), {"algorithm", "iterations", "salt", "hash"})
+        self.assertEqual(pin_record["algorithm"], "pbkdf2_sha256")
+        self.assertNotEqual(pin_record["hash"], "2468")
         self.assertIn("pbkdf2_sha256", raw)
 
     def test_lockout_doubles_after_second_block_and_survives_restart(self):

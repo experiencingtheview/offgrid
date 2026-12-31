@@ -188,9 +188,10 @@ def _spool_file_path(value: Any, channel: str) -> Path:
         raise MailboxError(f"the {channel} spool path must be a local file path")
     try:
         candidate = Path(os.path.abspath(os.path.expanduser(text)))
-        is_link_like(candidate)
     except (OSError, ValueError, TypeError) as exc:
         raise MailboxError(f"the {channel} spool path is not valid: {exc}") from None
+    if is_link_like(candidate):
+        raise MailboxError(f"the {channel} spool path must not be a symbolic link")
     return candidate
 
 
