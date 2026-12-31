@@ -50,6 +50,9 @@
   const homeSuccess = document.getElementById("offgrid-home-success");
   const homeRecipeList = document.getElementById("offgrid-home-recipe-list");
   const homeRecipeStatus = document.getElementById("offgrid-home-recipe-status");
+  const homePackList = document.getElementById("offgrid-home-pack-list");
+  const homePackDetail = document.getElementById("offgrid-home-pack-detail");
+  const homePackStatus = document.getElementById("offgrid-home-pack-status");
 
   const phonePanel = document.getElementById("offgrid-phone");
   const phoneToggle = document.getElementById("offgrid-phone-toggle");
@@ -152,6 +155,8 @@
   let trainingState = null;
   let pendingHome = null;
   let phoneExpiryTimer = null;
+  let homePacks = [];
+  let activePackId = "";
 
   const setLoading = (loading) => {
     if (loadingState === loading) return;
@@ -801,6 +806,240 @@
     setText(button, home && entity ? "Enable in " + home : "Choose home and entity");
   };
 
+  const setPackStatus = (message, isError) => {
+    if (!homePackStatus) return;
+    setText(homePackStatus, message || "");
+    homePackStatus.className = "offgrid-home-recipe-status" +
+      (isError ? " offgrid-home-recipe-error" : "");
+    if (message) homePackStatus.removeAttribute("hidden");
+    else homePackStatus.setAttribute("hidden", "");
+  };
+
+  const renderHomePackList = (packs) => {
+    homePacks = Array.isArray(packs) ? packs : [];
+    if (!homePackList) return;
+    if (!homePacks.length) {
+      homePackList.innerHTML =
+        '<p class="offgrid-home-recipe-empty">Recipe packs are unavailable right now.</p>';
+      return;
+    }
+    homePackList.innerHTML = homePacks.map((pack) => {
+      const id = pack && pack.id ? String(pack.id) : "";
+      const title = pack.title || id || "Recipe pack";
+      const summary = pack.summary || "";
+      const recipes = Array.isArray(pack.recipes) ? pack.recipes.length : 0;
+      const active = Boolean(activePackId) && activePackId === id;
+      return '<article class="offgrid-pack-card' +
+        (active ? " offgrid-pack-card-active" : "") +
+        '" data-pack="' + escape(id) + '">' +
+        '<div class="offgrid-pack-card-head"><strong>' + escape(title) +
+        '</strong><span>' + escape(recipes + " recipe" + (recipes === 1 ? "" : "s")) +
+        '</span></div>' +
+        '<p>' + escape(summary) + "</p>" +
+        '<button type="button" class="offgrid-secondary" data-pack-open="' +
+        escape(id) + '">' + (active ? "Showing pack" : "Open pack") +
+        "</button></article>";
+    }).join("");
+  };
+
+  const renderPackDetail = (pack) => {
+    if (!homePackDetail || !pack) return;
+    const title = pack.title || pack.id || "Recipe pack";
+    const subtitle = pack.subtitle || "";
+    const prereqs = Array.isArray(pack.prerequisites) ? pack.prerequisites : [];
+    const defaults = Array.isArray(pack.safe_defaults) ? pack.safe_defaults : [];
+    const recipes = Array.isArray(pack.recipes) ? pack.recipes : [];
+    const rehearsal = pack.rehearsal && typeof pack.rehearsal === "object"
+      ? pack.rehearsal
+      : {};
+    const inputs = Array.isArray(rehearsal.inputs) ? rehearsal.inputs : [];
+    const prereqMarkup = prereqs.map((item) =>
+      '<li><strong>' + escape(item.label || item.id || "Prerequisite") +
+      '</strong><span class="offgrid-pack-tag">' +
+      (item.required ? "required" : "optional") + "</span>" +
+      (item.detail ? '<p>' + escape(item.detail) + "</p>" : "") + "</li>"
+    ).join("");
+    const defaultMarkup = defaults.map((item) =>
+      '<li><strong>' + escape(item.label || item.id || "Default") +
+      "</strong>: " + escape(item.value || "") +
+      (item.why ? '<p>' + escape(item.why) + "</p>" : "") + "</li>"
+    ).join("");
+    const recipeMarkup = recipes.map((item) =>
+      '<div class="offgrid-pack-recipe"><strong>' +
+      escape(item.title || item.id || "Recipe") + "</strong>" +
+      (item.trigger ? '<p>When: ' + escape(item.trigger) + "</p>" : "") +
+      (item.action ? '<p>Then: ' + escape(item.action) + "</p>" : "") +
+      (item.explanation ? '<p>' + escape(item.explanation) + "</p>" : "") +
+      "</div>"
+    ).join("");
+    const inputMarkup = inputs.map((input) => {
+      const key = String(input.key || "");
+      const label = input.label || key;
+      const unit = input.unit ? " (" + input.unit + ")" : "";
+      const note = input.note ? "<small>" + escape(input.note) + "</small>" : "";
+      if (input.kind === "bool") {
+        return '<label class="offgrid-pack-check"><input type="checkbox" data-pack-input="' +
+          escape(key) + '" data-pack-kind="bool"' +
+          (input.default ? " checked" : "") + "><span>" + escape(label) +
+          "</span></label>" + note;
+      }
+      return '<label class="offgrid-pack-field"><span>' +
+        escape(label + unit) +
+        '</span><input type="number" data-pack-input="' + escape(key) +
+        '" data-pack-kind="number" value="' + escape(String(input.default)) +
+        '" min="' + escape(String(input.min)) + '" max="' +
+        escape(String(input.max)) + '" step="' +
+        escape(String(input.step || 1)) + '"></label>' + note;
+    }).join("");
+    homePackDetail.innerHTML =
+      '<div class="offgrid-pack-detail-head"><div><strong>' + escape(title) +
+      '</strong><span>' + escape(subtitle) + "</span></div>" +
+      '<button type="button" class="offgrid-secondary" data-pack-close>Close</button></div>' +
+      '<p class="offgrid-pack-explain">' + escape(pack.explanation || "") + "</p>" +
+      '<p class="offgrid-pack-explain">Offline guide and rehearsal only. This pack does not enable automations; the fixed Home tab cards are the only automations OffGrid writes.</p>' +
+      '<section><h4>Prerequisites</h4><ul class="offgrid-pack-list">' +
+      prereqMarkup + "</ul></section>" +
+      '<section><h4>Safe defaults</h4><ul class="offgrid-pack-list">' +
+      defaultMarkup + "</ul></section>" +
+      '<section><h4>Recipes</h4><div class="offgrid-pack-recipes">' +
+      recipeMarkup + "</div></section>" +
+      '<section class="offgrid-pack-rehearsal"><h4>Rehearsal — ' +
+      escape(rehearsal.title || "Rehearsal") + "</h4>" +
+      '<p>' + escape(rehearsal.intro || "") + "</p>" +
+      '<div class="offgrid-pack-inputs">' + inputMarkup + "</div>" +
+      '<div class="offgrid-pack-actions"><button type="button" data-pack-rehearse>Run rehearsal</button></div>' +
+      '<div class="offgrid-pack-result" data-pack-result aria-live="polite"></div></section>';
+    homePackDetail.removeAttribute("hidden");
+  };
+
+  const openHomePack = (packId) => {
+    if (!packId || !homePackDetail) return;
+    const pack = homePacks.find((item) => item && item.id === packId);
+    if (!pack) {
+      setPackStatus("Recipe pack not found in the local catalog.", true);
+      return;
+    }
+    activePackId = packId;
+    setPackStatus("");
+    renderHomePackList(homePacks);
+    renderPackDetail(pack);
+    if (homePackDetail.scrollIntoView) {
+      homePackDetail.scrollIntoView({ block: "nearest" });
+    }
+  };
+
+  const renderPackRehearsal = (result) => {
+    const target = homePackDetail
+      ? homePackDetail.querySelector("[data-pack-result]")
+      : null;
+    if (!target) return;
+    const outcomes = result && Array.isArray(result.outcomes)
+      ? result.outcomes
+      : [];
+    if (!outcomes.length) {
+      target.innerHTML =
+        '<p class="offgrid-home-recipe-error">The rehearsal returned no outcomes.</p>';
+      return;
+    }
+    const inputLine = (Array.isArray(result.inputs) ? result.inputs : [])
+      .map((item) => escape((item.label || item.key || "Input") + ": " + (item.text || "")))
+      .join(" · ");
+    const outcomeMarkup = outcomes.map((outcome) => {
+      const triggered = Boolean(outcome.triggered);
+      const checks = (Array.isArray(outcome.checks) ? outcome.checks : [])
+        .map((check) =>
+          '<li class="' + (check.met ? "offgrid-pack-met" : "offgrid-pack-unmet") +
+          '">' + (check.met ? "met" : "not met") + " — " +
+          escape(check.check || "") + "</li>"
+        ).join("");
+      return '<article class="offgrid-pack-outcome ' +
+        (triggered ? "offgrid-pack-triggered" : "offgrid-pack-clear") +
+        '"><div class="offgrid-pack-outcome-head"><strong>' +
+        escape(outcome.title || "Outcome") + "</strong><span>" +
+        (triggered ? "Would trigger" : "Would not trigger") + "</span></div>" +
+        "<ul>" + checks + "</ul>" +
+        '<p>' + escape(outcome.result || "") + "</p>" +
+        (outcome.explanation
+          ? '<p class="offgrid-pack-why">' + escape(outcome.explanation) + "</p>"
+          : "") + "</article>";
+    }).join("");
+    target.innerHTML =
+      '<p class="offgrid-pack-input-summary"><strong>Inputs:</strong> ' +
+      inputLine + "</p>" + outcomeMarkup +
+      '<p class="offgrid-pack-note">' +
+      escape(result.note || "Rehearsal only. Nothing was changed.") + "</p>";
+  };
+
+  const rehearseActivePack = async () => {
+    if (!homePackDetail || !activePackId) return;
+    const button = homePackDetail.querySelector("button[data-pack-rehearse]");
+    const resultTarget = homePackDetail.querySelector("[data-pack-result]");
+    if (!button) return;
+    const inputs = {};
+    const fields = homePackDetail.querySelectorAll("[data-pack-input]");
+    for (const field of Array.from(fields)) {
+      const key = field.getAttribute("data-pack-input");
+      if (!key) continue;
+      if (field.getAttribute("data-pack-kind") === "bool") {
+        inputs[key] = Boolean(field.checked);
+        continue;
+      }
+      const raw = String(field.value || "").trim();
+      const labelEl = field.closest("label");
+      const label = labelEl ? labelEl.textContent.trim() : key;
+      if (!raw) {
+        setPackStatus("Enter a value for " + label + ".", true);
+        return;
+      }
+      const numeric = Number(raw);
+      if (!Number.isFinite(numeric)) {
+        setPackStatus("Enter a number for " + label + ".", true);
+        return;
+      }
+      inputs[key] = numeric;
+    }
+    setPackStatus("");
+    busy(button, true, "Rehearsing…");
+    try {
+      const result = await postJson("/v1/offgrid/home/packs/rehearse", {
+        id: activePackId,
+        inputs: inputs,
+      });
+      renderPackRehearsal(result);
+    } catch (error) {
+      if (resultTarget) resultTarget.innerHTML = "";
+      setPackStatus(error.message || "The rehearsal could not run.", true);
+    } finally {
+      busy(button, false);
+    }
+  };
+
+  const loadHomePacks = async () => {
+    if (!homePackList) return;
+    try {
+      const response = await fetch("/v1/offgrid/home/packs", {
+        headers: { Accept: "application/json" },
+        cache: "no-store",
+      });
+      if (response.status === 401) {
+        requireLogin();
+        return;
+      }
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      const data = await response.json();
+      const packs = data && Array.isArray(data.packs) ? data.packs : [];
+      renderHomePackList(packs);
+      setPackStatus("");
+      if (activePackId) {
+        const pack = homePacks.find((item) => item && item.id === activePackId);
+        if (pack) renderPackDetail(pack);
+      }
+    } catch (error) {
+      renderHomePackList([]);
+      setPackStatus("Off-grid recipe packs are unavailable in this Studio.", true);
+    }
+  };
+
   const hideHomePreview = (restoreSelection) => {
     pendingHome = null;
     if (homePreview) homePreview.setAttribute("hidden", "");
@@ -1132,6 +1371,7 @@
 
   const loadHome = async () => {
     if (!homePanel) return;
+    loadHomePacks();
     try {
       const response = await fetch("/v1/offgrid/home", {
         headers: { Accept: "application/json" },
@@ -1476,6 +1716,35 @@
       } finally {
         busy(button, false);
       }
+    });
+  }
+
+  if (homePackList) {
+    homePackList.addEventListener("click", (event) => {
+      const button = event.target && event.target.closest
+        ? event.target.closest("button[data-pack-open]")
+        : null;
+      if (!button) return;
+      openHomePack(button.getAttribute("data-pack-open") || "");
+    });
+  }
+
+  if (homePackDetail) {
+    homePackDetail.addEventListener("click", (event) => {
+      const target = event.target && event.target.closest
+        ? event.target.closest("button[data-pack-close], button[data-pack-rehearse]")
+        : null;
+      if (!target) return;
+      if (target.hasAttribute("data-pack-close")) {
+        activePackId = "";
+        homePackDetail.setAttribute("hidden", "");
+        homePackDetail.innerHTML = "";
+        setPackStatus("");
+        renderHomePackList(homePacks);
+        return;
+      }
+      event.preventDefault();
+      rehearseActivePack();
     });
   }
 

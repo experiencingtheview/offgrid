@@ -47,6 +47,7 @@ OffGrid - a free, offline, multi-agent coding team on your own machine.
   offgrid models [list|names|add|remove|rename]      list or name local models
   offgrid agents                                    show the team roster
   offgrid devices [list|read|set|diagnose]            sensors, gauges, lights and relays
+  offgrid recipe-pack [list|show|rehearse] [PACK] [--input KEY=VALUE]  offline curated off-grid home recipe packs with rehearsal
   offgrid mechanic [list|add|show|diagnose|remove|recalls|sources|knowledge|train]    saved equipment and safe repair plans
   offgrid guide [plan|list] --file TRANSCRIPT        draft a build checklist from a tutorial
   offgrid signals [status|info|read|scan|ir-send]     Flipper Zero signals, read-only except IR send
@@ -2315,6 +2316,14 @@ def build_parser() -> argparse.ArgumentParser:
         "night-power", help="quiet power night mode load priority planner with no hardware control"
     )
     _field_nightpower.add_arguments(night_power)
+
+    recipe_pack = subparsers.add_parser(
+        "recipe-pack",
+        help="offline curated off-grid home recipe packs with rehearsal",
+    )
+    from . import recipe_packs as _recipe_packs
+
+    _recipe_packs.add_arguments(recipe_pack)
 
     return parser
 
@@ -9447,6 +9456,12 @@ def cmd_night_power(args: argparse.Namespace) -> int:
     return field_nightpower.handle_cli(args)
 
 
+def cmd_recipe_pack(args: argparse.Namespace) -> int:
+    from . import recipe_packs
+
+    return recipe_packs.handle_cli(args)
+
+
 def cmd_mesh_internet(args: argparse.Namespace) -> int:
     from . import field_meshnet
 
@@ -9558,6 +9573,7 @@ COMMANDS = {
     "migration": cmd_migration,
     "scrap-metal": cmd_scrap_metal,
     "night-power": cmd_night_power,
+    "recipe-pack": cmd_recipe_pack,
     "whats-new": cmd_whats_new,
     "safety-eval": cmd_safety_eval,
     "config": cmd_config,

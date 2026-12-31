@@ -55,6 +55,11 @@ from .guide import (
 )
 from .home import HomeSetup, HomeSetupError
 from .http_servers import OffGridHTTPServer
+from .recipe_packs import (
+    RecipePackError,
+    catalog as recipe_pack_catalog,
+    rehearse_pack as rehearse_recipe_pack,
+)
 from .mechanic import Mechanic, MechanicError
 from .mechanic_knowledge import (
     KnowledgeError,
@@ -809,6 +814,14 @@ class StudioRunner:
         return self._home().remove_recipe(
             recipe_id, expected_home, expected_entity
         )
+
+    def home_recipe_packs(self) -> Dict[str, Any]:
+        return recipe_pack_catalog()
+
+    def home_recipe_pack_rehearse(
+        self, pack_id: Any, inputs: Any = None
+    ) -> Dict[str, Any]:
+        return rehearse_recipe_pack(pack_id, inputs)
 
     def home_connect(
         self,
@@ -3035,6 +3048,19 @@ class StudioServer:
             except HomeSetupError as exc:
                 self._send_error(handler, 400, str(exc))
             return
+        if path == "/v1/offgrid/home/packs":
+            if not self._require_auth(handler):
+                return
+            if self.runner is None or not hasattr(self.runner, "home_recipe_packs"):
+                self._send_error(
+                    handler, 503, "recipe packs are not available in this Studio"
+                )
+                return
+            try:
+                self._send_json(handler, 200, self.runner.home_recipe_packs())
+            except RecipePackError as exc:
+                self._send_error(handler, 400, str(exc))
+            return
         if path == "/v1/offgrid/mechanic":
             if not self._require_auth(handler):
                 return
@@ -3795,6 +3821,7 @@ class StudioServer:
             "/v1/offgrid/home/recipes/enable",
             "/v1/offgrid/home/recipes/remove",
             "/v1/offgrid/home/recipes/disable",
+            "/v1/offgrid/home/packs/rehearse",
         ):
             if not self._require_auth(handler):
                 return
@@ -3827,6 +3854,10 @@ class StudioServer:
                     result = self.runner.home_recipe_remove(
                         body.get("id"), body.get("home"), body.get("entity")
                     )
+                elif path.endswith("/packs/rehearse"):
+                    result = self.runner.home_recipe_pack_rehearse(
+                        body.get("id"), body.get("inputs")
+                    )
                 else:
                     result = self.runner.home_connect(
                         body.get("url"),
@@ -3835,7 +3866,7 @@ class StudioServer:
                         body.get("entities"),
                         allow_control=bool(body.get("allow_control")),
                     )
-            except HomeSetupError as exc:
+            except (HomeSetupError, RecipePackError) as exc:
                 self._send_error(handler, 400, str(exc))
                 return
             except Exception as exc:  # noqa: BLE001 - browser needs a readable error

@@ -127,6 +127,19 @@ an offline home costs one timeout instead of three. The displayed check time is
 the time of the latest attempt, so an unreachable Home Assistant still shows
 when OffGrid last tried.
 
+### Off-grid recipe packs
+
+The Home panel also has seven fixed offline recipe packs for cabins, solar,
+wells, freezers, generators, leak detection and away mode. Each pack lists its
+prerequisites, safe defaults with reasons, plain-language explanations and a
+rehearsal that checks fixed rules against values you type in. A rehearsal never
+contacts Home Assistant, devices or the network and never saves or enables
+anything. The packs add no new automation writes and never control a heater,
+pump, valve, lock, generator or fuel supply; the only control outcome is the
+Away mode sunset porch light, which still needs light control allowed and an
+`auto` policy. The three fixed cards above remain the only automations OffGrid
+can write. See [RECIPE_PACKS.md](RECIPE_PACKS.md).
+
 ## Safety first
 
 **This is not a safety-rated controller.** Do not put a pump, heater, lock,

@@ -168,6 +168,18 @@ class FakeRunner:
             "status": self.home_status(),
         }
 
+    def home_recipe_packs(self):
+        from offgrid import recipe_packs
+
+        self.home_calls.append(("packs",))
+        return recipe_packs.catalog()
+
+    def home_recipe_pack_rehearse(self, pack_id, inputs=None):
+        from offgrid import recipe_packs
+
+        self.home_calls.append(("pack-rehearse", pack_id, inputs))
+        return recipe_packs.rehearse_pack(pack_id, inputs)
+
     def phone_status(self):
         return {
             "available": True,
@@ -2448,6 +2460,96 @@ class StudioTests(unittest.TestCase):
             self.runner.home_calls[-1], ("scan", "http://127.0.0.1:8123", "private-token")
         )
         self.assertNotIn("private-token", body.decode("utf-8"))
+
+    def test_home_recipe_pack_endpoints_rehearse_offline(self):
+        status, _, body = request(self.port, "/v1/offgrid/home/packs")
+        self.assertEqual(status, 200)
+        payload = json.loads(body)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(
+            {pack["id"] for pack in payload["packs"]},
+            {"cabin", "solar", "well", "freezer", "generator", "leak", "away"},
+        )
+        for pack in payload["packs"]:
+            self.assertTrue(pack["prerequisites"])
+            self.assertTrue(pack["safe_defaults"])
+            self.assertTrue(pack["explanation"])
+            self.assertTrue(pack["rehearsal"]["outcomes"])
+        self.assertEqual(self.runner.home_calls[-1], ("packs",))
+
+        status, _, body = request(
+            self.port,
+            "/v1/offgrid/home/packs/rehearse",
+            "POST",
+            {
+                "id": "solar",
+                "inputs": {
+                    "battery_percent": 15,
+                    "low_minutes": 12,
+                    "critical_minutes": 6,
+                },
+            },
+        )
+        self.assertEqual(status, 200)
+        result = json.loads(body)
+        self.assertEqual(result["triggered"], 2)
+        self.assertEqual(result["writes"], [])
+        self.assertIn("Nothing was sent to Home Assistant", result["note"])
+        self.assertEqual(self.runner.home_calls[-1][0], "pack-rehearse")
+
+        status, _, body = request(
+            self.port,
+            "/v1/offgrid/home/packs/rehearse",
+            "POST",
+            {"id": "solar", "inputs": {"battery_percent": 101}},
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("Battery level", json.loads(body)["error"]["message"])
+
+        status, _, body = request(
+            self.port,
+            "/v1/offgrid/home/packs/rehearse",
+            "POST",
+            {"id": "missing"},
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("unknown recipe pack", json.loads(body)["error"]["message"])
+
+    def test_home_recipe_pack_endpoints_need_the_studio_access_key(self):
+        server = StudioServer("127.0.0.1", 0, self.runner, api_key="secret")
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            status, _, _ = request(server.port, "/v1/offgrid/home/packs")
+            self.assertEqual(status, 401)
+            status, _, _ = request(
+                server.port,
+                "/v1/offgrid/home/packs/rehearse",
+                "POST",
+                {"id": "freezer", "inputs": {}},
+            )
+            self.assertEqual(status, 401)
+            headers = {"Authorization": "Bearer secret"}
+            status, _, body = request(
+                server.port, "/v1/offgrid/home/packs", headers=headers
+            )
+            self.assertEqual(status, 200)
+            self.assertTrue(json.loads(body)["ok"])
+            status, _, body = request(
+                server.port,
+                "/v1/offgrid/home/packs/rehearse",
+                "POST",
+                {
+                    "id": "freezer",
+                    "inputs": {"freezer_temp_f": 10, "warm_minutes": 12},
+                },
+                headers,
+            )
+            self.assertEqual(status, 200)
+            self.assertTrue(json.loads(body)["outcomes"][0]["triggered"])
+        finally:
+            server.stop()
+            thread.join(timeout=2)
 
     def test_phone_status_pairing_and_stop_endpoints(self):
         status, _, body = request(self.port, "/v1/offgrid/phone")
