@@ -986,7 +986,8 @@ class FleetProvider:
         local_ok, local_message = self.local.health()
         if local_ok:
             return True, local_message
-        peer = self.fleet.any_awake(timeout=1.0)
+        # A Wi-Fi or busy peer can take more than a second to answer /fleet/info.
+        peer = self.fleet.any_awake(timeout=3.0)
         if peer is not None:
             return True, f"peer {peer.name} answers; this machine's model is not loaded"
         return False, local_message
@@ -1093,14 +1094,13 @@ class FleetProvider:
             time.sleep(min(0.5, remaining))
         return []
 
-    def chat(
+    def _chat_payload(
         self,
         messages: Sequence[Message],
-        tools: Optional[List[Dict[str, Any]]] = None,
-        tool_names: Sequence[str] = (),
-        temperature: Optional[float] = None,
-        max_tokens: Optional[int] = None,
-    ) -> Completion:
+        tools: Optional[List[Dict[str, Any]]],
+        temperature: Optional[float],
+        max_tokens: Optional[int],
+    ) -> Dict[str, Any]:
         payload: Dict[str, Any] = {
             "messages": [message.to_api() for message in messages],
             "temperature": self.config.temperature if temperature is None else temperature,
@@ -1110,6 +1110,79 @@ class FleetProvider:
         if tools and self.native_tools is not False:
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
+        return payload
+
+    def _chat_peer(
+        self,
+        peer: Peer,
+        payload: Dict[str, Any],
+        *,
+        tool_names: Sequence[str] = (),
+    ) -> Completion:
+        """Send one payload to one peer; raise FleetError when it cannot answer."""
+
+        started = time.time()
+        try:
+            envelope = _post(
+                f"{peer.url}/fleet/v1/chat/completions",
+                payload,
+                token=peer.token,
+                timeout=self.config.fleet_timeout,
+            )
+        except FleetError as exc:
+            self._peer_failed(peer, str(exc) or "peer did not answer")
+            raise
+        if not isinstance(envelope, dict):
+            self._peer_failed(peer, "peer returned an invalid answer")
+            raise FleetError(f"{peer.name} returned an invalid answer")
+        if not isinstance(envelope.get("choices"), list) or not envelope.get("choices"):
+            self._peer_failed(peer, "peer returned no choices")
+            raise FleetError(f"{peer.name} returned no choices")
+        try:
+            completion = self.local._parse(  # reuse the same parsing, so behaviour matches
+                envelope,
+                text_protocol=self.native_tools is False,
+                tool_names=tool_names,
+                started=started,
+            )
+        except Exception as exc:  # noqa: BLE001 - a bad answer is a peer failure
+            self._peer_failed(peer, f"unusable answer: {exc}")
+            raise FleetError(f"{peer.name} returned an unusable answer") from exc
+        # Count and route only after a usable answer, so a broken reply is not
+        # recorded as successful peer work.
+        peer.last_error = ""
+        peer.last_seen = time.time()
+        self._count(peer.name)
+        self.last_route = peer.name
+        return completion
+
+    def chat_on_peer(
+        self,
+        peer: Peer,
+        messages: Sequence[Message],
+        tools: Optional[List[Dict[str, Any]]] = None,
+        tool_names: Sequence[str] = (),
+        temperature: Optional[float] = None,
+        max_tokens: Optional[int] = None,
+    ) -> Completion:
+        """Send one chat call to this exact peer; no fallback is tried here.
+
+        The tier router uses this to hand a question to one chosen layer and
+        then decides the hand-down itself when the call raises FleetError.
+        """
+
+        payload = self._chat_payload(messages, tools, temperature, max_tokens)
+        return self._chat_peer(peer, payload, tool_names=tool_names)
+
+    def chat(
+        self,
+        messages: Sequence[Message],
+        tools: Optional[List[Dict[str, Any]]] = None,
+        tool_names: Sequence[str] = (),
+        temperature: Optional[float] = None,
+        max_tokens: Optional[int] = None,
+    ) -> Completion:
+        payload = self._chat_payload(messages, tools, temperature, max_tokens)
 
         self._refresh_fleet()
         self.last_peer_failure = ""
@@ -1125,33 +1198,10 @@ class FleetProvider:
             # say why the phone answered.
             self.last_peer_failure = self.fleet.peers[0].name
         for peer in candidates:
-            started = time.time()
             try:
-                envelope = _post(
-                    f"{peer.url}/fleet/v1/chat/completions",
-                    payload,
-                    token=peer.token,
-                    timeout=self.config.fleet_timeout,
-                )
-            except FleetError as exc:
-                self._peer_failed(peer, str(exc))
+                return self._chat_peer(peer, payload, tool_names=tool_names)
+            except FleetError:
                 continue
-            if not isinstance(envelope, dict):
-                self._peer_failed(peer, "peer returned an invalid answer")
-                continue
-            if not isinstance(envelope.get("choices"), list) or not envelope.get("choices"):
-                self._peer_failed(peer, "peer returned no choices")
-                continue
-            peer.last_error = ""
-            peer.last_seen = time.time()
-            self._count(peer.name)
-            self.last_route = peer.name
-            return self.local._parse(  # reuse the same parsing, so behaviour matches
-                envelope,
-                text_protocol=self.native_tools is False,
-                tool_names=tool_names,
-                started=started,
-            )
 
         self._count("local")
         self.last_route = "local"

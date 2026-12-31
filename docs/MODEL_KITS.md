@@ -579,6 +579,17 @@ never counted.
 - Peers advertise their own tier, RAM and VRAM through the fleet registry; an
   offline peer (last call failed) is skipped by the router, and the stack marks
   its plain reason (`queue is full`, `too hot`, `battery low`, `busy`).
+- Studio chat runs the router on every chat turn for the default model when
+  fleet is on (`StudioChatRunner` and the full `StudioRunner`). Simple
+  questions, alerts and voice stay local; hard or long questions hand up to the
+  chosen LAN layer. If that peer call fails, the turn hands down to the next
+  lower online layer and finally the phone. The tier decision and attempts are
+  in `meta.tier` in the runner result, the non-stream HTTP reply and the final
+  streaming chunk; the same replies carry `meta.model_selection`. Named models
+  stay local because each peer serves its own model, and `--to KIND` is not
+  exposed in chat yet. Parallel team steps share one lock-protected route
+  decision, and an escalation model override is forwarded to the local
+  provider.
 
 ### Safe model upgrades
 
@@ -619,7 +630,10 @@ still heat up on long outputs; keep phone answers short.
 `offgrid/context_scale.py` keeps the newest turns, writes a bounded summary of
 older turns, retrieves the few older lines that match the current question, and
 adds only the saved local memory notes that match the question. It is wired into
-`StudioChatRunner` (the single-model Studio chat path) for every chat turn.
+`StudioChatRunner` (the single-model Studio chat path) for every chat turn and
+into the full `StudioRunner`, which takes the earlier messages from the hub
+request (or its stored history for direct calls), puts the bounded context in
+the planner briefing and returns the stats in the chat response.
 
 | Profile | Device | Budget (characters) | Newest turns kept | Summary cap | Retrieved older lines | Memory notes |
 |---|---|---|---|---|---|---|
@@ -721,27 +735,49 @@ a missing reading and never stops chat.
 - **Tier routing:** `offgrid tiers show|route` and the `tiers` module choose a
   layer per question with a local, deterministic rule set, including hand-up to
   scrap cluster / Pi / mini-PC / server kinds and hand-down to the next lower
-  online layer or the phone. Chat turns use the existing fleet provider
-  (`fleet.py`) when fleet is enabled; the router and `hand_down` are not called
-  automatically inside every chat turn, and the Studio server does not switch
-  models or peers per question yet.
+  online layer or the phone. Studio chat turns run this router for the default
+  model when fleet is on: `StudioChatRunner` uses `FleetProvider.chat_on_peer`
+  with the chosen peer and hands down on a failed call; the full `StudioRunner`
+  swaps in the same routing provider for each run and restores the team's
+  provider afterwards. The router picks the route once per question, so a
+  hand-down to another layer stays there for the rest of that turn. `--to KIND`
+  is still a `tiers route` option and is not exposed in chat. Alert and voice
+  handling itself is not part of this module, so the claim that alerts and
+  voice stay on is a routing rule, not a started or tested alert/voice service.
 - **Context scaling:** summarize-and-retrieve is wired into `StudioChatRunner`
-  only. The full team runner (`StudioRunner`) still uses its own windowing.
-  The default summary is deterministic and extractive, not model-written; a
-  model-backed summary is available only when a caller injects a summarizer.
-  Retrieval is word-overlap ranking, not semantic embeddings.
+  and the full `StudioRunner`. In the full runner the compacted context reaches
+  the planner briefing only; worker prompts still see the task and briefing as
+  before. Memory notes for the full runner come from its own memory store, not
+  from the chat runner's `.offgrid/memory.db` recall hook. The default summary
+  is deterministic and extractive, not model-written; a model-backed summary is
+  available only when a caller injects a summarizer. Retrieval is word-overlap
+  ranking, not semantic embeddings.
 - **Burst and throttle:** `ChatLoadGuard.backpressure()`, Studio's dynamic
-  Retry-After and the throttle checks are on the Studio HTTP chat path. They do
-  not guard other front ends unless those use `ChatLoadGuard` or
-  `ThermalBatteryThrottle`. The pause message says alerts and voice stay on
-  because they are outside the heavy chat path; this module does not itself
-  start, stop or test an alert or voice service.
+  Retry-After and the throttle checks are on the Studio HTTP chat path. The
+  full `StudioRunner.run` also checks the throttle and its queue guard itself:
+  it re-checks battery and heat after it owns the slot, raises
+  `StudioThrottled` on a pause and `StudioBusy` when its queue is full or a
+  wait times out, and the server maps those to 503 and 429 for non-stream
+  replies. When the server uses a `StudioRunner`, both share one throttle and
+  one `ChatLoadGuard`, so the hub requests and direct runner calls use the same
+  queue and `/v1/offgrid/guard` reports it. A streaming reply that has already
+  started cannot change its HTTP status; it reports a pause or busy error as
+  message text in the stream (a pause caught before streaming starts is still
+  HTTP 503). The chat-only runner called directly without `StudioServer` is not
+  throttled or queued by itself, and other front ends are not guarded unless
+  they use `ChatLoadGuard` or `ThermalBatteryThrottle`. The pause message says
+  alerts and voice stay on because they are outside the heavy chat path; this
+  module does not itself start, stop or test an alert or voice service.
 - **Upgrades:** `stage` records the new model and keeps the old one; the model
   file itself comes from the setup installer or a manual download (1.5B by
   hand). `selftest` scores measured numbers passed on the command line or
   through the module API. `run_self_test` accepts a probe mapping or callable
   for a harness, including crash fallback, but there is still no built-in
-  runner that starts the staged model and measures it by itself. The state file
-  is the source of truth for the `upgrade` commands; the chat runtime does not
-  yet read it to pick the active model, and only `report_misbehavior` / the
-  manual `offgrid upgrade revert` path handles misbehaviour today.
+  runner that starts the staged model and measures it by itself. The chat
+  runtime reads the promoted model from `.offgrid/model-upgrades.json`: the
+  default model becomes the installed file name (or a named workspace model
+  that matches by key, label or served model name), and a rollback switches
+  back on the next turn. OffGrid does not start, stop or swap the model server
+  process; the active model name is sent to the configured endpoint. A
+  misbehaving model is still reverted only by `report_misbehavior` or the
+  manual `offgrid upgrade revert` path; chat errors do not trigger auto-revert.

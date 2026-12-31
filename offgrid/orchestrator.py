@@ -230,6 +230,8 @@ class Team:
         self.notes: List[str] = []
         self.history: List[Tuple[str, str]] = []  # (task, summary) across REPL turns
         self.session_source = "session"
+        # Studio can cap every model call for one run (battery/heat throttle).
+        self.max_tokens_cap: Optional[int] = None
         self.primary = primary_block(
             getattr(config, "principal", ""),
             getattr(config, "household", ()),
@@ -273,6 +275,9 @@ class Team:
         max_tokens: Optional[int] = None,
     ):
         spinner = f"{spec.name} {where}".strip()
+        limit = max_tokens or self.effort.max_tokens
+        if self.max_tokens_cap:
+            limit = min(limit, self.max_tokens_cap) if limit else self.max_tokens_cap
         try:
             with self.ui.spinner(spinner):
                 completion = self.provider.chat(
@@ -280,7 +285,7 @@ class Team:
                     tools=tools or None,
                     tool_names=tool_names,
                     temperature=temperature,
-                    max_tokens=max_tokens or self.effort.max_tokens,
+                    max_tokens=limit,
                 )
         except ProviderError:
             raise
@@ -509,8 +514,16 @@ class Team:
         )
 
     # -- context ---------------------------------------------------------
-    def briefing(self, task: str = "") -> str:
+    def briefing(self, task: str = "", conversation: str = "") -> str:
         parts: List[str] = []
+
+        if conversation and conversation.strip():
+            # Bounded summary and retrieved earlier turns from Studio's context
+            # scaling; put it first so the window keeps it before workspace text.
+            parts.append(
+                "CONVERSATION CONTEXT (earlier turns; summary and retrieved lines)\n"
+                + conversation.strip()
+            )
 
         if self.memory is not None and self.cfg.memory:
             block = self.memory.prompt_block(task, limit=self.cfg.memory_limit)
@@ -1053,13 +1066,13 @@ class Team:
         return "(no usable text)"
 
     # -- the whole run ---------------------------------------------------
-    def run(self, task: str, verify_override: str = "") -> RunResult:
+    def run(self, task: str, verify_override: str = "", context: str = "") -> RunResult:
         if verify_override:
             self.cfg.verify_command = verify_override
 
         self.council_consulted = []
         result = RunResult(task=task, stats=self.stats)
-        briefing = self.briefing(task)
+        briefing = self.briefing(task, conversation=context)
         steps, plan_summary, verify_command = self.plan(task, briefing)
         result.steps = steps
         result.plan_summary = plan_summary

@@ -139,6 +139,38 @@ def _record(state: Dict[str, Any], action: str, model: str, detail: str) -> None
     del history[:-50]
 
 
+def active_model(workspace: str | Path) -> Optional[Dict[str, Any]]:
+    """Return the promoted active model from the upgrade state, or None.
+
+    The chat runtime reads this so a promoted model becomes the model selected
+    by the hub.  With no promoted upgrade the setup default is used.  The
+    model name is the installed file's base name when it is known; a named
+    model in the workspace registry can also match the key, label or file.
+    """
+
+    state = load_state(workspace)
+    raw = state.get("active")
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    key = raw.strip().lower()
+    model = BY_KEY.get(key)
+    if model is None:
+        return None
+    installed = state.get("installed") or {}
+    saved = installed.get(key) if isinstance(installed, dict) else None
+    if not isinstance(saved, dict):
+        saved = {}
+    file_name = str(saved.get("file") or model.get("file") or "").strip()
+    return {
+        "model_key": key,
+        "label": str(saved.get("label") or model.get("label") or key),
+        "file": file_name,
+        "model": Path(file_name).name if file_name else "",
+        "source": "upgrade-state",
+        "rollback_target": state.get("rollback_target") or None,
+    }
+
+
 def _rung(model_key: str) -> int:
     for index, item in enumerate(LADDER):
         if item["key"] == model_key:

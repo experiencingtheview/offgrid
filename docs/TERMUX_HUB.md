@@ -761,6 +761,89 @@ limits are in [TERMUX_FEATURES.md](TERMUX_FEATURES.md). Quick versions:
   and never forwards the Studio access key. Starting it is a separate action in
   Studio.
 
+### Remote access over an outbound tunnel (opt-in)
+
+`offgrid.remote_access` adds an opt-in remote-access path that needs no inbound
+port and no router change, so it works behind Starlink CGNAT. It does not open
+Studio port `8099` to the internet, and it does not forward every path to the
+hub: only the path prefixes you allow are forwarded.
+
+Use it from the command line (run from the hub workspace):
+
+```
+offgrid remote setup --channel home-hub --relay-url https://relay.example.com
+offgrid remote setup --local-base-url http://127.0.0.1:8775 --allowed-path /phone/api/status
+offgrid remote serve-tunnel
+```
+
+`offgrid remote setup` prints the hub and phone tokens for you to copy to the
+phone by hand; `offgrid remote status` never shows them. `offgrid remote alert`
+(send a tiny text alert), `offgrid remote video FILE --explicit` (send one
+video chunk on purpose) and `offgrid remote flush` (retry waiting alerts) use
+the same settings. Tokens stay in the private state file.
+
+- **Outbound tunnel:** the hub dials out to a relay and long-polls it over
+  HTTPS, waiting 20 seconds per poll by default. The relay forwards `GET` and
+  `POST` requests to the private local hub address you set and returns the
+  answer; the hub never listens for the phone. `TunnelRelay` is a loopback-first
+  reference relay; put a public relay behind HTTPS. Non-loopback relay URLs must
+  be `https://`; plain `http://` is allowed only on loopback for tests. Hub and
+  phone use separate bearer tokens, which `snapshot()` never shows
+  (`setup_info()` and `remote setup` are for the owner only). The relay refuses
+  unknown methods, `..`, `//` or query paths, answers over 64 KiB, bodies over
+  their small caps and wrong tokens. `RemoteAccess.start_tunnel()` runs the
+  outbound worker with 1, 2, 4 ... up to 60 second backoff while the relay is
+  down. When the budget cannot cover the next poll, the tunnel state becomes
+  `paused_budget` and the worker stops; run `offgrid remote serve-tunnel` again
+  after the limit resets or you raise the plan.
+- **Path allowlist (loopback safety):** only paths matching `allowed_paths` are
+  forwarded. A new workspace allows only `/phone/api/status` and
+  `/phone/api/home`. Pairing and sign-in routes (`/phone/pair*`,
+  `/phone/field-pair*`, `/phone/secure*`, `/phone/api/field-pair*`,
+  `/phone/api/secure*`) are always refused, and the whole-server prefix `/` is
+  rejected. Set each prefix on purpose with `--allowed-path`; for example, Studio
+  on port `8099` is reachable only if you add its paths and set
+  `--local-base-url http://127.0.0.1:8099`. The allowlist is not a login: anyone
+  with the phone token can use the allowed paths from anywhere through the
+  relay.
+- **Tiny text alerts by default:** `send_alert(title, text, level)` builds a
+  text-only alert of at most 512 bytes on the wire (60-character title,
+  160-character text; longer text is trimmed and reported with
+  `truncated: true`). Delivery tries the local network endpoint first (no WAN
+  data), then the tunnel. When the tunnel is down it uses the opt-in Meshtastic
+  convoy radio queue (`offgrid convoy share alerts on`), and if that is not
+  ready it saves the alert in a small local outbox. `flush_pending_alerts()`
+  retries the LAN and tunnel later and keeps alerts added while it runs.
+- **Video only on explicit request:** `send_video(data, name=..., explicit=True)`
+  (or `offgrid remote video FILE --explicit`) is refused unless the caller
+  passes `explicit=True`. The chunk limit is 64 KiB on the metered plan and
+  256 KiB on the unlimited plan (hard maximum 256 KiB). Video never enters the
+  alert queue and never falls back to the radio. The relay holds at most one
+  waiting chunk per channel; a second chunk is refused (`409` / `TunnelError`)
+  until the phone pulls the waiting one.
+- **Hard data-budget guardrails:** `DataBudget` stores daily and monthly limits
+  in `.offgrid/remote-access/budget.json` with private permissions. The
+  unlimited plan allows 20 MB/day and 400 MB/month; the metered plan allows
+  5 MB/day and 40 MB/month. Hard ceilings are 50 MB/day and 1 GB/month. Every
+  tunnel step is charged a conservative byte estimate before it is sent:
+  256 bytes per poll, the alert, video or reply payload plus a 160-byte header
+  allowance, and the request method, path and body plus a 96-byte allowance.
+  Over-budget traffic is refused with `BudgetExceeded` (or an HTTP 429 tunnel
+  reply) before a request reaches the local hub, and blocked attempts are
+  counted. Local-network and Meshtastic paths do not use the budget. A failed
+  tunnel attempt still counts, because the bytes may have left the device.
+  Tunnel steps in one process share a budget lock; only one hub process should
+  own a workspace's tunnel, because separate processes do not share an
+  operating-system file lock. Phone pull requests (checking alerts and video)
+  use the phone's data, not the hub budget.
+- **Not repeated here:** QR pairing and WireGuard config generation are on the
+  companion branch. The tunnel is not yet offered on a hub HTTP route or in the
+  Phone page; use the `offgrid remote` command. This module does not install
+  apps, run WireGuard, prove a real Starlink or Meshtastic radio path, or
+  encrypt beyond TLS: the relay can read the requests it forwards, so use a
+  relay you trust over HTTPS. Its pure-Python relay and tokens have not been
+  independently audited.
+
 ## 6. Troubleshooting
 
 **"run this inside Termux"** — the launcher is for Termux on Android, not a
@@ -926,6 +1009,10 @@ phone, which keeps alerts and voice.
   (20% or less, not charging) peers are skipped. Alerts and voice commands never
   leave the phone.
 - No higher layer online: the question stays on the phone and says so.
+- Studio chat runs the router on every chat turn for the default model when
+  fleet is on (chat-only and full team runner). Hard questions hand up to the
+  chosen LAN layer; if that peer fails, the turn hands down to the next lower
+  online layer and finally the phone. Named models stay local.
 - No cloud, no account, no telemetry. Peers must be private LAN addresses.
 
 `offgrid models pick` names the phone model (Qwen3.5-2B on 6 GB real RAM, 1.5B
@@ -941,11 +1028,22 @@ Studio chat scaling on the hub:
   deterministic local summary of older turns, retrieves the few older lines that
   match the question, and adds matching local memory notes when
   `.offgrid/memory.db` already exists (the Studio chat runner closes that
-  database on server shutdown). `OFFGRID_CONTEXT=N` caps the context budget
-  (phone hub default 5000 characters).
+  database on server shutdown). The full team runner compacts the earlier
+  messages from the hub request the same way and puts them in the planner
+  briefing. `OFFGRID_CONTEXT=N` caps the context budget (phone hub default 5000
+  characters).
+- **Upgrade state:** the default model comes from the promoted model in
+  `.offgrid/model-upgrades.json` when one is active; rollback switches the next
+  turn back. Explicit model names win. OffGrid does not restart the model
+  server or swap model files itself.
 - **Burst queue:** `/v1/offgrid/guard` reports `backpressure` (idle, busy,
   cooling, full, queue depth and a retry estimate). A full queue returns HTTP
-  429 with a dynamic `Retry-After` header.
+  429 with a dynamic `Retry-After` header. The full team runner also has its own
+  queue guard, re-checks the throttle after it owns the slot, and raises
+  `StudioBusy` on a full queue or wait timeout; the server returns that as the
+  same 429 shape. With the full team runner, the hub and the runner share one
+  throttle and one queue guard. Non-stream replies and the final streaming
+  chunk include `meta` (`tier` and `model_selection`).
 - **Thermal/battery throttle:** battery at or below 20% (not charging) or 40 C   or more pauses heavy chat with HTTP 503 and a plain message; below 30% battery
   (not charging) or above 35 C caps replies at 96 tokens. The throttle is
   checked again when a queued chat gets the active slot, so a burst cannot run
@@ -954,6 +1052,11 @@ Studio chat scaling on the hub:
   `OFFGRID_THROTTLE=0` turns it off and `OFFGRID_THROTTLE=1` forces it on.
   `/v1/offgrid/guard` includes the plain `throttle` status. Thresholds are
   OffGrid defaults, not a battery maker's limits.
-- **Measured limit:** context compaction is wired into the single-model
-  `StudioChatRunner`, not the full team runner; the default summary is
-  extractive and retrieval is word overlap, not embeddings.
+- **Measured limit:** context compaction is wired into both Studio runners,
+  but in the full team runner the compacted context reaches the planner
+  briefing only; the default summary is extractive and retrieval is word
+  overlap, not embeddings. The chat-only runner called directly (without the
+  Studio server) is not throttled or queued by itself, and chat errors do not
+  auto-revert a promoted model. A streaming reply that has already started
+  reports a late pause or busy error as stream text with HTTP 200; a pause
+  caught before streaming starts is HTTP 503.

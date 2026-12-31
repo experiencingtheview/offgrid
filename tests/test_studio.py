@@ -18,6 +18,7 @@ from pathlib import Path
 from offgrid.config import Config
 from offgrid.guide import MAX_GUIDE_BYTES
 from offgrid.fleet import Fleet, FleetServer
+from offgrid.hardware import Capability
 from offgrid.home import HomeSetupError
 from offgrid.providers import LocalProvider
 from offgrid.studio import (
@@ -890,19 +891,51 @@ class StudioChatRunnerTests(unittest.TestCase):
 
     def test_fleet_wraps_the_default_model(self):
         self.config.fleet = True
+        phone = Capability(
+            os_name="linux",
+            machine="aarch64",
+            cpu_count=8,
+            ram_gb=5.62,
+            disk_free_gb=32.0,
+            android=True,
+            tier="minimal",
+        )
+        peer_info = {
+            "name": "desk",
+            "url": "http://192.168.1.50:8776",
+            "tier": "capable",
+            "ram_gb": 16.0,
+            "vram_gb": 0.0,
+            "models": ["peer-model"],
+            "last_error": "",
+        }
+        peer = types.SimpleNamespace(
+            name="desk",
+            url=peer_info["url"],
+            last_error="",
+            as_dict=lambda: dict(peer_info),
+        )
         with mock.patch("offgrid.fleet.Fleet") as fleet_class, mock.patch(
             "offgrid.fleet.FleetProvider"
-        ) as fleet_provider:
-            fleet_provider.return_value.chat.return_value = (
-                mock.Mock(text="peer reply", prompt_tokens=2, completion_tokens=1)
+        ) as fleet_provider, mock.patch.object(
+            self.runner, "_capability_for", return_value=phone
+        ):
+            registry = fleet_class.return_value.load.return_value
+            registry.peers = [peer]
+            fleet_provider.return_value.local = self.provider
+            fleet_provider.return_value.chat_on_peer.return_value = mock.Mock(
+                text="peer reply", prompt_tokens=2, completion_tokens=1
             )
-            result = self.runner.run("hello")
+            result = self.runner.run("explain why this plan fails")
 
-        self.assertEqual(result["content"], "peer reply")
+        self.assertTrue(result["content"].startswith("peer reply"))
+        self.assertIn("Computed on desk (LAN peer)", result["content"])
         local, fleet, config = fleet_provider.call_args.args
         self.assertIs(local, self.provider)
-        self.assertIs(fleet, fleet_class.return_value.load.return_value)
+        self.assertIs(fleet, registry)
         self.assertIs(config, self.config)
+        self.assertEqual(result["meta"]["tier"]["active"], "desk")
+        self.assertEqual(result["meta"]["tier"]["phone_keeps"], ["alerts", "voice"])
 
     def test_fleet_is_reported_on_the_hub(self):
         self.config.fleet = True
@@ -1150,22 +1183,65 @@ class StudioChatFleetTests(unittest.TestCase):
         fleet = Fleet(self.config).load()
         fleet.add("desk", f"http://127.0.0.1:{port}", token="shared")
         self.runner = StudioChatRunner(self.config, Workspace(str(self.root)))
+        # A phone tier makes the registered desk the higher workhorse layer,
+        # so hard questions hand up to it on any test machine.
+        phone = Capability(
+            os_name="linux",
+            machine="aarch64",
+            cpu_count=8,
+            ram_gb=5.62,
+            disk_free_gb=32.0,
+            android=True,
+            tier="minimal",
+        )
+        capability = mock.patch.object(
+            self.runner, "_capability_for", return_value=phone
+        )
+        capability.start()
+        self.addCleanup(capability.stop)
+        self.hard = "explain why this plan fails"
 
     def test_a_peer_answers_and_the_reply_says_so(self):
-        result = self.runner.run("hello")
+        result = self.runner.run(self.hard)
 
         self.assertTrue(result["content"].startswith("answered by the peer"))
         self.assertIn("Computed on desk (LAN peer)", result["content"])
         self.assertEqual(self.local_model.requests, [])
+        tier = result["meta"]["tier"]
+        self.assertEqual(tier["decision"]["route"], "lan")
+        self.assertEqual(tier["active"], "desk")
+        self.assertEqual(tier["phone_keeps"], ["alerts", "voice"])
 
     def test_a_dead_peer_falls_back_and_the_reply_says_phone(self):
         self.server.stop()
 
-        result = self.runner.run("hello")
+        result = self.runner.run(self.hard)
 
         self.assertTrue(result["content"].startswith("answered here"))
         self.assertIn("Computed on this phone", result["content"])
         self.assertIn("desk did not answer", result["content"])
+        tier = result["meta"]["tier"]
+        self.assertEqual(tier["active"], "local")
+        self.assertEqual(tier["attempts"][0]["layer"], "desk")
+        self.assertIn("handed down", tier["decision"]["reason"])
+
+    def test_hello_stays_local_even_when_a_peer_is_up(self):
+        result = self.runner.run("hello")
+
+        self.assertTrue(result["content"].startswith("answered here"))
+        self.assertIn("Computed on this phone", result["content"])
+        self.assertEqual(len(self.local_model.requests), 1)
+        tier = result["meta"]["tier"]
+        self.assertEqual(tier["decision"]["route"], "local")
+        self.assertEqual(tier["active"], "local")
+        self.assertEqual(tier["attempts"], [])
+
+    def test_alerts_and_voice_stay_local_even_when_they_look_hard(self):
+        result = self.runner.run("voice alert: explain why the plan changed")
+
+        self.assertTrue(result["content"].startswith("answered here"))
+        self.assertEqual(len(self.local_model.requests), 1)
+        self.assertEqual(result["meta"]["tier"]["decision"]["route"], "local")
 
     def test_fleet_status_reports_awake_and_asleep_peers(self):
         fleet = Fleet(self.config).load()

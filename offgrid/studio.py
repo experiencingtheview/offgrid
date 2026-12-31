@@ -30,10 +30,11 @@ import zlib
 import time
 import urllib.parse
 import uuid
+from dataclasses import replace
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from .agents import ROSTER, load_custom_agents
 from .config import Config
@@ -195,6 +196,40 @@ PUBLIC_STUDIO_ASSETS = frozenset(
 
 class StudioError(Exception):
     """The Studio could not start a run."""
+
+
+class StudioThrottled(StudioError):
+    """Heavy model work is paused for low battery or heat."""
+
+    def __init__(self, decision: Dict[str, Any]) -> None:
+        self.decision = dict(decision or {})
+        plain = " ".join(
+            str(line).strip()
+            for line in (self.decision.get("plain") or [])
+            if str(line).strip()
+        )
+        if not plain:
+            plain = (
+                "Heavy model work is paused to save power or reduce heat. "
+                "Alerts and voice stay on."
+            )
+        self.retry_after = max(1, int(self.decision.get("retry_after_seconds") or 60))
+        super().__init__(plain)
+
+
+class StudioBusy(StudioError):
+    """The full Studio team queue is full or the wait timed out."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        retry_after: int = 1,
+        backpressure: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        self.retry_after = max(1, int(retry_after or 1))
+        self.backpressure = dict(backpressure or {})
+        super().__init__(message)
 
 
 MAX_ACCESS_KEY_BYTES = 64 * 1024
@@ -676,6 +711,364 @@ class _StaticAssetCache:
         return body, etag
 
 
+def _probe_hardware(workspace_root: Path) -> Any:
+    """Measure this device once for tier routing and context profiles."""
+    try:
+        from .hardware import probe
+
+        return probe(str(workspace_root))
+    except Exception:  # noqa: BLE001 - keep chat working without a probe
+        return None
+
+
+def _fleet_peers(registry: Any) -> List[Any]:
+    """Return peer snapshots from a fleet registry, or an empty list."""
+    raw = getattr(registry, "peers", None)
+    if not isinstance(raw, (list, tuple)):
+        return []
+    return [item for item in raw if hasattr(item, "as_dict") or isinstance(item, dict)]
+
+
+def _build_tier_stack(capability: Any, registry: Any) -> Optional[Dict[str, Any]]:
+    if capability is None:
+        return None
+    try:
+        from .tiers import build_stack
+
+        return build_stack(capability, _fleet_peers(registry))
+    except Exception:  # noqa: BLE001 - routing trouble must not stop chat
+        return None
+
+
+def _upgrade_model_choice(
+    config: Config, workspace_root: Path, registry: Any
+) -> Tuple[Config, Optional[Dict[str, Any]]]:
+    """Use the promoted upgrade model as the default; explicit requests win.
+
+    A named model in the workspace registry matches the upgrade model by key,
+    label, installed file or served model name.  Otherwise the installed file
+    name becomes the model name sent to the local server.  With no promoted
+    upgrade (or no installed file name) the setup default stays.
+    """
+    try:
+        from .model_upgrade import active_model
+
+        active = active_model(workspace_root)
+    except Exception:  # noqa: BLE001 - a bad upgrade state must not stop chat
+        active = None
+    if not isinstance(active, dict) or not active.get("model_key"):
+        return config, None
+    candidates = [
+        active.get("model_key"),
+        active.get("label"),
+        active.get("file"),
+        active.get("model"),
+    ]
+    wanted = {str(item).strip().casefold() for item in candidates if item}
+    entry = None
+    if registry is not None:
+        for name in candidates:
+            if not name:
+                continue
+            entry = registry.resolve(str(name))
+            if entry is not None:
+                break
+        if entry is None:
+            for item in getattr(registry, "entries", ()) or ():
+                served = str(getattr(item, "model", "") or "").strip()
+                if served and (
+                    served.casefold() in wanted
+                    or Path(served).name.casefold() in wanted
+                ):
+                    entry = item
+                    break
+    if entry is not None:
+        chosen = config_for_model(config, entry)
+        info = dict(active)
+        info.update(
+            {
+                "source": "upgrade-state",
+                "via": "named-model",
+                "named_model": entry.name,
+                "model": entry.model or entry.name,
+                "endpoint": entry.endpoint,
+            }
+        )
+        return chosen, info
+    model_name = str(active.get("model") or "").strip()
+    if model_name:
+        info = dict(active)
+        info.update({"source": "upgrade-state", "via": "config-model"})
+        if config.model == model_name:
+            return config, info
+        return replace(config, model=model_name), info
+    info = dict(active)
+    info.update(
+        {
+            "source": "upgrade-state",
+            "via": "setup-default",
+            "note": "the active upgrade model has no installed file name; the setup model name stays",
+        }
+    )
+    return config, info
+
+
+def _provider_matches(provider: Any, config: Config) -> bool:
+    cached = getattr(provider, "config", None)
+    if not isinstance(cached, Config):
+        return True
+    if config.endpoint and str(cached.endpoint) != str(config.endpoint):
+        return False
+    if config.model and str(cached.model) != str(config.model):
+        return False
+    if config.endpoints and tuple(cached.endpoints or ()) != tuple(config.endpoints):
+        return False
+    return True
+
+
+def _team_matches(team: Any, config: Config) -> bool:
+    cfg = getattr(team, "cfg", None)
+    if cfg is None:
+        return True
+    if config.endpoint and str(getattr(cfg, "endpoint", "")) != str(config.endpoint):
+        return False
+    if config.model and str(getattr(cfg, "model", "")) != str(config.model):
+        return False
+    if config.endpoints and tuple(getattr(cfg, "endpoints", ()) or ()) != tuple(
+        config.endpoints
+    ):
+        return False
+    return True
+
+
+def _normalise_prior(messages: Any) -> List[Dict[str, str]]:
+    prior: List[Dict[str, str]] = []
+    for item in messages if isinstance(messages, (list, tuple)) else ():
+        if not isinstance(item, dict):
+            continue
+        role = str(item.get("role") or "user").strip().lower()
+        if role not in ("user", "assistant", "system", "tool"):
+            role = "user"
+        content = str(item.get("content") or "").strip()
+        if not content:
+            continue
+        prior.append({"role": role, "content": content[:200000]})
+    return prior
+
+
+def _context_text(messages: Sequence[Dict[str, str]]) -> str:
+    """Turn bounded context messages into one plain text block for a team."""
+    labels = {
+        "user": "User",
+        "assistant": "Assistant",
+        "system": "Note",
+        "tool": "Tool",
+    }
+    parts: List[str] = []
+    for item in messages:
+        content = str(item.get("content") or "").strip()
+        if not content:
+            continue
+        role = str(item.get("role") or "user")
+        parts.append(f"{labels.get(role, role)}: {content}")
+    return "\n\n".join(parts)
+
+
+def _short_error(exc: BaseException) -> str:
+    text = " ".join(str(exc or "").split())
+    if not text:
+        text = type(exc).__name__
+    return text[:160]
+
+
+class _TierRoutingProvider:
+    """Choose the tier layer for one chat turn and hand down on failure.
+
+    The route is decided once per user question with ``tiers.route`` so
+    alerts, voice and simple questions stay local and hard or long questions
+    hand up to the next online LAN layer.  A failed peer call runs
+    ``tiers.hand_down`` to the next lower online layer and finally the local
+    device.  Every call after a hand-down stays on the lower layer for the
+    rest of the turn.
+    """
+
+    def __init__(
+        self,
+        fleet_provider: Any,
+        fleet: Any,
+        stack: Dict[str, Any],
+        question: str,
+        *,
+        prefer: str = "",
+    ) -> None:
+        from .tiers import route
+
+        self.fleet_provider = fleet_provider
+        self.local = getattr(fleet_provider, "local", fleet_provider)
+        self.fleet = fleet
+        self.stack = stack
+        self.question = question
+        self.decision = route(question, stack, prefer=prefer)
+        self.attempts: List[Dict[str, str]] = []
+        self.active = (
+            str(self.decision.get("target") or "")
+            if self.decision.get("route") == "lan"
+            else "local"
+        )
+        self.native_tools = getattr(
+            fleet_provider, "native_tools", getattr(self.local, "native_tools", None)
+        )
+        self.last_route = ""
+        self.last_peer_failure = ""
+        # Team steps can call the provider from parallel worker threads.  The
+        # lock keeps one shared route decision consistent; a failed layer is
+        # handed down once, and only while it is still the current target.
+        self._lock = threading.RLock()
+
+    @property
+    def model(self) -> str:
+        return str(getattr(self.local, "model", "") or "")
+
+    @model.setter
+    def model(self, value: str) -> None:
+        # Team.escalate swaps the provider model for one run; forward it to
+        # the local provider (and the fleet provider) instead of storing it on
+        # this wrapper where the chat call would ignore it.
+        for target in (self.local, self.fleet_provider):
+            try:
+                target.model = value
+            except Exception:  # noqa: BLE001 - a read-only double keeps going
+                pass
+
+    def _layer_for(
+        self, decision: Optional[Dict[str, Any]] = None
+    ) -> Optional[Dict[str, Any]]:
+        current = self.decision if decision is None else decision
+        if current.get("route") != "lan":
+            return None
+        target = str(current.get("target") or "")
+        url = str(current.get("peer_url") or "").rstrip("/")
+        for layer in (self.stack.get("layers") or ())[1:]:
+            if str(layer.get("label") or "") == target:
+                return layer
+            if url and str(layer.get("peer_url") or "").rstrip("/") == url:
+                return layer
+        return None
+
+    def _peer_for(self, layer: Dict[str, Any]) -> Any:
+        label = str(layer.get("label") or "").casefold()
+        url = str(layer.get("peer_url") or "").rstrip("/")
+        for peer in _fleet_peers(self.fleet):
+            if not hasattr(peer, "url"):
+                continue
+            name = str(getattr(peer, "name", "") or "").casefold()
+            peer_url = str(getattr(peer, "url", "") or "").rstrip("/")
+            if name == label or (url and peer_url == url):
+                return peer
+        return None
+
+    def _hand_down(self, failed: str, reason: str) -> None:
+        from .tiers import TierError, hand_down
+
+        with self._lock:
+            self.attempts.append({"layer": failed, "reason": reason})
+            self.last_peer_failure = failed
+            current = self.decision
+            if (
+                current.get("route") != "lan"
+                or str(current.get("target") or "") != failed
+            ):
+                # Another call already handed this turn down further.
+                return
+            try:
+                self.decision = hand_down(
+                    self.question, self.stack, failed=failed, reason=reason
+                )
+            except TierError:
+                layers = self.stack.get("layers") or [{}]
+                self.decision = {
+                    "route": "local",
+                    "target": str(layers[0].get("label") or "this device"),
+                    "tier": str(self.stack.get("local_tier") or ""),
+                    "reason": reason + "; stayed on the local layer",
+                    "handed_up": False,
+                    "handed_down": True,
+                    "handed_down_from": failed,
+                    "phone_keeps": list(self.stack.get("phone_keeps") or []),
+                    "cloud": False,
+                }
+
+    def _count_local(self) -> None:
+        counter = getattr(self.fleet_provider, "_count", None)
+        if callable(counter):
+            try:
+                counter("local")
+            except Exception:  # noqa: BLE001 - counting must not break chat
+                pass
+
+    def chat(
+        self,
+        messages: Any,
+        tools: Any = None,
+        tool_names: Any = (),
+        temperature: Optional[float] = None,
+        max_tokens: Optional[int] = None,
+    ) -> Any:
+        # One pass per layer at most; hand_down always moves strictly lower,
+        # so the loop ends at the local device.
+        for _ in range(max(1, len(self.stack.get("layers") or ())) + 1):
+            with self._lock:
+                decision = dict(self.decision or {})
+            if decision.get("route") != "lan":
+                break
+            layer = self._layer_for(decision)
+            target = str(decision.get("target") or "the LAN layer")
+            if layer is None:
+                self._hand_down(target, "the layer is not in the stack")
+                continue
+            peer = self._peer_for(layer)
+            label = str(layer.get("label") or target)
+            if peer is None:
+                self._hand_down(label, "the peer is not registered")
+                continue
+            try:
+                completion = self.fleet_provider.chat_on_peer(
+                    peer,
+                    messages,
+                    tools=tools,
+                    tool_names=tool_names,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                )
+            except Exception as exc:  # noqa: BLE001 - any peer failure hands down
+                self._hand_down(label, _short_error(exc))
+                continue
+            with self._lock:
+                self.active = label
+                self.last_route = label
+            return completion
+        with self._lock:
+            self.active = "local"
+            self.last_route = "local"
+        completion = self.local.chat(
+            messages,
+            tools=tools,
+            tool_names=tool_names,
+            temperature=temperature,
+            max_tokens=max_tokens,
+        )
+        self._count_local()
+        return completion
+
+    def status(self) -> Dict[str, Any]:
+        with self._lock:
+            return {
+                "decision": dict(self.decision or {}),
+                "attempts": [dict(item) for item in self.attempts],
+                "active": self.active,
+            }
+
+
 # --------------------------------------------------------------------------
 # running the team
 # --------------------------------------------------------------------------
@@ -686,12 +1079,37 @@ class StudioRunner:
     important: two browser requests must never edit the same workspace at once.
     """
 
-    def __init__(self, config: Config, workspace: Workspace) -> None:
+    def __init__(
+        self,
+        config: Config,
+        workspace: Workspace,
+        *,
+        throttle: Optional[Any] = None,
+    ) -> None:
         self.config = config
         self.workspace = workspace
         self._lock = threading.Lock()
         self._teams: Dict[str, Team] = {}
+        self._histories: Dict[str, List[Message]] = {}
         self.models: ModelRegistry = load_registry(config, workspace.root)
+        self._capability: Any = None
+        self._capability_loaded = False
+        self.context_profile = context_profile_for(
+            context_chars=getattr(config, "context_chars", -1)
+        )
+        self.throttle = throttle if throttle is not None else ThermalBatteryThrottle()
+        self.load_guard = ChatLoadGuard(
+            max_queue=_env_int("OFFGRID_CHAT_QUEUE_LIMIT", CHAT_QUEUE_LIMIT, 0, 100),
+            cooldown_seconds=_env_float(
+                "OFFGRID_CHAT_COOLDOWN_SECONDS", CHAT_COOLDOWN_SECONDS, 0.0, 3600.0
+            ),
+            heavy_seconds=_env_float(
+                "OFFGRID_CHAT_HEAVY_SECONDS", CHAT_HEAVY_SECONDS, 0.0, 3600.0
+            ),
+        )
+        self.queue_timeout = _env_float(
+            "OFFGRID_CHAT_QUEUE_TIMEOUT", CHAT_QUEUE_TIMEOUT_SECONDS, 1.0, 3600.0
+        )
         self._home_setup: Optional[HomeSetup] = None
         self._mechanic_tool: Optional[Mechanic] = None
         self._phone_gateway: Optional[PhoneGateway] = None
@@ -752,27 +1170,218 @@ class StudioRunner:
 
         return Council(self.config)
 
-    def run(self, task: str, model: str = "") -> Dict[str, Any]:
-        task = (task or "").strip()
-        if not task:
-            raise StudioError("empty message")
+    def _capability_for(self) -> Any:
+        if not self._capability_loaded:
+            self._capability = _probe_hardware(self.workspace.root)
+            self._capability_loaded = True
+            if self._capability is not None:
+                self.context_profile = context_profile_for(
+                    android=bool(getattr(self._capability, "android", False)),
+                    ram_gb=getattr(self._capability, "ram_gb", 0.0),
+                    context_chars=getattr(self.config, "context_chars", -1),
+                )
+        return self._capability
+
+    def _selection(self, model: str) -> Tuple[str, Config, Optional[Dict[str, Any]]]:
         selected = str(model or "").strip()
-        config = self.config
-        key = ""
         if selected and selected.casefold() != MODEL_ID:
             entry = self.models.resolve(selected)
             if entry is None:
                 raise StudioError(f"no model named '{selected}' is configured")
-            key = entry.name.casefold()
-            config = config_for_model(self.config, entry)
+            return (
+                entry.name.casefold(),
+                config_for_model(self.config, entry),
+                None,
+            )
+        config, selection = _upgrade_model_choice(
+            self.config, self.workspace.root, self.models
+        )
+        return "", config, selection
+
+    def _throttle_decision(self) -> Dict[str, Any]:
+        if self.throttle is None:
+            return {
+                "level": "ok",
+                "plain": [],
+                "max_tokens": None,
+                "retry_after_seconds": 0,
+            }
+        try:
+            return self.throttle.check()
+        except Exception as exc:  # noqa: BLE001 - a broken probe must not stop work
+            return {
+                "level": "ok",
+                "plain": [],
+                "max_tokens": None,
+                "retry_after_seconds": 0,
+                "error": type(exc).__name__,
+            }
+
+    @staticmethod
+    def _budget(
+        config: Config, requested: Optional[int], decision: Dict[str, Any]
+    ) -> Optional[int]:
+        budget = config.max_tokens
+        if requested is not None:
+            value = max(1, int(requested))
+            budget = min(budget, value) if budget else value
+        if str(decision.get("level") or "ok") == "reduce":
+            cap = decision.get("max_tokens")
+            if isinstance(cap, int) and not isinstance(cap, bool) and cap > 0:
+                budget = min(budget, cap) if budget else cap
+        return budget
+
+    def run(
+        self,
+        task: str,
+        model: str = "",
+        max_tokens: Optional[int] = None,
+        context_messages: Optional[List[Dict[str, Any]]] = None,
+        *,
+        guard_id: str = "",
+    ) -> Dict[str, Any]:
+        task = (task or "").strip()
+        if not task:
+            raise StudioError("empty message")
+        key, config, selection = self._selection(model)
+        # Battery and heat apply inside the full runner too, so direct callers
+        # and queued work get the same pause and short-reply cap.
+        decision = self._throttle_decision()
+        if str(decision.get("level") or "ok") == "pause":
+            raise StudioThrottled(decision)
+        # When StudioServer shares this runner's guard, the HTTP handler has
+        # already admitted the request under guard_id.  Use that owned slot
+        # instead of enqueueing again behind ourselves.
+        owns_guard = (
+            bool(guard_id) and self.load_guard.active_request_id == guard_id
+        )
+        request_id = "" if owns_guard else "studio-run-" + uuid.uuid4().hex
+        if not owns_guard:
+            try:
+                self.load_guard.enqueue(request_id)
+            except QueueFullError as exc:
+                pressure = self.load_guard.backpressure()
+                retry_after = max(
+                    1,
+                    int(exc.retry_after or pressure.get("retry_after_seconds") or 1),
+                )
+                raise StudioBusy(
+                    "The Studio team is busy and its queue is full. Try again shortly.",
+                    retry_after=retry_after,
+                    backpressure=pressure,
+                ) from None
+            except LoadGuardError as exc:
+                raise StudioError(str(exc)) from None
+        try:
+            if not owns_guard:
+                try:
+                    self.load_guard.wait(request_id, timeout=self.queue_timeout)
+                except ChatTimeout:
+                    pressure = self.load_guard.backpressure()
+                    retry_after = max(
+                        10, min(120, int(pressure.get("retry_after_seconds") or 10))
+                    )
+                    raise StudioBusy(
+                        "Timed out waiting for the current Studio task to finish. "
+                        "Try again shortly.",
+                        retry_after=retry_after,
+                        backpressure=pressure,
+                    ) from None
+                except LoadGuardError as exc:
+                    raise StudioBusy(
+                        str(exc),
+                        retry_after=1,
+                        backpressure=self.load_guard.backpressure(),
+                    ) from None
+            # Check battery and heat again now that this run owns the slot.  A
+            # burst can queue while the phone is cool, then a pause starts
+            # before the queued work runs.
+            decision = self._throttle_decision()
+            if str(decision.get("level") or "ok") == "pause":
+                raise StudioThrottled(decision)
+            budget = self._budget(config, max_tokens, decision)
+            return self._run_team(
+                task, key, config, selection, budget, context_messages
+            )
+        finally:
+            if not owns_guard:
+                self.load_guard.finish(request_id)
+
+    def _run_team(
+        self,
+        task: str,
+        key: str,
+        config: Config,
+        selection: Optional[Dict[str, Any]],
+        budget: Optional[int],
+        context_messages: Optional[List[Dict[str, Any]]],
+    ) -> Dict[str, Any]:
         with self._lock:
             team = self._teams.get(key)
-            if team is None:
+            if team is None or not _team_matches(team, config):
                 team = self._build_team(config)
                 self._teams[key] = team
-            result = team.run(task, verify_override=config.verify_command)
+            history = list(self._histories.get(key) or [])
+            if context_messages is not None:
+                prior = _normalise_prior(context_messages)
+            else:
+                prior = [
+                    {"role": str(message.role), "content": str(message.content)}
+                    for message in history
+                ]
+            # The device tier picks the context profile on the first real chat.
+            self._capability_for()
+            context = plan_context(prior, task, profile=self.context_profile)
+            context_text = _context_text(context["messages"])
+            original_provider = team.provider
+            old_cap = getattr(team, "max_tokens_cap", None)
+            routed: Optional[_TierRoutingProvider] = None
+            stack: Optional[Dict[str, Any]] = None
+            try:
+                fleet_obj = getattr(original_provider, "fleet", None)
+                if config.fleet and not key and fleet_obj is not None:
+                    stack = _build_tier_stack(self._capability_for(), fleet_obj)
+                    if stack is not None:
+                        routed = _TierRoutingProvider(
+                            original_provider, fleet_obj, stack, task
+                        )
+                        team.provider = routed
+                team.max_tokens_cap = budget
+                result = team.run(
+                    task,
+                    verify_override=config.verify_command,
+                    context=context_text,
+                )
+            finally:
+                team.provider = original_provider
+                team.max_tokens_cap = old_cap
+            keep = max(
+                4,
+                int(
+                    getattr(config, "max_agent_history", MAX_CHAT_HISTORY)
+                    or MAX_CHAT_HISTORY
+                ),
+            )
+            stored = [
+                Message(str(item["role"]), str(item["content"])) for item in prior
+            ]
+            summary = (getattr(result, "summary", "") or "").strip()
+            stored.extend([Message("user", task), Message("assistant", summary)])
+            if len(stored) > keep:
+                del stored[: len(stored) - keep]
+            self._histories[key] = stored
             self._session.record_run(result)
-            return _reply(result)
+            reply = _reply(result)
+            reply["context"] = context["stats"]
+            tier_info: Optional[Dict[str, Any]] = None
+            if routed is not None:
+                tier_info = routed.status()
+                tier_info["phone_keeps"] = list(
+                    (stack or {}).get("phone_keeps") or []
+                )
+            reply["meta"]["tier"] = tier_info
+            reply["meta"]["model_selection"] = selection
+            return reply
 
     def _home(self) -> HomeSetup:
         if self._home_setup is None:
@@ -1358,20 +1967,30 @@ class StudioRunner:
                 "llama-server, then restart OffGrid, or use the setup page to "
                 "connect it or download a model."
             )
-        return {
+        config, selection = _upgrade_model_choice(
+            self.config, self.workspace.root, self.models
+        )
+        payload = {
             "app": "OffGrid Studio",
             "workspace": str(self.workspace.root),
-            "endpoint": "" if deferred else self.config.resolved_endpoint(),
-            "model": "no model selected" if deferred else (self.config.model or "auto"),
+            "endpoint": "" if deferred else config.resolved_endpoint(),
+            "model": "no model selected" if deferred else (config.model or "auto"),
             "models": [entry.as_dict() for entry in self.models.entries],
             "deferred": deferred,
             "agents": agents,
             "custom_agents": len(self.custom_agents),
             "warnings": warnings,
         }
+        if selection is not None:
+            payload["active_model"] = selection
+        return payload
 
     def busy(self) -> bool:
-        return self._lock.locked()
+        return (
+            self._lock.locked()
+            or self.load_guard.active_request_id is not None
+            or bool(self.load_guard.queued_ids)
+        )
 
 
 def _peer_label(name: Any) -> str:
@@ -1391,7 +2010,13 @@ class StudioChatRunner:
     desktop Studio keeps the full team.
     """
 
-    def __init__(self, config: Config, workspace: Workspace) -> None:
+    def __init__(
+        self,
+        config: Config,
+        workspace: Workspace,
+        *,
+        throttle: Optional[Any] = None,
+    ) -> None:
         self.config = config
         self.workspace = workspace
         self.models: ModelRegistry = load_registry(config, workspace.root)
@@ -1402,9 +2027,24 @@ class StudioChatRunner:
         self._fleet: Any = None
         self._fleet_lock = threading.Lock()
         self._memory_store: Any = None
+        self._capability: Any = None
+        self._capability_loaded = False
+        self.throttle = throttle if throttle is not None else ThermalBatteryThrottle()
         self.context_profile = context_profile_for(
             context_chars=getattr(config, "context_chars", -1)
         )
+
+    def _capability_for(self) -> Any:
+        if not self._capability_loaded:
+            self._capability = _probe_hardware(self.workspace.root)
+            self._capability_loaded = True
+            if self._capability is not None:
+                self.context_profile = context_profile_for(
+                    android=bool(getattr(self._capability, "android", False)),
+                    ram_gb=getattr(self._capability, "ram_gb", 0.0),
+                    context_chars=getattr(self.config, "context_chars", -1),
+                )
+        return self._capability
 
     def _memory_notes(self, query: str) -> List[str]:
         """Recall saved local notes only when a memory database already exists."""
@@ -1456,17 +2096,34 @@ class StudioChatRunner:
                     pass
             return self._fleet
 
-    def _selected(self, model: str) -> Tuple[str, Config]:
+    def _selection(self, model: str) -> Tuple[str, Config, Optional[Dict[str, Any]]]:
         selected = str(model or "").strip()
         if not selected or selected.casefold() == MODEL_ID:
-            return "", self.config
+            config, selection = _upgrade_model_choice(
+                self.config, self.workspace.root, self.models
+            )
+            return "", config, selection
         entry = self.models.resolve(selected)
         if entry is None:
             raise StudioError(f"no model named '{selected}' is configured")
-        return entry.name.casefold(), config_for_model(self.config, entry)
+        return entry.name.casefold(), config_for_model(self.config, entry), None
+
+    def _selected(self, model: str) -> Tuple[str, Config]:
+        key, config, _selection = self._selection(model)
+        return key, config
+
+    def _tier_stack(self) -> Optional[Dict[str, Any]]:
+        capability = self._capability_for()
+        if capability is None:
+            return None
+        return _build_tier_stack(capability, self._fleet_registry())
 
     def _provider(self, key: str, config: Config) -> Any:
         provider = self._providers.get(key)
+        if provider is not None and not _provider_matches(provider, config):
+            # A promoted or rolled-back model changes the model name or
+            # endpoint; rebuild instead of reusing the old provider.
+            provider = None
         if provider is None:
             provider = open_provider(config)
             if config.fleet and not key:
@@ -1488,13 +2145,15 @@ class StudioChatRunner:
         task = (task or "").strip()
         if not task:
             raise StudioError("empty message")
-        key, config = self._selected(model)
+        key, config, selection = self._selection(model)
         budget = config.max_tokens
         if max_tokens is not None:
             # A caller can ask for a shorter reply, never a longer one than
             # the hub's own limit (heat and queue safety on a phone).
             requested = max(1, int(max_tokens))
             budget = min(budget, requested) if budget else requested
+        routed: Optional[_TierRoutingProvider] = None
+        stack: Optional[Dict[str, Any]] = None
         with self._lock:
             provider = self._provider(key, config)
             history = self._histories.setdefault(key, [])
@@ -1512,7 +2171,17 @@ class StudioChatRunner:
                 ],
                 Message("user", task),
             ]
-            completion = provider.chat(
+            chat_provider: Any = provider
+            if config.fleet and not key:
+                stack = self._tier_stack()
+                if stack is not None:
+                    # The provider was built with this same registry; use the
+                    # registry directly so a test double or wrapper cannot hide
+                    # the peer list behind a mock attribute.
+                    fleet_obj = self._fleet_registry()
+                    routed = _TierRoutingProvider(provider, fleet_obj, stack, task)
+                    chat_provider = routed
+            completion = chat_provider.chat(
                 messages,
                 temperature=config.temperature,
                 max_tokens=budget,
@@ -1532,11 +2201,12 @@ class StudioChatRunner:
             )
             if len(history) > keep:
                 del history[: len(history) - keep]
-        route = getattr(provider, "last_route", "")
+        source = routed if routed is not None else provider
+        route = getattr(source, "last_route", "")
         if isinstance(route, str) and route:
             if route == "local":
                 where = "this phone"
-                failed = getattr(provider, "last_peer_failure", "")
+                failed = getattr(source, "last_peer_failure", "")
                 if isinstance(failed, str) and failed:
                     where += f"; {_peer_label(failed)} did not answer"
             else:
@@ -1545,6 +2215,10 @@ class StudioChatRunner:
             text += f"\n\n_Computed on {where}._"
         prompt_tokens = int(getattr(completion, "prompt_tokens", 0) or 0)
         completion_tokens = int(getattr(completion, "completion_tokens", 0) or 0)
+        tier_info: Optional[Dict[str, Any]] = None
+        if routed is not None:
+            tier_info = routed.status()
+            tier_info["phone_keeps"] = list((stack or {}).get("phone_keeps") or [])
         return {
             "content": text,
             "usage": {
@@ -1557,6 +2231,8 @@ class StudioChatRunner:
                 "changed": [],
                 "verify": {"command": "", "ok": None},
                 "agents": [{"agent": "ai", "turns": 1, "tool_calls": 0}],
+                "tier": tier_info,
+                "model_selection": selection,
             },
         }
 
@@ -1604,12 +2280,15 @@ class StudioChatRunner:
                 "llama-server, then restart OffGrid, or use the setup page to "
                 "connect it or download a model."
             )
-        return {
+        config, selection = _upgrade_model_choice(
+            self.config, self.workspace.root, self.models
+        )
+        payload = {
             "app": "OffGrid Studio",
             "mode": "chat-only",
             "workspace": str(self.workspace.root),
-            "endpoint": "" if deferred else self.config.resolved_endpoint(),
-            "model": "no model selected" if deferred else (self.config.model or "auto"),
+            "endpoint": "" if deferred else config.resolved_endpoint(),
+            "model": "no model selected" if deferred else (config.model or "auto"),
             "models": [entry.as_dict() for entry in self.models.entries],
             "deferred": deferred,
             "agents": [
@@ -1624,6 +2303,9 @@ class StudioChatRunner:
             "custom_agents": 0,
             "warnings": warnings,
         }
+        if selection is not None:
+            payload["active_model"] = selection
+        return payload
 
     def fleet_status(self) -> Dict[str, Any]:
         """Return each registered peer's current state for the hub page.
@@ -1644,7 +2326,8 @@ class StudioChatRunner:
         peers: List[Dict[str, Any]] = []
         any_awake = False
         for peer in fleet.peers:
-            reachable = fleet.ping(peer, timeout=1.0)
+            # Allow a busy LAN peer to answer the short status ping.
+            reachable = fleet.ping(peer, timeout=3.0)
             awake = bool(reachable and peer.models)
             any_awake = any_awake or awake
             peers.append(
@@ -1905,21 +2588,40 @@ class StudioServer:
                 self.guard_events = GuardEventStore(self.guard_state_dir)
             except Exception:  # noqa: BLE001 - guard status still works
                 self.guard_events = None
-        self.load_guard = ChatLoadGuard(
-            max_queue=_env_int("OFFGRID_CHAT_QUEUE_LIMIT", CHAT_QUEUE_LIMIT, 0, 100),
-            cooldown_seconds=_env_float(
-                "OFFGRID_CHAT_COOLDOWN_SECONDS", CHAT_COOLDOWN_SECONDS, 0.0, 3600.0
-            ),
-            heavy_seconds=_env_float(
-                "OFFGRID_CHAT_HEAVY_SECONDS", CHAT_HEAVY_SECONDS, 0.0, 3600.0
-            ),
-        )
+        runner_guard = getattr(runner, "load_guard", None)
+        if isinstance(runner_guard, ChatLoadGuard):
+            # A StudioRunner owns a queue guard.  Use that one as the server's
+            # guard so hub requests and direct callers share one queue limit
+            # and /v1/offgrid/guard reports the same state.  The runner sees
+            # its own active slot by guard_id and does not enqueue again.
+            self.load_guard = runner_guard
+        else:
+            self.load_guard = ChatLoadGuard(
+                max_queue=_env_int("OFFGRID_CHAT_QUEUE_LIMIT", CHAT_QUEUE_LIMIT, 0, 100),
+                cooldown_seconds=_env_float(
+                    "OFFGRID_CHAT_COOLDOWN_SECONDS", CHAT_COOLDOWN_SECONDS, 0.0, 3600.0
+                ),
+                heavy_seconds=_env_float(
+                    "OFFGRID_CHAT_HEAVY_SECONDS", CHAT_HEAVY_SECONDS, 0.0, 3600.0
+                ),
+            )
         self.chat_queue_timeout = _env_float(
             "OFFGRID_CHAT_QUEUE_TIMEOUT", CHAT_QUEUE_TIMEOUT_SECONDS, 1.0, 3600.0
         )
+        if throttle is None:
+            # A StudioRunner or StudioChatRunner may already own a throttle;
+            # the server and the runner must share one so their pause and
+            # short-reply state agree.  Custom runners without one get a new
+            # throttle here.
+            throttle = getattr(runner, "throttle", None)
         self.throttle = (
             throttle if throttle is not None else ThermalBatteryThrottle()
         )
+        if runner is not None and hasattr(runner, "throttle"):
+            try:
+                runner.throttle = self.throttle
+            except Exception:  # noqa: BLE001 - keep a read-only custom runner
+                pass
 
         self.uses_https = bool(https)
         self.tls = None
@@ -2531,6 +3233,19 @@ class StudioServer:
         if len(messages) > 400:
             messages = messages[-400:]
         return messages
+
+    @classmethod
+    def _prior_messages(cls, raw_messages: Any) -> List[Dict[str, str]]:
+        """Return the normalized conversation before the last user message.
+
+        The hub sends the full message array each turn.  These earlier turns
+        are what context scaling compacts for the full Studio team.
+        """
+        messages = cls._history_messages_from(raw_messages)
+        for index in range(len(messages) - 1, -1, -1):
+            if messages[index].get("role") == "user":
+                return messages[:index]
+        return []
 
     @staticmethod
     def _safe_chat_identifier(value: Any, max_length: int) -> str:
@@ -4081,6 +4796,7 @@ class StudioServer:
         created = int(time.time())
         raw_messages = body.get("messages")
         history_messages = self._history_messages_from(raw_messages)
+        prior_messages = self._prior_messages(raw_messages)
         conversation_id = self._conversation_id_for_chat(
             body, raw_messages, history_messages
         )
@@ -4193,11 +4909,57 @@ class StudioServer:
                 history_messages=history_messages,
                 max_tokens=requested_max_tokens,
                 throttle_level=throttle_level,
+                context_messages=prior_messages,
             )
             return
         try:
             try:
-                reply = self._run_chat(task, selected_model, requested_max_tokens)
+                reply = self._run_chat(
+                    task,
+                    selected_model,
+                    requested_max_tokens,
+                    prior_messages,
+                    request_id,
+                )
+            except StudioThrottled as exc:
+                self._send_throttle_pause(handler, exc.decision)
+                return
+            except StudioBusy as exc:
+                pressure = exc.backpressure or self.load_guard.backpressure()
+                retry_after = max(
+                    1,
+                    int(
+                        exc.retry_after
+                        or pressure.get("retry_after_seconds")
+                        or 1
+                    ),
+                )
+                self._record_guard_event(
+                    "unavailable", "studio runner busy", str(exc)[:160]
+                )
+                self._send_json(
+                    handler,
+                    429,
+                    {
+                        "error": {
+                            "message": str(exc),
+                            "type": "offgrid_error",
+                            "code": 429,
+                        },
+                        "backpressure": {
+                            "level": pressure.get("level"),
+                            "queue_depth": pressure.get("queue_depth"),
+                            "queue_limit": pressure.get("queue_limit"),
+                            "retry_after_seconds": retry_after,
+                            "plain": pressure.get("plain"),
+                        },
+                    },
+                    extra={
+                        "Retry-After": str(retry_after),
+                        "X-OffGrid-Throttle": throttle_level,
+                    },
+                )
+                return
             except (StudioError, ProviderError) as exc:
                 self._send_error(handler, 502, str(exc))
                 return
@@ -4233,6 +4995,7 @@ class StudioServer:
                     ],
                     "usage": reply.get("usage") or {},
                     "context": reply.get("context"),
+                    "meta": reply.get("meta"),
                 },
                 extra={
                     "X-OffGrid-Conversation": conversation_id,
@@ -4333,12 +5096,32 @@ class StudioServer:
         return value, ""
 
     def _run_chat(
-        self, task: str, selected_model: str, max_tokens: Optional[int] = None
+        self,
+        task: str,
+        selected_model: str,
+        max_tokens: Optional[int] = None,
+        context_messages: Optional[List[Dict[str, Any]]] = None,
+        guard_id: str = "",
     ) -> Any:
         if self.runner is None:
             return None
-        if max_tokens is not None and isinstance(self.runner, StudioChatRunner):
-            return self.runner.run(task, model=selected_model, max_tokens=max_tokens)
+        if isinstance(self.runner, StudioChatRunner):
+            if max_tokens is not None:
+                return self.runner.run(
+                    task, model=selected_model, max_tokens=max_tokens
+                )
+            return self.runner.run(task, model=selected_model)
+        if isinstance(self.runner, StudioRunner):
+            # The full team takes the bounded conversation, the heat/battery
+            # reply cap and its queue guard inside its run.  guard_id marks a
+            # slot the server already admitted on the shared guard.
+            return self.runner.run(
+                task,
+                model=selected_model,
+                max_tokens=max_tokens,
+                context_messages=context_messages,
+                guard_id=guard_id,
+            )
         if selected_model:
             return self.runner.run(task, model=selected_model)
         return self.runner.run(task)
@@ -4357,6 +5140,7 @@ class StudioServer:
         history_messages: Optional[List[Dict[str, Any]]] = None,
         max_tokens: Optional[int] = None,
         throttle_level: str = "ok",
+        context_messages: Optional[List[Dict[str, Any]]] = None,
     ) -> None:
         """Stream one guard-owned chat reply.
 
@@ -4365,6 +5149,8 @@ class StudioServer:
         if a cancelled worker is still running so the next chat cannot overlap.
         """
         handed_off = False
+        worker_thread: Optional[threading.Thread] = None
+        worker_finished = False
         try:
             handler.send_response(200)
             handler.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -4400,7 +5186,16 @@ class StudioServer:
             def work() -> None:
                 try:
                     results.put(
-                        ("ok", self._run_chat(task, selected_model, max_tokens))
+                        (
+                            "ok",
+                            self._run_chat(
+                                task,
+                                selected_model,
+                                max_tokens,
+                                context_messages,
+                                guard_id,
+                            ),
+                        )
                     )
                 except BaseException as exc:  # noqa: BLE001 - reported to the browser
                     results.put(("error", exc))
@@ -4408,6 +5203,7 @@ class StudioServer:
             thread = threading.Thread(
                 target=work, daemon=True, name="offgrid-chat-worker"
             )
+            worker_thread = thread
             thread.start()
             outcome = ""
             value: Any = None
@@ -4423,6 +5219,7 @@ class StudioServer:
                     return
                 try:
                     outcome, value = results.get(timeout=0.05)
+                    worker_finished = True
                     break
                 except queue.Empty:
                     if time.monotonic() - last_keepalive >= 10.0:
@@ -4432,12 +5229,19 @@ class StudioServer:
                             handed_off = True
                             return
             if outcome == "error":
-                content = f"\n\n**OffGrid could not run this task:** {value}"
+                if isinstance(value, StudioThrottled):
+                    content = f"\n\n**OffGrid paused heavy work:** {value}"
+                elif isinstance(value, StudioBusy):
+                    content = f"\n\n**OffGrid is busy:** {value}"
+                else:
+                    content = f"\n\n**OffGrid could not run this task:** {value}"
                 usage: Dict[str, Any] = {}
+                meta: Any = None
             else:
                 reply = value if isinstance(value, dict) else {}
                 content = str(reply.get("content") or "")
                 usage = reply.get("usage") or {}
+                meta = reply.get("meta")
                 if guard_id and self.load_guard.is_cancelled(guard_id):
                     self._sse_error(
                         handler, request_id, 409, "chat request was cancelled"
@@ -4483,13 +5287,23 @@ class StudioServer:
                     "model": model,
                     "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
                     "usage": usage,
+                    "meta": meta,
                 },
             ):
                 return
             self._write(handler, b"data: [DONE]\n\n")
         finally:
             if guard_id and not handed_off:
-                self.load_guard.finish(guard_id)
+                # A client disconnect or write error can end this handler while
+                # the worker is still running; keep the slot until it finishes.
+                if (
+                    worker_thread is not None
+                    and not worker_finished
+                    and worker_thread.is_alive()
+                ):
+                    self._release_guard_after_thread(guard_id, worker_thread)
+                else:
+                    self.load_guard.finish(guard_id)
 
     @staticmethod
     def _write(handler: BaseHTTPRequestHandler, data: bytes) -> bool:

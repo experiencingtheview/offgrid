@@ -64,6 +64,7 @@ OffGrid - a free, offline, multi-agent coding team on your own machine.
   offgrid power [add|list|log|status|service|config|autostart|manual-stop]  generator run hours, fuel trend and safe autostart
   offgrid voice [status|enable|disable|listen|command|say]  offline voice control with a local wake word and five commands
   offgrid convoy [create|invite|join|status|share|send|inbox|revoke|leave]  share alerts and location with paired rigs over Meshtastic
+  offgrid remote [status|setup|alert|video|flush|serve-tunnel]  outbound tunnel for CGNAT, tiny text alerts, explicit video and hard data budgets
   offgrid parts [add|list|show|search|remove|export|export-all|import|recycling]  scavenger's parts library with photos, safety flags and recycling guidance
   offgrid repair [start|answer|show|list|close]     guided offline repair from a description or photo, with manual citations
   offgrid translator [list|show|search|translate|categories|say|listen]  offline Spanish/English phrasebook and local speech
@@ -2084,6 +2085,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _field_convoy.add_arguments(convoy)
     add_common(convoy)
+
+    from . import remote_access as _remote_access
+
+    remote = subparsers.add_parser(
+        "remote", help="outbound tunnel for CGNAT, tiny text alerts, explicit video and hard data budgets"
+    )
+    _remote_access.add_arguments(remote)
+    add_common(remote)
 
     parts = subparsers.add_parser(
         "parts", help="catalog salvaged parts with photos, specs, uses, safety flags and recycling guidance"
@@ -9411,6 +9420,12 @@ def cmd_convoy(args: argparse.Namespace) -> int:
     return field_convoy.handle_cli(args)
 
 
+def cmd_remote(args: argparse.Namespace) -> int:
+    from . import remote_access
+
+    return remote_access.handle_cli(args)
+
+
 def cmd_parts(args: argparse.Namespace) -> int:
     from . import field_parts
 
@@ -9752,6 +9767,7 @@ COMMANDS = {
     "power": cmd_power,
     "voice": cmd_voice,
     "convoy": cmd_convoy,
+    "remote": cmd_remote,
     "parts": cmd_parts,
     "repair": cmd_repair,
     "translator": cmd_translator,

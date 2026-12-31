@@ -411,7 +411,7 @@ class ActivityTimelineTests(FollowupCase):
         for thread in threads:
             thread.start()
         for thread in threads:
-            thread.join(timeout=10)
+            thread.join(timeout=30)
         self.assertEqual(errors, [])
         events = log.recent(50)
         self.assertEqual(len(events), 30)

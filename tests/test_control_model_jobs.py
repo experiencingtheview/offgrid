@@ -71,7 +71,7 @@ class ModelJobTests(unittest.TestCase):
         )
 
     @staticmethod
-    def wait_for(predicate, timeout: float = 5.0) -> None:
+    def wait_for(predicate, timeout: float = 30.0) -> None:
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             if predicate():

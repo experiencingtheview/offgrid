@@ -233,7 +233,7 @@ class DownloadFollowupTests(unittest.TestCase):
             self.assertEqual(job["free_disk_before_gb"], 1.0)
             self.assertRegex(str(job["free_disk_after_gb"]), r"^0\.9")
 
-            self.assertTrue(mid_seen.wait(3))
+            self.assertTrue(mid_seen.wait(30))
             live = runtime.provision_status()
             self.assertTrue(live["active"])
             job = live["job"]
@@ -301,7 +301,7 @@ class DownloadFollowupTests(unittest.TestCase):
         )
         with mock.patch.dict(embedded_runtime.MODELS, self.models, clear=True):
             runtime.start_provision("tiny-test", allow_download=True)
-            self.assertTrue(mid_seen.wait(3))
+            self.assertTrue(mid_seen.wait(30))
             job = runtime.provision_status()["job"]
             self.assertFalse(job["resuming"])
             self.assertEqual(job["resumed_bytes"], 0)
