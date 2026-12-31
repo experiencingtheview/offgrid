@@ -531,8 +531,8 @@
     "Language drills refreshed.": "Ejercicios de idiomas actualizados.",
     "Listening drills use the local voice or the written pronunciation guide. Spanish voice and speech recognition are not verified on phone hardware.":
       "Los ejercicios de escucha usan la voz local o la guía de pronunciación escrita. La voz en español y el reconocimiento de voz no están verificados en hardware de teléfono.",
-    "Reading and writing drills work offline. Listening uses the local voice or the written pronunciation guide. Speaking is a self-check. Spanish voice and speech recognition are not verified on phone hardware in this round.":
-      "Los ejercicios de lectura y escritura funcionan sin conexión. La escucha usa la voz local o la guía de pronunciación escrita. El habla es una autoevaluación. La voz en español y el reconocimiento de voz no están verificados en hardware de teléfono en esta ronda.",
+    "Reading and writing drills work offline and were checked in a real Android phone browser. Listening uses the local voice or the written pronunciation guide. Speaking is a self-check. A Spanish voice and speech recognition are not verified on phone hardware.":
+      "Los ejercicios de lectura y escritura funcionan sin conexión y se comprobaron en un navegador de teléfono Android real. La escucha usa la voz local o la guía de pronunciación escrita. El habla es una autoevaluación. La voz en español y el reconocimiento de voz no están verificados en hardware de teléfono.",
     "Emergency help": "Ayuda de emergencia",
     "Medical": "Médico",
     "Travel essentials": "Viaje esencial",

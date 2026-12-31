@@ -404,9 +404,11 @@ account, cloud service, telemetry or browser storage.
 * **Offline honesty:** reading and writing work fully offline. Listening plays
   audio through the local voice helper when one is installed and otherwise
   falls back to the phrasebook pronunciation guide. Speaking is a self-check;
-  speech recognition is not available. A Spanish voice and speech recognition
-  are **not verified on phone hardware** in this round, and the payload and UI
-  say so.
+  speech recognition is not available. Reading and writing drills were checked
+  in Chrome on a real Android phone (DOOGEE S41 Max) against the phone-hosted
+  Command Center, so their payload marks `verified_on_phone: true`. A Spanish
+  voice and speech recognition are **not verified on phone hardware**; listening
+  and speaking stay `verified_on_phone: false`, and the payload and UI say so.
 * **Spaced repetition:** each phrase keeps mastery, attempts, skill counts,
   a review interval and a next-review time. Correct answers raise mastery and
   reuse the Learning Center review intervals (2 to 30 days); wrong answers

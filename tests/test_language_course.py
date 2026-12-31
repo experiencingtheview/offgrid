@@ -99,12 +99,16 @@ class LanguageCourseTests(unittest.TestCase):
         honesty = lesson["honesty"]["drills"]
         self.assertEqual(honesty["reading"]["status"], "offline")
         self.assertEqual(honesty["writing"]["status"], "offline")
-        for skill in ("reading", "listening", "writing", "speaking"):
-            self.assertFalse(honesty[skill]["verified_on_phone"])
-            self.assertFalse(self.course.overview()["honesty"]["drills"][skill]["verified_on_phone"])
-            self.assertIsNot(honesty[skill]["verified_on_phone"], True)
+        self.assertIs(honesty["reading"]["verified_on_phone"], True)
+        self.assertIs(honesty["writing"]["verified_on_phone"], True)
+        self.assertIs(honesty["listening"]["verified_on_phone"], False)
+        self.assertIs(honesty["speaking"]["verified_on_phone"], False)
+        overview_honesty = self.course.overview()["honesty"]["drills"]
+        for skill in ("reading", "writing", "listening", "speaking"):
+            self.assertIs(honesty[skill]["verified_on_phone"], overview_honesty[skill]["verified_on_phone"])
         self.assertEqual(honesty["speaking"]["speech_recognition"], "not available; unverified")
         self.assertIn("not verified", lesson["honesty"]["phone_note"])
+        self.assertIn("checked in a real Android phone browser", lesson["honesty"]["phone_note"])
         writing = [step for step in lesson["steps"] if step["skill"] == "writing"][0]
         self.assertEqual(writing["mesh_limit_bytes"], 200)
         self.assertLessEqual(writing["mesh_bytes"], 200)
@@ -162,6 +166,9 @@ class LanguageCourseTests(unittest.TestCase):
         result = self.course.answer(lesson["lesson_id"], 2, plain)
         self.assertTrue(result["correct"])
         self.assertIn("Exact spelling", result["accent_note"])
+        self.assertTrue(result["accent_note"].startswith("Exact spelling:"))
+        self.assertNotIn("Correct. Correct.", result["feedback"] + " " + result["accent_note"])
+        self.assertNotIn("..", result["explanation"])
 
         speaking = steps[3]
         result = self.course.answer(lesson["lesson_id"], 3, "no")
@@ -414,7 +421,17 @@ class LanguageUiTests(unittest.TestCase):
         }.items():
             self.assertIn('"%s": "%s"' % (key, value), catalog)
         self.assertIn("bindLanguage();", (CONTROL / "control-init.js").read_text(encoding="utf-8"))
-        self.assertIn("loadLanguage", (CONTROL / "control.js").read_text(encoding="utf-8"))
+        control_script = (CONTROL / "control.js").read_text(encoding="utf-8")
+        self.assertGreaterEqual(
+            control_script.count('if (typeof loadLanguage === "function") await loadLanguage();'),
+            2,
+        )
+        onboarding_block = control_script.split("const submitOnboarding = async", 1)[1].split(
+            "const bindOnboarding = ", 1
+        )[0]
+        self.assertIn('if (typeof loadLanguage === "function") await loadLanguage();', onboarding_block)
+        self.assertIn("updateLearnStats({ ...result.progress", script)
+        self.assertIn("await loadLearning();", script.split("const finishLanguageStep = async", 1)[1].split("const playLanguageAudio", 1)[0])
         learn_script = (CONTROL / "control-learn.js").read_text(encoding="utf-8")
         self.assertEqual(learn_script.count("if (typeof resetLanguageLesson === \"function\") resetLanguageLesson();"), 2)
         self.assertEqual(learn_script.count("if (typeof loadLanguage === \"function\") await loadLanguage();"), 2)

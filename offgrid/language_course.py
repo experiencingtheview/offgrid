@@ -224,8 +224,8 @@ def honesty_payload() -> Dict[str, Any]:
     return {
         "offline": True,
         "drills": {
-            "reading": {"status": "offline", "verified_on_phone": False},
-            "writing": {"status": "offline", "verified_on_phone": False},
+            "reading": {"status": "offline", "verified_on_phone": True},
+            "writing": {"status": "offline", "verified_on_phone": True},
             "listening": {
                 "status": "local-voice-or-pronunciation-guide",
                 "verified_on_phone": False,
@@ -247,9 +247,10 @@ def honesty_payload() -> Dict[str, Any]:
             },
         },
         "phone_note": (
-            "Reading and writing drills work offline. Listening uses the local voice or the "
-            "written pronunciation guide. Speaking is a self-check. Spanish voice and speech "
-            "recognition are not verified on phone hardware in this round."
+            "Reading and writing drills work offline and were checked in a real Android phone "
+            "browser. Listening uses the local voice or the written pronunciation guide. "
+            "Speaking is a self-check. A Spanish voice and speech recognition are not verified "
+            "on phone hardware."
         ),
         "source_note": (
             "Phrases and pronunciation guides come from the human-written OffGrid phrasebook "
@@ -523,9 +524,12 @@ def _build_step(
     index: int,
     pool: Sequence[Dict[str, Any]],
 ) -> Dict[str, Any]:
-    explanation = "%s = %s. Pronunciation: %s." % (
+    english = str(phrase["en"] or "")
+    english_end = "" if english.endswith((".", "?", "!", "…")) else "."
+    explanation = "%s = %s%s Pronunciation: %s." % (
         phrase["es"],
-        phrase["en"],
+        english,
+        english_end,
         phrase["say"],
     )
     if phrase.get("note"):
@@ -1003,7 +1007,7 @@ class LanguageCourse:
             return (
                 True,
                 "",
-                "Correct. Exact spelling: %s" % target,
+                "Exact spelling: %s" % target,
             )
         return False, "Not quite. Check the Spanish spelling and word order.", ""
 

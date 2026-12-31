@@ -395,6 +395,11 @@
           "language-daily",
           Number(daily.lessons_completed || 0) + " / " + Number(daily.target || 1)
         );
+        if (typeof updateLearnStats === "function") {
+          const dueNode = byId("learn-due");
+          const dueNow = dueNode ? Number(dueNode.textContent || 0) : 0;
+          updateLearnStats({ ...result.progress, due_reviews: Number.isFinite(dueNow) ? dueNow : 0 });
+        }
       }
       const parts = [];
       if (result && result.feedback) parts.push(String(result.feedback));
@@ -455,6 +460,9 @@
       state.languageAnswers = {};
       state.languageLastResult = null;
       await loadLanguage();
+      if (typeof loadLearning === "function") {
+        try { await loadLearning(); } catch (ignored) { /* the language result is already saved */ }
+      }
       return;
     }
     const next = byId("language-next");
