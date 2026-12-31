@@ -51,6 +51,30 @@
       <p id="updated" class="hint"></p>
     </section>
 
+    <section id="remote-section" class="section" hidden>
+      <div class="section-head">
+        <h2>Remote access</h2>
+        <span id="remote-state" class="pill">Off</span>
+      </div>
+      <div class="card remote-card">
+        <p id="remote-summary" class="hint" role="status" aria-live="polite">Checking remote access…</p>
+        <p id="remote-budget" class="hint"></p>
+        <p id="remote-note" class="hint"></p>
+        <form id="remote-alert-form" class="remote-alert" hidden>
+          <label for="remote-alert-title">Tiny text alert</label>
+          <input id="remote-alert-title" type="text" maxlength="60" placeholder="Short title" autocomplete="off">
+          <input id="remote-alert-text" type="text" maxlength="160" placeholder="Short text (optional)" autocomplete="off">
+          <select id="remote-alert-level" aria-label="Alert level">
+            <option value="notice">Notice</option>
+            <option value="warning">Warning</option>
+            <option value="critical">Critical</option>
+          </select>
+          <button id="remote-alert-send" type="submit">Send alert</button>
+          <p id="remote-alert-result" class="hint" role="status" aria-live="polite"></p>
+        </form>
+      </div>
+    </section>
+
     <section id="controls-section" class="section" hidden>
       <div class="section-head">
         <h2>Controls</h2>

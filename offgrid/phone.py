@@ -3,11 +3,13 @@
 The phone surface is deliberately separate from Studio's main HTTP server.
 Studio normally listens on loopback and can contain chats, tools and the home
 setup form.  Enabling phone access starts a second, small server on the local
-network that knows only four things:
+network that knows only five things:
 
 * a one-time pairing link rendered as a QR code in Studio;
 * the paired phone's session cookie;
-* read-only home status; and
+* read-only home status;
+* remote-access status (tunnel state and data budget, no tokens) and one tiny
+  text alert, which a paired phone or the local tunnel worker may use; and
 * an explicit allowlist of light, fan and simple-switch controls.
 
 It never forwards the Studio API, the Studio access key, or a Home Assistant
@@ -736,6 +738,30 @@ class PhoneGateway:
                 },
             }
 
+    def remote_snapshot(self) -> Dict[str, Any]:
+        """Return remote-access status for the phone page.  Tokens never appear."""
+
+        from .remote_access import RemoteAccess, RemoteAccessError
+
+        try:
+            return RemoteAccess(self.root).snapshot()
+        except RemoteAccessError as exc:
+            raise PhoneError(str(exc), 503) from exc
+
+    def remote_alert(self, title: Any, text: Any = "", level: Any = "notice") -> Dict[str, Any]:
+        """Send one tiny text alert through the hub's remote-access rules."""
+
+        from .remote_access import RemoteAccess, RemoteAccessError
+
+        try:
+            result = RemoteAccess(self.root).send_alert(title, text, level)
+        except RemoteAccessError as exc:
+            raise PhoneError(str(exc), 400) from exc
+        for key in ("message", "tunnel_problem", "mesh_problem"):
+            if isinstance(result.get(key), str):
+                result[key] = _safe_text(result[key], 240)
+        return result
+
     # -- pairing ---------------------------------------------------------
     def _pairing_locked(self) -> Optional[Dict[str, Any]]:
         if not self._pair_code:
@@ -1168,6 +1194,18 @@ class PhoneGateway:
         morsel = cookie.get(COOKIE_NAME)
         return bool(morsel and self.sessions.valid(morsel.value))
 
+    def _remote_allowed(self, handler: BaseHTTPRequestHandler) -> bool:
+        """A paired phone, or a loopback client such as the hub's tunnel worker.
+
+        The tunnel worker runs on this computer and connects to the local hub
+        address.  Its requests already passed the relay's phone-token check.
+        """
+
+        if self._authorized(handler):
+            return True
+        client = getattr(handler, "client_address", ("", 0))[0]
+        return _is_loopback_client(client)
+
     def _client_allowed(self, address: str) -> bool:
         raw = str(address or "").split("%", 1)[0]
         try:
@@ -1378,6 +1416,15 @@ class PhoneGateway:
                     return
                 self._send_json(handler, 200, pairing)
                 return
+            if path == "/phone/api/remote":
+                if not self._remote_allowed(handler):
+                    self._send_error(handler, 401, "pair this phone again from OffGrid Studio")
+                    return
+                try:
+                    self._send_json(handler, 200, self.remote_snapshot())
+                except PhoneError as exc:
+                    self._send_error(handler, exc.status, str(exc))
+                return
             if not self._authorized(handler):
                 self._send_error(handler, 401, "pair this phone again from OffGrid Studio")
                 return
@@ -1429,9 +1476,32 @@ class PhoneGateway:
             handler.close_connection = True
             self._send_error(handler, 400, "invalid request path")
             return
-        if path not in ("/phone/api/control", "/phone/api/secure"):
+        if path not in (
+            "/phone/api/control",
+            "/phone/api/secure",
+            "/phone/api/remote/alert",
+        ):
             handler.close_connection = True
             self._send_error(handler, 404, "not found")
+            return
+        if path == "/phone/api/remote/alert":
+            if not self._remote_allowed(handler):
+                handler.close_connection = True
+                self._send_error(handler, 401, "pair this phone again from OffGrid Studio")
+                return
+            body = self._read_json(handler)
+            if body is None:
+                return
+            try:
+                result = self.remote_alert(
+                    body.get("title"),
+                    body.get("text", ""),
+                    body.get("level", "notice"),
+                )
+            except PhoneError as exc:
+                self._send_error(handler, exc.status, str(exc))
+                return
+            self._send_json(handler, 200, result)
             return
         if not self._authorized(handler):
             handler.close_connection = True

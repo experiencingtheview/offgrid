@@ -87,6 +87,7 @@ from .load_guard import (
 )
 from .phone import DEFAULT_PORT as PHONE_DEFAULT_PORT
 from .phone import PhoneError, PhoneGateway, qr_svg
+from .remote_access import RemoteAccess, RemoteAccessError
 from .throttle import ThermalBatteryThrottle
 from .private import mode_of, write_private_text
 from .providers import ProviderError, open_provider
@@ -1927,6 +1928,18 @@ class StudioRunner:
         if gateway is not None:
             gateway.stop(revoke=True)
         return {"ok": True, "running": False, "paired": 0}
+
+    def remote_status(self) -> Dict[str, Any]:
+        """Remote-access status for the hub UI.  Tokens never appear here."""
+
+        return RemoteAccess(self.workspace.root).snapshot()
+
+    def remote_alert(
+        self, title: Any, text: Any = "", level: Any = "notice"
+    ) -> Dict[str, Any]:
+        """Send one tiny text alert through the hub's remote-access rules."""
+
+        return RemoteAccess(self.workspace.root).send_alert(title, text, level)
 
     def phone_shutdown(self) -> None:
         with self._phone_lock:
@@ -3918,6 +3931,22 @@ class StudioServer:
                 return
             self._send_json(handler, 200, self.runner.phone_status())
             return
+        if path == "/v1/offgrid/phone/remote":
+            if not self._require_auth(handler):
+                return
+            if self.runner is None or not hasattr(self.runner, "remote_status"):
+                self._send_error(handler, 503, "remote access is not available in this Studio")
+                return
+            try:
+                payload = self.runner.remote_status()
+            except RemoteAccessError as exc:
+                self._send_error(handler, 400, str(exc))
+                return
+            except Exception as exc:  # noqa: BLE001 - browser needs a readable error
+                self._send_error(handler, 500, f"remote access status could not be read: {exc}")
+                return
+            self._send_json(handler, 200, payload)
+            return
         if path == "/v1/offgrid/home":
             if not self._require_auth(handler):
                 return
@@ -4591,6 +4620,27 @@ class StudioServer:
             except Exception as exc:  # noqa: BLE001 - browser needs a readable error
                 action = "start" if path.endswith("/pair") else "stop"
                 self._send_error(handler, 500, f"phone access could not {action}: {exc}")
+                return
+            self._send_json(handler, 200, result)
+            return
+        if path == "/v1/offgrid/phone/remote/alert":
+            if not self._require_auth(handler):
+                return
+            body = self._read_json(handler)
+            if body is None:
+                return
+            if self.runner is None or not hasattr(self.runner, "remote_alert"):
+                self._send_error(handler, 503, "remote access is not available in this Studio")
+                return
+            try:
+                result = self.runner.remote_alert(
+                    body.get("title"), body.get("text", ""), body.get("level", "notice")
+                )
+            except RemoteAccessError as exc:
+                self._send_error(handler, 400, str(exc))
+                return
+            except Exception as exc:  # noqa: BLE001 - browser needs a readable error
+                self._send_error(handler, 500, f"the alert could not be sent: {exc}")
                 return
             self._send_json(handler, 200, result)
             return

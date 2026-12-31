@@ -4,6 +4,8 @@
 
   const HOME_URL = "/phone/api/home";
   const CONTROL_URL = "/phone/api/control";
+  const REMOTE_URL = "/phone/api/remote";
+  const REMOTE_ALERT_URL = "/phone/api/remote/alert";
   const refresh = document.getElementById("refresh");
   const installCard = document.getElementById("install-card");
   const installButton = document.getElementById("install-button");
@@ -18,6 +20,17 @@
   const devicesBox = document.getElementById("devices");
   const deviceCount = document.getElementById("device-count");
   const empty = document.getElementById("empty");
+  const remoteSection = document.getElementById("remote-section");
+  const remoteState = document.getElementById("remote-state");
+  const remoteSummary = document.getElementById("remote-summary");
+  const remoteBudget = document.getElementById("remote-budget");
+  const remoteNote = document.getElementById("remote-note");
+  const remoteAlertForm = document.getElementById("remote-alert-form");
+  const remoteAlertTitle = document.getElementById("remote-alert-title");
+  const remoteAlertText = document.getElementById("remote-alert-text");
+  const remoteAlertLevel = document.getElementById("remote-alert-level");
+  const remoteAlertSend = document.getElementById("remote-alert-send");
+  const remoteAlertResult = document.getElementById("remote-alert-result");
   let deferredInstall = null;
   let loading = false;
 
@@ -129,6 +142,7 @@
     text(updated, "");
     if (controlsSection) controlsSection.hidden = true;
     if (devicesSection) devicesSection.hidden = true;
+    if (remoteSection) remoteSection.hidden = true;
     if (empty) empty.hidden = true;
     if (controlsBox) controlsBox.replaceChildren();
     if (devicesBox) devicesBox.replaceChildren();
@@ -141,6 +155,115 @@
       return (data && data.error && data.error.message) || "";
     } catch (error) {
       return "";
+    }
+  };
+
+  const bytesText = (value) => {
+    const size = Number(value) || 0;
+    if (size >= 1000000) return (size / 1000000).toFixed(1) + " MB";
+    if (size >= 1000) return (size / 1000).toFixed(1) + " KB";
+    return size + " B";
+  };
+
+  const renderRemote = (data) => {
+    if (!remoteSection) return;
+    remoteSection.hidden = false;
+    const configured = Boolean(data && data.relay_configured);
+    const tunnel = (data && data.tunnel) || {};
+    const state = configured ? String(tunnel.state || "stopped") : "not set up";
+    text(remoteState, state === "up" ? "Tunnel up" : state);
+    if (remoteState) remoteState.className = "pill " + (state === "up" ? "ready" : "read-only");
+    const inbound = tunnel.inbound_ports == null ? 0 : tunnel.inbound_ports;
+    text(
+      remoteSummary,
+      configured
+        ? "Outbound tunnel (" + String(tunnel.mode || "outbound poll") + ", " + String(inbound) + " inbound ports). No router change."
+        : "Remote access is not set up yet. Run offgrid remote setup on the hub computer."
+    );
+    const budget = (data && data.budget) || {};
+    text(
+      remoteBudget,
+      budget.daily_limit_bytes
+        ? "Data: " + bytesText(budget.day_used_bytes) + " of " + bytesText(budget.daily_limit_bytes) + " today, " + bytesText(budget.month_used_bytes) + " of " + bytesText(budget.monthly_limit_bytes) + " this month (" + String(budget.plan || "unlimited") + " plan)."
+        : ""
+    );
+    const note = (data && data.note) || "";
+    text(remoteNote, tunnel.last_error ? String(tunnel.last_error) + " " + note : note);
+    if (remoteAlertForm) remoteAlertForm.hidden = false;
+  };
+
+  const loadRemote = async () => {
+    try {
+      const response = await fetch(REMOTE_URL, {
+        headers: { Accept: "application/json" },
+        cache: "no-store",
+      });
+      if (response.status === 401) return;
+      if (!response.ok) {
+        if (remoteSection) remoteSection.hidden = false;
+        text(remoteSummary, "Remote status is unavailable.");
+        return;
+      }
+      renderRemote(await response.json());
+    } catch (error) {
+      if (remoteSection) remoteSection.hidden = false;
+      text(remoteSummary, "Remote status is unavailable.");
+    }
+  };
+
+  const sendRemoteAlert = async () => {
+    if (!remoteAlertForm) return;
+    const title = remoteAlertTitle ? remoteAlertTitle.value.trim() : "";
+    const message = remoteAlertText ? remoteAlertText.value.trim() : "";
+    if (!title && !message) {
+      text(remoteAlertResult, "Write a short alert title or text first.");
+      return;
+    }
+    if (remoteAlertSend) remoteAlertSend.disabled = true;
+    text(remoteAlertResult, "Sending…");
+    try {
+      const response = await fetch(REMOTE_ALERT_URL, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify({
+          title: title,
+          text: message,
+          level: remoteAlertLevel ? remoteAlertLevel.value : "notice",
+        }),
+        cache: "no-store",
+      });
+      let data = null;
+      try {
+        data = await response.json();
+      } catch (error) {
+        data = null;
+      }
+      if (response.status === 401) {
+        pairingNeeded();
+        return;
+      }
+      if (!response.ok || !data) {
+        text(
+          remoteAlertResult,
+          (data && data.error && data.error.message) || "The alert was not sent."
+        );
+        return;
+      }
+      const note = data.truncated ? " The text was trimmed to keep the alert tiny." : "";
+      text(remoteAlertResult, (data.message || "Alert handled.") + note);
+      if (remoteAlertTitle) remoteAlertTitle.value = "";
+      if (remoteAlertText) remoteAlertText.value = "";
+      await loadRemote();
+    } catch (error) {
+      text(
+        remoteAlertResult,
+        error && error.message ? error.message : "The alert could not be sent."
+      );
+    } finally {
+      if (remoteAlertSend) remoteAlertSend.disabled = false;
     }
   };
 
@@ -167,6 +290,9 @@
       loading = false;
       if (refresh) refresh.disabled = false;
     }
+    // Remote status is separate from the home snapshot; a home problem must
+    // not hide the remote section.
+    loadRemote();
   };
 
   const sendControl = async (control, value, button) => {
@@ -267,6 +393,13 @@
             "iPhone/iPad: Share → Add to Home Screen. Android: browser menu → Add to Home screen. The page is served by Studio on your local network and needs no account.";
         }
       }
+    });
+  }
+
+  if (remoteAlertForm) {
+    remoteAlertForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      sendRemoteAlert();
     });
   }
 

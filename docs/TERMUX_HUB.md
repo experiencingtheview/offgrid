@@ -782,6 +782,16 @@ phone by hand; `offgrid remote status` never shows them. `offgrid remote alert`
 video chunk on purpose) and `offgrid remote flush` (retry waiting alerts) use
 the same settings. Tokens stay in the private state file.
 
+Remote status and tiny alerts are also on the hub HTTP routes and the Phone
+page. Studio (owner or paired-device sign-in) serves `GET /v1/offgrid/phone/remote` and
+`POST /v1/offgrid/phone/remote/alert` with a JSON body `{"title", "text",
+"level"}`. The Phone server serves `GET /phone/api/remote` and
+`POST /phone/api/remote/alert`; a paired phone cookie or a loopback client
+(such as the hub's tunnel worker) may use them. The Phone page shows the
+tunnel state, the data budget and a tiny text alert form. To reach the Phone
+server through the tunnel, set `--local-base-url http://127.0.0.1:<phone
+port>`; the default allowlist includes `/phone/api/remote` for this.
+
 - **Outbound tunnel:** the hub dials out to a relay and long-polls it over
   HTTPS, waiting 20 seconds per poll by default. The relay forwards `GET` and
   `POST` requests to the private local hub address you set and returns the
@@ -797,8 +807,8 @@ the same settings. Tokens stay in the private state file.
   `paused_budget` and the worker stops; run `offgrid remote serve-tunnel` again
   after the limit resets or you raise the plan.
 - **Path allowlist (loopback safety):** only paths matching `allowed_paths` are
-  forwarded. A new workspace allows only `/phone/api/status` and
-  `/phone/api/home`. Pairing and sign-in routes (`/phone/pair*`,
+  forwarded. A new workspace allows only `/phone/api/status`,
+  `/phone/api/home` and `/phone/api/remote`. Pairing and sign-in routes (`/phone/pair*`,
   `/phone/field-pair*`, `/phone/secure*`, `/phone/api/field-pair*`,
   `/phone/api/secure*`) are always refused, and the whole-server prefix `/` is
   rejected. Set each prefix on purpose with `--allowed-path`; for example, Studio
@@ -832,17 +842,34 @@ the same settings. Tokens stay in the private state file.
   reply) before a request reaches the local hub, and blocked attempts are
   counted. Local-network and Meshtastic paths do not use the budget. A failed
   tunnel attempt still counts, because the bytes may have left the device.
-  Tunnel steps in one process share a budget lock; only one hub process should
-  own a workspace's tunnel, because separate processes do not share an
-  operating-system file lock. Phone pull requests (checking alerts and video)
-  use the phone's data, not the hub budget.
+  Tunnel steps in one process share a budget lock, and separate processes that
+  use the same workspace also share the lock file
+  `.offgrid/remote-access/budget.lock` around every read, charge and save, so
+  two hub processes cannot overshoot the limit together. File locks need a
+  local filesystem; not every network share honours them. Phone pull requests
+  (checking alerts and video) use the phone's data, not the hub budget.
+- **Hardening and limits:** hub and phone tokens must be 16 to 128 characters,
+  are compared in constant time, and an odd or non-ASCII sign-in header gets a
+  plain 401. Relay hosts must be plain IP addresses or DNS names. The relay
+  keeps at most 8 waiting requests per channel, removes a request whose caller
+  stopped waiting when the hub has not taken it yet, answers a late reply with
+  a quiet 200 so the tunnel stays up, and refuses to read unread bodies over
+  64 KiB when a token is wrong. The relay and the phone client both
+  re-check alert frames (known fields only, 60/160-character text, unknown
+  levels fall back to `notice`), and the client refuses a reply status outside
+  100-599. These changes have loopback tests, including an end-to-end child
+  process that runs `offgrid remote serve-tunnel` while a phone client reaches
+  the allowlisted `/phone/api/remote` route; they are not an independent
+  security audit. Accepted limits: the relay still reads the traffic it
+  forwards (use HTTPS and a relay you trust), tokens shorter than 16 characters
+  are refused by the relay, the client and `configure()`, and a request already
+  taken by the hub just before its caller stopped waiting can still be
+  forwarded and charged.
 - **Not repeated here:** QR pairing and WireGuard config generation are on the
-  companion branch. The tunnel is not yet offered on a hub HTTP route or in the
-  Phone page; use the `offgrid remote` command. This module does not install
-  apps, run WireGuard, prove a real Starlink or Meshtastic radio path, or
-  encrypt beyond TLS: the relay can read the requests it forwards, so use a
-  relay you trust over HTTPS. Its pure-Python relay and tokens have not been
-  independently audited.
+  companion branch. This module does not install apps, run WireGuard, prove a
+  real Starlink or Meshtastic radio path, or encrypt beyond TLS: the relay can
+  read the requests it forwards, so use a relay you trust over HTTPS. Its
+  pure-Python relay and tokens have not been independently audited.
 
 ## 6. Troubleshooting
 

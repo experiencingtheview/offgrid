@@ -7,7 +7,12 @@ import calendar
 import contextlib
 import io
 import json
+import os
+import socket
+import subprocess
+import sys
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -15,6 +20,7 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, Dict, List, Optional, Tuple
+from unittest import mock
 
 from offgrid import cli as cli_module
 from offgrid.field_convoy import Convoy
@@ -26,6 +32,8 @@ from offgrid.remote_access import (
     HARD_MAX_DAILY_BYTES,
     MAX_ALERT_BYTES,
     MAX_ALERT_TEXT,
+    MAX_AUTH_DISCARD_BYTES,
+    MAX_PENDING_REQUESTS,
     MAX_RESPONSE_BYTES,
     PLAN_LIMITS,
     POLL_COST_BYTES,
@@ -42,6 +50,7 @@ from offgrid.remote_access import (
 HUB_TOKEN = "hub-token-00000001"
 PHONE_TOKEN = "phone-token-000001"
 CHANNEL = "home-hub"
+REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 class _TargetServer:
@@ -360,9 +369,10 @@ class TunnelForwardingTests(RemoteAccessTestCase):
         self.assertEqual(allowed["status"], 200)
         self.assertEqual(len(target.calls), 1)
         self.assertEqual(access.snapshot()["allowed_paths"], ["/status"])
-        # A fresh workspace allows only the safe phone status snapshots.
+        # A fresh workspace allows only the safe phone snapshots and alerts.
         defaults = RemoteAccess(self.root / "defaults").snapshot()["allowed_paths"]
         self.assertIn("/phone/api/status", defaults)
+        self.assertIn("/phone/api/remote", defaults)
         self.assertFalse(any("pair" in path or "secure" in path for path in defaults))
 
     def test_idle_poll_is_charged_and_pauses_when_budget_is_spent(self) -> None:
@@ -976,6 +986,413 @@ class RemoteCliTests(RemoteAccessTestCase):
         )
         self.assertEqual(code, 1)
         self.assertIn("not found", text)
+
+
+def _child_env() -> Dict[str, str]:
+    env = dict(os.environ)
+    current = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = str(REPO_ROOT) + (os.pathsep + current if current else "")
+    env["PYTHONUNBUFFERED"] = "1"
+    return env
+
+
+def _stop_process(process: "subprocess.Popen[str]") -> None:
+    if process.poll() is not None:
+        return
+    try:
+        process.terminate()
+    except OSError:
+        return
+    try:
+        process.wait(timeout=5.0)
+    except subprocess.TimeoutExpired:
+        try:
+            process.kill()
+        except OSError:
+            pass
+        try:
+            process.wait(timeout=5.0)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def _phone_request(
+    port: int,
+    path: str,
+    method: str = "GET",
+    payload: Optional[Any] = None,
+) -> Tuple[int, Dict[str, str], bytes]:
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    headers = {"Accept": "application/json"}
+    if payload is not None:
+        headers["Content-Type"] = "application/json"
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{port}{path}", data=data, headers=headers, method=method
+    )
+    try:
+        with local_http_opener().open(request, timeout=10.0) as response:
+            return (
+                int(getattr(response, "status", 200) or 200),
+                dict(response.headers.items()),
+                response.read(),
+            )
+    except urllib.error.HTTPError as exc:
+        try:
+            raw = exc.read()
+        finally:
+            exc.close()
+        return int(exc.code or 0), dict(exc.headers.items()), raw
+
+
+def _start_phone_gateway(case: RemoteAccessTestCase) -> Any:
+    from offgrid.phone import PhoneGateway
+
+    gateway = PhoneGateway(
+        case.root, None, port=0, bind_host="127.0.0.1", address="127.0.0.1"
+    )
+    gateway.pair()  # starts the local phone hub server on 127.0.0.1
+    case._stoppers.append(lambda: gateway.stop(revoke=True))
+    return gateway
+
+
+class TunnelEndToEndTests(RemoteAccessTestCase):
+    def test_cli_serve_tunnel_worker_reaches_allowlisted_phone_remote_route(self) -> None:
+        gateway = _start_phone_gateway(self)
+        relay = self.start_relay(request_timeout=15.0)
+        RemoteAccess(self.root).configure(
+            relay_url=relay.url,
+            channel=CHANNEL,
+            hub_token=HUB_TOKEN,
+            client_token=PHONE_TOKEN,
+            local_base_url=f"http://127.0.0.1:{gateway.port}",
+            allowed_paths=["/phone/api/remote"],
+        )
+        process = subprocess.Popen(
+            [
+                sys.executable,
+                "-u",
+                "-m",
+                "offgrid",
+                "remote",
+                "serve-tunnel",
+                "--workspace",
+                str(self.root),
+                "--poll-wait",
+                "0.25",
+            ],
+            cwd=str(REPO_ROOT),
+            env=_child_env(),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        self._stoppers.append(lambda: _stop_process(process))
+        deadline = time.monotonic() + 30.0
+        while relay.poll_calls < 1 and time.monotonic() < deadline:
+            if process.poll() is not None:
+                break
+            time.sleep(0.05)
+        self.assertGreaterEqual(
+            relay.poll_calls, 1, "the CLI tunnel worker never polled the relay"
+        )
+        client = TunnelClient(relay.url, CHANNEL, PHONE_TOKEN, timeout=10.0)
+        # An unlisted path is refused before it reaches the local phone hub.
+        refused = client.request("GET", "/phone/api/home")
+        self.assertEqual(refused["status"], 403)
+        # The allowlisted remote-status path goes through the real phone hub.
+        status = client.request("GET", "/phone/api/remote")
+        self.assertEqual(status["status"], 200, status["body"])
+        snapshot = json.loads(status["body"].decode("utf-8"))
+        self.assertTrue(snapshot["relay_configured"])
+        self.assertEqual(snapshot["channel"], CHANNEL)
+        self.assertTrue(snapshot["video"]["explicit_only"])
+        self.assertFalse(snapshot["alerts"]["video_in_alert_queue"])
+        self.assertEqual(snapshot["allowed_paths"], ["/phone/api/remote"])
+        self.assertNotIn(HUB_TOKEN, status["body"].decode("utf-8"))
+        self.assertNotIn(PHONE_TOKEN, status["body"].decode("utf-8"))
+        # The phone client sends a tiny alert to the hub through the tunnel; the
+        # hub pushes it back to the relay's alert queue for the phone to pull.
+        sent = client.request(
+            "POST",
+            "/phone/api/remote/alert",
+            body=json.dumps(
+                {"title": "Gate open", "text": "Since noon", "level": "warning"}
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(sent["status"], 200, sent["body"])
+        result = json.loads(sent["body"].decode("utf-8"))
+        self.assertEqual(result["path"], "tunnel")
+        self.assertFalse(result["queued"])
+        alerts = client.pull_alerts()
+        self.assertEqual(len(alerts), 1)
+        self.assertEqual(alerts[0]["title"], "Gate open")
+        self.assertEqual(alerts[0]["level"], "warning")
+        self.assertEqual(alerts[0]["text"], "Since noon")
+        # The worker's polls and the alert were charged to the hard budget.
+        budget = RemoteAccess(self.root).snapshot()["budget"]
+        self.assertGreater(budget["day_used_bytes"], 0)
+        self.assertGreater(budget["charged_count"], 0)
+        _stop_process(process)
+        output = ""
+        for stream in (process.stdout, process.stderr):
+            if stream is not None:
+                output += stream.read()
+                stream.close()
+        self.assertIn("Serving the outbound tunnel", output)
+
+
+class PhoneRemoteRouteTests(RemoteAccessTestCase):
+    def test_phone_remote_route_shows_status_and_sends_tiny_alert(self) -> None:
+        gateway = _start_phone_gateway(self)
+        port = gateway.port
+        status, _headers, body = _phone_request(port, "/phone/api/remote")
+        self.assertEqual(status, 200, body)
+        snap = json.loads(body.decode("utf-8"))
+        self.assertFalse(snap["relay_configured"])
+        self.assertIn("/phone/api/remote", snap["allowed_paths"])
+        self.assertTrue(snap["video"]["explicit_only"])
+        self.assertNotIn(b"hub_token", body)
+        self.assertNotIn(b"client_token", body)
+        # The home snapshot still needs a paired phone cookie.
+        status, _headers, _body = _phone_request(port, "/phone/api/home")
+        self.assertEqual(status, 401)
+        status, _headers, body = _phone_request(
+            port,
+            "/phone/api/remote/alert",
+            "POST",
+            {"title": "Water low", "text": "Tank under 20 percent", "level": "warning"},
+        )
+        self.assertEqual(status, 200, body)
+        result = json.loads(body.decode("utf-8"))
+        self.assertEqual(result["path"], "queued")
+        self.assertTrue(result["queued"])
+        self.assertGreater(result["bytes"], 0)
+        self.assertLessEqual(result["bytes"], MAX_ALERT_BYTES)
+        status, _headers, body = _phone_request(port, "/phone/api/remote")
+        snap = json.loads(body.decode("utf-8"))
+        self.assertEqual(snap["alerts"]["pending_local"], 1)
+        status, _headers, body = _phone_request(
+            port, "/phone/api/remote/alert", "POST", {"title": "Bad", "level": "emergency"}
+        )
+        self.assertEqual(status, 400, body)
+        status, _headers, body = _phone_request(
+            port, "/phone/api/remote/alert", "POST", {"title": "   ", "text": ""}
+        )
+        self.assertEqual(status, 400, body)
+        # The Phone page exposes the remote status section and alert form.
+        status, _headers, page = _phone_request(port, "/phone/")
+        self.assertEqual(status, 200)
+        self.assertIn(b"remote-section", page)
+        self.assertIn(b"remote-alert-form", page)
+        status, _headers, script = _phone_request(port, "/phone/phone.js")
+        self.assertEqual(status, 200)
+        self.assertIn(b"/phone/api/remote/alert", script)
+
+
+class BudgetLockTests(RemoteAccessTestCase):
+    def test_budget_lock_file_is_shared_by_separate_processes(self) -> None:
+        budget = DataBudget(self.root)
+        budget.configure(daily_bytes=4, monthly_bytes=4)
+        script = (
+            "import sys\n"
+            "from pathlib import Path\n"
+            "from offgrid.remote_access import BudgetExceeded, DataBudget\n"
+            "budget = DataBudget(Path(sys.argv[1]))\n"
+            "charged = blocked = 0\n"
+            "for _ in range(5):\n"
+            "    try:\n"
+            "        budget.charge(1, kind='cross-process')\n"
+            "        charged += 1\n"
+            "    except BudgetExceeded:\n"
+            "        blocked += 1\n"
+            "print(charged, blocked)\n"
+        )
+        env = _child_env()
+        children = [
+            subprocess.Popen(
+                [sys.executable, "-c", script, str(self.root)],
+                cwd=str(REPO_ROOT),
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            for _ in range(2)
+        ]
+        outputs: List[str] = []
+        try:
+            for child in children:
+                out, err = child.communicate(timeout=75)
+                self.assertEqual(child.returncode, 0, err)
+                outputs.append(out.strip())
+        finally:
+            for child in children:
+                _stop_process(child)
+        charged = blocked = 0
+        for line in outputs:
+            parts = line.split()
+            self.assertEqual(len(parts), 2, line)
+            charged += int(parts[0])
+            blocked += int(parts[1])
+        self.assertEqual(charged, 4, outputs)
+        self.assertEqual(blocked, 6, outputs)
+        snap = budget.snapshot()
+        self.assertEqual(snap["day_used_bytes"], 4)
+        self.assertEqual(snap["blocked_count"], 6)
+        self.assertEqual(snap["total_used_bytes"], 4)
+        self.assertTrue((self.root / ".offgrid/remote-access/budget.lock").is_file())
+
+
+class RelayHardeningTests(RemoteAccessTestCase):
+    def test_short_or_odd_tokens_and_hosts_are_refused(self) -> None:
+        with self.assertRaises(RemoteAccessError):
+            TunnelRelay("short-token", PHONE_TOKEN)
+        with self.assertRaises(RemoteAccessError):
+            TunnelRelay(HUB_TOKEN, "short-token")
+        relay = self.start_relay()
+        with self.assertRaises(RemoteAccessError):
+            TunnelClient(relay.url, CHANNEL, "short-token")
+        for bad in (
+            "https://bad host.example",
+            "https://relay_example.com",
+            "https://-bad.example.com",
+            "https://relay.example.com/path",
+            "https://user:pass@relay.example.com",
+        ):
+            with self.assertRaises(RemoteAccessError):
+                validate_relay_url(bad)
+        self.assertEqual(validate_relay_url("https://relay.example.com"), "https://relay.example.com")
+        self.assertEqual(validate_relay_url("http://[::1]:8776"), "http://[::1]:8776")
+
+    def test_odd_auth_header_is_refused_cleanly_and_large_unauth_bodies_are_dropped(self) -> None:
+        relay = self.start_relay()
+        status, _ = _raw_call(
+            "POST", f"{relay.url}/v1/tunnel/{CHANNEL}/alert", {"kind": "alert"}, token="\u00e9" * 20
+        )
+        self.assertEqual(status, 401)
+        with socket.create_connection(("127.0.0.1", relay.port), timeout=5.0) as sock:
+            sock.sendall(
+                (
+                    f"POST /v1/tunnel/{CHANNEL}/alert HTTP/1.1\r\n"
+                    "Host: 127.0.0.1\r\n"
+                    f"Content-Length: {MAX_AUTH_DISCARD_BYTES + 1}\r\n"
+                    "\r\n"
+                ).encode("ascii")
+            )
+            response = b""
+            while True:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+                response += chunk
+        self.assertIn(b"401", response.split(b"\r\n", 1)[0])
+        # A late reply for a timed-out request is accepted quietly, not an error.
+        status, body = _raw_call(
+            "POST",
+            f"{relay.url}/v1/tunnel/{CHANNEL}/reply",
+            {"id": "missing-request", "status": 200, "headers": {}, "body_b64": ""},
+            token=HUB_TOKEN,
+        )
+        self.assertEqual(status, 200, body)
+        self.assertTrue(body["ok"])
+        self.assertTrue(body["late"])
+        self.assertFalse(body["accepted"])
+        # The relay keeps serving after the refusal.
+        status, _ = _raw_call(
+            "POST", f"{relay.url}/v1/tunnel/{CHANNEL}/poll", {"wait": 0}, token=HUB_TOKEN
+        )
+        self.assertEqual(status, 200)
+
+    def test_timed_out_requests_leave_the_queue_and_the_pending_cap_holds(self) -> None:
+        relay = self.start_relay(request_timeout=0.05)
+        request = {"method": "GET", "path": "/status", "body_b64": "", "headers": {}}
+        for _ in range(3):
+            self.assertIsNone(relay.submit_request(CHANNEL, request, timeout=0.02))
+        self.assertEqual(relay.peek(CHANNEL)["pending_requests"], 0)
+        self.assertIsNone(relay.poll(CHANNEL, 0.0))
+        results: List[Any] = []
+        threads: List[threading.Thread] = []
+
+        def submit() -> None:
+            results.append(relay.submit_request(CHANNEL, request, timeout=5.0))
+
+        for _ in range(MAX_PENDING_REQUESTS):
+            thread = threading.Thread(target=submit, daemon=True)
+            thread.start()
+            threads.append(thread)
+        deadline = time.monotonic() + 5.0
+        while (
+            relay.peek(CHANNEL)["pending_requests"] < MAX_PENDING_REQUESTS
+            and time.monotonic() < deadline
+        ):
+            time.sleep(0.01)
+        self.assertEqual(relay.peek(CHANNEL)["pending_requests"], MAX_PENDING_REQUESTS)
+        started = time.monotonic()
+        self.assertIsNone(relay.submit_request(CHANNEL, request, timeout=5.0))
+        self.assertLess(time.monotonic() - started, 1.0)
+        relay.stop()
+        self._stoppers.remove(relay.stop)
+        for thread in threads:
+            thread.join(timeout=3.0)
+        self.assertEqual(len(results), MAX_PENDING_REQUESTS)
+
+    def test_relay_and_client_keep_alerts_tiny_and_clean(self) -> None:
+        relay = self.start_relay()
+        status, body = _raw_call(
+            "POST",
+            f"{relay.url}/v1/tunnel/{CHANNEL}/alert",
+            {
+                "kind": "alert",
+                "level": "<script>",
+                "title": "  Gate  open ",
+                "text": "Since noon",
+                "extra": "x" * 40,
+            },
+            token=HUB_TOKEN,
+        )
+        self.assertEqual(status, 200, body)
+        stored = relay.peek(CHANNEL)["alerts"]
+        self.assertEqual(len(stored), 1)
+        self.assertEqual(stored[0]["level"], "notice")
+        self.assertEqual(stored[0]["title"], "Gate open")
+        self.assertEqual(set(stored[0]), {"kind", "level", "title", "text", "at"})
+        status, _ = _raw_call(
+            "POST",
+            f"{relay.url}/v1/tunnel/{CHANNEL}/alert",
+            {"kind": "alert", "title": " ", "text": ""},
+            token=HUB_TOKEN,
+        )
+        self.assertEqual(status, 400)
+        client = TunnelClient(relay.url, CHANNEL, PHONE_TOKEN)
+        hostile = {
+            "alerts": [
+                {"kind": "video", "level": "critical", "title": "Secret", "text": "clip"},
+                {
+                    "kind": "alert",
+                    "level": "emergency",
+                    "title": " A " * 100,
+                    "text": " B " * 300,
+                    "at": "now",
+                    "evil": 1,
+                },
+                "junk",
+            ]
+        }
+        with mock.patch("offgrid.remote_access._http_json", return_value=hostile):
+            rows = client.pull_alerts()
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual(row["level"], "notice")
+        self.assertLessEqual(len(row["title"]), 60)
+        self.assertLessEqual(len(row["text"]), 160)
+        self.assertEqual(set(row), {"kind", "level", "title", "text", "at"})
+        with mock.patch(
+            "offgrid.remote_access._http_json",
+            return_value={"status": 999, "headers": {}, "body_b64": ""},
+        ):
+            with self.assertRaises(TunnelError):
+                client.request("GET", "/status")
 
 
 if __name__ == "__main__":

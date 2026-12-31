@@ -1020,5 +1020,53 @@ class WiredServerErrorMappingTests(unittest.TestCase):
                         wait_guard_idle(self, server)
 
 
+class WiredRemoteAccessRoutesTests(unittest.TestCase):
+    def test_hub_http_routes_show_remote_status_and_send_tiny_alert(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = Config(
+                endpoint="http://127.0.0.1:9/v1",
+                model="local-model",
+                workspace=str(root),
+                color=False,
+                verbose=0,
+                command_policy="deny",
+                scale=False,
+            )
+            runner = StudioRunner(
+                config, Workspace(str(root)), throttle=quiet_throttle()
+            )
+            with running_server(runner) as server:
+                status, _, body = request(server.port, "/v1/offgrid/phone/remote")
+                self.assertEqual(status, 200, body)
+                snap = json.loads(body)
+                self.assertFalse(snap["relay_configured"])
+                self.assertIn("/phone/api/remote", snap["allowed_paths"])
+                self.assertTrue(snap["video"]["explicit_only"])
+                self.assertFalse(snap["alerts"]["video_in_alert_queue"])
+                self.assertNotIn(b"hub_token", body)
+                self.assertNotIn(b"client_token", body)
+                status, _, body = request(
+                    server.port,
+                    "/v1/offgrid/phone/remote/alert",
+                    "POST",
+                    {"title": "Gate open", "text": "Since noon", "level": "warning"},
+                )
+                self.assertEqual(status, 200, body)
+                result = json.loads(body)
+                self.assertEqual(result["path"], "queued")
+                self.assertTrue(result["queued"])
+                self.assertGreater(result["bytes"], 0)
+                status, _, body = request(server.port, "/v1/offgrid/phone/remote")
+                self.assertEqual(json.loads(body)["alerts"]["pending_local"], 1)
+                status, _, body = request(
+                    server.port,
+                    "/v1/offgrid/phone/remote/alert",
+                    "POST",
+                    {"title": "Bad level", "level": "emergency"},
+                )
+                self.assertEqual(status, 400, body)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -27,9 +27,11 @@ from __future__ import annotations
 
 import base64
 import binascii
+import contextlib
 import hmac
 import ipaddress
 import json
+import os
 import re
 import secrets
 import threading
@@ -40,13 +42,14 @@ import urllib.request
 from collections import deque
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
-from typing import Any, Callable, Deque, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Deque, Dict, Iterator, List, Mapping, Optional, Tuple
 
 
 from .field_convoy import Convoy, ConvoyError
 from .http_servers import OffGridHTTPServer
 from .private_state import (
     read_private_json,
+    safe_state_path,
     utc_stamp,
     write_private_json,
 )
@@ -55,8 +58,10 @@ from .providers import local_http_opener
 STATE_DIRECTORY = ".offgrid/remote-access"
 STATE_FILENAME = "state.json"
 BUDGET_FILENAME = "budget.json"
+BUDGET_LOCK_FILENAME = "budget.lock"
 OUTBOX_FILENAME = "outbox.json"
 SCHEMA_VERSION = 1
+BUDGET_LOCK_TIMEOUT = 15.0
 
 PLANS = ("unlimited", "metered")
 # Metered keeps room for the hub's long-poll control connection (one request
@@ -88,6 +93,8 @@ MAX_CHANNELS = 16
 MAX_OUTBOX = 50
 MAX_PATH_CHARS = 1000
 MAX_ALLOWED_PATHS = 20
+MAX_PENDING_REQUESTS = 8
+MAX_AUTH_DISCARD_BYTES = 65_536
 RELAY_TIMEOUT = 3.0
 REQUEST_TIMEOUT = 5.0
 DEFAULT_POLL_WAIT = 20.0
@@ -96,7 +103,7 @@ DEFAULT_POLL_WAIT = 20.0
 POLL_COST_BYTES = 256
 POST_OVERHEAD_BYTES = 160
 REQUEST_OVERHEAD_BYTES = 96
-DEFAULT_ALLOWED_PATHS = ("/phone/api/status", "/phone/api/home")
+DEFAULT_ALLOWED_PATHS = ("/phone/api/status", "/phone/api/home", "/phone/api/remote")
 # Loopback-only pairing and sign-in routes are never forwarded through the
 # tunnel, even if an owner adds a broad prefix by mistake.
 FORBIDDEN_TUNNEL_PREFIXES = (
@@ -112,7 +119,9 @@ ALERT_LEVELS = ("notice", "warning", "critical")
 ALLOWED_METHODS = ("GET", "POST")
 FORWARD_HEADERS = ("accept", "content-type")
 CHANNEL_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]{2,31}$")
-TOKEN_PATTERN = re.compile(r"^[A-Za-z0-9_-]{8,128}$")
+MIN_TOKEN_CHARS = 16
+TOKEN_PATTERN = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
+HOST_LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 LOOPBACK_HOSTS = ("localhost", "127.0.0.1", "::1")
 
 ALERT_WIRE_NOTE = (
@@ -194,6 +203,21 @@ def _is_private_host(host: str) -> bool:
     return bool(address.is_private or address.is_link_local)
 
 
+def _valid_host(host: str) -> bool:
+    """Accept an IP address or a plain DNS name; refuse odd host spellings."""
+
+    text = host.strip().strip("[]").lower()
+    if not text or len(text) > 253:
+        return False
+    try:
+        ipaddress.ip_address(text)
+        return True
+    except ValueError:
+        pass
+    labels = text.rstrip(".").split(".")
+    return bool(labels) and all(HOST_LABEL.fullmatch(label) for label in labels)
+
+
 def _split_url(value: Any, label: str) -> urllib.parse.SplitResult:
     text = str(value or "").strip()
     try:
@@ -213,6 +237,8 @@ def _split_url(value: Any, label: str) -> urllib.parse.SplitResult:
             f"The {label} must be an http:// or https:// address with no sign-in, "
             "query or fragment."
         )
+    if not _valid_host(parts.hostname):
+        raise RemoteAccessError(f"The {label} has an invalid host name.")
     return parts
 
 
@@ -263,13 +289,17 @@ def _clean_token(value: Any, label: str, *, required: bool = True) -> str:
         return ""
     if not TOKEN_PATTERN.fullmatch(token):
         raise RemoteAccessError(
-            f"The {label} must be 8 to 128 letters, digits, dashes or underscores."
+            f"The {label} must be {MIN_TOKEN_CHARS} to 128 letters, digits, dashes or"
+            " underscores."
         )
     return token
 
 
 def _authorised(header: Any, expected: str) -> bool:
-    return hmac.compare_digest(str(header or "").strip(), f"Bearer {expected}")
+    # Compare bytes so an odd non-ASCII header gets a clean refusal, not an error.
+    supplied = str(header or "").strip().encode("utf-8", "replace")
+    wanted = f"Bearer {expected}".encode("utf-8")
+    return hmac.compare_digest(supplied, wanted)
 
 
 def _decode_b64(value: Any, limit: int, label: str) -> bytes:
@@ -374,6 +404,29 @@ def _clean_headers(value: Any) -> Dict[str, str]:
     return headers
 
 
+def _clean_alert_row(value: Any) -> Optional[Dict[str, Any]]:
+    """Return a tiny text alert with only known fields, or None if it is not one."""
+
+    if not isinstance(value, Mapping):
+        return None
+    if str(value.get("kind") or "").strip().lower() != "alert":
+        return None
+    level = str(value.get("level") or "notice").strip().lower()
+    if level not in ALERT_LEVELS:
+        level = "notice"
+    title = _clean(value.get("title"), MAX_ALERT_TITLE)
+    text = _clean(value.get("text"), MAX_ALERT_TEXT)
+    if not title and not text:
+        return None
+    return {
+        "kind": "alert",
+        "level": level,
+        "title": title,
+        "text": text,
+        "at": _clean(value.get("at"), 40),
+    }
+
+
 def _http_json(
     url: str,
     *,
@@ -440,24 +493,105 @@ def _shared_budget_lock(path: Path) -> threading.RLock:
         return lock
 
 
+def _prepare_lock_file(root: Path, path: Path) -> int:
+    """Open (and create) the shared lock file, refusing links and odd paths."""
+
+    if not safe_state_path(root, path):
+        raise RemoteAccessError("The data-budget lock path is not safe.")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    except OSError as exc:
+        raise RemoteAccessError(
+            f"Could not prepare the data-budget lock folder: {exc}"
+        ) from None
+    try:
+        fd = os.open(str(path), os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError as exc:
+        raise RemoteAccessError(f"Could not open the data-budget lock: {exc}") from None
+    try:
+        if os.fstat(fd).st_size == 0:
+            os.write(fd, b"\0")
+    except OSError:
+        pass
+    return fd
+
+
+def _acquire_file_lock(fd: int, timeout: float) -> None:
+    """Take an exclusive operating-system lock, waiting up to *timeout*."""
+
+    deadline = time.monotonic() + max(0.1, float(timeout))
+    while True:
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except OSError:
+            if time.monotonic() >= deadline:
+                raise RemoteAccessError(
+                    "The data-budget lock is busy. Another OffGrid process is using "
+                    "this tunnel budget."
+                ) from None
+            time.sleep(0.01)
+
+
+def _release_file_lock(fd: int) -> None:
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    except OSError:
+        pass
+
+
 class DataBudget:
     """Persisted daily and monthly byte limits for hub tunnel data.
 
     Each tunnel step is charged a conservative byte estimate before it is sent:
     the payload plus a header allowance, and 256 bytes for every outbound poll.
-    Parallel calls in one process share a lock, so they cannot overshoot a
-    limit.  A failed tunnel attempt still counts, because the bytes may have
-    left the device.  Local-network and Meshtastic paths do not use this
-    budget.  Only one hub process should own a workspace's tunnel; separate
-    processes do not share an operating-system file lock.
+    Parallel calls in one process share a lock, and separate processes that use
+    the same workspace share a lock file (``.offgrid/remote-access/budget.lock``)
+    around each read, charge and save, so they cannot overshoot a limit
+    together.  File locks need a local filesystem; not every network share
+    honours them.  A failed tunnel attempt still counts, because the bytes may
+    have left the device.  Local-network and Meshtastic paths do not use this
+    budget.
     """
 
     def __init__(self, root: Path, *, clock: Optional[Callable[[], float]] = None) -> None:
         self.root = Path(root).expanduser()
         self.path = self.root / STATE_DIRECTORY / BUDGET_FILENAME
+        self.lock_path = self.path.with_name(BUDGET_LOCK_FILENAME)
         self.clock = clock
         self._lock = _shared_budget_lock(self.path)
+        self.lock_timeout = BUDGET_LOCK_TIMEOUT
 
+    @contextlib.contextmanager
+    def _locked(self) -> Iterator[None]:
+        """Hold the in-process lock and the shared file lock for one change."""
+
+        with self._lock:
+            fd = _prepare_lock_file(self.root, self.lock_path)
+            try:
+                _acquire_file_lock(fd, self.lock_timeout)
+                try:
+                    yield
+                finally:
+                    _release_file_lock(fd)
+            finally:
+                os.close(fd)
     def _defaults(self) -> Dict[str, Any]:
         preset = PLAN_LIMITS["unlimited"]
         return {
@@ -563,7 +697,7 @@ class DataBudget:
     ) -> Dict[str, Any]:
         """Set the plan and hard limits.  Limits cannot exceed the hard ceilings."""
 
-        with self._lock:
+        with self._locked():
             now = _now(self.clock)
             data = self._load(now)
             chosen_plan = data["plan"]
@@ -622,7 +756,7 @@ class DataBudget:
         }
 
     def snapshot(self) -> Dict[str, Any]:
-        with self._lock:
+        with self._locked():
             return self._snapshot(self._load(_now(self.clock)))
 
     def remaining(self) -> Tuple[int, int]:
@@ -640,7 +774,7 @@ class DataBudget:
 
         if isinstance(size, bool) or not isinstance(size, int) or size < 0:
             raise RemoteAccessError("The data size must be a whole number of bytes.")
-        with self._lock:
+        with self._locked():
             now = _now(self.clock)
             data = self._load(now)
             daily_limit = int(data["daily_bytes"])
@@ -789,12 +923,22 @@ class TunnelRelay:
             inbox = self._incoming.get(channel)
             if waiting is None or inbox is None or self._closed:
                 return None
+            if len(inbox) >= MAX_PENDING_REQUESTS:
+                return None
             waiting[request_id] = {"event": event, "reply": None}
             inbox.append(row)
             self._cond.notify_all()
         if not event.wait(wait):
-            with self._lock:
-                waiting.pop(request_id, None)
+            with self._cond:
+                waiting = self._waiting.get(channel)
+                if waiting is not None:
+                    waiting.pop(request_id, None)
+                inbox = self._incoming.get(channel)
+                if inbox is not None:
+                    for index, item in enumerate(inbox):
+                        if isinstance(item, dict) and item.get("id") == request_id:
+                            del inbox[index]
+                            break
             return None
         with self._lock:
             entry = waiting.pop(request_id, None)
@@ -815,11 +959,14 @@ class TunnelRelay:
 
     # -- tiny alerts ------------------------------------------------------
     def push_alert(self, channel: str, alert: Mapping[str, Any]) -> int:
+        row = _clean_alert_row(alert)
+        if row is None:
+            return 0
         with self._lock:
             rows = self._alerts.get(channel)
             if rows is None:
                 return 0
-            rows.append(dict(alert))
+            rows.append(row)
             del rows[:-MAX_ALERTS_PER_CHANNEL]
             return len(rows)
 
@@ -985,7 +1132,7 @@ class _RelayHandler(BaseHTTPRequestHandler):
             return
         if length <= 0:
             return
-        if length > 2_000_000:
+        if length > MAX_AUTH_DISCARD_BYTES:
             self.close_connection = True
             return
         try:
@@ -1089,9 +1236,11 @@ class _RelayHandler(BaseHTTPRequestHandler):
                 },
             )
             if not ok:
-                self._error(404, "the request timed out or is unknown")
+                # A late reply for a request that timed out is not a tunnel fault;
+                # tell the hub so it keeps the tunnel up instead of backing off.
+                self._send(200, {"ok": True, "late": True, "accepted": False})
                 return
-            self._send(200, {"ok": True})
+            self._send(200, {"ok": True, "accepted": True})
             return
         if action == "alert":
             body, status, error = self._read_json(relay.alert_cap)
@@ -1107,6 +1256,9 @@ class _RelayHandler(BaseHTTPRequestHandler):
                 self._error(413, "the alert frame is too large")
                 return
             count = relay.push_alert(channel, body)
+            if not count:
+                self._error(400, "only tiny text alerts with a title or text are accepted here")
+                return
             self._send(200, {"ok": True, "accepted": True, "count": count})
             return
         if action == "request":
@@ -1233,6 +1385,8 @@ class TunnelClient:
             raw_reply = _decode_b64(data.get("body_b64", ""), MAX_RESPONSE_BYTES, "reply")
         except (RemoteAccessError, TypeError, ValueError) as exc:
             raise TunnelError(str(exc) or "The tunnel relay sent an unreadable reply.") from None
+        if not 100 <= status <= 599:
+            raise TunnelError("The tunnel relay sent an unreadable reply.")
         return {
             "status": status,
             "headers": _clean_headers(data.get("headers")),
@@ -1246,7 +1400,13 @@ class TunnelClient:
         rows = data.get("alerts") if isinstance(data, dict) else None
         if not isinstance(rows, list):
             raise TunnelError("The tunnel relay sent an unreadable alert list.")
-        return [dict(row) for row in rows if isinstance(row, dict)]
+        cleaned: List[Dict[str, Any]] = []
+        for row in rows:
+            # A relay is not trusted to send only clean, tiny text alerts.
+            alert = _clean_alert_row(row)
+            if alert is not None:
+                cleaned.append(alert)
+        return cleaned
 
     def pull_video(self) -> Optional[Dict[str, Any]]:
         data = _http_json(

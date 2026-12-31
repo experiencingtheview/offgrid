@@ -382,6 +382,47 @@ h3 {
   flex: 0 0 auto;
 }
 
+.remote-card {
+  display: grid;
+  gap: 8px;
+}
+
+.remote-card p {
+  margin: 0;
+}
+
+.remote-alert {
+  display: grid;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.remote-alert label {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.remote-alert input,
+.remote-alert select {
+  width: 100%;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card-2);
+  color: var(--text);
+  font: inherit;
+}
+
+.remote-alert input:focus-visible,
+.remote-alert select:focus-visible {
+  outline: 2px solid var(--orange);
+  outline-offset: 2px;
+}
+
 [hidden] {
   display: none !important;
 }
