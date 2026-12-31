@@ -21,10 +21,11 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from . import phrasebook
 from .learning_game import (
+    LEVEL_XP,
     LearningError,
     LearningStore,
     _level_for_xp,
