@@ -333,9 +333,12 @@ class AgentMailboxTests(unittest.TestCase):
                 AgentMailbox(node, meshtastic_path=bad)
 
         link = self.root / "link-spool.jsonl"
-        try:
-            link.symlink_to(shared)
-        except (OSError, NotImplementedError):
+        if hasattr(link, "symlink_to"):
+            try:
+                link.symlink_to(shared)
+            except (OSError, NotImplementedError):
+                link = None
+        else:
             link = None
         if link is not None:
             with self.assertRaises(MailboxError):
