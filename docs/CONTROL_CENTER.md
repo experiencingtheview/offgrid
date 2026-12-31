@@ -1187,8 +1187,12 @@ stores no keys, tokens, or personal notes in this repository.
 - Offline translation marks a non-English language verified only when a saved
   proof for the current device passes model size, speed and accuracy
   spot-checks. No model proof ran on phone hardware in this round, so Spanish
-  model translation and the optional Spanish voice are not verified on a
-  phone. Mesh text mode is a 200-byte message limit only and has no radio
-  transport. Spanish localization covers the Phone Field page and phrasebook;
-  Command Center panels, Studio panel labels, chat, settings, Learning Center
-  and Library content remain English. See [TRANSLATION.md](TRANSLATION.md).
+  model translation, Spanish voice output and voice-to-voice translation are
+  **roadmap** items and not verified on a phone. Mesh text mode is a 200-byte
+  message limit only and has no radio transport. Spanish localization covers
+  the Phone Field page, phrasebook, Studio core shell, Translate and Voice
+  panels, sign-in/loading, Phone Home, AR Field and Command Center core
+  navigation and main panel labels, each with an offline **English / Español**
+  selector. Command Center long help text, deep tool panels, live server
+  messages, chat replies, Learning Center and Library content remain English
+  and are listed as gaps. See [TRANSLATION.md](TRANSLATION.md).

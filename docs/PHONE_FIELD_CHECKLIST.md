@@ -86,6 +86,10 @@ can check the files and routes, but they cannot replace a check on real phones.
    phone tries the Spanish voice (`es-ES`). If no voice is available, confirm
    the page says so and the full text stays visible.
 6. Switch back to **English** and confirm the English text returns.
+   Also check the **English / Español** selectors on Phone Home, AR Field,
+   Studio (sign-in, Translate and Voice panels) and Command Center core
+   navigation. Confirm long help text that stays English is expected and
+   listed as a gap in TRANSLATION.md.
 7. Optional local voice: after
    `sh scripts/termux_voice_setup.sh --install --tts-model-es`, test
    **Speak translation** in Studio. Record whether real Spanish audio plays

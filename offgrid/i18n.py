@@ -7,12 +7,16 @@ Text is plain data: no model, no network, no account and no telemetry.
 Scope for this round:
 - the complete Phone Field page user interface (all labels and messages),
 - all four Field emergency cards and all five Field checklists,
-- the emergency phrasebook categories and labels.
+- the emergency phrasebook categories and labels,
+- sign-in, loading, Phone Home and AR Field static text (browser catalog),
+- Studio core shell, translation panel and voice panel text (browser catalog),
+- Command Center core navigation and main panel labels (browser catalog).
 
-Other surfaces (Studio translation panel labels, chat, settings, Command
-Center panels, Learning Center and Library content) still use English text.
-They are listed as remaining localization gaps in docs/TRANSLATION.md;
-OffGrid does not claim full Spanish coverage of them yet.
+Remaining gaps: long Command Center help text and deep field-tool panels,
+model replies, live server messages, Learning Center lessons, Library documents,
+CLI setup text and logs may stay in English.  They are listed in
+`coverage_report()` and docs/TRANSLATION.md; OffGrid reports partial coverage,
+not full software localization yet.
 """
 
 from __future__ import annotations
@@ -486,12 +490,17 @@ def coverage_report() -> Dict[str, Any]:
             "Phone Field emergency cards: all 4 cards in Spanish",
             "Phone Field checklists: all 5 checklists in Spanish",
             "Emergency phrasebook: English and Spanish for every phrase",
+            "Sign-in and loading pages: static text and error messages",
+            "Studio core shell, translation panel and voice panel static text",
+            "Phone Home and AR Field static text and common status messages",
+            "Command Center core navigation, main panel labels and first-run setup labels",
         ],
         "not_covered": [
-            "Studio translation panel labels (including buttons and messages) stay in English",
-            "Command Center panels other than the Phone Field page stay in English",
+            "AR Field diagnostics dialogs and some dynamic component readouts can stay in English",
+            "Command Center long help text, deep field-tool panels, dynamic goal tiles and live server messages can stay in English",
+            "Studio chat replies, model notes and some live server messages can stay in English",
             "Learning Center lessons and Library documents are not translated",
-            "Studio chat and settings text stay in English",
+            "CLI output, setup page, logs and diagnostic JSON stay in English",
         ],
         "claim": "partial",
     }

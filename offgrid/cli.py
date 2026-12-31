@@ -1173,6 +1173,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--device-label", default="", help="proof: short device name, for example pixel-8"
     )
     translate_cmd.add_argument("--limit", type=int, default=8, help="phrasebook search limit")
+    translate_cmd.add_argument(
+        "--verify",
+        action="store_true",
+        help="phrasebook: check all human-written pairs and lookups",
+    )
     translate_cmd.add_argument("--root", default="", metavar="DIR", help="workspace folder for proof cards")
     translate_cmd.add_argument("--json", action="store_true", help="machine-readable output")
 
@@ -9237,8 +9242,20 @@ def cmd_translate(args: argparse.Namespace) -> int:
             print(f"Device: {payload['current_platform']}")
             print("Policy: " + payload["policy"])
             print("Draft note: " + payload["draft_note"])
+            for item in payload.get("roadmap", []):
+                print(f"Roadmap (not verified on phone): {item['label']}")
             return 0
         if action == "phrasebook":
+            if bool(getattr(args, "verify", False)):
+                report = phrasebook.accuracy_report()
+                if as_json:
+                    print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True))
+                else:
+                    print(f"Phrasebook checks: {report['passed_checks']}/{report['total_checks']} passed for {report['phrases']} phrases")
+                    print(report["scope"])
+                    for failure in report["failures"]:
+                        print(f"- {failure['id']}: {failure['problem']}")
+                return 0 if report["ok"] else 1
             words = " ".join(str(word) for word in getattr(args, "words", []) or []).strip()
             use_es = lang.startswith("es")
             if words:
@@ -9334,6 +9351,7 @@ def cmd_translate(args: argparse.Namespace) -> int:
                 print(f"Spot-checks: {accuracy.get('passed')}/{accuracy.get('total')}")
                 elapsed = card.get("elapsed_seconds") or {}
                 print(f"Average time: {elapsed.get('average')} s (limit: {card['limits']['max_avg_seconds']} s)")
+                print(f"Latency: p50 {elapsed.get('p50')} s, p95 {elapsed.get('p95')} s, max {elapsed.get('max')} s, first {elapsed.get('first')} s")
                 print(f"Model size: {card.get('model_size_gb')} GB (limit: {card['limits']['max_model_gb']} GB)")
                 print(f"Model file: {card.get('model_file') or 'missing'}; SHA-256: {card.get('model_sha256') or 'missing'}")
                 print(f"Device: {card.get('platform')} (bound to this workspace device id); proof saved: {card.get('saved')}")

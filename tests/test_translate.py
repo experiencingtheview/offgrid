@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import base64
+import http.server
 import io
 import json
 import os
 import re
+import shutil
+import socket
+import subprocess
 import tarfile
 import tempfile
 import threading
@@ -17,7 +21,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from offgrid import cli, i18n, local_tts, phrasebook, translate
+from offgrid import cli, i18n, local_tts, phrasebook, studio, translate
 from offgrid.config import Config
 from offgrid.models import Completion
 from offgrid.phone import PhoneGateway
@@ -90,6 +94,68 @@ class PhrasebookTests(unittest.TestCase):
         self.assertNotIn("https://", source)
         for forbidden in ("urllib", "requests", "socket", "telemetry.send"):
             self.assertNotIn(forbidden, source)
+
+    def test_accuracy_report_checks_every_phrase_and_reviewed_pairs(self):
+        report = phrasebook.accuracy_report()
+        self.assertTrue(report["ok"], report["failures"])
+        self.assertEqual(report["phrases"], len(phrasebook.PHRASES))
+        self.assertEqual(report["phrases"], 33)
+        self.assertEqual(report["total_checks"], report["phrases"] * 7)
+        self.assertEqual(report["passed_checks"], report["total_checks"])
+        self.assertEqual(report["failures"], [])
+        self.assertEqual(
+            set(report["checks"]),
+            {
+                "unique_ids",
+                "known_category",
+                "english_present",
+                "spanish_present",
+                "pronunciation_present",
+                "languages_differ",
+                "search_roundtrip",
+            },
+        )
+        # Independent exact assertions for the reviewed emergency phrases.
+        pairs = {item["id"]: (item["en"], item["es"]) for item in phrasebook.payload("es")["phrases"]}
+        self.assertEqual(pairs["help"], ("Help!", "¡Ayuda!"))
+        self.assertEqual(pairs["hospital"], ("Where is the hospital?", "¿Dónde está el hospital?"))
+        self.assertEqual(pairs["call-ambulance"], ("Call an ambulance.", "Llame a una ambulancia."))
+        self.assertEqual(pairs["fire"], ("There is a fire.", "Hay un incendio."))
+        self.assertEqual(pairs["do-not-enter"], ("Do not enter.", "No entre."))
+        self.assertEqual(pairs["water"], ("Where can I get drinking water?", "¿Dónde puedo conseguir agua potable?"))
+        self.assertIn("not a model check", report["scope"].lower())
+        self.assertIn("not an independent language review", report["scope"].lower())
+
+    def test_accuracy_report_catches_broken_or_echoed_phrases(self):
+        rows = [dict(item) for item in phrasebook.PHRASES]
+        rows[0]["es"] = ""
+        rows.append(dict(rows[1]))
+        rows.append({"id": "bad-category", "category": "unknown", "en": "Echo", "es": "Echo", "say": "1"})
+        report = phrasebook.accuracy_report(rows)
+        self.assertFalse(report["ok"])
+        self.assertGreater(report["total_checks"] - report["passed_checks"], 0)
+        problems = " | ".join(item["problem"] for item in report["failures"])
+        self.assertIn("Spanish text is empty", problems)
+        self.assertIn("duplicate id", problems)
+        self.assertIn("unknown category", problems)
+        self.assertIn("English and Spanish text are the same", problems)
+        self.assertIn("pronunciation guide is missing", problems)
+        self.assertEqual(phrasebook.accuracy_report([])["ok"], False)
+        # A valid-looking pair that is absent from the real lookup tables must
+        # fail the round-trip check (the check calls real lookup functions).
+        absent = [
+            {
+                "id": "not-in-book",
+                "category": "emergency",
+                "en": "Help me now.",
+                "es": "Ayúdeme ahora.",
+                "say": "ah-YOO-deh-meh ah-OH-rah",
+            }
+        ]
+        report = phrasebook.accuracy_report(absent)
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["checks"]["search_roundtrip"], 0)
+        self.assertIn("does not round-trip", report["failures"][0]["problem"])
 
 
 class LocalizationTests(unittest.TestCase):
@@ -263,6 +329,14 @@ class LanguageProofTests(unittest.TestCase):
             self.assertEqual(card["reason"], "passed")
             self.assertEqual(card["accuracy"], {"passed": 8, "total": 8, "ratio": 1.0})
             self.assertLessEqual(card["elapsed_seconds"]["average"], 8.0)
+            elapsed = card["elapsed_seconds"]
+            self.assertEqual(elapsed["budget_seconds"], 8.0)
+            self.assertTrue(elapsed["within_budget"])
+            for key in ("p50", "p95", "max", "first", "average", "total"):
+                self.assertIsInstance(elapsed[key], (int, float), key)
+            self.assertLessEqual(elapsed["p50"], elapsed["p95"])
+            self.assertLessEqual(elapsed["p95"], elapsed["max"])
+            self.assertIn("p95", card["message"])
             self.assertTrue(card["saved"])
             self.assertEqual(len(card["model_sha256"]), 64)
             self.assertEqual(len(card["device_id"]), 32)
@@ -276,12 +350,27 @@ class LanguageProofTests(unittest.TestCase):
             self.assertTrue(good["verified"])
             self.assertEqual(good["claim"], "verified")
             self.assertEqual(good["reason"], "passed")
+            self.assertFalse(good["roadmap"])
+            self.assertEqual(good["verified_scope"], "this_device")
+            self.assertEqual(good["verified_hardware"], ["test-device"])
+            # A language without a proof is marked roadmap, not promised.
+            none = translate.language_status(tmp, "es", platform_name="new-phone")
+            self.assertTrue(none["roadmap"])
+            self.assertTrue(none["roadmap_note"])
+            self.assertEqual(none["verified_scope"], "none")
+            self.assertEqual(none["verified_hardware"], [])
+            base = translate.language_status(tmp, "en", platform_name="test-device")
+            self.assertFalse(base["roadmap"])
+            self.assertEqual(base["verified_scope"], "base_language")
             # A proof from another platform must not teach this device to
             # claim the language as verified.
             other = translate.language_status(tmp, "es", platform_name="other-phone")
             self.assertFalse(other["verified"])
             self.assertEqual(other["claim"], "unverified")
             self.assertEqual(other["reason"], "proof_is_for_another_device")
+            self.assertTrue(other["roadmap"])
+            self.assertEqual(other["verified_scope"], "none")
+            self.assertEqual(other["verified_hardware"], [])
             self.assertEqual(other["proof_platform"], "test-device")
             # Two phones with the same platform label have different device
             # ids; copying only the proof card to a second workspace fails.
@@ -407,6 +496,14 @@ class TranslationProviderTests(unittest.TestCase):
             data = json.loads(out.getvalue())
             rows = {row["code"]: row for row in data["languages"]}
             self.assertEqual(rows["es"]["claim"], "unverified")
+            self.assertTrue(rows["es"]["roadmap"])
+            self.assertEqual(data["latency_budget_seconds"], {"es": 8.0})
+            roadmap = {item["id"] for item in data["roadmap"]}
+            self.assertEqual(
+                roadmap,
+                {"es-model-phone-proof", "es-phone-voice", "voice-to-voice-phone", "ui-spanish-remaining"},
+            )
+            self.assertTrue(all(item["status"] == "roadmap" for item in data["roadmap"]))
             self.assertGreaterEqual(data["phrasebook"]["count"], 30)
             out = io.StringIO()
             with redirect_stdout(out):
@@ -414,6 +511,23 @@ class TranslationProviderTests(unittest.TestCase):
             self.assertEqual(code, 0)
             hits = json.loads(out.getvalue())
             self.assertEqual(hits["phrases"][0]["id"], "hospital")
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = cli.main(["translate", "phrasebook", "--verify", "--json"])
+            self.assertEqual(code, 0)
+            report = json.loads(out.getvalue())
+            self.assertTrue(report["ok"])
+            self.assertEqual(report["total_checks"], 231)
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = cli.main(["translate", "phrasebook", "--verify"])
+            self.assertEqual(code, 0)
+            self.assertIn("231/231", out.getvalue())
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = cli.main(["translate", "status", "--root", tmp])
+            self.assertEqual(code, 0)
+            self.assertIn("Roadmap (not verified on phone)", out.getvalue())
 
 
 class StudioTranslationTests(unittest.TestCase):
@@ -552,6 +666,77 @@ class StudioTranslationTests(unittest.TestCase):
             forwarded = json.loads(calls[1][1].decode("utf-8"))
             self.assertEqual(forwarded["lang"], "es")
             self.assertEqual(calls[1][0], "/tts")
+
+    def test_voice_relay_chain_over_loopback_fake_helper(self):
+        wav = b"RIFF" + b"\0" * 60
+        calls = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(length)
+                calls.append((self.path, body, self.headers.get("Content-Type")))
+                if self.path == "/transcribe":
+                    raw = b'{"ok": true, "text": "I need drinking water."}'
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                elif self.path == "/tts":
+                    raw = wav
+                    self.send_response(200)
+                    self.send_header("Content-Type", "audio/wav")
+                else:
+                    raw = b'{"error": "not found"}'
+                    self.send_response(404)
+                    self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        helper = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        helper.daemon_threads = True
+        helper_thread = threading.Thread(target=helper.serve_forever, daemon=True)
+        helper_thread.start()
+        self.addCleanup(helper.server_close)
+        self.addCleanup(helper.shutdown)
+        self.addCleanup(helper_thread.join, 2)
+        with mock.patch.object(studio, "LOCAL_VOICE_BASE", f"http://127.0.0.1:{helper.server_address[1]}"):
+            # 1. The hub relays audio to the loopback helper's /transcribe.
+            status, _, body = fake_request(
+                self.server.port,
+                "/v1/offgrid/translate/transcribe",
+                "POST",
+                {"audio_base64": base64.b64encode(wav).decode("ascii"), "lang": "en"},
+            )
+            self.assertEqual(status, 200, body)
+            heard = json.loads(body)["text"]
+            self.assertEqual(heard, "I need drinking water.")
+            # 2. The hub translates that text with its local-only provider.
+            status, _, body = fake_request(
+                self.server.port,
+                "/v1/offgrid/translate",
+                "POST",
+                {"text": heard, "source": "en", "target": "es", "mode": "text"},
+            )
+            self.assertEqual(status, 200, body)
+            spoken = json.loads(body)["text"]
+            self.assertEqual(spoken, "Necesito agua potable.")
+            # 3. The hub relays the translation to the helper's /tts.
+            status, headers, body = fake_request(
+                self.server.port,
+                "/v1/offgrid/translate/speech",
+                "POST",
+                {"text": spoken, "lang": "es"},
+            )
+            self.assertEqual(status, 200, body)
+            self.assertEqual(body, wav)
+            self.assertTrue(headers["Content-Type"].startswith("audio/wav"))
+        self.assertEqual([call[0] for call in calls], ["/transcribe", "/tts"])
+        forwarded = json.loads(calls[1][1].decode("utf-8"))
+        self.assertEqual(forwarded["text"], "Necesito agua potable.")
+        self.assertEqual(forwarded["lang"], "es")
 
     def test_voice_relay_reports_helper_failure_honestly(self):
         with mock.patch(
@@ -709,6 +894,255 @@ class TranslationWebAssetTests(unittest.TestCase):
         self.assertIn("languageSelect.value", script)
         self.assertNotIn("http://", script)
         self.assertNotIn("https://", script)
+
+    def test_offline_spanish_catalogs_are_complete_local_and_safe(self):
+        catalogs = {
+            "studio": WEB / "offgrid-i18n.js",
+            "control": WEB / "control" / "control-i18n.js",
+            "phone": WEB / "phone" / "i18n.js",
+        }
+        minimum = {"studio": 180, "control": 350, "phone": 70}
+        required = {
+            "studio": {
+                "Language": "Idioma",
+                "Enter the Studio access key.": "Escriba la clave de acceso de Studio.",
+                "Voice": "Voz",
+                "From language": "Idioma de origen",
+                "Saved proof is for another device.": "La prueba guardada es de otro dispositivo.",
+            },
+            "control": {
+                "Command Center": "Centro de mando",
+                "System & Model": "Sistema y modelo",
+                "Message to the OffGrid Guide": "Mensaje para la guía de OffGrid",
+                "Language": "Idioma",
+                "Offline emergency help": "Ayuda de emergencia sin conexión",
+                "Set up OffGrid": "Configurar OffGrid",
+                "Use safe defaults": "Usar valores seguros",
+                "Save and enter Command Center": "Guardar y entrar al Command Center",
+                "Operating system": "Sistema operativo",
+            },
+            "phone": {
+                "Keep this close": "Tenga esto a mano",
+                "AR field": "AR campo",
+                "Local components": "Componentes locales",
+                "Enable live camera": "Activar cámara en vivo",
+                "Home is connected.": "La casa está conectada.",
+            },
+        }
+        for name, path in catalogs.items():
+            with self.subTest(catalog=name):
+                self.assertTrue(path.is_file(), path)
+                source = path.read_text(encoding="utf-8")
+                keys = re.findall(r'^    "([^"]+)":', source, re.M)
+                self.assertGreaterEqual(len(keys), minimum[name])
+                self.assertEqual(len(keys), len(set(keys)), "duplicate dictionary keys")
+                self.assertGreaterEqual(sum(1 for key in keys if key not in {"English", "Español"}), 60)
+                self.assertIn("window.", source)
+                self.assertIn("MutationObserver", source)
+                self.assertIn('"Español"', source)
+                for key, value in required[name].items():
+                    self.assertIn(f'"{key}": "{value}"', source.replace("\n      ", " "))
+                for forbidden in (
+                    "http://",
+                    "https://",
+                    "fetch(",
+                    "XMLHttpRequest",
+                    "WebSocket",
+                    "sendBeacon",
+                    "innerHTML",
+                    "outerHTML",
+                    "insertAdjacentHTML",
+                    "document.write",
+                    "eval(",
+                    "import(",
+                    "localStorage.getItem(\"token",
+                ):
+                    self.assertNotIn(forbidden, source)
+                self.assertIn('document.documentElement.lang = current === "es" ? "es" : "en"', source)
+                if name == "phone":
+                    # Device, control and component data must not be observed.
+                    self.assertNotIn('"#controls",', source)
+                    self.assertNotIn('"#ar-dialog",', source)
+
+    def test_spanish_catalogs_run_offline_in_a_javascript_sandbox(self):
+        node = shutil.which("node")
+        if not node:
+            return
+        script = r'''
+const fs = require("fs");
+const vm = require("vm");
+function load(file, lang, search) {
+  const store = {};
+  const doc = {
+    readyState: "loading",
+    documentElement: { lang: "en" },
+    addEventListener() {},
+    getElementById() { return null; },
+    querySelector() { return null; },
+    body: null,
+    title: "",
+  };
+  const win = {
+    location: { search: search || "", href: "http://127.0.0.1/" + (search || "") },
+    navigator: { language: lang },
+    localStorage: {
+      getItem: (key) => (key in store ? store[key] : null),
+      setItem: (key, value) => { store[key] = String(value); },
+    },
+    addEventListener() {},
+    history: { replaceState() {} },
+    URLSearchParams,
+  };
+  win.window = win;
+  win.document = doc;
+  const sandbox = {
+    window: win,
+    document: doc,
+    URLSearchParams,
+    NodeFilter: { SHOW_TEXT: 4, FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3 },
+    console,
+  };
+  vm.runInNewContext(fs.readFileSync(file, "utf8"), sandbox, { filename: file });
+  return win;
+}
+const studioEs = load("offgrid/web/offgrid-i18n.js", "es-MX", "");
+const studioEn = load("offgrid/web/offgrid-i18n.js", "en-US", "");
+const studioUrl = load("offgrid/web/offgrid-i18n.js", "en-US", "?lang=es");
+const controlEs = load("offgrid/web/control/control-i18n.js", "es-ES", "");
+const phoneEs = load("offgrid/web/phone/i18n.js", "es-ES", "");
+console.log(JSON.stringify({
+  esLang: studioEs.OffGridI18n.lang(),
+  esVoice: studioEs.OffGridI18n.t("Voice"),
+  esMissingFallback: studioEs.OffGridI18n.t("English"),
+  enLang: studioEn.OffGridI18n.lang(),
+  enVoice: studioEn.OffGridI18n.t("Voice"),
+  urlLang: studioUrl.OffGridI18n.lang(),
+  controlSetup: controlEs.OffGridI18n.t("Set up OffGrid"),
+  controlSave: controlEs.OffGridI18n.t("Save and enter Command Center"),
+  controlSystem: controlEs.OffGridI18n.t("Operating system"),
+  studioSpeaker: studioEs.OffGridI18n.t("Speaking…"),
+  phoneKeep: phoneEs.PhoneI18n.t("Keep this close"),
+  phoneUpdated: phoneEs.PhoneI18n.t("Updated"),
+}));
+'''
+        result = subprocess.run(
+            [node, "-e", script],
+            cwd=str(ROOT),
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        data = json.loads(result.stdout.strip().splitlines()[-1])
+        self.assertEqual(data["esLang"], "es")
+        self.assertEqual(data["esVoice"], "Voz")
+        self.assertEqual(data["esMissingFallback"], "English")
+        self.assertEqual(data["enLang"], "en")
+        self.assertEqual(data["enVoice"], "Voice")
+        self.assertEqual(data["urlLang"], "es")
+        self.assertEqual(data["controlSetup"], "Configurar OffGrid")
+        self.assertEqual(data["controlSave"], "Guardar y entrar al Command Center")
+        self.assertEqual(data["controlSystem"], "Sistema operativo")
+        self.assertEqual(data["studioSpeaker"], "Hablando…")
+        self.assertEqual(data["phoneKeep"], "Tenga esto a mano")
+        self.assertEqual(data["phoneUpdated"], "Actualizado")
+
+    def test_language_switchers_are_wired_into_local_pages_and_cache(self):
+        index = (WEB / "index.html").read_text(encoding="utf-8")
+        loading = (WEB / "loading.html").read_text(encoding="utf-8")
+        login = (WEB / "login.html").read_text(encoding="utf-8")
+        control = (WEB / "control" / "index.html").read_text(encoding="utf-8")
+        phone = (WEB / "phone" / "index.html").read_text(encoding="utf-8")
+        ar = (WEB / "phone" / "ar.html").read_text(encoding="utf-8")
+        worker = (WEB / "phone" / "service-worker.js").read_text(encoding="utf-8")
+        self.assertIn('<link rel="stylesheet" href="/offgrid-i18n.css">', loading.split("</head>")[0])
+        self.assertIn('<script src="/offgrid-i18n.js"></script>', loading)
+        self.assertLess(loading.index("offgrid-i18n.js"), loading.index("</body>"))
+        self.assertLess(index.index("offgrid-i18n.js"), index.index("offgrid.min.js"))
+        self.assertLess(index.index("offgrid-i18n.css"), index.index("offgrid-translate.css"))
+        self.assertIn("/offgrid-i18n.css", login)
+        self.assertLess(login.index("offgrid-i18n.js"), login.index("<script>"))
+        self.assertLess(control.index("control-i18n.js"), control.index('src="./control.js"'))
+        self.assertIn("./offgrid-i18n.css", control)
+        self.assertLess(phone.index('src="./i18n.js"'), phone.index('src="./phone.js"'))
+        self.assertLess(ar.index('src="../i18n.js"'), ar.index('src="../ar.js"'))
+        self.assertIn('"/phone/i18n.js"', worker)
+        phone_py = (ROOT / "offgrid" / "phone.py").read_text(encoding="utf-8")
+        field_js = (WEB / "phone" / "field.js").read_text(encoding="utf-8")
+        versions = {
+            re.search(r'FIELD_ASSET_VERSION = "([^"]+)"', phone_py).group(1),
+            re.search(r'const FIELD_ASSET_VERSION = "([^"]+)"', field_js).group(1),
+            re.search(r'const ASSET_VERSION = "([^"]+)"', worker).group(1),
+            re.search(r'const CACHE_VERSION = "([^"]+)"', worker).group(1),
+        }
+        self.assertEqual(versions, {"2026-12-30.2"})
+
+    def test_spanish_web_scripts_have_valid_javascript_syntax(self):
+        node = shutil.which("node")
+        if not node:
+            return
+        for relative in (
+            "offgrid/web/offgrid-i18n.js",
+            "offgrid/web/offgrid-translate.js",
+            "offgrid/web/offgrid-voice.js",
+            "offgrid/web/control/control-i18n.js",
+            "offgrid/web/phone/i18n.js",
+            "offgrid/web/phone/service-worker.js",
+        ):
+            with self.subTest(script=relative):
+                result = subprocess.run(
+                    [node, "--check", str(ROOT / relative)],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+
+class OfflineOperationTests(unittest.TestCase):
+    def test_translation_and_phrasebook_paths_use_no_socket(self):
+        root = ROOT
+        blocked = AssertionError("offline path tried to open a network socket")
+        with tempfile.TemporaryDirectory() as tmp:
+            out = io.StringIO()
+            with mock.patch("socket.socket", side_effect=blocked), mock.patch(
+                "socket.create_connection", side_effect=blocked
+            ), redirect_stdout(out):
+                book = phrasebook.payload("es")
+                self.assertGreaterEqual(book["count"], 30)
+                self.assertEqual(phrasebook.search_phrases("hospital", locale="es")[0]["id"], "hospital")
+                report = phrasebook.accuracy_report()
+                self.assertTrue(report["ok"])
+                self.assertEqual(report["total_checks"], 231)
+                result = translate.translate_text(
+                    fake_translator,
+                    "I need drinking water.",
+                    source="en",
+                    target="es",
+                    mode="mesh",
+                )
+                self.assertEqual(result["text"], "Necesito agua potable.")
+                self.assertLessEqual(result["bytes"], translate.MESH_MAX_BYTES)
+                status = translate.languages_payload(tmp)
+                self.assertEqual(status["languages"][0]["code"], "en")
+                self.assertTrue(translate.language_status(tmp, "es")["roadmap"])
+                coverage = i18n.coverage_report()
+                self.assertEqual(coverage["claim"], "partial")
+                self.assertEqual(i18n.t("title", "es"), "OffGrid Field")
+                self.assertEqual(cli.main(["translate", "phrasebook", "--verify"]), 0)
+                verify_text = out.getvalue()
+                self.assertIn("231/231", verify_text)
+                self.assertIn("33 phrases", verify_text)
+                out.truncate(0)
+                out.seek(0)
+                self.assertEqual(cli.main(["translate", "status", "--json", "--root", tmp]), 0)
+                self.assertEqual(json.loads(out.getvalue())["languages"][1]["code"], "es")
+        for relative in ("offgrid/translate.py", "offgrid/phrasebook.py", "offgrid/i18n.py"):
+            source = (ROOT / relative).read_text(encoding="utf-8")
+            for forbidden in ("requests", "httpx", "aiohttp", "urllib.request", "socket.socket"):
+                self.assertNotIn(forbidden, source, f"{relative} contains {forbidden}")
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):

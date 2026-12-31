@@ -22,6 +22,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import math
 import os
 import platform
 import re
@@ -43,6 +44,25 @@ MAX_OUTPUT_CHARS = 2400
 MESH_MAX_BYTES = 200
 MAX_MESH_BYTES = MESH_MAX_BYTES
 DEFAULT_TARGET = "es"
+ROADMAP_NOTE = (
+    "Roadmap: this item is not verified on phone hardware yet. "
+    "Do not treat it as a working phone feature until a saved proof passes there."
+)
+SPANISH_VOICE_ROADMAP_NOTE = (
+    "Roadmap: the optional Spanish reply voice has not been heard or timed on a phone. "
+    "It is not a verified phone feature yet."
+)
+VOICE_TO_VOICE_ROADMAP_NOTE = (
+    "Roadmap: voice-to-voice translation through the phone hub is wired, but speech "
+    "accuracy and end-to-end latency have not been verified on phone hardware."
+)
+UI_ROADMAP_NOTE = (
+    "Roadmap: Spanish interface text covers the core sign-in, loading, Studio shell, "
+    "translation and voice panels, Phone Field, Phone Home, AR Field, Command Center "
+    "shell, first-run setup and emergency phrasebook. Long help text, deep tool "
+    "panels, diagnostics dialogs and live server messages can stay in English until "
+    "they are translated and reviewed."
+)
 
 LANGUAGES: Dict[str, Dict[str, str]] = {
     "en": {"code": "en", "name": "English", "native_name": "English"},
@@ -581,6 +601,17 @@ def run_language_proof(
     ratio = round(passed / total_checks, 4) if total_checks else 0.0
     average = round(sum(times) / len(times), 3) if times else None
     maximum = round(max(times), 3) if times else None
+    ordered = sorted(times)
+
+    def percentile(share: float) -> Optional[float]:
+        if not ordered:
+            return None
+        index = max(0, math.ceil(share * len(ordered)) - 1)
+        return round(ordered[index], 3)
+
+    p50 = percentile(0.5)
+    p95 = percentile(0.95)
+    first_check = round(times[0], 3) if times else None
     total = round(max(0.0, float(mono_fn() - started)), 3)
     speed_ok = average is not None and average <= float(spec["max_avg_seconds"])
     accuracy_ok = ratio >= float(spec["min_accuracy"])
@@ -588,7 +619,8 @@ def run_language_proof(
     if ok:
         reason = "passed"
         message = (
-            f"All {total_checks} spot-checks passed at {average:g} s average "
+            f"All {total_checks} spot-checks passed at {average:g} s average, "
+            f"{p95:g} s p95 and {maximum:g} s max "
             f"with a {size_value:g} GB model."
         )
     elif not accuracy_ok:
@@ -612,6 +644,11 @@ def run_language_proof(
         "total": total,
         "average": average,
         "max": maximum,
+        "p50": p50,
+        "p95": p95,
+        "first": first_check,
+        "budget_seconds": float(spec["max_avg_seconds"]),
+        "within_budget": bool(speed_ok),
     }
     card["accuracy"] = {"passed": passed, "total": total_checks, "ratio": ratio}
     card["checks"] = checks_out
@@ -638,6 +675,10 @@ def language_status(
         "claim": "unverified",
         "reason": "no_proof",
         "label": "Not verified on this device",
+        "roadmap": True,
+        "roadmap_note": ROADMAP_NOTE,
+        "verified_scope": "none",
+        "verified_hardware": [],
         "proof": None,
     }
     if code not in LANGUAGE_CARDS:
@@ -649,6 +690,9 @@ def language_status(
                     "claim": "base",
                     "reason": "base_language",
                     "label": "Base language",
+                    "roadmap": False,
+                    "roadmap_note": "",
+                    "verified_scope": "base_language",
                 }
             )
         return base
@@ -703,6 +747,10 @@ def language_status(
             "claim": "verified",
             "reason": "passed",
             "label": "Verified on this device",
+            "roadmap": False,
+            "roadmap_note": "",
+            "verified_scope": "this_device",
+            "verified_hardware": [platform_now],
         }
     )
     return base
@@ -722,10 +770,41 @@ def languages_payload(root: Any, *, platform_name: Optional[str] = None) -> Dict
         "first_target": DEFAULT_TARGET,
         "languages": rows,
         "mesh_limit_bytes": MESH_MAX_BYTES,
+        "latency_budget_seconds": {
+            code: float(spec["max_avg_seconds"])
+            for code, spec in LANGUAGE_CARDS.items()
+        },
+        "roadmap": [
+            {
+                "id": "es-model-phone-proof",
+                "status": "roadmap",
+                "label": "Spanish model translation on phone hardware",
+                "note": ROADMAP_NOTE,
+            },
+            {
+                "id": "es-phone-voice",
+                "status": "roadmap",
+                "label": "Spanish reply voice on phone hardware",
+                "note": SPANISH_VOICE_ROADMAP_NOTE,
+            },
+            {
+                "id": "voice-to-voice-phone",
+                "status": "roadmap",
+                "label": "Voice-to-voice translation on phone hardware",
+                "note": VOICE_TO_VOICE_ROADMAP_NOTE,
+            },
+            {
+                "id": "ui-spanish-remaining",
+                "status": "roadmap",
+                "label": "Remaining Spanish interface panels and messages",
+                "note": UI_ROADMAP_NOTE,
+            },
+        ],
         "policy": (
             "A language is marked verified only when a saved proof for this "
             "device passes model size, speed and accuracy spot-checks. No "
-            "cloud, account or telemetry is used."
+            "cloud, account or telemetry is used. Unverified items are roadmap, "
+            "not promised phone features."
         ),
         "draft_note": (
             "An unverified translation is a draft. Do not rely on it for "
@@ -803,6 +882,10 @@ __all__ = [
     "MESH_MAX_BYTES",
     "SPOT_CHECKS",
     "SPOT_CHECK_SUITE_VERSION",
+    "ROADMAP_NOTE",
+    "SPANISH_VOICE_ROADMAP_NOTE",
+    "VOICE_TO_VOICE_ROADMAP_NOTE",
+    "UI_ROADMAP_NOTE",
     "TranslationError",
     "build_translation_messages",
     "clean_translation_output",

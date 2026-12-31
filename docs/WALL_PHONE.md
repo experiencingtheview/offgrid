@@ -215,15 +215,18 @@ screen on, then again after ten minutes of use, to see heat and memory pressure.
 
 ## Offline translation and Spanish Field
 
-The Phone Field page can show Spanish with its language selector. Studio's
-**Translate** panel translates short English and Spanish text with the local
-model, has a 200-byte mesh text mode and can speak the result through the
-local voice helper. The local helper `/tts` accepts `lang: "es"` when the
-optional Spanish voice is installed with
+The Phone Field page can show Spanish with its language selector. Studio,
+Phone Home, AR Field and Command Center core navigation also have an offline
+**English / Español** selector (`?lang=es` works too); long help text and
+some live messages can stay English. Studio's **Translate** panel translates
+short English and Spanish text with the local model, has a 200-byte mesh text
+mode and can speak the result through the local voice helper. The local helper
+`/tts` accepts `lang: "es"` when the optional Spanish voice is installed with
 `sh scripts/termux_voice_setup.sh --install --tts-model-es`. No cloud service,
-account or telemetry is used. Model translation and Spanish voice are **not
-verified on phone hardware** until a saved proof passes there; the UI shows a
-draft warning. See [TRANSLATION.md](TRANSLATION.md).
+account or telemetry is used. Model translation, Spanish voice and
+voice-to-voice translation are **roadmap** items and **not verified on phone
+hardware** until a saved proof passes there; the UI shows a draft warning and
+the status API marks them as roadmap. See [TRANSLATION.md](TRANSLATION.md).
 
 ## Repair check
 

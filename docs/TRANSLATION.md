@@ -2,11 +2,26 @@
 
 OffGrid can translate short English and Spanish text on the local device, keep
 short field messages within a 200-byte text budget, show an emergency
-phrasebook, and use Spanish in the Phone Field page. It uses no cloud service,
+phrasebook, and show Spanish in the main local pages. It uses no cloud service,
 no account, no API key and no telemetry. It does not send audio, text or usage
 data to OffGrid or to any other service.
 
+**Status summary:** the human-written Spanish text and offline wiring are in
+this round. Model translation, Spanish voice output and voice-to-voice
+translation are **roadmap** items until a real proof passes on the target phone.
+The API reports these items in the `roadmap` list and marks each language
+`roadmap: true` when it is not verified on this device.
+
 ## What is in this round
+
+### Spanish language selector
+
+Studio (sign-in, loading, Translate and Voice panels), Phone Home, AR Field
+and Command Center have an **English / Español** selector. The choice is saved
+in the browser on that device. Each page also accepts `?lang=es` or
+`?lang=en`. These pages use only local static text and no network request.
+See [Localization coverage and gaps](#localization-coverage-and-gaps) for the
+exact coverage and the English text that remains.
 
 ### Phone Field page in Spanish
 
@@ -50,6 +65,19 @@ The phrasebook works on the Phone Field page, in the Studio **Translate**
 panel, and from the command line. It needs no model, no network and no account.
 The pronunciation guide is a rough aid, not a substitute for a local speaker.
 
+Run the built-in accuracy checks with:
+
+```console
+offgrid translate phrasebook --verify
+offgrid translate phrasebook --verify --json
+```
+
+`offgrid.phrasebook.accuracy_report()` checks every one of the 33 phrases for
+non-empty English, Spanish and pronunciation text, valid category, Spanish
+accents and punctuation, no untranslated English echo, and a clean round-trip
+through the phrasebook lookup. It reports 7 checks per phrase (231 checks).
+This is a structural and reviewed-text check, not a test with a native speaker.
+
 ### Text and mesh text translation
 
 The Studio **Translate** panel and `offgrid translate` translate with a local
@@ -90,7 +118,10 @@ Studio has a **Translate** button next to **Voice**. The panel provides:
   this device;
 - the emergency phrasebook with **Use English** and **Speak Spanish** actions.
 
-The panel labels stay in English in this round. See the gaps below.
+The panel labels, buttons, status text, phrasebook headings and error text
+switch to Spanish with the language selector. The local-model reply, model
+names and the verification details stay as returned by the local server. See
+the gaps below.
 
 The phone hub exposes these authenticated Studio endpoints:
 
@@ -210,35 +241,72 @@ A passing proof is a spot-check, not a guarantee for every sentence. The
 Studio panel, the CLI and the docs must still say "draft" for translations
 when no passing proof exists for the current device.
 
+### Latency budget and statistics
+
+A passing proof on a phone-tier model must finish each spot-check within the
+**8.0 seconds** budget (average). The proof also records total time and
+`elapsed_seconds` with `p50`, `p95`, `max`, `first`, `budget_seconds` and
+`within_budget`. The CLI proof output and the proof message shown in the
+panel include the p95 and max times, so a slow outlier is visible. The default
+limits are a 2.5 GB model size and an 8.0 second average. A language with no
+passing proof on this device is shown as **NOT verified on this device**; the
+status payload adds `roadmap: true`, `roadmap_note`, `verified_scope: "none"`
+and `verified_hardware: []`. A verified language has `roadmap: false`,
+`verified_scope: "this_device"` and `verified_hardware: ["<platform>"]` with
+the platform string from the proof. The page root `lang` attribute changes to
+`es` when Spanish is active.
+
 ### Current status in this repository
 
 - **English to Spanish and Spanish to English model translation:** code and
   proof gate exist. **No model proof has been run on phone hardware in this
   round.** Spanish therefore shows as **NOT verified on this device** until a
-  real proof passes there.
+  real proof passes there. This is a **roadmap** item, not a promised feature.
 - **Human-written Spanish UI, cards, checklists and phrasebook:** reviewed text
   in the repository. This is not a model claim and is not gated by a proof.
 - **Spanish Piper reply voice:** pinned files and wiring only. Not verified or
-  heard on a phone.
+  heard on a phone. **Roadmap** for phone use.
 - **Voice-to-voice translation:** local wiring and helper support exist. Not
-  verified on a phone.
+  verified on a phone. **Roadmap** for phone use.
+- **Remaining Spanish UI text:** long Command Center help text, deep field-tool
+  panels, live server messages and model replies can stay in English. **Roadmap**.
+
+The `GET /v1/offgrid/translate?lang=es` payload lists the open roadmap keys:
+`es-model-phone-proof`, `es-phone-voice`, `voice-to-voice-phone` and
+`ui-spanish-remaining`. It also reports `latency_budget_seconds` as
+`{"es": 8.0}`.
 
 ## Localization coverage and gaps
+
+All of this text is human-written and works offline. A browser catalog applies
+exact interface strings only; user text, model replies and documents are never
+translated.
 
 Covered in Spanish in this round:
 
 - the complete Phone Field page interface;
 - all 4 Field emergency cards and all 5 Field checklists;
 - the emergency phrasebook (English and Spanish for every phrase);
-- the Spanish read-aloud path in the Field page.
+- the Spanish read-aloud path in the Field page;
+- sign-in, loading, Phone Home and AR Field static text and common status
+  messages (`offgrid/web/offgrid-i18n.js`, `offgrid/web/phone/i18n.js`);
+- Studio core shell, Translate panel and Voice panel static text
+  (`offgrid/web/offgrid-i18n.js`);
+- Command Center core navigation, top bar, dashboard, main panel labels and
+  first-run setup labels (`offgrid/web/control/control-i18n.js`).
 
 Not covered yet (still English):
 
-- Studio **Translate** panel labels, buttons and messages;
-- Studio chat, settings, login page, phone hub controls and wall mode text;
-- Command Center panels other than the Phone Field page;
-- Learning Center lessons and Library documents;
-- setup and CLI help text.
+- Command Center long help text, deep Field/Hub/Security/Library/Coding/System
+  tool labels, dynamic goal tiles and live server messages;
+- AR Field diagnostics dialogs and some dynamic component readouts;
+- Studio chat replies, some settings text and live server messages;
+- Learning Center lessons, Library documents and AI/model output;
+- setup, CLI help text, logs and diagnostic JSON.
+
+Device, control and component data are never passed through the browser
+translator. Only interface-only status areas use an observer; user text,
+model replies, device names and documents are not changed.
 
 `offgrid/i18n.py` reports this as `claim: "partial"`. OffGrid does not claim
 full Spanish coverage of the whole app yet. The Phone Field page is the
@@ -284,15 +352,21 @@ Run these only on the device you want to verify:
 Automated tests use fakes for the model and the voice helper. They can show
 the gates and wiring work; they cannot prove real model speed, real voice
 quality or real phone behavior. Linux automated tests cover the POSIX shell
-paths, and Windows skips them.
+paths, and Windows skips them. Offline tests block sockets (`socket.socket`)
+for phrasebook, localization, proof-gate, status and mesh validation paths,
+and scan the web assets for remote URLs. A fake loopback voice helper checks
+the hub relay chain without a real model or audio device.
 
 ## Related files
 
 - `offgrid/translate.py`: language cards, spot-checks, proof cards, byte limit
-- `offgrid/phrasebook.py`: 33 human-written English/Spanish phrases
+- `offgrid/phrasebook.py`: 33 human-written English/Spanish phrases and `accuracy_report()`
 - `offgrid/i18n.py`: Field UI EN/ES, Spanish cards and checklists, coverage
 - `offgrid/studio.py`: Translate panel endpoints and local model calls
+- `offgrid/web/offgrid-i18n.js` and `.css`: shared Studio/loading/login catalog
 - `offgrid/web/offgrid-translate.js` and `.css`: Studio Translate panel
+- `offgrid/web/phone/i18n.js`: Phone Home and AR Field catalog
+- `offgrid/web/control/control-i18n.js`: Command Center core catalog
 - `offgrid/web/phone/field.html` and `field.js`: Field language selector
 - `offgrid/local_tts.py`: Spanish Piper voice catalog entry
 - `scripts/termux_voice_setup.sh` and `scripts/termux_voice.py`: Spanish voice setup and `/tts`

@@ -382,6 +382,17 @@ h3 {
   flex: 0 0 auto;
 }
 
+.phone-language-select {
+  border: 1px solid #52525b;
+  border-radius: 8px;
+  background: #18181b;
+  color: #e4e4e7;
+  font: inherit;
+  font-size: 12px;
+  padding: 6px 8px;
+  min-height: 44px;
+}
+
 [hidden] {
   display: none !important;
 }

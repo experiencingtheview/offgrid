@@ -12,6 +12,10 @@
   const SPEECH_URL = "/v1/offgrid/translate/speech";
   const MESH_LIMIT = 200;
   const LANGUAGE_NAMES = { en: "English", es: "Spanish" };
+  const I18N = window.OffGridI18n;
+  const tr = (value) => (I18N ? I18N.t(value) : value);
+  const isEs = () => Boolean(I18N && I18N.lang() === "es");
+  const tx = (english, spanish) => (isEs() ? spanish : english);
 
   const make = (tag, attrs, children) => {
     const node = document.createElement(tag);
@@ -37,82 +41,82 @@
   const button = make("button", {
     id: "offgrid-translate-toggle",
     type: "button",
-    text: "Translate",
-    title: "Offline translation: English and Spanish",
+    text: tr("Translate"),
+    title: tr("Offline translation: English and Spanish"),
     "aria-controls": "offgrid-translate",
     "aria-expanded": "false",
   });
   const logout = document.getElementById("offgrid-logout");
   actions.insertBefore(button, logout || null);
 
-  const statusLine = make("span", { id: "offgrid-translate-status", role: "status", "aria-live": "polite", text: "checking" });
-  const head = make("div", { class: "offgrid-translate-head" }, [make("strong", { text: "Offline translation" }), statusLine]);
+  const statusLine = make("span", { id: "offgrid-translate-status", role: "status", "aria-live": "polite", text: tr("checking") });
+  const head = make("div", { class: "offgrid-translate-head" }, [make("strong", { text: tr("Offline translation") }), statusLine]);
   const lede = make("p", {
     class: "offgrid-translate-lede",
-    text: "Translate English and Spanish on this device. No cloud, no account, no telemetry. Unverified languages show a draft warning. Mesh mode keeps a message within 200 bytes.",
+    text: tr("Translate English and Spanish on this device. No cloud, no account, no telemetry. Unverified languages show a draft warning. Mesh mode keeps a message within 200 bytes."),
   });
 
-  const sourceSelect = make("select", { id: "offgrid-translate-source", "aria-label": "From language" }, [
+  const sourceSelect = make("select", { id: "offgrid-translate-source", "aria-label": tr("From language") }, [
     make("option", { value: "en", text: "English" }),
     make("option", { value: "es", text: "Español" }),
   ]);
-  const targetSelect = make("select", { id: "offgrid-translate-target", "aria-label": "To language" }, [
+  const targetSelect = make("select", { id: "offgrid-translate-target", "aria-label": tr("To language") }, [
     make("option", { value: "es", text: "Español" }),
     make("option", { value: "en", text: "English" }),
   ]);
-  const swapButton = make("button", { id: "offgrid-translate-swap", type: "button", class: "offgrid-secondary", text: "Swap", title: "Swap languages" });
+  const swapButton = make("button", { id: "offgrid-translate-swap", type: "button", class: "offgrid-secondary", text: tr("Swap"), title: tr("Swap languages") });
   const languageRow = make("div", { class: "offgrid-translate-languages" }, [
-    make("label", {}, ["From", sourceSelect]),
+    make("label", {}, [tr("From"), sourceSelect]),
     swapButton,
-    make("label", {}, ["To", targetSelect]),
+    make("label", {}, [tr("To"), targetSelect]),
   ]);
   const modelInput = make("input", {
     id: "offgrid-translate-model",
     type: "text",
-    placeholder: "default local model",
+    placeholder: tr("default local model"),
     autocomplete: "off",
     spellcheck: "false",
-    "aria-label": "Local model name",
+    "aria-label": tr("Local model name"),
   });
-  const modeSelect = make("select", { id: "offgrid-translate-mode", "aria-label": "Translation mode" }, [
-    make("option", { value: "text", text: "Text" }),
-    make("option", { value: "mesh", text: "Mesh text (short)" }),
+  const modeSelect = make("select", { id: "offgrid-translate-mode", "aria-label": tr("Translation mode") }, [
+    make("option", { value: "text", text: tr("Text") }),
+    make("option", { value: "mesh", text: tr("Mesh text (short)") }),
   ]);
   const optionsRow = make("div", { class: "offgrid-translate-options" }, [
-    make("label", {}, ["Model", modelInput]),
-    make("label", {}, ["Mode", modeSelect]),
+    make("label", {}, [tr("Model"), modelInput]),
+    make("label", {}, [tr("Mode"), modeSelect]),
   ]);
 
-  const verification = make("p", { id: "offgrid-translate-verification", class: "offgrid-translate-verification", role: "status", "aria-live": "polite", text: "Checking language verification…" });
+  const verification = make("p", { id: "offgrid-translate-verification", class: "offgrid-translate-verification", role: "status", "aria-live": "polite", text: tr("Checking language verification…") });
 
   const inputBox = make("textarea", {
     id: "offgrid-translate-input",
     rows: "3",
     maxlength: "1200",
-    placeholder: "Type or paste a short message…",
-    "aria-label": "Text to translate",
+    placeholder: tr("Type or paste a short message…"),
+    "aria-label": tr("Text to translate"),
   });
-  const counter = make("span", { id: "offgrid-translate-counter", class: "offgrid-translate-counter", text: "0 characters" });
-  const translateButton = make("button", { id: "offgrid-translate-run", type: "submit", text: "Translate" });
-  const clearButton = make("button", { id: "offgrid-translate-clear", type: "button", class: "offgrid-secondary", text: "Clear" });
+  const counter = make("span", { id: "offgrid-translate-counter", class: "offgrid-translate-counter", text: tr("0 characters") });
+  const translateButton = make("button", { id: "offgrid-translate-run", type: "submit", text: tr("Translate") });
+  const clearButton = make("button", { id: "offgrid-translate-clear", type: "button", class: "offgrid-secondary", text: tr("Clear") });
   const form = make("form", { id: "offgrid-translate-form", class: "offgrid-translate-form" }, [
     inputBox,
     make("div", { class: "offgrid-translate-row" }, [counter, make("span", { class: "offgrid-translate-spacer" }), clearButton, translateButton]),
   ]);
 
   const output = make("pre", { id: "offgrid-translate-output", class: "offgrid-translate-output", tabindex: "0", hidden: true });
-  const speakButton = make("button", { id: "offgrid-translate-speak", type: "button", class: "offgrid-secondary", text: "Speak translation", hidden: true });
-  const recordButton = make("button", { id: "offgrid-translate-record", type: "button", text: "Voice: record", "aria-pressed": "false" });
-  const stopSpeakButton = make("button", { id: "offgrid-translate-stop", type: "button", class: "offgrid-secondary", text: "Stop audio", hidden: true });
+  const speakButton = make("button", { id: "offgrid-translate-speak", type: "button", class: "offgrid-secondary", text: tr("Speak translation"), hidden: true });
+  const recordButton = make("button", { id: "offgrid-translate-record", type: "button", text: tr("Voice: record"), "aria-pressed": "false" });
+  const stopSpeakButton = make("button", { id: "offgrid-translate-stop", type: "button", class: "offgrid-secondary", text: tr("Stop audio"), hidden: true });
   const voiceRow = make("div", { class: "offgrid-translate-row offgrid-translate-voice" }, [recordButton, speakButton, stopSpeakButton]);
   const voiceNote = make("p", {
     class: "offgrid-translate-note",
-    text: "Voice uses the local phone helper (transcribe, translate, speak). Start it with sh scripts/termux_voice.sh. If the helper is off, browser speech is the fallback. Voice accuracy is not verified until a proof runs.",
+    text: tr("Voice uses the local phone helper (transcribe, translate, speak). Start it with sh scripts/termux_voice.sh. If the helper is off, browser speech is the fallback. Voice accuracy is not verified until a proof runs."),
   });
   const errorBox = make("p", { id: "offgrid-translate-error", class: "offgrid-translate-error", role: "alert", hidden: true });
-  const phraseHead = make("p", { class: "offgrid-translate-subhead", text: "Emergency phrasebook (human-written text, not a model check)" });
+  const phraseHead = make("p", { class: "offgrid-translate-subhead", text: tr("Emergency phrasebook (human-written text, not a model check)") });
   const phraseList = make("div", { id: "offgrid-translate-phrasebook", class: "offgrid-translate-phrasebook" }, [
-    make("p", { class: "offgrid-translate-note", text: "Loading phrasebook…" }),
+    make("p", { class: "offgrid-translate-note", text: tr("Loading phrasebook…") }),
   ]);
 
   const panel = make("div", { id: "offgrid-translate", hidden: true }, [
@@ -133,7 +137,8 @@
 
   // Safe, local-only helpers.
   const setStatus = (value) => {
-    if (statusLine.textContent !== value) statusLine.textContent = value;
+    const label = tr(value);
+    if (statusLine.textContent !== label) statusLine.textContent = label;
   };
   const showError = (message) => {
     errorBox.textContent = message || "";
@@ -150,8 +155,8 @@
     const bytes = byteLength(text);
     const mode = modeSelect.value === "mesh" ? "mesh" : "text";
     counter.textContent = mode === "mesh"
-      ? bytes + " / " + MESH_LIMIT + " bytes"
-      : text.length + " characters";
+      ? bytes + " / " + MESH_LIMIT + tx(" bytes", " bytes")
+      : text.length + tx(" characters", " caracteres");
     counter.dataset.over = mode === "mesh" && bytes > MESH_LIMIT ? "true" : "false";
   };
   const refreshModeOptions = (modes) => {
@@ -163,7 +168,7 @@
     wanted.forEach((item) => {
       modeSelect.appendChild(make("option", {
         value: item.id,
-        text: item.id === "mesh" ? "Mesh text (short)" : "Text",
+        text: tr(item.id === "mesh" ? "Mesh text (short)" : "Text"),
       }));
     });
     modeSelect.value = wanted.some((item) => item.id === current) ? current : wanted[0].id;
@@ -249,7 +254,7 @@
   const speakText = async (text, lang) => {
     const cleaned = String(text || "").trim();
     if (!cleaned) {
-      showError("There is no translated text to speak.");
+      showError(tr("There is no translated text to speak."));
       return;
     }
     stopAudio();
@@ -262,10 +267,10 @@
     }
     if (speakBrowser(cleaned, lang)) {
       stopSpeakButton.hidden = false;
-      voiceNote.textContent = "Local voice helper was not ready, so the browser voice is reading the translation. The browser voice may use its own network service. Start sh scripts/termux_voice.sh for local speech.";
+      voiceNote.textContent = tr("Local voice helper was not ready, so the browser voice is reading the translation. The browser voice may use its own network service. Start sh scripts/termux_voice.sh for local speech.");
       return;
     }
-    showError("Speech failed. The text is shown above. Start the local voice helper with sh scripts/termux_voice.sh, or read the text.");
+    showError(tr("Speech failed. The text is shown above. Start the local voice helper with sh scripts/termux_voice.sh, or read the text."));
   };
 
   const encodeWav = (samples, sampleRate) => {
@@ -322,7 +327,7 @@
 
   const setRecording = (value) => {
     recording = Boolean(value);
-    recordButton.textContent = recording ? "Voice: stop and translate" : "Voice: record";
+    recordButton.textContent = tr(recording ? "Voice: stop and translate" : "Voice: record");
     recordButton.setAttribute("aria-pressed", recording ? "true" : "false");
   };
 
@@ -337,7 +342,7 @@
   const startRecording = async () => {
     showError("");
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) {
-      showError("This browser cannot record audio. Type the text instead.");
+      showError(tr("This browser cannot record audio. Type the text instead."));
       return;
     }
     try {
@@ -353,11 +358,11 @@
       recorder.start();
       setRecording(true);
       setStatus("recording");
-      voiceNote.textContent = "Recording. Speak, then tap Stop and translate. Audio stays on this local network.";
+      voiceNote.textContent = tr("Recording. Speak, then tap Stop and translate. Audio stays on this local network.");
     } catch (error) {
       stopRecordingTracks();
       setRecording(false);
-      showError("Microphone could not start: " + (error && error.message ? error.message : error) + ". Type the text instead.");
+      showError(tx("Microphone could not start: ", "No se pudo iniciar el micrófono: ") + (error && error.message ? error.message : error) + tx(". Type the text instead.", ". Escriba el texto."));
     }
   };
 
@@ -379,7 +384,7 @@
     stopRecordingTracks();
     setRecording(false);
     if (!chunks.length) {
-      showError("No audio was recorded. Tap Voice: record and speak, then stop.");
+      showError(tr("No audio was recorded. Tap Voice: record and speak, then stop."));
       setStatus("ready");
       return;
     }
@@ -403,11 +408,11 @@
       if (!text) throw new Error("the local helper heard no speech");
       inputBox.value = text;
       updateCounter();
-      voiceNote.textContent = "Transcribed locally. Translating now. Check the text: voice accuracy is not verified until a proof runs.";
+      voiceNote.textContent = tr("Transcribed locally. Translating now. Check the text: voice accuracy is not verified until a proof runs.");
       await runTranslation(true);
     } catch (error) {
       setStatus("ready");
-      showError("Local voice failed: " + (error && error.message ? error.message : error) + ". Start the helper with sh scripts/termux_voice.sh, or type the text.");
+      showError(tx("Local voice failed: ", "La voz local falló: ") + (error && error.message ? error.message : error) + tx(". Start the helper with sh scripts/termux_voice.sh, or type the text.", ". Inicie el ayudante con sh scripts/termux_voice.sh o escriba el texto."));
     } finally {
       translateButton.disabled = false;
     }
@@ -416,26 +421,26 @@
   // Status / verification.
   let statusLoaded = false;
   const describeLanguages = (languages) => {
-    if (!Array.isArray(languages)) return "Language status is not available.";
+    if (!Array.isArray(languages)) return tx("Language status is not available.", "El estado de idiomas no está disponible.");
     const lines = [];
     languages.forEach((item) => {
       if (!item || !item.code) return;
       const name = item.native_name || item.name || item.code;
       if (item.role === "base") {
-        lines.push(name + ": base language.");
+        lines.push(name + tx(": base language.", ": idioma base."));
         return;
       }
       if (item.verified === true) {
         const proof = item.proof || {};
         const accuracy = proof.accuracy && proof.accuracy.total
-          ? " " + proof.accuracy.passed + "/" + proof.accuracy.total + " spot-checks."
+          ? " " + proof.accuracy.passed + "/" + proof.accuracy.total + tx(" spot-checks.", " comprobaciones por muestreo.")
           : "";
-        lines.push(name + ": verified on this device." + accuracy + " This is a spot-check, not a guarantee for every sentence.");
+        lines.push(name + tx(": verified on this device.", ": verificado en este dispositivo.") + accuracy + tx(" This is a spot-check, not a guarantee for every sentence.", " Es una comprobación por muestreo, no una garantía para cada frase."));
       } else {
-        let reason = "No proof is saved for this device.";
-        if (item.reason === "proof_is_for_another_device") reason = "The saved proof is for another device.";
-        else if (item.reason === "proof_failed") reason = "The saved proof did not pass.";
-        lines.push(name + ": NOT verified on this device. Translation is a draft. " + reason + " Run offgrid translate proof on this device after the model check.");
+        let reason = tx("No proof is saved for this device.", "No hay una prueba guardada para este dispositivo.");
+        if (item.reason === "proof_is_for_another_device") reason = tr("The saved proof is for another device.");
+        else if (item.reason === "proof_failed") reason = tr("The saved proof did not pass.");
+        lines.push(name + tx(": NOT verified on this device. Translation is a draft. ", ": NO verificado en este dispositivo. La traducción es un borrador. ") + reason + tx(" Run offgrid translate proof on this device after the model check.", " Ejecute offgrid translate proof en este dispositivo después de comprobar el modelo."));
       }
     });
     return lines.join(" ");
@@ -444,7 +449,7 @@
   const renderPhrasebook = (book) => {
     phraseList.replaceChildren();
     if (!book || !Array.isArray(book.phrases) || !book.phrases.length) {
-      phraseList.appendChild(make("p", { class: "offgrid-translate-note", text: "No phrasebook entries." }));
+      phraseList.appendChild(make("p", { class: "offgrid-translate-note", text: tr("No phrasebook entries.") }));
       return;
     }
     (book.categories || []).forEach((category) => {
@@ -452,7 +457,7 @@
       if (!items.length) return;
       phraseList.appendChild(make("p", { class: "offgrid-translate-phrase-group", text: category.label || category.id }));
       items.forEach((item) => {
-        const useButton = make("button", { type: "button", class: "offgrid-secondary", text: "Use English", "data-phrase": item.id });
+        const useButton = make("button", { type: "button", class: "offgrid-secondary", text: tr("Use English"), "data-phrase": item.id });
         useButton.addEventListener("click", () => {
           inputBox.value = String(item.en || "");
           sourceSelect.value = "en";
@@ -464,7 +469,7 @@
           showError("");
           refreshVerification();
         });
-        const speakPhrase = make("button", { type: "button", class: "offgrid-secondary", text: "Speak Spanish", "data-speak-phrase": item.id });
+        const speakPhrase = make("button", { type: "button", class: "offgrid-secondary", text: tr("Speak Spanish"), "data-speak-phrase": item.id });
         speakPhrase.addEventListener("click", () => speakText(String(item.es || ""), "es"));
         const row = make("div", { class: "offgrid-translate-phrase" }, [
           make("div", { class: "offgrid-translate-phrase-text" }, [
@@ -476,7 +481,7 @@
         phraseList.appendChild(row);
       });
     });
-    phraseList.appendChild(make("p", { class: "offgrid-translate-note", text: "Phrasebook text is human-written for this offline app. Rough pronunciation guides are not a substitute for a local speaker." }));
+    phraseList.appendChild(make("p", { class: "offgrid-translate-note", text: tr("Phrasebook text is human-written for this offline app. Rough pronunciation guides are not a substitute for a local speaker.") }));
   };
 
   let languagesCache = [];
@@ -484,18 +489,19 @@
     const target = targetSelect.value;
     const targetRow = languagesCache.find((item) => item && item.code === target);
     if (!targetRow) {
-      verification.textContent = "Checking language verification…";
+      verification.textContent = tr("Checking language verification…");
       return;
     }
+    const targetName = targetRow.native_name || LANGUAGE_NAMES[target] || target;
     if (targetRow.verified === true) {
       verification.dataset.state = "verified";
-      verification.textContent = (targetRow.native_name || LANGUAGE_NAMES[target] || target) + ": verified on this device by saved proof. Spot-check only.";
+      verification.textContent = targetName + tx(": verified on this device by saved proof. Spot-check only.", ": verificado en este dispositivo por una prueba guardada. Solo comprobación por muestreo.");
     } else {
       verification.dataset.state = "unverified";
       const why = targetRow.reason === "proof_is_for_another_device"
-        ? "Saved proof is for another device."
-        : "No passing proof is saved for this device.";
-      verification.textContent = (targetRow.native_name || LANGUAGE_NAMES[target] || target) + ": NOT verified on this device. Translation is a draft. " + why + " Run: offgrid translate proof --model-file <model.gguf>";
+        ? tr("Saved proof is for another device.")
+        : tx("No passing proof is saved for this device.", "No hay una prueba aprobada guardada para este dispositivo.");
+      verification.textContent = targetName + tx(": NOT verified on this device. Translation is a draft. ", ": NO verificado en este dispositivo. La traducción es un borrador. ") + why + tx(" Run: offgrid translate proof --model-file <model.gguf>", " Ejecute: offgrid translate proof --model-file <model.gguf>");
     }
   };
 
@@ -524,9 +530,9 @@
       statusLoaded = false;
       setStatus("unavailable");
       verification.dataset.state = "unverified";
-      verification.textContent = "Language verification status is unavailable. Treat translation as an unverified draft.";
-      phraseList.replaceChildren(make("p", { class: "offgrid-translate-note", text: "Phrasebook needs the local Studio status." }));
-      showError("Translation status did not load: " + (error && error.message ? error.message : error) + ".");
+      verification.textContent = tr("Language verification status is unavailable. Treat translation as an unverified draft.");
+      phraseList.replaceChildren(make("p", { class: "offgrid-translate-note", text: tr("Phrasebook needs the local Studio status.") }));
+      showError(tx("Translation status did not load: ", "El estado de traducción no se cargó: ") + (error && error.message ? error.message : error) + ".");
     }
   };
 
@@ -535,18 +541,18 @@
     showError("");
     const text = inputText();
     if (!text) {
-      showError("Type a message to translate.");
+      showError(tr("Type a message to translate."));
       return;
     }
     const mode = modeSelect.value === "mesh" ? "mesh" : "text";
     if (mode === "mesh" && byteLength(text) > MESH_LIMIT) {
-      showError("Mesh text is " + byteLength(text) + " bytes. Shorten it to " + MESH_LIMIT + " bytes or fewer.");
+      showError(tx("Mesh text is ", "El texto malla tiene ") + byteLength(text) + tx(" bytes. Shorten it to ", " bytes. Redúzcalo a ") + MESH_LIMIT + tx(" bytes or fewer.", " bytes o menos."));
       return;
     }
     const source = sourceSelect.value;
     const target = targetSelect.value;
     if (source === target) {
-      showError("Choose two different languages.");
+      showError(tr("Choose two different languages."));
       return;
     }
     translateButton.disabled = true;
@@ -570,19 +576,19 @@
       speakButton.hidden = !output.textContent;
       if (payload.verification) {
         const verdict = payload.verification.verified === true
-          ? "verified on this device (spot-check only)"
-          : "NOT verified on this device; this is a draft";
+          ? tr("verified on this device (spot-check only)")
+          : tr("NOT verified on this device; this is a draft");
         verification.dataset.state = payload.verification.verified === true ? "verified" : "unverified";
         verification.textContent = (payload.verification.native_name || LANGUAGE_NAMES[target] || target) + ": " + verdict + ".";
       }
       if (payload.mode === "mesh") {
-        counter.textContent = String(payload.bytes || 0) + " / " + MESH_LIMIT + " bytes (mesh)";
+        counter.textContent = String(payload.bytes || 0) + " / " + MESH_LIMIT + tx(" bytes (mesh)", " bytes (malla)");
       }
       setStatus("done");
       if (speakAfter) await speakText(output.textContent, target);
     } catch (error) {
       setStatus("ready");
-      showError(error && error.message ? error.message : "Translation failed.");
+      showError(error && error.message ? error.message : tr("Translation failed."));
     } finally {
       translateButton.disabled = false;
     }

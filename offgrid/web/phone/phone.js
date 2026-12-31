@@ -2,6 +2,9 @@
 (() => {
   "use strict";
 
+  const I18N = window.PhoneI18n;
+  const tr = (value) => (I18N ? I18N.t(value) : value);
+
   const HOME_URL = "/phone/api/home";
   const CONTROL_URL = "/phone/api/control";
   const refresh = document.getElementById("refresh");
@@ -49,8 +52,8 @@
     point.description || String(point.name || "").replace(/_/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
 
   const pointValue = (point) => {
-    if (!point.ok) return "Unavailable";
-    const value = point.value == null || point.value === "" ? "No reading" : point.value;
+    if (!point.ok) return tr("Unavailable");
+    const value = point.value == null || point.value === "" ? tr("No reading") : point.value;
     return point.unit ? value + " " + point.unit : value;
   };
 
@@ -63,7 +66,7 @@
       name.appendChild(node("span", "", pointLabel(point)));
       const detail = point.ok
         ? point.kind
-        : point.detail || "No reading";
+        : point.detail || tr("No reading");
       name.appendChild(node("small", "", detail));
       row.appendChild(name);
       const value = node("div", "point-value" + (point.ok ? "" : " bad"), pointValue(point));
@@ -82,14 +85,14 @@
         "small",
         "",
         control.state === true
-          ? "On · " + control.device
+          ? tr("On") + " · " + control.device
           : control.state === false
-            ? "Off · " + control.device
-            : "No reading · " + control.device
+            ? tr("Off") + " · " + control.device
+            : tr("No reading") + " · " + control.device
       )
     );
     row.appendChild(copy);
-    const button = node("button", "", control.state === true ? "Turn off" : "Turn on");
+    const button = node("button", "", tr(control.state === true ? "Turn off" : "Turn on"));
     button.type = "button";
     button.disabled = !control.available;
     button.addEventListener("click", () => {
@@ -104,10 +107,10 @@
     const enabled = Boolean(data.controls_enabled);
     const devices = Array.isArray(data.devices) ? data.devices : [];
     const controls = Array.isArray(data.controls) ? data.controls : [];
-    text(status, data.message || (connected ? "Home is connected." : "No home connected yet."));
-    setPolicy(enabled ? "ready" : "read-only", enabled ? "Control on" : "Read-only");
+    text(status, data.message || tr(connected ? "Home is connected." : "No home connected yet."));
+    setPolicy(enabled ? "ready" : "read-only", tr(enabled ? "Control on" : "Read-only"));
     const when = data.updated_at ? new Date(data.updated_at * 1000) : null;
-    text(updated, when ? "Updated " + when.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "");
+    text(updated, when ? tr("Updated") + " " + when.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "");
 
     if (controlsBox) controlsBox.replaceChildren();
     if (devicesBox) devicesBox.replaceChildren();
@@ -115,7 +118,7 @@
     devicesSection.hidden = !connected || devices.length === 0;
     empty.hidden = connected;
     if (deviceCount) {
-      deviceCount.textContent = devices.length === 1 ? "1 device" : devices.length + " devices";
+      deviceCount.textContent = devices.length === 1 ? tr("1 device") : devices.length + " " + tr("devices");
     }
     devices.forEach((device) => devicesBox && devicesBox.appendChild(renderPoints(device)));
     controls.forEach((control) => controlsBox && controlsBox.appendChild(renderControl(control)));
@@ -124,15 +127,15 @@
   };
 
   const pairingNeeded = () => {
-    setPolicy("read-only", "Not paired");
-    text(status, "This phone is not paired with Studio.");
+    setPolicy("read-only", tr("Not paired"));
+    text(status, tr("This phone is not paired with Studio."));
     text(updated, "");
     if (controlsSection) controlsSection.hidden = true;
     if (devicesSection) devicesSection.hidden = true;
     if (empty) empty.hidden = true;
     if (controlsBox) controlsBox.replaceChildren();
     if (devicesBox) devicesBox.replaceChildren();
-    showError("Open OffGrid Studio on your computer, choose Phone, and scan the new QR code.");
+    showError(tr("Open OffGrid Studio on your computer, choose Phone, and scan the new QR code."));
   };
 
   const readError = async (response) => {
@@ -158,7 +161,7 @@
         return;
       }
       if (!response.ok) {
-        throw new Error((await readError(response)) || "Home status is unavailable.");
+        throw new Error((await readError(response)) || tr("Home status is unavailable."));
       }
       render(await response.json());
     } catch (error) {
@@ -199,14 +202,14 @@
       if (!response.ok || !data || !data.ok) {
         const detail =
           (data && (data.detail || (data.error && data.error.message))) ||
-          "That control was not accepted.";
+          tr("That control was not accepted.");
         showError(detail);
         return;
       }
       if (navigator.vibrate) navigator.vibrate(12);
       await load();
     } catch (error) {
-      showError(error && error.message ? error.message : "The control could not be sent.");
+      showError(error && error.message ? error.message : tr("The control could not be sent."));
     } finally {
       if (button) button.disabled = false;
     }

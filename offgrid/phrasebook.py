@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 PHRASEBOOK_VERSION = 1
 REVIEWED_AT = "2026-12-30"
@@ -332,12 +332,121 @@ def speak_text(phrase_id: Any, locale: str = "es") -> str:
     return item["es"] if str(locale or "es").lower().startswith("es") else item["en"]
 
 
+def accuracy_report(phrases: Optional[Sequence[Mapping[str, Any]]] = None) -> Dict[str, Any]:
+    """Check the phrasebook pairs and their lookup paths.
+
+    This is a structural, lookup and round-trip check of human-written pairs.
+    It calls the real ``get_phrase``, ``speak_text`` and ``search_phrases``
+    functions.  It does not machine-translate, and it is not an independent
+    language review.
+    """
+    rows = list(PHRASES if phrases is None else phrases)
+    failures: List[Dict[str, str]] = []
+    seen_ids: set[str] = set()
+    seen_en: set[str] = set()
+    seen_es: set[str] = set()
+    category_ids = {item["id"] for item in CATEGORIES}
+    counts = {
+        "unique_ids": 0,
+        "known_category": 0,
+        "english_present": 0,
+        "spanish_present": 0,
+        "pronunciation_present": 0,
+        "languages_differ": 0,
+        "search_roundtrip": 0,
+    }
+
+    def note(ident: str, problem: str) -> None:
+        failures.append({"id": ident or "?", "problem": problem})
+
+    for row in rows:
+        ident = str(row.get("id") or "").strip()
+        if not re.fullmatch(r"[a-z0-9-]+", ident):
+            note(ident, "id must use lowercase letters, digits and hyphens")
+        elif ident in seen_ids:
+            note(ident, "duplicate id")
+        else:
+            seen_ids.add(ident)
+            counts["unique_ids"] += 1
+        if str(row.get("category") or "") not in category_ids:
+            note(ident, "unknown category")
+        else:
+            counts["known_category"] += 1
+        en = str(row.get("en") or "").strip()
+        es = str(row.get("es") or "").strip()
+        say = str(row.get("say") or "").strip()
+        note_text = str(row.get("note") or "")
+        if not en or "\ufffd" in en or "<" in en or ">" in en:
+            note(ident, "English text is empty or has unsafe characters")
+        elif _fold(en) in seen_en:
+            note(ident, "duplicate English text")
+        else:
+            seen_en.add(_fold(en))
+            counts["english_present"] += 1
+        if not es or "\ufffd" in es or "<" in es or ">" in es:
+            note(ident, "Spanish text is empty or has unsafe characters")
+        elif _fold(es) in seen_es:
+            note(ident, "duplicate Spanish text")
+        else:
+            seen_es.add(_fold(es))
+            counts["spanish_present"] += 1
+        if not say or any(ch.isdigit() for ch in say):
+            note(ident, "pronunciation guide is missing or has digits")
+        else:
+            counts["pronunciation_present"] += 1
+        if en and es and _fold(en) != _fold(es):
+            counts["languages_differ"] += 1
+        else:
+            note(ident, "English and Spanish text are the same")
+        category_label = _CATEGORY_BY_ID.get(str(row.get("category") or ""))
+        if category_label is not None and en and es:
+            # Use the real lookup, read-aloud and search paths so this check
+            # can fail when an entry is missing or does not round-trip.
+            try:
+                stored = get_phrase(ident)
+                spoke_en = speak_text(ident, "en")
+                spoke_es = speak_text(ident, "es")
+                found_en = {item["id"] for item in search_phrases(en, locale="en")}
+                found_es = {item["id"] for item in search_phrases(es, locale="es")}
+                roundtrip = (
+                    stored.get("en") == en
+                    and stored.get("es") == es
+                    and spoke_en == en
+                    and spoke_es == es
+                    and ident in found_en
+                    and ident in found_es
+                )
+            except KeyError:
+                roundtrip = False
+            if roundtrip:
+                counts["search_roundtrip"] += 1
+            else:
+                note(ident, "phrase does not round-trip through lookup, speech and search")
+
+    total_checks = len(rows) * len(counts)
+    passed_checks = sum(int(value) for value in counts.values())
+    return {
+        "ok": not failures and passed_checks == total_checks and bool(rows),
+        "reviewed_at": REVIEWED_AT,
+        "phrases": len(rows),
+        "total_checks": total_checks,
+        "passed_checks": passed_checks,
+        "checks": counts,
+        "failures": failures,
+        "scope": (
+            "Structural and round-trip checks of human-written pairs. "
+            "Not a model check and not an independent language review."
+        ),
+    }
+
+
 __all__ = [
     "CATEGORIES",
     "PHRASEBOOK_VERSION",
     "PHRASES",
     "REVIEWED_AT",
     "SAFETY_LINE",
+    "accuracy_report",
     "categories",
     "get_phrase",
     "payload",

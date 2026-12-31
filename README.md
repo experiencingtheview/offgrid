@@ -995,6 +995,7 @@ text channel; OffGrid does not send radio traffic itself.
  offgrid translate text --text "Where is the nearest hospital?" --to es
  offgrid translate mesh --text "I need water." --to es
  offgrid translate proof --model-file /path/to/model.gguf --device-label pixel-8
+ offgrid translate phrasebook --verify
  offgrid translate status
 ```
 
@@ -1010,17 +1011,25 @@ separately with `sh scripts/termux_voice_setup.sh --install --tts-model-es`.
 saved proof for this device passes model size, speed and all accuracy
 spot-checks. The proof reads the real size and SHA-256 of a local model file,
 is bound to this workspace's device id and platform, and rejects a
-self-reported size. English is the base language. No model proof has been run
-on phone hardware in this round, so model translation and the Spanish voice
-are **not verified on a phone** yet; the UI shows a draft warning.
-Human-written Spanish Field and phrasebook text is not a model claim. Spanish
-coverage is partial: the Phone Field page, its 4 cards, 5 checklists and the
-phrasebook are localized, while Studio panel labels, chat, settings, Command
-Center panels, Learning Center and Library content remain English and are
-listed as gaps. Voice-to-voice translation goes through the phone hub to its
-loopback voice helper (the hub relays `/transcribe` and `/tts`), and has not
-been verified on a phone. See [docs/TRANSLATION.md](docs/TRANSLATION.md) for
-the exact rules, coverage and manual phone checks.
+self-reported size. It records average, p50, p95 and maximum latency against
+the 8.0 second budget. English is the base language. No model proof has been run
+on phone hardware in this round, so model translation, Spanish voice and
+voice-to-voice translation are **roadmap** items and **not verified on a phone**
+yet; the UI shows a draft warning and the status payload marks them as roadmap.
+Human-written Spanish Field and phrasebook text is not a model claim.
+`offgrid translate phrasebook --verify` runs 231 structural and round-trip
+checks over all 33 phrases.
+
+Spanish coverage is partial: the Phone Field page, its 4 cards, 5 checklists,
+the phrasebook, the Studio core shell, Translate and Voice panels, sign-in and
+loading pages, Phone Home, AR Field and Command Center core navigation are
+localized with an **English / Español** selector. Long help text, deep
+tool panels, live server messages, chat replies, Learning Center and Library
+content remain English and are listed as gaps. Voice-to-voice translation goes
+through the phone hub to its loopback voice helper (the hub relays `/transcribe`
+and `/tts`), and has not been verified on a phone. See
+[docs/TRANSLATION.md](docs/TRANSLATION.md) for the exact rules, coverage and
+manual phone checks.
 
 ## Models that work well
 

@@ -860,8 +860,14 @@ For the short version:
   `/tts` endpoint accepts `{"text": "...", "lang": "es"}`. The Spanish voice
   is optional and has not been verified on phone hardware yet.
 - Offline translation: Studio's **Translate** panel uses the local model and
-  shows when a language is not verified on the device. The Field page has a
-  language selector for Spanish labels, cards, checklists and phrasebook. See
+  shows when a language is not verified on the device. Studio, Phone Home, AR
+  Field, the Field page and Command Center core navigation have an offline
+  **English / Español** selector; the Field page has full Spanish labels,
+  cards, checklists and phrasebook. The unverified items are marked in the
+  API `roadmap` list (`es-model-phone-proof`, `es-phone-voice`,
+  `voice-to-voice-phone`, `ui-spanish-remaining`). `offgrid translate
+  phrasebook --verify` runs 231 checks over all 33 phrases, and proofs record
+  p50, p95 and maximum latency against the 8.0 second budget. See
   [TRANSLATION.md](TRANSLATION.md) for proof rules and phone checks. The local
   voice helper's `/transcribe` and `/tts` endpoints support the voice-to-voice
   chain when the helper is running. No cloud, account or telemetry is used.
