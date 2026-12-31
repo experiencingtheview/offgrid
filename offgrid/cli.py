@@ -63,6 +63,7 @@ OffGrid - a free, offline, multi-agent coding team on your own machine.
   offgrid health [check|record-tests]               one honest 0-100 health score with the top three fixes
   offgrid digest [show|review|record]               what OffGrid did while you were gone, with a reviewable record
   offgrid guardian [status|setup|run|override|thresholds|on|off]  freeze and water leak alerts with optional valve shutoff
+  offgrid panic [status|setup|trigger|speech|cancel|test|audit]  local panic button, duress cancel, profiles and audit log
   offgrid power [add|list|log|status|service|config|autostart|manual-stop]  generator run hours, fuel trend and safe autostart
   offgrid voice [status|enable|disable|listen|command|say]  offline voice control with a local wake word and five commands
   offgrid convoy [create|invite|join|status|share|send|inbox|revoke|leave]  share alerts and location with paired rigs over Meshtastic
@@ -1970,6 +1971,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _field_guardian.add_arguments(guardian)
     add_common(guardian)
+
+    from . import panic as _panic
+
+    panic = subparsers.add_parser(
+        "panic", help="local panic button, duress cancel, profiles and audit log"
+    )
+    _panic.add_arguments(panic)
+    add_common(panic)
 
     power = subparsers.add_parser(
         "power", help="generator run hours, fuel trend, service reminders and safe autostart"
@@ -9166,6 +9175,12 @@ def cmd_guardian(args: argparse.Namespace) -> int:
     return field_guardian.handle_cli(args)
 
 
+def cmd_panic(args: argparse.Namespace) -> int:
+    from . import panic
+
+    return panic.handle_cli(args)
+
+
 def cmd_power(args: argparse.Namespace) -> int:
     from . import field_power
 
@@ -9542,6 +9557,7 @@ COMMANDS = {
     "health": cmd_health,
     "digest": cmd_digest,
     "guardian": cmd_guardian,
+    "panic": cmd_panic,
     "power": cmd_power,
     "voice": cmd_voice,
     "convoy": cmd_convoy,

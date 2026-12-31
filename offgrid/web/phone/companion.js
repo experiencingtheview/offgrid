@@ -19,6 +19,22 @@
     modeDetail: document.getElementById("companion-mode-detail"),
     modeHome: document.getElementById("companion-mode-home"),
     modeLeaving: document.getElementById("companion-mode-leaving"),
+    panicStatus: document.getElementById("companion-panic-status"),
+    panicMessage: document.getElementById("companion-panic-message"),
+    panicTrigger: document.getElementById("companion-panic-trigger"),
+    panicCancelForm: document.getElementById("companion-panic-cancel-form"),
+    panicCancelPassphrase: document.getElementById("companion-panic-cancel-passphrase"),
+    panicImOk: document.getElementById("companion-panic-im-ok"),
+    panicTest: document.getElementById("companion-panic-test"),
+    panicStopTest: document.getElementById("companion-panic-stop-test"),
+    panicSpeechForm: document.getElementById("companion-panic-speech-form"),
+    panicSpeechText: document.getElementById("companion-panic-speech-text"),
+    panicSpeechNote: document.getElementById("companion-panic-speech-note"),
+    panicWho: document.getElementById("companion-panic-who"),
+    panicEmergency: document.getElementById("companion-panic-emergency"),
+    panicFalseForm: document.getElementById("companion-panic-false-form"),
+    panicFalseReason: document.getElementById("companion-panic-false-reason"),
+    panicAudit: document.getElementById("companion-panic-audit"),
     alerts: document.getElementById("companion-alerts"),
     alertsEmpty: document.getElementById("companion-alerts-empty"),
     homeSummary: document.getElementById("companion-home-summary"),
@@ -263,8 +279,157 @@
     renderReport(snap.report || {});
     renderTalks(Array.isArray(snap.talks) ? snap.talks : []);
     renderFallback(snap.fallback || {});
+    renderPanic(snap.panic || {});
     renderLink(snap.link || {});
     renderApps(snap.apps || {});
+  }
+
+  function renderPanic(panic) {
+    const info = panic && typeof panic === "object" ? panic : {};
+    const status = String(info.status || "unavailable");
+    const label = String(info.status_label || (status === "active" ? "PANIC ALERT ACTIVE" : "Ready"));
+    if (els.panicStatus) {
+      els.panicStatus.textContent = label;
+      els.panicStatus.className = "muted panic-status panic-" + status;
+    }
+    if (els.panicTrigger) {
+      els.panicTrigger.disabled = status === "active" || status === "test";
+    }
+    show(els.panicStopTest, status === "test");
+    const who = info.who_alerted && typeof info.who_alerted === "object" ? info.who_alerted : {};
+    if (els.panicWho) {
+      els.panicWho.replaceChildren();
+      const lines = Array.isArray(who.lines) ? who.lines : [];
+      lines.forEach((line) => {
+        els.panicWho.append(node("li", "alert-item", String(line)));
+      });
+      if (!lines.length) {
+        els.panicWho.append(node("li", "muted", "Open panic setup on the hub to add contacts and see who gets alerted."));
+      }
+    }
+    if (els.panicEmergency) {
+      els.panicEmergency.textContent = String(
+        info.emergency_note || who.emergency_note || "OffGrid does not call emergency services automatically."
+      );
+    }
+    if (els.panicSpeechNote) {
+      els.panicSpeechNote.textContent = String(
+        info.speech_note || "Speech is recognized only on the device. No audio leaves it."
+      );
+    }
+    if (els.panicAudit) {
+      els.panicAudit.replaceChildren();
+      const entries = Array.isArray(info.audit) ? info.audit.slice(0, 5) : [];
+      entries.forEach((entry) => {
+        const item = entry && typeof entry === "object" ? entry : {};
+        const when = item.at ? formatWhen(item.at) + " - " : "";
+        els.panicAudit.append(
+          node("li", "hint", when + String(item.event || "") + ": " + String(item.detail || ""))
+        );
+      });
+      if (!entries.length) {
+        els.panicAudit.append(node("li", "muted", "No panic events yet."));
+      }
+    }
+  }
+
+  async function panicAction(payload) {
+    const data = await postJson(ACTION_URL, payload, true);
+    if (els.panicMessage) {
+      els.panicMessage.textContent = data ? String(data.message || "") : "";
+    }
+    if (payload.action === "panic_cancel" && els.panicCancelPassphrase) {
+      els.panicCancelPassphrase.value = "";
+    }
+    if (payload.action === "panic_speech" && els.panicSpeechText) {
+      els.panicSpeechText.value = "";
+    }
+    await refresh();
+    return data;
+  }
+
+  function bindPanic() {
+    let pressTimer = null;
+    let longFired = false;
+    const clearPress = () => {
+      if (pressTimer) {
+        window.clearTimeout(pressTimer);
+        pressTimer = null;
+      }
+    };
+    if (els.panicTrigger) {
+      els.panicTrigger.addEventListener("click", () => {
+        if (longFired) {
+          longFired = false;
+          return;
+        }
+        panicAction({ action: "panic_trigger", source: "phone_widget", tier: "phone", long_press: false });
+      });
+      els.panicTrigger.addEventListener("pointerdown", () => {
+        clearPress();
+        pressTimer = window.setTimeout(() => {
+          pressTimer = null;
+          longFired = true;
+          window.setTimeout(() => {
+            longFired = false;
+          }, 700);
+          panicAction({ action: "panic_trigger", source: "phone_widget", tier: "phone", long_press: true });
+        }, 1200);
+      });
+      ["pointerup", "pointerleave", "pointercancel"].forEach((type) => {
+        els.panicTrigger.addEventListener(type, clearPress);
+      });
+    }
+    if (els.panicCancelForm) {
+      els.panicCancelForm.addEventListener("submit", (event) => {
+        event.preventDefault();
+        const value = String((els.panicCancelPassphrase && els.panicCancelPassphrase.value) || "");
+        if (!value) {
+          if (els.panicMessage) els.panicMessage.textContent = "Enter the cancel passphrase first.";
+          return;
+        }
+        panicAction({ action: "panic_cancel", passphrase: value });
+      });
+    }
+    if (els.panicImOk) {
+      els.panicImOk.addEventListener("click", () => {
+        panicAction({ action: "panic_im_ok" });
+      });
+    }
+    if (els.panicTest) {
+      els.panicTest.addEventListener("click", () => {
+        panicAction({ action: "panic_test", tier: "phone" });
+      });
+    }
+    if (els.panicStopTest) {
+      els.panicStopTest.addEventListener("click", () => {
+        panicAction({ action: "panic_stop_test" });
+      });
+    }
+    if (els.panicSpeechForm) {
+      els.panicSpeechForm.addEventListener("submit", (event) => {
+        event.preventDefault();
+        const transcript = String((els.panicSpeechText && els.panicSpeechText.value) || "").trim();
+        if (!transcript) {
+          if (els.panicMessage) els.panicMessage.textContent = "Type the spoken phrase first.";
+          return;
+        }
+        panicAction({
+          action: "panic_speech",
+          transcript: transcript,
+          tier: "phone",
+          device_local: true,
+        });
+      });
+    }
+    if (els.panicFalseForm) {
+      els.panicFalseForm.addEventListener("submit", (event) => {
+        event.preventDefault();
+        const reason = String((els.panicFalseReason && els.panicFalseReason.value) || "").trim();
+        const passphrase = String((els.panicCancelPassphrase && els.panicCancelPassphrase.value) || "");
+        panicAction({ action: "panic_false_alarm", reason: reason, passphrase: passphrase });
+      });
+    }
   }
 
   function renderAlerts(alerts) {
@@ -899,6 +1064,7 @@
 
   function bind() {
     els.refresh.addEventListener("click", () => refresh());
+    bindPanic();
     els.modeHome.addEventListener("click", () => {
       companionAction({ action: "mode", value: "home" });
     });

@@ -370,8 +370,138 @@ const bindCompanionLink = () => {
   loadCompanionLink();
 };
 
+const panicState = {
+  snapshot: null,
+  busy: false
+};
+
+const renderPanic = (data) => {
+  const info = data && typeof data === "object" ? data : {};
+  panicState.snapshot = info;
+  const status = String(info.status || "unavailable");
+  setText("panic-status", String(info.status_label || status));
+  const trigger = byId("panic-trigger");
+  if (trigger) trigger.disabled = status === "active" || status === "test";
+  const stop = byId("panic-stop-test");
+  if (stop) stop.hidden = status !== "test";
+  const who = info.who_alerted && typeof info.who_alerted === "object" ? info.who_alerted : {};
+  const whoList = byId("panic-who");
+  if (whoList) {
+    clearNode(whoList);
+    const lines = Array.isArray(who.lines) ? who.lines : [];
+    lines.forEach((line) => whoList.appendChild(make("li", { text: String(line) })));
+    if (!lines.length) {
+      whoList.appendChild(make("li", { text: "Open panic setup in Studio Home to add contacts." }));
+    }
+  }
+  setText(
+    "panic-emergency",
+    info.emergency_note || who.emergency_note || "OffGrid does not call emergency services automatically."
+  );
+  const select = byId("panic-profile");
+  if (select) {
+    clearNode(select);
+    const profiles = Array.isArray(info.profiles) ? info.profiles : [];
+    profiles.forEach((item) => {
+      const option = make("option", {
+        value: item.id,
+        text: String(item.name || item.id) + " (" + (Array.isArray(item.actions) ? item.actions.map((a) => a.kind).join(", ") : "") + ")"
+      });
+      if (item.id === info.default_profile) option.selected = true;
+      select.appendChild(option);
+    });
+  }
+  const auditList = byId("panic-audit");
+  if (auditList) {
+    clearNode(auditList);
+    const entries = Array.isArray(info.audit) ? info.audit.slice(0, 8) : [];
+    entries.forEach((entry) => {
+      const item = entry && typeof entry === "object" ? entry : {};
+      auditList.appendChild(
+        make("li", {
+          text: String(item.at || "") + " - " + String(item.event || "") +
+            (item.test ? " [test]" : "") + ": " + String(item.detail || "")
+        })
+      );
+    });
+    if (!entries.length) auditList.appendChild(make("li", { text: "No panic events yet." }));
+  }
+};
+
+const loadPanic = async () => {
+  setError("panic-error", "");
+  try {
+    const data = await request("/api/panic");
+    renderPanic(data);
+  } catch (error) {
+    setError("panic-error", friendlyApiError(error, "The panic system is not available."));
+  }
+};
+
+const runPanicAction = async (payload) => {
+  if (panicState.busy) return null;
+  panicState.busy = true;
+  setError("panic-error", "");
+  try {
+    const data = await request("/api/panic", { method: "POST", body: payload });
+    setText("panic-message", (data && data.message) || "");
+    if (payload.action === "cancel") {
+      const input = byId("panic-cancel-passphrase");
+      if (input) input.value = "";
+    }
+    await loadPanic();
+    return data || {};
+  } catch (error) {
+    setError("panic-error", friendlyApiError(error, "The panic action failed."));
+    return null;
+  } finally {
+    panicState.busy = false;
+  }
+};
+
+const bindPanic = () => {
+  const trigger = byId("panic-trigger");
+  if (trigger) {
+    trigger.addEventListener("click", () =>
+      runPanicAction({ action: "trigger", source: "hub_button", tier: "hub" })
+    );
+  }
+  const testButton = byId("panic-test");
+  if (testButton) testButton.addEventListener("click", () => runPanicAction({ action: "test", tier: "hub" }));
+  const stopButton = byId("panic-stop-test");
+  if (stopButton) stopButton.addEventListener("click", () => runPanicAction({ action: "stop_test" }));
+  const imOk = byId("panic-im-ok");
+  if (imOk) imOk.addEventListener("click", () => runPanicAction({ action: "im_ok" }));
+  const form = byId("panic-cancel-form");
+  if (form) {
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const input = byId("panic-cancel-passphrase");
+      const value = String((input && input.value) || "");
+      if (!value) {
+        setError("panic-error", "Enter the cancel passphrase first.");
+        return;
+      }
+      runPanicAction({ action: "cancel", passphrase: value });
+    });
+  }
+  const useProfile = byId("panic-profile-use");
+  if (useProfile) {
+    useProfile.addEventListener("click", () => {
+      const select = byId("panic-profile");
+      if (select && select.value) {
+        runPanicAction({ action: "set_default_profile", profile_id: select.value });
+      }
+    });
+  }
+  const refresh = byId("panic-refresh");
+  if (refresh) refresh.addEventListener("click", () => loadPanic());
+  loadPanic();
+};
+
 const bindCompanion = () => {
   const button = byId("companion-pair-button");
   if (button) button.addEventListener("click", () => pairPhoneCompanion());
   bindCompanionLink();
+  bindPanic();
 };

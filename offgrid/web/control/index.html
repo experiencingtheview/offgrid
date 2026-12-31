@@ -739,6 +739,36 @@
               <p id="companion-link-error" class="error" role="alert" hidden></p>
             </div>
           </div>
+          <div class="card" id="panic-card">
+            <div class="card-head">
+              <h2>Panic button</h2>
+              <button id="panic-refresh" type="button" class="button small secondary">Refresh</button>
+            </div>
+            <p class="muted small">Panic works without internet on the local network and uses the convoy mesh fallback when ready. No weaponized response is supported. OffGrid does not call 911 automatically.</p>
+            <p id="panic-status" class="muted small" role="status" aria-live="polite">checking</p>
+            <p id="panic-message" class="muted small" role="status" aria-live="polite"></p>
+            <div class="button-row">
+              <button id="panic-trigger" type="button" class="button primary">Trigger panic</button>
+              <button id="panic-test" type="button" class="button small secondary">Test mode</button>
+              <button id="panic-stop-test" type="button" class="button small secondary" hidden>Stop test</button>
+              <button id="panic-im-ok" type="button" class="button small secondary">I'm OK</button>
+            </div>
+            <form id="panic-cancel-form" class="inline-form">
+              <label for="panic-cancel-passphrase">Cancel passphrase</label>
+              <input id="panic-cancel-passphrase" type="password" maxlength="120" autocomplete="off">
+              <button type="submit" class="button small primary">Cancel alert</button>
+            </form>
+            <p class="muted small">Cancel needs the owner cancel passphrase. Saying I'm OK never cancels a panic alert. A duress cancel passphrase looks like it cancels, keeps the alert active and escalates it. Full audit stays in <code>.offgrid/panic/audit.jsonl</code> and the <code>offgrid panic audit</code> command.</p>
+            <p id="panic-emergency" class="muted small"></p>
+            <h3>Who gets alerted</h3>
+            <ul id="panic-who" class="plain-list" aria-live="polite"></ul>
+            <label for="panic-profile">Default response profile</label>
+            <select id="panic-profile"></select>
+            <button id="panic-profile-use" type="button" class="button small secondary">Use this profile</button>
+            <h3>Panic audit</h3>
+            <ul id="panic-audit" class="plain-list" aria-live="polite"></ul>
+            <p id="panic-error" class="error" role="alert" hidden></p>
+          </div>
         </section>
 
         <section id="view-security" class="view" data-view-panel="security" hidden>

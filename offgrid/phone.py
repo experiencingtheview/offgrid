@@ -79,7 +79,7 @@ MAX_SESSIONS = 8
 MAX_BODY = 8192
 COOKIE_NAME = "offgrid_phone"
 SAFE_CONTROL_KINDS = ("light", "switch", "fan")
-FIELD_ASSET_VERSION = "2026-12-30.4"
+FIELD_ASSET_VERSION = "2026-12-31.1"
 FIELD_CACHE_NAME = "offgrid-phone-v2"
 FIELD_INSTALL_NOTE = (
     "Install needs HTTPS or localhost. On an open LAN HTTP link, "
@@ -1131,6 +1131,8 @@ class PhoneGateway:
             )
         companion = self._companion_backend()
         try:
+            if action.startswith("panic_"):
+                return companion.panic_action(body)
             if action == "mode":
                 return companion.set_mode(body.get("value"))
             if action == "talk":

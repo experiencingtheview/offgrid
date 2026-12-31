@@ -231,7 +231,8 @@ and [docs/REAL_DEVICE_PROOF.md](docs/REAL_DEVICE_PROOF.md) for the phone hub
 real-device checklist, and [docs/PHONE_FIELD_CHECKLIST.md](docs/PHONE_FIELD_CHECKLIST.md)
 for the real-phone Field page checklist, and
 [docs/PHONE_COMPANION.md](docs/PHONE_COMPANION.md) for guided sensor setup, the
-phone companion and the app install checklist. To measure task quality with a real
+phone companion and the app install checklist, and [docs/PANIC.md](docs/PANIC.md)
+for the local panic button, duress cancel, response profiles and audit log. To measure task quality with a real
 local model, run `python3 scripts/offline_coding_benchmark.py --endpoint
 http://127.0.0.1:8080/v1`; see [docs/CODING_BENCHMARK.md](docs/CODING_BENCHMARK.md).
 
@@ -251,6 +252,7 @@ offgrid update check|apply|rollback PACK       check, verify signature, update, 
 offgrid health [check|record-tests]             one honest 0-100 score and top three fixes
 offgrid digest [show|review|record]             what OffGrid did while you were gone
 offgrid guardian [status|setup|run|override|thresholds|on|off]  freeze and leak alerts, optional valve shutoff
+offgrid panic [status|setup|trigger|speech|cancel|test|audit]  local panic button, duress cancel, profiles and audit log
 offgrid power [add|list|log|status|service|config|autostart|manual-stop]  generator hours, fuel trend, safe autostart
 offgrid voice [status|enable|disable|listen|command|say]  local wake word and five offline voice commands
 offgrid convoy [create|invite|join|status|share|send|inbox|revoke|leave]  paired rigs share alerts and location

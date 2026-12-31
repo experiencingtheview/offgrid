@@ -1,7 +1,7 @@
 /* Optional offline shell for OffGrid Home. API responses are never cached. */
 const CACHE = "offgrid-phone-v2";
-const ASSET_VERSION = "2026-12-30.4";
-const CACHE_VERSION = "2026-12-30.4";
+const ASSET_VERSION = "2026-12-31.1";
+const CACHE_VERSION = "2026-12-31.1";
 const ASSETS = [
   "/phone/",
   "/phone/phone.css",

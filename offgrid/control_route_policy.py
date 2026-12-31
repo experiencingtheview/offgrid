@@ -120,6 +120,7 @@ ALLOWED_POST_PATHS = frozenset(
         "/api/guided-setup",
         "/api/companion/pair",
         "/api/companion/link",
+        "/api/panic",
     }
 )
 ALLOWED_GET_PATHS = frozenset(
@@ -154,6 +155,7 @@ ALLOWED_GET_PATHS = frozenset(
         "/api/hub",
         "/api/guided-setup",
         "/api/companion/link",
+        "/api/panic",
         "/api/field-mode",
         "/api/field-mode/presets",
         "/api/system/readiness",

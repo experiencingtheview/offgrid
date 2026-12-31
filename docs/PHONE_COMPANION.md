@@ -66,6 +66,14 @@ Both devices must use the same local Wi-Fi or Ethernet network.
   refresh turns each failed device reading into one unread warning alert
   (`source: home`, one per failed reading key). The page does not claim a cloud
   push service. Other local tools can add alerts through the companion API.
+- **Panic button**: the companion page has a **Panic button** card with a big
+  PANIC button (tap or press and hold for a long press), a cancel passphrase
+  box, **I'm OK** (never cancels), **Run test**, a local spoken phrase box,
+  **Who gets alerted**, false-alarm logging and recent panic audit entries.
+  Panic actions use `POST /phone/api/companion` with the `panic_` prefix and
+  the snapshot includes a `panic` block. Speech is recognized only on the
+  device and no audio leaves it. OffGrid does not call 911 automatically and
+  does not allow weaponized responses. See [docs/PANIC.md](PANIC.md).
 - **House now**: local device readings from the hub, with failed readings shown
   as problems.
 - **Nightly report**: built on the hub from local readings, unread alerts and
@@ -90,7 +98,8 @@ Both devices must use the same local Wi-Fi or Ethernet network.
   names are never put in the companion snapshot.
 
 The companion snapshot stays on the local gateway: it contains mode, alerts,
-report text, readings, talk history, fallback readiness and the app checklist.
+report text, readings, talk history, fallback readiness, panic status and the
+app checklist.
 It contains no Home Assistant token, no Studio access key and no convoy key.
 
 ## 3. Auto-install checklist

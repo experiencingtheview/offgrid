@@ -244,6 +244,7 @@ class PhoneCompanion:
         self._convoy_instance = convoy
         self._link_instance = link
         self._lock = threading.RLock()
+        self._panic_instance: Any = None
         self.path = self.root / STATE_DIRECTORY / STATE_FILENAME
 
     # -- storage ---------------------------------------------------------
@@ -1088,6 +1089,38 @@ class PhoneCompanion:
             "note": FALLBACK_NOTE,
         }
 
+    # -- panic -----------------------------------------------------------
+    def panic_backend(self) -> Any:
+        if self._panic_instance is None:
+            from .panic import PanicSystem
+
+            self._panic_instance = PanicSystem(
+                self.root, self.config, clock=self.clock, companion=self
+            )
+        return self._panic_instance
+
+    def panic_snapshot(self) -> Dict[str, Any]:
+        try:
+            return self.panic_backend().snapshot()
+        except Exception as exc:  # noqa: BLE001 - keep the companion page usable
+            return {
+                "ok": False,
+                "status": "unavailable",
+                "alert_active": False,
+                "test_active": False,
+                "message": _clean(f"Panic state is not available: {exc}", 160),
+                "automatic_911": False,
+                "who_alerted": {"lines": [], "deliveries": []},
+            }
+
+    def panic_action(self, body: Mapping[str, Any]) -> Dict[str, Any]:
+        from .panic import PanicError
+
+        try:
+            return self.panic_backend().handle_action(body)
+        except PanicError as exc:
+            raise CompanionError(str(exc)) from None
+
     # -- snapshot --------------------------------------------------------
     def snapshot(
         self,
@@ -1167,6 +1200,7 @@ class PhoneCompanion:
             "home": home,
             "fallback": self.meshtastic_status(),
             "link": self.link_status(),
+            "panic": self.panic_snapshot(),
             "apps": apps,
             "privacy": PRIVACY_NOTE,
             "offline_note": (

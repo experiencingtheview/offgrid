@@ -53,6 +53,54 @@
   const homePackList = document.getElementById("offgrid-home-pack-list");
   const homePackDetail = document.getElementById("offgrid-home-pack-detail");
   const homePackStatus = document.getElementById("offgrid-home-pack-status");
+  const panicStatus = document.getElementById("offgrid-panic-status");
+  const panicMessage = document.getElementById("offgrid-panic-message");
+  const panicTrigger = document.getElementById("offgrid-panic-trigger");
+  const panicLongPress = document.getElementById("offgrid-panic-long-press");
+  const panicTest = document.getElementById("offgrid-panic-test");
+  const panicStopTest = document.getElementById("offgrid-panic-stop-test");
+  const panicRefresh = document.getElementById("offgrid-panic-refresh");
+  const panicCancelForm = document.getElementById("offgrid-panic-cancel-form");
+  const panicCancelPassphrase = document.getElementById("offgrid-panic-cancel-passphrase");
+  const panicImOk = document.getElementById("offgrid-panic-im-ok");
+  const panicSpeechForm = document.getElementById("offgrid-panic-speech-form");
+  const panicSpeechText = document.getElementById("offgrid-panic-speech-text");
+  const panicSpeechNote = document.getElementById("offgrid-panic-speech-note");
+  const panicWho = document.getElementById("offgrid-panic-who");
+  const panicEmergency = document.getElementById("offgrid-panic-emergency");
+  const panicProfile = document.getElementById("offgrid-panic-profile");
+  const panicProfileUse = document.getElementById("offgrid-panic-profile-use");
+  const panicProfileName = document.getElementById("offgrid-panic-profile-name");
+  const panicActionList = document.getElementById("offgrid-panic-action-list");
+  const panicBuilderDevice = document.getElementById("offgrid-panic-builder-device");
+  const panicBuilderPoint = document.getElementById("offgrid-panic-builder-point");
+  const panicBuilderValue = document.getElementById("offgrid-panic-builder-value");
+  const panicBuilderTarget = document.getElementById("offgrid-panic-builder-target");
+  const panicBuilderContact = document.getElementById("offgrid-panic-builder-contact");
+  const panicSaveProfile = document.getElementById("offgrid-panic-save-profile");
+  const panicWizard = document.getElementById("offgrid-panic-wizard");
+  const panicWizardNote = document.getElementById("offgrid-panic-wizard-note");
+  const panicCompleteWizard = document.getElementById("offgrid-panic-complete-wizard");
+  const panicSetPanic = document.getElementById("offgrid-panic-panic-phrase");
+  const panicSetDuress = document.getElementById("offgrid-panic-duress-phrase");
+  const panicSetCancel = document.getElementById("offgrid-panic-set-cancel");
+  const panicSetDuressCancel = document.getElementById("offgrid-panic-set-duress-cancel");
+  const panicSaveSetup = document.getElementById("offgrid-panic-save-setup");
+  const panicContactName = document.getElementById("offgrid-panic-contact-name");
+  const panicContactChannel = document.getElementById("offgrid-panic-contact-channel");
+  const panicAddContact = document.getElementById("offgrid-panic-add-contact");
+  const panicContacts = document.getElementById("offgrid-panic-contacts");
+  const panicButtonKind = document.getElementById("offgrid-panic-button-kind");
+  const panicButtonLabel = document.getElementById("offgrid-panic-button-label");
+  const panicButtonGesture = document.getElementById("offgrid-panic-button-gesture");
+  const panicPairButton = document.getElementById("offgrid-panic-pair-button");
+  const panicButtonSteps = document.getElementById("offgrid-panic-button-steps");
+  const panicButtons = document.getElementById("offgrid-panic-buttons");
+  const panicButtonLong = document.getElementById("offgrid-panic-button-long");
+  const panicFalseForm = document.getElementById("offgrid-panic-false-form");
+  const panicFalseReason = document.getElementById("offgrid-panic-false-reason");
+  const panicFalseList = document.getElementById("offgrid-panic-false-list");
+  const panicAudit = document.getElementById("offgrid-panic-audit");
 
   const phonePanel = document.getElementById("offgrid-phone");
   const phoneToggle = document.getElementById("offgrid-phone-toggle");
@@ -1463,6 +1511,311 @@
     }
   };
 
+  let panicState = null;
+  let panicActionsBuilt = false;
+
+  const renderPanic = (data) => {
+    if (!data || typeof data !== "object") return;
+    panicState = data;
+    const status = String(data.status || "idle");
+    setText(panicStatus, String(data.status_label || status));
+    if (panicTrigger) panicTrigger.disabled = status === "active" || status === "test";
+    if (panicStopTest) panicStopTest.hidden = status !== "test";
+    if (panicSpeechNote) {
+      setText(panicSpeechNote, data.speech_note || "Speech is recognized only on the device. No audio leaves it.");
+    }
+    const who = data.who_alerted && typeof data.who_alerted === "object" ? data.who_alerted : {};
+    if (panicWho) {
+      panicWho.innerHTML = (Array.isArray(who.lines) ? who.lines : []).map((line) =>
+        '<li class="offgrid-panic-item">' + escape(line) + "</li>"
+      ).join("") || '<li class="offgrid-panic-item">Open setup below to add trusted contacts.</li>';
+    }
+    if (panicEmergency) {
+      setText(
+        panicEmergency,
+        data.emergency_note || who.emergency_note || "OffGrid does not call emergency services automatically."
+      );
+    }
+    if (panicProfile) {
+      const profiles = Array.isArray(data.profiles) ? data.profiles : [];
+      const chosen = String(data.default_profile || "");
+      panicProfile.innerHTML = profiles.map((item) =>
+        '<option value="' + escape(item.id) + '"' +
+        (item.id === chosen ? " selected" : "") + ">" +
+        escape(item.name) + " (" + escape((item.actions || []).map((a) => a.kind).join(", ")) + ")" +
+        "</option>"
+      ).join("");
+    }
+    if (panicActionList && !panicActionsBuilt) {
+      const catalog = Array.isArray(data.actions_catalog) ? data.actions_catalog : [];
+      panicActionList.innerHTML = catalog.map((item) =>
+        '<label class="offgrid-panic-check"><input type="checkbox" class="offgrid-panic-action" value="' +
+        escape(item.kind) + '"> ' + escape(item.label || item.kind) + "</label>"
+      ).join("");
+      panicActionsBuilt = true;
+    }
+    const wizard = data.wizard && typeof data.wizard === "object" ? data.wizard : {};
+    if (panicWizard) {
+      const steps = Array.isArray(wizard.steps) ? wizard.steps : [];
+      panicWizard.innerHTML = steps.map((step) =>
+        "<li class=\"offgrid-panic-item\">" + (step.done ? "[done] " : "[ ] ") +
+        "<b>" + escape(step.title || step.id) + "</b>" + (step.required ? "" : " (optional)") +
+        "<br><small>" + escape(step.body || "") + "</small></li>"
+      ).join("");
+    }
+    if (panicWizardNote) {
+      if (wizard.completed) {
+        setText(panicWizardNote, "Panic setup is complete. Run a test any time.");
+      } else {
+        const steps = Array.isArray(wizard.steps) ? wizard.steps : [];
+        const next = steps.find((step) => step.required && !step.done);
+        setText(
+          panicWizardNote,
+          next
+            ? "Next step: " + String(next.title || "") + ". " + String(next.body || "")
+            : "All required steps are done. Choose Finish setup."
+        );
+      }
+    }
+    if (panicContacts) {
+      const contacts = Array.isArray(data.contacts) ? data.contacts : [];
+      panicContacts.innerHTML = contacts.map((item) =>
+        '<li class="offgrid-panic-item">' + escape(item.name) + " - " + escape(item.channel) + "</li>"
+      ).join("") || '<li class="offgrid-panic-item">No trusted contacts yet.</li>';
+    }
+    if (panicButtons) {
+      const buttons = Array.isArray(data.buttons) ? data.buttons : [];
+      panicButtons.innerHTML = buttons.map((item) =>
+        '<li class="offgrid-panic-item">' + escape(item.label) + " (" + escape(item.kind) + ", " +
+        escape(item.gesture || "press") + ') <button type="button" class="offgrid-secondary" data-panic-button="' +
+        escape(item.id) + '">Simulate button event</button></li>'
+      ).join("") || '<li class="offgrid-panic-item">No paired buttons yet.</li>';
+    }
+    if (panicFalseList) {
+      const falseAlarms = Array.isArray(data.false_alarms) ? data.false_alarms : [];
+      panicFalseList.innerHTML = falseAlarms.map((item) =>
+        '<li class="offgrid-panic-item">' + escape(item.at) + " - " + escape(item.reason || "") + "</li>"
+      ).join("") || '<li class="offgrid-panic-item">No false alarms logged.</li>';
+    }
+    if (panicAudit) {
+      const entries = Array.isArray(data.audit) ? data.audit.slice(0, 12) : [];
+      panicAudit.innerHTML = entries.map((entry) =>
+        '<li class="offgrid-panic-item">' + escape(entry.at || "") + " - " + escape(entry.event || "") +
+        (entry.test ? " [test]" : "") + ": " + escape(entry.detail || "") + "</li>"
+      ).join("") || '<li class="offgrid-panic-item">No panic events yet.</li>';
+    }
+  };
+
+  const loadPanic = async () => {
+    if (!panicStatus) return;
+    try {
+      const response = await fetch("/v1/offgrid/panic", {
+        headers: { Accept: "application/json" },
+        cache: "no-store",
+      });
+      if (response.status === 401) {
+        requireLogin();
+        return;
+      }
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      renderPanic(await response.json());
+    } catch (error) {
+      setText(panicStatus, "unavailable");
+      if (panicMessage) {
+        setText(panicMessage, "The panic system is not available in this Studio.");
+      }
+    }
+  };
+
+  const panicAction = async (payload) => {
+    try {
+      const data = await postJson("/v1/offgrid/panic", payload);
+      if (panicMessage) setText(panicMessage, String((data && data.message) || ""));
+      await loadPanic();
+      return data || {};
+    } catch (error) {
+      if (panicMessage) {
+        setText(panicMessage, String((error && error.message) || "The panic action failed."));
+      }
+      return null;
+    }
+  };
+
+  if (panicTrigger) {
+    panicTrigger.addEventListener("click", () => {
+      panicAction({
+        action: "trigger",
+        source: "hub_button",
+        tier: "hub",
+        long_press: Boolean(panicLongPress && panicLongPress.checked),
+      });
+    });
+  }
+  if (panicTest) panicTest.addEventListener("click", () => panicAction({ action: "test", tier: "hub" }));
+  if (panicStopTest) panicStopTest.addEventListener("click", () => panicAction({ action: "stop_test" }));
+  if (panicRefresh) panicRefresh.addEventListener("click", () => loadPanic());
+  if (panicCancelForm) {
+    panicCancelForm.addEventListener("submit", (event) => {
+      if (event && event.preventDefault) event.preventDefault();
+      const passphrase = String((panicCancelPassphrase && panicCancelPassphrase.value) || "");
+      if (!passphrase) {
+        if (panicMessage) setText(panicMessage, "Enter the cancel passphrase first.");
+        return;
+      }
+      panicAction({ action: "cancel", passphrase: passphrase });
+      if (panicCancelPassphrase) panicCancelPassphrase.value = "";
+    });
+  }
+  if (panicImOk) panicImOk.addEventListener("click", () => panicAction({ action: "im_ok" }));
+  if (panicSpeechForm) {
+    panicSpeechForm.addEventListener("submit", (event) => {
+      if (event && event.preventDefault) event.preventDefault();
+      const transcript = String((panicSpeechText && panicSpeechText.value) || "").trim();
+      if (!transcript) {
+        if (panicMessage) setText(panicMessage, "Type the spoken phrase first.");
+        return;
+      }
+      panicAction({ action: "speech", transcript: transcript, tier: "hub", device_local: true });
+      if (panicSpeechText) panicSpeechText.value = "";
+    });
+  }
+  if (panicProfileUse) {
+    panicProfileUse.addEventListener("click", () => {
+      const profileId = String((panicProfile && panicProfile.value) || "");
+      if (profileId) panicAction({ action: "set_default_profile", profile_id: profileId });
+    });
+  }
+  if (panicSaveProfile) {
+    panicSaveProfile.addEventListener("click", () => {
+      const name = String((panicProfileName && panicProfileName.value) || "").trim();
+      if (!name) {
+        if (panicMessage) setText(panicMessage, "Give the response profile a short name first.");
+        return;
+      }
+      if (!panicActionList || typeof panicActionList.querySelectorAll !== "function") return;
+      const device = String((panicBuilderDevice && panicBuilderDevice.value) || "").trim();
+      const point = String((panicBuilderPoint && panicBuilderPoint.value) || "").trim();
+      const value = String((panicBuilderValue && panicBuilderValue.value) || "").trim();
+      const target = String((panicBuilderTarget && panicBuilderTarget.value) || "").trim();
+      const contact = String((panicBuilderContact && panicBuilderContact.value) || "").trim();
+      const actions = [];
+      Array.from(panicActionList.querySelectorAll("input.offgrid-panic-action:checked")).forEach((input) => {
+        const kind = String(input.value || "");
+        const params = {};
+        if (kind === "alarm_lights" || kind === "lock_unlock" || kind === "valve_power") {
+          if (device) params.device = device;
+          if (point) params.point = point;
+          if (value) params.value = value;
+        } else if (kind === "rover_drone_look" && target) {
+          params.target = target;
+        } else if (kind === "call_text" && contact) {
+          params.contact = contact;
+        }
+        actions.push({ kind: kind, params: params });
+      });
+      if (!actions.length) {
+        if (panicMessage) setText(panicMessage, "Choose at least one action for the profile.");
+        return;
+      }
+      panicAction({ action: "save_profile", name: name, description: "Built in Studio Home", actions: actions });
+    });
+  }
+  if (panicSaveSetup) {
+    panicSaveSetup.addEventListener("click", () => {
+      const payload = { action: "save_phrases" };
+      let count = 0;
+      const pairs = [
+        ["panic_phrase", panicSetPanic],
+        ["duress_phrase", panicSetDuress],
+        ["cancel_passphrase", panicSetCancel],
+        ["duress_cancel_passphrase", panicSetDuressCancel],
+      ];
+      pairs.forEach(([key, input]) => {
+        const value = String((input && input.value) || "").trim();
+        if (value) {
+          payload[key] = value;
+          count += 1;
+        }
+      });
+      if (!count) {
+        if (panicMessage) setText(panicMessage, "Enter at least one phrase or passphrase first.");
+        return;
+      }
+      panicAction(payload).then((data) => {
+        if (data && data.ok) {
+          pairs.forEach(([, input]) => {
+            if (input) input.value = "";
+          });
+        }
+      });
+    });
+  }
+  if (panicAddContact) {
+    panicAddContact.addEventListener("click", () => {
+      const name = String((panicContactName && panicContactName.value) || "").trim();
+      if (!name) {
+        if (panicMessage) setText(panicMessage, "Type the contact name first.");
+        return;
+      }
+      const channel = String((panicContactChannel && panicContactChannel.value) || "companion");
+      const contacts = Array.isArray(panicState && panicState.contacts)
+        ? panicState.contacts.slice()
+        : [];
+      contacts.push({ name: name, channel: channel });
+      panicAction({ action: "save_contacts", contacts: contacts }).then((data) => {
+        if (data && data.ok && panicContactName) panicContactName.value = "";
+      });
+    });
+  }
+  if (panicPairButton) {
+    panicPairButton.addEventListener("click", () => {
+      const label = String((panicButtonLabel && panicButtonLabel.value) || "").trim();
+      if (!label) {
+        if (panicMessage) setText(panicMessage, "Give the button a short name first.");
+        return;
+      }
+      panicAction({
+        action: "pair_button",
+        kind: String((panicButtonKind && panicButtonKind.value) || "zigbee"),
+        label: label,
+        gesture: String((panicButtonGesture && panicButtonGesture.value) || "press"),
+      }).then((data) => {
+        if (data && data.ok && panicButtonSteps) {
+          const steps = Array.isArray(data.pairing_steps) ? data.pairing_steps : [];
+          panicButtonSteps.innerHTML = steps.map((step) =>
+            '<li class="offgrid-panic-item">' + escape(step) + "</li>"
+          ).join("") + '<li class="offgrid-panic-item">' + escape(data.note || "") + "</li>";
+          if (panicButtonLabel) panicButtonLabel.value = "";
+        }
+      });
+    });
+  }
+  if (panicButtons) {
+    panicButtons.addEventListener("click", (event) => {
+      const target = event && event.target;
+      const buttonId = target && typeof target.getAttribute === "function"
+        ? target.getAttribute("data-panic-button")
+        : "";
+      if (!buttonId) return;
+      panicAction({
+        action: "button_event",
+        button_id: buttonId,
+        long_press: Boolean(panicButtonLong && panicButtonLong.checked),
+      });
+    });
+  }
+  if (panicFalseForm) {
+    panicFalseForm.addEventListener("submit", (event) => {
+      if (event && event.preventDefault) event.preventDefault();
+      const reason = String((panicFalseReason && panicFalseReason.value) || "").trim();
+      const passphrase = String((panicCancelPassphrase && panicCancelPassphrase.value) || "");
+      panicAction({ action: "false_alarm", reason: reason, passphrase: passphrase });
+    });
+  }
+  if (panicCompleteWizard) {
+    panicCompleteWizard.addEventListener("click", () => panicAction({ action: "complete_wizard" }));
+  }
+
   const renderPhoneStatus = (data) => {
     const running = Boolean(data && data.running);
     const paired = Number(data && data.paired) || 0;
@@ -1614,6 +1967,7 @@
           trainingToggle.setAttribute("aria-expanded", "false");
         }
         loadHome();
+        loadPanic();
       }
     });
   }

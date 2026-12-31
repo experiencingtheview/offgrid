@@ -43,6 +43,44 @@
       </div>
     </section>
 
+    <section class="card panic-card" aria-labelledby="companion-panic-title">
+      <p class="eyebrow">Local only, no audio leaves this phone</p>
+      <h2 id="companion-panic-title">Panic button</h2>
+      <p id="companion-panic-status" class="muted panic-status" role="status" aria-live="polite">Panic system loading</p>
+      <p id="companion-panic-message" class="reply" role="status" aria-live="polite"></p>
+      <button id="companion-panic-trigger" class="panic-trigger" type="button">PANIC</button>
+      <p class="hint">Tap once to start the panic profile. Press and hold for a long press. A long press overrides the anti-spam cooldown.</p>
+      <form id="companion-panic-cancel-form" class="talk-form">
+        <label class="sr-only" for="companion-panic-cancel-passphrase">Cancel passphrase</label>
+        <input id="companion-panic-cancel-passphrase" type="password" maxlength="120" placeholder="Cancel passphrase" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <button type="submit">Cancel alert</button>
+      </form>
+      <p class="hint">Cancel needs the owner cancel passphrase. Saying I'm OK never cancels a panic alert.</p>
+      <div class="row">
+        <button id="companion-panic-im-ok" class="secondary" type="button">I'm OK</button>
+        <button id="companion-panic-test" class="secondary" type="button">Run test</button>
+        <button id="companion-panic-stop-test" class="secondary" type="button" hidden>Stop test</button>
+      </div>
+      <form id="companion-panic-speech-form" class="talk-form">
+        <label class="sr-only" for="companion-panic-speech-text">Spoken panic phrase</label>
+        <input id="companion-panic-speech-text" type="text" maxlength="160" placeholder="Type the spoken panic phrase" autocomplete="off">
+        <button type="submit">Check local phrase</button>
+      </form>
+      <p id="companion-panic-speech-note" class="hint">Speech is recognized only on the device. No audio is recorded, uploaded or sent anywhere.</p>
+      <h3>Who gets alerted</h3>
+      <ul id="companion-panic-who" class="list"></ul>
+      <p id="companion-panic-emergency" class="hint">OffGrid does not call 911 automatically. It never dials or texts anyone without a paired phone connection.</p>
+      <form id="companion-panic-false-form" class="talk-form">
+        <label class="sr-only" for="companion-panic-false-reason">False alarm reason</label>
+        <input id="companion-panic-false-reason" type="text" maxlength="160" placeholder="False alarm reason" autocomplete="off">
+        <button type="submit">Log false alarm</button>
+      </form>
+      <p class="hint">If an alert is still active, enter the cancel passphrase above first. Test mode never sends real alerts, switches devices or calls anyone.</p>
+      <h3>Recent panic audit</h3>
+      <ul id="companion-panic-audit" class="list"></ul>
+      <p class="hint">No weaponized response is supported. Works without internet on the home Wi-Fi; mesh fallback is used when the convoy bridge is ready.</p>
+    </section>
+
     <section class="card" aria-labelledby="companion-link-title">
       <h2 id="companion-link-title">Encrypted phone link</h2>
       <p id="companion-link-status" class="muted" role="status" aria-live="polite"></p>

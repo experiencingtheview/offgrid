@@ -873,6 +873,7 @@ class ControlCenterApp:
         self.coding_check_runner = coding_check_runner
         self._companion_gateway = companion_gateway
         self._companion_link_instance: Any = None
+        self._panic_instance: Optional[Any] = None
         self._guided_setup = guided_setup
         self._heavy_job_paused = False
         self._heavy_job_pause_causes: List[str] = []
@@ -2358,6 +2359,8 @@ class ControlCenterApp:
                     "link": link.snapshot(),
                     "packet_audit": link.audit_packet_sizes(),
                 }
+            if route == "/api/panic":
+                return 200, self._panic().snapshot()
             if route == "/api/system":
                 profile = self.profiles.load()
                 first_run = not bool(profile.get("completed"))
@@ -2805,6 +2808,7 @@ class ControlCenterApp:
             "/api/guided-setup": self._post_guided_setup,
             "/api/companion/pair": self._post_companion_pair,
             "/api/companion/link": self._post_companion_link,
+            "/api/panic": self._post_panic,
         }
 
     def _run_post_handler(
@@ -6733,6 +6737,26 @@ class ControlCenterApp:
         result = self._phone_gateway().pair_companion()
         out = copy.deepcopy(result) if isinstance(result, dict) else {}
         out["ok"] = True
+        return 200, out
+
+    def _panic(self) -> Any:
+        if self._panic_instance is None:
+            from .panic import PanicSystem
+
+            self._panic_instance = PanicSystem(
+                self.root, self.config, clock=self.clock
+            )
+        return self._panic_instance
+
+    def _post_panic(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        from .panic import PanicError
+
+        try:
+            result = self._panic().handle_action(body)
+        except PanicError as exc:
+            raise RequestError(str(exc)) from None
+        out = copy.deepcopy(result) if isinstance(result, dict) else {}
+        out.setdefault("ok", True)
         return 200, out
 
     def _post_companion_link(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
