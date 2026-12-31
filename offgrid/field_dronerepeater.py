@@ -10,6 +10,14 @@ treetop or mast with a drone.  It is a simulation only:
 * GPS must never be the only navigation.  A plan needs at least one non-GPS
   fallback (optical flow, landmarks or mesh ranging), and GPS loss can be
   simulated for any phase;
+* a plan keeps the site inside a geofence around launch.  A simulated
+  geofence excursion is held at the boundary and starts the failsafe;
+* every failsafe records an explicit return-to-home or land-in-place decision,
+  and a simulated landing away from launch writes a retrieval marker;
+* no simulated flight launches or moves without a recorded human launch
+  confirmation.  There is no autonomous pursuit, following or tracking;
+* the ``part-107`` action gives a plain Part 107 guidance flow.  Work or
+  business use needs Part 107 even when the drone weighs under 250 grams;
 * state stays under ``.offgrid/field/`` in the workspace and is unencrypted.
 """
 
@@ -43,6 +51,7 @@ SCHEMA_VERSION = 1
 MAX_PLANS = 200
 MAX_RUNS = 500
 MAX_CHECKINS = 2000
+MAX_MARKERS = 500
 MAX_NAME = 120
 MAX_NOTE = 400
 MAX_CHECKIN_NOTE = 300
@@ -51,8 +60,11 @@ STRUCTURES = ("tree", "mast")
 RADIOS = ("meshtastic", "meshcore")
 NAV_FALLBACKS = ("optical-flow", "landmark", "mesh")
 FAILSAFES = ("return", "land")
-FAULTS = ("none", "link-loss", "low-battery", "gps-loss", "gust")
+FAULTS = ("none", "link-loss", "low-battery", "gps-loss", "gust", "geofence")
 FAULT_PHASES = ("outbound", "site", "return")
+PART_107_PURPOSES = ("business", "recreational", "unsure")
+PART_107_ANSWERS = ("yes", "no", "unknown")
+LAUNCH_CONFIRM_KINDS = ("deploy", "retrieve")
 
 MIN_DISTANCE_M = 20.0
 MAX_DISTANCE_M = 5000.0
@@ -84,6 +96,14 @@ MAX_MESH_RELAYS = 20
 MAX_SIM_WIND_MPS = 30.0
 MAX_SIM_GUST_MPS = 40.0
 MAX_HOPS = 8
+GEOFENCE_MIN_MARGIN_M = 25.0
+GEOFENCE_MAX_M = 6000.0
+DEFAULT_GEOFENCE_MARGIN_M = 100.0
+MIN_WEIGHT_G = 1.0
+MAX_WEIGHT_G = 50000.0
+PART_107_REGISTRATION_EXEMPTION_G = 250.0
+PART_107_SMALL_UAS_LIMIT_G = 24947.6
+PART_107_MAX_ALTITUDE_FT = 400.0
 
 DEFAULT_CRUISE_ALT_M = 35.0
 DEFAULT_MOUNT_HEIGHT_M = 12.0
@@ -123,8 +143,19 @@ MESH_NAV_MAX_DISTANCE_M = 1000.0
 SOURCE_IDS: Tuple[str, ...] = (
     "faa-drones",
     "faa-recreational-flyers",
+    "faa-part-107",
+    "faa-register-drone",
+    "ecfr-part-107-23",
     "nws-wind",
     "fcc-rf-safety",
+)
+
+PART_107_SOURCE_IDS: Tuple[str, ...] = (
+    "faa-part-107",
+    "faa-register-drone",
+    "ecfr-part-107-23",
+    "faa-drones",
+    "faa-recreational-flyers",
 )
 
 LIMITS = (
@@ -135,8 +166,22 @@ LIMITS = (
     "come from simple arithmetic and fixed simulation defaults, not from "
     "aircraft maker limits, weather data or flight tests. It refuses plans "
     "without at least one non-GPS navigation fallback, but a fallback choice is "
-    "only a simulation. Do not use it as a preflight checklist or flight "
-    "authorization. Data stays local and unencrypted."
+    "only a simulation. It enforces a geofence around launch in the simulation, "
+    "records a return-to-home or land-in-place decision for each failsafe, and "
+    "needs a recorded human launch confirmation before a simulated flight can "
+    "launch or move. It has no autonomous pursuit, following or tracking. The "
+    "part-107 guidance is general information, not legal advice, flight "
+    "approval or FAA authorization. Do not use it as a preflight checklist or "
+    "flight authorization. Data stays local and unencrypted."
+)
+
+PART_107_LIMITS = (
+    "The part-107 action is a local guidance wizard, not legal advice, flight "
+    "approval or FAA authorization. It uses fixed rules of thumb from the FAA "
+    "and eCFR sources listed in its output. It does not check current airspace, "
+    "TFRs, NOTAMs, weather, local laws or your aircraft, and it does not fly, "
+    "track or control anything. Rules change; check the FAA sources and get "
+    "expert help before any real flight."
 )
 
 PRIVACY_NOTE = (
@@ -165,19 +210,27 @@ SAFETY = safety_block(
     ),
     safe_procedure=(
         "Keep this tool as a simulation and planning aid only. Before any real "
-        "flight, follow FAA rules: register a drone of 250 grams or more, take "
-        "and carry the TRUST test for recreational flight, use Part 107 for "
-        "work flights, keep the drone in visual line of sight or use a "
-        "co-located observer, stay at or below 400 feet in Class G airspace, "
-        "get FAA authorization in controlled airspace and broadcast Remote ID "
-        "when required. Check current wind, gusts and airspace before flight. "
-        "Use a tested preflight checklist and the aircraft maker's wind, "
-        "battery and payload limits, not the defaults in this simulator. Keep "
-        "people clear of the flight path and drop zone. Plan a landing spot "
-        "away from wires and people. Use a second, non-GPS navigation method "
-        "such as optical flow, known landmarks or mesh ranging; do not depend "
-        "on GPS alone. A repeater node must follow local radio rules and its "
-        "antenna must stay clear of power lines."
+        "flight, follow FAA rules: register a drone of 250 grams or more for "
+        "recreational flight, and register every drone flown under Part 107, "
+        "even one under 250 grams; take and carry the TRUST test for "
+        "recreational flight; use Part 107 for any work or business flight, "
+        "even with a drone under 250 grams, with a remote pilot certificate; "
+        "keep the drone in visual line of sight or use a visual observer; "
+        "stay at or below 400 feet in Class G airspace; get FAA authorization "
+        "in controlled airspace; and broadcast Remote ID when required. Under "
+        "Part 107, do not fly over people without a compliant aircraft or a "
+        "waiver, and do not drop an object in a way that creates an undue "
+        "hazard to persons or property. Get an FAA waiver for limits such as "
+        "beyond visual line of sight when required. Run the part-107 action "
+        "for a guidance flow, not legal advice. Check current wind, gusts and "
+        "airspace before flight. Use a tested preflight checklist and the "
+        "aircraft maker's wind, battery and payload limits, not the defaults "
+        "in this simulator. Keep people clear of the flight path and drop "
+        "zone. Plan a landing spot away from wires and people. Use a second, "
+        "non-GPS navigation method such as optical flow, known landmarks or "
+        "mesh ranging; do not depend on GPS alone. A repeater node must "
+        "follow local radio rules and its antenna must stay clear of power "
+        "lines."
     ),
     stop_and_get_help=(
         "Stop for any injury, rotor strike, fire, smoke, swelling battery, "
@@ -400,6 +453,10 @@ def _run_flight(
     reserve = float(plan["reserve_pct"])
     low_threshold = float(plan["low_battery_pct"])
     failsafe_action = str(plan["failsafe"])
+    geofence_m = float(plan.get("geofence_m", distance + DEFAULT_GEOFENCE_MARGIN_M))
+    geofence_excursion_attempted = False
+    geofence_enforced = False
+    failsafe_decision: Optional[Dict[str, Any]] = None
     gps_ok = True
     released = False
     picked_up = False
@@ -454,7 +511,60 @@ def _run_flight(
             "drone_home": drone_home,
             "gps_ok": gps_ok,
             "node_status": status,
+            "failsafe_decision": failsafe_decision,
+            "geofence_m": round(geofence_m, 1),
+            "site_inside_geofence": distance <= geofence_m + 1e-9,
+            "within_geofence": True,
+            "geofence_excursion_attempted": geofence_excursion_attempted,
+            "geofence_enforced": geofence_enforced,
         }
+
+    def decide(
+        reason: str,
+        position: str,
+        altitude_m: float,
+        *,
+        forced_land: str = "",
+    ) -> Dict[str, Any]:
+        """Record one explicit return-to-home or land-in-place decision."""
+        nonlocal failsafe_decision
+        needed = _failsafe_return_energy(
+            plan, wind_mps, position=position, altitude_m=altitude_m
+        )
+        landing_battery = battery - needed
+        if forced_land:
+            action = "land_in_place"
+            why = forced_land
+        elif failsafe_action == "land":
+            action = "land_in_place"
+            why = "the plan failsafe action is land"
+        elif landing_battery >= reserve - 1e-9:
+            action = "return_to_home"
+            why = (
+                "return-to-home lands with "
+                f"{round(landing_battery, 1):.1f}% battery, at or above the "
+                f"{reserve:.1f}% reserve"
+            )
+        else:
+            action = "land_in_place"
+            why = (
+                "return-to-home would land with "
+                f"{round(landing_battery, 1):.1f}% battery, below the "
+                f"{reserve:.1f}% reserve"
+            )
+        failsafe_decision = {
+            "trigger": reason,
+            "action": action,
+            "why": why,
+            "position": position,
+            "altitude_m": round(altitude_m, 1),
+            "battery_pct": round(max(0.0, battery), 1),
+            "reserve_pct": reserve,
+            "return_energy_pct": round(needed, 1),
+            "return_landing_battery_pct": round(landing_battery, 1),
+            "inside_geofence": True,
+        }
+        return failsafe_decision
 
     if wind_mps > float(plan["wind_limit_mps"]) or gust_mps > float(plan["gust_limit_mps"]):
         add_event(
@@ -523,44 +633,58 @@ def _run_flight(
         altitude_m: float,
     ) -> Dict[str, Any]:
         nonlocal clock, battery
-        if failsafe_action == "land":
-            add_event(
-                "failsafe",
-                "failsafe_land",
-                f"{reason}; the plan failsafe action is auto-land at the current position",
-            )
+        decision = decide(reason, position, altitude_m)
+        if decision["action"] == "land_in_place":
+            if failsafe_action == "land":
+                detail = (
+                    f"{reason}; the plan failsafe action is auto-land at the "
+                    "current position"
+                )
+            else:
+                detail = (
+                    f"{reason}; auto-return would leave "
+                    f"{float(decision['return_landing_battery_pct']):.1f}% battery, "
+                    f"below the {reserve:.1f}% reserve, so the simulation auto-lands "
+                    "at the current position"
+                )
+            add_event("failsafe", "failsafe_land", detail)
             return land_now("land", altitude_m, position, "failsafe_landed", "auto-land finished")
         needed = _failsafe_return_energy(
             plan, wind_mps, position=position, altitude_m=altitude_m
         )
-        if battery - needed >= reserve - 1e-9:
-            clock += _failsafe_return_time(plan, wind_mps, position)
-            battery -= needed
-            nav_log.append(
-                {
-                    "phase": "failsafe_return",
-                    "mode": "gps" if gps_ok else "none",
-                    "gps_ok": gps_ok,
-                }
-            )
-            add_event(
-                "failsafe",
-                "failsafe_return",
-                f"{reason}; auto-return to launch, landing battery "
-                f"{round(max(0.0, battery), 1):.1f}% with a {reserve:.1f}% reserve",
-            )
-            add_event("land", "landed_home", "simulated landing at launch")
-            return result(
-                "failsafe_returned", flight_go=True, landed_at="launch", drone_home=True
-            )
+        clock += _failsafe_return_time(plan, wind_mps, position)
+        battery -= needed
+        nav_log.append(
+            {
+                "phase": "failsafe_return",
+                "mode": "gps" if gps_ok else "none",
+                "gps_ok": gps_ok,
+            }
+        )
         add_event(
             "failsafe",
-            "failsafe_land",
-            f"{reason}; auto-return would leave {round(battery - needed, 1):.1f}% "
-            f"battery, below the {reserve:.1f}% reserve, so the simulation auto-lands "
-            "at the current position",
+            "failsafe_return",
+            f"{reason}; auto-return to launch, landing battery "
+            f"{round(max(0.0, battery), 1):.1f}% with a {reserve:.1f}% reserve",
         )
-        return land_now("land", altitude_m, position, "failsafe_landed", "auto-land finished")
+        add_event("land", "landed_home", "simulated landing at launch")
+        return result(
+            "failsafe_returned", flight_go=True, landed_at="launch", drone_home=True
+        )
+
+    def geofence_stop(phase: str, position: str, altitude_m: float) -> Dict[str, Any]:
+        nonlocal geofence_excursion_attempted, geofence_enforced
+        geofence_excursion_attempted = True
+        geofence_enforced = True
+        add_event(
+            phase,
+            "geofence_breach",
+            f"simulated drift or command would cross the {geofence_m:g} m geofence "
+            "around launch; the geofence holds the simulated drone inside the "
+            "boundary and starts the failsafe. The simulated drone never crosses "
+            "the fence.",
+        )
+        return failsafe("geofence boundary reached", phase, position, altitude_m)
 
     def fault_at(
         phase: str, position: str, altitude_m: float
@@ -568,6 +692,8 @@ def _run_flight(
         nonlocal clock, battery, gps_ok
         if fault == "none" or fault_phase != phase:
             return None
+        if fault == "geofence":
+            return geofence_stop(phase, position, altitude_m)
         if fault == "gps-loss":
             if not gps_ok:
                 return None
@@ -610,6 +736,15 @@ def _run_flight(
     def no_nav(
         phase: str, altitude_m: float, position: str
     ) -> Dict[str, Any]:
+        decide(
+            "GPS lost without a working fallback",
+            position,
+            altitude_m,
+            forced_land=(
+                "no planned fallback navigation mode is available at this "
+                "altitude, wind, landmark or mesh condition"
+            ),
+        )
         add_event(
             phase,
             "no_fallback_navigation",
@@ -632,6 +767,17 @@ def _run_flight(
     aborted = fault_at("outbound", "home_air", cruise_alt)
     if aborted is not None:
         return aborted
+    if distance > geofence_m + 1e-9:
+        geofence_excursion_attempted = True
+        geofence_enforced = True
+        add_event(
+            "outbound",
+            "geofence_breach",
+            f"the {distance:g} m site is outside the {geofence_m:g} m geofence "
+            "around launch; the simulated flight stays inside the fence and "
+            "starts the failsafe. The simulated drone never crosses the boundary.",
+        )
+        return failsafe("site outside geofence", "outbound", "home_air", cruise_alt)
 
     # Outbound cruise to the site.
     mode = nav_for("outbound", cruise_alt, distance)
@@ -715,7 +861,14 @@ class DroneRepeaterSimulator:
         return stamp(self.clock)
 
     def _default(self) -> Dict[str, Any]:
-        return {"version": SCHEMA_VERSION, "plans": [], "runs": [], "checkins": []}
+        return {
+            "version": SCHEMA_VERSION,
+            "plans": [],
+            "runs": [],
+            "checkins": [],
+            "markers": [],
+            "launch_gate": {"deploy": None, "retrieve": None},
+        }
 
     def _load(self) -> Dict[str, Any]:
         state = load_strict_state(
@@ -725,11 +878,33 @@ class DroneRepeaterSimulator:
             error_cls=DroneRepeaterError,
             make_default=self._default,
         )
+        gate_raw = state.get("launch_gate", {"deploy": None, "retrieve": None})
+        if not isinstance(gate_raw, Mapping):
+            raise DroneRepeaterError(
+                "the saved state file has a malformed launch_gate object. OffGrid "
+                "left it unchanged. Inspect or move it before trying again."
+            )
+        gate: Dict[str, Optional[Dict[str, Any]]] = {}
+        for kind in LAUNCH_CONFIRM_KINDS:
+            entry = gate_raw.get(kind)
+            if entry is None:
+                gate[kind] = None
+            elif isinstance(entry, Mapping):
+                gate[kind] = dict(entry)
+            else:
+                raise DroneRepeaterError(
+                    "the saved state file has a malformed launch_gate object. "
+                    "OffGrid left it unchanged. Inspect or move it before trying "
+                    "again."
+                )
+        markers = rows(state, "markers") if "markers" in state else []
         return {
             "version": SCHEMA_VERSION,
             "plans": rows(state, "plans"),
             "runs": rows(state, "runs"),
             "checkins": rows(state, "checkins"),
+            "markers": markers,
+            "launch_gate": gate,
         }
 
     def _save(self, state: Mapping[str, Any]) -> None:
@@ -771,6 +946,106 @@ class DroneRepeaterSimulator:
         item["gps_only_navigation"] = False
         return item
 
+    @staticmethod
+    def _take_launch_confirmation(
+        state: Dict[str, Any],
+        kind: str,
+        *,
+        plan_id: str = "",
+        target_run_id: str = "",
+    ) -> Dict[str, Any]:
+        gate = state["launch_gate"]
+        entry = gate.get(kind)
+        if not isinstance(entry, Mapping) or entry.get("human_confirmed") is not True:
+            raise DroneRepeaterRefused(
+                "a human launch confirmation is required before a simulated "
+                "flight can launch or move. After a person checks the plan, "
+                "wind, airspace, people and payload, run: offgrid drone-repeater "
+                f"launch-confirm --for {kind} --confirmed yes. Nothing was changed "
+                "and no simulated flight took off."
+            )
+        if plan_id and entry.get("plan_id") != plan_id:
+            if kind == "retrieve":
+                raise DroneRepeaterRefused(
+                    "the recorded launch confirmation is for a different "
+                    "retrieval plan. Run launch-confirm --for retrieve --run "
+                    "<deploy-run-id> after checking the plan; nothing was changed."
+                )
+            raise DroneRepeaterRefused(
+                "the recorded launch confirmation is for a different plan. Run "
+                "launch-confirm again for the active plan; nothing was changed."
+            )
+        if (
+            kind == "retrieve"
+            and target_run_id
+            and entry.get("target_run_id")
+            and entry.get("target_run_id") != target_run_id
+        ):
+            raise DroneRepeaterRefused(
+                "the recorded launch confirmation is for a different retrieval "
+                "run. Run launch-confirm --for retrieve --run <deploy-run-id> "
+                "after checking the plan; nothing was changed."
+            )
+        confirmation = dict(entry)
+        gate[kind] = None
+        return confirmation
+
+    def _create_marker(
+        self,
+        state: Dict[str, Any],
+        *,
+        run_id: str,
+        deploy_run_id: str,
+        kind: str,
+        site_label: str,
+        radio: str,
+        landed_at: str,
+        node_status: str,
+    ) -> Dict[str, Any]:
+        if len(state["markers"]) >= MAX_MARKERS:
+            raise DroneRepeaterRefused(
+                "retrieval marker history is full; no markers or runs were saved"
+            )
+        marker = {
+            "id": new_id("marker", [item.get("id") for item in state["markers"]]),
+            "kind": kind,
+            "status": "open",
+            "run_id": run_id,
+            "deploy_run_id": deploy_run_id,
+            "site_label": site_label,
+            "radio": radio,
+            "landed_at": landed_at,
+            "node_status": node_status,
+            "simulated": True,
+            "real_drone_flown": False,
+            "created_at": self._now(),
+            "resolved_at": "",
+        }
+        state["markers"].append(marker)
+        return marker
+
+    @staticmethod
+    def _mark_run_with_marker(run: Dict[str, Any], marker: Mapping[str, Any]) -> None:
+        run["events"].append(
+            {
+                "t": run.get("duration_s", 0.0),
+                "phase": "land",
+                "event": "retrieval_marker",
+                "detail": (
+                    f"retrieval marker {marker.get('id')} saved for the "
+                    f"simulated {marker.get('kind')} that landed away from "
+                    "launch; a person must check and recover it. No real "
+                    "drone moved."
+                ),
+            }
+        )
+        run["warnings"].append(
+            f"retrieval marker {marker.get('id')} was saved because the "
+            "simulated drone landed away from launch; run markers to view it, "
+            f"and marker-resolve --marker {marker.get('id')} --confirmed yes "
+            "after a person recovers it"
+        )
+
     # -- plans -----------------------------------------------------------
     def plan_set(
         self,
@@ -779,6 +1054,7 @@ class DroneRepeaterSimulator:
         structure: Any = "tree",
         mount_height_m: Any = DEFAULT_MOUNT_HEIGHT_M,
         distance_m: Any = DEFAULT_DISTANCE_M,
+        geofence_m: Any = "",
         radio: Any = "meshtastic",
         cruise_alt_m: Any = DEFAULT_CRUISE_ALT_M,
         release_alt_m: Any = "",
@@ -819,6 +1095,24 @@ class DroneRepeaterSimulator:
             ),
             1,
         )
+        if geofence_m in (None, ""):
+            fence = round(distance + DEFAULT_GEOFENCE_MARGIN_M, 1)
+        else:
+            fence = round(
+                _number(
+                    geofence_m,
+                    "geofence radius",
+                    minimum=1.0,
+                    maximum=GEOFENCE_MAX_M,
+                ),
+                1,
+            )
+        if fence < distance + GEOFENCE_MIN_MARGIN_M - 1e-9:
+            raise DroneRepeaterError(
+                f"geofence radius {fence:g} m must be at least "
+                f"{distance + GEOFENCE_MIN_MARGIN_M:g} m so the {distance:g} m "
+                "site stays inside the geofence"
+            )
         cruise = round(
             _number(
                 cruise_alt_m,
@@ -958,6 +1252,7 @@ class DroneRepeaterSimulator:
             "structure": clean_structure,
             "mount_height_m": mount,
             "distance_m": distance,
+            "geofence_m": fence,
             "radio": clean_radio,
             "cruise_alt_m": cruise,
             "release_alt_m": release,
@@ -980,6 +1275,7 @@ class DroneRepeaterSimulator:
             "superseded_at": "",
             "created_at": self._now(),
         }
+        state["launch_gate"] = {"deploy": None, "retrieve": None}
         state["plans"].append(plan)
         self._save(state)
         self._log("decision", "Drone repeater plan saved", "", plan_id=plan["id"])
@@ -1095,6 +1391,9 @@ class DroneRepeaterSimulator:
         plan["nav_fallbacks"] = fallbacks
         if len(state["runs"]) >= MAX_RUNS:
             raise DroneRepeaterRefused("run history is full; no runs were deleted")
+        confirmation = self._take_launch_confirmation(
+            state, "deploy", plan_id=str(plan.get("id", ""))
+        )
         flight = _run_flight(
             plan,
             "deploy",
@@ -1104,8 +1403,9 @@ class DroneRepeaterSimulator:
             fault=clean_fault,
             fault_phase=clean_phase,
         )
+        run_id = new_id("run", [item.get("id") for item in state["runs"]])
         run = {
-            "id": new_id("run", [item.get("id") for item in state["runs"]]),
+            "id": run_id,
             "kind": "deploy",
             "plan_id": plan.get("id", ""),
             "site_label": plan.get("site_label", ""),
@@ -1119,10 +1419,36 @@ class DroneRepeaterSimulator:
             "simulated": True,
             "real_drone_flown": False,
             "real_radio_used": False,
+            "launch_confirmation": confirmation,
             "plan": plan,
             **flight,
             "created_at": self._now(),
         }
+        marker: Optional[Dict[str, Any]] = None
+        if run["landed_at"] != "launch":
+            if len(state["markers"]) >= MAX_MARKERS:
+                # The attempt used the human confirmation even though it was
+                # refused, so the next attempt needs a new confirmation.
+                self._save(state)
+                raise DroneRepeaterRefused(
+                    "retrieval marker history is full; no markers or runs were "
+                    "saved. The human launch confirmation was used; run "
+                    "launch-confirm again before another attempt."
+                )
+            marker_kind = "drone" if run.get("released") is True else "drone_and_node"
+            marker = self._create_marker(
+                state,
+                run_id=run_id,
+                deploy_run_id=run_id,
+                kind=marker_kind,
+                site_label=str(run.get("site_label", "")),
+                radio=str(run.get("radio", "")),
+                landed_at=str(run.get("landed_at", "")),
+                node_status=str(run.get("node_status", "")),
+            )
+            run["marker_id"] = marker["id"]
+            run["marker_kind"] = marker_kind
+            self._mark_run_with_marker(run, marker)
         state["runs"].append(run)
         self._save(state)
         if run["outcome"] in ("no_go_wind", "no_go_battery", "failsafe_landed"):
@@ -1146,6 +1472,13 @@ class DroneRepeaterSimulator:
             "flight_go": run["flight_go"],
             "released": run["released"],
             "node_status": run["node_status"],
+            "launch_confirmation": confirmation,
+            "retrieval_marker": marker,
+            "geofence_m": run.get("geofence_m"),
+            "failsafe_decision": run.get("failsafe_decision"),
+            "human_launch_confirmed": True,
+            "autonomous_flight": False,
+            "autonomous_pursuit": False,
             "simulation_only": True,
             "real_drone_flown": False,
             "gps_only_navigation": False,
@@ -1370,6 +1703,17 @@ class DroneRepeaterSimulator:
                 raise ValueError("speed")
             if plan.get("failsafe") not in FAILSAFES:
                 raise ValueError("failsafe")
+            if "geofence_m" not in plan:
+                plan["geofence_m"] = plan["distance_m"] + DEFAULT_GEOFENCE_MARGIN_M
+            else:
+                fence_number = finite_number(
+                    plan.get("geofence_m"), "geofence_m", error_cls=ValueError
+                )
+                if fence_number < 1 or fence_number > GEOFENCE_MAX_M:
+                    raise ValueError("geofence_m")
+                plan["geofence_m"] = fence_number
+            if plan["geofence_m"] < plan["distance_m"] + GEOFENCE_MIN_MARGIN_M - 1e-9:
+                raise ValueError("geofence_m")
             for key in ("landmarks", "mesh_relays"):
                 number = finite_number(plan.get(key), key, error_cls=ValueError)
                 if number < 0 or not number.is_integer():
@@ -1458,6 +1802,12 @@ class DroneRepeaterSimulator:
             warnings.append(
                 "the simulated check-in was not heard before this retrieval"
             )
+        confirmation = self._take_launch_confirmation(
+            state,
+            "retrieve",
+            plan_id=str(plan.get("id", "")),
+            target_run_id=str(target.get("id", "")),
+        )
         flight = _run_flight(
             plan,
             "retrieval",
@@ -1467,8 +1817,9 @@ class DroneRepeaterSimulator:
             fault=clean_fault,
             fault_phase=clean_phase,
         )
+        run_id = new_id("run", [item.get("id") for item in state["runs"]])
         run = {
-            "id": new_id("run", [item.get("id") for item in state["runs"]]),
+            "id": run_id,
             "kind": "retrieval",
             "plan_id": plan.get("id", ""),
             "deploy_run_id": target.get("id", ""),
@@ -1483,6 +1834,7 @@ class DroneRepeaterSimulator:
             "simulated": True,
             "real_drone_flown": False,
             "real_radio_used": False,
+            "launch_confirmation": confirmation,
             "plan": plan,
             **flight,
             "created_at": self._now(),
@@ -1492,6 +1844,15 @@ class DroneRepeaterSimulator:
             and run.get("outcome") in ("retrieved", "failsafe_returned")
         )
         run["warnings"] = warnings + list(run.get("warnings") or [])
+        if run.get("landed_at") != "launch" and len(state["markers"]) >= MAX_MARKERS:
+            # Save only the consumed launch confirmation; the target node and
+            # run history stay unchanged because no run or marker is saved.
+            self._save(state)
+            raise DroneRepeaterRefused(
+                "retrieval marker history is full; no markers or runs were "
+                "saved. The human launch confirmation was used; run "
+                "launch-confirm again before another attempt."
+            )
         if run["node_returned"]:
             target["node_status"] = "retrieved"
             target["retrieved_at"] = self._now()
@@ -1501,6 +1862,24 @@ class DroneRepeaterSimulator:
             # not leave it looking like it still waits on the treetop.
             target["node_status"] = "with_landed_drone"
             target["landed_drone_run_id"] = run["id"]
+        marker: Optional[Dict[str, Any]] = None
+        if run.get("landed_at") != "launch":
+            marker_kind = (
+                "drone_and_node" if run.get("picked_up") is True else "drone"
+            )
+            marker = self._create_marker(
+                state,
+                run_id=run_id,
+                deploy_run_id=str(target.get("id", "")),
+                kind=marker_kind,
+                site_label=str(run.get("site_label", "")),
+                radio=str(run.get("radio", "")),
+                landed_at=str(run.get("landed_at", "")),
+                node_status=str(target.get("node_status", "")),
+            )
+            run["marker_id"] = marker["id"]
+            run["marker_kind"] = marker_kind
+            self._mark_run_with_marker(run, marker)
         state["runs"].append(run)
         self._save(state)
         if run["outcome"] in ("no_go_wind", "no_go_battery", "failsafe_landed"):
@@ -1525,6 +1904,13 @@ class DroneRepeaterSimulator:
             "picked_up": run["picked_up"],
             "node_returned": run["node_returned"],
             "node_status": target.get("node_status", ""),
+            "launch_confirmation": confirmation,
+            "retrieval_marker": marker,
+            "geofence_m": run.get("geofence_m"),
+            "failsafe_decision": run.get("failsafe_decision"),
+            "human_launch_confirmed": True,
+            "autonomous_flight": False,
+            "autonomous_pursuit": False,
             "simulation_only": True,
             "real_drone_flown": False,
             "warnings": run["warnings"],
@@ -1532,6 +1918,500 @@ class DroneRepeaterSimulator:
             "limits": LIMITS,
             "privacy_note": PRIVACY_NOTE,
             "safety": self.safety(),
+        }
+
+    # -- human launch gate and retrieval markers -------------------------
+    def launch_confirm(
+        self,
+        *,
+        flight_kind: Any = "deploy",
+        confirmed: Any = "",
+        run_id: Any = "",
+    ) -> Dict[str, Any]:
+        kind = _choice(flight_kind, "launch confirmation kind", LAUNCH_CONFIRM_KINDS)
+        text = _text(confirmed, "confirmation", limit=20, allow_empty=True).lower()
+        if text not in ("yes", "y", "true", "1"):
+            raise DroneRepeaterRefused(
+                "a person must confirm the simulated launch and movement. Pass "
+                "--confirmed yes after checking the plan, wind, airspace, people "
+                "and payload; nothing was changed."
+            )
+        state = self._load()
+        plan = self._require_plan(state)
+        ident = _text(run_id, "run id", limit=80, allow_empty=True)
+        target_run_id = ""
+        plan_id = str(plan.get("id", ""))
+        if kind == "retrieve":
+            target: Optional[Dict[str, Any]] = None
+            if ident:
+                target = next(
+                    (row for row in state["runs"] if row.get("id") == ident), None
+                )
+            else:
+                for row in reversed(state["runs"]):
+                    if (
+                        row.get("kind") == "deploy"
+                        and row.get("released") is True
+                        and row.get("node_status")
+                        in ("deployed", "checked_in", "checkin_missed")
+                    ):
+                        target = row
+                        break
+            if target is not None and target.get("kind") == "deploy":
+                raw_plan = target.get("plan")
+                if isinstance(raw_plan, Mapping) and raw_plan.get("id"):
+                    plan_id = str(raw_plan.get("id"))
+                elif target.get("plan_id"):
+                    plan_id = str(target.get("plan_id"))
+                target_run_id = str(target.get("id", ""))
+        used: List[Any] = []
+        for entry in state["launch_gate"].values():
+            if isinstance(entry, Mapping):
+                used.append(entry.get("id", ""))
+        for row in state["runs"]:
+            conf = row.get("launch_confirmation")
+            if isinstance(conf, Mapping):
+                used.append(conf.get("id", ""))
+        entry = {
+            "id": new_id("confirm", used),
+            "kind": kind,
+            "human_confirmed": True,
+            "confirmed_at": self._now(),
+            "plan_id": plan_id,
+            "active_plan_id": plan.get("id", ""),
+            "target_run_id": target_run_id,
+            "statement": (
+                "A person confirmed this simulated flight launch and movement "
+                "after checking the plan, wind, airspace, people and payload."
+            ),
+        }
+        state["launch_gate"][kind] = entry
+        self._save(state)
+        self._log("decision", "Human confirmed simulated drone launch", f"kind={kind}")
+        return {
+            "ok": True,
+            "launch_confirmation": dict(entry),
+            "kind": kind,
+            "gate": "ready",
+            "applies_to": "one simulated flight attempt",
+            "message": (
+                "Human launch confirmation recorded for one simulated flight "
+                "attempt. No real drone or radio was used."
+            ),
+            "simulation_only": True,
+            "real_drone_flown": False,
+            "autonomous_flight": False,
+            "autonomous_pursuit": False,
+            "limits": LIMITS,
+        }
+
+    def list_markers(self, *, include_all: bool = False) -> List[Dict[str, Any]]:
+        state = self._load()
+        out: List[Dict[str, Any]] = []
+        for row in state["markers"]:
+            if row.get("status") == "open" or include_all:
+                out.append(dict(row))
+        return out
+
+    def resolve_marker(self, marker_id: Any, *, confirmed: Any = "") -> Dict[str, Any]:
+        ident = _text(marker_id, "marker id", limit=80, allow_empty=True)
+        if not ident:
+            raise DroneRepeaterError("marker id is required")
+        state = self._load()
+        marker = next((row for row in state["markers"] if row.get("id") == ident), None)
+        if marker is None:
+            raise DroneRepeaterError("retrieval marker not found: " + ident)
+        if marker.get("status") != "open":
+            raise DroneRepeaterRefused(
+                "that retrieval marker is already resolved; nothing was changed"
+            )
+        text = _text(confirmed, "confirmation", limit=20, allow_empty=True).lower()
+        if text not in ("yes", "y", "true", "1"):
+            raise DroneRepeaterRefused(
+                "a person must confirm the recovery before a retrieval marker is "
+                "resolved. Pass --confirmed yes; nothing was changed."
+            )
+        marker["status"] = "resolved"
+        marker["resolved_at"] = self._now()
+        self._save(state)
+        self._log("action", "Drone retrieval marker resolved", "", marker_id=ident)
+        open_count = sum(1 for row in state["markers"] if row.get("status") == "open")
+        return {
+            "ok": True,
+            "marker": dict(marker),
+            "open_marker_count": open_count,
+            "message": (
+                "Retrieval marker marked resolved after human confirmation. No "
+                "real drone moved."
+            ),
+            "simulation_only": True,
+            "real_drone_flown": False,
+            "limits": LIMITS,
+        }
+
+    # -- Part 107 guidance ----------------------------------------------
+    @staticmethod
+    def part_107(
+        *,
+        purpose: Any = "unsure",
+        weight_g: Any = "",
+        altitude_ft: Any = 400,
+        controlled_airspace: Any = "unknown",
+        visual_line_of_sight: Any = "unknown",
+        over_people: Any = "unknown",
+        night: Any = "unknown",
+        payload_drop: Any = "yes",
+        pilot_certificate: Any = "unknown",
+        registered: Any = "unknown",
+        trust_test: Any = "unknown",
+    ) -> Dict[str, Any]:
+        """Return plain Part 107 or recreational guidance.  No state is changed."""
+        clean_purpose = _choice(purpose, "purpose", PART_107_PURPOSES)
+        weight_raw = "" if weight_g is None else str(weight_g).strip()
+        weight: Optional[float] = None
+        if weight_raw:
+            weight = round(
+                _number(
+                    weight_g,
+                    "all-up weight",
+                    minimum=MIN_WEIGHT_G,
+                    maximum=MAX_WEIGHT_G,
+                ),
+                1,
+            )
+        altitude = round(
+            _number(altitude_ft, "altitude", minimum=0.0, maximum=5000.0), 1
+        )
+        controlled = _choice(controlled_airspace, "controlled airspace", PART_107_ANSWERS)
+        vlos = _choice(visual_line_of_sight, "visual line of sight", PART_107_ANSWERS)
+        people = _choice(over_people, "over people", PART_107_ANSWERS)
+        night_op = _choice(night, "night", PART_107_ANSWERS)
+        drop = _choice(payload_drop, "payload drop", PART_107_ANSWERS)
+        certificate = _choice(pilot_certificate, "pilot certificate", PART_107_ANSWERS)
+        registered_answer = _choice(registered, "registration", PART_107_ANSWERS)
+        trust = _choice(trust_test, "TRUST test", PART_107_ANSWERS)
+
+        weight_known = weight is not None
+        sub_250g = (weight < PART_107_REGISTRATION_EXEMPTION_G) if weight_known else None
+        over_small_uas = (
+            weight >= PART_107_SMALL_UAS_LIMIT_G if weight_known else False
+        )
+        part_107_required = clean_purpose in ("business", "unsure")
+        recreational = clean_purpose == "recreational"
+        remote_pilot_certificate_required = part_107_required
+        trust_required = recreational
+        if part_107_required:
+            registration_required: Optional[bool] = True
+        elif weight_known:
+            registration_required = bool(weight >= PART_107_REGISTRATION_EXEMPTION_G)
+        else:
+            registration_required = None
+        if part_107_required or registration_required is True:
+            remote_id_required: Optional[bool] = True
+        elif registration_required is False:
+            remote_id_required = False
+        else:
+            remote_id_required = None
+        if controlled == "yes":
+            airspace_authorization_required: Optional[bool] = True
+        elif controlled == "no":
+            airspace_authorization_required = False
+        else:
+            airspace_authorization_required = None
+
+        requirements: List[str] = []
+        warnings: List[str] = []
+        blockers: List[str] = []
+        missing: List[str] = []
+        waivers: List[str] = []
+
+        if part_107_required:
+            requirements.extend(
+                [
+                    "Remote pilot certificate with a small UAS rating, or direct supervision by a person who holds one.",
+                    "Register the drone with the FAA in FAADroneZone and mark the registration number on the outside. Every drone flown under Part 107 must be registered, even one under 250 g.",
+                    "Comply with Remote ID.",
+                    "Keep the drone within visual line of sight or use a visual observer to help maintain visual line of sight.",
+                    "Stay at or below 400 ft above ground level unless within 400 ft of a structure and no higher than 400 ft above its top; a waiver is needed to go higher.",
+                    "Do not exceed 100 mph groundspeed, keep at least 3 statute miles flight visibility, and stay at least 500 ft below and 2,000 ft horizontally from clouds.",
+                    "Get FAA authorization before flying in Class B, C, D or surface Class E airspace.",
+                    "Do not fly over people unless the aircraft meets an operations-over-people category or you hold an FAA waiver.",
+                    "Never fly carelessly or recklessly, and do not drop an object in a way that creates an undue hazard to persons or property (14 CFR 107.23).",
+                    "Do not carry hazardous material without an FAA exemption; check the battery and node materials before any real flight.",
+                    "All-up weight includes the drone, node, mount, release hardware and every attachment; an external load must be secure and must not adversely affect flight characteristics or controllability.",
+                ]
+            )
+            if vlos == "no":
+                waivers.append(
+                    "Beyond visual line of sight: keep within visual line of sight or apply for an FAA Part 107 waiver before flight."
+                )
+            if people == "yes":
+                waivers.append(
+                    "Operations over people: use an aircraft that meets a Category 1 to 4 requirement, or apply for an FAA waiver before flight."
+                )
+            if altitude > PART_107_MAX_ALTITUDE_FT:
+                waivers.append(
+                    "Flight above 400 ft above ground level: use the structure exception within 400 ft of a structure and no higher than 400 ft above its top, or apply for an FAA waiver."
+                )
+        else:
+            requirements.extend(
+                [
+                    "Fly only for pure recreation. If the flight is for work, a business, a farm, a nonprofit or a community network, Part 107 likely applies even when no money changes hands.",
+                    "Take and carry proof of The Recreational UAS Safety Test (TRUST).",
+                    "Follow the safety guidelines of an FAA-recognized community-based organization.",
+                    "Fly at or below 400 ft in Class G airspace, get FAA authorization in controlled airspace, keep the drone within visual line of sight or use a co-located visual observer, give way to and do not interfere with other aircraft, and broadcast Remote ID when required.",
+                    "Weigh the drone: register and mark it if it weighs 250 g (0.55 lb) or more. A drone under 250 g is exempt from registration only when flown under the Exception for Limited Recreational Operations.",
+                    "Do not drop an object in a way that could injure people or damage property; if the flight is not purely recreational, Part 107's drop rule (14 CFR 107.23(b)) applies.",
+                ]
+            )
+            if vlos == "no":
+                warnings.append(
+                    "The recreational exception requires the drone to stay within visual line of sight or with a co-located visual observer. If you need beyond-visual-line-of-sight flight, Part 107 with a waiver may apply."
+                )
+            if people == "yes":
+                warnings.append(
+                    "Recreational flights must not fly over people. If you need to fly over people, Part 107 operations-over-people rules or a waiver may apply."
+                )
+            if altitude > PART_107_MAX_ALTITUDE_FT:
+                warnings.append(
+                    "The recreational exception keeps flights at or below 400 ft above ground level in Class G airspace. Part 107 structure rules or a waiver may be needed for higher flight."
+                )
+
+        if clean_purpose == "business" and sub_250g is True:
+            warnings.append(
+                "A drone under 250 g (0.55 lb) does not avoid Part 107 for business or work use. All drones flown under Part 107 must be registered, and the remote pilot needs a certificate, regardless of weight."
+            )
+        if clean_purpose == "unsure":
+            warnings.append(
+                "When unsure, follow Part 107. If any part of the flight is for work, business or an organization, Part 107 applies, even under 250 g."
+            )
+        if clean_purpose == "recreational":
+            warnings.append(
+                "The recreational exception applies only to flights flown purely for fun. Deploying a repeater for a business, farm, nonprofit, community network or anyone else may be non-recreational work, so Part 107 may apply even without payment."
+            )
+        if not weight_known:
+            warnings.append(
+                "All-up weight is unknown. Weigh the drone with the node, mount and release hardware attached before deciding registration and weight rules."
+            )
+        if over_small_uas and weight is not None:
+            blockers.append(
+                f"All-up weight {weight:g} g is at or above 55 lb (24,947.6 g), outside the Part 107 small UAS limit. Do not plan this as a Part 107 small UAS flight without expert help."
+            )
+        if drop in ("yes", "unknown"):
+            if drop == "unknown":
+                warnings.append(
+                    "Confirm whether the mission drops an object from the drone."
+                )
+            warnings.append(
+                "A dropped node is an object dropped from an aircraft. Under Part 107, do not drop it in a manner that creates an undue hazard to persons or property (14 CFR 107.23(b)); check the drop zone and keep people and property clear."
+            )
+        if controlled == "yes":
+            warnings.append(
+                "Controlled airspace: get FAA authorization (for example through LAANC or FAA DroneZone) before flight."
+            )
+        elif controlled == "unknown":
+            warnings.append(
+                "Airspace class is not confirmed. Get FAA authorization before flying in Class B, C, D or surface Class E airspace."
+            )
+        if vlos == "unknown":
+            warnings.append("Confirm visual line of sight before any flight.")
+        if people == "unknown":
+            warnings.append(
+                "Confirm the flight path and drop zone are not over people."
+            )
+        if night_op == "yes":
+            warnings.append(
+                "Night operations need anti-collision lighting visible for 3 statute miles (14 CFR 107.29), plus careful checks of local rules."
+            )
+        elif night_op == "unknown":
+            warnings.append(
+                "Confirm whether any part of the flight is at night; night operations need anti-collision lighting visible for 3 statute miles."
+            )
+        if altitude > PART_107_MAX_ALTITUDE_FT:
+            warnings.append(
+                f"Planned altitude {altitude:g} ft is above 400 ft above ground level. Under Part 107 this needs the structure exception (within 400 ft of a structure and not above 400 ft above its top) or a waiver."
+            )
+        if part_107_required and drop != "no":
+            warnings.append(
+                "Part 107 does not allow carrying hazardous material without an FAA exemption; check the battery and node materials before any real flight."
+            )
+        warnings.append(
+            "This is general guidance, not legal advice, flight approval or FAA authorization. Check current FAA rules, airspace, weather and local laws, and ask the FAA or a qualified adviser when unsure."
+        )
+
+        if part_107_required and certificate != "yes":
+            missing.append(
+                "Remote pilot certificate with a small UAS rating (or direct supervision by a holder) is not confirmed."
+            )
+        if registration_required is True and registered_answer != "yes":
+            missing.append("FAA registration and marking of the drone is not confirmed.")
+        if trust_required and trust != "yes":
+            missing.append("TRUST test proof is not confirmed.")
+        if controlled == "yes":
+            missing.append(
+                "FAA airspace authorization is needed before flight in Class B, C, D or surface Class E airspace."
+            )
+        elif controlled == "unknown":
+            missing.append(
+                "Airspace class is not confirmed; get FAA authorization before controlled airspace."
+            )
+        if vlos == "unknown":
+            missing.append("Visual line of sight is not confirmed.")
+        if people == "unknown":
+            missing.append(
+                "Whether the flight or drop zone is over people is not confirmed."
+            )
+        if night_op == "unknown":
+            missing.append(
+                "Whether any part of the flight is at night is not confirmed."
+            )
+        if drop == "unknown":
+            missing.append("Whether the mission drops an object is not confirmed.")
+        if part_107_required:
+            if vlos == "no":
+                missing.append(
+                    "VLOS is not met; a Part 107 BVLOS waiver is needed before flight."
+                )
+            if people == "yes":
+                missing.append(
+                    "Operations-over-people compliance or a waiver is needed before flight."
+                )
+            if altitude > PART_107_MAX_ALTITUDE_FT:
+                missing.append(
+                    "Flight is above 400 ft AGL; the structure exception or a waiver is needed."
+                )
+        if not weight_known:
+            missing.append(
+                "All-up weight is not known; weigh the drone with the node, mount and release hardware attached."
+            )
+
+        if part_107_required:
+            rule_detail = (
+                "Part 107 applies to work or business flights, paid or unpaid, and even when the drone weighs under 250 g."
+            )
+        else:
+            rule_detail = (
+                "The recreational exception applies only to flights flown purely for fun. If the flight serves a business, farm, organization or community network, treat it as Part 107."
+            )
+        if part_107_required:
+            credential_detail = (
+                "A remote pilot certificate with a small UAS rating (or direct supervision by a holder) is required. Register and mark the drone in FAADroneZone regardless of weight, and comply with Remote ID."
+            )
+        elif registration_required is True:
+            credential_detail = (
+                "Take and carry proof of TRUST. Register and mark the drone because it weighs 250 g or more, and comply with Remote ID."
+            )
+        elif registration_required is False:
+            credential_detail = (
+                "Take and carry proof of TRUST. Registration is not required only for a drone under 250 g flown under the recreational exception; comply with Remote ID when required."
+            )
+        else:
+            credential_detail = (
+                "Take and carry proof of TRUST. Weigh the drone to see whether registration is required; comply with Remote ID when required."
+            )
+        steps = [
+            {"step": 1, "title": "Choose the rule set", "detail": rule_detail},
+            {
+                "step": 2,
+                "title": "Weigh the whole aircraft",
+                "detail": (
+                    "Weigh the drone with the node, mount and release hardware attached. Under Part 107, every drone must be registered, even under 250 g. A small UAS under Part 107 must weigh less than 55 lb (24,947.6 g)."
+                ),
+            },
+            {
+                "step": 3,
+                "title": "Certificate, registration and Remote ID",
+                "detail": credential_detail,
+            },
+            {
+                "step": 4,
+                "title": "Airspace and altitude",
+                "detail": (
+                    "Use the structure exception or a waiver for flight above 400 ft AGL. Get FAA authorization before controlled airspace. Stay at or below 400 ft in Class G."
+                ),
+            },
+            {
+                "step": 5,
+                "title": "Operating limits and waivers",
+                "detail": (
+                    "Check visual line of sight, altitude, weather, speed, operations over people and night lighting. Apply for each FAA waiver you need before flight."
+                ),
+            },
+            {
+                "step": 6,
+                "title": "Payload drop and people",
+                "detail": (
+                    "Keep people and property clear of the drop zone. Do not drop the node in a way that creates an undue hazard; attachments count in all-up weight."
+                ),
+            },
+            {
+                "step": 7,
+                "title": "Human launch check",
+                "detail": (
+                    "After a person checks the plan, wind, airspace, people, geofence, battery and failsafe, record launch-confirm. The simulator never launches or moves a flight on its own and never pursues or tracks anyone."
+                ),
+            },
+            {
+                "step": 8,
+                "title": "Confirm before any real flight",
+                "detail": (
+                    "This wizard is guidance only, not legal advice or FAA authorization. Check the FAA sources and get expert help when unsure."
+                ),
+            },
+        ]
+
+        if clean_purpose == "business":
+            message = (
+                "Part 107 applies to work or business use, even when the drone weighs under 250 g. You need a remote pilot certificate and FAA registration. This tool does not authorize or approve a flight."
+            )
+        elif clean_purpose == "unsure":
+            message = (
+                "When unsure, follow Part 107. If any part of the flight is for work, business or an organization, Part 107 applies, even under 250 g. This tool does not authorize or approve a flight."
+            )
+        else:
+            message = (
+                "Pure recreational flight may use the recreational exception with TRUST. Work, business or community use needs Part 107. This tool does not authorize or approve a flight."
+            )
+        return {
+            "ok": True,
+            "purpose": clean_purpose,
+            "all_up_weight_g": weight,
+            "weight_known": weight_known,
+            "sub_250g": sub_250g,
+            "part_107_required": part_107_required,
+            "recreational_exception": recreational,
+            "remote_pilot_certificate_required": remote_pilot_certificate_required,
+            "registration_required": registration_required,
+            "trust_required": trust_required,
+            "remote_id_required": remote_id_required,
+            "small_uas_under_55_lb": (not over_small_uas) if weight_known else None,
+            "airspace_authorization_required": airspace_authorization_required,
+            "waivers_required": waivers,
+            "requirements": requirements,
+            "missing_or_unconfirmed": missing,
+            "blockers": blockers,
+            "warnings": warnings,
+            "answers": {
+                "altitude_ft": altitude,
+                "controlled_airspace": controlled,
+                "visual_line_of_sight": vlos,
+                "over_people": people,
+                "night": night_op,
+                "payload_drop": drop,
+                "pilot_certificate": certificate,
+                "registered": registered_answer,
+                "trust_test": trust,
+            },
+            "steps": steps,
+            "message": message,
+            "simulation_only": True,
+            "not_legal_advice": True,
+            "flight_approval": False,
+            "human_launch_confirmation_required": True,
+            "autonomous_flight": False,
+            "autonomous_pursuit": False,
+            "limits": PART_107_LIMITS,
+            "sources": source_records(PART_107_SOURCE_IDS),
         }
 
     # -- read-only views -------------------------------------------------
@@ -1568,6 +2448,10 @@ class DroneRepeaterSimulator:
             and row.get("node_status") == "with_landed_drone"
         ]
         hidden_plans = sum(1 for row in state["plans"] if row.get("active") is not True)
+        open_markers = [row for row in state["markers"] if row.get("status") == "open"]
+        gate = state["launch_gate"]
+        deploy_ready = isinstance(gate.get("deploy"), Mapping)
+        retrieve_ready = isinstance(gate.get("retrieve"), Mapping)
         return {
             "ok": True,
             "plan": self._with_flags(plan) if plan is not None else None,
@@ -1579,6 +2463,19 @@ class DroneRepeaterSimulator:
             "pending_node_count": len(pending),
             "pending_nodes": pending_nodes,
             "landed_drone_node_count": len(landed_drone),
+            "open_marker_count": len(open_markers),
+            "markers": [dict(row) for row in open_markers],
+            "launch_confirmation_ready": deploy_ready,
+            "launch_confirmations_ready": {
+                "deploy": deploy_ready,
+                "retrieve": retrieve_ready,
+            },
+            "latest_launch_confirmation": (
+                dict(gate["deploy"]) if deploy_ready and gate.get("deploy") else None
+            ),
+            "human_launch_confirmation_required": True,
+            "autonomous_flight": False,
+            "autonomous_pursuit": False,
             "latest_run": dict(runs[-1]) if runs else None,
             "latest_checkin": dict(state["checkins"][-1]) if state["checkins"] else None,
             "simulation_only": True,
@@ -1611,6 +2508,10 @@ class DroneRepeaterSimulator:
                 f"failsafe {plan.get('failsafe')}"
             )
             lines.append(
+                f"Geofence {plan.get('geofence_m')} m around launch  "
+                f"(site {plan.get('distance_m')} m from launch)"
+            )
+            lines.append(
                 "Non-GPS fallbacks: "
                 + ", ".join(plan.get("nav_fallbacks") or [])
                 + "  (GPS-only navigation is refused)"
@@ -1621,6 +2522,19 @@ class DroneRepeaterSimulator:
             f"Runs: {data.get('run_count')}  Pending simulated nodes: "
             f"{data.get('pending_node_count')}  Check-ins: {data.get('checkin_count')}"
         )
+        gates = data.get("launch_confirmations_ready") or {}
+        lines.append(
+            f"Human launch confirmation ready: deploy={bool(gates.get('deploy'))}  "
+            f"retrieve={bool(gates.get('retrieve'))}  "
+            f"Open retrieval markers: {data.get('open_marker_count')}  "
+            "(a person must run launch-confirm before a simulated flight)"
+        )
+        for row in data.get("markers") or []:
+            lines.append(
+                f"  marker {row.get('id')}  kind={row.get('kind')}  "
+                f"site={row.get('site_label')}  landed_at={row.get('landed_at')}  "
+                f"status={row.get('status')}  run={row.get('run_id')}"
+            )
         for row in data.get("pending_nodes") or []:
             lines.append(
                 f"  node {row.get('run_id')}  site={row.get('site_label')}  "
@@ -1638,6 +2552,12 @@ class DroneRepeaterSimulator:
                 f"outcome={latest.get('outcome')}  released={latest.get('released')}  "
                 f"battery end {latest.get('battery_end_pct')}%"
             )
+            decision = latest.get("failsafe_decision")
+            if isinstance(decision, Mapping):
+                lines.append(
+                    f"Latest failsafe decision: {decision.get('action')}  "
+                    f"({decision.get('why')})"
+                )
         lines.append(str(data.get("limits", LIMITS)))
         return "\n".join(lines)
 
@@ -1653,17 +2573,25 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
             "simulate",
             "checkin",
             "retrieve",
+            "launch-confirm",
+            "markers",
+            "marker-resolve",
+            "part-107",
             "runs",
             "status",
             "safety",
             "sources",
         ],
-        help="plan-set, plan-list, simulate, checkin, retrieve, runs, status, safety or sources",
+        help=(
+            "plan-set, plan-list, simulate, checkin, retrieve, launch-confirm, "
+            "markers, marker-resolve, part-107, runs, status, safety or sources"
+        ),
     )
     parser.add_argument("value", nargs="?", default="", help="plan-set: site label")
     parser.add_argument("--structure", default="tree", help="plan-set: tree or mast")
     parser.add_argument("--mount-height-m", dest="mount_height_m", default="12", help="plan-set: tree top or mast height in metres")
     parser.add_argument("--distance-m", dest="distance_m", default="300", help="plan-set: horizontal distance from launch in metres")
+    parser.add_argument("--geofence-m", dest="geofence_m", default="", help="plan-set: geofence radius around launch in metres (default distance plus 100)")
     parser.add_argument("--radio", default="meshtastic", help="plan-set: meshtastic or meshcore")
     parser.add_argument("--cruise-alt-m", dest="cruise_alt_m", default="35", help="plan-set: cruise altitude in metres")
     parser.add_argument("--release-alt-m", dest="release_alt_m", default="", help="plan-set: release or pickup altitude in metres (default mount plus 4)")
@@ -1682,14 +2610,28 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--wind-mps", dest="wind_mps", default="3", help="simulate or retrieve: sustained wind in metres per second")
     parser.add_argument("--gust-mps", dest="gust_mps", default="", help="simulate or retrieve: gust in metres per second (default wind plus 2)")
     parser.add_argument("--battery-pct", dest="battery_pct", default="80", help="simulate or retrieve: starting battery percent")
-    parser.add_argument("--fault", default="none", help="simulate or retrieve: none, link-loss, low-battery, gps-loss or gust")
+    parser.add_argument("--fault", default="none", help="simulate or retrieve: none, link-loss, low-battery, gps-loss, gust or geofence")
     parser.add_argument("--fault-phase", dest="fault_phase", default="outbound", help="simulate or retrieve: outbound, site or return")
     parser.add_argument("--heard", default="yes", help="checkin: heard over the simulated mesh, yes or no")
     parser.add_argument("--hops", default="1", help="checkin: simulated mesh hops (1 to 8)")
-    parser.add_argument("--run", default="", help="checkin or retrieve: deployment run id (default latest)")
+    parser.add_argument("--run", default="", help="checkin, retrieve or launch-confirm: deployment run id (default latest)")
     parser.add_argument("--note", default="", help="plan-set or checkin: short note")
     parser.add_argument("--limit", default="50", help="runs: number of rows (1 to 200)")
-    parser.add_argument("--all", dest="include_all", action="store_true", help="plan-list: include superseded plans")
+    parser.add_argument("--all", dest="include_all", action="store_true", help="plan-list or markers: include hidden or resolved rows")
+    parser.add_argument("--marker", default="", help="marker-resolve: retrieval marker id")
+    parser.add_argument("--confirmed", default="", help="launch-confirm or marker-resolve: yes from a person who checked the plan and site")
+    parser.add_argument("--for", dest="flight_kind", default="deploy", help="launch-confirm: deploy or retrieve")
+    parser.add_argument("--purpose", default="unsure", help="part-107: business, recreational or unsure")
+    parser.add_argument("--weight-g", dest="weight_g", default="", help="part-107: all-up weight in grams including node, mount and release hardware")
+    parser.add_argument("--altitude-ft", dest="altitude_ft", default="400", help="part-107: planned highest altitude in feet above ground (0 to 5000)")
+    parser.add_argument("--controlled-airspace", dest="controlled_airspace", default="unknown", help="part-107: yes, no or unknown")
+    parser.add_argument("--visual-line-of-sight", dest="visual_line_of_sight", default="unknown", help="part-107: yes, no or unknown")
+    parser.add_argument("--over-people", dest="over_people", default="unknown", help="part-107: yes, no or unknown")
+    parser.add_argument("--night", default="unknown", help="part-107: yes, no or unknown")
+    parser.add_argument("--payload-drop", dest="payload_drop", default="yes", help="part-107: yes, no or unknown")
+    parser.add_argument("--pilot-certificate", dest="pilot_certificate", default="unknown", help="part-107: remote pilot certificate held, yes, no or unknown")
+    parser.add_argument("--registered", default="unknown", help="part-107: drone registered and marked, yes, no or unknown")
+    parser.add_argument("--trust-test", dest="trust_test", default="unknown", help="part-107: TRUST test proof held, yes, no or unknown")
     parser.add_argument("--json", action="store_true", help="machine-readable output")
     parser.add_argument("--workspace", default=".", help="workspace folder (default: current folder)")
 
@@ -1714,6 +2656,7 @@ def handle_cli(args: argparse.Namespace) -> int:
                 structure=getattr(args, "structure", "tree"),
                 mount_height_m=getattr(args, "mount_height_m", "12"),
                 distance_m=getattr(args, "distance_m", "300"),
+                geofence_m=getattr(args, "geofence_m", ""),
                 radio=getattr(args, "radio", "meshtastic"),
                 cruise_alt_m=getattr(args, "cruise_alt_m", "35"),
                 release_alt_m=getattr(args, "release_alt_m", ""),
@@ -1836,6 +2779,97 @@ def handle_cli(args: argparse.Namespace) -> int:
                     print("WARNING: " + str(warning))
                 print(result["message"])
             return 0
+        if action == "launch-confirm":
+            result = sim.launch_confirm(
+                flight_kind=getattr(args, "flight_kind", "deploy"),
+                confirmed=getattr(args, "confirmed", ""),
+                run_id=getattr(args, "run", ""),
+            )
+            if as_json:
+                print_json(result)
+            else:
+                confirmation = result["launch_confirmation"]
+                print(result["message"])
+                print(
+                    f"Launch confirmation {confirmation['id']}  for={confirmation['kind']}  "
+                    f"human_confirmed={confirmation['human_confirmed']}  "
+                    f"plan={confirmation['plan_id']}"
+                )
+                print("Simulation only. No real drone was flown or controlled.")
+            return 0
+        if action == "markers":
+            list_rows = sim.list_markers(
+                include_all=bool(getattr(args, "include_all", False))
+            )
+            if as_json:
+                print_json({"ok": True, "markers": list_rows})
+            elif not list_rows:
+                print("No open drone retrieval markers are saved.")
+            else:
+                for row in list_rows:
+                    print(
+                        f"{row['id']}  kind={row['kind']}  status={row['status']}  "
+                        f"landed_at={row['landed_at']}  site={row['site_label']}  "
+                        f"run={row['run_id']}"
+                    )
+            return 0
+        if action == "marker-resolve":
+            result = sim.resolve_marker(
+                getattr(args, "marker", ""),
+                confirmed=getattr(args, "confirmed", ""),
+            )
+            if as_json:
+                print_json(result)
+            else:
+                row = result["marker"]
+                print(result["message"])
+                print(
+                    f"Marker {row['id']}  status={row['status']}  "
+                    f"resolved_at={row['resolved_at']}  "
+                    f"open_markers={result['open_marker_count']}"
+                )
+            return 0
+        if action == "part-107":
+            result = sim.part_107(
+                purpose=getattr(args, "purpose", "unsure"),
+                weight_g=getattr(args, "weight_g", ""),
+                altitude_ft=getattr(args, "altitude_ft", "400"),
+                controlled_airspace=getattr(args, "controlled_airspace", "unknown"),
+                visual_line_of_sight=getattr(args, "visual_line_of_sight", "unknown"),
+                over_people=getattr(args, "over_people", "unknown"),
+                night=getattr(args, "night", "unknown"),
+                payload_drop=getattr(args, "payload_drop", "yes"),
+                pilot_certificate=getattr(args, "pilot_certificate", "unknown"),
+                registered=getattr(args, "registered", "unknown"),
+                trust_test=getattr(args, "trust_test", "unknown"),
+            )
+            if as_json:
+                print_json(result)
+            else:
+                print(result["message"])
+                print(
+                    f"Part 107 required: {result['part_107_required']}  "
+                    f"registration required: {result['registration_required']}  "
+                    f"remote pilot certificate required: "
+                    f"{result['remote_pilot_certificate_required']}  "
+                    f"TRUST required: {result['trust_required']}"
+                )
+                for item in result["requirements"]:
+                    print("REQUIREMENT: " + item)
+                for item in result["waivers_required"]:
+                    print("WAIVER: " + item)
+                for step in result["steps"]:
+                    print(f"Step {step['step']}: {step['title']} - {step['detail']}")
+                for item in result["blockers"]:
+                    print("STOP: " + item)
+                for item in result["missing_or_unconfirmed"]:
+                    print("NEEDS CHECK: " + item)
+                for item in result["warnings"]:
+                    print("WARNING: " + item)
+                for row in result["sources"]:
+                    print(f"SOURCE: {row['publisher']}, {row['title']} ({row['url']})")
+                print(result["limits"])
+            return 0
         if action == "runs":
             list_rows = sim.list_runs(limit=getattr(args, "limit", "50"))
             if as_json:
@@ -1891,8 +2925,16 @@ __all__ = [
     "FAULTS",
     "FAULT_PHASES",
     "FAILSAFES",
+    "GEOFENCE_MAX_M",
+    "GEOFENCE_MIN_MARGIN_M",
+    "LAUNCH_CONFIRM_KINDS",
     "LIMITS",
+    "MAX_MARKERS",
     "NAV_FALLBACKS",
+    "PART_107_ANSWERS",
+    "PART_107_LIMITS",
+    "PART_107_PURPOSES",
+    "PART_107_SOURCE_IDS",
     "PRIVACY_NOTE",
     "RADIOS",
     "SAFETY",

@@ -137,7 +137,7 @@ OffGrid - a free, offline, multi-agent coding team on your own machine.
   offgrid sharpening [tool-add|tool-list|session-add|session-list|coach|status|safety|sources]  hand-tool sharpening log and stop cards with no powered instructions
   offgrid barter-reserve [plan-set|plan-revoke|plan-reconsent|item-add|item-list|skill-add|skill-list|plan|status|safety|sources]  private cash coverage band and barter reserve plan with no amounts or locations
   offgrid welcome-wagon [newcomer-add|newcomer-list|newcomer-revoke|newcomer-reconsent|visit-add|visit-list|visit-done|welcome|status|safety|sources]  consent-based newcomer welcome visit notebook with a local checklist
-  offgrid drone-repeater [plan-set|plan-list|simulate|checkin|retrieve|runs|status|safety|sources]  simulated drone drop of a Meshtastic or MeshCore repeater with non-GPS fallbacks
+  offgrid drone-repeater [plan-set|plan-list|simulate|checkin|retrieve|launch-confirm|markers|marker-resolve|part-107|runs|status|safety|sources]  simulated drone drop of a Meshtastic or MeshCore repeater with geofence, launch gate, failsafe decisions and Part 107 guidance
   offgrid compost-brain [pile-add|pile-list|obs-add|obs-list|coach|guide|revoke|reconsent|status|safety|sources]  local compost pile log and simple compost coaching with no sensors
   offgrid rain-barrels [barrel-add|barrel-list|reading-add|reading-list|network|guide|revoke|reconsent|status|safety|sources]  consent-based shared rain barrel network with non-potable water stop lines
   offgrid fence-line [line-add|line-list|inspection-add|inspection-list|guide|revoke|reconsent|status|safety|sources]  local fence inspection log with downed-wire, wildlife and lightning stop lines

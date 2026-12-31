@@ -571,16 +571,26 @@ failsafe and fallback navigation results are simple arithmetic from fixed
 simulation defaults, not aircraft maker limits or flight approval. GPS must
 not be the only navigation: a plan needs at least one non-GPS fallback
 (optical flow, landmark or mesh), and GPS loss can be simulated for any phase.
-Failsafes cover link loss, low battery and gust with auto-return or auto-land,
-and retrieval is simulated as a second flight. See
-[docs/FIELD_TOOLS.md](docs/FIELD_TOOLS.md).
+A plan keeps the site inside a geofence around launch. Failsafes cover link
+loss, low battery, gust and geofence excursions with an explicit
+return-to-home or land-in-place decision, and a simulated landing away from
+launch writes a retrieval marker. No simulated flight launches or moves
+without a recorded human launch confirmation (`launch-confirm`). The
+`part-107` action gives plain Part 107 guidance: business use needs Part 107
+even when the drone weighs under 250 g. Retrieval is simulated as a second
+flight. See [docs/FIELD_TOOLS.md](docs/FIELD_TOOLS.md).
 
 ```console
-offgrid drone-repeater plan-set "North ridge" --mount-height-m 12 --radio meshtastic
+offgrid drone-repeater plan-set "North ridge" --mount-height-m 12 --geofence-m 450 --radio meshtastic
+offgrid drone-repeater launch-confirm --for deploy --confirmed yes
 offgrid drone-repeater simulate --wind-mps 3 --gust-mps 5 --battery-pct 80
+offgrid drone-repeater launch-confirm --for deploy --confirmed yes
 offgrid drone-repeater simulate --fault gps-loss --fault-phase outbound
 offgrid drone-repeater checkin --heard yes --hops 2
+offgrid drone-repeater launch-confirm --for retrieve --confirmed yes
 offgrid drone-repeater retrieve
+offgrid drone-repeater markers
+offgrid drone-repeater part-107 --purpose business --weight-g 249 --pilot-certificate yes --registered yes
 ```
 
 ## Round-eight household and community field tools

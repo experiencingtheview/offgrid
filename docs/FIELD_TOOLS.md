@@ -2213,27 +2213,49 @@ hardware control, radio, GPS receiver or network use. It owns no drone, flies
 no drone, releases no payload and never has been tested with a real aircraft,
 Meshtastic or MeshCore radio. All flight, wind, battery, link, failsafe and
 fallback navigation results are simple arithmetic from fixed simulation
-defaults, not aircraft maker limits, weather data or flight approval. State is
-local and unencrypted under `.offgrid/field/`; keep the device private.
+defaults, not aircraft maker limits, weather data or flight approval. The
+simulation enforces a geofence around launch, keeps the site inside it, records
+an explicit return-to-home or land-in-place decision for each failsafe, and
+writes a retrieval marker when the simulated drone lands away from launch. No
+simulated flight launches or moves without a recorded human launch
+confirmation; there is no autonomous flight, pursuit, following or tracking.
+The `part-107` action gives a plain Part 107 guidance flow, not legal advice or
+flight authorization. State is local and unencrypted under `.offgrid/field/`;
+keep the device private.
 
 ```console
-offgrid drone-repeater [plan-set|plan-list|simulate|checkin|retrieve|runs|status|safety|sources]
+offgrid drone-repeater [plan-set|plan-list|simulate|checkin|retrieve|launch-confirm|markers|marker-resolve|part-107|runs|status|safety|sources]
 ```
 
 - `plan-set` saves one active plan for a site label: tree or mast, mount height,
-distance from launch, Meshtastic or MeshCore node, cruise and release altitude,
-speeds, sustained wind and gust limits, battery reserve and low-battery
-threshold, failsafe action (`return` or `land`), link-loss timeout, hover time,
-known landmarks, mesh relays and the non-GPS fallback order. Site labels and
+distance from launch, geofence radius around launch (default distance plus 100
+m; it must be at least 25 m beyond the site, so the site stays inside the
+fence), Meshtastic or MeshCore node, cruise and release altitude, speeds,
+sustained wind and gust limits, battery reserve and low-battery threshold,
+failsafe action (`return` or `land`), link-loss timeout, hover time, known
+landmarks, mesh relays and the non-GPS fallback order. Site labels and
 notes refuse addresses, ZIP codes, coordinates, email addresses, phone numbers
 and web links. A plan without at least one non-GPS fallback is refused: GPS
 must not be the only navigation. `gps` cannot be listed as a fallback. Release
 altitude must be at least 2 m above the mount and not above cruise altitude;
 gust limit must be above the sustained wind limit; the low-battery threshold
-must be above the reserve. Old plans are kept as hidden markers for `plan-list
---all`; the plan history caps at 200 and refuses instead of trimming.
-- `simulate` runs a deployment: takeoff, outbound cruise, descent to the site,
-station-keeping hover, release, return and landing. `--wind-mps` and
+must be above the reserve. A new plan clears any ready launch confirmation, so
+a person must confirm again. Old plans are kept as hidden markers for
+`plan-list --all`; the plan history caps at 200 and refuses instead of trimming.
+- `launch-confirm --for deploy|retrieve --confirmed yes` records a human
+confirmation for one simulated flight attempt. It refuses without `--confirmed
+yes` from a person who checked the plan, wind, airspace, people and payload.
+For `deploy`, the confirmation is bound to the active plan. For `retrieve`, it
+is bound to the deployment run's plan snapshot: pass `--run DEPLOY_RUN_ID` to
+choose the target, or omit it to use the latest pending deployed node. It
+refuses a confirmation for a different plan snapshot or target run. `simulate`
+and `retrieve` refuse without a fresh matching confirmation; each attempt
+consumes it, including a no-go attempt, a failsafe or a refused full-marker
+attempt, and the run stores the confirmation. No simulated flight can launch
+or move on its own, and the tool never pursues, follows or tracks anyone.
+- `simulate` runs a deployment after the human launch gate: takeoff, outbound
+cruise, descent to the site, station-keeping hover, release, return and landing.
+`--wind-mps` and
 `--gust-mps` set the weather. The simulation refuses to take off when wind or
 gust is above the plan limits (`no_go_wind`), or when battery is at or below
 the low-battery failsafe threshold or cannot finish the estimated mission
@@ -2244,15 +2266,31 @@ refuse instead of trimming.
 - `--fault` and `--fault-phase` inject one fault at the start of `outbound`
 (after takeoff), `site` (after arrival, before release or pickup) or `return`
 (at the site after release or pickup). `link-loss` waits the plan timeout,
-then auto-returns when the reserve allows or auto-lands at the current
-position. `low-battery` applies the low-battery failsafe at the threshold:
-auto-return only when the landing battery stays at or above the reserve,
-otherwise auto-land at the current position. `gust` triggers the same failsafe.
-With `--failsafe land`, link loss, low battery and gust auto-land instead of
-returning. A fault before release leaves `released: false` and
-`node_status: not_deployed`; after release the node stays `deployed` in the
-field. Runs record `landed_at`, `drone_home` and plain warnings when the
-simulated drone lands away from launch.
+then applies the failsafe. `low-battery` applies the low-battery failsafe at
+the threshold. `gust` triggers the same failsafe. `geofence` simulates drift or
+a command that would carry the simulated drone past the geofence boundary: the
+geofence holds it inside the fence and starts the failsafe, and the simulated
+drone never crosses the boundary. Every failsafe records a plain decision in
+`failsafe_decision`: `return_to_home` when the plan failsafe is `return` and
+the return lands at or above the reserve, otherwise `land_in_place` with the
+reason, position, battery, reserve and return-energy values. With
+`--failsafe land`, failsafes land in place even when a return would fit. A
+fault before release leaves `released: false` and `node_status: not_deployed`;
+after release the node stays `deployed` in the field. Runs record `landed_at`,
+`drone_home`, `geofence_m`, `within_geofence`, `geofence_excursion_attempted`,
+`geofence_enforced` and plain warnings when the simulated drone lands away
+from launch. `plan-set` refuses a geofence that does not keep the site inside
+it; an older saved plan snapshot without a geofence uses the same default.
+- When the simulated drone lands away from launch, the run writes one retrieval
+marker for the simulated drone (`kind: drone`) or the drone and its attached
+node (`kind: drone_and_node`) with the run id, deployment run id, site label,
+radio, landing position and node status. The marker is stored locally, added to
+the run (`marker_id`, a `retrieval_marker` event and a warning), and counted in
+`status` as `open_marker_count`. `markers` lists open markers (or `--all` for
+resolved rows too). `marker-resolve --marker MARKER_ID --confirmed yes` marks a
+marker `resolved` only after a person confirms the recovery; it never moves or
+recovers anything. Markers cap at 500 and refuse without saving a run or
+trimming; such a refused attempt still consumes the human launch confirmation.
 - `gps-loss` shows the fallback design. With GPS lost, the simulation picks the
 first usable fallback in plan order. `optical-flow` works only at or below
 15 m altitude and 6 m/s wind; `landmark` needs at least one known landmark;
@@ -2274,18 +2312,41 @@ while an auto-land after pickup away from launch marks the deployment run
 `with_landed_drone`, removes it from pending nodes and refuses later check-in
 or retrieval of that node. The deployment run's `node_status` becomes
 `retrieved` only when the node comes back to launch.
+- `part-107` is a local guidance wizard, not legal advice, flight approval or
+FAA authorization. It takes `--purpose business|recreational|unsure`,
+`--weight-g` (all-up weight including the node, mount and release hardware),
+`--altitude-ft`, `--controlled-airspace`, `--visual-line-of-sight`,
+`--over-people`, `--night`, `--payload-drop`, `--pilot-certificate`,
+`--registered` and `--trust-test` (`yes`, `no` or `unknown` for the answer
+flags). It reports whether Part 107 applies, whether a remote pilot
+certificate, registration, TRUST, Remote ID, airspace authorization or waivers
+are needed, and lists requirements, warnings, blockers, missing or unconfirmed
+answers and an eight-step flow. Work or business use needs Part 107 even when
+the drone weighs under 250 g: a sub-250 g drone does not avoid Part 107 for
+business, and every drone flown under Part 107 must be registered and marked.
+The 250 g registration exception applies only to a drone under 250 g flown
+under the Exception for Limited Recreational Operations. Unsure is treated as
+Part 107. The guidance flags the 55 lb small UAS limit, the Part 107 400 ft,
+100 mph, 3 statute mile visibility and cloud-clearance limits, controlled
+airspace authorization, operations over people, night anti-collision lighting,
+the 14 CFR 107.23(b) rule against dropping an object in a manner that creates
+an undue hazard, the hazardous-material limit and the external-load weight and
+security rules. It never writes state or claims a flight is approved.
 - `runs` lists recent simulation runs, newest first, up to `--limit`. `status`
 shows the active plan, pending simulated nodes, the count of nodes with a
-simulated drone that landed away from launch, counts and honest flags:
-`simulation_only: true`, `real_drone_flown: false`, `drone_owned: false`,
-`hardware_control: false`, `network_used: false`, `real_radio_used: false`,
-`gps_required: false` and `gps_only_navigation_allowed: false`.
+simulated drone that landed away from launch, open retrieval markers and ready
+launch confirmations, counts and honest flags: `simulation_only: true`,
+`real_drone_flown: false`, `drone_owned: false`, `hardware_control: false`,
+`network_used: false`, `real_radio_used: false`, `gps_required: false`,
+`gps_only_navigation_allowed: false`, `human_launch_confirmation_required: true`,
+`autonomous_flight: false` and `autonomous_pursuit: false`.
 - `safety` gives a plain block with hazard, why, recognition, safe procedure,
-stop-and-get-help and official sources. `sources` lists the reused verified
-sources from `offgrid/field_sources.py` (FAA drone and recreational flyer rules,
-NWS wind safety and FCC RF safety); no new source claims were added. The
-tool does not replace a tested aircraft preflight checklist, the aircraft
-maker's limits, FAA rules, local radio rules or emergency services.
+stop-and-get-help and official sources. `sources` lists verified records from
+`offgrid/field_sources.py`: the reused FAA drone and recreational flyer rules,
+NWS wind safety and FCC RF safety, plus three new official records for this
+round (FAA Part 107 regulations, FAA drone registration and 14 CFR 107.23 from
+eCFR). The tool does not replace a tested aircraft preflight checklist, the
+aircraft maker's limits, FAA rules, local radio rules or emergency services.
 
 Each action writes to the local action log without site labels, plan notes or
 check-in notes. Tests in `tests/test_field_drone_repeater.py` cover
@@ -2294,7 +2355,14 @@ sources, the safety block, corrupt, wrong-version and malformed state
 preservation, plan validation, GPS-only refusal, nominal deploy, check-in and
 retrieval, wind and battery no-go limits, link-loss, low-battery and gust
 failsafes with auto-return and auto-land, optical-flow, landmark and mesh
-fallbacks with GPS loss, retrieval faults, caps and action-log privacy.
+fallbacks with GPS loss, retrieval faults, caps and action-log privacy. New
+round tests cover human launch confirmation refusal, single-use confirmations,
+plan-change invalidation, geofence plan validation and the geofence fault with
+return or land, explicit return-to-home and land-in-place decisions, retrieval
+markers and their resolution and cap, strict marker and gate state with legacy
+state loading, and Part 107 guidance for business under 250 g, recreational
+weight thresholds, waivers, controlled airspace, night, payload drop, heavy
+weight, input validation and sources.
 
 ## Round-eight household and community field tools
 

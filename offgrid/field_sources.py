@@ -59,6 +59,7 @@ OFFICIAL_HOSTS = (
     "cisa.gov",
     "ftc.gov",
     "faa.gov",
+    "ecfr.gov",
     "fcc.gov",
     "nist.gov",
     "fmcsa.dot.gov",
@@ -268,6 +269,50 @@ FIELD_SOURCES: Dict[str, Dict[str, str]] = {
             "or dilute outdoors or in a well-ventilated area, apply only the "
             "recommended amount, increase ventilation, and ventilate the area "
             "well after use."
+        ),
+    },
+    "faa-part-107": {
+        "publisher": "Federal Aviation Administration (FAA)",
+        "title": "Small Unmanned Aircraft Systems (UAS) Regulations (Part 107)",
+        "url": "https://www.faa.gov/newsroom/small-unmanned-aircraft-systems-uas-regulations-part-107",
+        "supports": (
+            "Anyone flying under Part 107 must register each drone they intend "
+            "to operate, put the registration number on the drone and carry "
+            "the registration. A person operating the controls under Part 107 "
+            "needs a remote pilot certificate with a small UAS rating or must "
+            "be under the direct supervision of a person who holds one. Part "
+            "107 limits flight to 400 feet above ground level (higher within "
+            "400 feet of a structure and not above 400 feet above its top), "
+            "100 mph groundspeed, 3 statute miles visibility and cloud "
+            "clearance. A drone can carry an external load if it is securely "
+            "attached and does not adversely affect flight characteristics "
+            "or controllability."
+        ),
+    },
+    "faa-register-drone": {
+        "publisher": "Federal Aviation Administration (FAA)",
+        "title": "How to Register Your Drone",
+        "url": "https://www.faa.gov/uas/getting_started/register_drone",
+        "supports": (
+            "All drones must be registered, except those that weigh 0.55 "
+            "pounds (250 grams) or less and are flown under the Exception for "
+            "Limited Recreational Operations. Drones registered under that "
+            "recreational exception cannot be flown under Part 107. Drones "
+            "that are required to be registered or are registered, including "
+            "those flown for recreation, business or public safety, must "
+            "comply with Remote ID."
+        ),
+    },
+    "ecfr-part-107-23": {
+        "publisher": "Electronic Code of Federal Regulations (eCFR), 14 CFR 107.23",
+        "title": "Hazardous operation (14 CFR 107.23)",
+        "url": "https://www.ecfr.gov/current/title-14/chapter-I/subchapter-F/part-107/subpart-B/section-107.23",
+        "supports": (
+            "No person may operate a small unmanned aircraft system in a "
+            "careless or reckless manner so as to endanger the life or "
+            "property of another, or allow an object to be dropped from a "
+            "small unmanned aircraft in a manner that creates an undue hazard "
+            "to persons or property."
         ),
     },
 }
