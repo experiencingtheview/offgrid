@@ -748,6 +748,11 @@ Starting the chat with nothing answering offers this same check instead of
 leaving you with a paragraph of advice; accept and it runs in place. Declining
 prints the three local servers and exits exactly as before.
 
+For a dedicated computer, `offgrid appliance setup` prints a read-only
+first-boot checklist and `offgrid appliance check` reports software health.
+The check uses no network, writes no files and does not test or claim any
+hardware; see [docs/APPLIANCE.md](docs/APPLIANCE.md).
+
 ### Put it on your desktop
 
 Create a native shortcut for the copy you are using:
@@ -1067,6 +1072,7 @@ offgrid run "fix the failing login test"     one-shot team run
 offgrid chat                                 interactive session
 offgrid demo                                 scripted end-to-end demo, no model needed
 offgrid doctor [--strict] [--json]          model setup, hardware and continuity readiness
+offgrid appliance [setup|first-boot|check] [--strict] [--json]  software-only first-boot checklist and health check (no hardware tests)
 offgrid models [list|names|add|remove|rename]   live models or friendly model names
 offgrid agents                               the team roster
 offgrid devices [list|read|set|diagnose]      sensors, gauges, lights and relays

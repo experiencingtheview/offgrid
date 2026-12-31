@@ -184,6 +184,16 @@
   background: #14161a;
 }
 
+#offgrid-home .offgrid-recipe.offgrid-recipe-target {
+  border-color: #ff8a3d;
+  box-shadow: 0 0 0 2px rgba(255, 138, 61, 0.35);
+}
+
+#offgrid-home .offgrid-recipe.offgrid-recipe-target:focus {
+  outline: 2px solid #fdba74;
+  outline-offset: 2px;
+}
+
 #offgrid-home .offgrid-recipe-title {
   display: flex;
   align-items: baseline;
@@ -520,6 +530,17 @@
 }
 
 #offgrid-home .offgrid-pack-recipe p {
+  color: #a1a1aa;
+  font-size: 9px;
+}
+
+#offgrid-home .offgrid-pack-fixed {
+  margin-top: 5px;
+  padding-top: 5px;
+  border-top: 1px solid #27272a;
+}
+
+#offgrid-home .offgrid-pack-fixed p {
   color: #a1a1aa;
   font-size: 9px;
 }

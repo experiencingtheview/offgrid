@@ -864,14 +864,21 @@
       "</strong>: " + escape(item.value || "") +
       (item.why ? '<p>' + escape(item.why) + "</p>" : "") + "</li>"
     ).join("");
-    const recipeMarkup = recipes.map((item) =>
-      '<div class="offgrid-pack-recipe"><strong>' +
-      escape(item.title || item.id || "Recipe") + "</strong>" +
-      (item.trigger ? '<p>When: ' + escape(item.trigger) + "</p>" : "") +
-      (item.action ? '<p>Then: ' + escape(item.action) + "</p>" : "") +
-      (item.explanation ? '<p>' + escape(item.explanation) + "</p>" : "") +
-      "</div>"
-    ).join("");
+    const recipeMarkup = recipes.map((item) => {
+      const fixedRecipe = item.fixed_recipe ? String(item.fixed_recipe) : "";
+      const fixedMarkup = fixedRecipe
+        ? '<div class="offgrid-pack-fixed">' +
+          "<p>This outcome matches the fixed Home tab card. Use the Enable or Remove button on that card; the pack never writes.</p>" +
+          '<button type="button" class="offgrid-secondary" data-pack-fixed-card="' +
+          escape(fixedRecipe) + '">Show fixed Home card</button></div>'
+        : "";
+      return '<div class="offgrid-pack-recipe"><strong>' +
+        escape(item.title || item.id || "Recipe") + "</strong>" +
+        (item.trigger ? '<p>When: ' + escape(item.trigger) + "</p>" : "") +
+        (item.action ? '<p>Then: ' + escape(item.action) + "</p>" : "") +
+        (item.explanation ? '<p>' + escape(item.explanation) + "</p>" : "") +
+        fixedMarkup + "</div>";
+    }).join("");
     const inputMarkup = inputs.map((input) => {
       const key = String(input.key || "");
       const label = input.label || key;
@@ -896,7 +903,7 @@
       '</strong><span>' + escape(subtitle) + "</span></div>" +
       '<button type="button" class="offgrid-secondary" data-pack-close>Close</button></div>' +
       '<p class="offgrid-pack-explain">' + escape(pack.explanation || "") + "</p>" +
-      '<p class="offgrid-pack-explain">Offline guide and rehearsal only. This pack does not enable automations; the fixed Home tab cards are the only automations OffGrid writes.</p>' +
+      '<p class="offgrid-pack-explain">Offline guide and rehearsal only. This pack does not enable automations; the fixed Home tab cards are the only automations OffGrid writes. A fixed card button only jumps to that existing card.</p>' +
       '<section><h4>Prerequisites</h4><ul class="offgrid-pack-list">' +
       prereqMarkup + "</ul></section>" +
       '<section><h4>Safe defaults</h4><ul class="offgrid-pack-list">' +
@@ -1038,6 +1045,63 @@
       renderHomePackList([]);
       setPackStatus("Off-grid recipe packs are unavailable in this Studio.", true);
     }
+  };
+
+  const showFixedHomeCard = (recipeId, retried) => {
+    if (!recipeId || !homeRecipeList) {
+      setPackStatus(
+        "The fixed Home card is not available in this Studio. Open the Home tab and try again.",
+        true
+      );
+      return;
+    }
+    let card = null;
+    Array.from(homeRecipeList.querySelectorAll(".offgrid-recipe")).forEach((item) => {
+      if (item.getAttribute("data-recipe") === recipeId) card = item;
+    });
+    if (!card) {
+      if (!retried && typeof loadHome === "function") {
+        setPackStatus("Loading the fixed Home card...");
+        Promise.resolve()
+          .then(() => loadHome())
+          .then(() => showFixedHomeCard(recipeId, true))
+          .catch(() => showFixedHomeCard(recipeId, true));
+        return;
+      }
+      setPackStatus(
+        "The fixed Home card is not available in this Studio. Check the Home tab and try again.",
+        true
+      );
+      return;
+    }
+    Array.from(homeRecipeList.querySelectorAll(".offgrid-recipe-target")).forEach((item) => {
+      item.classList.remove("offgrid-recipe-target");
+    });
+    card.classList.add("offgrid-recipe-target");
+    if (card.scrollIntoView) card.scrollIntoView({ block: "center" });
+    const button = card.querySelector(
+      "button[data-recipe-enable], button[data-recipe-remove]"
+    );
+    if (button && !button.disabled) {
+      try {
+        button.focus({ preventScroll: true });
+      } catch (error) {
+        button.focus();
+      }
+      setPackStatus(
+        "The fixed Home card is highlighted above. Use its Enable or Remove button; the pack did not change Home Assistant."
+      );
+      return;
+    }
+    try {
+      card.setAttribute("tabindex", "-1");
+      card.focus({ preventScroll: true });
+    } catch (error) {
+      card.focus();
+    }
+    setPackStatus(
+      "The fixed Home card is highlighted above, but its Enable or Remove button is disabled. Read the reason on the card; the pack did not change Home Assistant."
+    );
   };
 
   const hideHomePreview = (restoreSelection) => {
@@ -1371,7 +1435,7 @@
 
   const loadHome = async () => {
     if (!homePanel) return;
-    loadHomePacks();
+    await loadHomePacks();
     try {
       const response = await fetch("/v1/offgrid/home", {
         headers: { Accept: "application/json" },
@@ -1732,7 +1796,9 @@
   if (homePackDetail) {
     homePackDetail.addEventListener("click", (event) => {
       const target = event.target && event.target.closest
-        ? event.target.closest("button[data-pack-close], button[data-pack-rehearse]")
+        ? event.target.closest(
+          "button[data-pack-close], button[data-pack-rehearse], button[data-pack-fixed-card]"
+        )
         : null;
       if (!target) return;
       if (target.hasAttribute("data-pack-close")) {
@@ -1741,6 +1807,11 @@
         homePackDetail.innerHTML = "";
         setPackStatus("");
         renderHomePackList(homePacks);
+        return;
+      }
+      if (target.hasAttribute("data-pack-fixed-card")) {
+        event.preventDefault();
+        showFixedHomeCard(target.getAttribute("data-pack-fixed-card") || "");
         return;
       }
       event.preventDefault();

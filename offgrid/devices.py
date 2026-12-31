@@ -800,11 +800,14 @@ class DeviceManager:
         config: Any = None,
         approve: Optional[Any] = None,
         log: Optional[Any] = None,
+        *,
+        resolve_hosts: bool = True,
     ) -> None:
         self.root = Path(workspace)
         self.cfg = config
         self.approve = approve
         self.log = log or (lambda _message: None)
+        self.resolve_hosts = bool(resolve_hosts)
         configured_path = str(getattr(config, "devices_file", ".offgrid/devices.json") or ".offgrid/devices.json")
         self.path = Path(configured_path).expanduser()
         if not self.path.is_absolute():
@@ -912,7 +915,14 @@ class DeviceManager:
                 raise DeviceError(f"device {name!r} has an invalid Modbus port")
             # Modbus has no URL validator of its own; apply the same local-host
             # rule so a registry cannot turn Studio into a public-host probe.
-            _check_local_host(host, port, self.allow_public)
+            # Offline callers can skip DNS resolution while still refusing a
+            # literal cloud metadata address.
+            if self.resolve_hosts:
+                _check_local_host(host, port, self.allow_public)
+            elif _is_metadata_address(host):
+                raise DeviceError(
+                    "cloud metadata addresses are not devices; choose the real LAN address"
+                )
         return Device(name, adapter, points, dict(raw))
 
     def _parse_point(self, device: str, adapter: str, raw: Any) -> DevicePoint:

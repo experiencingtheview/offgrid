@@ -587,6 +587,7 @@ PACKS: Sequence[Dict[str, Any]] = (
         "recipes": [
             {
                 "id": "freezer-too-warm",
+                "fixed_recipe": "freezer-too-warm",
                 "title": "Freezer too warm",
                 "trigger": (
                     "Freezer temperature stays above 8°F (-13°C) for 10 "
@@ -909,6 +910,7 @@ PACKS: Sequence[Dict[str, Any]] = (
         "recipes": [
             {
                 "id": "leak-sensor-wet",
+                "fixed_recipe": "leak-sensor-wet",
                 "title": "Leak sensor is wet",
                 "trigger": "A moisture or leak binary sensor reports wet (on).",
                 "action": "Show a notification: \"Water leak detected.\"",
@@ -1024,7 +1026,9 @@ PACKS: Sequence[Dict[str, Any]] = (
             "home's write policy set to auto; all other outcomes only notify. "
             "It does not arm locks or cameras. Check local light rules and let "
             "a neighbor know how to reach you. Create the helper in Home "
-            "Assistant before you rely on the Away outcomes."
+            "Assistant before you rely on the Away outcomes. The Home tab's "
+            "fixed Porch light at sunset card runs every day, so it is not a "
+            "substitute for the Away gate."
         ),
         "prerequisites": [
             {
@@ -1541,6 +1545,11 @@ def _format_pack_text(pack: Mapping[str, Any]) -> str:
         lines.append(f"    When: {item['trigger']}")
         lines.append(f"    Then: {item['action']}")
         lines.append(f"    Why: {item['explanation']}")
+        if item.get("fixed_recipe"):
+            lines.append(
+                f"    Fixed Home card: {item['fixed_recipe']} "
+                "(use that card's Enable or Remove button; this command never writes)"
+            )
     lines.append("")
     lines.append(f"Rehearsal — {pack['rehearsal']['title']}: {pack['rehearsal']['intro']}")
     for spec in pack["rehearsal"]["inputs"]:

@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 
 from offgrid import cli, recipe_packs
+from offgrid.home import HOME_RECIPES
 from offgrid.studio import StudioRunner
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -105,6 +106,33 @@ class RecipePackCatalogTests(unittest.TestCase):
                             self.assertIn(condition["op"], BOOL_OPS)
                             self.assertEqual(spec["kind"], "bool")
         self.assertEqual(len(recipe_ids), len(set(recipe_ids)))
+
+    def test_only_exact_matches_link_to_existing_fixed_home_cards(self):
+        links = {}
+        for pack in recipe_packs.PACKS:
+            for recipe in pack["recipes"]:
+                if "fixed_recipe" in recipe:
+                    links[(pack["id"], recipe["id"])] = recipe["fixed_recipe"]
+        self.assertEqual(
+            links,
+            {
+                ("freezer", "freezer-too-warm"): "freezer-too-warm",
+                ("leak", "leak-sensor-wet"): "leak-sensor-wet",
+            },
+        )
+        fixed_ids = {recipe["id"] for recipe in HOME_RECIPES}
+        for value in links.values():
+            self.assertIn(value, fixed_ids)
+        catalog = recipe_packs.catalog()
+        catalog_links = {}
+        for pack in catalog["packs"]:
+            for recipe in pack["recipes"]:
+                if "fixed_recipe" in recipe:
+                    catalog_links[(pack["id"], recipe["id"])] = recipe["fixed_recipe"]
+        self.assertEqual(catalog_links, links)
+        away = recipe_packs.get_pack("away")
+        self.assertTrue(all("fixed_recipe" not in r for r in away["recipes"]))
+        self.assertIn("not a substitute for the Away gate", away["explanation"])
 
     def test_the_catalog_is_read_only_to_callers(self):
         first = recipe_packs.catalog()
@@ -361,6 +389,14 @@ class RecipePackCliTests(unittest.TestCase):
         self.assertIn("Rehearsal", out)
         self.assertIn("[required]", out)
         self.assertIn("[optional]", out)
+        self.assertNotIn("Fixed Home card:", out)
+        code, out, err = _run_cli("recipe-pack", "show", "freezer")
+        self.assertEqual(code, 0, err)
+        self.assertIn("Fixed Home card: freezer-too-warm", out)
+        self.assertIn("never writes", out)
+        code, out, err = _run_cli("recipe-pack", "show", "leak")
+        self.assertEqual(code, 0, err)
+        self.assertIn("Fixed Home card: leak-sensor-wet", out)
         code, out, err = _run_cli("recipe-pack", "show", "cabin", "--json")
         self.assertEqual(code, 0, err)
         self.assertEqual(json.loads(out)["id"], "cabin")
@@ -458,6 +494,8 @@ class RecipePackStudioTests(unittest.TestCase):
             "rehearsed offline",
             "Packs are guides and rehearsals; they do not enable automations",
             "A rehearsal never changes Home Assistant.",
+            "Show fixed Home card",
+            "enabling or removing still happens only on the card",
         ):
             self.assertIn(marker, index)
 
@@ -477,6 +515,12 @@ class RecipePackStudioTests(unittest.TestCase):
             "data-pack-close",
             "does not enable automations",
             "openHomePack",
+            "fixed_recipe",
+            "data-pack-fixed-card",
+            "showFixedHomeCard",
+            "offgrid-recipe-target",
+            "Use its Enable or Remove button",
+            "the pack never writes",
         ):
             self.assertIn(marker, source)
         minimized = (ROOT / "offgrid" / "web" / "offgrid.min.js").read_text(
@@ -488,6 +532,9 @@ class RecipePackStudioTests(unittest.TestCase):
             "/v1/offgrid/home/packs/rehearse",
             "data-pack-open",
             "data-pack-rehearse",
+            "data-pack-fixed-card",
+            "fixed_recipe",
+            "offgrid-recipe-target",
         ):
             self.assertIn(marker, minimized)
 
@@ -501,6 +548,8 @@ class RecipePackStudioTests(unittest.TestCase):
             "offgrid-pack-detail",
             "offgrid-pack-outcome",
             "offgrid-pack-triggered",
+            "offgrid-recipe-target",
+            "offgrid-pack-fixed",
         ):
             self.assertIn(marker, css)
             self.assertIn(marker, minimized_css)

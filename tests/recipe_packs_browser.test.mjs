@@ -48,6 +48,7 @@ const PACK = {
   recipes: [
     {
       id: "freezer-too-warm",
+      fixed_recipe: "freezer-too-warm",
       title: "Freezer too warm",
       trigger: "Freezer temperature stays above 8°F (-13°C) for 10 minutes.",
       action: 'Show a notification: "Freezer too warm."',
@@ -95,18 +96,18 @@ const HOME_STATUS = {
       id: "freezer-too-warm",
       title: "Freezer too warm",
       action: "Create an alert in Home Assistant",
-      available: false,
-      reason: "Connect a freezer temperature sensor to use this recipe.",
-      preview: "",
-      home: "",
-      entity: "",
-      entity_id: "",
-      entity_name: "",
+      available: true,
+      reason: "",
+      preview: 'Create an alert in Home Assistant for "Freezer too warm" In "cabin".',
+      home: "cabin",
+      entity: "sensor.freezer_temperature",
+      entity_id: "sensor.freezer_temperature",
+      entity_name: "Freezer temperature",
       candidates: [],
       selection_required: false,
       automation_id: "offgrid_freezer_too_warm",
       enabled: false,
-      automation_state: "unverified",
+      automation_state: "missing",
       last_checked: null,
     },
   ],
@@ -198,6 +199,7 @@ function rehearse(body) {
 
 async function startServer() {
   const rehearsals = [];
+  const writes = [];
   const server = createServer(async (request, response) => {
     const url = new URL(request.url || "/", "http://127.0.0.1");
     try {
@@ -224,6 +226,16 @@ async function startServer() {
       }
       if (url.pathname === "/v1/offgrid/home") {
         sendJson(response, HOME_STATUS);
+        return;
+      }
+      if (
+        (url.pathname === "/v1/offgrid/home/recipes/enable" ||
+          url.pathname === "/v1/offgrid/home/recipes/remove") &&
+        request.method === "POST"
+      ) {
+        const body = await readJson(request);
+        writes.push({ path: url.pathname, body });
+        sendJson(response, { ok: true });
         return;
       }
       if (url.pathname === "/v1/offgrid/home/packs" && request.method === "GET") {
@@ -259,6 +271,7 @@ async function startServer() {
   return {
     url: `http://127.0.0.1:${port}/`,
     rehearsals,
+    writes,
     close: () =>
       new Promise((resolve) => {
         server.closeAllConnections?.();
@@ -332,9 +345,113 @@ test(
         "Recipes",
         "Run rehearsal",
         "does not enable automations",
+        "Show fixed Home card",
+        "the pack never writes",
       ]) {
         assert.ok(detailText.includes(marker), `missing ${marker}`);
       }
+
+      await waitFor("the fixed Home recipe card", () =>
+        evaluate(
+          cdp,
+          'Boolean(document.querySelector("#offgrid-home-recipe-list .offgrid-recipe[data-recipe=\\"freezer-too-warm\\"] button[data-recipe-enable]"))',
+        ),
+      );
+      await evaluate(
+        cdp,
+        'document.querySelector("#offgrid-home-pack-detail button[data-pack-fixed-card=\\"freezer-too-warm\\"]").click(); true',
+      );
+      await waitFor("the highlighted fixed Home card", () =>
+        evaluate(
+          cdp,
+          'Boolean(document.querySelector("#offgrid-home-recipe-list .offgrid-recipe[data-recipe=\\"freezer-too-warm\\"].offgrid-recipe-target"))',
+        ),
+      );
+      const fixedCard = await evaluate(
+        cdp,
+        `(() => {
+          const card = document.querySelector('#offgrid-home-recipe-list .offgrid-recipe[data-recipe="freezer-too-warm"]');
+          const active = document.activeElement;
+          return {
+            target: card.classList.contains('offgrid-recipe-target'),
+            focused: Boolean(active && active.closest('.offgrid-recipe') === card),
+            button: active ? active.textContent : '',
+            status: document.querySelector('#offgrid-home-pack-status').textContent,
+          };
+        })()`,
+      );
+      assert.equal(fixedCard.target, true);
+      assert.equal(fixedCard.focused, true);
+      assert.match(fixedCard.button, /Enable in cabin/);
+      assert.match(fixedCard.status, /fixed Home card is highlighted above/);
+      assert.equal(studio.writes.length, 0);
+
+      await evaluate(
+        cdp,
+        `(() => {
+          const card = document.querySelector('#offgrid-home-recipe-list .offgrid-recipe[data-recipe="freezer-too-warm"]');
+          card.querySelector('button[data-recipe-enable]').disabled = true;
+          document.querySelector('#offgrid-home-pack-detail button[data-pack-fixed-card="freezer-too-warm"]').click();
+          return true;
+        })()`,
+      );
+      await waitFor("the disabled fixed Home card focus", () =>
+        evaluate(
+          cdp,
+          'Boolean(document.querySelector("#offgrid-home-recipe-list .offgrid-recipe[data-recipe=\\"freezer-too-warm\\"]") && document.activeElement === document.querySelector("#offgrid-home-recipe-list .offgrid-recipe[data-recipe=\\"freezer-too-warm\\"]"))',
+        ),
+      );
+      const disabledCard = await evaluate(
+        cdp,
+        `(() => {
+          const card = document.querySelector('#offgrid-home-recipe-list .offgrid-recipe[data-recipe="freezer-too-warm"]');
+          const status = document.querySelector('#offgrid-home-pack-status').textContent;
+          return {
+            focused: document.activeElement === card,
+            target: card.classList.contains('offgrid-recipe-target'),
+            disabled: card.querySelector('button[data-recipe-enable]').disabled,
+            status,
+          };
+        })()`,
+      );
+      assert.equal(disabledCard.focused, true);
+      assert.equal(disabledCard.target, true);
+      assert.equal(disabledCard.disabled, true);
+      assert.match(disabledCard.status, /button is disabled/);
+      assert.equal(studio.writes.length, 0);
+
+      await evaluate(
+        cdp,
+        `(() => {
+          document.querySelector('#offgrid-home-recipe-list').innerHTML = '';
+          document.querySelector('#offgrid-home-pack-detail button[data-pack-fixed-card="freezer-too-warm"]').click();
+          return true;
+        })()`,
+      );
+      await waitFor("the reloaded fixed Home card highlight", () =>
+        evaluate(
+          cdp,
+          'Boolean(document.querySelector("#offgrid-home-recipe-list .offgrid-recipe[data-recipe=\\"freezer-too-warm\\"].offgrid-recipe-target"))',
+        ),
+      );
+      const reloadedCard = await evaluate(
+        cdp,
+        `(() => {
+          const card = document.querySelector('#offgrid-home-recipe-list .offgrid-recipe[data-recipe="freezer-too-warm"]');
+          const active = document.activeElement;
+          return {
+            target: card.classList.contains('offgrid-recipe-target'),
+            focused: Boolean(active && active.closest('.offgrid-recipe') === card),
+            activeTag: active ? active.tagName : '',
+            activeClass: active ? String(active.className) : '',
+            activeText: active ? String(active.textContent || '').slice(0, 40) : '',
+            buttonDisabled: Boolean(card.querySelector('button[data-recipe-enable]')?.disabled),
+          };
+        })()`,
+      );
+      assert.equal(reloadedCard.target, true, JSON.stringify(reloadedCard));
+      assert.equal(reloadedCard.focused, true, JSON.stringify(reloadedCard));
+      assert.equal(studio.writes.length, 0);
 
       await evaluate(
         cdp,

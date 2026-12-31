@@ -37,6 +37,32 @@ The default values are examples meant to show a result. Change a number or
 checkbox to test a boundary, such as a freezer at `6°F` or a leak sensor that
 is offline for only 5 minutes.
 
+## Use a fixed Home card from a pack
+
+Two pack recipes match an existing fixed Home card exactly:
+
+- The **Freezer** pack recipe `freezer-too-warm` matches the fixed card
+  **Freezer too warm**.
+- The **Leak detection** pack recipe `leak-sensor-wet` matches the fixed card
+  **Leak sensor wet**.
+
+When a pack detail shows one of these recipes, it has a **Show fixed Home
+card** button. The button scrolls to and highlights that existing card and
+moves focus to its Enable or Remove button when the button is enabled. When
+the card button is disabled, it focuses the card so the reason is visible. If
+the Home data has not loaded the card yet, the button reloads the Home data
+once and tries again. It does not enable, remove or write anything. All checks
+on the card still apply: target home, exact entity, write policy and ownership
+marker.
+
+Other pack recipes have no fixed-card button. That includes the Away mode
+outcomes and its sunset porch light, because the Away gate changes what the
+outcome means. In particular, the Home tab's fixed **Porch light at sunset**
+card runs every day and is not a substitute for the Away gate.
+
+The CLI prints a `Fixed Home card:` line in `offgrid recipe-pack show freezer`
+and `offgrid recipe-pack show leak`. No command enables or removes a card.
+
 ## Safety limits
 
 The packs only describe and rehearse notifications, with one bounded control
@@ -79,7 +105,8 @@ Both endpoints require the same Studio authentication as the other Home routes
 and work without a Home Assistant connection:
 
 - `GET /v1/offgrid/home/packs` returns the pack catalog, inputs, defaults and
-  recipes. It makes no network request.
+  recipes. It makes no network request. The two mapped recipe entries also
+  carry `fixed_recipe`, which names the existing fixed Home card they match.
 - `POST /v1/offgrid/home/packs/rehearse` with `{"id": "freezer", "inputs":
   {"freezer_temp_f": 10, "warm_minutes": 12}}` returns the rehearsal result.
   Unknown packs and invalid or out-of-range values return HTTP 400 with a plain

@@ -138,7 +138,11 @@ anything. The packs add no new automation writes and never control a heater,
 pump, valve, lock, generator or fuel supply; the only control outcome is the
 Away mode sunset porch light, which still needs light control allowed and an
 `auto` policy. The three fixed cards above remain the only automations OffGrid
-can write. See [RECIPE_PACKS.md](RECIPE_PACKS.md).
+can write. The Freezer and Leak detection packs include a **Show fixed Home
+card** action for their exact matching card; it only scrolls to and highlights
+the existing card and moves focus to its Enable or Remove button when that
+button is enabled (a disabled button moves focus to the card instead). It does
+not enable, remove or write anything. See [RECIPE_PACKS.md](RECIPE_PACKS.md).
 
 ## Safety first
 

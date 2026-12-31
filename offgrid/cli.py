@@ -44,6 +44,7 @@ OffGrid - a free, offline, multi-agent coding team on your own machine.
   offgrid demo                                      scripted demo, no model needed
   offgrid doctor                                    check the local model setup
   offgrid setup                                     guided first run: model, checks, shortcut
+  offgrid appliance [setup|first-boot|check] [--strict] [--json]  software-only first-boot checklist and health check for a dedicated computer (no hardware tests)
   offgrid models [list|names|add|remove|rename]      list or name local models
   offgrid agents                                    show the team roster
   offgrid devices [list|read|set|diagnose]            sensors, gauges, lights and relays
@@ -2316,6 +2317,15 @@ def build_parser() -> argparse.ArgumentParser:
         "night-power", help="quiet power night mode load priority planner with no hardware control"
     )
     _field_nightpower.add_arguments(night_power)
+
+    appliance = subparsers.add_parser(
+        "appliance",
+        help="software-only first-boot checklist and health check for a dedicated OffGrid computer",
+    )
+    from . import appliance as _appliance
+
+    _appliance.add_arguments(appliance)
+    add_common(appliance)
 
     recipe_pack = subparsers.add_parser(
         "recipe-pack",
@@ -9456,6 +9466,20 @@ def cmd_night_power(args: argparse.Namespace) -> int:
     return field_nightpower.handle_cli(args)
 
 
+def cmd_appliance(args: argparse.Namespace) -> int:
+    from . import appliance
+
+    workspace = Path(getattr(args, "workspace", ".") or ".").expanduser().resolve()
+    if workspace.is_dir():
+        try:
+            config = load_config(workspace, overrides_from(args))
+        except Exception:
+            config = Config(workspace=str(workspace))
+    else:
+        config = Config(workspace=str(workspace))
+    return appliance.handle_cli(args, workspace=workspace, config=config)
+
+
 def cmd_recipe_pack(args: argparse.Namespace) -> int:
     from . import recipe_packs
 
@@ -9573,6 +9597,7 @@ COMMANDS = {
     "migration": cmd_migration,
     "scrap-metal": cmd_scrap_metal,
     "night-power": cmd_night_power,
+    "appliance": cmd_appliance,
     "recipe-pack": cmd_recipe_pack,
     "whats-new": cmd_whats_new,
     "safety-eval": cmd_safety_eval,
