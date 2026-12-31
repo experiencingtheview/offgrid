@@ -319,6 +319,28 @@ class AgentMailboxTests(unittest.TestCase):
         self.assertEqual(self.alice_box.audit_entries(), before_audit)
         self.assertTrue(self.alice_box.verify_audit()["ok"])
 
+    def test_spool_paths_must_be_local_and_allow_shared_spool_outside_root(self) -> None:
+        shared = self.root / "outside-shared-lan.jsonl"
+        node = self.root / "node-a"
+        box = AgentMailbox(node, lan_path=str(shared))
+        self.assertEqual(box.transports["lan"].path, shared.resolve())
+        self.assertFalse(str(box.transports["lan"].path).startswith(str(node.resolve())))
+
+        for bad in ("   ", "http://example.com/lan.jsonl", "https://example.com/spool", "lan\x00.jsonl"):
+            with self.assertRaises(MailboxError):
+                AgentMailbox(node, lan_path=bad)
+            with self.assertRaises(MailboxError):
+                AgentMailbox(node, meshtastic_path=bad)
+
+        link = self.root / "link-spool.jsonl"
+        try:
+            link.symlink_to(shared)
+        except (OSError, NotImplementedError):
+            link = None
+        if link is not None:
+            with self.assertRaises(MailboxError):
+                AgentMailbox(node, lan_path=str(link))
+
     def test_cli_two_nodes_share_lan_spool_and_deliver_offline(self) -> None:
         shared = self.root / "cli-shared-lan.jsonl"
         sender_ws = self.root / "cli-sender"

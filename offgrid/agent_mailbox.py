@@ -181,6 +181,24 @@ def _default_spool_path(root: Path, channel: str) -> Path:
     return Path(root).expanduser() / STATE_DIRECTORY / "transports" / f"{channel}.jsonl"
 
 
+def _spool_file_path(value: Any, channel: str) -> Path:
+    """Return a local spool file path; refuse URL-like and unsafe values."""
+    text = str(value or "").strip()
+    if not text or "://" in text or "\x00" in text:
+        raise MailboxError(f"the {channel} spool path must be a local file path")
+    try:
+        candidate = Path(os.path.abspath(os.path.expanduser(text)))
+        is_link_like(candidate)
+    except (OSError, ValueError, TypeError) as exc:
+        raise MailboxError(f"the {channel} spool path is not valid: {exc}") from None
+    return candidate
+
+
+def _spool_path(value: Any, channel: str) -> Path:
+    """Return a checked spool path. Shared spools may live outside the mailbox root."""
+    return _spool_file_path(value, channel)
+
+
 @contextmanager
 def _mailbox_lock(root: Path):
     """Serialize mailbox state and audit writes within and across processes."""
@@ -686,9 +704,13 @@ class AgentMailbox:
         self.root = Path(root).expanduser()
         self.clock = clock
         if transports is None:
-            lan_file = Path(lan_path).expanduser() if lan_path else _default_spool_path(self.root, "lan")
+            lan_file = (
+                _spool_path(lan_path, "lan")
+                if lan_path
+                else _default_spool_path(self.root, "lan")
+            )
             mesh_file = (
-                Path(meshtastic_path).expanduser()
+                _spool_path(meshtastic_path, "meshtastic")
                 if meshtastic_path
                 else _default_spool_path(self.root, "meshtastic")
             )
