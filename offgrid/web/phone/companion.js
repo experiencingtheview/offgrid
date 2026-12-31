@@ -374,7 +374,7 @@
     }
     let path = parsed.pathname || "";
     if (path.endsWith("/")) path = path.slice(0, -1);
-    return protocol + "//" + parsed.netloc + path;
+    return protocol + "//" + parsed.host + path;
   }
 
   async function relayRequest(base, path, method, headers, body) {

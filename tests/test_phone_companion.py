@@ -204,9 +204,13 @@ class CompanionAssetTests(unittest.TestCase):
             "pairWithLinkCode",
             "checkRelayInbox",
             "openSealed",
+            "relayBase",
+            "parsed.host",
         ):
             with self.subTest(marker=marker):
                 self.assertIn(marker, self.js)
+        # The browser URL object uses host, not Python's netloc name.
+        self.assertNotIn("netloc", self.js)
         for marker in ("x25519", "openSealed", "deriveSharedKey", "offgrid-link:"):
             with self.subTest(link_marker=marker):
                 self.assertIn(marker, self.link_js)

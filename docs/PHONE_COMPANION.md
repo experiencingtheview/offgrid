@@ -291,6 +291,12 @@ personal phone:
 12. **Personal phone stays yours**: open the Companion page and confirm it
     never locks the screen, never enters a kiosk mode and leaves the phone
     normal. Confirm a lock action is refused by the gateway.
+13. **Browser smoke check (no phone needed)**: run
+    `node scripts/companion_browser_check.mjs`. It starts a loopback hub and
+    sealed relay, opens the Companion page at 390 px width with a phone user
+    agent, pairs the link by QR URL and by pasted code, pushes an alert through
+    Leaving mode, and opens and acknowledges it in the relay inbox. A real
+    phone and a real relay host are still needed for the checks above.
 
 ## Automated tests
 
@@ -313,3 +319,6 @@ personal phone:
 - `tests/test_companion_integration.py`: Command Center routes and cards,
   real-gateway pairing route, `/api/companion/link` setup, pairing, probe and
   audit routes, Android phone-hub `/api/apps`, and setup page markers.
+- `tests/test_companion_browser_check.py`: static markers and a fixture
+  start/command check for the real-browser Companion check
+  (`scripts/companion_browser_check.mjs` and `scripts/companion_browser_fixture.py`).
