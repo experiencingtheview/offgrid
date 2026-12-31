@@ -159,6 +159,7 @@ jobs:
         run: node --test tests/studio_guides_browser.test.mjs
       - name: Run the RV hub suite
         working-directory: rv-hub
+        timeout-minutes: 8
         # One test file at a time: parallel headless Chrome starts can fail to
         # open a DevTools port on a loaded shared runner.
         run: |
@@ -167,6 +168,7 @@ jobs:
             --test-skip-pattern="documented nginx server block"
       - name: Run the documented nginx TLS proxy test
         working-directory: rv-hub
+        timeout-minutes: 3
         run: node --experimental-websocket --test tests/nginx-proxy.test.mjs
 
   package:
@@ -181,8 +183,8 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install pinned build tools
+        timeout-minutes: 5
         run: |
-          python -m pip install --upgrade pip
           python -m pip install -r requirements/build.txt
       - name: Build the sdist
         run: python -m build --sdist --no-isolation --outdir /tmp/offgrid-dist
@@ -263,16 +265,27 @@ jobs:
           retention-days: 7
       - name: Run the portable app
         run: python /tmp/offgrid-portable.pyz --version
+      - name: Upload the verified wheel
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: offgrid-wheel
+          path: /tmp/offgrid-dist/offgrid-*.whl
+          if-no-files-found: error
+          retention-days: 7
 
   windows_runtime_archive:
     name: Pinned Windows runtime archive
+    # This job also checks the other pinned runtime archives and keeps the
+    # verified macOS Intel archive for the portable setup smoke test. The job
+    # name stays the same so the required check name does not change.
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - name: Check out the repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Fetch and verify the pinned Windows runtime
         shell: bash
+        timeout-minutes: 10
         run: |
           set -euo pipefail
           url_base="$(grep -oE 'https://github\.com/astral-sh/python-build-standalone/releases/download/20261110/cpython-[^"]*-install_only\.tar\.gz' launch/bootstrap.ps1 | head -1)"
@@ -281,7 +294,7 @@ jobs:
           sha="$(grep -oE '[0-9a-f]{64}' launch/bootstrap.ps1 | sed -n '2p')"
           test "${#sha}" -eq 64
           mkdir -p "$RUNNER_TEMP/windows-python-runtime"
-          curl -fsSL --retry 3 --retry-all-errors \
+          curl -fsSL --retry 3 --retry-all-errors --connect-timeout 20 --max-time 600 \
             -o "$RUNNER_TEMP/windows-python-runtime/python-runtime.tar.gz" "$url"
           echo "$sha  $RUNNER_TEMP/windows-python-runtime/python-runtime.tar.gz" | sha256sum -c -
       - name: Upload the runtime archive
@@ -291,12 +304,41 @@ jobs:
           path: ${{ runner.temp }}/windows-python-runtime/python-runtime.tar.gz
           if-no-files-found: error
           retention-days: 1
+      - name: Verify every pinned runtime archive and tree digest
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          # The release gate checks the SHA-256 and tree digest of every
+          # pinned archive, including darwin-arm64 and linux-arm64, and keeps
+          # the archives in the cache directory.
+          python3 scripts/reproducible_python_tree_digests.py --repo . \
+            --archive-dir "$RUNNER_TEMP/runtime-archives"
+          # Re-check the four POSIX archives with the same shell verifier the
+          # launchers run on first start.
+          for platform in darwin-arm64 darwin-x64 linux-arm64 linux-x64; do
+            archive="$RUNNER_TEMP/runtime-archives/$platform.tar.gz"
+            test -f "$archive"
+            digest=$(grep -E "^$platform [0-9a-f]{64}$" launch/python-tree-digests.txt | cut -d' ' -f2)
+            test -n "$digest"
+            work=$(mktemp -d)
+            tar -xzf "$archive" -C "$work"
+            OFFGRID_RUNTIME_TREE_DIGEST="$digest" sh launch/bootstrap.sh --verify-only "$work/python"
+            rm -rf "$work"
+            echo "Shell verifier matched $platform"
+          done
+      - name: Upload the verified macOS Intel runtime archive
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: macos-python-runtime
+          path: ${{ runner.temp }}/runtime-archives/darwin-x64.tar.gz
+          if-no-files-found: error
+          retention-days: 1
 
   portable_easy_bootstrap:
     name: Portable release setup on ${{ matrix.os }}
     needs: [package, windows_runtime_archive]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 25
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -323,6 +365,12 @@ jobs:
         with:
           name: offgrid-portable-zip
           path: ${{ runner.temp }}/offgrid-portable
+      - name: Download the verified macOS runtime archive
+        if: runner.os == 'macOS'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: macos-python-runtime
+          path: ${{ runner.temp }}/macos-python-runtime
       - name: Ensure unzip is available
         if: runner.os == 'Linux'
         run: command -v unzip || (sudo apt-get update && sudo apt-get install -y unzip)
@@ -333,6 +381,9 @@ jobs:
         if: runner.os != 'Windows'
         env:
           PORTABLE_ZIP: ${{ runner.temp }}/offgrid-portable/offgrid-portable.zip
+          # Only tests/macos_easy_smoke.sh reads this. Linux keeps testing the
+          # real runtime download and gets an empty value.
+          OFFGRID_SMOKE_RUNTIME_ARCHIVE: "${{ runner.os == 'macOS' && format('{0}/macos-python-runtime/darwin-x64.tar.gz', runner.temp) || '' }}"
         run: ./tests/portable_zip_smoke.sh "$PORTABLE_ZIP" "${{ matrix.launcher }}"
       - name: Download the pinned Python runtime
         if: runner.os == 'Windows'
@@ -347,7 +398,7 @@ jobs:
           PORTABLE_ZIP: ${{ runner.temp }}/offgrid-portable/offgrid-portable.zip
         run: ./tests/portable_zip_smoke.ps1 -Zip $env:PORTABLE_ZIP -TimeoutSeconds 900 -RuntimeArchive "${{ runner.temp }}/windows-python-runtime/python-runtime.tar.gz"
       - name: Upload setup logs on failure
-        if: failure()
+        if: failure() || cancelled()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: portable-easy-logs-${{ matrix.os }}
@@ -361,6 +412,7 @@ jobs:
 
   platform-smoke:
     name: Wheel install on ${{ matrix.os }}
+    needs: package
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     strategy:
@@ -378,10 +430,17 @@ jobs:
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
+      - name: Download the verified wheel
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: offgrid-wheel
+          path: ${{ runner.temp }}/offgrid-wheel
       - name: Install the wheel
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install .
+        timeout-minutes: 3
+        shell: bash
+        env:
+          WHEEL_DIR: ${{ runner.temp }}/offgrid-wheel
+        run: python -m pip install --no-index --no-deps --find-links "$WHEEL_DIR" offgrid
       - name: Check the console entry point and installed assets
         run: |
           offgrid --version
@@ -472,6 +531,7 @@ jobs:
 
   windows_desktop:
     name: Desktop shortcut on Windows
+    needs: package
     runs-on: windows-latest
     timeout-minutes: 10
     steps:
@@ -481,10 +541,17 @@ jobs:
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
+      - name: Download the verified wheel
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: offgrid-wheel
+          path: ${{ runner.temp }}/offgrid-wheel
       - name: Install the wheel
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install .
+        timeout-minutes: 3
+        shell: bash
+        env:
+          WHEEL_DIR: ${{ runner.temp }}/offgrid-wheel
+        run: python -m pip install --no-index --no-deps --find-links "$WHEEL_DIR" offgrid
       - name: Create, inspect and remove a real .lnk
         shell: pwsh
         run: |
@@ -552,6 +619,7 @@ jobs:
 
   macos_desktop:
     name: Desktop shortcut on macOS
+    needs: package
     runs-on: macos-26-intel
     timeout-minutes: 10
     steps:
@@ -561,10 +629,17 @@ jobs:
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
+      - name: Download the verified wheel
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: offgrid-wheel
+          path: ${{ runner.temp }}/offgrid-wheel
       - name: Install the wheel
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install .
+        timeout-minutes: 3
+        shell: bash
+        env:
+          WHEEL_DIR: ${{ runner.temp }}/offgrid-wheel
+        run: python -m pip install --no-index --no-deps --find-links "$WHEEL_DIR" offgrid
       - name: Create, inspect and remove a real .command
         env:
           DESKTOP_DIR: ${{ runner.temp }}/offgrid-desktop-shortcut
@@ -639,6 +714,7 @@ jobs:
 
   linux_desktop:
     name: Desktop shortcut on Linux
+    needs: package
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -648,10 +724,17 @@ jobs:
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
+      - name: Download the verified wheel
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: offgrid-wheel
+          path: ${{ runner.temp }}/offgrid-wheel
       - name: Install the wheel
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install .
+        timeout-minutes: 3
+        shell: bash
+        env:
+          WHEEL_DIR: ${{ runner.temp }}/offgrid-wheel
+        run: python -m pip install --no-index --no-deps --find-links "$WHEEL_DIR" offgrid
       - name: Create, inspect and remove a real .desktop
         env:
           DESKTOP_DIR: ${{ runner.temp }}/offgrid-desktop-shortcut
@@ -896,7 +979,7 @@ jobs:
         shell: pwsh
         run: ./tests/windows_easy_smoke.ps1 -TimeoutSeconds 900
       - name: Upload setup logs on failure
-        if: failure()
+        if: failure() || cancelled()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows-easy-smoke-logs

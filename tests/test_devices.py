@@ -9,13 +9,14 @@ import struct
 import tempfile
 import threading
 import unittest
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from unittest import mock
 
 from offgrid.agents import ALL_TOOLS, READ_TOOLS
 from offgrid.config import Config
 from offgrid.devices import DeviceError, DeviceManager, _check_local_host
+from offgrid.http_servers import OffGridHTTPServer
 from offgrid.orchestrator import Team
 from offgrid.providers import LocalProvider
 from offgrid.tools import ToolBox
@@ -302,7 +303,7 @@ class _FakeHttpHandler(BaseHTTPRequestHandler):
 
 class HttpAdapterTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), _FakeHttpHandler)
+        self.server = OffGridHTTPServer(("127.0.0.1", 0), _FakeHttpHandler)
         self.server.state = {"power": 12.5, "target": 20, "relay": False}
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
@@ -424,7 +425,7 @@ class _FakeHomeAssistantHandler(BaseHTTPRequestHandler):
 
 class HomeAssistantTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), _FakeHomeAssistantHandler)
+        self.server = OffGridHTTPServer(("127.0.0.1", 0), _FakeHomeAssistantHandler)
         self.server.state = {"on": False, "brightness": 0}
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()

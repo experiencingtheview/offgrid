@@ -21,11 +21,32 @@ restore drill, field pack and Studio security tests on `macos-26-intel` (macOS
 26 on Intel) with Python 3.12. It exercises the POSIX paths and BSD tools that
 the Ubuntu and Windows jobs do not fully cover.
 
-Every macOS job uses the Intel runner label `macos-26-intel`. GitHub's hosted
-arm64 macOS runners (`macos-latest`) often stay queued when capacity is short,
-and a queued job is cancelled after about 15 minutes. The Intel image is the
-same macOS release. Existing check names stay the same so the `Tests` ruleset
-does not change.
+Every macOS job in the `Tests` workflow uses the Intel runner label
+`macos-26-intel`. GitHub's hosted arm64 macOS runners (`macos-latest`) often
+stay queued when capacity is short, and a queued job is cancelled after about
+15 minutes. The Intel image is the same macOS release. Existing check names
+stay the same so the `Tests` ruleset does not change.
+
+The weekly `macOS deep tests` workflow (`.github/workflows/macos-deep.yml`)
+adds coverage that is too slow or capacity-sensitive for every pull request.
+It runs the first-run launcher smoke test on the arm64 `macos-latest` pool and
+the full Python test suite on `macos-26-intel`. Both jobs can also be started
+by hand from the Actions tab. They are separate from the required `Tests`
+checks, so an arm64 capacity cancel cannot block a pull request.
+
+The `package` job uploads the verified wheel, and the wheel install and
+desktop shortcut jobs install that artifact with `--no-index` instead of
+building from the network again. The `windows_runtime_archive` job keeps its
+existing check name, and it also verifies every pinned Python runtime archive
+and tree digest (including the arm64 entries) and gives the verified macOS
+Intel archive to the portable setup job. The macOS smoke test still checks the
+archive SHA-256 and tree digest before launch. Long network steps have their
+own timeouts so a stall fails with logs instead of cancelling the whole job.
+
+The test suite scans `offgrid/`, `scripts/` and `tests/` for raw `http.server`
+server classes, `wsgiref`'s `WSGIServer` and `make_server`, and constant-string
+`getattr` lookups of those names. Local servers written in Python must use
+`OffGridHTTPServer` so binding never waits on a reverse DNS lookup.
 
 Check private data before a push:
 

@@ -40,7 +40,7 @@ import time
 import urllib.error
 import urllib.request
 from dataclasses import asdict, dataclass, field
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -1201,7 +1201,7 @@ class _FleetHTTPServer(OffGridHTTPServer):
         thread.start()
 
     def server_close(self) -> None:
-        HTTPServer.server_close(self)
+        super().server_close()
         with self._handler_threads_lock:
             threads = list(self._handler_threads)
         deadline = time.monotonic() + 2.0

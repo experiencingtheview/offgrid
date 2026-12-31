@@ -117,6 +117,7 @@ ALLOWED_POST_PATHS = frozenset(
         "/api/hub/revoke",
         "/api/hub/revoke-all",
         "/api/hub/fleet-wake",
+        "/api/kiosk/exit",
     }
 )
 ALLOWED_GET_PATHS = frozenset(

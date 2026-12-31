@@ -11,7 +11,7 @@ import unittest
 from unittest import mock
 import urllib.error
 import urllib.request
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 from offgrid.config import Config
@@ -26,6 +26,7 @@ from offgrid.fleet import (
     is_lan_url,
 )
 from offgrid.fleet_check import any_peer_awake
+from offgrid.http_servers import OffGridHTTPServer
 from offgrid.lan_http import LanAddress, _make_connection_class
 from offgrid.models import Message
 from offgrid.providers import LocalProvider
@@ -88,7 +89,7 @@ class LanAddressTests(unittest.TestCase):
             def log_message(self, *args):
                 return
 
-        server = HTTPServer(("127.0.0.1", 0), Handler)
+        server = OffGridHTTPServer(("127.0.0.1", 0), Handler)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         self.addCleanup(server.server_close)
@@ -117,7 +118,7 @@ class LanAddressTests(unittest.TestCase):
         self.assertEqual(seen_hosts, [f"desk.local:{server.server_port}"])
 
     def test_pinned_ipv6_loopback_peer_connection(self):
-        class IPv6HTTPServer(HTTPServer):
+        class IPv6HTTPServer(OffGridHTTPServer):
             address_family = socket.AF_INET6
 
         class Handler(BaseHTTPRequestHandler):

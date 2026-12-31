@@ -81,6 +81,10 @@ class ControlBrowserCheckTests(unittest.TestCase):
         # The wait for fresh saved settings must come before the loopback card.
         self.assertLess(clear_at, wait_at)
         self.assertLess(wait_at, script.index("the loopback endpoint check result and actions"))
+        # Edits to the loopback fields dispatch input events so unsaved edits
+        # are marked dirty before an automatic refresh can replace them.
+        self.assertIn("url.dispatchEvent(new Event('input', { bubbles: true }));", script)
+        self.assertIn("model.dispatchEvent(new Event('input', { bubbles: true }));", script)
 
     def test_node_syntax(self) -> None:
         node = shutil.which("node")

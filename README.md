@@ -729,6 +729,525 @@ Starting the chat with nothing answering offers this same check instead of
 leaving you with a paragraph of advice; accept and it runs in place. Declining
 prints the three local servers and exits exactly as before.
 
+### First run for a non-technical user
+
+```console
+python3 -m offgrid first-run            # plain-language check, no changes
+python3 -m offgrid fit --json           # hardware fit checker only
+```
+
+`first-run` checks CPU, RAM, graphics, and free storage, names your kit tier
+(Broke Boy phone/Pi, Starter, Mid, or High / small server room), picks a model
+that fits, and ends with one clear status: **You are protected.** or **You are
+not protected yet.** It defines every technical word in plain language.
+`offgrid setup` prints the same status lines. `offgrid fit` prints the full
+fit report with honest limits; Meta Muse Glimmer 1.5 stays a High-tier
+candidate only and is never recommended for small tiers. Power notes use only
+numbers you enter. See [docs/FIRST_RUN.md](docs/FIRST_RUN.md) and
+[docs/FIT_CHECK.md](docs/FIT_CHECK.md).
+
+### Everyday follow-up tools
+
+```console
+python3 -m offgrid data-safety backup ~/Backups/offgrid.ogcb --passphrase-file ~/pass.txt
+python3 -m offgrid data-safety drill ~/Backups/offgrid.ogcb --passphrase-file ~/pass.txt
+python3 -m offgrid data-safety pack field-pack.zip --require-signature --trust-key KEY_ID=PUBLIC_HEX
+python3 -m offgrid power-plan --panel-w 200 --panels 2 --load fridge:60:8:2 --load lights:10:4:3
+python3 -m offgrid meshtastic status
+python3 -m offgrid teach topics
+python3 -m offgrid teach plan --topic survival-priorities --class-name "Sunday class"
+python3 -m offgrid teach handout survival-priorities --format html --output ~/Desktop/handout.html
+python3 -m offgrid content-pack build survival dist/survival-content.zip --sign-key ~/pack-signing.key
+python3 -m offgrid security-report
+python3 -m offgrid demo-mode --tour
+python3 -m offgrid update check --offline
+python3 -m offgrid health --auto-hub
+python3 -m offgrid explain --hub-url http://127.0.0.1:8787
+python3 -m offgrid sensor-wiring guide temperature
+python3 -m offgrid map-pack list
+python3 -m offgrid alerts summary
+python3 -m offgrid export
+python3 -m offgrid accessibility
+python3 -m offgrid hub-sync info
+python3 -m offgrid maintenance status
+python3 -m offgrid kit-graduation start
+python3 -m offgrid scavenger-route templates
+python3 -m offgrid rig-twin status
+python3 -m offgrid doctor-bag build /media/USB/offgrid-doctor-bag
+python3 -m offgrid neighborhood-watch status
+python3 -m offgrid fuel-prophet list
+python3 -m offgrid apprentice-exchange status
+python3 -m offgrid blackout-radio status
+python3 -m offgrid water-harvest --roof-length 40 --roof-width 20 --rainfall 4 --daily-use 30
+python3 -m offgrid legacy status
+python3 -m offgrid safety-card list
+python3 -m offgrid vehicle-dwelling checklist
+python3 -m offgrid evac-drills templates
+python3 -m offgrid solar-cooking --food poultry --cooker box --sun-hours 6
+python3 -m offgrid mesh-health-map status
+python3 -m offgrid seed-stories list
+python3 -m offgrid workshop-planner list
+python3 -m offgrid radio-station-kit status
+python3 -m offgrid water-rules topics
+python3 -m offgrid machine-first-aid symptoms
+python3 -m offgrid decade-archive status
+python3 -m offgrid house-narrator --no-health
+python3 -m offgrid phone-hub status
+python3 -m offgrid unboxing plan
+python3 -m offgrid pocket-apprentice start damaged_cord --machine "Drill" --simulation
+python3 -m offgrid salvage-scanner history
+python3 -m offgrid rig-watcher status
+```
+
+- `data-safety` ends every backup, restore drill, or pack check with **Your
+  data is safe.** or **Your data is NOT safe yet.** plus one next step.
+- `power-plan` estimates solar balance, battery runtime, and what to shed
+  first from numbers you enter; defaults are clearly labelled assumptions.
+- `meshtastic` hands real RV Hub alerts to your own local Meshtastic gateway.
+  It is test mode by default, refuses simulated hub alerts, uses a private
+  channel with a key file, and treats public LongFast as an explicit bonus.
+  Coverage depends only on nodes you own; OffGrid never promises coverage from
+  other people's nodes.
+- `teach` gives an instructor a lesson plan, printable Markdown/HTML handouts,
+  and local class progress. It reads Learning Center content read-only.
+- `content-pack` builds offline lesson/manual packs for `survival`, `rv`, or
+  `radio` with the existing signed field-pack mechanism and records
+  provenance inside each pack.
+- `security-report` prints a one-page plain-language report from actual code
+  and config, runs code self-checks for loopback, encrypted backups, and
+  Ed25519 signing, and lists caveats. It flags any failed check instead of
+  claiming success.
+- `demo-mode` starts an isolated RV Hub demo with a fake RV, fake sensors, and
+  a guided tour. Everything is labelled DEMO and SIMULATED, and the real data
+  folder is never touched.
+- `update` checks for updates when online and shows the download size at check
+  time. `download` is the explicit consent step; it downloads and verifies
+  signatures. `apply` is a separate command and keeps a rollback archive. It
+  has an offline status and never updates automatically.
+- `health` shows a local field-health score by default. With `--hub-url`,
+  `--auto-hub`, or `--gateway` it shows the hub, sensors, battery/solar, mesh,
+  storage, backup, and update dashboard with GREEN/YELLOW/RED and a plain next
+  step.
+- `explain` answers "Why did it do that?" for alerts and actions with the
+  trigger, data used, rule, and how to change it, plus a local record. RV Hub
+  alerts get the same explanation in an expandable row.
+- `sensor-wiring` gives plain steps, diagrams, safety warnings, and a
+  stop-and-get-help line for mains power or battery terminals, then checks a
+  real reading against the labelled batch-one simulator scenario.
+- `map-pack` fetches offline map packs when online, verifies file hashes and
+  optional signatures, lists coverage and storage, and keeps no download
+  history.
+- `alerts` builds and records a local delivery plan for in-app, Meshtastic, or
+  local-network channels, with quiet hours, escalation, and a plain summary.
+  Critical and safety alerts (including smoke, carbon monoxide, propane, water
+  leak, load shed, river flood, dust storm, and elder fall) are never held back
+  by quiet hours. The plan is data only; OffGrid does not send messages itself.
+- `export` writes your sensor history, notes, progress, and non-secret settings
+  as CSV, JSON, and Markdown with a plain README; `--verify` checks a folder.
+- `accessibility` audits RV Hub markers for large text, high contrast, focus
+  styles, accessible names, and the plain status summary, and prints a manual
+  keyboard checklist. Browser keyboard and screen-reader runs are reported as
+  not verified here.
+- `hub-sync` pairs two hubs on the local network with a random short code
+  shown on the serving hub, a local approval step on that hub, TLS with a
+  pinned certificate, rate-limited pairing requests, and unpair/revoke
+  commands. It shares only alerts and a small status snapshot, without local
+  file paths.
+- `maintenance` keeps local seasonal checklists (battery check, sensor
+  calibration, backup drill, map pack refresh) with gentle reminders, snooze,
+  and completion history.
+- `kit-graduation` runs the first-week kit checks (real security report, first
+  salvage passport entry, real backup restore drill) and only graduates when
+  all three pass. Lesson text stays in the Learning Center; the flow stores
+  topic ids as references only.
+- `scavenger-route` stores legal salvage sources only after you confirm the
+  site rules, shows typical finds and seasonal fit, plans a nearest-stop route
+  with a no-price fuel estimate, writes a self-contained offline map sketch,
+  and keeps a salvage passport. It ships no business listings and the sketch
+  is not for navigation.
+- `rig-twin` records rig parts, source (new, refurbished, scavenged, unknown),
+  install date, service interval, and service history, then gives GREEN, AMBER,
+  or RED planning estimates and predicted failure windows from dates you enter.
+- `doctor-bag` builds a read-only diagnostic folder for a USB stick with a
+  manifest and checksums, a plain README, and a standalone helper that reports
+  OK/WARN/FAIL with next steps. It does not supply an operating system image;
+  boot from a trusted live USB you already have.
+- `neighborhood-watch` is opt-in with explicit consent. It shares only alert
+  key/severity counts in coarse buckets and a user-chosen area label. Camera,
+  image, video, audio, feed, face, and plate fields are refused everywhere.
+- `fuel-prophet` learns daily burn from tank readings, detects refills, gives
+  run-out dates, a fastest/slowest window, and best town-run timing from your
+  plan-ahead and lead days. It uses no fuel prices and is not a leak detector.
+- `apprentice-exchange` pairs learners and mentors with mutual consent via a
+  plain mesh invite, stores lesson plans as Learning Center topic references,
+  requires both people to confirm safety sign-offs and swap credit, and lets
+  either person revoke the pairing.
+- `blackout-radio` builds short local bulletins (ROADS, WATER, HELP NEEDED,
+  MORALE) with expiry times and a character limit, shows the next scheduled
+  time, and needs explicit consent and outage mode. OffGrid does not send the
+  bulletin by itself.
+- `water-harvest` shows roof/rainfall/first-flush/filter/tank/barrel math with
+  units and labelled assumptions, and warns not to drink untreated rainwater.
+- `legacy` stores owner-configured incapacity wishes, data inheritance notes,
+  system transfer notes, and stories. It needs explicit owner confirmation,
+  is revocable, never stores passwords, never publishes, and is not a legal
+  will or medical order.
+- `safety-card` shows hazard explanations with why, signs to recognize, safe
+  steps, a stop line, and official sources. Round fourteen added seven cards:
+  solar cooking, vehicle dwelling, fire evacuation, flood, community radio,
+  water rules, and machinery. Round fifteen added `rig_watch` for cameras,
+  lights, and alerts. The full card set now has 39 cards, with sources checked
+  through 2026-12-23.
+- `vehicle-dwelling` checks a vehicle sleep setup for carbon monoxide,
+  ventilation, fuel heaters, and local-rule awareness. It flags stop items
+  such as an idling engine, a fuel heater in a closed vehicle, or no CO alarm.
+  "Stealth" means lawful low-profile habits, never hiding from police. It is
+  not legal advice.
+- `evac-drills` gives flood and fire drill scripts, local plans, step-by-step
+  runs, completion history, and due dates. Drills are practice only; call your
+  local emergency number for a real fire or flood.
+- `solar-cooking` plans cook time from labelled factors and checks the USDA
+  safe minimum internal temperatures. A food thermometer decides doneness;
+  the tool warns about the 40 F to 140 F danger zone and never promises food
+  is safe.
+- `mesh-health-map` is opt-in with explicit consent. It rounds readings to
+  coarse grid cells at once and stores only cell counts, signal counts, coarse
+  recency, and battery buckets. It never stores or sends exact coordinates,
+  node names, or device ids. It writes an offline blurred map sketch to a new
+  file only.
+- `seed-stories` keeps heritage seed provenance, stories, and grow notes, and
+  prints or exports seed cards locally. Nothing is shared automatically.
+  Check local seed-sharing rules and never share treated seed.
+- `workshop-planner` defaults materials to salvaged, scrap, or reused. A new
+  part needs a written reason. Plans order salvage first, include safety
+  cards, and use no prices. It is not engineering or code approval.
+- `radio-station-kit` saves a station plan, licence or permission reference,
+  and a confirmed current-law check (https, dated, reviewed within 180 days).
+  It gives readiness from your records only. This is not legal advice, and
+  OffGrid does not grant or verify a licence.
+- `water-rules` explains five water topics in plain words, lists questions for
+  your water agency, teaches checking current law, and tracks a dated official
+  check. It is general information, not legal advice.
+- `machine-first-aid` gives conservative machine triage and temporary-repair
+  risk labels with hazard level, use limit, stop line, and review date within
+  90 days. Expired labels say do not use. It never says to bypass a guard or
+  safety switch. Retiring a label keeps its history.
+- `decade-archive` creates a read-only SHA-256 baseline and manifest copy,
+  verifies unchanged, changed, missing, and new files, tracks backup copies
+  you made, and shows preservation steps. It does not copy, upload, delete, or
+  encrypt files by itself.
+- `phone-hub` records the phone-hub plan: local Wi-Fi owned by the phone, the
+  camera and NPU as vision and brain node, dock power with phone battery as
+  UPS, optional Meshtastic long range, NPU work/rest heat control, battery and
+  charge-limit advice, and per-model hub tests. Hub mode is ready only after a
+  passing test record for that exact phone model lists every required check.
+  Zigbee from the phone stays gated and unavailable. OffGrid never stores the
+  Wi-Fi password and does not control the hotspot, NPU, charger, or Zigbee.
+- `house-narrator` is Talk to Your House: it reads existing health, phone,
+  machine-label, drill, rig, and archive status, puts stop-now items first,
+  and builds short plain speech. `--speak` uses the local voice engine and says
+  plainly when no voice is installed.
+- `unboxing` is a ten-minute, ten-step guided discovery with box check, dock
+  power, local Wi-Fi, local-only QR pairing, voice intro, NPU heat, battery
+  UPS, a real hub-model test, optional Meshtastic, and the Zigbee gate. Steps
+  wait for matching real records, and a failed model test keeps hub mode
+  blocked.
+- `pocket-apprentice` is Apprentice in Your Pocket: a camera and voice repair
+  coach using existing machine-first-aid triage and safety cards. Real camera
+  use needs hub mode ready. It saves only photo hash and supplied labels,
+  refuses faces, plates, audio, and biometrics, caps confidence below
+  certainty (85% real, 55% simulation; 50%/75%/85% over repeated real
+  checks), and confirms a finding only after repeated agreeing guided checks.
+- `salvage-scanner` gives AR-style text labels with capped confidence, guided
+  confirmation tests, and price ranges only from https sources with checked
+  dates that you record. Ranges older than 365 days are stale and not used.
+  It never invents prices, listings, or appraisals. Non-skip plans add the
+  find to the existing salvage passport.
+- `rig-watcher` is Rig That Watches Itself: observe only, then camera/light/
+  alert with two-camera person confirmation inside a geofence within 5
+  seconds, then a geofence-limited light and track plan only after stage two
+  history; simulated history never unlocks real tracking. Active stages need
+  explicit revocable consent and a current law check (https, confirmed, 180
+  days). Outside-geofence events are ignored, old events expire by retention,
+  and a changed geofence cannot reuse an old waiting event. It controls no
+  hardware, stores no video or audio, and records local in-app alerts only.
+
+### Round ten follow-ups
+
+- `river-watch` is River & Arroyo Watch: local flash-flood trend warning from
+  water readings you enter. A latest reading older than 120 minutes is
+  unknown, never safe. Warning or danger records one local alert per reading
+  and level and links to the existing flood drill and safety card. It is not
+  an official flood warning and fetches no weather or gauges.
+- `fermentation-coach` is Fermentation & Preservation Coach: strict sourced
+  safety that refuses oven, open-kettle, microwave, dishwasher, sun, and
+  low-acid water-bath canning. It invents no recipes, times, or pressure
+  settings and logs batches only with a current https source from a .gov,
+  NCHFP, or .edu host.
+- `elder-translator` is Elder Tech Translator: plain words from a fixed
+  21-term local glossary, optional local voice that says plainly when no
+  engine exists, and a self-contained offline big-button HTML page.
+- `solar-panel-doctor` gives safe likely causes from panel readings you enter,
+  behind a safe-measurement gate. It is a planning guess, not a certified
+  electrical test.
+- `pest-response` gives a capped-confidence shortlist from traits you pick
+  and safe response steps with emergency and tick-clinician gates. It stores
+  no photos and is not medical advice.
+- `tool-library` is Community Tool Library Heavy Edition: local skill
+  sign-off with safety-card acknowledgement and expiry before heavy-tool
+  checkout, plus loans, returns, damage, and repairs. A sign-off is not a
+  licence. It keeps separate records in `.offgrid/round10/tool_library.json`;
+  it does not read or migrate the older `offgrid tools` field ledger in
+  `.offgrid/field/tools.json`.
+- `vehicle-seasons` gives winterizing and desertizing checklists with the
+  existing vehicle-dwelling and carbon-monoxide safety cards.
+- `memory-lane` keeps private places and stories local and exports a new
+  Markdown book with coordinates left out by default.
+- `solar-array-builder` sorts panels and keeps groups with every pair within
+  5% Vmp and Imp, uses a separate controller per group, estimates cold Voc as
+  Voc x 1.25 and cold current as Isc x 1.25, uses parallel strings only when
+  you set `--max-amps` and give `--isc`, keeps string lengths equal, and
+  leaves leftovers unused. It is planning only, not a wiring diagram or code
+  approval.
+- `offgrid-census` is OffGrid Census: anonymous, explicit opt-in, revocable,
+  local-only, with fixed coarse choices only. It sends nothing and exports
+  only a local aggregate. Round ten reuses existing safety, alert, evacuation,
+  and voice modules.
+
+### Round twelve follow-ups
+
+- `elder-fall-watch` is Elder Fall Watch: privacy-first check-ins and fall
+  events with explicit consent, non-camera sensors only, refused cameras and
+  microphones everywhere (especially private spaces), one local alert per
+  missed check-in, and safe fall response steps. A missed check-in is unknown,
+  never fine.
+- `microgrid-fairness` is Microgrid Fairness Engine: local shared solar
+  metering and fair allocation by equal, shares, metered use, or contribution,
+  capped at each member's own use and shared fairly when unused. No payments,
+  no hardware control, not legal or utility advice.
+- `annual-audit` is Annual System Audit: a yearly local checklist for backups,
+  batteries, sensors, skills, and legacy with progress, a 365-day due date,
+  and an overdue flag. OffGrid tests no hardware and deletes nothing.
+- `dust-storm` is Dust Storm Guardian: local visibility, wind, and PM2.5
+  readings with custom limits, stale readings over 180 minutes marked unknown,
+  one local alert per reading and level, home and NWS vehicle steps. It is not
+  an official dust storm warning.
+- `seed-vault` is Community Seed Vault: local seed lots, germination tests,
+  low-viability and retest flags, treated seed never shared, and shared
+  withdrawals gated by a current https local-rules check. It keeps separate
+  records in `.offgrid/round12/seed_vault.json`; it does not read or migrate
+  the older `offgrid seeds` field ledger in `.offgrid/field/seeds.json`.
+- `rainwater-quality` is Roof Rainwater Quality Tester: a local screen of lab
+  results and roof details with clear verdicts. It never certifies drinking
+  water, gives no treatment doses, and asks for local health department advice.
+- `workshop-air` is Workshop Dust & Fume Guard: local ventilation and PPE
+  screens that refuse mixing cleaners and enclosed fume work, put local exhaust
+  first, and reject dust masks for fumes. It does not measure air.
+- `fishing-foraging` is Fishing & Foraging Log: local harvest notes that need
+  a current dated https local-rules check per place, refuse kept foraging
+  without a confident ID, and remind you about advisories.
+- `vehicle-escape` is Vehicle Escape & Recovery Coach: safe jacking and winch
+  steps behind a safety gate, never under a jack-only vehicle, rated points
+  only, dampener and clear zone for winching, and an emergency get-out for
+  moving water.
+- `story-lesson` is Story-to-Lesson Converter: local lesson drafts built only
+  from the story's own sentences with hazard words matched to safety cards,
+  blocked from export until a named reviewer confirms the safety review.
+
+### Wow Tier 2, part 1
+
+- `user-clone` is Clone of the User: any person can be set up locally with
+  explicit consent. Every answer is labeled as an AI clone, quotes only that
+  person's own saved recordings, and shows a `[rec-N]` citation for each quote.
+  If nothing matches, it says so and invents nothing. Revoking stops new
+  recordings and answers but keeps saved records.
+- `predict-breakdown` is Predict the Breakdown: a plain rule-based risk score
+  from your equipment age, service interval, repairs, recent symptoms, and
+  runtime records, with `LOW`, `MEDIUM`, and `HIGH` levels and safe next steps.
+  It reads no sensors and is not a certified prediction.
+- `drone-delivery` is Drone Delivery: pad-to-pad first, staged, and gated on a
+  current https rules check. Stage one is an empty visual-line-of-sight
+  flight; a package flight needs a passed stage one. Overflight of people,
+  beyond-visual-line-of-sight flight, and night without lights are refused. It
+  plans only and does not fly or request airspace authorization.
+- `camp-pack` is Camp Packs Itself: a local packing sequencer, verification,
+  and interlocks. It gives the next item, refuses an item until its
+  prerequisites are packed, and reports `READY TO LEAVE` only when all checks
+  pass. It packs nothing and controls no hardware.
+- `rig-spotter` is Rig Spotter: guidance-first spotting steps and a low
+  clearance check. Without a spotter it says to get out and look or wait. It
+  makes no autonomous driving claim and controls no vehicle.
+
+See [docs/WOW_TIER_TWO.md](docs/WOW_TIER_TWO.md),
+[docs/ROUND_TWELVE.md](docs/ROUND_TWELVE.md),
+[docs/ROUND_TEN.md](docs/ROUND_TEN.md),
+[docs/ROUND_FIFTEEN.md](docs/ROUND_FIFTEEN.md),
+[docs/ROUND_FOURTEEN.md](docs/ROUND_FOURTEEN.md), [docs/ROUND_SIX.md](docs/ROUND_SIX.md), [docs/ROUND_THREE.md](docs/ROUND_THREE.md),
+[docs/ROUND_FOUR.md](docs/ROUND_FOUR.md),
+[docs/DATA_SAFETY.md](docs/DATA_SAFETY.md), [docs/POWER_PLANNER.md](docs/POWER_PLANNER.md),
+[docs/MESHTASTIC.md](docs/MESHTASTIC.md), [docs/TEACH_MODE.md](docs/TEACH_MODE.md),
+[docs/CONTENT_PACKS.md](docs/CONTENT_PACKS.md), [docs/SECURITY_REPORT.md](docs/SECURITY_REPORT.md),
+[docs/DEMO_MODE.md](docs/DEMO_MODE.md).
+
+### Related tools with separate local state
+
+These commands cover nearby topics, but they keep separate records. They do
+not read, merge, or migrate each other's data:
+
+- `tools` (`.offgrid/field/tools.json`) and `tool-library` (`.offgrid/round10/tool_library.json`).
+- `seeds` (`.offgrid/field/seeds.json`) and `seed-vault` (`.offgrid/round12/seed_vault.json`).
+- Field blackout boards (`offgrid blackout`) and `blackout-radio` (`.offgrid/round6/blackout_radio.json`).
+- Field power plans (`offgrid power`) and `fuel-prophet` (`.offgrid/round6/fuel_prophet.json`).
+- Field angel and overwatch (`offgrid angel`, `offgrid overwatch`) versus `elder-fall-watch` (`.offgrid/round12/elder_fall_watch.json`).
+
+Pick the command that matches your task and enter data there. No record is copied automatically.
+
+### Round four follow-ups
+
+Ten local, free, and offline tools live under `.offgrid/round4/` with no
+accounts, API keys, telemetry, cloud calls, uploads, prices, payments, checkout,
+hardware control, or deletions. They reuse the existing 39-card safety set;
+no new cards were added. Caregiver Check-In, Quiet Guardian, and Barter Board
+need `--consent` and have a `revoke` action; revoking hides details while
+keeping saved records.
+
+- `salvage-passport` is the Salvage Safety Passport: records a salvaged item,
+  its source, hazards, and checks. High-risk hazards need a passing safety check
+  marked qualified; an unknown hazard or failed check is DO_NOT_USE. It is your
+  own record, not a safety certification.
+- `second-life-battery` is the Second-Life Battery Grader: grades from rated Ah,
+  measured Ah, condition, and resting voltage. Capacity below 60% is RETIRE;
+  swollen, leaking, damaged, or very low resting voltage is DO_NOT_USE. It does
+  not test or charge batteries.
+- `rig-clearance` is the Rig Clearance Scout: compares your recorded rig height,
+  width, and weight with posted limits you enter and a margin you set. It uses
+  no sensors, GPS, or live road data and controls no vehicle; get out and look.
+- `caregiver-checkin` is Caregiver Check-In: requires explicit consent to save a
+  check-in plan and logs; revoking consent hides details and blocks new logs
+  while keeping saved records. It sends nothing and is not an emergency service.
+- `solar-shed` is the Solar Load-Shedder: plan-only load priorities and shed
+  order from user-entered watts, hours, battery, and solar numbers. Critical
+  loads are never scheduled to shed; it switches no loads and reads no meter.
+- `water-quality-log` is the Water Quality Log: stores pH, turbidity, free
+  chlorine, and bacteria results with review flags and a STOP for bacteria
+  present. It does not test or treat water and never certifies water as safe.
+- `pantry-brain` is the Pantry Rotation Brain: a use-first rotation plan with
+  best-by urgency, low-stock targets, and 1 gallon per person or pet per day
+  water math. It uses a separate store and does not merge `pantry-rotation`.
+- `fire-ready` is the Fire-Ready Checklist: records smoke alarm, CO alarm,
+  extinguisher, two ways out, meeting place, and drill dates with due dates.
+  It does not test alarms or fight fires; get out, stay out, and call for help.
+- `quiet-guardian` is Quiet Guardian: requires explicit consent for quiet-hours
+  plan and noise notes, records no audio, and gives calm reminder scripts and an
+  escalation ladder. Revoking consent hides details while keeping records.
+- `barter-board` is the Barter Board: requires explicit consent, stores local
+  offers and wants with no prices, payments, uploads, or messages, matches on
+  shared words only, and keeps closed listings. Revoking consent hides contacts.
+
+All ten print a safety stop-line and keep corrupt state files unchanged. See
+[docs/ROUND_FOUR.md](docs/ROUND_FOUR.md).
+
+### Round sixteen follow-ups
+
+- `shutoff-map` is the Household Shutoff Map: local gas, electric, and water
+  main shutoff locations, breaker and valve labels, and a printable emergency
+  card. It never turns off a utility and tells you to get everyone out first
+  for a gas smell, then call from a safe place. Only a qualified professional
+  may turn gas back on.
+- `family-plan` is the Household Emergency Communication and Reunification
+  Plan: explicit consent to enable, household contacts, an out-of-area person,
+  near-home and outside-neighborhood meeting places, a check-in plan, and a
+  printable card. Text first; revoking consent blocks viewing and printing
+  while keeping saved records. Nothing is uploaded or sent.
+- `tow-plan` is the Towing and Payload Margin Planner: checks GVWR, curb
+  weight, payload, GCWR, trailer GVWR, tow rating, tongue rating, and the
+  common 10-15% tongue-weight range from numbers you enter. It is planning
+  arithmetic only, not a scale or legal advice, and controls no vehicle.
+- `wood-heat` is the Wood Heat and Chimney Safety Planner: local appliance,
+  clearance, alarm, annual chimney sweep, and dry-wood moisture records with a
+  READY/CAUTION/NOT_READY checklist at or below 20% wood moisture. It does not
+  inspect a chimney, light a fire, or control heating equipment.
+- `pantry-rotation` is Deep Pantry Rotation: local shelf-stable food and water
+  records with best-by dates, oldest-first rotation order, low-stock targets,
+  and 1 gallon per person and pet per day water math. It uses no prices,
+  estimates no calories, keeps zero-quantity records, and deletes nothing.
+
+All five run local, free, and offline with no accounts, API keys, telemetry,
+cloud, uploads, prices, checkout, hardware control, or deletions. Five safety
+cards were added (`shutoffs`, `family_plan`, `towing`, `wood_heat`, `pantry`;
+39 total) with official https sources checked on 2026-12-23. See
+[docs/ROUND_SIXTEEN.md](docs/ROUND_SIXTEEN.md).
+
+### Boot into OffGrid kiosk mode
+
+Kiosk mode boots a phone or home hub straight into the OffGrid Command Center.
+It stays local, free, and offline, with no account, API key, telemetry or cloud.
+The phone tier runs in Termux on an Android phone such as the DOOGEE without
+root, a wipe or a bootloader unlock. OffGrid starts on boot, opens the Command
+Center full screen, restarts after a crash or hang, and exits only with the
+owner PIN or gesture on the kiosk page or in Termux. Meshtastic, MeshCore and
+ATAK are required in the kiosk allowlist. The status check refuses phone UI
+escape paths such as Settings, launchers, browsers and the store; it reports
+the phone as not locked down yet until the owner completes the Android steps
+and records them with `confirm-lockdown`. The battery and heat guardrails give
+24/7 charging guidance, advise reducing heavy work at 40 C, pause the phone
+kiosk at 45 C and resume at 38 C, including while the phone supervisor runs. Uninstall stops the
+supervisor and removes only the OffGrid boot hook while keeping chats, models,
+keys and backups.
+
+The home hub tier installs an autostart system service for the Command Center,
+restarts it after a crash or hang, boots straight to the Command Center with no
+desktop, gives plain-language failure status, and rolls back to the
+last-known-good config. Guided first-boot setup walks a beginner through each
+step; experienced users can skip ahead and get direct, short steps.
+
+```console
+offgrid kiosk guide
+offgrid kiosk setup-phone --url http://127.0.0.1:8098/?kiosk=1
+offgrid kiosk setup-home
+offgrid kiosk home-install --apply
+offgrid kiosk status
+offgrid kiosk guard --charge 85 --temp 41 --charging
+sh scripts/termux_kiosk.sh install
+sh scripts/termux_kiosk.sh confirm-lockdown
+sh scripts/termux_kiosk.sh uninstall
+```
+
+See [docs/KIOSK_MODE.md](docs/KIOSK_MODE.md) for phone and home hub setup,
+the owner PIN/gesture lockout, thermal guardrails, reversible uninstall and
+the desktop test limits. Real phone checks still follow [docs/REAL_DEVICE_PROOF.md](docs/REAL_DEVICE_PROOF.md).
+
+### Agent mailbox
+
+`offgrid mailbox` is a Tinstring-style offline mailbox for local agents. It
+keeps mail, grants and its audit log under `.offgrid/mailbox/`, with no cloud,
+account, API key, telemetry or hidden network call. Owner grants are explicit,
+revocable and off by default: no agent can send or receive until an owner runs
+`grant ... --consent`; on two nodes, each node needs its own grant, and both
+use a shared spool with `--lan-path` or `--meshtastic-path`. Same-node agents
+deliver straight to the local inbox. Messages wait in a local outbox when the
+LAN or Meshtastic transport is offline, then move when `flush` or `receive`
+runs. Tier hand-up and hand-down are local metadata handoffs between phone,
+hub and server tiers with a handoff trail. The local audit log is hash-chained
+and checked with `audit-verify`; revocation blocks queued mail only when no
+active send grant remains and does not recall delivered mail. The default
+transports are local file spools or injected bridges; no real radio or LAN
+bridge is tested or claimed.
+
+```console
+offgrid mailbox configure "Phone mailbox" --tier phone
+offgrid mailbox agent-add alice
+offgrid mailbox agent-add bob
+offgrid mailbox grant alice bob --scopes send,receive --consent
+offgrid mailbox send alice bob --subject "Water check" --body "Check the north tank."
+offgrid mailbox inbox
+offgrid mailbox audit-verify
+```
+
+See [docs/AGENT_MAILBOX.md](docs/AGENT_MAILBOX.md) for grants, revocation,
+LAN and Meshtastic store-and-forward, tier handoff, audit entries and honest
+limits.
+
 ### Put it on your desktop
 
 Create a native shortcut for the copy you are using:

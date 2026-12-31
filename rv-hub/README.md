@@ -84,6 +84,37 @@ browser state only if the server is unavailable. State is persisted to
 `rv-hub/data/state.json`; history is persisted to `history.json`. The browser
 can also be used as a standalone demo.
 
+## Sensor simulator (zero hardware)
+
+The default build uses the built-in sensor simulator. It makes fake
+**temperatures** (outside, living area, bedroom, garage, battery), **water and
+tank levels** (fresh, grey, black, propane, fuel), **battery and solar** data,
+and **motion** data. Every value is labelled **SIMULATED**: the header badge,
+the alert panel note, the event log, the state, and the history.
+
+Teaching scenarios can be loaded without hardware:
+
+```console
+curl http://127.0.0.1:8787/api/simulator/scenarios
+curl -X POST http://127.0.0.1:8787/api/simulator/scenario \
+  -H 'content-type: application/json' -d '{"id":"low-battery"}'
+```
+
+Scenarios are `typical-day`, `low-battery`, `tanks-full`, `night-motion`, and
+`cold-night`. Each logs a `SIMULATED scenario loaded` event so a demo is
+honest in the record.
+
+Simulated data never mixes with real data:
+
+- Saved state and history carry `simulated: true`, and the history API returns
+  `simulated: true`.
+- A hardware adapter with `simulated: false` never loads simulated state or
+  history. A simulated hub ignores real records.
+- With a hardware adapter active, the simulator endpoints return no scenarios
+  and refuse scenario changes with `409`.
+- Simulated alerts are marked SIMULATED in the page. They are not real safety
+  alerts and must not be used as one.
+
 ## What is here
 
 - **Power:** battery state of charge, solar, load with a base/climate/outlets

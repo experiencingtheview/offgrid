@@ -8,6 +8,7 @@
 
 set -eu
 
+MAIN_PID=$$
 HERE=$(cd "$(dirname "$0")" && pwd)
 # No argument runs against this checkout. The portable-release CI passes the
 # extracted offgrid-* folder instead.
@@ -17,6 +18,7 @@ BIN="$WORK/bin"
 STDOUT="$WORK/stdout.log"
 STDERR="$WORK/stderr.log"
 PID=""
+WATCHDOG_PID=""
 STATUS=0
 
 cleanup() {
@@ -31,6 +33,10 @@ cleanup() {
             kill -9 "$PID" 2>/dev/null || true
         fi
         wait "$PID" 2>/dev/null || true
+    fi
+    if [ -n "${WATCHDOG_PID:-}" ]; then
+        kill "$WATCHDOG_PID" 2>/dev/null || true
+        wait "$WATCHDOG_PID" 2>/dev/null || true
     fi
 }
 trap cleanup EXIT
@@ -56,7 +62,7 @@ fail() {
 # particular, do not put /usr/bin or /bin on PATH: both contain the runner's
 # Python (and /bin is often a symlink to /usr/bin on Linux).  The private
 # runtime is the only Python the test should find.
-TOOLS="curl tar gzip uname dirname grep tail sed true mkdir rm mv sleep df sha256sum kill mktemp sort stat readlink wc tr"
+TOOLS="curl tar gzip uname dirname grep tail sed true mkdir rm mv sleep df sha256sum kill mktemp sort stat readlink wc tr date"
 missing=""
 for tool in $TOOLS; do
     found=""
@@ -111,18 +117,60 @@ if [ ! -x "$ROOT/OffGrid.sh" ]; then
     fail "OffGrid.sh is missing or not executable at $ROOT/OffGrid.sh"
 fi
 
+# Bound the whole smoke test below the CI job timeout. A stuck command must
+# fail with logs instead of cancelling the job with no output.
+SETUP_TIMEOUT=300
+HARD_TIMEOUT=$((SETUP_TIMEOUT + 300))
+
 echo "Python is hidden from PATH; launching OffGrid.sh."
+# exec replaces the background subshell, so PID is the setup server itself and
+# cleanup stops it instead of leaving an orphaned python process behind.
 (
     cd "$ROOT"
-    ./OffGrid.sh
+    exec ./OffGrid.sh
 ) >"$STDOUT" 2>"$STDERR" &
 PID=$!
+
+# The watchdog prints the logs and stops the script if a command hangs. It
+# sends TERM first so the cleanup trap can run, then KILL if that stalls.
+# The trap also stops its current sleep child so no orphan is left behind.
+(
+    SLEEP_PID=""
+    trap 'if [ -n "${SLEEP_PID:-}" ]; then kill "$SLEEP_PID" 2>/dev/null || true; fi; exit 0' HUP INT TERM
+    sleep "$HARD_TIMEOUT" </dev/null >/dev/null 2>&1 &
+    SLEEP_PID=$!
+    wait "$SLEEP_PID" || exit 0
+    echo "Linux one-click setup smoke test failed: still running after $HARD_TIMEOUT seconds." >&2
+    if [ -f "$STDOUT" ]; then
+        echo "--- stdout ---" >&2
+        tail -n 120 "$STDOUT" >&2 || true
+    fi
+    if [ -f "$STDERR" ]; then
+        echo "--- stderr ---" >&2
+        tail -n 120 "$STDERR" >&2 || true
+    fi
+    kill -TERM "$MAIN_PID" 2>/dev/null || true
+    # The main cleanup may wait up to 10 seconds for the setup server. Give it
+    # a safe margin above that before the forced kill.
+    sleep 15 </dev/null >/dev/null 2>&1 &
+    SLEEP_PID=$!
+    wait "$SLEEP_PID" || true
+    kill -KILL "$MAIN_PID" 2>/dev/null || true
+) &
+WATCHDOG_PID=$!
 
 # The setup URL is printed after the private runtime is ready. Read it from
 # stdout rather than assuming the friendly port was free.
 SETUP_URL=""
+START_TIME=$(date +%s)
 attempt=0
-while [ "$attempt" -lt 300 ]; do
+next_notice=30
+while :; do
+    now=$(date +%s)
+    attempt=$((now - START_TIME))
+    if [ "$attempt" -ge "$SETUP_TIMEOUT" ]; then
+        break
+    fi
     if ! kill -0 "$PID" 2>/dev/null; then
         wait "$PID" 2>/dev/null || STATUS=$?
         fail "OffGrid.sh exited before the setup page opened (status $STATUS)"
@@ -133,11 +181,24 @@ while [ "$attempt" -lt 300 ]; do
     if [ -n "$SETUP_URL" ] && curl -fsS --max-time 3 "$SETUP_URL" 2>/dev/null | grep -q "OffGrid setup"; then
         break
     fi
-    attempt=$((attempt + 1))
+    now=$(date +%s)
+    attempt=$((now - START_TIME))
+    if [ "$attempt" -ge "$next_notice" ]; then
+        next_notice=$((attempt + 30))
+        stage=""
+        if [ -s "$STDOUT" ]; then
+            stage=$(grep -E 'OffGrid|Python is ready' "$STDOUT" 2>/dev/null | tail -n 1 | sed 's/^[[:space:]]*//')
+        fi
+        if [ -n "$stage" ]; then
+            echo "Still waiting for the setup page (${attempt}s elapsed): $stage"
+        else
+            echo "Still waiting for the setup page (${attempt}s elapsed)..."
+        fi
+    fi
     sleep 1
 done
 if [ -z "$SETUP_URL" ]; then
-    fail "the setup page did not open within 300 seconds"
+    fail "the setup page did not open within $SETUP_TIMEOUT seconds"
 fi
 
 BASE="${SETUP_URL%/}"

@@ -20,7 +20,7 @@ import sys
 import threading
 import time
 import wave
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -29,6 +29,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from offgrid import local_tts  # noqa: E402
+from offgrid.http_servers import OffGridHTTPServer  # noqa: E402
 
 DEFAULT_PORT = 8100
 MAX_BODY_BYTES = 25 * 1024 * 1024
@@ -798,7 +799,7 @@ def main(argv=None):
         print(json.dumps(status, sort_keys=True))
         return 0 if status["ok"] else 1
     try:
-        server = ThreadingHTTPServer((args.host, args.port), VoiceHandler)
+        server = OffGridHTTPServer((args.host, args.port), VoiceHandler)
     except OSError as error:
         print("error: cannot start the voice helper: %s" % error, file=sys.stderr)
         return 1

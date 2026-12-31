@@ -8,10 +8,11 @@ import json
 import tempfile
 import threading
 import unittest
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from offgrid.http_servers import OffGridHTTPServer
 from scripts.alert_site_health import check_site_health, main as alert_main
 
 DIGEST = "a" * 64
@@ -159,7 +160,7 @@ class SiteAlertTests(unittest.TestCase):
         _Handler.stable_omit_location = False
         _Handler.version_size = 3
         _Handler.requests = []
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        self.server = OffGridHTTPServer(("127.0.0.1", 0), _Handler)
         self.thread = threading.Thread(
             target=self.server.serve_forever, daemon=True
         )

@@ -5,10 +5,11 @@ import threading
 import unittest
 import urllib.error
 from unittest import mock
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 from offgrid import drone_telemetry
+from offgrid.http_servers import OffGridHTTPServer
 from offgrid.drone_telemetry import (
     DroneTelemetryError,
     fetch_telemetry,
@@ -361,7 +362,7 @@ class FetchTests(unittest.TestCase):
             def log_message(self, *args):
                 return
 
-        server = HTTPServer(("127.0.0.1", 0), Handler)
+        server = OffGridHTTPServer(("127.0.0.1", 0), Handler)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         self.addCleanup(server.server_close)

@@ -18,6 +18,12 @@ import {
 } from "./js/adapter.js";
 import { loadAdapterFromModule } from "./js/adapter-loader.js";
 import {
+  SIMULATED_LABEL,
+  applyScenario,
+  listScenarios,
+  scenarioById,
+} from "./js/simulator.js";
+import {
   isAllowedBindHost,
   normalizeAuthCredential,
   parsePublicOrigin,
@@ -56,12 +62,21 @@ const DEFAULT_AUTH_MAX_FAILURES = 5;
 const DEFAULT_AUTH_FAILURE_WINDOW_MS = 60_000;
 const DEFAULT_AUTH_LOCKOUT_MS = 30_000;
 const MAX_AUTH_CLIENTS = 512;
+const DEMO_TOUR = [
+  "DEMO MODE: every reading is fake and labelled SIMULATED.",
+  "Open Power, Water, and Climate to see simulated battery, solar, temperature, and tank data.",
+  "Alerts are labelled SIMULATED and are not real safety alerts.",
+  "Load a scenario from /api/simulator/scenarios to teach one lesson at a time.",
+  "Stop the demo with Ctrl+C. Real RV Hub data is in a separate folder and was not touched.",
+];
 
 const STATIC_FILES = new Map([
   ["/", { file: "index.html", type: "text/html; charset=utf-8" }],
   ["/index.html", { file: "index.html", type: "text/html; charset=utf-8" }],
   ["/styles.css", { file: "styles.css", type: "text/css; charset=utf-8" }],
   ["/js/app.js", { file: "js/app.js", type: "text/javascript; charset=utf-8" }],
+  ["/js/demo.js", { file: "js/demo.js", type: "text/javascript; charset=utf-8" }],
+  ["/js/accessibility.js", { file: "js/accessibility.js", type: "text/javascript; charset=utf-8" }],
   ["/js/app/runtime.js", { file: "js/app/runtime.js", type: "text/javascript; charset=utf-8" }],
   ["/js/app/client.js", { file: "js/app/client.js", type: "text/javascript; charset=utf-8" }],
   ["/js/app/dispatch.js", { file: "js/app/dispatch.js", type: "text/javascript; charset=utf-8" }],
@@ -239,7 +254,7 @@ function historyFile(dataDir) {
   return resolve(dataDir, "history.json");
 }
 
-async function loadCommandLedger(dataDir) {
+async function loadCommandLedger(dataDir, { simulated = null } = {}) {
   const ledger = new Map();
   let raw;
   try {
@@ -251,7 +266,19 @@ async function loadCommandLedger(dataDir) {
     return ledger;
   }
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return ledger;
-  for (const [id, record] of Object.entries(raw)) {
+  let entries = raw;
+  const wrapped =
+    raw.entries && typeof raw.entries === "object" && !Array.isArray(raw.entries);
+  if (wrapped) {
+    // Simulated and real command ledgers never share entries. A legacy bare
+    // ledger has no marker and stays real-only.
+    if (simulated === true && raw.simulated !== true) return ledger;
+    if (simulated === false && raw.simulated === true) return ledger;
+    entries = raw.entries;
+  } else if (simulated === true) {
+    return ledger;
+  }
+  for (const [id, record] of Object.entries(entries)) {
     if (
       !REQUEST_ID_RE.test(id) ||
       !record ||
@@ -266,11 +293,15 @@ async function loadCommandLedger(dataDir) {
   return ledger;
 }
 
-async function saveCommandLedger(dataDir, ledger) {
+async function saveCommandLedger(dataDir, ledger, { simulated = false } = {}) {
   await mkdir(dataDir, { recursive: true });
   const file = commandLedgerFile(dataDir);
   const temporary = `${file}.${process.pid}.tmp`;
-  await writeFile(temporary, `${JSON.stringify(Object.fromEntries(ledger), null, 2)}\n`, {
+  const payload = {
+    simulated: simulated === true,
+    entries: Object.fromEntries(ledger),
+  };
+  await writeFile(temporary, `${JSON.stringify(payload, null, 2)}\n`, {
     encoding: "utf8",
     mode: 0o600,
   });
@@ -289,10 +320,17 @@ function withAdapterTimeout(work, timeoutMs, label) {
   return Promise.race([result, timeout]).finally(() => clearTimeout(timer));
 }
 
-async function loadState(dataDir) {
+async function loadState(dataDir, { simulated = null } = {}) {
   const file = stateFile(dataDir);
   try {
     const parsed = JSON.parse(await readFile(file, "utf8"));
+    // Never mix simulated records with a real controller's state. A legacy
+    // file with no marker was written by the simulator, so real mode skips it.
+    if (simulated !== null) {
+      const stored = parsed && parsed.simulated;
+      if (simulated && stored === false) return createInitialState();
+      if (!simulated && stored !== false) return createInitialState();
+    }
     return normalizeState(parsed);
   } catch (error) {
     if (error && error.code !== "ENOENT") {
@@ -313,10 +351,61 @@ async function saveState(dataDir, state) {
   await rename(temporary, file);
 }
 
-async function loadHistory(dataDir) {
+async function assertDemoFolderSafe(dataDir) {
+  // Demo mode must never load over real state or history and then save fake
+  // values into the same files. Refuse a folder unless every existing marker
+  // explicitly says it is simulated data.
+  const checks = [
+    ["state", stateFile(dataDir), false],
+    ["history", historyFile(dataDir), false],
+    ["commands", commandLedgerFile(dataDir), true],
+  ];
+  for (const [label, file, requireEntries] of checks) {
+    let raw;
+    try {
+      raw = await readFile(file, "utf8");
+    } catch (error) {
+      if (error && error.code === "ENOENT") continue;
+      throw new Error(`demo mode could not check ${label} file safety: ${error.message}`);
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      throw new Error(
+        `demo mode refuses this folder: ${label}.json is unreadable and may hold real data. Use a separate demo data folder.`,
+      );
+    }
+    const safe =
+      parsed &&
+      typeof parsed === "object" &&
+      !Array.isArray(parsed) &&
+      parsed.simulated === true &&
+      (!requireEntries ||
+        (parsed.entries && typeof parsed.entries === "object" && !Array.isArray(parsed.entries)));
+    if (!safe) {
+      throw new Error(
+        `demo mode refuses this folder because ${label}.json may hold real data (simulated is not true). Use a separate demo data folder.`,
+      );
+    }
+  }
+}
+
+async function loadHistory(dataDir, { simulated = null } = {}) {
   const file = historyFile(dataDir);
   try {
     const parsed = JSON.parse(await readFile(file, "utf8"));
+    if (simulated !== null && parsed && typeof parsed === "object") {
+      // Simulated and real records never share a history. A legacy file with
+      // no marker came from the simulator, so real mode skips it.
+      if (simulated && parsed.simulated === false) return [];
+      if (!simulated && parsed.simulated !== false) return [];
+      const samples = Array.isArray(parsed.samples) ? parsed.samples : [];
+      const filtered = samples.filter((sample) =>
+        simulated ? sample?.simulated !== false : sample?.simulated === false,
+      );
+      return normalizeHistorySamples({ ...parsed, samples: filtered }, Date.now());
+    }
     return normalizeHistorySamples(parsed, Date.now());
   } catch (error) {
     if (error && error.code !== "ENOENT") {
@@ -326,14 +415,18 @@ async function loadHistory(dataDir) {
   }
 }
 
-async function saveHistory(dataDir, samples) {
+async function saveHistory(dataDir, samples, simulated = false) {
   await mkdir(dataDir, { recursive: true });
   const file = historyFile(dataDir);
   const temporary = `${file}.${process.pid}.tmp`;
-  await writeFile(temporary, `${JSON.stringify({ version: 1, samples })}\n`, {
-    encoding: "utf8",
-    mode: 0o600,
-  });
+  await writeFile(
+    temporary,
+    `${JSON.stringify({ version: 1, simulated: Boolean(simulated), samples })}\n`,
+    {
+      encoding: "utf8",
+      mode: 0o600,
+    },
+  );
   await rename(temporary, file);
 }
 
@@ -373,6 +466,7 @@ export async function createHub({
   authFailureWindowMs = DEFAULT_AUTH_FAILURE_WINDOW_MS,
   authLockoutMs = DEFAULT_AUTH_LOCKOUT_MS,
   adapter = createDemoAdapter(),
+  demo = false,
 } = {}) {
   assertAdapter(adapter);
   if (!Number.isFinite(adapterTimeoutMs) || adapterTimeoutMs <= 0) {
@@ -431,8 +525,12 @@ export async function createHub({
     sendUnauthorized(res);
     return false;
   };
-  let state = await loadState(dataDir);
-  let historySamples = await loadHistory(dataDir);
+  const simulated = adapter.simulated === true;
+  const demoMode = Boolean(demo) && simulated;
+  if (demoMode) await assertDemoFolderSafe(dataDir);
+  let state = await loadState(dataDir, { simulated });
+  state.simulated = simulated;
+  let historySamples = await loadHistory(dataDir, { simulated });
   let historyDirty = false;
   let lastHistorySampleAt = historySamples.length
     ? Date.parse(historySamples.at(-1).at)
@@ -442,16 +540,15 @@ export async function createHub({
   let lastSave = Date.now();
   let closed = false;
   let ticking = false;
-  const simulated = adapter.simulated === true;
   let adapterLastReadAt = null;
   let adapterError = simulated ? null : "waiting for first telemetry";
   let adapterGroups = [];
-  const seenRequests = await loadCommandLedger(dataDir);
+  const seenRequests = await loadCommandLedger(dataDir, { simulated });
 
   const persistHistory = async () => {
     if (!historyDirty) return true;
     try {
-      await saveHistory(dataDir, historySamples);
+      await saveHistory(dataDir, historySamples, simulated);
       historyDirty = false;
       lastHistorySaveAt = Date.now();
       return true;
@@ -491,7 +588,7 @@ export async function createHub({
       if (oldest) seenRequests.delete(oldest);
     }
     try {
-      await saveCommandLedger(dataDir, seenRequests);
+      await saveCommandLedger(dataDir, seenRequests, { simulated });
     } catch (error) {
       // The command is not sent until the pending entry is durable. Drop the
       // in-memory entry so a same-ID retry can run instead of returning a
@@ -604,6 +701,19 @@ export async function createHub({
             telemetry: telemetryStatus(),
             mode: state.mode,
             updatedAt: state.updatedAt,
+            ...(demoMode ? { demo: true, demo_label: "DEMO" } : {}),
+          });
+        }
+
+        if (pathname === "/api/demo/tour") {
+          if (method !== "GET" && method !== "HEAD") return sendError(res, 405, "method not allowed");
+          if (!authGate(req, res)) return;
+          return sendJson(res, 200, {
+            demo: demoMode,
+            simulated,
+            label: demoMode ? "DEMO" : "",
+            isolated: demoMode,
+            steps: demoMode ? DEMO_TOUR : [],
           });
         }
 
@@ -619,11 +729,64 @@ export async function createHub({
           const range = url.searchParams.get("range") || "24h";
           const payload = historyResponse(historySamples, range, Date.now(), {
             sampleMs: historySampleMs,
+            simulated,
           });
           if (!payload) {
             return sendError(res, 400, "range must be 24h or 7d");
           }
           return sendJson(res, 200, payload);
+        }
+
+        if (pathname === "/api/simulator/scenarios") {
+          if (method !== "GET" && method !== "HEAD") return sendError(res, 405, "method not allowed");
+          if (!authGate(req, res)) return;
+          return sendJson(res, 200, {
+            simulated,
+            label: SIMULATED_LABEL,
+            adapter: adapter.name,
+            scenarios: simulated ? listScenarios() : [],
+          });
+        }
+
+        if (pathname === "/api/simulator/scenario") {
+          if (method !== "POST") return sendError(res, 405, "method not allowed");
+          if (!authGate(req, res)) return;
+          if (!originAllowed(req, allowedPublicOrigin)) {
+            return sendError(res, 403, "cross-origin request rejected");
+          }
+          const type = String(req.headers["content-type"] || "").toLowerCase();
+          if (!type.startsWith("application/json")) {
+            return sendError(res, 415, "content-type must be application/json");
+          }
+          const body = await readBody(req);
+          let request;
+          try {
+            request = JSON.parse(body.toString("utf8"));
+          } catch {
+            return sendError(res, 400, "invalid JSON");
+          }
+          if (!simulated) {
+            return sendError(
+              res,
+              409,
+              "sensor simulator is disabled while a hardware adapter is active",
+            );
+          }
+          const id = typeof request?.id === "string" ? request.id : "";
+          if (!scenarioById(id)) {
+            return sendError(res, 400, "unknown simulator scenario");
+          }
+          const result = await withMutation(async () => {
+            state = applyScenario(state, id, Date.now());
+            state.simulated = true;
+            dirty = true;
+            await recordHistory(Date.now(), { force: true });
+            await persist().catch((error) =>
+              console.error("rv-hub save failed:", error),
+            );
+            return state;
+          });
+          return sendJson(res, 200, { simulated: true, state: result });
         }
 
         if (pathname === "/api/action") {
@@ -741,6 +904,7 @@ export async function createHub({
               }
             }
             state = next;
+            state.simulated = simulated;
             try {
               await rememberRequest(requestId, "applied");
             } catch (error) {
@@ -787,6 +951,7 @@ export async function createHub({
         const now = Date.now();
         if (simulated) {
           state = tick(state, now);
+          state.simulated = true;
         } else {
           try {
             const snapshot = await withAdapterTimeout(
@@ -799,6 +964,7 @@ export async function createHub({
               throw new Error("adapter returned no telemetry");
             }
             state = applyTelemetryPatch(state, telemetry, now);
+            state.simulated = false;
             adapterLastReadAt = new Date(now).toISOString();
             adapterError = null;
             adapterGroups = telemetry.groups;
@@ -886,9 +1052,10 @@ async function main() {
   const adapterTimeoutMs = Number(
     process.env.RV_HUB_ADAPTER_TIMEOUT_MS || DEFAULT_ADAPTER_TIMEOUT_MS,
   );
+  const demoRequested = process.env.RV_HUB_DEMO === "1";
   const dataDir = process.env.RV_HUB_DATA
     ? resolve(process.env.RV_HUB_DATA)
-    : resolve(HERE, "data");
+    : resolve(HERE, demoRequested ? "demo-data" : "data");
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     console.error("rv-hub: RV_HUB_PORT must be an integer between 1 and 65535");
     process.exitCode = 2;
@@ -907,18 +1074,24 @@ async function main() {
     process.exitCode = 2;
     return;
   }
+  const demoMode = process.env.RV_HUB_DEMO === "1";
   const adapterUrl = process.env.RV_HUB_ADAPTER_URL;
   const adapterModule = process.env.RV_HUB_ADAPTER_MODULE;
   let adapter;
   try {
-    adapter = adapterUrl
-      ? createHttpAdapter({
-          url: adapterUrl,
-          token: process.env.RV_HUB_ADAPTER_TOKEN || "",
-        })
-      : adapterModule
-        ? await loadAdapterFromModule(adapterModule, { baseDir: HERE })
-        : createDemoAdapter();
+    if (demoMode) {
+      // DEMO mode always uses the built-in simulator and never a real adapter.
+      adapter = createDemoAdapter();
+    } else {
+      adapter = adapterUrl
+        ? createHttpAdapter({
+            url: adapterUrl,
+            token: process.env.RV_HUB_ADAPTER_TOKEN || "",
+          })
+        : adapterModule
+          ? await loadAdapterFromModule(adapterModule, { baseDir: HERE })
+          : createDemoAdapter();
+    }
   } catch (error) {
     console.error(`rv-hub: ${error instanceof Error ? error.message : String(error)}`);
     process.exitCode = 2;
@@ -930,6 +1103,7 @@ async function main() {
       dataDir,
       adapter,
       adapterTimeoutMs,
+      demo: demoMode,
     });
   } catch (error) {
     console.error(`rv-hub: ${error instanceof Error ? error.message : String(error)}`);
@@ -937,6 +1111,9 @@ async function main() {
     return;
   }
   hub.server.listen(port, host, () => {
+    if (demoMode) {
+      console.log("DEMO MODE: fake RV and fake sensors. Every value is SIMULATED and the data folder is isolated.");
+    }
     console.log(`RV Hub listening at http://${host}:${port}`);
     console.log(
       hub.authRequired

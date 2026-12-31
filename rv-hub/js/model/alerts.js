@@ -172,6 +172,236 @@ const SAFETY_ALARMS = [
   ],
 ];
 
+const EXPLANATIONS = {
+  "battery-critical": {
+    trigger: "Battery percentage is 10% or less.",
+    data: "Battery state of charge after efficiency and load shedding.",
+    rule: "Critical at 10% or less; warning at 20% or less.",
+    change: "Change the 10/20% thresholds in rv-hub/js/model/alerts.js, or reduce loads and charge the battery.",
+  },
+  "battery-low": {
+    trigger: "Battery percentage is above 10% and at or below 20%.",
+    data: "Battery state of charge percentage.",
+    rule: "Warning at 20% or less.",
+    change: "Change the 20% threshold in alerts.js, or reduce loads and charge the battery.",
+  },
+  "fuel-low": {
+    trigger: "Generator fuel is 10% or less.",
+    data: "Generator fuel percentage.",
+    rule: "Warning at 10% fuel or less.",
+    change: "Change the 10% threshold in alerts.js or refuel the generator.",
+  },
+  "propane-low": {
+    trigger: "Propane is 15% or less.",
+    data: "Propane percentage.",
+    rule: "Warning at 15% or less.",
+    change: "Change the 15% threshold in alerts.js or refill propane.",
+  },
+  "heat-no-propane": {
+    trigger: "A zone called for heat while propane is 5% or less.",
+    data: "Climate mode, inside and target temperature, and propane percentage.",
+    rule: "Warn when heat is requested and propane is 5% or less.",
+    change: "Change the 5% threshold in alerts.js, refill propane, or switch the zone off.",
+  },
+  "fresh-low": {
+    trigger: "Fresh water is 15% or less.",
+    data: "Fresh tank percentage.",
+    rule: "Warning at 15% or less.",
+    change: "Change the 15% threshold in alerts.js or refill the fresh tank.",
+  },
+  "grey-full": {
+    trigger: "Grey tank is 85% or more.",
+    data: "Grey tank percentage.",
+    rule: "Warning at 85% or more.",
+    change: "Change the 85% threshold in alerts.js or dump the grey tank safely.",
+  },
+  "black-full": {
+    trigger: "Black tank is 85% or more.",
+    data: "Black tank percentage.",
+    rule: "Critical at 85% or more.",
+    change: "Change the 85% threshold in alerts.js or dump the black tank safely.",
+  },
+  "shore-lost": {
+    trigger: "Hub is in shore mode with no shore feed.",
+    data: "Power mode and shore connection state.",
+    rule: "Critical when mode is shore and shore power is not active.",
+    change: "Reconnect shore power or choose another mode on purpose.",
+  },
+  "generator-inhibited": {
+    trigger: "Generator is on while shore power is connected.",
+    data: "Generator state and shore connection state.",
+    rule: "Warning when the generator is requested on shore power.",
+    change: "Disconnect shore power before starting the generator.",
+  },
+  "security-alarm": {
+    trigger: "Hub alarm is on or a monitored security zone is active.",
+    data: "Alarm flag and entry, interior, and storage zone state.",
+    rule: "Critical whenever the alarm or an intrusion flag is active.",
+    change: "Check the rig, disarm on purpose, or change the arm mode.",
+  },
+  "door-open-armed": {
+    trigger: "Entry door is open while security is armed.",
+    data: "Arm mode and entry door state.",
+    rule: "Critical when armed and the door is open.",
+    change: "Close the door or disarm. Edit the rule in alerts.js if needed.",
+  },
+  "primary-link-offline": {
+    trigger: "The selected primary link reports offline.",
+    data: "Primary link choice and link online states.",
+    rule: "Warning when the primary link is offline.",
+    change: "Choose a backup link or restore the primary link.",
+  },
+  "comms-offline": {
+    trigger: "No communication link reports online.",
+    data: "Online state of all configured links.",
+    rule: "Critical when every link is offline.",
+    change: "Restore any link. Radio may still work; check Meshtastic separately.",
+  },
+  "no-ac-power": {
+    trigger: "Inverter is off and no shore or generator feed is active.",
+    data: "Inverter, shore, generator, and battery state.",
+    rule: "Warning when AC is unavailable while the battery has charge.",
+    change: "Turn the inverter on, connect shore power, or change the rule in alerts.js.",
+  },
+  "heater-dry": {
+    trigger: "Water heater is on with no open fresh or city water supply.",
+    data: "Water heater state and fresh/city valve state.",
+    rule: "Critical when the heater is on without supply.",
+    change: "Turn the heater off and restore a safe water supply first.",
+  },
+  "water-shutoff": {
+    trigger: "Emergency water shutoff is active.",
+    data: "Water shutoff state.",
+    rule: "Warning while the shutoff is active.",
+    change: "Check for leaks, then restore the pump and valves on purpose.",
+  },
+  "water-leak-pump": {
+    trigger: "Water leak is active while the pump is running.",
+    data: "Leak sensor state and pump state.",
+    rule: "Critical when a leak is active and the pump is on.",
+    change: "Use the emergency water shutoff and find the leak.",
+  },
+  "generator-dry": {
+    trigger: "Generator is on with 0% fuel.",
+    data: "Generator fuel percentage and on/off state.",
+    rule: "Critical when fuel is empty and the generator is on.",
+    change: "Turn the generator off and refuel.",
+  },
+  "safety-offline": {
+    trigger: "No smoke, CO, propane, or water-leak sensor is reporting.",
+    data: "Connected state of the four safety sensors.",
+    rule: "Warning when zero safety sensors are connected.",
+    change: "Connect the sensors or adapter. Keep working smoke and CO alarms in the RV.",
+  },
+  "safety-partial": {
+    trigger: "Some safety sensors are not reporting.",
+    data: "Connected state of the four safety sensors.",
+    rule: "Warning when fewer than all four are connected.",
+    change: "Connect the missing sensors, or edit the rule in alerts.js if your setup has fewer.",
+  },
+  "smoke-alarm": {
+    trigger: "Smoke sensor reported an alarm.",
+    data: "Smoke sensor alarm state.",
+    rule: "Critical immediately on a smoke alarm.",
+    change: "Evacuate and call emergency services. Do not disable this rule.",
+  },
+  "co-alarm": {
+    trigger: "Carbon monoxide sensor reported an alarm.",
+    data: "CO sensor alarm state.",
+    rule: "Critical immediately on a CO alarm.",
+    change: "Move to fresh air and call emergency services. Do not disable this rule.",
+  },
+  "propane-alarm": {
+    trigger: "Propane leak sensor reported a leak.",
+    data: "Propane leak sensor state.",
+    rule: "Critical immediately on a propane leak.",
+    change: "Shut off propane, ventilate, and keep ignition sources away. Do not disable this rule.",
+  },
+  "water-leak": {
+    trigger: "Water leak sensor reported a leak.",
+    data: "Water leak sensor state.",
+    rule: "Critical immediately on a water leak.",
+    change: "Turn off the pump and find the leak.",
+  },
+  "battery-hot": {
+    trigger: "Battery temperature reached 120 F or more.",
+    data: "Battery temperature in Fahrenheit.",
+    rule: "Critical at 120 F or more; warning at 110 F or more.",
+    change: "Stop charging and inspect the battery bank with a qualified person.",
+  },
+  "battery-warm": {
+    trigger: "Battery temperature is 110 F to below 120 F.",
+    data: "Battery temperature in Fahrenheit.",
+    rule: "Warning at 110 F or more.",
+    change: "Reduce charging or improve ventilation. Follow the battery maker's limits.",
+  },
+  "tire-critical": {
+    trigger: "Lowest tire pressure is below 40 PSI.",
+    data: "All tire pressure readings.",
+    rule: "Critical below 40 PSI; warning below 55 PSI.",
+    change: "Stop and inspect before travel. Follow the tire maker's rating.",
+  },
+  "tire-low": {
+    trigger: "Lowest tire pressure is 40 to below 55 PSI.",
+    data: "All tire pressure readings.",
+    rule: "Warning below 55 PSI.",
+    change: "Check and inflate tires. Follow the tire maker's rating.",
+  },
+  "jacks-brake": {
+    trigger: "Leveling jacks are extended with the parking brake off.",
+    data: "Jack position and parking brake state.",
+    rule: "Critical when jacks are extended without the parking brake.",
+    change: "Set the parking brake or retract the jacks. Do not soften this interlock.",
+  },
+  "slide-brake": {
+    trigger: "Slide-out is extended with the parking brake off.",
+    data: "Slide-out position and parking brake state.",
+    rule: "Critical when the slide-out is extended without the parking brake.",
+    change: "Set the parking brake or retract the slide-out. Do not soften this interlock.",
+  },
+  "chassis-fuel-low": {
+    trigger: "Chassis fuel is 10% or less.",
+    data: "Chassis fuel percentage.",
+    rule: "Warning at 10% or less.",
+    change: "Refuel before travel or change the 10% threshold in alerts.js.",
+  },
+  "engine-hot": {
+    trigger: "Engine temperature reached 230 F or more.",
+    data: "Engine temperature in Fahrenheit.",
+    rule: "Critical at 230 F or more.",
+    change: "Stop safely and inspect cooling. Follow the vehicle maker's limits.",
+  },
+  "load-shed": {
+    trigger: "Battery is at 20% or less with load shedding on, or load is above available supply.",
+    data: "Battery percentage, load shedding setting, climate and outlet load, and supply limit.",
+    rule: "Shed lower-priority climate zones and AC outlets; keep life-safety loads on their own supply.",
+    change: "Turn off load shedding, reduce loads, add power, or edit shedForCapacity in rv-hub/js/model/alerts.js.",
+  },
+};
+
+function explainAlert(key, severity, detail) {
+  const base = EXPLANATIONS[key];
+  const safety = severity === "critical"
+    ? " Call local emergency services if anyone is in danger. The hub is not a substitute for working safety alarms."
+    : "";
+  if (!base) {
+    return {
+      trigger: detail || "The hub reported this condition.",
+      data: "The fields reported with this alert. No extra data is claimed for this key.",
+      rule: "No specific rule is documented for this alert key.",
+      change: "Edit the rule in rv-hub/js/model/alerts.js, or change the hub setting that feeds it.",
+      safety,
+    };
+  }
+  return {
+    trigger: detail ? `${base.trigger} Hub reading: ${detail}` : base.trigger,
+    data: base.data,
+    rule: base.rule,
+    change: base.change,
+    safety,
+  };
+}
+
 function sourceFor(derived) {
   if (derived.shoreActive) return "Shore";
   if (derived.generatorActive) return "Generator";
@@ -183,7 +413,13 @@ function sourceFor(derived) {
 function derivedAlerts(state, derived) {
   const alerts = [];
   const add = (key, severity, title, detail) =>
-    alerts.push({ key, severity, title, detail });
+    alerts.push({
+      key,
+      severity,
+      title,
+      detail,
+      explanation: explainAlert(key, severity, detail),
+    });
 
   if (derived.batteryPct <= 10) {
     add(

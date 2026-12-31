@@ -12,11 +12,12 @@ import subprocess
 import tempfile
 import threading
 import unittest
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http.server import SimpleHTTPRequestHandler
 from pathlib import Path
 from unittest import mock
 
 from offgrid import studio_tls
+from offgrid.http_servers import OffGridHTTPServer
 from offgrid.studio_tls import (
     CERTIFICATE_WARNING_GUIDANCE,
     HTTPS_GUIDANCE,
@@ -228,7 +229,7 @@ class StudioTlsTests(unittest.TestCase):
 
     def test_wrap_socket_marks_server_https(self) -> None:
         cert = ensure_studio_certificate(self.root, "127.0.0.1")
-        httpd = ThreadingHTTPServer(("127.0.0.1", 0), SimpleHTTPRequestHandler)
+        httpd = OffGridHTTPServer(("127.0.0.1", 0), SimpleHTTPRequestHandler)
         try:
             wrapped = wrap_socket(httpd, cert)
             self.assertIs(wrapped, httpd)

@@ -4,6 +4,7 @@
   const statusDot = document.getElementById("status-dot");
   const statusTitle = document.getElementById("status-title");
   const statusText = document.getElementById("status-text");
+  const protectionStatus = document.getElementById("protection-status");
   const progressWrap = document.getElementById("progress-wrap");
   const progressTrack = document.getElementById("progress-track");
   const progressBar = document.getElementById("progress-bar");
@@ -93,10 +94,10 @@
       return;
     }
     diagnostics.hidden = false;
-    diagnosticsSummary.textContent = preflight.summary || "";
     const fingerprint = JSON.stringify(preflight);
     if (fingerprint === lastPreflight) return;
     lastPreflight = fingerprint;
+    diagnosticsSummary.textContent = preflight.summary || "";
     diagnosticsReport.textContent = preflight.report || "";
     diagnosticsChecks.textContent = "";
 
@@ -133,9 +134,12 @@
 
   function updateInstallLabel() {
     const choice = modelChoices.find((item) => item.key === selectedModel) || modelChoices[0];
-    install.textContent = choice
-      ? "Download " + choice.label + " · " + choice.size
-      : "Download starter model";
+    setTextIfChanged(
+      install,
+      choice
+        ? "Download " + choice.label + " · " + choice.size
+        : "Download starter model",
+    );
   }
 
   function renderModelChoices(status) {
@@ -192,18 +196,30 @@
 
   function showError(error) {
     errorBox.hidden = false;
-    errorBox.textContent = String(error.message || error);
+    setTextIfChanged(errorBox, String(error.message || error));
+  }
+
+  function setTextIfChanged(node, text) {
+    if (node.textContent !== text) node.textContent = text;
   }
 
   function render(status) {
-    statusTitle.textContent = titleFor(status);
-    statusText.textContent = status.message || "";
+    setTextIfChanged(statusTitle, titleFor(status));
+    setTextIfChanged(statusText, status.message || "");
+    if (protectionStatus) {
+      const protection = status.protection;
+      setTextIfChanged(
+        protectionStatus,
+        protection ? `${protection.headline} ${protection.detail}` : "",
+      );
+      protectionStatus.classList.toggle("is-protected", Boolean(status.protected));
+    }
     statusDot.className = "status-dot";
     if (status.stage === "ready") statusDot.classList.add("ready");
     if (status.stage === "error" || status.stage === "preflight") {
       statusDot.classList.add("error");
     }
-    if (status.workspace) workspace.textContent = status.workspace;
+    if (status.workspace) setTextIfChanged(workspace, status.workspace);
     renderModelChoices(status);
     renderDiagnostics(status.preflight);
     if (status.stage === "preflight" && lastStage !== "preflight") {
@@ -220,14 +236,18 @@
       if (total > 0) {
         const percent = Math.max(0, Math.min(100, Number(progress.percent) || Math.floor((done / total) * 100)));
         progressTrack.classList.remove("indeterminate");
-        progressTrack.setAttribute("aria-valuenow", String(percent));
-        progressBar.style.width = percent + "%";
-        progressLabel.textContent = percent + "%" + (progress.label ? " · " + progress.label : "");
+        const percentText = String(percent);
+        if (progressTrack.getAttribute("aria-valuenow") !== percentText) {
+          progressTrack.setAttribute("aria-valuenow", percentText);
+        }
+        const width = percent + "%";
+        if (progressBar.style.width !== width) progressBar.style.width = width;
+        setTextIfChanged(progressLabel, percent + "%" + (progress.label ? " · " + progress.label : ""));
       } else {
         progressTrack.classList.add("indeterminate");
-        progressTrack.removeAttribute("aria-valuenow");
-        progressBar.style.width = "35%";
-        progressLabel.textContent = "This can take a minute.";
+        if (progressTrack.hasAttribute("aria-valuenow")) progressTrack.removeAttribute("aria-valuenow");
+        if (progressBar.style.width !== "35%") progressBar.style.width = "35%";
+        setTextIfChanged(progressLabel, "This can take a minute.");
       }
     }
 
@@ -236,7 +256,7 @@
     const isBlocked = status.stage === "preflight";
     const working = ["preparing", "engine", "downloading", "loading"].includes(status.stage);
     errorBox.hidden = !isError;
-    errorBox.textContent = isError ? (status.error || status.message || "Please try again.") : "";
+    setTextIfChanged(errorBox, isError ? (status.error || status.message || "Please try again.") : "");
     install.hidden = isReady || isError || isBlocked || busy || working;
     modelOptions.hidden = isReady || working;
     open.hidden = !isReady && !status.studio_url;
@@ -249,7 +269,7 @@
 
     if (isReady && !redirecting) {
       redirecting = true;
-      statusText.textContent = "Opening OffGrid…";
+      setTextIfChanged(statusText, "Opening OffGrid…");
       window.setTimeout(() => {
         window.location.href = status.studio_url;
       }, 700);
@@ -263,10 +283,13 @@
       return status;
     } catch (error) {
       statusDot.className = "status-dot error";
-      statusTitle.textContent = "Setup is not responding";
-      statusText.textContent = String(error.message || error);
+      setTextIfChanged(statusTitle, "Setup is not responding");
+      setTextIfChanged(statusText, String(error.message || error));
       errorBox.hidden = false;
-      errorBox.textContent = "Close this page and run OffGrid again. The local setup service may have stopped.";
+      setTextIfChanged(
+        errorBox,
+        "Close this page and run OffGrid again. The local setup service may have stopped.",
+      );
       install.hidden = true;
       modelOptions.hidden = true;
       defer.hidden = true;
@@ -279,7 +302,7 @@
     if (busy) return;
     busy = true;
     install.disabled = true;
-    install.textContent = "Starting setup…";
+    setTextIfChanged(install, "Starting setup…");
     try {
       render(await api("/api/install", "POST", selectedModel ? { model: selectedModel } : {}));
     } catch (error) {
@@ -355,7 +378,7 @@
       }
     } catch (error) {
       errorBox.hidden = false;
-      errorBox.textContent = String(error.message || error);
+      setTextIfChanged(errorBox, String(error.message || error));
     }
   }
 

@@ -52,7 +52,10 @@ function normalisePoint(value) {
   if (!isObject(value) || typeof value.at !== "string") return null;
   const at = Date.parse(value.at);
   if (!Number.isFinite(at)) return null;
-  const point = { at: new Date(at).toISOString() };
+  const point = {
+    at: new Date(at).toISOString(),
+    simulated: value.simulated === true,
+  };
   for (const key of HISTORY_FIELDS) {
     if (typeof value[key] !== "number" || !Number.isFinite(value[key])) {
       return null;
@@ -67,6 +70,7 @@ export function createHistoryPoint(state, derived, now = Date.now()) {
   const zones = state.climate.zones;
   return normalisePoint({
     at: new Date(now).toISOString(),
+    simulated: state.simulated === true,
     batteryPct: state.power.batteryPct,
     solarW: Number.isFinite(derived?.solarW)
       ? derived.solarW
@@ -150,7 +154,7 @@ export function historyResponse(
   samples,
   rangeKey,
   now = Date.now(),
-  { sampleMs = HISTORY_SAMPLE_MS } = {},
+  { sampleMs = HISTORY_SAMPLE_MS, simulated = false } = {},
 ) {
   const range = HISTORY_RANGES[rangeKey];
   if (!range) return null;
@@ -173,6 +177,7 @@ export function historyResponse(
     .map(([, bucket]) => averageBucket(bucket, HISTORY_FIELDS, from, to));
   return {
     range: rangeKey,
+    simulated: Boolean(simulated),
     from: new Date(from).toISOString(),
     to: new Date(to).toISOString(),
     sampleMs:

@@ -4,9 +4,10 @@ import json
 import threading
 import time
 import unittest
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 
 from offgrid.config import CANDIDATE_ENDPOINTS, Config
+from offgrid.http_servers import OffGridHTTPServer
 from offgrid.models import Message
 from offgrid.providers import LocalProvider, ProviderError, is_loopback
 from tests.fake_llm import serve, text, tool
@@ -136,7 +137,7 @@ class ServerTests(unittest.TestCase):
                 except OSError:
                     pass
 
-        server = ThreadingHTTPServer(("127.0.0.1", 0), SlowHandler)
+        server = OffGridHTTPServer(("127.0.0.1", 0), SlowHandler)
         thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
         thread.start()
         self.addCleanup(server.server_close)

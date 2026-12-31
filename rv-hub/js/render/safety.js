@@ -58,8 +58,14 @@ export function renderDevices(state) {
 
 export function renderEvents(state) {
   const list = $("event-list");
-  list.replaceChildren();
   const events = state.events.slice(0, 30);
+  const signature = JSON.stringify(
+    events.map((event) => [event.id, event.severity, event.message, event.at]),
+  );
+  const hasChildren = (list.childNodes?.length ?? list.children?.length ?? 0) > 0;
+  if (hasChildren && list.dataset?.eventSignature === signature) return;
+  list.replaceChildren();
+  if (list.dataset) list.dataset.eventSignature = signature;
   if (!events.length) {
     list.append(makeElement("li", "empty-state", "No events recorded."));
     return;

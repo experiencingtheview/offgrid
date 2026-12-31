@@ -50,8 +50,12 @@ class HealthTests(unittest.TestCase):
         self.assertTrue(report["provisional"])
         self.assertEqual(report["unknown_count"], 4)
         self.assertLess(report["score"], 100)
-        # Unknown inputs earn no points.
-        self.assertEqual(report["score"], checks["disk"]["weight"] if checks["disk"]["status"] == "ok" else 0)
+        # Unknown inputs earn no points; the disk check earns its full or
+        # partial points based on the machine's free space.
+        self.assertEqual(
+            report["score"],
+            int(round(checks["disk"]["weight"] * checks["disk"]["points"])),
+        )
         self.assertLessEqual(len(report["top_fixes"]), 3)
         self.assertIn("provisional", report["summary"])
         self.assertIn("Unknown never counts as a pass", field_health.format_health(report))

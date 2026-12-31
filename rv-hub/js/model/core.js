@@ -274,6 +274,7 @@ export function defaultState(now = Date.now()) {
   const at = iso(now);
   return {
     version: STATE_VERSION,
+    simulated: true,
     updatedAt: at,
     mode: "auto",
     power: {

@@ -22,19 +22,54 @@ const MODE_NOTES = {
   generator: "Generator mode runs the generator manually while fuel is available.",
 };
 
-function renderAlerts(derived) {
+function renderAlerts(derived, simulated = false) {
   const panel = $("alert-panel");
   const list = $("alert-list");
   const count = $("alert-count");
   const alerts = derived.alerts;
+  const signature = JSON.stringify([
+    simulated,
+    alerts.map((alert) => [
+      alert.key || "",
+      alert.severity || "",
+      alert.title || "",
+      alert.detail || "",
+      alert.explanation || null,
+    ]),
+  ]);
+  const hasChildren = (list.childNodes?.length ?? list.children?.length ?? 0) > 0;
+  if (hasChildren && list.dataset?.renderSignature === signature) {
+    return;
+  }
   count.textContent = String(alerts.length);
   panel.classList.toggle(
     "has-critical",
     alerts.some((alert) => alert.severity === "critical"),
   );
+  const openWhy = new Set(
+    typeof list.querySelectorAll === "function"
+      ? [...list.querySelectorAll("details.alert-why[open]")].map((item) => item.dataset.alertKey || "")
+      : [],
+  );
   list.replaceChildren();
+  if (list.dataset) list.dataset.renderSignature = signature;
+  if (simulated) {
+    list.append(
+      makeElement(
+        "p",
+        "simulated-note",
+        "SIMULATED data: these alerts come from the built-in sensor simulator, not real sensors. They are not real safety alerts.",
+      ),
+    );
+  }
   if (!alerts.length) {
-    list.append(makeElement("p", "empty-state", "All monitored systems nominal."));
+    list.append(
+      makeElement(
+        "p",
+        "empty-state",
+        simulated ? "All simulated systems nominal." : "All monitored systems nominal.",
+      ),
+    );
     return;
   }
   for (const alert of alerts) {
@@ -42,9 +77,40 @@ function renderAlerts(derived) {
     const copy = document.createElement("div");
     copy.append(makeElement("strong", "", alert.title));
     copy.append(makeElement("p", "", alert.detail));
+    const why = alert.explanation;
+    if (why) {
+      const details = document.createElement("details");
+      details.className = "alert-why";
+      const alertKey = String(alert.key || alert.title || "");
+      details.dataset.alertKey = alertKey;
+      if (openWhy.has(alertKey)) details.open = true;
+      details.append(makeElement("summary", "", "Why did it do that?"));
+      details.append(
+        makeElement(
+          "p",
+          "",
+          `Trigger: ${why.trigger} Data used: ${why.data} Rule: ${why.rule} How to change: ${why.change}${why.safety || ""}`,
+        ),
+      );
+      copy.append(details);
+    }
     row.append(copy);
     list.append(row);
   }
+}
+
+function renderPlainSummary(state, derived, telemetry = {}) {
+  const summary = document.getElementById("plain-summary");
+  if (!summary) return;
+  const mode = telemetry.simulated ? " SIMULATED data (fake demo, not real sensors)." : "";
+  const alerts = derived.alerts.length;
+  const critical = derived.alerts.filter((alert) => alert.severity === "critical").length;
+  const nextText =
+    `Plain status: battery ${Math.round(derived.batteryPct)}%, fresh water ${Math.round(state.water.freshPct)}%, ` +
+    `${alerts} alert${alerts === 1 ? "" : "s"}` +
+    (critical ? ` (${critical} critical)` : "") +
+    `.${mode}`;
+  if (summary.textContent !== nextText) summary.textContent = nextText;
 }
 
 function renderMode(state) {
@@ -99,7 +165,7 @@ function renderTransport({ transport, connectionNote, telemetry }) {
   } else if (partial) {
     statusText = `Adapter · ${liveGroups.length}/${TELEMETRY_GROUP_KEYS.length} telemetry groups live · commands locked`;
   }
-  status.textContent = statusText;
+  if (status.textContent !== statusText) status.textContent = statusText;
   status.classList.toggle(
     "is-offline",
     transport === "local" ||
@@ -167,7 +233,8 @@ export function renderView({ state, transport, connectionNote, telemetry, histor
     "is-adapter-partial",
     !telemetry.simulated && !telemetry.complete,
   );
-  renderAlerts(derived);
+  renderAlerts(derived, Boolean(telemetry?.simulated));
+  renderPlainSummary(state, derived, telemetry);
   renderMode(state);
   renderPower(state, derived);
   renderWater(state);

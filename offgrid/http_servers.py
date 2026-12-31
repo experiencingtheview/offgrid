@@ -5,6 +5,10 @@ name of the bound address by calling ``socket.getfqdn``. On macOS 15 and newer
 that reverse lookup can stall for about 35 seconds before the server starts
 listening. OffGrid's servers report the numeric bind address and never use the
 looked-up name, so they skip that lookup.
+
+Every local HTTP server written in Python (app, scripts and tests) must use
+``OffGridHTTPServer``, never the raw ``http.server`` server classes or
+``wsgiref.simple_server.WSGIServer`` (which inherits the same ``server_bind``).
 """
 
 from __future__ import annotations

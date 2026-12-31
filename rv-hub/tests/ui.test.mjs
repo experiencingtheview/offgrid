@@ -45,6 +45,18 @@ test("every literal DOM lookup has a matching id", async () => {
   }
 });
 
+test("alerts keep open explainer rows and unchanged polls do not rebuild them", async () => {
+  const html = await readFile(join(root, "index.html"), "utf8");
+  const shell = await readFile(join(root, "js", "render", "shell.js"), "utf8");
+  const plain = html.match(/<p id="plain-summary"[^>]*>/);
+  assert.ok(plain, "plain summary is missing");
+  assert.doesNotMatch(plain[0], /aria-live/);
+  assert.match(shell, /openWhy/);
+  assert.match(shell, /dataset\.alertKey/);
+  assert.match(shell, /dataset\.renderSignature/);
+  assert.match(shell, /summary\.textContent !==/);
+});
+
 test("the security panel is a real styled panel and controls have state labels", async () => {
   const html = await readFile(join(root, "index.html"), "utf8");
   assert.match(html, /id="security-panel"/);

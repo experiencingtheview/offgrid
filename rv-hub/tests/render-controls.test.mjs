@@ -62,6 +62,17 @@ class Element {
   querySelector() {
     return null;
   }
+
+  querySelectorAll(selector) {
+    if (selector !== "details.alert-why[open]") return [];
+    const found = [];
+    const visit = (node) => {
+      if (node.className === "alert-why" && node.open) found.push(node);
+      for (const child of node.children || []) visit(child);
+    };
+    for (const child of this.children) visit(child);
+    return found;
+  }
 }
 
 class Document {
@@ -132,6 +143,52 @@ function valveButtons(document) {
     .getElementById("water-valves")
     .children.filter((button) => button.dataset.action === "set-water-valve");
 }
+
+test("alerts keep an open explainer and unchanged lists are not rebuilt", () => {
+  const state = createInitialState(AT);
+  state.water.freshPct = 5;
+  state.events = [
+    { id: 1, at: new Date(AT).toISOString(), severity: "info", message: "First event" },
+  ];
+  state.comms.outbox = [
+    { id: "msg-1", to: "Sam", channel: "sms", text: "First draft" },
+  ];
+  const document = render(state);
+  const alertList = document.getElementById("alert-list");
+  const eventList = document.getElementById("event-list");
+  const outbox = document.getElementById("outbox-list");
+  const findExplainer = (node, key) => {
+    if (node.className === "alert-why" && node.dataset.alertKey === key) return node;
+    for (const child of node.children || []) {
+      const hit = findExplainer(child, key);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  const firstExplainer = findExplainer(alertList, "fresh-low");
+  assert.ok(firstExplainer, "fresh water alert should include an explanation");
+  firstExplainer.open = true;
+  const firstEvent = eventList.children[0];
+  const firstDraft = outbox.children[0];
+  assert.ok(firstEvent);
+  assert.ok(firstDraft);
+
+  render(state, document);
+  assert.equal(eventList.children[0], firstEvent, "unchanged events must not be rebuilt");
+  assert.equal(outbox.children[0], firstDraft, "unchanged outbox must not be rebuilt");
+  assert.equal(findExplainer(alertList, "fresh-low"), firstExplainer, "unchanged alerts must not be rebuilt");
+
+  const changed = structuredClone(state);
+  changed.power.batteryPct = 5;
+  changed.events[0].message = "Changed event";
+  changed.comms.outbox[0].text = "Changed draft";
+  render(changed, document);
+  assert.notEqual(eventList.children[0], firstEvent);
+  assert.notEqual(outbox.children[0], firstDraft);
+  const secondExplainer = findExplainer(alertList, "fresh-low");
+  assert.notEqual(secondExplainer, firstExplainer, "changed alerts should rebuild the list");
+  assert.equal(secondExplainer.open, true, "open explainer rows stay open after a rebuild");
+});
 
 test("power load shows the base, climate and AC breakdown", () => {
   const document = render(createInitialState(AT));

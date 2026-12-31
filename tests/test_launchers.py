@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from offgrid import launch, runtime_identity
+from offgrid.http_servers import OffGridHTTPServer
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 POWERSHELL = shutil.which("pwsh") or shutil.which("powershell")
@@ -468,7 +469,7 @@ class ShellLauncherTests(unittest.TestCase):
                 def log_message(self, *args):
                     pass
 
-            dummy = http.server.HTTPServer(("127.0.0.1", 0), StudioProbe)
+            dummy = OffGridHTTPServer(("127.0.0.1", 0), StudioProbe)
             thread = threading.Thread(target=dummy.serve_forever, daemon=True)
             thread.start()
             try:
@@ -603,7 +604,9 @@ class ShellLauncherTests(unittest.TestCase):
             hub.chmod(0o755)
             (scripts / "health_server.py").write_text(
                 "import sys\n"
-                "from http.server import BaseHTTPRequestHandler, HTTPServer\n"
+                f"sys.path.insert(0, {str(REPO_ROOT)!r})\n"
+                "from http.server import BaseHTTPRequestHandler\n"
+                "from offgrid.http_servers import OffGridHTTPServer\n"
                 "\n"
                 "class Handler(BaseHTTPRequestHandler):\n"
                 "    def do_GET(self):\n"
@@ -614,7 +617,7 @@ class ShellLauncherTests(unittest.TestCase):
                 "    def log_message(self, *args):\n"
                 "        pass\n"
                 "\n"
-                "HTTPServer(('127.0.0.1', int(sys.argv[1])), Handler).serve_forever()\n",
+                "OffGridHTTPServer(('127.0.0.1', int(sys.argv[1])), Handler).serve_forever()\n",
                 encoding="utf-8",
             )
             home = root / "home"
@@ -2620,6 +2623,166 @@ printf '{"percentage": %s, "status": "DISCHARGING", "plugged": "UNPLUGGED", "tem
             script = (REPO_ROOT / "tests" / name).read_text(encoding="utf-8")
             self.assertIn('ROOT=$(cd "${1:-$HERE/..}" && pwd)', script)
 
+    def test_easy_smokes_bound_the_launcher_wait_and_clean_it_up(self):
+        workflow = (
+            REPO_ROOT / ".github" / "workflows" / "tests.yml"
+        ).read_text(encoding="utf-8")
+        start = workflow.index("portable_easy_bootstrap:")
+        end = workflow.index("\n  platform-smoke:", start)
+        job = workflow[start:end]
+        # The watchdog caps a macOS run at 20 minutes and a Linux run at 10,
+        # so both must fail with logs before the 30 minute job timeout.
+        self.assertIn("timeout-minutes: 30", job)
+
+        cases = (
+            ("macos_easy_smoke.sh", "macOS", "OffGrid.command", "900"),
+            ("linux_easy_smoke.sh", "Linux", "OffGrid.sh", "300"),
+        )
+        for name, label, launcher, timeout in cases:
+            script = (REPO_ROOT / "tests" / name).read_text(encoding="utf-8")
+            # The launcher must replace the background subshell so cleanup
+            # stops the setup server itself instead of leaving an orphan.
+            self.assertIn(f"exec ./{launcher}", script)
+            self.assertIn(f"SETUP_TIMEOUT={timeout}", script)
+            self.assertIn("HARD_TIMEOUT=$((SETUP_TIMEOUT + 300))", script)
+            self.assertIn("Still waiting for the setup page", script)
+            self.assertIn(f'echo "{label} one-click setup smoke test failed: still running', script)
+            self.assertIn('kill -TERM "$MAIN_PID"', script)
+            self.assertIn('kill -KILL "$MAIN_PID"', script)
+            self.assertIn('kill "$WATCHDOG_PID"', script)
+            # The watchdog sleeps must not inherit the step output pipes, or a
+            # leftover sleep keeps the CI step open after the script exits.
+            self.assertIn('sleep "$HARD_TIMEOUT" </dev/null >/dev/null 2>&1', script)
+            self.assertIn("sleep 15 </dev/null >/dev/null 2>&1", script)
+            # The watchdog must stop its own sleep child when cleanup sends TERM.
+            self.assertIn("SLEEP_PID=", script)
+            self.assertIn("SLEEP_PID=$!", script)
+            self.assertIn('kill "$SLEEP_PID"', script)
+            self.assertIn('wait "$SLEEP_PID" || exit 0', script)
+            self.assertIn("trap 'if [ -n \"${SLEEP_PID:-}\" ]", script)
+            # The wait loop measures real elapsed seconds, not loop attempts.
+            self.assertIn("START_TIME=$(date +%s)", script)
+            self.assertIn("now=$(date +%s)", script)
+            self.assertIn("attempt=$((now - START_TIME))", script)
+            self.assertIn("next_notice=$((attempt + 30))", script)
+            # Each heartbeat includes the current launcher stage when there is one.
+            self.assertIn("grep -E 'OffGrid|Python is ready'", script)
+            self.assertIn("Still waiting for the setup page (${attempt}s elapsed): $stage", script)
+
+    def test_macos_smoke_accepts_a_prepared_runtime_archive(self):
+        macos = (REPO_ROOT / "tests" / "macos_easy_smoke.sh").read_text(encoding="utf-8")
+        self.assertIn("OFFGRID_SMOKE_RUNTIME_ARCHIVE", macos)
+        self.assertIn('"$ROOT/.downloads/python-runtime.tar.gz"', macos)
+        self.assertIn("the prepared Python archive is missing or unreadable", macos)
+        self.assertIn('OFFGRID_RUNTIME_URL="http://127.0.0.1:1/', macos)
+        self.assertIn("export OFFGRID_RUNTIME_URL", macos)
+        self.assertLess(
+            macos.index("OFFGRID_SMOKE_RUNTIME_ARCHIVE"),
+            macos.index("exec ./OffGrid.command"),
+            "the prepared archive must be in place before the launcher starts",
+        )
+        linux = (REPO_ROOT / "tests" / "linux_easy_smoke.sh").read_text(encoding="utf-8")
+        self.assertNotIn(
+            "OFFGRID_SMOKE_RUNTIME_ARCHIVE",
+            linux,
+            "Linux CI must keep testing the real runtime download",
+        )
+
+    def test_shell_bootstrap_tree_digest_and_progress_stages(self):
+        shell = (REPO_ROOT / "launch" / "bootstrap.sh").read_text(encoding="utf-8")
+        # Read execute bits and byte size with one stat call per file and pick
+        # the SHA-256 tool once instead of probing the PATH for every file.
+        self.assertIn("stat -c '%a %s'", shell)
+        self.assertIn("stat -f '%Lp %z'", shell)
+        self.assertNotIn("wc -c", shell)
+        self.assertIn("SHA256_TOOL=sha256sum", shell)
+        self.assertIn("SHA256_TOOL=shasum", shell)
+        self.assertIn("SHA256_TOOL=/usr/bin/shasum", shell)
+        self.assertIn("SHA256_TOOL=openssl", shell)
+        self.assertIn("SHA256_TOOL=/usr/bin/openssl", shell)
+        self.assertIn("sha256_hash()", shell)
+        # Long first runs heartbeat the current stage from stdout.
+        downloaded = shell.index("OffGrid: verifying the downloaded Python runtime...")
+        self.assertLess(downloaded, shell.index('verify_tree "$STAGING"'))
+        installing = shell.index("OffGrid: installing the Python runtime...")
+        self.assertLess(downloaded, installing)
+        self.assertLess(installing, shell.index('mv "$STAGING" "$RUNTIME"'))
+        installed = shell.index("OffGrid: verifying the installed Python runtime...")
+        self.assertGreater(installed, installing)
+        self.assertLess(installed, shell.index('verify_tree "$RUNTIME"', installing))
+
+    def test_ci_jobs_reuse_the_verified_wheel_artifact(self):
+        from tests.test_ci_ruleset import _job_blocks
+
+        workflow = (REPO_ROOT / ".github" / "workflows" / "tests.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn("pip install --upgrade pip", workflow)
+        self.assertNotIn("python -m pip install .", workflow)
+        blocks = _job_blocks(workflow)
+        package = "\n".join(blocks["package"])
+        self.assertIn("name: offgrid-wheel", package)
+        self.assertIn("path: /tmp/offgrid-dist/offgrid-*.whl", package)
+        self.assertIn("timeout-minutes: 5", package)
+        for job_id in (
+            "platform-smoke",
+            "windows_desktop",
+            "macos_desktop",
+            "linux_desktop",
+        ):
+            job = "\n".join(blocks[job_id])
+            self.assertIn("needs: package", job, job_id)
+            self.assertIn("name: offgrid-wheel", job, job_id)
+            self.assertIn("--no-index --no-deps --find-links", job, job_id)
+            self.assertIn("timeout-minutes: 3", job, job_id)
+            self.assertIn("WHEEL_DIR: ${{ runner.temp }}/offgrid-wheel", job, job_id)
+
+    def test_ci_macos_smoke_reuses_the_verified_runtime_archive(self):
+        from tests.test_ci_ruleset import _job_blocks
+
+        workflow = (REPO_ROOT / ".github" / "workflows" / "tests.yml").read_text(
+            encoding="utf-8"
+        )
+        blocks = _job_blocks(workflow)
+        runtime_job = "\n".join(blocks["windows_runtime_archive"])
+        self.assertIn("scripts/reproducible_python_tree_digests.py", runtime_job)
+        self.assertIn('--archive-dir "$RUNNER_TEMP/runtime-archives"', runtime_job)
+        self.assertIn(
+            "sh launch/bootstrap.sh --verify-only", runtime_job
+        )
+        self.assertIn("for platform in darwin-arm64 darwin-x64 linux-arm64 linux-x64", runtime_job)
+        self.assertIn("name: macos-python-runtime", runtime_job)
+        self.assertIn("runtime-archives/darwin-x64.tar.gz", runtime_job)
+        self.assertIn("--connect-timeout 20 --max-time 600", runtime_job)
+        # The curl limit matches the download step, and the job fits both steps.
+        self.assertIn("timeout-minutes: 10", runtime_job)
+        self.assertIn("timeout-minutes: 15", runtime_job)
+        self.assertIn("timeout-minutes: 30", runtime_job)
+        smoke_job = "\n".join(blocks["portable_easy_bootstrap"])
+        self.assertIn("Download the verified macOS runtime archive", smoke_job)
+        self.assertIn("if: runner.os == 'macOS'", smoke_job)
+        self.assertIn("name: macos-python-runtime", smoke_job)
+        self.assertIn("OFFGRID_SMOKE_RUNTIME_ARCHIVE: \"${{ runner.os == 'macOS' &&", smoke_job)
+        self.assertIn(
+            "format('{0}/macos-python-runtime/darwin-x64.tar.gz', runner.temp) || ''",
+            smoke_job,
+        )
+        self.assertNotIn("OFFGRID_SMOKE_RUNTIME_ARCHIVE: ${{ runner.temp }}", smoke_job)
+        self.assertIn("if: failure() || cancelled()", smoke_job)
+
+    def test_weekly_macos_workflow_covers_arm64_and_full_suite(self):
+        deep = (REPO_ROOT / ".github" / "workflows" / "macos-deep.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("schedule:", deep)
+        self.assertIn("workflow_dispatch:", deep)
+        self.assertIn("runs-on: macos-latest", deep)
+        self.assertIn("./tests/macos_easy_smoke.sh", deep)
+        self.assertIn("scripts/run_tests_parallel.py --jobs 4", deep)
+        self.assertIn("runs-on: macos-26-intel", deep)
+        self.assertIn("timeout-minutes: 25", deep)
+        self.assertIn("timeout-minutes: 40", deep)
+
     @unittest.skipUnless(os.name == "posix", "shell launchers are POSIX-only")
     def test_smoke_scripts_parse_with_sh(self):
         for name in (
@@ -3038,10 +3201,10 @@ class TermuxHubFleetModelTests(unittest.TestCase):
                 def log_message(self, *args):
                     pass
 
-            peer = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Peer)
+            peer = OffGridHTTPServer(("127.0.0.1", 0), Peer)
             peer_thread = threading.Thread(target=peer.serve_forever, daemon=True)
             peer_thread.start()
-            studio = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Slots)
+            studio = OffGridHTTPServer(("127.0.0.1", 0), Slots)
             studio_thread = threading.Thread(target=studio.serve_forever, daemon=True)
             studio_thread.start()
             env["OFFGRID_HUB_PORT"] = str(studio.server_address[1])

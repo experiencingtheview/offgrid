@@ -8,11 +8,12 @@ import unittest
 import urllib.error
 import urllib.request
 from email.message import Message
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from unittest import mock
 
 from offgrid import immune
+from offgrid.http_servers import OffGridHTTPServer
 from offgrid.studio import StudioServer
 
 
@@ -234,7 +235,7 @@ class SentinelTests(unittest.TestCase):
                 return None
 
         immune.protect(Handler)
-        httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        httpd = OffGridHTTPServer(("127.0.0.1", 0), Handler)
         httpd.daemon_threads = True
         httpd.immune = self.sentinel
         httpd.immune_service = "test"
