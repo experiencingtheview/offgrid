@@ -17,8 +17,10 @@ The API reports these items in the `roadmap` list and marks each language
 ### Spanish language selector
 
 Studio (sign-in, loading, Translate and Voice panels), Phone Home, AR Field
-and Command Center have an **English / Español** selector. The choice is saved
-in the browser on that device. Each page also accepts `?lang=es` or
+and Command Center have an **English / Español** selector. Studio, Field and
+Phone pages save the choice in the browser on that device; Command Center
+keeps no browser storage and uses `?lang=es` or `?lang=en`, or the browser
+language when no choice is in the URL. Each page also accepts `?lang=es` or
 `?lang=en`. These pages use only local static text and no network request.
 See [Localization coverage and gaps](#localization-coverage-and-gaps) for the
 exact coverage and the English text that remains.

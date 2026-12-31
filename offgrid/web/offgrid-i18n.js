@@ -491,7 +491,7 @@
   };
 
   const boot = () => {
-    document.documentElement.lang = current === "es" ? "es" : "en";
+    if (document.documentElement) document.documentElement.lang = current === "es" ? "es" : "en";
     apply(document.body);
     injectPicker();
     const badge = document.getElementById("offgrid-badge");

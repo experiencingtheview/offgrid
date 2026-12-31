@@ -7,7 +7,8 @@
 (() => {
   "use strict";
 
-  const STORAGE_KEY = "offgrid-language";
+  // Command Center keeps no browser storage. Use ?lang=es or ?lang=en, or
+  // follow the browser language when no explicit choice is in the URL.
   const ES = {
     "Skip to main content": "Saltar al contenido principal",
     "Command Center navigation": "Navegación del Command Center",
@@ -526,16 +527,8 @@
     try {
       const params = new URLSearchParams(window.location.search || "");
       const fromUrl = params.get("lang");
-      if (fromUrl) {
-        const code = String(fromUrl).toLowerCase().startsWith("es") ? "es" : "en";
-        try { window.localStorage.setItem(STORAGE_KEY, code); } catch (error) { /* ignore */ }
-        return code;
-      }
+      if (fromUrl) return String(fromUrl).toLowerCase().startsWith("es") ? "es" : "en";
     } catch (error) { /* keep looking */ }
-    try {
-      const saved = window.localStorage.getItem(STORAGE_KEY);
-      if (saved) return String(saved).toLowerCase().startsWith("es") ? "es" : "en";
-    } catch (error) { /* storage may be blocked */ }
     try {
       return String(window.navigator.language || "").toLowerCase().startsWith("es") ? "es" : "en";
     } catch (error) {
@@ -678,19 +671,17 @@
 
   const setLang = (code) => {
     const next = String(code || "").toLowerCase().startsWith("es") ? "es" : "en";
-    try { window.localStorage.setItem(STORAGE_KEY, next); } catch (error) { /* ignore */ }
     try {
       const url = new URL(window.location.href);
-      if (url.searchParams.has("lang")) {
-        url.searchParams.delete("lang");
-        window.history.replaceState(null, "", url.pathname + url.search + url.hash);
-      }
-    } catch (error) { /* reload without cleanup */ }
-    window.location.reload();
+      url.searchParams.set("lang", next);
+      window.location.href = url.pathname + url.search + url.hash;
+    } catch (error) {
+      window.location.reload();
+    }
   };
 
   const boot = () => {
-    document.documentElement.lang = current === "es" ? "es" : "en";
+    if (document.documentElement) document.documentElement.lang = current === "es" ? "es" : "en";
     apply(document.body);
     injectPicker();
     // Only the shell is observed.  Main panels and logs can hold user text,

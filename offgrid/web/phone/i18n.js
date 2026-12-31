@@ -286,7 +286,7 @@
   };
 
   const boot = () => {
-    document.documentElement.lang = current === "es" ? "es" : "en";
+    if (document.documentElement) document.documentElement.lang = current === "es" ? "es" : "en";
     apply(document.body);
     injectPicker();
     // Watch only interface-only status areas.  Device, control and component
