@@ -1433,9 +1433,12 @@
     if (homeName && !homeName.value) homeName.value = defaults.name || "home";
   };
 
+  let homeLoadToken = 0;
+
   const loadHome = async () => {
     if (!homePanel) return;
-    await loadHomePacks();
+    const token = ++homeLoadToken;
+    const packsDone = loadHomePacks();
     try {
       const response = await fetch("/v1/offgrid/home", {
         headers: { Accept: "application/json" },
@@ -1446,12 +1449,17 @@
         return;
       }
       if (!response.ok) throw new Error("HTTP " + response.status);
-      renderHomeStatus(await response.json());
+      const data = await response.json();
+      if (token !== homeLoadToken) return;
+      renderHomeStatus(data);
       setHomeError("");
     } catch (error) {
+      if (token !== homeLoadToken) return;
       setText(homeStatus, "unavailable");
       setHomeError("Home setup is not available in this Studio.");
       renderHomeRecipes([]);
+    } finally {
+      await packsDone;
     }
   };
 
