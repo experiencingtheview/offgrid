@@ -84,6 +84,8 @@
     fitCard: null,
     fitCardFull: null,
     peers: null,
+    house: null,
+    houseBusy: false,
     fieldMode: null,
     fieldCardId: "",
     fieldChecklistId: "",
@@ -734,13 +736,17 @@
     const selected = view || state.activeView;
     try {
       if (selected === "home") await loadHome();
-      else if (selected === "control") await loadOverview();
+      else if (selected === "control") {
+        await loadOverview();
+        await loadHouseState();
+      }
       else if (selected === "learn") await loadLearning();
       else if (selected === "field") await loadFieldMode();
       else if (selected === "hub") await loadHub();
       else if (selected === "security") {
         await loadSecurity();
         await loadDrones();
+        await loadHouseState();
       } else if (selected === "library") await loadLibrary();
       else if (selected === "coding") await loadCoding();
       else if (selected === "system") await loadSystem();
@@ -785,6 +791,7 @@
       );
       populateOnboardingForm(state.onboarding);
       renderOverview(state.overview);
+      loadHouseState();
       updateChips(state.measured, state.overview.runtime || state.overview.model, state.profile);
       if (state.firstRun) {
         openOnboarding(false);
@@ -927,6 +934,81 @@
       renderMiniList("overview-activity", [], "No local activity yet.");
     }
     updateChips(measured, runtime, overview.profile);
+  };
+
+  const renderHouseState = (data) => {
+    if (data && typeof data === "object") state.house = data;
+    const armed = Boolean(state.house && state.house.armed);
+    const label = armed ? "Armed" : "Disarmed";
+    document.querySelectorAll("[data-armed-state]").forEach((node) => {
+      node.textContent = label;
+    });
+    const pill = byId("house-armed-pill");
+    if (pill) pill.textContent = "House: " + label;
+    document.querySelectorAll("[data-house-armed]").forEach((button) => {
+      const target = button.dataset.houseArmed === "true";
+      const active = target === armed;
+      button.classList.toggle("primary", active);
+      button.classList.toggle("secondary", !active);
+      button.setAttribute("aria-pressed", active ? "true" : "false");
+      button.disabled = Boolean(state.houseBusy) || active;
+    });
+  };
+
+  const setHouseButtonsBusy = (busy) => {
+    state.houseBusy = Boolean(busy);
+    const armed = Boolean(state.house && state.house.armed);
+    document.querySelectorAll("[data-house-armed]").forEach((button) => {
+      const target = button.dataset.houseArmed === "true";
+      button.disabled = Boolean(state.houseBusy) || target === armed;
+    });
+  };
+
+  const loadHouseState = async () => {
+    try {
+      const data = await request("/api/house");
+      if (data && typeof data === "object") renderHouseState(data);
+      return data;
+    } catch (error) {
+      if (!state.house) {
+        document.querySelectorAll("[data-armed-state]").forEach((node) => {
+          node.textContent = "Unavailable";
+        });
+        const pill = byId("house-armed-pill");
+        if (pill) pill.textContent = "House: unavailable";
+      }
+      return null;
+    }
+  };
+
+  const setHouseArmed = async (armed) => {
+    if (state.houseBusy) return;
+    setHouseButtonsBusy(true);
+    try {
+      const data = await request("/api/house/armed", {
+        method: "POST",
+        body: { armed: Boolean(armed) }
+      });
+      state.houseBusy = false;
+      renderHouseState(data);
+      toast(
+        Boolean(data && data.armed)
+          ? "House armed. The phone dashboard follows this state."
+          : "House disarmed. The phone dashboard follows this state."
+      );
+    } catch (error) {
+      toast(friendlyApiError(error, "The armed state could not be changed."), true);
+      setHouseButtonsBusy(false);
+    }
+  };
+
+  const startHouseStatePolling = () => {
+    if (typeof window.setTimeout !== "function") return;
+    const tick = () => {
+      if (!document.hidden) loadHouseState();
+      window.setTimeout(tick, 15000);
+    };
+    window.setTimeout(tick, 15000);
   };
 
   const loadOverview = async () => {

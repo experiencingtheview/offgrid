@@ -3,11 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#101114">
-  <meta name="color-scheme" content="dark">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f6f3ec" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#101114" media="(prefers-color-scheme: dark)">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="OffGrid Home">
   <title>OffGrid Home</title>
   <link rel="manifest" href="./manifest.webmanifest">
@@ -25,38 +26,51 @@
       </div>
     </div>
     <div class="top-actions">
-      <a class="icon-button" href="./field/" aria-label="Open OffGrid Field cards and checklists">Field</a>
-      <a class="icon-button" href="./ar/" aria-label="Open the camera AR field view">AR field</a>
       <button id="refresh" class="icon-button" type="button" aria-label="Refresh home status">Refresh</button>
     </div>
   </header>
 
   <main class="page">
-    <section id="install-card" class="card install" hidden>
-      <div>
-        <strong>Keep this close</strong>
-        <p id="install-copy">Save OffGrid Home to your phone's Home Screen for one-tap access.</p>
+    <p id="error" class="error" role="alert" hidden></p>
+
+    <section id="scout-card" class="scout-card" aria-label="Scout companion" hidden>
+      <div id="scout-visual" class="scout-visual" hidden>
+        <img id="scout-image" class="scout-image" alt="" decoding="async">
       </div>
-      <button id="install-button" class="secondary" type="button">How to install</button>
+      <div class="scout-copy">
+        <p class="eyebrow">Scout</p>
+        <p id="scout-line" class="scout-line" role="status" aria-live="polite">Scout is checking on your home…</p>
+      </div>
     </section>
 
-    <p id="error" class="error" role="alert" hidden></p>
+    <section id="dashboard-section" class="dashboard-section" aria-labelledby="dashboard-title" hidden>
+      <div class="section-head">
+        <div>
+          <h1 id="dashboard-title">Your home</h1>
+          <p class="hint">Owner-arranged tiles in real units.</p>
+        </div>
+        <button id="customize-toggle" class="secondary customize-toggle" type="button" aria-pressed="false" aria-controls="widget-tray">Customize</button>
+      </div>
+      <div id="dashboard" class="tile-grid" aria-live="polite"></div>
+      <section id="widget-tray" class="tray card" aria-labelledby="tray-title" hidden>
+        <h2 id="tray-title">Add a widget</h2>
+        <p class="hint">Temperature and propane always stay separate, never a merged number.</p>
+        <div id="tray-list" class="tray-list"></div>
+      </section>
+    </section>
 
     <section class="card status-card" aria-labelledby="status-title">
       <div class="card-head">
-        <h1 id="status-title">Home</h1>
+        <h2 id="status-title">Home status</h2>
         <span id="policy" class="pill">Connecting</span>
       </div>
       <p id="status" class="status" role="status" aria-live="polite">Connecting to OffGrid Studio…</p>
       <p id="updated" class="hint"></p>
     </section>
 
-    <section id="remote-section" class="section" hidden>
-      <div class="section-head">
-        <h2>Remote access</h2>
-        <span id="remote-state" class="pill">Off</span>
-      </div>
-      <div class="card remote-card">
+    <details id="remote-section" class="section fold" hidden>
+      <summary>Remote access <span id="remote-state" class="pill">Off</span></summary>
+      <div class="remote-card">
         <p id="remote-summary" class="hint" role="status" aria-live="polite">Checking remote access…</p>
         <p id="remote-budget" class="hint"></p>
         <p id="remote-note" class="hint"></p>
@@ -73,28 +87,35 @@
           <p id="remote-alert-result" class="hint" role="status" aria-live="polite"></p>
         </form>
       </div>
-    </section>
+    </details>
 
-    <section id="controls-section" class="section" hidden>
-      <div class="section-head">
-        <h2>Controls</h2>
-        <span class="hint">lights, fans &amp; simple switches</span>
-      </div>
+    <details id="controls-section" class="section fold" hidden>
+      <summary>Controls <span class="hint">lights, fans &amp; simple switches</span></summary>
       <div id="controls" class="stack"></div>
-    </section>
+    </details>
 
-    <section id="devices-section" class="section" hidden>
-      <div class="section-head">
-        <h2>Home status</h2>
-        <span id="device-count" class="hint"></span>
-      </div>
+    <details id="devices-section" class="section fold" hidden>
+      <summary>All readings <span id="device-count" class="hint"></span></summary>
       <div id="devices" class="stack"></div>
-    </section>
+    </details>
 
     <section id="empty" class="card empty" hidden>
       <strong>No home connected yet</strong>
       <p>Open OffGrid Studio on your computer, choose Home, and connect Home Assistant. Then refresh this page.</p>
     </section>
+
+    <section id="install-card" class="card install" hidden>
+      <div>
+        <strong>Keep this close</strong>
+        <p id="install-copy">Save OffGrid Home to your phone's Home Screen for one-tap access.</p>
+      </div>
+      <button id="install-button" class="secondary" type="button">How to install</button>
+    </section>
+
+    <nav class="quick-links" aria-label="More phone tools">
+      <a class="quick-link" href="./field/">Field cards</a>
+      <a class="quick-link" href="./ar/">AR field</a>
+    </nav>
 
     <p class="privacy">Served by OffGrid Studio on your own network. No account, cloud service or telemetry.</p>
   </main>

@@ -3,7 +3,7 @@
   "use strict";
 
   const FIELD_URL = "/phone/api/field";
-  const FIELD_ASSET_VERSION = "2026-12-19.1";
+  const FIELD_ASSET_VERSION = "2027-01-01.1";
   const LARGE_TEXT_KEY = "offgrid-field-large-text";
   const list = document.getElementById("field-list");
   const detail = document.getElementById("field-detail");

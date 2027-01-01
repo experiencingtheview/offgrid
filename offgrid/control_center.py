@@ -24,6 +24,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from . import house_state
 from . import learning_content
 from .coding_workbench import CodingWorkbench, CodingWorkbenchError
 from .control_local_model import (
@@ -2329,6 +2330,8 @@ class ControlCenterApp:
                 }
             if route == "/api/overview":
                 return 200, self._overview()
+            if route == "/api/house":
+                return 200, {"ok": True, **house_state.read_state(self.root)}
             if route == "/api/onboarding":
                 return 200, self._onboarding_payload()
             if route == "/api/system":
@@ -2669,6 +2672,7 @@ class ControlCenterApp:
         return {
             "/api/onboarding": self._post_onboarding,
             "/api/system": self._post_system,
+            "/api/house/armed": self._post_house_armed,
             "/api/model/provision": self._post_model_provision,
             "/api/model/provision/start": self._post_model_provision_start,
             "/api/model/provision/cancel": self._post_model_provision_cancel,
@@ -2795,6 +2799,17 @@ class ControlCenterApp:
             return self._map_exception(exc)
 
     # -- onboarding/system ----------------------------------------------
+    def _post_house_armed(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        if set(body) != {"armed"}:
+            raise RequestError("send only the armed value")
+        try:
+            state = house_state.set_armed(
+                self.root, body.get("armed"), source="command_center"
+            )
+        except house_state.HouseStateError as exc:
+            raise RequestError(str(exc)) from None
+        return 200, {"ok": True, **state}
+
     def _post_onboarding(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
         if body.get("confirm") is not True:
             raise RequestError("confirm=true is required to finish first-run setup")

@@ -1,13 +1,13 @@
 {
   "name": "OffGrid Home",
   "short_name": "OffGrid",
-  "description": "Local read-only home status and safe controls from OffGrid Studio.",
+  "description": "Local home dashboard with owner-arranged tiles, safe controls and arm state from OffGrid Studio.",
   "id": "/phone/",
   "start_url": "/phone/",
   "scope": "/phone/",
   "display": "standalone",
-  "background_color": "#101114",
-  "theme_color": "#101114",
+  "background_color": "#f6f3ec",
+  "theme_color": "#f6f3ec",
   "orientation": "portrait-primary",
   "categories": ["utilities", "lifestyle"],
   "icons": [

@@ -792,6 +792,21 @@ tunnel state, the data budget and a tiny text alert form. To reach the Phone
 server through the tunnel, set `--local-base-url http://127.0.0.1:<phone
 port>`; the default allowlist includes `/phone/api/remote` for this.
 
+The Phone page (`/phone/`) uses a bright-first theme that follows the system
+light/dark setting. Its dashboard has owner-arranged tiles (defaults: battery
+%, water gallons, indoor temp, armed state), a **Customize** mode to move,
+remove and add widgets from the tray, and saves the order in the phone's
+`localStorage`. Readings show real units only; temperature and propane stay
+separate, and missing readings show `—`. Arm and disarm from the phone writes
+`.offgrid/house-state.json` through `POST /phone/api/armed`; Command Center
+uses the same file through `GET /api/house` and `POST /api/house/armed` and
+shows matching Arm/Disarm controls on the Control and Security views. Command
+Center rereads the shared state when you open those views, refresh, focus or
+return to the window, and every 15 seconds while the page is visible. Optional
+Scout companion images are read from `files/scout-assets/` (image files only)
+through `GET /phone/api/scout` and `GET /phone/scout/<name>`; when the folder is
+missing, the companion text still shows without an image.
+
 - **Outbound tunnel:** the hub dials out to a relay and long-polls it over
   HTTPS, waiting 20 seconds per poll by default. The relay forwards `GET` and
   `POST` requests to the private local hub address you set and returns the

@@ -28,6 +28,7 @@ import html
 import ipaddress
 import json
 import os
+import re
 import secrets
 import shutil
 import socket
@@ -43,6 +44,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from . import ar
+from . import house_state
 from . import private
 from ._qrcodegen import QrCode
 from .app_icons import app_icon_png as phone_icon_png
@@ -71,7 +73,7 @@ MAX_SESSIONS = 8
 MAX_BODY = 8192
 COOKIE_NAME = "offgrid_phone"
 SAFE_CONTROL_KINDS = ("light", "switch", "fan")
-FIELD_ASSET_VERSION = "2026-12-19.1"
+FIELD_ASSET_VERSION = "2027-01-01.1"
 FIELD_CACHE_NAME = "offgrid-phone-v2"
 FIELD_INSTALL_NOTE = (
     "Install needs HTTPS or localhost. On an open LAN HTTP link, "
@@ -90,12 +92,85 @@ DEFAULT_CSP = (
 
 CONTENT_TYPES = {
     ".css": "text/css; charset=utf-8",
+    ".gif": "image/gif",
     ".html": "text/html; charset=utf-8",
+    ".jpeg": "image/jpeg",
+    ".jpg": "image/jpeg",
     ".js": "text/javascript; charset=utf-8",
     ".json": "application/json; charset=utf-8",
+    ".png": "image/png",
     ".svg": "image/svg+xml",
     ".webmanifest": "application/manifest+json; charset=utf-8",
+    ".webp": "image/webp",
 }
+
+DEFAULT_DASHBOARD_WIDGETS = ("battery", "water", "indoor_temp", "armed")
+DASHBOARD_CATALOG = (
+    {
+        "id": "battery",
+        "label": "Battery",
+        "kind": "reading",
+        "description": "Battery charge in percent.",
+    },
+    {
+        "id": "water",
+        "label": "Water",
+        "kind": "reading",
+        "description": "Water tank volume in gallons.",
+    },
+    {
+        "id": "indoor_temp",
+        "label": "Indoor temp",
+        "kind": "reading",
+        "description": "Indoor temperature in °F or °C.",
+    },
+    {
+        "id": "armed",
+        "label": "Armed state",
+        "kind": "armed",
+        "description": "Arm or disarm the house.",
+    },
+    {
+        "id": "propane",
+        "label": "Propane",
+        "kind": "reading",
+        "description": "Propane level, always separate from temperature.",
+    },
+    {
+        "id": "humidity",
+        "label": "Indoor humidity",
+        "kind": "reading",
+        "description": "Indoor relative humidity in percent.",
+    },
+    {
+        "id": "outdoor_temp",
+        "label": "Outdoor temp",
+        "kind": "reading",
+        "description": "Outdoor temperature in °F or °C.",
+    },
+    {
+        "id": "solar",
+        "label": "Solar power",
+        "kind": "reading",
+        "description": "Solar input in watts or kilowatts.",
+    },
+    {
+        "id": "power",
+        "label": "House power",
+        "kind": "reading",
+        "description": "House load in watts or kilowatts.",
+    },
+    {
+        "id": "generator",
+        "label": "Generator",
+        "kind": "state",
+        "description": "Generator run state.",
+    },
+)
+SCOUT_ASSET_DIR = "files/scout-assets"
+SCOUT_EXTENSIONS = (".gif", ".jpeg", ".jpg", ".png", ".svg", ".webp")
+SCOUT_MAX_BYTES = 4 * 1024 * 1024
+SCOUT_MAX_ASSETS = 24
 
 
 class PhoneError(Exception):
@@ -980,6 +1055,7 @@ class PhoneGateway:
             manager = self._configured_manager()
         except Exception as exc:
             raise PhoneError(f"OffGrid could not read the home setup: {exc}", 500) from exc
+        house = house_state.read_state(self.root)
         if not manager.devices:
             return {
                 "app": "OffGrid Phone",
@@ -989,6 +1065,8 @@ class PhoneGateway:
                 "controls_enabled": False,
                 "devices": [],
                 "controls": [],
+                "house": house,
+                "dashboard": _build_dashboard([], house),
                 "warnings": [_safe_text(item) for item in manager.warnings[:24]],
                 "message": "Connect Home Assistant in Studio on your computer.",
                 "updated_at": int(time.time()),
@@ -1071,10 +1149,21 @@ class PhoneGateway:
             "controls_enabled": controls_enabled,
             "devices": devices,
             "controls": controls,
+            "house": house,
+            "dashboard": _build_dashboard(devices, house),
             "warnings": [_safe_text(item) for item in manager.warnings[:24]],
             "message": _safe_text(message, 300),
             "updated_at": int(time.time()),
         }
+
+    def set_armed(self, armed: Any) -> Dict[str, Any]:
+        """Save the shared armed state for the Command Center and phone."""
+
+        try:
+            state = house_state.set_armed(self.root, armed, source="phone")
+        except house_state.HouseStateError as exc:
+            raise PhoneError(str(exc), 400) from exc
+        return {"ok": True, **state}
 
     def ar_snapshot(self) -> Dict[str, Any]:
         """Return the read-only field inventory, with a short cache."""
@@ -1400,6 +1489,24 @@ class PhoneGateway:
         if path == "/phone/icon-512.png":
             self._send(handler, 200, "image/png", phone_icon_png(512), cache="public, max-age=86400")
             return
+        if path.startswith("/phone/scout/"):
+            name = path[len("/phone/scout/") :]
+            asset = _scout_asset_path(self.root, name)
+            if asset is None:
+                self._send_error(handler, 404, "not found")
+                return
+            try:
+                body = asset.read_bytes()
+            except OSError:
+                self._send_error(handler, 404, "not found")
+                return
+            content_type = CONTENT_TYPES.get(
+                asset.suffix.lower(), "application/octet-stream"
+            )
+            self._send(
+                handler, 200, content_type, body, cache="public, max-age=3600"
+            )
+            return
         if path.startswith("/phone/api/"):
             if path == "/phone/api/field-pair":
                 client = getattr(handler, "client_address", ("", 0))[0]
@@ -1433,6 +1540,18 @@ class PhoneGateway:
                     self._send_json(handler, 200, self.home_snapshot())
                 except PhoneError as exc:
                     self._send_error(handler, exc.status, str(exc))
+                return
+            if path == "/phone/api/scout":
+                assets = _scout_assets(self.root)
+                self._send_json(
+                    handler,
+                    200,
+                    {
+                        "ok": True,
+                        "available": bool(assets),
+                        "assets": assets,
+                    },
+                )
                 return
             if path == "/phone/api/ar":
                 try:
@@ -1477,6 +1596,7 @@ class PhoneGateway:
             self._send_error(handler, 400, "invalid request path")
             return
         if path not in (
+            "/phone/api/armed",
             "/phone/api/control",
             "/phone/api/secure",
             "/phone/api/remote/alert",
@@ -1525,6 +1645,20 @@ class PhoneGateway:
                     "note": "Accept the local certificate warning once, then allow camera access.",
                 },
             )
+            return
+        if path == "/phone/api/armed":
+            body = self._read_json(handler)
+            if body is None:
+                return
+            if set(body) != {"armed"}:
+                self._send_error(handler, 400, "send only the armed value")
+                return
+            try:
+                result = self.set_armed(body.get("armed"))
+            except PhoneError as exc:
+                self._send_error(handler, exc.status, str(exc))
+                return
+            self._send_json(handler, 200, result)
             return
         body = self._read_json(handler)
         if body is None:
@@ -1789,6 +1923,451 @@ def _on_state(value: Any) -> Optional[bool]:
     if text in ("0", "off", "false", "no", "close", "closed", "disable", "disabled"):
         return False
     return None
+
+
+_UNIT_ALIASES = {
+    "%": "%",
+    "percent": "%",
+    "pct": "%",
+    "gal": "gal",
+    "gallon": "gal",
+    "gallons": "gal",
+    "l": "L",
+    "liter": "L",
+    "liters": "L",
+    "litre": "L",
+    "litres": "L",
+    "°f": "°F",
+    "f": "°F",
+    "degf": "°F",
+    "deg f": "°F",
+    "fahrenheit": "°F",
+    "°c": "°C",
+    "c": "°C",
+    "degc": "°C",
+    "deg c": "°C",
+    "celsius": "°C",
+    "w": "W",
+    "kw": "kW",
+    "wh": "Wh",
+    "kwh": "kWh",
+    "lb": "lb",
+    "lbs": "lb",
+    "pound": "lb",
+    "pounds": "lb",
+}
+_TEMPERATURE_UNITS = ("°F", "°C")
+_POWER_UNITS = ("W", "kW")
+_VOLUME_UNITS = ("gal", "L")
+_LITERS_TO_GALLONS = 0.2641720524
+
+
+def _norm_unit(value: Any) -> str:
+    text = str(value or "").strip().lower().replace("º", "°")
+    text = " ".join(text.split())
+    return _UNIT_ALIASES.get(text, text)
+
+
+def _point_number(point: Dict[str, Any]) -> Optional[float]:
+    raw = point.get("value")
+    if isinstance(raw, bool) or raw is None:
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    try:
+        number = float(text)
+    except ValueError:
+        return None
+    if number != number or number in (float("inf"), float("-inf")):
+        return None
+    return number
+
+
+def _rounded(value: float) -> Any:
+    rounded = round(value, 1)
+    if abs(rounded - round(rounded)) < 1e-9:
+        return int(round(rounded))
+    return rounded
+
+
+def _format_reading(value: Any, unit: str) -> str:
+    if isinstance(value, bool):
+        return "On" if value else "Off"
+    if isinstance(value, int):
+        number = str(value)
+    else:
+        number = f"{float(value):.1f}".rstrip("0").rstrip(".")
+        if number in ("-0", ""):
+            number = "0"
+    if not unit:
+        return number
+    if unit == "%":
+        return number + "%"
+    return f"{number} {unit}"
+
+
+def _point_haystack(device_name: str, point: Dict[str, Any]) -> str:
+    parts = [
+        str(device_name or ""),
+        str(point.get("name") or ""),
+        str(point.get("description") or ""),
+        str(point.get("kind") or ""),
+    ]
+    text = " ".join(parts).lower()
+    text = re.sub(r"[_\-/]+", " ", text)
+    return " ".join(text.split())
+
+
+def _empty_widget(item: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "id": item["id"],
+        "label": item["label"],
+        "kind": item.get("kind", "reading"),
+        "available": False,
+        "value": None,
+        "unit": "",
+        "display": "—",
+        "device": "",
+        "point": "",
+        "detail": "No reading",
+    }
+
+
+def _reading_widget(
+    item: Dict[str, Any],
+    value: Any,
+    unit: str,
+    device: str,
+    point: str,
+    kind: str = "reading",
+) -> Dict[str, Any]:
+    return {
+        "id": item["id"],
+        "label": item["label"],
+        "kind": kind,
+        "available": True,
+        "value": value,
+        "unit": unit,
+        "display": _format_reading(value, unit),
+        "device": _safe_text(device, 80),
+        "point": _safe_text(point, 80),
+    }
+
+
+def _build_dashboard(
+    devices: List[Dict[str, Any]], house: Dict[str, Any]
+) -> Dict[str, Any]:
+    """Derive real-unit dashboard widgets from phone home-snapshot points."""
+
+    catalog = [
+        {
+            "id": item["id"],
+            "label": item["label"],
+            "kind": item["kind"],
+            "description": item.get("description", ""),
+        }
+        for item in DASHBOARD_CATALOG
+    ]
+    by_id = {item["id"]: item for item in DASHBOARD_CATALOG}
+    candidates: Dict[str, List[Tuple[int, Dict[str, Any]]]] = {
+        key: [] for key in by_id
+    }
+
+    def add(
+        widget_id: str,
+        score: int,
+        value: Any,
+        unit: str,
+        device: str,
+        point: str,
+        kind: str = "reading",
+    ) -> None:
+        widget = _reading_widget(
+            by_id[widget_id], value, unit, device, point, kind
+        )
+        candidates[widget_id].append((score, widget))
+
+    for device in devices if isinstance(devices, list) else []:
+        if not isinstance(device, dict):
+            continue
+        device_name = str(device.get("name") or "")
+        points = device.get("points")
+        for point in points if isinstance(points, list) else []:
+            if not isinstance(point, dict):
+                continue
+            point_name = str(point.get("name") or "")
+            unit = _norm_unit(point.get("unit"))
+            text = _point_haystack(device_name, point)
+            number = _point_number(point)
+            state = point.get("state")
+            if not isinstance(state, bool):
+                state = None
+
+            if number is not None and unit == "%":
+                if re.search(r"\bbatt(?:ery|eries)?\b", text):
+                    add(
+                        "battery",
+                        3,
+                        _rounded(number),
+                        "%",
+                        device_name,
+                        point_name,
+                    )
+                if re.search(r"\bpropane\b|\blpg\b", text):
+                    add(
+                        "propane",
+                        3,
+                        _rounded(number),
+                        "%",
+                        device_name,
+                        point_name,
+                    )
+                elif re.search(r"\bhumid(?:ity)?\b", text):
+                    add(
+                        "humidity",
+                        3,
+                        _rounded(number),
+                        "%",
+                        device_name,
+                        point_name,
+                    )
+
+            if number is not None and unit in _VOLUME_UNITS:
+                value = _rounded(
+                    number if unit == "gal" else number * _LITERS_TO_GALLONS
+                )
+                if re.search(r"\bpropane\b|\blpg\b", text):
+                    add(
+                        "propane",
+                        3,
+                        value,
+                        "gal",
+                        device_name,
+                        point_name,
+                    )
+                elif not re.search(r"\b(fuel|gas)\b", text):
+                    if re.search(r"\bwater\b", text):
+                        score = 4
+                    elif re.search(r"\b(cistern|fresh|tank)\b", text):
+                        score = 2
+                    else:
+                        score = 0
+                    if score:
+                        add(
+                            "water",
+                            score,
+                            value,
+                            "gal",
+                            device_name,
+                            point_name,
+                        )
+
+            if number is not None and unit == "lb":
+                if re.search(r"\bpropane\b|\blpg\b", text):
+                    add(
+                        "propane",
+                        3,
+                        _rounded(number),
+                        "lb",
+                        device_name,
+                        point_name,
+                    )
+
+            if number is not None and unit in _TEMPERATURE_UNITS:
+                has_temp_word = bool(
+                    re.search(r"\btemp(?:erature)?\b", text)
+                ) or str(point.get("kind") or "").lower() in (
+                    "temperature",
+                    "temp",
+                )
+                excluded = bool(
+                    re.search(
+                        r"\b(propane|lpg|water|soil|compost|freezer|fridge|"
+                        r"refrigerator|garage|attic|shed|barn|greenhouse|coop)\b",
+                        text,
+                    )
+                )
+                if has_temp_word and not excluded:
+                    if re.search(
+                        r"\b(outdoor|outside|exterior|weather|forecast)\b",
+                        text,
+                    ):
+                        add(
+                            "outdoor_temp",
+                            4,
+                            _rounded(number),
+                            unit,
+                            device_name,
+                            point_name,
+                        )
+                    else:
+                        indoor = bool(
+                            re.search(
+                                r"\b(indoor|inside|interior|room|living|bedroom|"
+                                r"kitchen|hall|hallway|office|thermostat|cabin|"
+                                r"house|home)\b",
+                                text,
+                            )
+                        )
+                        if indoor:
+                            add(
+                                "indoor_temp",
+                                4,
+                                _rounded(number),
+                                unit,
+                                device_name,
+                                point_name,
+                            )
+
+            if number is not None and unit in _POWER_UNITS:
+                if re.search(r"\b(solar|pv|photovoltaic)\b", text):
+                    add(
+                        "solar",
+                        3,
+                        _rounded(number),
+                        unit,
+                        device_name,
+                        point_name,
+                    )
+                elif not re.search(
+                    r"\b(solar|pv|photovoltaic|batt(?:ery|eries)?|generator|"
+                    r"genset)\b",
+                    text,
+                ):
+                    if re.search(r"\b(load|house|home)\b", text):
+                        score = 3
+                    elif re.search(
+                        r"\b(power|usage|consumption|watts?)\b", text
+                    ):
+                        score = 1
+                    else:
+                        score = 0
+                    if score:
+                        add(
+                            "power",
+                            score,
+                            _rounded(number),
+                            unit,
+                            device_name,
+                            point_name,
+                        )
+
+            if re.search(r"\b(generator|genset)\b", text) and not re.search(
+                r"\b(propane|lpg)\b", text
+            ):
+                if state is not None:
+                    add(
+                        "generator",
+                        4,
+                        state,
+                        "",
+                        device_name,
+                        point_name,
+                        kind="state",
+                    )
+                elif number is not None and unit in _POWER_UNITS:
+                    add(
+                        "generator",
+                        2,
+                        _rounded(number),
+                        unit,
+                        device_name,
+                        point_name,
+                    )
+
+    widgets: Dict[str, Dict[str, Any]] = {}
+    for item in DASHBOARD_CATALOG:
+        widget_id = item["id"]
+        if widget_id == "armed":
+            armed = bool(house.get("armed"))
+            widgets[widget_id] = {
+                "id": "armed",
+                "label": item["label"],
+                "kind": "armed",
+                "available": True,
+                "value": armed,
+                "unit": "",
+                "display": "Armed" if armed else "Disarmed",
+                "device": "",
+                "point": "",
+                "changed_at": str(house.get("changed_at") or ""),
+                "changed_by": str(house.get("changed_by") or ""),
+            }
+            continue
+        pool = candidates.get(widget_id) or []
+        if pool:
+            pool.sort(key=lambda pair: -pair[0])
+            widgets[widget_id] = pool[0][1]
+        else:
+            widgets[widget_id] = _empty_widget(item)
+    return {
+        "default": list(DEFAULT_DASHBOARD_WIDGETS),
+        "widgets": widgets,
+        "catalog": catalog,
+        "updated_at": int(time.time()),
+    }
+
+
+def _safe_scout_name(name: Any) -> str:
+    text = str(name or "").strip()
+    if (
+        not text
+        or len(text) > 120
+        or text in (".", "..")
+        or text.startswith(".")
+        or any(ord(ch) < 32 or ord(ch) == 127 for ch in text)
+        or "/" in text
+        or "\\" in text
+    ):
+        return ""
+    if Path(text).suffix.lower() not in SCOUT_EXTENSIONS:
+        return ""
+    return text
+
+
+def _scout_asset_path(root: Path, name: Any) -> Optional[Path]:
+    safe = _safe_scout_name(name)
+    if not safe:
+        return None
+    base = Path(root) / SCOUT_ASSET_DIR
+    raw = base / safe
+    try:
+        if not base.is_dir() or base.is_symlink() or raw.is_symlink():
+            return None
+        candidate = raw.resolve()
+        candidate.relative_to(base.resolve())
+        if not candidate.is_file():
+            return None
+        if candidate.stat().st_size > SCOUT_MAX_BYTES:
+            return None
+    except (OSError, ValueError, RuntimeError):
+        return None
+    return candidate
+
+
+def _scout_assets(root: Path) -> List[Dict[str, str]]:
+    base = Path(root) / SCOUT_ASSET_DIR
+    try:
+        if not base.is_dir() or base.is_symlink():
+            return []
+        names = sorted(entry.name for entry in base.iterdir())
+    except OSError:
+        return []
+    assets: List[Dict[str, str]] = []
+    for name in names:
+        if _scout_asset_path(root, name) is None:
+            continue
+        assets.append(
+            {
+                "name": name,
+                "url": "/phone/scout/" + urllib.parse.quote(name),
+                "alt": "Scout companion",
+            }
+        )
+        if len(assets) >= SCOUT_MAX_ASSETS:
+            break
+    return assets
 
 
 class _PhoneHandler(BaseHTTPRequestHandler):

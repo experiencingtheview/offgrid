@@ -41,6 +41,8 @@ let execCommandCalls = 0;
 let execCommandResult = true;
 let holdNextLocalCheck = false;
 let releaseHeldLocalCheck = null;
+let houseArmed = false;
+const houseArmedPosts = [];
 
 const makeElement = (tag = "div", id = "") => {
   const element = {
@@ -187,6 +189,15 @@ const document = {
       const className = selector.slice(1);
       return all.filter((element) => element.className.split(/\s+/).includes(className));
     }
+    const attribute = /^\[data-([a-z-]+)(?:="([^"]*)")?\]$/.exec(selector);
+    if (attribute) {
+      const property = attribute[1].replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
+      return all.filter((element) => {
+        const value = property in element.dataset ? element.dataset[property] : element.getAttribute("data-" + attribute[1]);
+        if (value === undefined || value === null) return false;
+        return attribute[2] === undefined ? true : String(value) === attribute[2];
+      });
+    }
     return [];
   },
   execCommand(command) {
@@ -198,6 +209,20 @@ const document = {
     return false;
   },
 };
+
+const housePill = document.getElementById("house-armed-pill");
+const overviewArmedState = document.getElementById("overview-armed-state");
+overviewArmedState.dataset.armedState = "";
+const securityArmedState = document.getElementById("security-armed-state");
+securityArmedState.dataset.armedState = "";
+const overviewArmButton = document.getElementById("overview-arm");
+overviewArmButton.dataset.houseArmed = "true";
+const overviewDisarmButton = document.getElementById("overview-disarm");
+overviewDisarmButton.dataset.houseArmed = "false";
+const securityArmButton = document.getElementById("security-arm");
+securityArmButton.dataset.houseArmed = "true";
+const securityDisarmButton = document.getElementById("security-disarm");
+securityDisarmButton.dataset.houseArmed = "false";
 
 const navField = makeElement("button");
 navField.className = "nav-button";
@@ -1083,6 +1108,24 @@ const fetch = async (url, options = {}) => {
         personality: { ...learningData.personality, correct_games: 2, wrong_games: 1 },
       };
     }
+  } else if (url === "/api/house" && method === "GET") {
+    data = {
+      ok: true,
+      armed: houseArmed,
+      label: houseArmed ? "Armed" : "Disarmed",
+      changed_at: "",
+      changed_by: "",
+    };
+  } else if (url === "/api/house/armed" && method === "POST") {
+    houseArmedPosts.push(body);
+    houseArmed = Boolean(body && body.armed === true);
+    data = {
+      ok: true,
+      armed: houseArmed,
+      label: houseArmed ? "Armed" : "Disarmed",
+      changed_at: "2027-01-01T00:00:00Z",
+      changed_by: "command_center",
+    };
   }
   return {
     ok: true,
@@ -2321,6 +2364,35 @@ assert.ok(chatCancelPosts.length > noTextCancelsBefore);
 const emptyBox = document.getElementById("chat-messages");
 assert.match(chatText(emptyBox)[emptyBox.children.length - 1], /Timeout without text/);
 chatStreamStuck = false;
+
+// Shared armed state updates the Control card, Security card and top-bar chip.
+assert.equal(overviewArmedState.textContent, "Disarmed");
+assert.equal(securityArmedState.textContent, "Disarmed");
+assert.equal(housePill.textContent, "House: Disarmed");
+assert.equal(houseArmedPosts.length, 0);
+overviewArmButton.click();
+await settle(10);
+assert.equal(houseArmedPosts.length, 1);
+assert.deepEqual(houseArmedPosts[0], { armed: true });
+assert.equal(overviewArmedState.textContent, "Armed");
+assert.equal(securityArmedState.textContent, "Armed");
+assert.equal(housePill.textContent, "House: Armed");
+assert.equal(overviewArmButton.disabled, true);
+assert.equal(overviewDisarmButton.disabled, false);
+assert.equal(overviewArmButton.getAttribute("aria-pressed"), "true");
+securityDisarmButton.click();
+await settle(10);
+assert.equal(houseArmedPosts.length, 2);
+assert.deepEqual(houseArmedPosts[1], { armed: false });
+assert.equal(overviewArmedState.textContent, "Disarmed");
+assert.equal(securityArmedState.textContent, "Disarmed");
+assert.equal(housePill.textContent, "House: Disarmed");
+houseArmed = true;
+await trigger(navControl, "click");
+await settle(10);
+assert.equal(overviewArmedState.textContent, "Armed");
+assert.equal(securityArmedState.textContent, "Armed");
+assert.equal(housePill.textContent, "House: Armed");
 
 // Model proof and peers endpoints return plain objects; the system view stays usable.
 assert.ok(document.getElementById("model-housekeeping"));

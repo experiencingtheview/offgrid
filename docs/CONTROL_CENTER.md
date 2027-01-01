@@ -72,6 +72,15 @@ shows below the quick links when the newest scheduled backup has no
 verification or is 30 days old or more, with a button that opens the backup
 settings in the System view. The card is a starting point for the other sections.
 
+The Control page and Security view show the shared **House armed state** with
+**Arm** and **Disarm** buttons, and the top bar shows the same state on every
+view. Changes use `GET /api/house` and `POST /api/house/armed` with
+`{"armed": true|false}` and write the same private
+`.offgrid/house-state.json` file as the phone dashboard's **Arm house** /
+**Disarm house** tile button. Opening those views, refreshing, focusing or
+returning to the window, and a 15-second check while the page is visible
+reread the shared state.
+
 Views have shareable local links such as `#chat`, `#learn`, `#field`,
 `#library`, `#coding`, `#system`, `#hub`, and `#security`, so a refresh or the
 browser Back button returns to the same section and active lesson. A global

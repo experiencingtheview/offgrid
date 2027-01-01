@@ -63,6 +63,7 @@
           <button id="global-search-close" type="button" class="button small secondary" hidden>Close</button>
         </form>
         <div class="top-chips">
+          <span id="house-armed-pill" class="chip" role="status" aria-live="polite">House: …</span>
           <button id="refresh-view" type="button" class="button small secondary">Refresh</button>
         </div>
       </header>
@@ -176,6 +177,15 @@
           </article>
 
           <div id="overview-cards" class="card-grid" aria-live="polite">
+            <article class="card stat-card" id="overview-house-card">
+              <h3>House armed state</h3>
+              <p id="overview-armed-state" class="stat-value" data-armed-state>Checking…</p>
+              <p class="muted small">Arm or disarm here and on the phone dashboard. Both views stay in sync.</p>
+              <div class="button-row wrap">
+                <button id="overview-arm" type="button" class="button small primary" data-house-armed="true">Arm</button>
+                <button id="overview-disarm" type="button" class="button small secondary" data-house-armed="false">Disarm</button>
+              </div>
+            </article>
             <article class="card stat-card">
               <h3>System limits</h3>
               <p id="overview-system" class="stat-value">Loading…</p>
@@ -696,6 +706,15 @@
             </div>
             <p id="security-overall" class="lede">Checking local posture…</p>
             <p id="security-error" class="error" role="alert" hidden></p>
+            <div id="security-armed-box" class="result-box">
+              <strong>House armed state</strong>
+              <p id="security-armed-state" class="lede" data-armed-state>Checking…</p>
+              <div class="button-row wrap">
+                <button id="security-arm" type="button" class="button small primary" data-house-armed="true">Arm</button>
+                <button id="security-disarm" type="button" class="button small secondary" data-house-armed="false">Disarm</button>
+              </div>
+              <p class="muted small">This is the same state the phone dashboard shows. Arm and disarm from either place.</p>
+            </div>
             <div id="security-ai-fix-box" class="result-box" hidden>
               <strong>AI security fix</strong>
               <p class="muted small">When checks find issues, the local AI can review them and start safe fixes on this computer on its own. It uses only the local model and reversible actions. Nothing is sent to the cloud.</p>

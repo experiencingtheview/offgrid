@@ -229,6 +229,7 @@
         if (state.firstRun) state.onboarding = onboarding;
         if (overview.profile) state.profile = overview.profile;
         renderOverview(overview);
+        loadHouseState();
         await loadView(state.activeView);
         if (state.activeView !== "control") await refreshPeerSettings();
       } catch (error) {
@@ -245,6 +246,16 @@
     bindSecurity();
     bindLibrary();
     bindCoding();
+    document.querySelectorAll("[data-house-armed]").forEach((button) => {
+      button.addEventListener("click", () => setHouseArmed(button.dataset.houseArmed === "true"));
+    });
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) loadHouseState();
+    });
+    if (typeof window.addEventListener === "function") {
+      window.addEventListener("focus", () => loadHouseState());
+    }
+    startHouseStatePolling();
     setActiveView(state.activeView);
     syncHash(state.activeView, false);
     const handleLocationChange = () => {
