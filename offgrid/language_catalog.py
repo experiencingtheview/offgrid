@@ -171,6 +171,29 @@ LANGUAGES: Tuple[Dict[str, Any], ...] = (
                  'careful': {'text': 'সাবধান!', 'say': 'SHAB-dhan'},
                  'do-not-enter': {'text': 'ভিতরে যাবেন না।', 'say': 'BHI-to-ray JAH-ben NAH'},
                  'speak-english': {'text': 'আপনি কি ইংরেজি বলেন?', 'say': 'AP-nee kee ING-reh-jee BO-len'}}},
+    {'code': 'pt',
+     'name': 'Portuguese',
+     'native_name': 'Português',
+     'direction': 'ltr',
+     'content_status': 'starter-set-dictionary-checked',
+     'review_note': 'Brazilian Portuguese starter set checked against dictionaries and reference guides. Not '
+                    'reviewed by a native speaker; voice playback, speech recognition and model translation are '
+                    'unverified roadmap items.',
+     'phrases': {'help': {'text': 'Socorro!', 'say': 'soh-KOH-roo'},
+                 'i-need-help': {'text': 'Preciso de ajuda.', 'say': 'preh-SEE-zoo duh ah-ZHOO-dah'},
+                 'call-ambulance': {'text': 'Chame uma ambulância.', 'say': 'SHAH-mee OO-mah ahm-boo-LAHN-syah'},
+                 'doctor': {'text': 'Preciso de um médico.', 'say': 'preh-SEE-zoo duh oom MEH-jee-koo'},
+                 'hospital': {'text': 'Onde fica o hospital?', 'say': 'OHN-jee FEE-kah oo ohs-pee-TAW'},
+                 'medicine': {'text': 'Preciso de remédio.', 'say': 'preh-SEE-zoo duh heh-MEH-joo'},
+                 'food': {'text': 'Preciso de comida.', 'say': 'preh-SEE-zoo duh koh-MEE-dah'},
+                 'water': {'text': 'Onde posso conseguir água potável?',
+                           'say': 'OHN-jee POH-soo kon-seh-GEER AH-gwah poh-TAH-veh-oo'},
+                 'lost': {'text': 'Estou perdido.',
+                          'say': 'ehs-TOH pehr-JEE-doo',
+                          'note': 'Female speaker: Estou perdida.'},
+                 'careful': {'text': 'Cuidado!', 'say': 'kwee-DAH-doo'},
+                 'do-not-enter': {'text': 'Não entre.', 'say': 'nowhn EHN-tree'},
+                 'speak-english': {'text': 'Você fala inglês?', 'say': 'voh-SEH FAH-lah een-GLEHS'}}},
 )
 
 _BY_CODE: Dict[str, Dict[str, Any]] = {item["code"]: item for item in LANGUAGES}
