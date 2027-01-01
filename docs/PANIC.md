@@ -5,6 +5,29 @@ Zigbee or BLE button. It stays on the local network, works without internet,
 and uses the existing convoy mesh fallback for alerts when the bridge is ready.
 It does not use a cloud account and does not send audio anywhere.
 
+## Build order (from the spec)
+
+1) response-profile engine + audit log + test mode (software only)
+2) phone companion button + hub UI button
+3) spoken phrase (offline phrase spotting)
+4) physical Zigbee/BLE button pairing via guided setup
+5) mesh alert relay with volunteer surfacing
+
+All five steps are implemented. Step 5 relays alerts over the existing convoy
+mesh bridge and surfaces opt-in neighbors from the local Neighbor Skill Map as
+volunteers without alerting them automatically. Local volunteer surfacing also
+works when the mesh bridge is not ready; `mesh_ready` reports relay readiness.
+
+## Safety rules
+
+- local-first, works grid/internet-down, mesh fallback;
+- no weaponized response ever;
+- no automatic-911 claim unless a verified phone path exists and the UI states exactly who gets alerted;
+- phrase recognition on-device only, no audio leaves the hub;
+- cancel requires the owner's cancel passphrase ('I'm OK' alone never cancels);
+- the duress cancel passphrase appears to cancel but silently keeps the alert active and escalates;
+- audit log of every trigger, response, and cancel.
+
 ## Triggers
 
 Two trigger families are supported:
@@ -39,7 +62,7 @@ The owner builds response profiles from these safe actions only:
 
 | Action | What happens |
 | --- | --- |
-| `silent_alert` | Critical alert on the phone companion page, queued to the sealed encrypted phone link when paired, and queued to the convoy mesh bridge when alerts sharing is ready. Delivery over radio is not confirmed. |
+| `silent_alert` | Critical alert on the phone companion page, queued to the sealed encrypted phone link when paired, and queued to the convoy mesh bridge when alerts sharing is ready. Every alert result also surfaces opt-in volunteers from the local Neighbor Skill Map without alerting them automatically, even when the mesh relay is not ready. Delivery over radio is not confirmed. |
 | `alarm_lights` | Loud alarm state on the hub and companion; switches the configured light device through the device manager when the home policy allows it. No physical siren hardware is tested. |
 | `camera_record` | Saves a local evidence record under `.offgrid/panic/evidence/`. No camera adapter is connected, so no video is recorded; the record states this honestly. |
 | `lock_unlock` | Sends a lock or unlock value to the configured device and point through the device manager. Dangerous points and read-only policy are still refused. |
@@ -96,6 +119,19 @@ alert, loud alarm and lights, camera evidence and a companion call prompt.
   sharing on; delivery is not confirmed);
 - each trusted contact with its channel: `companion`, `mesh`, or `call_text`.
 
+The snapshot also has `volunteer_surfacing`: opt-in neighbors from the local
+Neighbor Skill Map (`offgrid neighbor-skills`) who gave explicit consent, with
+name, area, owner-entered grid label, skills and contact preference. `alerted`
+is `false`, `mesh_ready` says whether the relay is ready, and `available` is
+`false` when the map cannot be read, so an unreadable map never looks like an
+empty one. `volunteer_lines` gives plain lines for Studio Home, Command Center,
+the phone companion and the CLI. Surfacing works locally even when the mesh
+relay is not ready. Revoked or unconsented neighbors never appear, and the
+mesh alert text does not broadcast their details. No GPS or tracking is used,
+and the map does not prove skills or a response. Add, review or revoke consent
+with `offgrid neighbor-skills` (`neighbor-add`, `neighbor-list`,
+`neighbor-revoke`). The panic card hint points to that command.
+
 Every snapshot has `automatic_911: false` and a plain note that OffGrid does
 not call 911 or any emergency service automatically. A call or text is only a
 prompt on the paired phone companion when a connection exists.
@@ -125,7 +161,10 @@ response profile, trusted contacts, optional Zigbee/BLE button, and a test run.
 Home, Command Center Hub and the phone companion show the current status, who
 gets alerted, cancel, I'm OK, test mode, false-alarm logging and recent audit
 entries. Studio Home also has the profile builder, phrase setup, contacts,
-button pairing steps and the wizard.
+button pairing steps and the wizard. Studio Home, Command Center Hub and the
+phone companion show the opt-in volunteer list from the Neighbor Skill Map
+next to who gets alerted, with a clear note that volunteers are not alerted
+automatically.
 
 ## Routes and CLI
 
@@ -173,6 +212,9 @@ offgrid panic complete-wizard
   not confirmed.
 - Rover and drone go-look is a simulation. Existing FAA and human-confirmation
   gates are unchanged.
+- Volunteer surfacing is a local list of opt-in neighbors. OffGrid does not
+  alert them automatically, does not verify their skills and does not promise
+  that they will respond.
 - Speech recognition uses a transcript produced on the device. OffGrid does
   not ship a speech recognizer and never sends audio off the device. Audio
   capture hardware is not tested.
@@ -186,5 +228,6 @@ offgrid panic complete-wizard
 button events and pairing, local speech phrases and quiet duress), profile
 execution for every action, weapon refusal, cancel and "I'm OK", duress
 cancel hiding and escalation, false alarms, test mode, cooldown and long
-press, audit and field log entries, wizard and snapshots, phone and Command
-Center routes, CLI output, and static UI markers.
+press, mesh relay volunteer surfacing (consent only, revoked hidden, no
+automatic alert), audit and field log entries, wizard and snapshots, phone and
+Command Center routes, CLI output, and static UI markers.

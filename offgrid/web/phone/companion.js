@@ -31,6 +31,7 @@
     panicSpeechText: document.getElementById("companion-panic-speech-text"),
     panicSpeechNote: document.getElementById("companion-panic-speech-note"),
     panicWho: document.getElementById("companion-panic-who"),
+    panicVolunteers: document.getElementById("companion-panic-volunteers"),
     panicEmergency: document.getElementById("companion-panic-emergency"),
     panicFalseForm: document.getElementById("companion-panic-false-form"),
     panicFalseReason: document.getElementById("companion-panic-false-reason"),
@@ -305,6 +306,16 @@
       });
       if (!lines.length) {
         els.panicWho.append(node("li", "muted", "Open panic setup on the hub to add contacts and see who gets alerted."));
+      }
+    }
+    if (els.panicVolunteers) {
+      els.panicVolunteers.replaceChildren();
+      const lines = Array.isArray(who.volunteer_lines) ? who.volunteer_lines : [];
+      lines.forEach((line) => {
+        els.panicVolunteers.append(node("li", "hint", String(line)));
+      });
+      if (!lines.length) {
+        els.panicVolunteers.append(node("li", "muted", "No opt-in volunteers on the hub's Neighbor Skill Map."));
       }
     }
     if (els.panicEmergency) {

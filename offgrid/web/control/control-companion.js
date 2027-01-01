@@ -394,6 +394,15 @@ const renderPanic = (data) => {
       whoList.appendChild(make("li", { text: "Open panic setup in Studio Home to add contacts." }));
     }
   }
+  const volunteersList = byId("panic-volunteers");
+  if (volunteersList) {
+    clearNode(volunteersList);
+    const lines = Array.isArray(who.volunteer_lines) ? who.volunteer_lines : [];
+    lines.forEach((line) => volunteersList.appendChild(make("li", { text: String(line) })));
+    if (!lines.length) {
+      volunteersList.appendChild(make("li", { text: "No opt-in volunteers in the Neighbor Skill Map." }));
+    }
+  }
   setText(
     "panic-emergency",
     info.emergency_note || who.emergency_note || "OffGrid does not call emergency services automatically."

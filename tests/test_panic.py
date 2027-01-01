@@ -590,6 +590,90 @@ class PanicProfileTests(PanicTestCase):
         self.assertTrue(
             any("not confirmed" in item["detail"] for item in who["deliveries"])
         )
+        self.assertEqual(who["volunteer_surfacing"]["count"], 0)
+        self.assertEqual(who["volunteer_lines"], [])
+
+    def test_mesh_alert_surfaces_opt_in_volunteers_without_alerting_them(self):
+        from offgrid.field_skillmap import NeighborSkillMap, SkillMapRefused
+
+        convoy = FakeConvoy()
+        system = self.fresh_system(convoy=convoy)
+        self.configure(system)
+        skillmap = NeighborSkillMap(system.root)
+        skillmap.add_neighbor(
+            "Sam",
+            consent=True,
+            consent_by="Sam",
+            area="North",
+            grid="B3",
+            skills="first aid, water",
+            contact_preference="knock after 09:00",
+        )
+        revoked = skillmap.add_neighbor("Pat", consent=True, consent_by="Pat", area="South", skills="tools")
+        skillmap.revoke(revoked["neighbor"]["id"])
+        with self.assertRaises(SkillMapRefused):
+            skillmap.add_neighbor("No consent", area="West", skills="food")
+        who = system.who_alerted()
+        block = who["volunteer_surfacing"]
+        self.assertEqual(block["count"], 1)
+        self.assertEqual(block["shown"], 1)
+        self.assertFalse(block["alerted"])
+        self.assertTrue(block["mesh_ready"])
+        self.assertEqual(block["volunteers"][0]["name"], "Sam")
+        self.assertEqual(block["volunteers"][0]["area"], "North")
+        self.assertEqual(block["volunteers"][0]["grid"], "B3")
+        self.assertEqual(block["volunteers"][0]["skills"], ["first aid", "water"])
+        self.assertEqual(block["volunteers"][0]["contact_preference"], "knock after 09:00")
+        self.assertIn("No GPS or tracking", block["note"])
+        self.assertNotIn("Pat", json.dumps(block))
+        volunteer_lines = "\n".join(who["volunteer_lines"])
+        self.assertIn("Sam", volunteer_lines)
+        self.assertIn("not alerted automatically", volunteer_lines)
+        self.assertNotIn("Pat", volunteer_lines)
+        started = system.trigger("hub_button")
+        silent = [item for item in started["actions"] if item["kind"] == "silent_alert"][0]
+        self.assertTrue(silent["mesh_queued"])
+        self.assertEqual(silent["volunteers_surfaced"], 1)
+        self.assertIn("surfaced from the Neighbor Skill Map", silent["detail"])
+        self.assertIn("not alerted automatically", silent["detail"])
+        self.assertTrue(convoy.alerts)
+        self.assertNotIn("Sam", convoy.alerts[-1])
+        snapshot = system.snapshot()
+        self.assertEqual(snapshot["who_alerted"]["volunteer_surfacing"]["count"], 1)
+        self.assertFalse(snapshot["who_alerted"]["volunteer_surfacing"]["alerted"])
+        self.assertTrue(snapshot["who_alerted"]["volunteer_surfacing"]["available"])
+
+        offline_convoy = FakeConvoy(in_convoy=False, share_alerts=False)
+        offline = self.fresh_system(convoy=offline_convoy)
+        NeighborSkillMap(offline.root).add_neighbor(
+            "Rae", consent=True, consent_by="Rae", area="East", skills="water"
+        )
+        who_offline = offline.who_alerted()
+        offline_block = who_offline["volunteer_surfacing"]
+        self.assertEqual(offline_block["count"], 1)
+        self.assertTrue(offline_block["available"])
+        self.assertFalse(offline_block["mesh_ready"])
+        self.assertFalse(offline_block["alerted"])
+        started_offline = offline.trigger("hub_button")
+        silent_offline = [
+            item for item in started_offline["actions"] if item["kind"] == "silent_alert"
+        ][0]
+        self.assertFalse(silent_offline["mesh_queued"])
+        self.assertEqual(silent_offline["volunteers_surfaced"], 1)
+        self.assertIn("not alerted automatically", silent_offline["detail"])
+        self.assertFalse(offline_convoy.alerts)
+
+        class BrokenSkillMap:
+            def list_neighbors(self):
+                raise RuntimeError("skill map unreadable")
+
+        broken = self.fresh_system(convoy=FakeConvoy())
+        broken._skillmap_instance = BrokenSkillMap()
+        who_broken = broken.who_alerted()
+        broken_block = who_broken["volunteer_surfacing"]
+        self.assertFalse(broken_block["available"])
+        self.assertEqual(broken_block["count"], 0)
+        self.assertIn("unavailable", "\n".join(who_broken["volunteer_lines"]))
 
 
 class PanicButtonAndWizardTests(PanicTestCase):
@@ -672,7 +756,12 @@ class PanicButtonAndWizardTests(PanicTestCase):
 
 class PanicCliTests(PanicTestCase):
     def test_cli_status_trigger_and_audit_show_full_state(self):
+        from offgrid.field_skillmap import NeighborSkillMap
+
         self.configure()
+        NeighborSkillMap(self.root).add_neighbor(
+            "Sam", consent=True, consent_by="Sam", area="North", skills="first aid"
+        )
         self.system.trigger("hub_button")
         self.system.cancel(DURESS_CANCEL_PASSPHRASE)
         out = io.StringIO()
@@ -690,6 +779,16 @@ class PanicCliTests(PanicTestCase):
         self.assertEqual(payload["true_status"], "active")
         self.assertTrue(payload["true_active"])
         self.assertEqual(payload["status"], "active")
+        self.assertEqual(payload["who_alerted"]["volunteer_surfacing"]["count"], 1)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = handle_cli(
+                types.SimpleNamespace(workspace=str(self.root), action="who-alerted", json=True)
+            )
+        self.assertEqual(code, 0)
+        who = json.loads(out.getvalue())
+        self.assertIn("Sam", "\n".join(who["volunteer_lines"]))
+        self.assertFalse(who["volunteer_surfacing"]["alerted"])
         out = io.StringIO()
         with redirect_stdout(out):
             code = handle_cli(
@@ -738,6 +837,11 @@ class PanicIntegrationTests(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
     def test_phone_companion_actions_and_snapshot_include_panic(self):
+        from offgrid.field_skillmap import NeighborSkillMap
+
+        NeighborSkillMap(self.root).add_neighbor(
+            "Rae", consent=True, consent_by="Rae", area="East", skills="water"
+        )
         gateway = PhoneGateway(self.root)
         gateway.companion_action(
             {
@@ -756,6 +860,10 @@ class PanicIntegrationTests(unittest.TestCase):
         self.assertEqual(snap["panic"]["status"], "active")
         self.assertTrue(snap["panic"]["alert_active"])
         self.assertFalse(snap["panic"]["automatic_911"])
+        phone_volunteers = snap["panic"]["who_alerted"]["volunteer_surfacing"]
+        self.assertEqual(phone_volunteers["count"], 1)
+        self.assertFalse(phone_volunteers["alerted"])
+        self.assertIn("Rae", "\n".join(snap["panic"]["who_alerted"]["volunteer_lines"]))
         serialized = json.dumps(snap)
         for scheme in re.findall(r"[a-zA-Z][a-zA-Z0-9+.-]*://", json.dumps(snap["panic"])):
             self.fail("unexpected URL scheme in companion panic snapshot: " + scheme)
@@ -774,6 +882,15 @@ class PanicIntegrationTests(unittest.TestCase):
             gateway.companion_action({"action": "panic_trigger", "source": "phone_widget"}).get("suppressed"),
             True,
         )
+
+    def test_phone_companion_fallback_volunteer_list_is_honest(self):
+        companion = PhoneCompanion(self.root)
+        with mock.patch.object(PhoneCompanion, "panic_backend", side_effect=RuntimeError("down")):
+            snap = companion.panic_snapshot()
+        self.assertFalse(snap["ok"])
+        who = snap["who_alerted"]
+        self.assertFalse(who["volunteer_surfacing"]["available"])
+        self.assertIn("unavailable", "\n".join(who["volunteer_lines"]))
 
     def test_phone_companion_duress_cancel_snapshot_looks_canceled(self):
         companion = PhoneCompanion(self.root)
@@ -802,12 +919,19 @@ class PanicIntegrationTests(unittest.TestCase):
         self.assertEqual(companion.snapshot()["panic"]["status"], "canceled")
 
     def test_control_center_panic_routes(self):
+        from offgrid.field_skillmap import NeighborSkillMap
+
+        NeighborSkillMap(self.root).add_neighbor(
+            "Rae", consent=True, consent_by="Rae", area="East", skills="water"
+        )
         app = ControlCenterApp(self.root, clock=lambda: 1_800_000_000.0)
         status, data = app.handle_get("/api/panic")
         self.assertEqual(status, 200)
         self.assertTrue(data["ok"])
         self.assertEqual(data["status"], "idle")
         self.assertFalse(data["automatic_911"])
+        self.assertEqual(data["who_alerted"]["volunteer_surfacing"]["count"], 1)
+        self.assertIn("Rae", "\n".join(data["who_alerted"]["volunteer_lines"]))
         status, data = app.handle_post(
             "/api/panic",
             {
@@ -825,6 +949,8 @@ class PanicIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(status, 200, data)
         self.assertTrue(data["triggered"])
+        silent_actions = [item for item in data["actions"] if item["kind"] == "silent_alert"]
+        self.assertEqual(silent_actions[0]["volunteers_surfaced"], 1)
         status, data = app.handle_get("/api/panic")
         self.assertEqual(status, 200)
         self.assertEqual(data["status"], "active")
@@ -840,7 +966,12 @@ class PanicIntegrationTests(unittest.TestCase):
         self.assertEqual(status, 400)
 
     def test_studio_panic_http_routes(self):
+        from offgrid.field_skillmap import NeighborSkillMap
         from offgrid.studio import StudioServer
+
+        NeighborSkillMap(self.root).add_neighbor(
+            "Rae", consent=True, consent_by="Rae", area="East", skills="water"
+        )
 
         class Runner:
             def __init__(self, root):
@@ -877,6 +1008,8 @@ class PanicIntegrationTests(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertTrue(data["ok"])
             self.assertEqual(data["status"], "idle")
+            self.assertEqual(data["who_alerted"]["volunteer_surfacing"]["count"], 1)
+            self.assertIn("Rae", "\n".join(data["who_alerted"]["volunteer_lines"]))
             status, data = call(
                 "/v1/offgrid/panic",
                 "POST",
@@ -897,6 +1030,8 @@ class PanicIntegrationTests(unittest.TestCase):
             )
             self.assertEqual(status, 200, data)
             self.assertTrue(data["triggered"])
+            silent_actions = [item for item in data["actions"] if item["kind"] == "silent_alert"]
+            self.assertEqual(silent_actions[0]["volunteers_surfaced"], 1)
             status, data = call("/v1/offgrid/panic")
             self.assertEqual(status, 200)
             self.assertEqual(data["status"], "active")
@@ -946,6 +1081,7 @@ class PanicAssetTests(unittest.TestCase):
             'id="companion-panic-speech-text"',
             'id="companion-panic-speech-note"',
             'id="companion-panic-who"',
+            'id="companion-panic-volunteers"',
             'id="companion-panic-emergency"',
             'id="companion-panic-false-form"',
             'id="companion-panic-false-reason"',
@@ -965,6 +1101,7 @@ class PanicAssetTests(unittest.TestCase):
             "panic_test",
             "panic_stop_test",
             "panic_false_alarm",
+            "volunteer_lines",
             "long_press",
             "device_local: true",
             "phone_widget",
@@ -982,7 +1119,7 @@ class PanicAssetTests(unittest.TestCase):
                 "speechSynthesis",
             ):
                 self.assertNotIn(forbidden, text)
-        self.assertEqual(FIELD_ASSET_VERSION, "2026-12-31.1")
+        self.assertEqual(FIELD_ASSET_VERSION, "2026-12-31.2")
         self.assertIn(f'const ASSET_VERSION = "{FIELD_ASSET_VERSION}"', sw)
         self.assertIn(f'const CACHE_VERSION = "{FIELD_ASSET_VERSION}"', sw)
 
@@ -1003,6 +1140,7 @@ class PanicAssetTests(unittest.TestCase):
             'id="offgrid-panic-speech-form"',
             'id="offgrid-panic-speech-text"',
             'id="offgrid-panic-who"',
+            'id="offgrid-panic-volunteers"',
             'id="offgrid-panic-emergency"',
             'id="offgrid-panic-profile"',
             'id="offgrid-panic-action-list"',
@@ -1040,6 +1178,7 @@ class PanicAssetTests(unittest.TestCase):
             "button_event",
             "complete_wizard",
             "false_alarm",
+            "volunteer_lines",
         ):
             self.assertIn(marker, js)
         self.assertIn("/v1/offgrid/panic", min_js)
@@ -1057,6 +1196,7 @@ class PanicAssetTests(unittest.TestCase):
             'id="panic-cancel-passphrase"',
             'id="panic-im-ok"',
             'id="panic-who"',
+            'id="panic-volunteers"',
             'id="panic-emergency"',
             'id="panic-profile"',
             'id="panic-profile-use"',
@@ -1076,6 +1216,7 @@ class PanicAssetTests(unittest.TestCase):
             "stop_test",
             "im_ok",
             "cancel",
+            "volunteer_lines",
         ):
             self.assertIn(marker, control_js)
         self.assertNotIn("innerHTML", control_index)

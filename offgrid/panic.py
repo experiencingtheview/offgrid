@@ -53,6 +53,7 @@ MAX_PROFILES = 24
 MAX_ACTIONS = 12
 MAX_BUTTONS = 32
 MAX_CONTACTS = 20
+MAX_SURFACED_VOLUNTEERS = 12
 MAX_AUDIT_READ = 300
 DEFAULT_COOLDOWN_SECONDS = 30
 MIN_COOLDOWN_SECONDS = 5
@@ -119,6 +120,11 @@ WEAPON_NOTE = "No weaponized response is supported. Profiles refuse weapon actio
 DURESS_NOTE = (
     "The duress cancel passphrase looks like a normal cancel, keeps the alert "
     "active and escalates it quietly."
+)
+VOLUNTEER_NOTE = (
+    "Opt-in neighbors from the local Neighbor Skill Map appear only with "
+    "explicit consent. OffGrid does not alert them automatically; the mesh "
+    "relay sends to the joined convoy. No GPS or tracking is used."
 )
 
 _WIZARD_STEPS = (
@@ -680,6 +686,7 @@ class PanicSystem:
         self._convoy_instance = convoy
         self._devices_instance = devices
         self._link_instance = link
+        self._skillmap_instance = None
         self._lock = _lock_for(self.root)
         self.path = state_path(self.root)
         self.audit_path = audit_path(self.root)
@@ -830,6 +837,78 @@ class PanicSystem:
 
             self._devices_instance = DeviceManager(self.root, self.config)
         return self._devices_instance
+
+    def _skillmap(self) -> Any:
+        if self._skillmap_instance is None:
+            from .field_skillmap import NeighborSkillMap
+
+            self._skillmap_instance = NeighborSkillMap(self.root, clock=self.clock)
+        return self._skillmap_instance
+
+    def _volunteer_surfacing(self, mesh_ready: bool) -> Dict[str, Any]:
+        """Surface opt-in neighbors as volunteers without alerting them."""
+        try:
+            rows = self._skillmap().list_neighbors()
+            available = True
+        except Exception:  # noqa: BLE001 - report the map as unavailable
+            rows = []
+            available = False
+        volunteers: List[Dict[str, Any]] = []
+        total = 0
+        for row in rows:
+            if not isinstance(row, Mapping) or not row.get("consent"):
+                continue
+            name = _clean(row.get("name"), 80)
+            if not name:
+                continue
+            total += 1
+            if len(volunteers) >= MAX_SURFACED_VOLUNTEERS:
+                continue
+            skills: List[str] = []
+            raw_skills = row.get("skills")
+            if isinstance(raw_skills, list):
+                for skill in raw_skills:
+                    clean_skill = _clean(skill, 60)
+                    if clean_skill and clean_skill not in skills and len(skills) < 8:
+                        skills.append(clean_skill)
+            volunteers.append(
+                {
+                    "name": name,
+                    "area": _clean(row.get("area"), 100) or "Unassigned",
+                    "grid": _clean(row.get("grid"), 12),
+                    "skills": skills,
+                    "contact_preference": _clean(row.get("contact_preference"), 120),
+                }
+            )
+        return {
+            "available": available,
+            "count": total,
+            "shown": len(volunteers),
+            "volunteers": volunteers,
+            "alerted": False,
+            "mesh_ready": bool(mesh_ready),
+            "note": VOLUNTEER_NOTE,
+        }
+
+    def _volunteer_lines(self, block: Mapping[str, Any]) -> List[str]:
+        if block.get("available") is False:
+            return ["Neighbor Skill Map is unavailable. No opt-in volunteers are shown."]
+        lines: List[str] = []
+        for item in block.get("volunteers") or []:
+            where = str(item.get("area") or "Unassigned")
+            if item.get("grid"):
+                where += ", grid " + str(item.get("grid"))
+            skills = ", ".join(item.get("skills") or []) or "skills not listed"
+            contact = item.get("contact_preference") or "contact preference not set"
+            lines.append(
+                f"Opt-in volunteer {item.get('name')} ({where}): {skills}; "
+                f"{contact}; not alerted automatically."
+            )
+        total = block.get("count") or 0
+        shown = block.get("shown") or 0
+        if total > shown:
+            lines.append(f"Showing {shown} of {total} opt-in volunteers.")
+        return lines
 
     def _link_paired(self) -> bool:
         try:
@@ -988,12 +1067,15 @@ class PanicSystem:
         for item in deliveries:
             state_text = "ready" if item["reachable"] else "not ready"
             lines.append(f"{item['target']} ({item['channel']}): {state_text}")
+        volunteer_surfacing = self._volunteer_surfacing(mesh["ready"])
         return {
             "profile_id": chosen["id"] if chosen else "",
             "profile_name": chosen["name"] if chosen else "",
             "actions": [item["kind"] for item in (chosen or {}).get("actions", [])],
             "deliveries": deliveries,
             "lines": lines,
+            "volunteer_surfacing": volunteer_surfacing,
+            "volunteer_lines": self._volunteer_lines(volunteer_surfacing),
             "automatic_911": False,
             "emergency_note": EMERGENCY_NOTE,
             "offline_note": OFFLINE_NOTE,
@@ -1539,6 +1621,7 @@ class PanicSystem:
                     mesh_queued = True
                 except Exception:  # noqa: BLE001 - mesh failure reported honestly
                     mesh_queued = False
+            volunteer_surfacing = self._volunteer_surfacing(mesh["ready"])
             status = "queued" if (link_queued or mesh_queued) else "local_alert"
             parts = ["Shown on the phone companion page."]
             if link_queued:
@@ -1547,6 +1630,11 @@ class PanicSystem:
                 parts.append("Queued to the convoy mesh bridge; delivery is not confirmed.")
             if not mesh_queued:
                 parts.append("Mesh fallback is not ready." if not mesh["ready"] else "Mesh queue was not accepted.")
+            if volunteer_surfacing["count"]:
+                parts.append(
+                    f"{volunteer_surfacing['count']} opt-in volunteer(s) surfaced from the "
+                    "Neighbor Skill Map; they are not alerted automatically."
+                )
             if not link_queued:
                 parts.append("Encrypted phone link is not paired.")
             base.update(
@@ -1556,6 +1644,7 @@ class PanicSystem:
                     "alert_id": alert_id,
                     "link_queued": link_queued,
                     "mesh_queued": mesh_queued,
+                    "volunteers_surfaced": volunteer_surfacing["count"],
                 }
             )
             return base
@@ -2565,6 +2654,11 @@ def handle_cli(args: Any) -> int:
                 f"Default profile: {data['who_alerted']['profile_name']}",
                 "Who gets alerted:",
                 *["  " + line for line in data["who_alerted"]["lines"]],
+                "Opt-in volunteers (not alerted automatically):",
+                *(
+                    ["  " + line for line in data["who_alerted"]["volunteer_lines"]]
+                    or ["  None listed in the Neighbor Skill Map."]
+                ),
                 f"Cooldown: {data['cooldown_seconds']} seconds",
                 f"Automatic 911 call: {'yes' if data['automatic_911'] else 'no'}",
                 data["emergency_note"],
@@ -2632,7 +2726,13 @@ def handle_cli(args: Any) -> int:
             return emit(data, [str(data.get("message") or "")])
         if action == "who-alerted":
             data = system.who_alerted()
-            return emit({"ok": True, **data}, list(data["lines"]) + [data["emergency_note"]])
+            volunteer_lines = list(data.get("volunteer_lines") or [])
+            return emit(
+                {"ok": True, **data},
+                list(data["lines"])
+                + (volunteer_lines or ["No opt-in volunteers are listed in the Neighbor Skill Map."])
+                + [str(data.get("volunteer_surfacing", {}).get("note") or ""), data["emergency_note"]],
+            )
         if action == "audit":
             entries = system.audit_entries(include_hidden=True, limit=100)
             lines = []

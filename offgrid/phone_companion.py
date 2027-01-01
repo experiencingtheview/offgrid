@@ -1110,7 +1110,19 @@ class PhoneCompanion:
                 "test_active": False,
                 "message": _clean(f"Panic state is not available: {exc}", 160),
                 "automatic_911": False,
-                "who_alerted": {"lines": [], "deliveries": []},
+                "who_alerted": {
+                    "lines": [],
+                    "deliveries": [],
+                    "volunteer_lines": ["Volunteer list unavailable until the hub answers."],
+                    "volunteer_surfacing": {
+                        "available": False,
+                        "count": 0,
+                        "shown": 0,
+                        "volunteers": [],
+                        "alerted": False,
+                        "mesh_ready": False,
+                    },
+                },
             }
 
     def panic_action(self, body: Mapping[str, Any]) -> Dict[str, Any]:

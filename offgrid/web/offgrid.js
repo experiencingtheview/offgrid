@@ -67,6 +67,7 @@
   const panicSpeechText = document.getElementById("offgrid-panic-speech-text");
   const panicSpeechNote = document.getElementById("offgrid-panic-speech-note");
   const panicWho = document.getElementById("offgrid-panic-who");
+  const panicVolunteers = document.getElementById("offgrid-panic-volunteers");
   const panicEmergency = document.getElementById("offgrid-panic-emergency");
   const panicProfile = document.getElementById("offgrid-panic-profile");
   const panicProfileUse = document.getElementById("offgrid-panic-profile-use");
@@ -1529,6 +1530,11 @@
       panicWho.innerHTML = (Array.isArray(who.lines) ? who.lines : []).map((line) =>
         '<li class="offgrid-panic-item">' + escape(line) + "</li>"
       ).join("") || '<li class="offgrid-panic-item">Open setup below to add trusted contacts.</li>';
+    }
+    if (panicVolunteers) {
+      panicVolunteers.innerHTML = (Array.isArray(who.volunteer_lines) ? who.volunteer_lines : []).map((line) =>
+        '<li class="offgrid-panic-item">' + escape(line) + "</li>"
+      ).join("") || '<li class="offgrid-panic-item">No opt-in volunteers in the Neighbor Skill Map.</li>';
     }
     if (panicEmergency) {
       setText(
