@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#101114">
+  <meta name="color-scheme" content="dark">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="OffGrid Companion">
+  <title>OffGrid Companion</title>
+  <link rel="manifest" href="./companion-manifest.webmanifest">
+  <link rel="icon" href="../icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="../icon-192.png">
+  <link rel="stylesheet" href="./companion.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="mark" aria-hidden="true">OG</span>
+      <div>
+        <strong>OffGrid Companion</strong>
+        <small id="companion-updated">local phone command center</small>
+      </div>
+    </div>
+    <div class="top-actions">
+      <button id="companion-refresh" class="icon-button" type="button" aria-label="Refresh the companion">Refresh</button>
+    </div>
+  </header>
+
+  <main class="page">
+    <p id="companion-offline" class="banner" role="status" hidden>Offline. Showing the last saved copy. Actions wait until this phone is on the hub's local network.</p>
+    <p id="companion-note" class="banner note" role="status" hidden></p>
+
+    <section class="card" aria-labelledby="companion-mode-title">
+      <p class="eyebrow">House mode</p>
+      <h1 id="companion-mode-title">Home</h1>
+      <p id="companion-mode-detail" class="muted"></p>
+      <div class="row">
+        <button id="companion-mode-home" class="mode" type="button">Home</button>
+        <button id="companion-mode-leaving" class="mode" type="button">Leaving</button>
+      </div>
+    </section>
+
+    <section class="card panic-card" aria-labelledby="companion-panic-title">
+      <p class="eyebrow">Local only, no audio leaves this phone</p>
+      <h2 id="companion-panic-title">Panic button</h2>
+      <p id="companion-panic-status" class="muted panic-status" role="status" aria-live="polite">Panic system loading</p>
+      <p id="companion-panic-message" class="reply" role="status" aria-live="polite"></p>
+      <button id="companion-panic-trigger" class="panic-trigger" type="button">PANIC</button>
+      <p class="hint">Tap once to start the panic profile. Press and hold for a long press. A long press overrides the anti-spam cooldown.</p>
+      <form id="companion-panic-cancel-form" class="talk-form">
+        <label class="sr-only" for="companion-panic-cancel-passphrase">Cancel passphrase</label>
+        <input id="companion-panic-cancel-passphrase" type="password" maxlength="120" placeholder="Cancel passphrase" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <button type="submit">Cancel alert</button>
+      </form>
+      <p class="hint">Cancel needs the owner cancel passphrase. Saying I'm OK never cancels a panic alert.</p>
+      <div class="row">
+        <button id="companion-panic-im-ok" class="secondary" type="button">I'm OK</button>
+        <button id="companion-panic-test" class="secondary" type="button">Run test</button>
+        <button id="companion-panic-stop-test" class="secondary" type="button" hidden>Stop test</button>
+      </div>
+      <form id="companion-panic-speech-form" class="talk-form">
+        <label class="sr-only" for="companion-panic-speech-text">Spoken panic phrase</label>
+        <input id="companion-panic-speech-text" type="text" maxlength="160" placeholder="Type the spoken panic phrase" autocomplete="off">
+        <button type="submit">Check local phrase</button>
+      </form>
+      <p id="companion-panic-speech-note" class="hint">Speech is recognized only on the device. No audio is recorded, uploaded or sent anywhere.</p>
+      <h3>Who gets alerted</h3>
+      <ul id="companion-panic-who" class="list"></ul>
+      <h3>Opt-in volunteers</h3>
+      <ul id="companion-panic-volunteers" class="list"></ul>
+      <p class="hint">Opt-in neighbors from the hub's Neighbor Skill Map. OffGrid does not alert them automatically. Consent is managed on the hub with <code>offgrid neighbor-skills</code>.</p>
+      <p id="companion-panic-emergency" class="hint">OffGrid does not call 911 automatically. It never dials or texts anyone without a paired phone connection.</p>
+      <form id="companion-panic-false-form" class="talk-form">
+        <label class="sr-only" for="companion-panic-false-reason">False alarm reason</label>
+        <input id="companion-panic-false-reason" type="text" maxlength="160" placeholder="False alarm reason" autocomplete="off">
+        <button type="submit">Log false alarm</button>
+      </form>
+      <p class="hint">If an alert is still active, enter the cancel passphrase above first. Test mode never sends real alerts, switches devices or calls anyone.</p>
+      <h3>Recent panic audit</h3>
+      <ul id="companion-panic-audit" class="list"></ul>
+      <p class="hint">No weaponized response is supported. Works without internet on the home Wi-Fi; mesh fallback is used when the convoy bridge is ready.</p>
+    </section>
+
+    <section class="card" aria-labelledby="companion-link-title">
+      <h2 id="companion-link-title">Encrypted phone link</h2>
+      <p id="companion-link-status" class="muted" role="status" aria-live="polite"></p>
+      <p id="companion-link-tunnel" class="hint"></p>
+      <p id="companion-link-wan" class="hint"></p>
+      <p id="companion-link-policy" class="hint"></p>
+      <p id="companion-link-queue" class="hint"></p>
+      <form id="companion-link-form" class="talk-form">
+        <label class="sr-only" for="companion-link-code">Link pairing code</label>
+        <input id="companion-link-code" type="text" maxlength="1200" placeholder="Paste offgrid-link code" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <button type="submit">Pair this phone</button>
+      </form>
+      <div class="row">
+        <button id="companion-link-home" class="secondary" type="button">On home Wi-Fi</button>
+        <button id="companion-link-away" class="secondary" type="button">Away from home</button>
+        <button id="companion-link-push" class="secondary" type="button">Ask hub to send alerts</button>
+        <button id="companion-link-inbox-refresh" class="secondary" type="button">Check relay inbox</button>
+      </div>
+      <p id="companion-link-inbox-note" class="hint" role="status" aria-live="polite"></p>
+      <ul id="companion-link-inbox" class="list"></ul>
+    </section>
+
+    <section class="card" aria-labelledby="companion-alerts-title">
+      <h2 id="companion-alerts-title">Alerts</h2>
+      <p id="companion-alerts-empty" class="muted">No alerts.</p>
+      <ul id="companion-alerts" class="list"></ul>
+    </section>
+
+    <section class="card" aria-labelledby="companion-home-title">
+      <h2 id="companion-home-title">House now</h2>
+      <p id="companion-home-summary" class="muted"></p>
+      <ul id="companion-readings" class="list"></ul>
+    </section>
+
+    <section class="card" aria-labelledby="companion-report-title">
+      <h2 id="companion-report-title">Nightly report</h2>
+      <p id="companion-report-summary" class="muted"></p>
+      <pre id="companion-report-text" class="report"></pre>
+      <button id="companion-report-refresh" class="secondary" type="button">Make report now</button>
+    </section>
+
+    <section class="card" aria-labelledby="companion-talk-title">
+      <h2 id="companion-talk-title">Talk to the house</h2>
+      <p class="muted">Try: status, leaving, home, nightly report, or turn off a light. Speech stays on this phone and this local network.</p>
+      <form id="companion-talk-form" class="talk-form">
+        <label class="sr-only" for="companion-talk-text">Talk to the house</label>
+        <input id="companion-talk-text" type="text" maxlength="300" placeholder="Talk to the house" autocomplete="off">
+        <button type="submit">Send</button>
+      </form>
+      <p id="companion-talk-reply" class="reply" role="status" aria-live="polite"></p>
+      <ul id="companion-talks" class="list"></ul>
+    </section>
+
+    <section class="card" aria-labelledby="companion-fallback-title">
+      <h2 id="companion-fallback-title">Meshtastic fallback</h2>
+      <p id="companion-fallback-status" class="muted"></p>
+      <button id="companion-fallback-toggle" class="secondary" type="button">Turn on</button>
+    </section>
+
+    <section class="card" aria-labelledby="companion-apps-title">
+      <h2 id="companion-apps-title">Phone apps to install</h2>
+      <p class="muted">Install these yourself from the official store. OffGrid never installs apps. It marks each app done only after it opens on this phone.</p>
+      <div id="companion-apps" class="apps"></div>
+    </section>
+
+    <section class="card" aria-labelledby="companion-install-title">
+      <h2 id="companion-install-title">Keep the companion on your Home Screen</h2>
+      <p class="muted">Open your phone browser menu and choose "Add to Home Screen" (or "Install app"). After the first load it works offline on the home Wi-Fi.</p>
+      <p id="companion-privacy" class="muted"></p>
+      <p class="muted">Go to the <a class="inline-link" href="../">OffGrid Home page</a> or the <a class="inline-link" href="../field/">Field cards</a>.</p>
+    </section>
+  </main>
+
+  <script src="./companion-link.js" defer></script>
+  <script src="./companion.js" defer></script>
+</body>
+</html>

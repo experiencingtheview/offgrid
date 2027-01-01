@@ -21,6 +21,7 @@
   <script src="./control-library.js" defer></script>
   <script src="./control-lock.js" defer></script>
   <script src="./control-coding.js" defer></script>
+  <script src="./control-companion.js" defer></script>
   <script src="./control-init.js" defer></script>
 </head>
 <body>
@@ -816,6 +817,94 @@
               </ul>
             </details>
           </div>
+          <div class="card" id="companion-card">
+            <div class="card-head">
+              <h2>Phone companion</h2>
+            </div>
+            <p class="muted small">Open your phone companion over local Wi-Fi. No account, no cloud, no data leaves your network. Press the button, then scan the code with your main phone camera.</p>
+            <div class="button-row">
+              <button id="companion-pair-button" type="button" class="button primary">Show companion QR code</button>
+            </div>
+            <div id="companion-pair-result" class="pair-result" hidden>
+              <div id="companion-pair-qr" class="pair-qr"></div>
+              <p class="muted small">If the camera cannot scan the code, open this address on the phone:</p>
+              <code id="companion-pair-url" class="pair-code"></code>
+              <p id="companion-pair-expiry" class="muted small"></p>
+              <p id="companion-pair-test" class="muted small"></p>
+            </div>
+            <p id="companion-status-line" class="muted small" role="status" aria-live="polite"></p>
+            <p id="companion-note" class="muted small"></p>
+            <p id="companion-error" class="error" role="alert" hidden></p>
+            <div id="companion-link-panel">
+              <h3>Secure remote link</h3>
+              <p class="muted small">WireGuard-class encrypted tunnel and sealed alert relay. Outbound only, so it works behind Starlink CGNAT with no port forwarding. Your personal phone is never locked or taken over. Local traffic never leaves the LAN.</p>
+              <label class="muted small" for="companion-link-relay">Relay endpoint (UDP host:port)</label>
+              <input id="companion-link-relay" type="text" placeholder="relay.example.net:51820" autocomplete="off">
+              <label class="muted small" for="companion-link-lan">Home LAN subnet</label>
+              <input id="companion-link-lan" type="text" value="192.168.1.0/24" autocomplete="off">
+              <label class="muted small" for="companion-link-relay-url">Alert relay URL (optional, HTTPS)</label>
+              <input id="companion-link-relay-url" type="text" placeholder="relay.example.net" autocomplete="off">
+              <label class="muted small" for="companion-link-wan-mode">Starlink WAN plan</label>
+              <select id="companion-link-wan-mode">
+                <option value="unlimited">Starlink Residential (unlimited)</option>
+                <option value="metered">Starlink Mini (metered)</option>
+              </select>
+              <div class="button-row">
+                <button id="companion-link-setup" type="button" class="button small primary">Set up secure tunnel</button>
+                <button id="companion-link-pair" type="button" class="button small secondary">Show link QR code</button>
+                <button id="companion-link-push" type="button" class="button small secondary">Send queued packets</button>
+                <button id="companion-link-refresh" type="button" class="button small secondary">Refresh link</button>
+              </div>
+              <div id="companion-link-config-result" class="pair-result" hidden>
+                <div id="companion-link-config-qr" class="pair-qr"></div>
+                <p class="muted small">Scan this code in the phone WireGuard app. It contains the phone private key, so show it only on this computer.</p>
+              </div>
+              <div id="companion-link-pair-result" class="pair-result" hidden>
+                <div id="companion-link-pair-qr" class="pair-qr"></div>
+                <p class="muted small">Scan this code with the phone camera while the Companion page is open and paired. It is single use and expires.</p>
+                <p class="muted small">If the camera cannot scan it, copy this code to the Companion page and tap Pair this phone:</p>
+                <code id="companion-link-pair-text" class="pair-code"></code>
+              </div>
+              <p id="companion-link-status" class="muted small" role="status" aria-live="polite"></p>
+              <p id="companion-link-tunnel" class="muted small"></p>
+              <p id="companion-link-audit" class="muted small"></p>
+              <p id="companion-link-note" class="muted small"></p>
+              <p id="companion-link-error" class="error" role="alert" hidden></p>
+            </div>
+          </div>
+          <div class="card" id="panic-card">
+            <div class="card-head">
+              <h2>Panic button</h2>
+              <button id="panic-refresh" type="button" class="button small secondary">Refresh</button>
+            </div>
+            <p class="muted small">Panic works without internet on the local network and uses the convoy mesh fallback when ready. No weaponized response is supported. OffGrid does not call 911 automatically.</p>
+            <p id="panic-status" class="muted small" role="status" aria-live="polite">checking</p>
+            <p id="panic-message" class="muted small" role="status" aria-live="polite"></p>
+            <div class="button-row">
+              <button id="panic-trigger" type="button" class="button primary">Trigger panic</button>
+              <button id="panic-test" type="button" class="button small secondary">Test mode</button>
+              <button id="panic-stop-test" type="button" class="button small secondary" hidden>Stop test</button>
+              <button id="panic-im-ok" type="button" class="button small secondary">I'm OK</button>
+            </div>
+            <form id="panic-cancel-form" class="inline-form">
+              <label for="panic-cancel-passphrase">Cancel passphrase</label>
+              <input id="panic-cancel-passphrase" type="password" maxlength="120" autocomplete="off">
+              <button type="submit" class="button small primary">Cancel alert</button>
+            </form>
+            <p class="muted small">Cancel needs the owner cancel passphrase. Saying I'm OK never cancels a panic alert. A duress cancel passphrase looks like it cancels, keeps the alert active and escalates it. Full audit stays in <code>.offgrid/panic/audit.jsonl</code> and the <code>offgrid panic audit</code> command.</p>
+            <p id="panic-emergency" class="muted small"></p>
+            <h3>Who gets alerted</h3>
+            <ul id="panic-who" class="plain-list" aria-live="polite"></ul>
+            <h3>Opt-in volunteers</h3>
+            <ul id="panic-volunteers" class="plain-list" aria-live="polite"></ul>
+            <p class="muted small">Opt-in neighbors from the Neighbor Skill Map. OffGrid does not alert them automatically. Manage consent with <code>offgrid neighbor-skills</code>.</p>
+            <label for="panic-profile">Default response profile</label>
+            <select id="panic-profile"></select>
+            <button id="panic-profile-use" type="button" class="button small secondary">Use this profile</button>
+            <h3>Panic audit</h3>
+            <ul id="panic-audit" class="plain-list" aria-live="polite"></ul>
+            <p id="panic-error" class="error" role="alert" hidden></p>
+          </div>
         </section>
 
         <section id="view-security" class="view" data-view-panel="security" hidden>
@@ -1293,6 +1382,40 @@
         </section>
 
         <section id="view-system" class="view" data-view-panel="system" hidden>
+          <div class="card" id="guided-setup-card">
+            <div class="card-head">
+              <h2>Guided first sensor setup</h2>
+              <button id="guided-refresh" type="button" class="button small secondary">Refresh</button>
+            </div>
+            <p class="muted small">Pair your first sensor step by step in plain words. No account, no cloud, and the sample sensor needs no internet.</p>
+            <p id="guided-progress" class="muted small" role="status" aria-live="polite"></p>
+            <h3 id="guided-title">Pair your first sensor</h3>
+            <ul id="guided-body" class="plain-list"></ul>
+            <p id="guided-detail" class="muted small"></p>
+            <div id="guided-controls" class="button-row"></div>
+            <div id="guided-choices" class="button-row"></div>
+            <form id="guided-connect-form" class="stack-form" hidden>
+              <div>
+                <label for="guided-url">Home Assistant address on your Wi-Fi</label>
+                <input id="guided-url" type="text" maxlength="300" placeholder="homeassistant.local:8123" autocomplete="off">
+              </div>
+              <div>
+                <label for="guided-token">Long-lived access token</label>
+                <input id="guided-token" type="password" maxlength="500" autocomplete="off">
+              </div>
+              <div class="button-row">
+                <button id="guided-connect-submit" type="submit" class="button small primary">Connect</button>
+              </div>
+            </form>
+            <div id="guided-entities" class="button-row"></div>
+            <div class="button-row">
+              <button id="guided-pair" type="button" class="button primary" hidden>Add this sensor</button>
+              <button id="guided-verify" type="button" class="button primary" hidden>Check the reading</button>
+            </div>
+            <p id="guided-reading" class="muted small" role="status"></p>
+            <p id="guided-note" class="muted small" role="status" aria-live="polite"></p>
+            <p id="guided-error" class="error" role="alert" hidden></p>
+          </div>
           <div class="two-column">
             <section class="card">
               <div class="card-head">

@@ -645,3 +645,56 @@ summary:focus-visible {
 .pack-option input { margin-top: 0.2rem; width: 1.05rem; height: 1.05rem; flex: none; }
 .pack-option span { display: grid; gap: 0.1rem; }
 .pack-option small { opacity: 0.8; }
+
+/* Phone-hub app checklist (shown on Android only). */
+.phone-apps {
+  margin-top: 1.4rem;
+  padding-top: 1.1rem;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.phone-app-card {
+  margin: 0.8rem 0;
+  padding: 0.85rem;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 0.8rem;
+}
+
+.phone-app-card h3 {
+  margin: 0 0 0.3rem;
+  font-size: 1rem;
+}
+
+.phone-app-status {
+  display: inline-block;
+  margin: 0 0 0.4rem;
+  padding: 0.1rem 0.5rem;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 999px;
+  font-size: 0.78rem;
+}
+
+.phone-app-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin: 0.5rem 0;
+}
+
+.phone-app-actions a.button {
+  text-decoration: none;
+  display: inline-block;
+}
+
+.phone-app-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.55rem;
+  padding: 0.35rem 0;
+  font-size: 0.92rem;
+}
+
+.phone-app-muted {
+  opacity: 0.78;
+  font-size: 0.88rem;
+}

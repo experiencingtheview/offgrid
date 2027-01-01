@@ -599,6 +599,7 @@ def build_bundle(
             "docs/RUNTIME_UPDATE.md",
             "docs/CODING_BENCHMARK.md",
             "docs/WHATS_NEW.md",
+            "docs/PANIC.md",
         ):
             _copy_required(staging, assets, name)
         if (assets / "language-packs").is_dir():

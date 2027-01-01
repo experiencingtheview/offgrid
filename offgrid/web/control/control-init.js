@@ -239,10 +239,12 @@
     bindHome();
     bindOnboarding();
     bindSystem();
+    bindGuidedSetup();
     bindLearn();
     bindField();
     bindLanguage();
     bindHub();
+    bindCompanion();
     bindSecurity();
     bindLibrary();
     bindCoding();

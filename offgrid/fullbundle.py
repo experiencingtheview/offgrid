@@ -61,6 +61,7 @@ DOC_ASSETS = (
     "RUNTIME_UPDATE.md",
     "CODING_BENCHMARK.md",
     "WHATS_NEW.md",
+    "PANIC.md",
 )
 _CURRENT_STAGE = None
 

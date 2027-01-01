@@ -60,7 +60,13 @@ from .guide import (
 )
 from .home import HomeSetup, HomeSetupError
 from .http_servers import OffGridHTTPServer
+from .recipe_packs import (
+    RecipePackError,
+    catalog as recipe_pack_catalog,
+    rehearse_pack as rehearse_recipe_pack,
+)
 from .mechanic import Mechanic, MechanicError
+from .panic import PanicError, PanicSystem
 from .mechanic_knowledge import (
     KnowledgeError,
     source_rows as mechanic_source_rows,
@@ -718,6 +724,7 @@ class StudioRunner:
         self._teams: Dict[str, Team] = {}
         self.models: ModelRegistry = load_registry(config, workspace.root)
         self._home_setup: Optional[HomeSetup] = None
+        self._panic_system: Optional[PanicSystem] = None
         self._mechanic_tool: Optional[Mechanic] = None
         self._phone_gateway: Optional[PhoneGateway] = None
         self._phone_lock = threading.Lock()
@@ -926,6 +933,14 @@ class StudioRunner:
             recipe_id, expected_home, expected_entity
         )
 
+    def home_recipe_packs(self) -> Dict[str, Any]:
+        return recipe_pack_catalog()
+
+    def home_recipe_pack_rehearse(
+        self, pack_id: Any, inputs: Any = None
+    ) -> Dict[str, Any]:
+        return rehearse_recipe_pack(pack_id, inputs)
+
     def home_connect(
         self,
         url: Any,
@@ -937,6 +952,18 @@ class StudioRunner:
         return self._home().connect(
             url, token, name, entities, allow_control=allow_control
         )
+
+    # -- panic ------------------------------------------------------------
+    def _panic(self) -> PanicSystem:
+        if self._panic_system is None:
+            self._panic_system = PanicSystem(self.workspace.root, self.config)
+        return self._panic_system
+
+    def panic_status(self) -> Dict[str, Any]:
+        return self._panic().snapshot()
+
+    def panic_action(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        return self._panic().handle_action(payload)
 
     # -- mechanic ---------------------------------------------------------
     def _mechanic(self) -> Mechanic:
@@ -3213,6 +3240,32 @@ class StudioServer:
             except HomeSetupError as exc:
                 self._send_error(handler, 400, str(exc))
             return
+        if path == "/v1/offgrid/home/packs":
+            if not self._require_auth(handler):
+                return
+            if self.runner is None or not hasattr(self.runner, "home_recipe_packs"):
+                self._send_error(
+                    handler, 503, "recipe packs are not available in this Studio"
+                )
+                return
+            try:
+                self._send_json(handler, 200, self.runner.home_recipe_packs())
+            except RecipePackError as exc:
+                self._send_error(handler, 400, str(exc))
+            return
+        if path == "/v1/offgrid/panic":
+            if not self._require_auth(handler):
+                return
+            if self.runner is None or not hasattr(self.runner, "panic_status"):
+                self._send_error(
+                    handler, 503, "panic system is not available in this Studio"
+                )
+                return
+            try:
+                self._send_json(handler, 200, self.runner.panic_status())
+            except PanicError as exc:
+                self._send_error(handler, 400, str(exc))
+            return
         if path == "/v1/offgrid/mechanic":
             if not self._require_auth(handler):
                 return
@@ -3986,6 +4039,7 @@ class StudioServer:
             "/v1/offgrid/home/recipes/enable",
             "/v1/offgrid/home/recipes/remove",
             "/v1/offgrid/home/recipes/disable",
+            "/v1/offgrid/home/packs/rehearse",
         ):
             if not self._require_auth(handler):
                 return
@@ -4018,6 +4072,10 @@ class StudioServer:
                     result = self.runner.home_recipe_remove(
                         body.get("id"), body.get("home"), body.get("entity")
                     )
+                elif path.endswith("/packs/rehearse"):
+                    result = self.runner.home_recipe_pack_rehearse(
+                        body.get("id"), body.get("inputs")
+                    )
                 else:
                     result = self.runner.home_connect(
                         body.get("url"),
@@ -4026,7 +4084,7 @@ class StudioServer:
                         body.get("entities"),
                         allow_control=bool(body.get("allow_control")),
                     )
-            except HomeSetupError as exc:
+            except (HomeSetupError, RecipePackError) as exc:
                 self._send_error(handler, 400, str(exc))
                 return
             except Exception as exc:  # noqa: BLE001 - browser needs a readable error
@@ -4126,6 +4184,27 @@ class StudioServer:
                 return
             except Exception as exc:  # noqa: BLE001 - browser needs a readable error
                 self._send_error(handler, 500, f"translation stopped: {exc}")
+                return
+            self._send_json(handler, 200, result)
+            return
+        if path == "/v1/offgrid/panic":
+            if not self._require_auth(handler):
+                return
+            body = self._read_json(handler)
+            if body is None:
+                return
+            if self.runner is None or not hasattr(self.runner, "panic_action"):
+                self._send_error(
+                    handler, 503, "panic system is not available in this Studio"
+                )
+                return
+            try:
+                result = self.runner.panic_action(body)
+            except PanicError as exc:
+                self._send_error(handler, 400, str(exc))
+                return
+            except Exception as exc:  # noqa: BLE001 - browser needs a readable error
+                self._send_error(handler, 500, f"panic stopped: {exc}")
                 return
             self._send_json(handler, 200, result)
             return

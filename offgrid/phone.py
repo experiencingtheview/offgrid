@@ -47,6 +47,14 @@ from . import i18n
 from . import phrasebook
 from . import private
 from ._qrcodegen import QrCode
+from .companion_apps import ChecklistError, ChecklistStore
+from .companion_link import (
+    CompanionLinkError,
+    TUNNEL_IPS,
+    TUNNEL_SUBNET,
+    parse_pairing_qr,
+    refuses_personal_phone_action,
+)
 from .devices import DeviceError, DeviceManager
 from .http_servers import OffGridHTTPServer
 from .field_mode import (
@@ -57,6 +65,7 @@ from .field_mode import (
     emergency_cards,
     field_checklists,
 )
+from .phone_companion import CompanionError, PhoneCompanion, PRIVACY_NOTE
 
 PHONE_DIR = Path(__file__).resolve().parent / "web" / "phone"
 DEFAULT_PORT = 8790
@@ -72,7 +81,7 @@ MAX_SESSIONS = 8
 MAX_BODY = 8192
 COOKIE_NAME = "offgrid_phone"
 SAFE_CONTROL_KINDS = ("light", "switch", "fan")
-FIELD_ASSET_VERSION = "2026-12-30.2"
+FIELD_ASSET_VERSION = "2026-12-31.2"
 FIELD_CACHE_NAME = "offgrid-phone-v2"
 FIELD_INSTALL_NOTE = (
     "Install needs HTTPS or localhost. On an open LAN HTTP link, "
@@ -82,11 +91,25 @@ FIELD_PAIRING_TEST = (
     "After pairing, the Field page loads /phone/api/field and shows a "
     "pairing test result."
 )
+COMPANION_PAIRING_TEST = (
+    "After pairing, the Companion page loads /phone/api/companion and shows "
+    "alerts, the nightly report and the phone app checklist."
+)
+COMPANION_INSTALL_NOTE = (
+    "Install needs HTTPS or localhost. On an open LAN HTTP link, use Add to "
+    "Home Screen instead. The companion works offline on the home Wi-Fi after "
+    "the first load."
+)
 DEFAULT_CSP = (
     "default-src 'self'; style-src 'self'; script-src 'self'; "
     "img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; "
     "manifest-src 'self'; base-uri 'none'; form-action 'self'; "
     "frame-ancestors 'none'"
+)
+
+COMPANION_CSP = DEFAULT_CSP.replace(
+    "connect-src 'self';",
+    "connect-src 'self' https: http://127.0.0.1:*;",
 )
 
 CONTENT_TYPES = {
@@ -617,6 +640,10 @@ class PhoneGateway:
         self._pair_expires = 0.0
         self._field_pair_code = ""
         self._field_pair_expires = 0.0
+        self._companion_pair_code = ""
+        self._companion_pair_expires = 0.0
+        self._companion: Optional[PhoneCompanion] = None
+        self._companion_apps: Optional[ChecklistStore] = None
         self._attempts: List[float] = []
         configured = str(
             getattr(config, "phone_sessions_file", ".offgrid/phone-sessions.json")
@@ -700,6 +727,8 @@ class PhoneGateway:
             self._pair_expires = 0.0
             self._field_pair_code = ""
             self._field_pair_expires = 0.0
+            self._companion_pair_code = ""
+            self._companion_pair_expires = 0.0
             secure_server = self._secure_server
             secure_thread = self._secure_thread
             self._secure_server = None
@@ -746,6 +775,7 @@ class PhoneGateway:
         with self._lock:
             pairing = self._pairing_locked()
             field_pairing = self._field_pairing_locked()
+            companion_pairing = self._companion_pairing_locked()
             return {
                 "available": True,
                 "running": self._server is not None,
@@ -775,6 +805,22 @@ class PhoneGateway:
                     )
                     if field_pairing
                     else 0,
+                },
+                "companion": {
+                    "url": f"{self.url_base}/phone/companion/" if self.address else "",
+                    "asset_version": FIELD_ASSET_VERSION,
+                    "cache_version": FIELD_ASSET_VERSION,
+                    "cache_name": FIELD_CACHE_NAME,
+                    "install_note": COMPANION_INSTALL_NOTE,
+                    "pairing_test": COMPANION_PAIRING_TEST,
+                    "privacy": PRIVACY_NOTE,
+                    "pairing": companion_pairing,
+                    "expires_in": int(
+                        max(0, self._companion_pair_expires - time.time())
+                    )
+                    if companion_pairing
+                    else 0,
+                    "link": self._companion_backend().link_status(),
                 },
             }
 
@@ -819,6 +865,30 @@ class PhoneGateway:
             "port": self.port,
             "install_note": FIELD_INSTALL_NOTE,
             "pairing_test": FIELD_PAIRING_TEST,
+        }
+
+    def _companion_pairing_locked(self) -> Optional[Dict[str, Any]]:
+        if not self._companion_pair_code:
+            return None
+        remaining = int(self._companion_pair_expires - time.time())
+        if remaining <= 0:
+            self._companion_pair_code = ""
+            self._companion_pair_expires = 0.0
+            return None
+        code = urllib.parse.quote(self._companion_pair_code, safe="")
+        url = f"{self.url_base}/phone/pair/companion?code={code}"
+        return {
+            "url": url,
+            "qr_svg": qr_svg(url),
+            "companion_url": f"{self.url_base}/phone/companion/",
+            "api_url": "/phone/api/companion",
+            "expires_at": int(self._companion_pair_expires),
+            "expires_in": remaining,
+            "address": self.address,
+            "port": self.port,
+            "install_note": COMPANION_INSTALL_NOTE,
+            "pairing_test": COMPANION_PAIRING_TEST,
+            "privacy": PRIVACY_NOTE,
         }
 
     def _secure_ticket_locked(self) -> str:
@@ -965,6 +1035,156 @@ class PhoneGateway:
             self._field_pair_code = ""
             self._field_pair_expires = 0.0
         return self.sessions.create()
+
+    def pair_companion(self) -> Dict[str, Any]:
+        """Create a one-time pairing link that opens the phone Companion page."""
+        if not self._fixed_address:
+            self.address = detect_lan_address() or self.address
+        self.start()
+        with self._lock:
+            self._companion_pair_code = secrets.token_urlsafe(18)
+            self._companion_pair_expires = time.time() + PAIR_TTL
+            pairing = self._companion_pairing_locked()
+            assert pairing is not None
+            return pairing
+
+    def claim_companion(self, code: Any) -> str:
+        supplied = str(code or "").strip()
+        now = time.time()
+        with self._lock:
+            self._attempts = [value for value in self._attempts if now - value < 60]
+            if len(self._attempts) >= 20:
+                raise PhoneError("Too many pairing attempts. Wait a minute and try again.", 429)
+            self._attempts.append(now)
+            if not supplied:
+                raise PhoneError("This Companion pairing link is missing its code.", 400)
+            if not self._companion_pair_code:
+                raise PhoneError(
+                    "This Companion pairing code was already used or replaced. "
+                    "Show a new code on the computer.",
+                    410,
+                )
+            if self._companion_pair_expires <= now:
+                self._companion_pair_code = ""
+                self._companion_pair_expires = 0.0
+                raise PhoneError(
+                    "This Companion pairing code has expired. Show a new code on the computer.",
+                    410,
+                )
+            if not hmac.compare_digest(supplied, self._companion_pair_code):
+                raise PhoneError("That Companion pairing code is not valid.", 403)
+            self._companion_pair_code = ""
+            self._companion_pair_expires = 0.0
+        return self.sessions.create()
+
+    # -- companion state -------------------------------------------------
+    def _companion_backend(self) -> PhoneCompanion:
+        if self._companion is None:
+            self._companion = PhoneCompanion(
+                self.root,
+                self.config,
+                apps=self._companion_apps_store(),
+            )
+        return self._companion
+
+    def _companion_apps_store(self) -> ChecklistStore:
+        if self._companion_apps is None:
+            self._companion_apps = ChecklistStore(self.root)
+        return self._companion_apps
+
+    def companion_link(self) -> Any:
+        """Return the shared CompanionLink backend for link routes."""
+        return self._companion_backend().companion_link()
+
+    def companion_push_relay(self) -> Dict[str, Any]:
+        """Push sealed companion packets to the configured relay."""
+        return self._companion_backend().push_relay()
+
+    def pair_companion_link(self, relay_url: Any = None) -> Dict[str, Any]:
+        """Create a link pairing code whose QR opens the companion with it."""
+        if not self._fixed_address:
+            self.address = detect_lan_address() or self.address
+        self.start()
+        result = dict(self.companion_link().create_pairing(relay_url=relay_url))
+        qr_text = str(result.get("qr_text") or "")
+        url = (
+            f"{self.url_base}/phone/companion/?link="
+            + urllib.parse.quote(qr_text, safe="")
+        )
+        result["pairing_url"] = url
+        result["url"] = url
+        result["pairing_qr_svg"] = qr_svg(url)
+        result["qr_svg"] = result["pairing_qr_svg"]
+        return result
+
+    def companion_snapshot(self, platform: str = "android", online: bool = True) -> Dict[str, Any]:
+        try:
+            return self._companion_backend().snapshot(platform=platform, online=online)
+        except (CompanionError, ChecklistError) as exc:
+            raise PhoneError(str(exc), 400) from exc
+
+    def companion_action(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        if not isinstance(body, dict):
+            raise PhoneError("Send a JSON object with an action.", 400)
+        action = str(body.get("action") or "")
+        if refuses_personal_phone_action(action):
+            raise PhoneError(
+                "OffGrid never locks or takes over your personal phone.", 403
+            )
+        companion = self._companion_backend()
+        try:
+            if action.startswith("panic_"):
+                return companion.panic_action(body)
+            if action == "mode":
+                return companion.set_mode(body.get("value"))
+            if action == "talk":
+                return companion.talk(body.get("text"), control=self.control)
+            if action == "ack":
+                return companion.ack(body.get("id"))
+            if action == "report":
+                return companion.nightly_report(force=body.get("force", True))
+            if action == "fallback":
+                if "enabled" not in body:
+                    raise PhoneError("Send enabled true or false.", 400)
+                return companion.set_fallback(body.get("enabled"))
+            if action == "run_fallback":
+                return companion.queue_meshtastic_fallback()
+            if action == "link_probe":
+                if "lan_up" not in body or "relay_up" not in body:
+                    raise PhoneError("Send lan_up and relay_up true or false.", 400)
+                result = companion.update_link(body.get("lan_up"), body.get("relay_up"))
+                out = dict(result)
+                out["link"] = companion.link_status()
+                return out
+            if action == "relay_push":
+                return companion.push_relay()
+            if action == "link_alerts":
+                return companion.queue_link_alerts()
+            if action == "link_pair":
+                qr_text = body.get("qr_text")
+                if not isinstance(qr_text, str) or not qr_text.strip():
+                    raise PhoneError("Paste or scan the offgrid-link code first.", 400)
+                payload = parse_pairing_qr(qr_text)
+                return companion.companion_link().claim_pairing(
+                    payload["code"],
+                    body.get("phone_public_key"),
+                    body.get("label") or "Personal phone",
+                )
+        except CompanionError as exc:
+            raise PhoneError(str(exc), 400) from exc
+        except CompanionLinkError as exc:
+            raise PhoneError(str(exc), 400) from exc
+        except ChecklistError as exc:
+            raise PhoneError(str(exc), 400) from exc
+        raise PhoneError("Unknown companion action.", 400)
+
+    def companion_apps_action(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        if not isinstance(body, dict):
+            raise PhoneError("Send a JSON object with an action.", 400)
+        try:
+            return self._companion_apps_store().apply_action("companion", body)
+        except ChecklistError as exc:
+            raise PhoneError(str(exc), 400) from exc
 
     # -- home state ------------------------------------------------------
     def _configured_manager(self) -> DeviceManager:
@@ -1270,6 +1490,14 @@ class PhoneGateway:
             address = mapped
         if address.is_loopback:
             return True
+        if str(address) == TUNNEL_IPS["hub"]:
+            client = getattr(handler, "client_address", ("", 0))[0]
+            try:
+                client_ip = ipaddress.ip_address(str(client).split("%", 1)[0])
+            except ValueError:
+                client_ip = None
+            if client_ip is not None and client_ip in ipaddress.ip_network(TUNNEL_SUBNET):
+                return True
         try:
             expected = ipaddress.ip_address(str(self.address or ""))
         except ValueError:
@@ -1351,6 +1579,24 @@ class PhoneGateway:
                 return
             self._send_field_pair_page(handler, pairing)
             return
+        if path in ("/phone/companion-pair", "/phone/companion-pair/"):
+            client = getattr(handler, "client_address", ("", 0))[0]
+            if not _is_loopback_client(client):
+                handler.close_connection = True
+                self._send_error(
+                    handler, 403, "Companion pairing is shown on the computer only"
+                )
+                return
+            if path == "/phone/companion-pair":
+                self._redirect(handler, "/phone/companion-pair/")
+                return
+            try:
+                pairing = self.pair_companion()
+            except PhoneError as exc:
+                self._send_error(handler, exc.status, str(exc))
+                return
+            self._send_companion_pair_page(handler, pairing)
+            return
         if path == "/phone/secure":
             try:
                 token = self.claim_secure((query.get("code") or [""])[0])
@@ -1364,6 +1610,17 @@ class PhoneGateway:
             return
         if path == "/phone/field":
             self._redirect(handler, "/phone/field/")
+            return
+        if path == "/phone/companion":
+            self._redirect(handler, "/phone/companion/")
+            return
+        if path == "/phone/pair/companion":
+            try:
+                token = self.claim_companion((query.get("code") or [""])[0])
+            except PhoneError as exc:
+                self._send_pair_error(handler, exc.status, str(exc))
+                return
+            self._redirect(handler, "/phone/companion/?paired=1", cookie=token)
             return
         if path == "/phone/pair/field":
             try:
@@ -1404,6 +1661,25 @@ class PhoneGateway:
                 name = "field-manifest.webmanifest"
             self._serve_static(handler, name)
             return
+        if path in (
+            "/phone/companion/",
+            "/phone/companion/index.html",
+            "/phone/companion/companion.html",
+        ):
+            self._serve_static(handler, "companion.html")
+            return
+        if path in (
+            "/phone/companion/companion.css",
+            "/phone/companion/companion.js",
+            "/phone/companion/companion-link.js",
+            "/phone/companion/companion-manifest.webmanifest",
+            "/phone/companion/manifest.webmanifest",
+        ):
+            name = path.rsplit("/", 1)[-1]
+            if name == "manifest.webmanifest":
+                name = "companion-manifest.webmanifest"
+            self._serve_static(handler, name)
+            return
         if path == "/phone/icon-192.png":
             self._send(handler, 200, "image/png", phone_icon_png(192), cache="public, max-age=86400")
             return
@@ -1421,6 +1697,21 @@ class PhoneGateway:
                     return
                 try:
                     pairing = self.pair_field()
+                except PhoneError as exc:
+                    self._send_error(handler, exc.status, str(exc))
+                    return
+                self._send_json(handler, 200, pairing)
+                return
+            if path == "/phone/api/companion-pair":
+                client = getattr(handler, "client_address", ("", 0))[0]
+                if not _is_loopback_client(client):
+                    handler.close_connection = True
+                    self._send_error(
+                        handler, 403, "Companion pairing is shown on the computer only"
+                    )
+                    return
+                try:
+                    pairing = self.pair_companion()
                 except PhoneError as exc:
                     self._send_error(handler, exc.status, str(exc))
                     return
@@ -1445,6 +1736,17 @@ class PhoneGateway:
                 try:
                     requested = (query.get("lang") or [""])[0]
                     self._send_json(handler, 200, self.field_snapshot(requested or "en"))
+                except PhoneError as exc:
+                    self._send_error(handler, exc.status, str(exc))
+                return
+            if path == "/phone/api/companion":
+                platform = (query.get("platform") or ["android"])[0]
+                online_raw = (query.get("online") or ["1"])[0].strip().lower()
+                online = online_raw not in ("0", "false", "no", "off")
+                try:
+                    self._send_json(
+                        handler, 200, self.companion_snapshot(platform, online)
+                    )
                 except PhoneError as exc:
                     self._send_error(handler, exc.status, str(exc))
                 return
@@ -1478,7 +1780,12 @@ class PhoneGateway:
             handler.close_connection = True
             self._send_error(handler, 400, "invalid request path")
             return
-        if path not in ("/phone/api/control", "/phone/api/secure"):
+        if path not in (
+            "/phone/api/control",
+            "/phone/api/secure",
+            "/phone/api/companion",
+            "/phone/api/companion/apps",
+        ):
             handler.close_connection = True
             self._send_error(handler, 404, "not found")
             return
@@ -1507,6 +1814,17 @@ class PhoneGateway:
             return
         body = self._read_json(handler)
         if body is None:
+            return
+        if path in ("/phone/api/companion", "/phone/api/companion/apps"):
+            try:
+                if path == "/phone/api/companion":
+                    result = self.companion_action(body)
+                else:
+                    result = self.companion_apps_action(body)
+            except PhoneError as exc:
+                self._send_error(handler, exc.status, str(exc))
+                return
+            self._send_json(handler, 200, result)
             return
         try:
             result = self.control(body.get("device"), body.get("point"), body.get("value"))
@@ -1645,6 +1963,57 @@ class PhoneGateway:
             ),
         )
 
+    def _send_companion_pair_page(
+        self, handler: BaseHTTPRequestHandler, pairing: Dict[str, Any]
+    ) -> None:
+        """Render the desktop-only Companion pairing page with a fresh QR code."""
+        url = html.escape(str(pairing.get("url") or ""), quote=True)
+        companion_url = html.escape(str(pairing.get("companion_url") or ""), quote=True)
+        install_note = html.escape(COMPANION_INSTALL_NOTE)
+        pairing_test = html.escape(COMPANION_PAIRING_TEST)
+        privacy = html.escape(PRIVACY_NOTE)
+        minutes = max(1, int(pairing.get("expires_in") or 0) // 60)
+        qr = str(pairing.get("qr_svg") or "")
+        body = (
+            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+            "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+            "<title>Pair OffGrid Companion · OffGrid</title></head>"
+            "<body style=\"font:16px/1.5 system-ui,sans-serif;max-width:40rem;"
+            "margin:6vh auto;padding:0 1.2rem;color:#e4e4e7;background:#101114\">"
+            "<h1>Pair OffGrid Companion</h1>"
+            "<p>Show this page on your computer and scan the code with your main "
+            "phone camera. The phone must be on the same local Wi-Fi or Ethernet "
+            "network. No account and no cloud service are used.</p>"
+            f"<div id=\"companion-pair-qr\" style=\"display:inline-block;background:#fff;"
+            f"padding:12px;border-radius:14px;line-height:0\">{qr}</div>"
+            "<p>If the camera cannot scan the code, open this address on the phone:"
+            f"<br><code id=\"companion-pair-url\" style=\"overflow-wrap:anywhere\">{url}</code></p>"
+            f"<p>This one-time code expires in about {minutes} minutes.</p>"
+            "<h2>Pairing test</h2>"
+            "<ol>"
+            "<li>Scan the code. The phone opens OffGrid Companion and pairs automatically.</li>"
+            f"<li id=\"companion-pair-test\">{pairing_test} A pass shows the "
+            "<b>Paired</b> note on the Companion page.</li>"
+            "<li>If the test does not pass, return to this page for a new code and "
+            "check that both devices use the same local network.</li>"
+            "</ol>"
+            f"<p id=\"companion-pair-install-note\">{install_note}</p>"
+            f"<p id=\"companion-pair-privacy\">{privacy}</p>"
+            f"<p>Companion page address: <code>{companion_url}</code></p>"
+            "<p><a style=\"color:#ff8a3d\" href=\"/phone/companion-pair/\">Show a new code</a></p>"
+            "</body></html>"
+        ).encode("utf-8")
+        self._send(
+            handler,
+            200,
+            "text/html; charset=utf-8",
+            body,
+            csp=(
+                "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; "
+                "form-action 'none'; frame-ancestors 'none'"
+            ),
+        )
+
     def _redirect(
         self,
         handler: BaseHTTPRequestHandler,
@@ -1690,7 +2059,8 @@ class PhoneGateway:
             candidate.suffix.lower(), "application/octet-stream"
         )
         cache = "no-cache" if candidate.suffix.lower() in (".html", ".js", ".css", ".webmanifest") else "public, max-age=3600"
-        self._send(handler, 200, content_type, body, cache=cache)
+        csp = COMPANION_CSP if relative.startswith("companion") else DEFAULT_CSP
+        self._send(handler, 200, content_type, body, cache=cache, csp=csp)
 
     def _read_json(self, handler: BaseHTTPRequestHandler) -> Optional[Dict[str, Any]]:
         if handler.headers.get("Transfer-Encoding"):

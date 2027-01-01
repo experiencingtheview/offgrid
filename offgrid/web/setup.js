@@ -31,6 +31,12 @@
   const diagnosticsRecheck = document.getElementById("diagnostics-recheck");
   const copyDiagnostics = document.getElementById("copy-diagnostics");
   const copyStatus = document.getElementById("copy-status");
+  const phoneApps = document.getElementById("phone-apps");
+  const phoneAppsList = document.getElementById("phone-apps-list");
+  const phoneAppsStatus = document.getElementById("phone-apps-status");
+  const phoneAppsNote = document.getElementById("phone-apps-note");
+  const phoneAppsError = document.getElementById("phone-apps-error");
+  const phoneAppsRefresh = document.getElementById("phone-apps-refresh");
 
   let redirecting = false;
   let busy = false;
@@ -46,6 +52,7 @@
   let lastPreflight = "";
   let lastStage = "";
   let copyTimer = 0;
+  let phoneAppsLoaded = false;
 
   function tr(value) {
     const i18n = window.OffGridSetupI18n;
@@ -435,8 +442,13 @@
   }
 
   function render(status) {
+    const androidHub = Boolean(status.android);
+    const readyNow = Boolean(status.ready && status.studio_url);
     statusTitle.textContent = titleFor(status);
-    statusText.textContent = status.message || "";
+    statusText.textContent =
+      androidHub && readyNow
+        ? "OffGrid is ready. Use the phone app checklist below, then press Open OffGrid."
+        : status.message || "";
     statusDot.className = "status-dot";
     if (status.stage === "ready") statusDot.classList.add("ready");
     if (status.stage === "error" || status.stage === "preflight") {
@@ -446,6 +458,7 @@
     renderSetupLanguage(status);
     renderModelChoices(status);
     renderLanguagePacks(status);
+    syncPhoneApps(status);
     renderDiagnostics(status.preflight);
     if (status.stage === "preflight" && lastStage !== "preflight") {
       diagnostics.open = true;
@@ -488,7 +501,7 @@
     endpoint.disabled = busy || working;
     connect.disabled = busy || working;
 
-    if (isReady && !redirecting) {
+    if (isReady && !redirecting && !androidHub) {
       redirecting = true;
       statusText.textContent = "Opening OffGrid…";
       window.setTimeout(() => {
@@ -662,6 +675,310 @@
   if (setupLanguageSelect) {
     setupLanguageSelect.addEventListener("change", changeSetupLanguage);
   }
+
+  function phoneNode(tag, className, text) {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    if (text !== undefined && text !== null) el.textContent = String(text);
+    return el;
+  }
+
+  function readPhoneChecks() {
+    try {
+      const raw = window.sessionStorage.getItem("offgrid-hub-app-checks");
+      const value = raw ? JSON.parse(raw) : {};
+      return value && typeof value === "object" ? value : {};
+    } catch (error) {
+      return {};
+    }
+  }
+
+  function writePhoneChecks(checks) {
+    try {
+      window.sessionStorage.setItem("offgrid-hub-app-checks", JSON.stringify(checks));
+    } catch (error) {
+      /* keep the checklist usable without storage */
+    }
+  }
+
+  function markPhoneChecksObserved() {
+    const checks = readPhoneChecks();
+    let changed = false;
+    Object.keys(checks).forEach((key) => {
+      const item = checks[key];
+      if (item && item.attempt_id && !item.observed) {
+        item.observed = true;
+        changed = true;
+      }
+    });
+    if (changed) writePhoneChecks(checks);
+  }
+
+  function renderPhoneApps(data) {
+    phoneAppsList.textContent = "";
+    phoneAppsNote.textContent = String((data && (data.online_note || data.offline_note)) || "");
+    const apps = data && Array.isArray(data.apps) ? data.apps : [];
+    const pending = data && Array.isArray(data.pending) ? data.pending : [];
+    if (pending.length) {
+      phoneAppsList.appendChild(
+        phoneNode(
+          "p",
+          "phone-app-muted",
+          "Queued for the next internet connection: " + pending.map((item) => item.name).join(", ") + "."
+        )
+      );
+    }
+    apps.forEach((app) => phoneAppsList.appendChild(buildPhoneAppCard(app)));
+  }
+
+  function buildPhoneConfigSteps(app) {
+    const box = phoneNode("div", "phone-app-steps");
+    const steps = Array.isArray(app.config_steps) ? app.config_steps : [];
+    steps.forEach((step) => {
+      const row = phoneNode("label", "phone-app-step");
+      const box2 = document.createElement("input");
+      box2.type = "checkbox";
+      box2.checked = step.done === true;
+      box2.addEventListener("change", () => {
+        phoneAppAction({
+          action: "config_step",
+          app_id: app.id,
+          step_id: step.id,
+          done: box2.checked,
+        });
+      });
+      row.appendChild(box2);
+      row.appendChild(phoneNode("span", "", step.text || ""));
+      box.appendChild(row);
+    });
+    if (app.config_complete) {
+      box.appendChild(phoneNode("p", "phone-app-muted", "All first-open steps are done."));
+    } else {
+      const skipConfig = phoneNode("button", "button small secondary", "Skip first-open steps");
+      skipConfig.type = "button";
+      skipConfig.addEventListener("click", () => {
+        phoneAppAction({ action: "skip_config", app_id: app.id, platform: "android" });
+      });
+      box.appendChild(skipConfig);
+    }
+    return box;
+  }
+
+  function handlePhoneStoreClick(event, app) {
+    const store = app.store && typeof app.store === "object" ? app.store : {};
+    const url = typeof store.url === "string" ? store.url : "";
+    if (!url) {
+      event.preventDefault();
+      phoneAppsStatus.textContent = "No official store link is listed for this device.";
+      return;
+    }
+    if (navigator.onLine === false) {
+      event.preventDefault();
+      phoneAppAction(
+        { action: "open_store", app_id: app.id, platform: "android", online: false },
+        true
+      );
+      return;
+    }
+    phoneAppsStatus.textContent =
+      "Store page opened. Install " + (app.name || "the app") +
+      " yourself, then come back and tap \"Check that it opens\".";
+    fetch("/api/apps", {
+      method: "POST",
+      keepalive: true,
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({
+        action: "open_store",
+        app_id: app.id,
+        platform: "android",
+        online: true,
+      }),
+    })
+      .then(() => loadPhoneApps())
+      .catch(() => {
+        /* the store still opens; the next refresh shows the true state */
+      });
+  }
+
+  function buildPhoneAppCard(app) {
+    const card = phoneNode("article", "phone-app-card");
+    card.appendChild(phoneNode("h3", "", app.name || "App"));
+    card.appendChild(phoneNode("p", "phone-app-status", app.status_label || "Not started"));
+    card.appendChild(phoneNode("p", "phone-app-muted", app.purpose || ""));
+    if (app.config_summary) {
+      card.appendChild(phoneNode("p", "phone-app-muted", "First-open setup: " + app.config_summary));
+    }
+    const actions = phoneNode("div", "phone-app-actions");
+    const store = app.store && typeof app.store === "object" ? app.store : {};
+    const storeUrl = typeof store.url === "string" ? store.url : "";
+    if (storeUrl) {
+      const link = phoneNode("a", "button small secondary", store.label || "Open official store");
+      link.href = storeUrl;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.addEventListener("click", (event) => handlePhoneStoreClick(event, app));
+      actions.appendChild(link);
+    } else if (store.note) {
+      card.appendChild(phoneNode("p", "phone-app-muted", store.note));
+    }
+    if (app.android_package) {
+      const openApp = phoneNode("a", "button small secondary", "Open " + (app.name || "app"));
+      openApp.href = "intent:#Intent;package=" + encodeURIComponent(app.android_package) + ";end";
+      actions.appendChild(openApp);
+    }
+    const check = readPhoneChecks()[app.id];
+    if (app.verified) {
+      if (app.config_skipped) {
+        card.appendChild(phoneNode("p", "phone-app-muted", "First-open steps are skipped. You can do them later."));
+      } else {
+        card.appendChild(buildPhoneConfigSteps(app));
+      }
+      card.appendChild(phoneNode("p", "phone-app-muted", app.safety || ""));
+    } else if (app.deferred_offline) {
+      card.appendChild(
+        phoneNode(
+          "p",
+          "phone-app-muted",
+          "Needs internet once. Queued for the next connection. OffGrid has not installed it."
+        )
+      );
+      const resume = phoneNode("button", "button small secondary", "Internet is back - clear queue");
+      resume.type = "button";
+      resume.addEventListener("click", () => {
+        if (navigator.onLine === false) {
+          phoneAppsStatus.textContent = "Still offline. The download stays queued until there is internet once.";
+          return;
+        }
+        phoneAppAction({ action: "resume", app_id: app.id, platform: "android", online: true });
+      });
+      actions.appendChild(resume);
+    } else if (check && check.attempt_id) {
+      card.appendChild(
+        phoneNode(
+          "p",
+          "phone-app-muted",
+          "Open " + (app.name || "the app") + " on this phone, then come back and confirm that it opened."
+        )
+      );
+      const yes = phoneNode("button", "button small primary", "Yes, it opened");
+      yes.type = "button";
+      yes.addEventListener("click", () => confirmPhoneApp(app, true));
+      const no = phoneNode("button", "button small secondary", "No, not yet");
+      no.type = "button";
+      no.addEventListener("click", () => confirmPhoneApp(app, false));
+      actions.appendChild(yes);
+      actions.appendChild(no);
+    } else {
+      const start = phoneNode("button", "button small primary", "Check that it opens");
+      start.type = "button";
+      start.addEventListener("click", () => beginPhoneVerify(app));
+      actions.appendChild(start);
+    }
+    if (!app.verified) {
+      if (!app.deferred_offline && storeUrl) {
+        const queue = phoneNode("button", "button small secondary", "Queue - no internet now");
+        queue.type = "button";
+        queue.addEventListener("click", () => {
+          phoneAppAction(
+            { action: "open_store", app_id: app.id, platform: "android", online: false },
+            true
+          );
+        });
+        actions.appendChild(queue);
+      }
+      const skip = phoneNode("button", "button small secondary", "Skip");
+      skip.type = "button";
+      skip.addEventListener("click", () => {
+        const checks = readPhoneChecks();
+        delete checks[app.id];
+        writePhoneChecks(checks);
+        phoneAppAction({ action: "skip", app_id: app.id, platform: "android" });
+      });
+      actions.appendChild(skip);
+    }
+    card.appendChild(actions);
+    card.appendChild(phoneNode("p", "phone-app-muted", app.install_note || ""));
+    if (!app.verified) card.appendChild(phoneNode("p", "phone-app-muted", app.verify_note || ""));
+    return card;
+  }
+
+  async function loadPhoneApps() {
+    phoneAppsError.hidden = true;
+    try {
+      const online = navigator.onLine !== false ? "1" : "0";
+      const data = await api("/api/apps?platform=android&online=" + online);
+      renderPhoneApps(data);
+    } catch (error) {
+      phoneAppsError.hidden = false;
+      phoneAppsError.textContent = String(error.message || error);
+    }
+  }
+
+  async function phoneAppAction(payload, allowOffline) {
+    phoneAppsError.hidden = true;
+    if (navigator.onLine === false && !allowOffline) {
+      phoneAppsStatus.textContent = "This phone is offline. Connect to Wi-Fi and try again. Nothing was sent.";
+      return null;
+    }
+    try {
+      const data = await api("/api/apps", "POST", payload);
+      await loadPhoneApps();
+      if (data && data.message) phoneAppsStatus.textContent = data.message;
+      return data;
+    } catch (error) {
+      phoneAppsError.hidden = false;
+      phoneAppsError.textContent = String(error.message || error);
+      return null;
+    }
+  }
+
+  async function beginPhoneVerify(app) {
+    const data = await phoneAppAction({ action: "begin_verify", app_id: app.id, platform: "android" });
+    if (!data) return;
+    if (data.attempt_id) {
+      const checks = readPhoneChecks();
+      checks[app.id] = { attempt_id: data.attempt_id, observed: false };
+      writePhoneChecks(checks);
+    }
+    await loadPhoneApps();
+    if (data.message) phoneAppsStatus.textContent = data.message;
+  }
+
+  async function confirmPhoneApp(app, confirmed) {
+    const checks = readPhoneChecks();
+    const check = checks[app.id];
+    const attemptId = check && check.attempt_id ? check.attempt_id : app.attempt_id || "";
+    if (!attemptId) {
+      phoneAppsStatus.textContent = "Start the open check first, then confirm that it opened.";
+      return;
+    }
+    const data = await phoneAppAction({
+      action: "record_open_check",
+      app_id: app.id,
+      attempt_id: attemptId,
+      observed_switch: !!(check && check.observed),
+      user_confirmed: confirmed === true,
+      platform: "android",
+    });
+    if (!data) return;
+    if (data.verified) {
+      const next = readPhoneChecks();
+      delete next[app.id];
+      writePhoneChecks(next);
+      await loadPhoneApps();
+    }
+    if (data.message) phoneAppsStatus.textContent = data.message;
+  }
+
+  function syncPhoneApps(status) {
+    const isAndroid = Boolean(status && status.android);
+    phoneApps.hidden = !isAndroid;
+    if (isAndroid && !phoneAppsLoaded) {
+      phoneAppsLoaded = true;
+      loadPhoneApps();
+    }
+  }
+
   install.addEventListener("click", installModel);
   retry.addEventListener("click", installModel);
   defer.addEventListener("click", deferModel);
@@ -673,6 +990,12 @@
   });
   copyDiagnostics.addEventListener("click", copyReport);
   open.addEventListener("click", openStudio);
+  phoneAppsRefresh.addEventListener("click", () => loadPhoneApps());
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") markPhoneChecksObserved();
+    else if (phoneAppsLoaded) loadPhoneApps();
+  });
+  window.addEventListener("pagehide", markPhoneChecksObserved);
 
   refresh();
   window.setInterval(refresh, 1000);
