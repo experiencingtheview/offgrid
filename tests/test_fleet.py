@@ -408,7 +408,18 @@ class FleetProviderTests(unittest.TestCase):
             )
         )
         provider = FleetProvider(local, self.fleet, self.config)
-        ok, message = provider.health()
+        # Answer the peer ping directly: health() allows the peer one second,
+        # which is too tight for a loaded CI runner to also fetch /models.
+        with mock.patch(
+            "offgrid.fleet._get",
+            return_value={
+                "offgrid": 1,
+                "name": "desk",
+                "tier": "capable",
+                "models": ["peer-model"],
+            },
+        ):
+            ok, message = provider.health()
         self.assertTrue(ok)
         self.assertIn("desk", message)
         self.assertIn("not loaded", message)
