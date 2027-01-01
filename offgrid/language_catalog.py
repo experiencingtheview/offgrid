@@ -308,6 +308,29 @@ LANGUAGES: Tuple[Dict[str, Any], ...] = (
                  'careful': {'text': '조심하세요!', 'say': 'joh-sim-hah-seh-yoh'},
                  'do-not-enter': {'text': '들어가지 마세요.', 'say': 'duh-ruh-gah-jee mah-seh-yoh'},
                  'speak-english': {'text': '영어를 할 수 있어요?', 'say': 'yong-uh-reul hal ssoo ee-ssuh-yoh'}}},
+    {'code': 'tr',
+     'name': 'Turkish',
+     'native_name': 'Türkçe',
+     'direction': 'ltr',
+     'content_status': 'starter-set-dictionary-checked',
+     'review_note': 'Turkish starter set checked against dictionaries and reference guides. Not reviewed by a '
+                    'native speaker; voice playback, speech recognition and model translation are unverified '
+                    'roadmap items.',
+     'phrases': {'help': {'text': 'İmdat!', 'say': 'eem-DAHT'},
+                 'i-need-help': {'text': 'Yardıma ihtiyacım var.', 'say': 'yar-duh-mah eeh-tee-yah-JUHM var'},
+                 'call-ambulance': {'text': 'Ambulans çağırın!', 'say': 'ahm-boo-LAHNS chah-uh-RUHN'},
+                 'doctor': {'text': 'Bir doktora ihtiyacım var.',
+                            'say': 'beer dohk-toh-RAH eeh-tee-yah-JUHM var'},
+                 'hospital': {'text': 'Hastane nerede?', 'say': 'hahs-tah-NEH neh-reh-DEH'},
+                 'medicine': {'text': 'İlaca ihtiyacım var.', 'say': 'ee-lah-JAH eeh-tee-yah-JUHM var'},
+                 'food': {'text': 'Yemeğe ihtiyacım var.', 'say': 'yeh-meh-EH eeh-tee-yah-JUHM var'},
+                 'water': {'text': 'İçme suyunu nereden bulabilirim?',
+                           'say': 'eech-MEH soo-yoo-NOO neh-reh-DEN boo-lah-bee-LEE-reem'},
+                 'lost': {'text': 'Kayboldum.', 'say': 'KYE-bohl-doom'},
+                 'careful': {'text': 'Dikkat!', 'say': 'deek-KAHT'},
+                 'do-not-enter': {'text': 'İçeri girmeyin!', 'say': 'ee-CHEH-ree geer-MEH-yeen'},
+                 'speak-english': {'text': 'İngilizce biliyor musunuz?',
+                                   'say': 'een-gee-LEEZ-jeh bee-lee-YOHR moo-soo-NOOZ'}}},
 )
 
 _BY_CODE: Dict[str, Dict[str, Any]] = {item["code"]: item for item in LANGUAGES}
