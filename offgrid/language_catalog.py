@@ -261,6 +261,32 @@ LANGUAGES: Tuple[Dict[str, Any], ...] = (
                  'careful': {'text': '気をつけて！', 'say': 'kee oh tsoo-keh-teh'},
                  'do-not-enter': {'text': '入ってはいけません。', 'say': 'hah-eet-teh wah ee-keh-mah-sen'},
                  'speak-english': {'text': '英語を話せますか？', 'say': 'ay-goh oh hah-nah-seh-mahs kah'}}},
+    {'code': 'it',
+     'name': 'Italian',
+     'native_name': 'Italiano',
+     'direction': 'ltr',
+     'content_status': 'starter-set-dictionary-checked',
+     'review_note': 'Italian starter set checked against dictionaries and reference guides; uses the polite Lei '
+                    'form. Not reviewed by a native speaker; voice playback, speech recognition and model '
+                    'translation are unverified roadmap items.',
+     'phrases': {'help': {'text': 'Aiuto!', 'say': 'ah-YOO-toh'},
+                 'i-need-help': {'text': 'Ho bisogno di aiuto.', 'say': 'oh bee-ZOH-nyoh dee ah-YOO-toh'},
+                 'call-ambulance': {'text': "Chiamate un'ambulanza!",
+                                    'say': 'kyah-MAH-teh oon ahm-boo-LAHN-tsah'},
+                 'doctor': {'text': 'Ho bisogno di un medico.', 'say': 'oh bee-ZOH-nyoh dee oon MEH-dee-koh'},
+                 'hospital': {'text': "Dov'è l'ospedale?", 'say': 'doh-VEH lohs-peh-DAH-leh'},
+                 'medicine': {'text': 'Ho bisogno di medicine.', 'say': 'oh bee-ZOH-nyoh dee meh-dee-CHEE-neh'},
+                 'food': {'text': 'Ho bisogno di cibo.', 'say': 'oh bee-ZOH-nyoh dee CHEE-boh'},
+                 'water': {'text': 'Dove posso trovare acqua potabile?',
+                           'say': 'DOH-veh POS-soh troh-VAH-reh AH-kwah poh-TAH-bee-leh'},
+                 'lost': {'text': 'Mi sono perso.',
+                          'say': 'mee SOH-noh PEHR-soh',
+                          'note': 'Female speaker: Mi sono persa.'},
+                 'careful': {'text': 'Attenzione!', 'say': 'aht-ten-TSYOH-neh'},
+                 'do-not-enter': {'text': 'Non entrare.', 'say': 'non en-TRAH-reh'},
+                 'speak-english': {'text': 'Parla inglese?',
+                                   'say': 'PAR-lah een-GLEH-zeh',
+                                   'note': 'Uses the polite Lei form.'}}},
 )
 
 _BY_CODE: Dict[str, Dict[str, Any]] = {item["code"]: item for item in LANGUAGES}
