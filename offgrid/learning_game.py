@@ -4903,7 +4903,7 @@ class LearningGame:
             "profile": copy.deepcopy(state["profile"]),
             "progress": copy.deepcopy(state["progress"]),
             "history": copy.deepcopy(state["history"]),
-            "language": normalize_language_state(state.get("language"), self.clock),
+            "language": normalize_language_state(state.get("language")),
             "active_lesson": copy.deepcopy(state["active_lesson"]),
         }
 

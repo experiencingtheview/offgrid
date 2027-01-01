@@ -16,8 +16,13 @@
   const languageCourseCode = () =>
     String(languageCourse().target_language || state.languageCode || "es");
 
-  const languageDirection = () =>
-    String(languageCourse().direction || "ltr") === "rtl" ? "rtl" : "ltr";
+  const languageDirectionFor = (code, fallbackCourse) => {
+    const info = state.language && typeof state.language === "object" ? state.language : {};
+    const languages = Array.isArray(info.languages) ? info.languages : [];
+    const match = languages.find((item) => String((item && item.code) || "") === String(code || ""));
+    const raw = (match && match.direction) || (fallbackCourse && fallbackCourse.direction) || "ltr";
+    return String(raw) === "rtl" ? "rtl" : "ltr";
+  };
 
   const languageSkillLabel = (skill) => {
     const labels = {
@@ -138,8 +143,8 @@
     clearNode(container);
     const records = Array.isArray(data && data.records) ? data.records : [];
     const course = data && data.course && typeof data.course === "object" ? data.course : {};
-    const dir = String(course.direction || "ltr") === "rtl" ? "rtl" : "ltr";
     const langCode = String(course.target_language || "es");
+    const dir = languageDirectionFor(langCode, course);
     if (!records.length) {
       container.appendChild(make("p", {
         className: "empty-note",
@@ -228,6 +233,7 @@
       !active.completed && !state.languageLesson
     ) {
       state.languageLesson = active.lesson;
+      if (active.lesson.target_language) state.languageCode = String(active.lesson.target_language);
       state.languageLessonId = String(active.lesson_id || active.lesson.lesson_id || "");
       state.languageAnswers = active.answers && typeof active.answers === "object" ? active.answers : {};
       state.languageStep = nextLanguageStep(state.languageLesson, state.languageAnswers);
@@ -283,8 +289,8 @@
     state.languageStep = index;
     const step = steps[index] || {};
     const skill = String(step.skill || "reading").toLowerCase();
-    const dir = languageDirection();
-    const langCode = languageCourseCode();
+    const langCode = String(lesson.target_language || languageCourseCode());
+    const dir = languageDirectionFor(langCode, languageCourse());
     panel.hidden = false;
     setText("language-lesson-title", languageLessonTitle(lesson));
     setText("language-skill", languageSkillLabel(skill));
@@ -553,7 +559,7 @@
     const step = steps[Number(state.languageStep || 0)] || {};
     const text = String(step.audio_text || step.target_text || "");
     if (!text) return;
-    if (languageCourseCode() !== "es") {
+    if (String(lesson.target_language || languageCourseCode()) !== "es") {
       setText(
         "language-audio-status",
         languageTr("A voice for this language is not available or verified. Use the pronunciation guide.")

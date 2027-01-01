@@ -784,6 +784,96 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
       ) {
         throw new Error("the Language lab RTL attributes are wrong: " + JSON.stringify(languageSwitch));
       }
+      const arabicLesson = await evaluate(
+        cdp,
+        `(async () => {
+          const select = document.getElementById('language-select');
+          const mastery = document.getElementById('language-mastery');
+          const waitUntil = async (test, label) => {
+            const deadline = Date.now() + 20000;
+            while (Date.now() < deadline) {
+              if (test()) return true;
+              await new Promise((resolve) => setTimeout(resolve, 100));
+            }
+            return label;
+          };
+          const attrs = (id) => {
+            const node = document.getElementById(id);
+            return { dir: node ? (node.getAttribute('dir') || '') : '', lang: node ? (node.getAttribute('lang') || '') : '' };
+          };
+          select.value = 'ar';
+          select.dispatchEvent(new Event('change', { bubbles: true }));
+          const loaded = await waitUntil(() => {
+            const strong = mastery.querySelector(':scope > * strong');
+            return select.value === 'ar' && mastery.children.length === 12 && strong && strong.getAttribute('dir') === 'rtl' && strong.getAttribute('lang') === 'ar';
+          }, 'arabic reload');
+          if (loaded !== true) return { ok: false, step: 'select', detail: loaded };
+          const start = document.getElementById('language-start-daily');
+          if (!start || start.disabled) return { ok: false, step: 'start button' };
+          start.click();
+          const started = await waitUntil(() => {
+            const panel = document.getElementById('language-lesson');
+            const source = attrs('language-source');
+            const reveal = attrs('language-reveal-text');
+            const input = attrs('language-write-input');
+            const options = document.querySelectorAll('#language-options .language-option');
+            return Boolean(panel && !panel.hidden && source.dir === 'rtl' && source.lang === 'ar' && reveal.dir === 'rtl' && reveal.lang === 'ar' && input.dir === 'rtl' && input.lang === 'ar' && options.length >= 2);
+          }, 'arabic lesson');
+          if (started !== true) return { ok: false, step: 'lesson', detail: started };
+          const options = Array.from(document.querySelectorAll('#language-options .language-option'));
+          return {
+            ok: true,
+            source: attrs('language-source'),
+            reveal: attrs('language-reveal-text'),
+            input: attrs('language-write-input'),
+            prompt: attrs('language-prompt'),
+            optionDirs: options.map((button) => (button.getAttribute('dir') || '') + '/' + (button.getAttribute('lang') || '')),
+          };
+        })()`
+      );
+      if (!arabicLesson || arabicLesson.ok !== true) {
+        throw new Error("the Arabic lesson drill did not render: " + JSON.stringify(arabicLesson || {}));
+      }
+      if (
+        arabicLesson.source.dir !== "rtl" || arabicLesson.reveal.dir !== "rtl" || arabicLesson.input.dir !== "rtl" ||
+        arabicLesson.prompt.dir === "rtl" || arabicLesson.optionDirs.some((item) => item === "rtl/ar")
+      ) {
+        throw new Error("the Arabic lesson drill attributes are wrong: " + JSON.stringify(arabicLesson));
+      }
+      await cdp.send("Page.reload", { ignoreCache: true });
+      await waitFor(
+        cdp,
+        "document.readyState === 'complete' && !!document.getElementById('app-shell') && !!document.getElementById('language-select') && document.getElementById('language-select').value === 'ar' && document.getElementById('language-select').options.length === 17 && document.querySelectorAll('#language-mastery > *').length === 12 && !!document.getElementById('language-lesson') && !document.getElementById('language-lesson').hidden && document.getElementById('language-source').getAttribute('dir') === 'rtl' && document.getElementById('language-source').getAttribute('lang') === 'ar'",
+        "the Language lab to resume the Arabic course after reload",
+        timeoutMs
+      );
+      const returnedToSpanish = await evaluate(
+        cdp,
+        `(() => {
+          const select = document.getElementById('language-select');
+          if (!select) return false;
+          select.value = 'es';
+          select.dispatchEvent(new Event('change', { bubbles: true }));
+          return true;
+        })()`
+      );
+      if (!returnedToSpanish) throw new Error("the Language lab selector was missing after reload");
+      await waitFor(
+        cdp,
+        "document.getElementById('language-select').value === 'es' && document.querySelectorAll('#language-mastery > *').length === 33",
+        "the Language lab to return to Spanish after reload",
+        timeoutMs
+      );
+      const refocused = await evaluate(
+        cdp,
+        `(() => {
+          const select = document.getElementById('language-select');
+          if (!select || typeof select.focus !== 'function') return false;
+          select.focus();
+          return document.activeElement === select;
+        })()`
+      );
+      if (!refocused) throw new Error("the Language lab selector could not take focus after reload");
     }
     await recordAccessibility("view " + view);
     const focusAfterView = await evaluate(

@@ -207,7 +207,6 @@ _UNIT_CACHE: Dict[str, List[Dict[str, Any]]] = {}
 
 
 def _build_phrases(code: str) -> List[Dict[str, Any]]:
-    info = require_language(code)
     rows: List[Dict[str, Any]] = []
     for group in GROUPS:
         for item in phrasebook.PHRASES:
@@ -342,19 +341,18 @@ def honesty_payload(language: Any = DEFAULT_LANGUAGE) -> Dict[str, Any]:
         phone_note = (
             "Reading and writing drills work offline. This %s starter set covers %d of %d "
             "phrasebook phrases and was not reviewed by a native speaker or tested on a phone. "
-            "Listening uses the local voice or the written pronunciation guide. Speaking is a "
-            "self-check. A %s voice, speech recognition and model translation are unverified "
-            "roadmap items."
-            % (name, covered, total, name)
+            "Listening shows the written pronunciation guide; a local voice for this language "
+            "is not available or verified on phone hardware. Speaking is a self-check. Voice "
+            "playback, speech recognition and model translation are unverified roadmap items."
+            % (name, covered, total)
         )
         source_note = (
             "Phrases come from the OffGrid phrasebook. %s starter translations were checked "
             "against dictionaries; a native speaker has not reviewed them." % name
         )
         listening_note = (
-            "Listening drills use the local voice helper when one is installed, or the written "
-            "pronunciation guide. A %s voice is not installed or verified on phone hardware yet."
-            % name
+            "Listening drills show the written pronunciation guide. A %s voice is not "
+            "available or verified on phone hardware yet." % name
         )
     return {
         "offline": True,
@@ -366,7 +364,11 @@ def honesty_payload(language: Any = DEFAULT_LANGUAGE) -> Dict[str, Any]:
             "reading": {"status": "offline", "verified_on_phone": is_spanish},
             "writing": {"status": "offline", "verified_on_phone": is_spanish},
             "listening": {
-                "status": "local-voice-or-pronunciation-guide",
+                "status": (
+                    "local-voice-or-pronunciation-guide"
+                    if is_spanish
+                    else "pronunciation-guide-only"
+                ),
                 "verified_on_phone": False,
                 "note": listening_note,
             },
@@ -634,9 +636,7 @@ def _normalize_course(raw: Any, code: str) -> Dict[str, Any]:
     return base
 
 
-def normalize_language_state(
-    raw: Any, clock: Optional[Callable[[], float]] = None
-) -> Dict[str, Any]:
+def normalize_language_state(raw: Any) -> Dict[str, Any]:
     """Return a bounded, clean copy of saved language progress.
 
     Older single-course Spanish state (records, skills, history, active_lesson,
@@ -785,7 +785,7 @@ class LanguageCourse:
     # -- state -----------------------------------------------------------
     def _load(self) -> Tuple[Dict[str, Any], Dict[str, Any]]:
         state = self.store.load()
-        language = normalize_language_state(state.get("language"), self.clock)
+        language = normalize_language_state(state.get("language"))
         return state, language
 
     def _save(self, state: Dict[str, Any], language: Dict[str, Any]) -> None:
@@ -960,7 +960,8 @@ class LanguageCourse:
     def overview(self, language: Any = None) -> Dict[str, Any]:
         state, lang_state = self._load()
         requested = str(language or "").strip().lower()
-        code = requested or str(lang_state.get("selected") or DEFAULT_LANGUAGE)
+        selected = str(lang_state.get("selected") or DEFAULT_LANGUAGE)
+        code = requested or selected
         info = require_language(code)
         code = str(info["code"])
         name = str(info["name"])
@@ -975,7 +976,7 @@ class LanguageCourse:
         due = sum(1 for row in rows if row["due"])
         learning = sum(1 for row in rows if row["status"] == "learning")
         new = sum(1 for row in rows if row["status"] == "new")
-        units = _units_for(code)
+        units = copy.deepcopy(_units_for(code))
         unit_rows = {row["id"]: row for row in rows}
         for unit in units:
             for lesson in unit["lessons"]:
@@ -1006,6 +1007,7 @@ class LanguageCourse:
         if isinstance(active, Mapping):
             active_out = copy.deepcopy(active)
             if isinstance(active_out.get("lesson"), Mapping):
+                active_out["lesson"].setdefault("direction", str(info.get("direction") or "ltr"))
                 active_out["lesson"]["honesty"] = honesty_payload(code)
                 active_out["lesson"]["mesh_text"] = _mesh_summary(code)
                 active_out["lesson"]["phrasebook_reviewed_at"] = (
@@ -1030,7 +1032,7 @@ class LanguageCourse:
         return {
             "ok": True,
             "version": COURSE_VERSION,
-            "selected_language": code,
+            "selected_language": selected,
             "course": {
                 "id": "%s-phrasebook" % code,
                 "title": "%s phrase drills" % name,
@@ -1103,6 +1105,10 @@ class LanguageCourse:
             out = copy.deepcopy(dict(active))
             lesson = out.get("lesson")
             if isinstance(lesson, dict):
+                lesson.setdefault(
+                    "direction",
+                    str((language_catalog.language_info(code) or {}).get("direction") or "ltr"),
+                )
                 lesson["honesty"] = honesty_payload(code)
                 lesson["mesh_text"] = _mesh_summary(code)
                 lesson["phrasebook_reviewed_at"] = (
@@ -1232,6 +1238,7 @@ class LanguageCourse:
             ),
             "target_language": code,
             "source_language": SOURCE_LANGUAGE,
+            "direction": str(info.get("direction") or "ltr"),
             "phrase_ids": [row["id"] for row in selected],
             "steps": steps,
             "total": len(steps),

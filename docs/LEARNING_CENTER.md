@@ -406,7 +406,8 @@ service, telemetry or browser storage.
   language under `courses`, each with its own records, skills, history, active
   lesson and daily goal. Older single-course Spanish state migrates to
   `courses.es`; unknown language codes are dropped. XP, streak, review and
-  reset logic stay shared.
+  reset logic stay shared. The most recently started course is saved as
+  `selected`; a page reload resumes that course and its active lesson.
 * **Short daily lessons:** the daily lesson has up to 6 phrases (about 5
   minutes) and mixes all four drill styles: reading, listening, writing and
   speaking. A short path splits the four groups into 9 lessons of up to 4
@@ -418,8 +419,10 @@ service, telemetry or browser storage.
   yourself. Text normalization preserves each script (Chinese characters,
   Japanese kana, Hangul, Devanagari, Bengali, Cyrillic, Arabic and Urdu
   letters) and ignores optional Arabic and Urdu diacritics. Arabic and Urdu
-  set `dir="rtl"` and `lang` on phrase rows, drill prompts, options, reveal
-  text and the writing input, with right-aligned styling in `control.css`.
+  set `dir="rtl"` and `lang` on phrase rows, drill target text and
+  target-language options (English prompts and meanings stay left-to-right),
+  reveal text and the writing input, with right-aligned styling in
+  `control.css`.
 * **Offline honesty:** reading and writing work fully offline. Listening plays
   audio through the local voice helper when one is installed and otherwise
   falls back to the phrasebook pronunciation guide; the local voice helper is

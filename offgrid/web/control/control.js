@@ -139,7 +139,7 @@
     searchTimer: 0,
     searchQuery: "",
     language: null,
-    languageCode: "es"
+    languageCode: ""
   };
 
   const byId = (id) => document.getElementById(id);

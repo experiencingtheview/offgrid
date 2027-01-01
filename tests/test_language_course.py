@@ -332,7 +332,7 @@ class LanguageCourseTests(unittest.TestCase):
             code = info["code"]
             with self.subTest(language=code):
                 overview = self.course.overview(code)
-                self.assertEqual(overview["selected_language"], code)
+                self.assertIn(overview["selected_language"], language_catalog.language_codes())
                 self.assertEqual(overview["course"]["target_language"], code)
                 self.assertEqual(overview["course"]["direction"], "rtl" if code in expected_rtl else "ltr")
                 self.assertEqual(len(overview["groups"]), 4)
@@ -358,6 +358,9 @@ class LanguageCourseTests(unittest.TestCase):
                     self.assertIn("unverified", overview["honesty"]["phone_note"])
                     self.assertIn("or tested on a phone", overview["honesty"]["phone_note"])
                     self.assertIn("not reviewed by a native speaker", overview["honesty"]["phone_note"])
+                    self.assertNotIn("Listening uses the local voice", overview["honesty"]["phone_note"])
+                    self.assertIn("pronunciation guide", overview["honesty"]["drills"]["listening"]["note"])
+                    self.assertEqual(overview["honesty"]["drills"]["listening"]["status"], "pronunciation-guide-only")
                 for row in rows:
                     self.assertEqual(row["language"], code)
                     self.assertTrue(row["target"].strip())
@@ -391,6 +394,7 @@ class LanguageCourseTests(unittest.TestCase):
                     self.assertIs(honesty[marker]["verified_on_phone"], False)
                 lesson = self.course.start_lesson("group", "safety", limit=3, language=code)
                 self.assertEqual(lesson["target_language"], code)
+                self.assertEqual(lesson["direction"], "rtl" if code in expected_rtl else "ltr")
                 self.assertEqual(len(lesson["steps"]), 3)
                 self.assertEqual([step["skill"] for step in lesson["steps"]], ["reading", "listening", "writing"])
                 for step in lesson["steps"]:
@@ -454,6 +458,11 @@ class LanguageCourseTests(unittest.TestCase):
         self.assertIn("doctor", courses[other]["records"])
         self.assertNotIn("doctor", courses["es"]["records"])
         self.assertEqual(saved["language"]["selected"], other)
+        viewed = self.course.overview("es")
+        self.assertEqual(viewed["course"]["target_language"], "es")
+        self.assertEqual(viewed["selected_language"], other)
+        resumed = self.course.start_lesson("daily")
+        self.assertEqual(resumed["target_language"], other)
         with self.assertRaises(LearningError):
             self.course.answer("language-missing", 0, "x")
 
@@ -671,6 +680,9 @@ class LanguageUiTests(unittest.TestCase):
             "bindLanguage",
             "offgridTr",
             "renderLanguageSelector",
+            "languageDirectionFor",
+            "lesson.target_language",
+            'state.languageCode || ""',
             'setAttribute("dir"',
             'setAttribute("lang"',
             "/api/language?lang=",
@@ -713,6 +725,7 @@ class LanguageUiTests(unittest.TestCase):
         self.assertIn('"La voz para este idioma no está disponible o no está verificada. Use la guía de pronunciación."', catalog)
         self.assertIn("bindLanguage();", (CONTROL / "control-init.js").read_text(encoding="utf-8"))
         control_script = (CONTROL / "control.js").read_text(encoding="utf-8")
+        self.assertIn('languageCode: ""', control_script)
         load_view_block = control_script.split("const loadView = async", 1)[1].split("const showView = ", 1)[0]
         self.assertIn('if (typeof loadLanguage === "function") await loadLanguage();', load_view_block)
         onboarding_block = control_script.split("const submitOnboarding = async", 1)[1].split(
