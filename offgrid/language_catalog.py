@@ -194,6 +194,31 @@ LANGUAGES: Tuple[Dict[str, Any], ...] = (
                  'careful': {'text': 'Cuidado!', 'say': 'kwee-DAH-doo'},
                  'do-not-enter': {'text': 'Não entre.', 'say': 'nowhn EHN-tree'},
                  'speak-english': {'text': 'Você fala inglês?', 'say': 'voh-SEH FAH-lah een-GLEHS'}}},
+    {'code': 'ru',
+     'name': 'Russian',
+     'native_name': 'Русский',
+     'direction': 'ltr',
+     'content_status': 'starter-set-dictionary-checked',
+     'review_note': 'Russian starter set checked against dictionaries and reference guides. Not reviewed by a '
+                    'native speaker; voice playback, speech recognition and model translation are unverified '
+                    'roadmap items.',
+     'phrases': {'help': {'text': 'Помогите!', 'say': 'puh-muh-GEE-tye'},
+                 'i-need-help': {'text': 'Мне нужна помощь.', 'say': 'mnye noozh-NAH POH-muhshch'},
+                 'call-ambulance': {'text': 'Вызовите скорую помощь!',
+                                    'say': 'VY-zuh-vee-tye SKOH-roo-yoo POH-muhshch'},
+                 'doctor': {'text': 'Мне нужен врач.', 'say': 'mnye NOO-zhen VRACH'},
+                 'hospital': {'text': 'Где больница?', 'say': "gdye bal'-NEE-tsah"},
+                 'medicine': {'text': 'Мне нужно лекарство.', 'say': 'mnye NOOZH-nuh lee-KAR-stvuh'},
+                 'food': {'text': 'Мне нужна еда.', 'say': 'mnye noozh-NAH yeh-DAH'},
+                 'water': {'text': 'Где можно взять питьевую воду?',
+                           'say': "gdye MOHZH-nuh vzyat' peet'-YEH-voo-yoo VOH-doo"},
+                 'lost': {'text': 'Я заблудился.',
+                          'say': 'ya zuh-bloo-DEEL-sya',
+                          'note': "Female speaker: Я заблудилась (ya zuh-bloo-DEE-las')."},
+                 'careful': {'text': 'Осторожно!', 'say': 'uh-stuh-ROZH-nuh'},
+                 'do-not-enter': {'text': 'Не входить.', 'say': "nye fkhuh-DEET'"},
+                 'speak-english': {'text': 'Вы говорите по-английски?',
+                                   'say': 'vy guh-vuh-REE-tye puh-uhn-GLEE-skee'}}},
 )
 
 _BY_CODE: Dict[str, Dict[str, Any]] = {item["code"]: item for item in LANGUAGES}
