@@ -121,6 +121,32 @@ LANGUAGES: Tuple[Dict[str, Any], ...] = (
                  'careful': {'text': 'Attention !', 'say': 'ah-tahn-SYOHN'},
                  'do-not-enter': {'text': 'Ne pas entrer.', 'say': 'nuh pahz ahn-TRAY'},
                  'speak-english': {'text': 'Parlez-vous anglais ?', 'say': 'par-lay-voo ahn-GLEH'}}},
+    {'code': 'ar',
+     'name': 'Arabic',
+     'native_name': 'العربية',
+     'direction': 'rtl',
+     'content_status': 'starter-set-dictionary-checked',
+     'review_note': 'Arabic starter set checked against dictionaries and reference guides; uses Modern Standard '
+                    'Arabic. Not reviewed by a native speaker; voice playback, speech recognition and model '
+                    'translation are unverified roadmap items.',
+     'phrases': {'help': {'text': 'النجدة!', 'say': 'an-NAJ-dah'},
+                 'i-need-help': {'text': 'أحتاج إلى مساعدة.', 'say': 'ah-TAJ ee-la moo-SAH-ah-dah'},
+                 'call-ambulance': {'text': 'اتصل بالإسعاف!',
+                                    'say': 'it-TA-sil bil-is-AAF',
+                                    'note': 'Female: اتصلي. Plural: اتصلوا.'},
+                 'doctor': {'text': 'أحتاج إلى طبيب.', 'say': 'ah-TAJ ee-la ta-BEEB'},
+                 'hospital': {'text': 'أين المستشفى؟', 'say': 'AY-na al-moos-TASH-fa'},
+                 'medicine': {'text': 'أحتاج إلى دواء.', 'say': 'ah-TAJ ee-la da-WAA'},
+                 'food': {'text': 'أحتاج إلى طعام.', 'say': 'ah-TAJ ee-la ta-AAM'},
+                 'water': {'text': 'أين أجد مياه الشرب؟', 'say': 'AY-na A-jee-doo mi-YAH ash-shurb'},
+                 'lost': {'text': 'أنا تائه.',
+                          'say': 'A-na TAA-ih',
+                          'note': 'Female speaker: أنا تائهة (A-na TAA-ih-ah).'},
+                 'careful': {'text': 'انتبه!', 'say': 'in-TA-bih', 'note': 'Female: انتبهي. Plural: انتبهوا.'},
+                 'do-not-enter': {'text': 'لا تدخل.', 'say': 'la TAD-khool', 'note': 'Female: لا تدخلي.'},
+                 'speak-english': {'text': 'هل تتحدث الإنجليزية؟',
+                                   'say': 'hal ta-ta-HAD-dath al-in-jlee-ZEE-ya',
+                                   'note': 'Female: هل تتحدثين الإنجليزية؟'}}},
 )
 
 _BY_CODE: Dict[str, Dict[str, Any]] = {item["code"]: item for item in LANGUAGES}
