@@ -419,10 +419,11 @@ account, cloud service, telemetry or browser storage.
   automatically when it is not English. The pack picker then offers the
   other packs. Changing the base language inside the lab loads base-language
   prompts and phrase pairs. Only English and Spanish have translated
-  interface text today: English is the source, Spanish covers 645 Command
+  interface text today: English is the source, Spanish covers 648 Command
   Center strings (including the language lab) plus 92 setup wizard strings
-  (737 strings). The other 16 languages use English interface fallback, and
-  the API reports that coverage honestly per language.
+  (740 strings). The count is read from the two dictionary files at runtime.
+  The other 16 languages use English interface fallback, and the API reports
+  that coverage honestly per language.
 * **Depth tiers:** each pack has four depth tiers so later material needs no
   format change: Tier 1 survival (emergency, medical, travel, safety); Tier 2
   everyday vocabulary (1,500-2,500 words) and sentence building; Tier 3
@@ -450,9 +451,11 @@ account, cloud service, telemetry or browser storage.
   for the learner's actual life (medical and emergency help, power and water,
   travel and safety, food, people and region) before generic curriculum. It
   uses the saved local system/learning profile keywords when available and a
-  sensible off-grid and travel default otherwise. Only generic matched
-  keywords are returned; private profile text is not copied. Emergency
-  scenarios sit right after Life First.
+  sensible off-grid and travel default otherwise. Profile keywords reorder
+  matched life blocks after medical help and bring matching phrases first;
+  topics with no verified Tier 1 phrase (solar power, rig repair, local rules)
+  are reported as gaps. Only generic matched keywords are returned; private
+  profile text is not copied. Emergency scenarios sit right after Life First.
 * **Scenario library:** each pack has role-play scenarios where the learner
   plays their own side and chooses the phrase they would say. Registers are
   ordered Emergency (medical, breakdown, fire, weather, authorities), Travel
@@ -464,6 +467,9 @@ account, cloud service, telemetry or browser storage.
   scenarios. Daily life and casual registers stay locked with their unlock
   tiers and reasons because verified Tier 2/3 phrases are not shipped yet.
   Every scenario uses existing phrasebook ids and Scout scenario costumes.
+  Scenario scripts exist in English and Spanish only: other base languages
+  show the English non-player line with an honest English-fallback note and
+  the correct `lang` attribute instead of a wrong language label.
 * **English, language pairs and install language:** the lab is built on
   language pairs (base → target) reusing phrase data in both directions.
   Spanish → English and English → Spanish are real for all 33 phrases. Base
@@ -471,9 +477,12 @@ account, cloud service, telemetry or browser storage.
   A starter-pack base → another starter-pack target is real for all 12 shared
   starter phrases. A starter-pack base → Spanish or English is partial
   (12 of 33 phrases; the rest need verified base-language phrases). Pairs
-  with no base-language phrase data are reported as architecture-only. All
-  306 pairs for the 18 installed packs are reported by status (274 real, 32
-  partial, 0 architecture-only today; see [docs/LANGUAGE_REPORT.md](LANGUAGE_REPORT.md)).
+  with no base-language phrase data are reported as architecture-only. A base
+  that equals the target is reported as `self-pair` with 0 usable phrases
+  (never as a real course), and when another base pack is installed the lab
+  picks that base instead. All 306 pairs for the 18 installed packs are
+  reported by status (274 real, 32 partial, 0 architecture-only today; see
+  [docs/LANGUAGE_REPORT.md](LANGUAGE_REPORT.md)).
 * **Progress state:** `state["language"]` stores `selected`, `base` and one
   entry per language under `courses`, each with its own records, skills,
   history, active lesson and daily goal. Older single-course Spanish state

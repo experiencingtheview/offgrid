@@ -28,8 +28,8 @@ The source of truth in code is `offgrid.language_packs.coverage_report()` and
 
 | Code | Language | Tier 1 phrases | Tiers reached | Tier 2 words / sentences | Tier 3 grammar / conversation | Tier 4 dialogues / listening / free-form | Emergency / Travel / Daily / Casual scenarios | Unverified items | UI coverage vs English fallback |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| es | Spanish | 33 | 1 | 0 / 0 | 0 / 0 | 0 / 0 / 0 | 5 / 6 / 0 / 0 | voice playback, speech recognition, model translation | 737 translated strings (645 Command Center + 92 setup); English fallback for long help, dynamic server messages and untranslated strings; percent not measured against every string |
-| en | English | 33 | 1 | 0 / 0 | 0 / 0 | 0 / 0 / 0 | 5 / 6 / 0 / 0 | voice playback, speech recognition, model translation | source interface (100% English) |
+| es | Spanish | 33 | 1 | 0 / 0 | 0 / 0 | 0 / 0 / 0 | 5 / 6 / 0 / 0 | voice playback, speech recognition, model translation | 740 translated strings (648 Command Center + 92 setup, counted from the dictionary files); English fallback for long help, dynamic server messages and untranslated strings; percent not measured against every string |
+| en | English | 33 | 1 | 0 / 0 | 0 / 0 | 0 / 0 / 0 | 5 / 6 / 0 / 0 | voice playback, speech recognition, model translation | source interface (100% English); source-side phrasebook content, not a starter dictionary set |
 | zh | Mandarin Chinese | 12 | 1 | 0 / 0 | 0 / 0 | 0 / 0 / 0 | 3 / 3 / 0 / 0 | voice playback, speech recognition, model translation | 0 translated strings; English fallback |
 | hi | Hindi | 12 | 1 | 0 / 0 | 0 / 0 | 0 / 0 / 0 | 3 / 3 / 0 / 0 | voice playback, speech recognition, model translation | 0 translated strings; English fallback |
 | fr | French | 12 | 1 | 0 / 0 | 0 / 0 | 0 / 0 / 0 | 3 / 3 / 0 / 0 | voice playback, speech recognition, model translation | 0 translated strings; English fallback |
@@ -47,6 +47,13 @@ The source of truth in code is `offgrid.language_packs.coverage_report()` and
 | ur | Urdu (RTL) | 12 | 1 | 0 / 0 | 0 / 0 | 0 / 0 / 0 | 3 / 3 / 0 / 0 | voice playback, speech recognition, model translation | 0 translated strings; English fallback; RTL rendering wired |
 | pl | Polish | 12 | 1 | 0 / 0 | 0 / 0 | 0 / 0 / 0 | 3 / 3 / 0 / 0 | voice playback, speech recognition, model translation | 0 translated strings; English fallback |
 
+Life First uses the saved local profile keywords when available and a
+sensible off-grid/travel default otherwise. Profile keywords reorder matched
+life blocks after medical help, bring matching phrases to the front of their
+block, and report gaps where Tier 1 has no verified phrase (solar power, rig
+repair, local rules). Only generic matched keywords are returned; private
+profile text is not copied.
+
 What is missing for Tier 2 in every language: 1,500-2,500 verified everyday
 words plus sentence-building practice (0 words and 0 sentence exercises are
 shipped). Tier 3 is missing verified grammar notes and guided conversation
@@ -57,8 +64,12 @@ audio status and free-form production prompts.
 
 Registers are ordered Emergency -> Travel practical -> Daily life ->
 Casual/social. Emergency scenarios sit right after Life First. Every
-scenario turn uses an existing phrasebook id; the learner plays their own
-side and chooses the target-language reply to the base-language NPC line.
+  scenario turn uses an existing phrasebook id; the learner plays their own
+  side and chooses the target-language reply to the base-language NPC line.
+  Scenario scripts exist in English and Spanish only. With another base
+  language (for example French -> Spanish), the NPC line uses the English
+  script, is labelled `lang="en"` with `npc_fallback: true`, and the lab says
+  that a base-language script is not available yet.
 
 * Spanish and English: Emergency 5, Travel practical 6, Daily life 0 (locked,
   unlocks with Tier 2), Casual/social 0 (locked, unlocks with Tier 3).
@@ -71,6 +82,11 @@ side and chooses the target-language reply to the base-language NPC line.
 
 The lab builds on pairs (base -> target). A base is English plus every
 installed pack. Phrase data is reused in both directions where it is honest.
+A base that equals the target is reported as `self-pair` with 0 usable
+phrases and never as a real course. When another base pack is installed the
+lab picks that base instead (for example, viewing the English pack with all
+18 packs installed uses Spanish as the base, so English -> English is not
+shown as a real pair).
 
 * Real: 274 of 306 pairs when all 18 packs are installed.
   * English base -> every other target: real for every phrase in the target

@@ -409,7 +409,7 @@ class LanguageCourseTests(unittest.TestCase):
                 self.assertEqual([step["skill"] for step in lesson["steps"]], ["reading", "listening", "writing"])
                 for step in lesson["steps"]:
                     self.assertIn(step["phrase_id"], ids)
-                    if code != "es":
+                    if code != "es" and overview["base_language"] != "es":
                         self.assertNotIn("Spanish", step["prompt"])
                         self.assertNotIn("Spanish", step["hint"])
                         self.assertNotIn("Spanish", step["explanation"])
@@ -1258,19 +1258,38 @@ class LanguageLabFeatureTests(unittest.TestCase):
             self.assertTrue((ROOT / "offgrid" / "web" / "assets" / "characters" / "scout" / life["scout_pose"]).is_file())
             lesson = self.course.start_lesson("life_first", language=code, limit=4)
             self.assertEqual(lesson["mode"], "life_first")
-            self.assertEqual(lesson["base_language"], "en")
+            self.assertEqual(lesson["base_language"], overview["base_language"])
+            self.assertNotEqual(lesson["base_language"], code)
             self.assertEqual(lesson["steps"][0]["phrase_id"], life["phrase_ids"][0])
         profile = {"local_context": "I live off-grid with solar power, a water tank and a rig"}
         with mock.patch.object(self.course, "_profile_for_life_first", return_value=profile):
             overview = self.course.overview("fr")
         life = overview["life_first"]
         self.assertEqual(life["source"], "owner-profile")
+        self.assertEqual(life["ordering"], "profile")
         self.assertIn("water", life["profile_keywords"])
         self.assertIn("solar", life["profile_keywords"])
         self.assertEqual(life["scout_pose"], "scout-water.webp")
         priorities = {item["id"]: item for item in life["priorities"]}
         self.assertIn("water", priorities["power_water"]["reason"].lower())
+        self.assertTrue(priorities["power_water"]["matched"])
+        self.assertIn("water", life["profile_phrase_ids"])
         self.assertNotIn("off-grid with solar", json.dumps(life))
+        food_profile = {"local_context": "I cook food for my family every day"}
+        with mock.patch.object(self.course, "_profile_for_life_first", return_value=food_profile):
+            food_overview = self.course.overview("fr")
+        food_life = food_overview["life_first"]
+        self.assertEqual(food_life["ordering"], "profile")
+        self.assertEqual(
+            [item["id"] for item in food_life["priorities"][:3]],
+            ["medical_emergency", "food", "people"],
+        )
+        self.assertTrue(food_life["priorities"][1]["matched"])
+        self.assertIn("food", food_life["profile_phrase_ids"])
+        self.assertLess(
+            food_life["phrase_ids"].index("food"),
+            food_life["phrase_ids"].index("water"),
+        )
 
     def test_scenario_library_orders_locks_and_roleplays(self):
         overview = self.course.overview("es")
@@ -1315,6 +1334,22 @@ class LanguageLabFeatureTests(unittest.TestCase):
         self.assertEqual(starter["scenarios"]["total"], 6)
         self.assertEqual(starter["scenarios"]["counts"]["emergency"], 3)
         self.assertEqual(starter["scenarios"]["counts"]["travel"], 3)
+        partial_overview = self.course.overview("es", base="fr")
+        shift = partial_overview["scenarios"]["registers"][0]["scenarios"][0]
+        self.assertEqual(shift["script_language"], "en")
+        self.assertTrue(shift["script_fallback"])
+        shift_lesson = self.course.start_lesson(
+            "scenario", scenario=shift["id"], language="es", base="fr"
+        )
+        shift_step = shift_lesson["steps"][0]
+        self.assertEqual(shift_step["base_language"], "fr")
+        self.assertEqual(shift_step["npc_language"], "en")
+        self.assertTrue(shift_step["npc_fallback"])
+        self.assertTrue(shift_step["npc_text"])
+        es_base = self.course.overview("fr", base="es")
+        es_base_scenarios = es_base["scenarios"]["registers"][0]["scenarios"][0]
+        self.assertEqual(es_base_scenarios["script_language"], "es")
+        self.assertFalse(es_base_scenarios["script_fallback"])
 
     def test_english_pack_and_language_pairs_are_real_partial_or_architecture_only(self):
         catalog = self.course.catalog()
@@ -1347,6 +1382,24 @@ class LanguageLabFeatureTests(unittest.TestCase):
         missing_base = catalog.pair_status("zz", "es")
         self.assertEqual((missing_base["status"], missing_base["usable"], missing_base["total"]), ("architecture-only", 0, 33))
         self.assertEqual(missing_base["base_name"], "zz")
+        self_pair = catalog.pair_status("en", "en")
+        self.assertEqual(self_pair["status"], "self-pair")
+        self.assertEqual((self_pair["usable"], self_pair["total"]), (0, 33))
+        self.assertEqual(catalog.pair_rows("en", "en"), [])
+        self.assertTrue(all(pair["status"] != "self-pair" for pair in catalog.pair_summary()))
+        fallback_en = self.course.overview("en")
+        self.assertEqual(fallback_en["base_language"], "es")
+        self.assertEqual(fallback_en["pair"]["status"], "real")
+        only_en = Path(self.tmp.name) / "only-en"
+        only_en.mkdir()
+        language_packs.apply_selection(only_en, ["en"])
+        only_course = LanguageCourse(LearningStore(only_en, clock=self.clock), clock=self.clock)
+        only_overview = only_course.overview("en")
+        self.assertEqual(only_overview["base_language"], "en")
+        self.assertEqual(only_overview["pair"]["status"], "self-pair")
+        self.assertEqual(only_overview["records"], [])
+        with self.assertRaises(LearningError):
+            only_course.start_lesson("daily", language="en")
         self.assertTrue(any(pair["status"] == "real" for pair in partial["pairs"]))
         self.assertTrue(any(pair["status"] == "partial" for pair in partial["pairs"]))
 
@@ -1354,7 +1407,13 @@ class LanguageLabFeatureTests(unittest.TestCase):
         report = {item["code"]: item for item in language_packs.coverage_report(self.root)}
         self.assertEqual(report["en"]["ui_coverage"]["coverage_percent"], 100.0)
         self.assertEqual(report["en"]["ui_coverage"]["fallback"], "none")
-        self.assertEqual(report["es"]["ui_coverage"]["translated_strings"], 737)
+        catalog_i18n = (CONTROL / "control-i18n.js").read_text(encoding="utf-8")
+        control_count = len(re.findall(r'^    "([^"]+)":', catalog_i18n, re.M))
+        self.assertGreaterEqual(control_count, 648)
+        setup_i18n = (ROOT / "offgrid" / "web" / "setup-i18n.js").read_text(encoding="utf-8")
+        setup_count = len(re.findall(r'^    "([^"]+)":', setup_i18n, re.M))
+        self.assertEqual(setup_count, 92)
+        self.assertEqual(report["es"]["ui_coverage"]["translated_strings"], control_count + setup_count)
         self.assertIsNone(report["es"]["ui_coverage"]["coverage_percent"])
         self.assertEqual(report["es"]["ui_coverage"]["language_lab_static_coverage_percent"], 100.0)
         self.assertEqual(report["es"]["ui_coverage"]["fallback"].split()[0], "English")
@@ -1363,10 +1422,6 @@ class LanguageLabFeatureTests(unittest.TestCase):
             self.assertEqual(ui["translated_strings"], 0)
             self.assertEqual(ui["coverage_percent"], 0.0)
             self.assertEqual(ui["fallback"], "en")
-        catalog_i18n = (CONTROL / "control-i18n.js").read_text(encoding="utf-8")
-        self.assertGreaterEqual(len(re.findall(r'^    "([^"]+)":', catalog_i18n, re.M)), 645)
-        setup_i18n = (ROOT / "offgrid" / "web" / "setup-i18n.js").read_text(encoding="utf-8")
-        self.assertEqual(len(re.findall(r'^    "([^"]+)":', setup_i18n, re.M)), 92)
         setup_html = (ROOT / "offgrid" / "web" / "setup.html").read_text(encoding="utf-8")
         self.assertIn('id="setup-language-step"', setup_html)
         self.assertIn('id="setup-language-select"', setup_html)
@@ -1381,6 +1436,13 @@ class LanguageLabFeatureTests(unittest.TestCase):
                 self.assertIs(flag["verified_on_phone"], False)
                 self.assertIs(flag["verified_for_language"], False)
             self.assertIn(overview["course"]["target_language_name"], honesty["phone_note"])
+        english_overview = self.course.overview("en")
+        english_honesty = english_overview["honesty"]
+        self.assertIn("source language", english_honesty["phone_note"])
+        self.assertIn("source side", english_honesty["source_note"])
+        self.assertNotIn("starter", english_honesty["source_note"])
+        self.assertNotIn("dictionaries", english_honesty["source_note"])
+        self.assertEqual(english_overview["phrasebook"]["reviewed_at"], phrasebook.REVIEWED_AT)
 
     def test_scout_wiring_covers_language_lab_and_learning_plan(self):
         index = (CONTROL / "index.html").read_text(encoding="utf-8")
@@ -1402,6 +1464,8 @@ class LanguageLabFeatureTests(unittest.TestCase):
         self.assertIn('info.life_first', language_script)
         self.assertIn('info.scenarios', language_script)
         self.assertIn('lesson.mode === "scenario"', language_script)
+        self.assertIn("step.npc_fallback", language_script)
+        self.assertIn('code === "es" || code === "en"', language_script)
         for asset in (
             "scout-master-fixed-eyes.webp",
             "scout-waving.webp",

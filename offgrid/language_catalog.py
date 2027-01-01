@@ -38,7 +38,6 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from . import language_packs, phrasebook
 
-CORE_LANGUAGE = "es"
 STARTER_PHRASE_IDS: Tuple[str, ...] = (
     "help",
     "i-need-help",
@@ -241,6 +240,8 @@ class Catalog:
         """Return usable target rows for *base* → *code* with base text filled."""
         target = self._key(code)
         base_key = self._key(base) or "en"
+        if base_key == target:
+            return []
         rows: List[Dict[str, Any]] = []
         for row in self.phrases(target):
             text = self.base_text(base_key, row["id"])
@@ -265,12 +266,22 @@ class Catalog:
         if self.has(target_key):
             total_rows = self.phrases(target_key)
             total = len(total_rows)
-            for row in total_rows:
-                if self.base_text(base_key, row["id"]):
-                    usable += 1
-                else:
-                    missing.append(row["id"])
-        if total and usable == total:
+            if base_key == target_key:
+                missing = [row["id"] for row in total_rows]
+            else:
+                for row in total_rows:
+                    if self.base_text(base_key, row["id"]):
+                        usable += 1
+                    else:
+                        missing.append(row["id"])
+        if base_key == target_key:
+            status = "self-pair"
+            usable = 0
+            note = (
+                "Base and target are the same language. Choose a different base "
+                "language or add another pack to learn this one."
+            )
+        elif total and usable == total:
             status = "real"
             note = "Real phrase pairs for every phrase in this pack."
         elif usable > 0:
@@ -416,7 +427,6 @@ def missing_phrase_ids(
 
 
 __all__ = [
-    "CORE_LANGUAGE",
     "GROUPS",
     "STARTER_PHRASE_IDS",
     "Catalog",

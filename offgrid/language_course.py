@@ -48,10 +48,8 @@ from .learning_game import (
 
 COURSE_VERSION = 1
 STATE_VERSION = 2
-COURSE_ID = "es-phrasebook"
 SOURCE_LANGUAGE = "en"
 DEFAULT_LANGUAGE = "es"
-TARGET_LANGUAGE = "es"
 MESH_MAX_BYTES = 200
 DAILY_GOAL = 1
 DAILY_TARGET = 6
@@ -275,6 +273,7 @@ def honesty_payload(
     code = str(info["code"])
     name = str(info["name"])
     is_spanish = code == "es"
+    is_english = code == "en"
     total = len(phrasebook.PHRASES)
     covered = len(phrases_for(code, catalog))
     if is_spanish:
@@ -292,6 +291,25 @@ def honesty_payload(
             "Listening drills play the phrase with the local voice helper when one is "
             "installed. Without a voice, the phrasebook pronunciation guide is the offline "
             "fallback. A Spanish voice is not verified on phone hardware yet."
+        )
+    elif is_english:
+        phone_note = (
+            "Reading and writing drills work offline. English is the source language and "
+            "a learnable pack with all 33 phrasebook phrases. English drills were not tested "
+            "on a phone as a course. Listening shows the written English phrase and "
+            "pronunciation guide; a local voice for English practice is not verified on phone "
+            "hardware. Speaking is a self-check. Tier 2, Tier 3 and Tier 4 material is not "
+            "available yet. Voice playback, speech recognition and model translation are "
+            "unverified on a real phone for English."
+        )
+        source_note = (
+            "English phrases are the source side of the human-written OffGrid phrasebook "
+            "(reviewed %s), shared with Spanish as base→target pairs. No model wrote them."
+            % phrasebook.REVIEWED_AT
+        )
+        listening_note = (
+            "Listening drills show the written English phrase and pronunciation guide. A "
+            "local voice for English practice is not verified on phone hardware yet."
         )
     else:
         phone_note = (
@@ -484,6 +502,8 @@ def _clean_step(
         "npc_text": _clean_stamp(raw.get("npc_text"), 400),
         "npc_role": _clean_stamp(raw.get("npc_role"), 160),
         "learner_role": _clean_stamp(raw.get("learner_role"), 160),
+        "npc_language": _clean_stamp(raw.get("npc_language"), 12) or SOURCE_LANGUAGE,
+        "npc_fallback": bool(raw.get("npc_fallback")),
         "register": _clean_stamp(raw.get("register"), 40),
     }
 
@@ -503,6 +523,8 @@ def _clean_scenario(raw: Any) -> Optional[Dict[str, Any]]:
         "scout_costume": _clean_stamp(raw.get("scout_costume"), 80),
         "scout_pose": _clean_stamp(raw.get("scout_pose"), 80),
         "turn_count": _clean_int(raw.get("turn_count"), 0, 0, 60),
+        "script_language": _clean_stamp(raw.get("script_language"), 12) or SOURCE_LANGUAGE,
+        "script_fallback": bool(raw.get("script_fallback")),
     }
 
 
@@ -555,7 +577,7 @@ def _clean_lesson(
         "total": len(steps),
         "xp_reward": _clean_int(raw.get("xp_reward"), 0, 0, 500),
         "created_at": _clean_stamp(raw.get("created_at"), 40),
-        "phrasebook_reviewed_at": phrasebook.REVIEWED_AT if code == "es" else "",
+        "phrasebook_reviewed_at": phrasebook.REVIEWED_AT if code in ("es", "en") else "",
     }
     if scenario is not None:
         out["scenario"] = scenario
@@ -1082,8 +1104,14 @@ class LanguageCourse:
         for info in current.entries.values():
             code = str(info["code"])
             course = self._existing_course(language, code) or _empty_course(code)
-            rows = self._rows(course, code, now, current, "en")
-            count = len(rows)
+            base_for_rows = SOURCE_LANGUAGE
+            if code == SOURCE_LANGUAGE:
+                for candidate in ("es",) + current.base_codes():
+                    if candidate != code and current.has(candidate):
+                        base_for_rows = candidate
+                        break
+            rows = self._rows(course, code, now, current, base_for_rows)
+            count = len(phrases_for(code, current))
             out.append(
                 {
                     "code": code,
@@ -1170,8 +1198,8 @@ class LanguageCourse:
                 break
         if not base:
             base = bases[0]
-        if base == code and len(bases) > 1 and base != "en":
-            fallback = [item for item in ("en", "es") if item in bases and item != code]
+        if base == code and len(bases) > 1:
+            fallback = [item for item in ("es", "en") if item in bases and item != code]
             fallback += [item for item in bases if item != code]
             base = fallback[0]
         base_info = current.base_info(base) or {"code": base, "name": base, "direction": "ltr"}
@@ -1361,7 +1389,7 @@ class LanguageCourse:
                 active_out["lesson"]["honesty"] = honesty_payload(code, current, lesson_base)
                 active_out["lesson"]["mesh_text"] = _mesh_summary(code, current)
                 active_out["lesson"]["phrasebook_reviewed_at"] = (
-                    phrasebook.REVIEWED_AT if code == "es" else ""
+                    phrasebook.REVIEWED_AT if code in ("es", "en") else ""
                 )
         profile = self._profile_for_life_first(state)
         life_first = language_life.build_life_first(profile, rows, code, base_key)
@@ -1375,6 +1403,11 @@ class LanguageCourse:
                 "Short offline lessons from the verified emergency phrasebook: "
                 "emergency, medical, travel and safety phrases."
             )
+        elif code == "en":
+            subtitle = (
+                "Short offline lessons from the English source phrases in the human-written "
+                "phrasebook: emergency, medical, travel and safety phrases shared with Spanish."
+            )
         else:
             subtitle = (
                 "Short offline %s starter lessons from the OffGrid phrasebook: "
@@ -1384,7 +1417,7 @@ class LanguageCourse:
         missing_ids = current.missing_ids(
             code, tuple(item["id"] for item in phrasebook.PHRASES)
         )
-        reviewed_at = phrasebook.REVIEWED_AT if code == "es" else ""
+        reviewed_at = phrasebook.REVIEWED_AT if code in ("es", "en") else ""
         base_languages = [
             {
                 "code": item,
@@ -1507,7 +1540,7 @@ class LanguageCourse:
                 lesson["honesty"] = honesty_payload(code, current, lesson_base)
                 lesson["mesh_text"] = _mesh_summary(code, current)
                 lesson["phrasebook_reviewed_at"] = (
-                    phrasebook.REVIEWED_AT if code == "es" else ""
+                    phrasebook.REVIEWED_AT if code in ("es", "en") else ""
                 )
             return out
         return None
@@ -1631,6 +1664,8 @@ class LanguageCourse:
             "npc_text": npc,
             "npc_role": scenario.get("npc_role") or "",
             "learner_role": scenario.get("learner_role") or "",
+            "npc_language": str(scenario.get("script_language") or "en"),
+            "npc_fallback": bool(scenario.get("script_fallback")),
             "register": scenario.get("register") or "",
         }
 
@@ -1678,6 +1713,11 @@ class LanguageCourse:
         code, info, base_key, base_info = self._resolve_context(
             current, lang_state, language, base
         )
+        if base_key == code:
+            raise LearningError(
+                "base and target languages are the same; choose a different base "
+                "language or add another pack to learn this one"
+            )
         name = str(info["name"])
         course = self._ensure_course(lang_state, code)
         now = float(self.clock())
@@ -1718,6 +1758,8 @@ class LanguageCourse:
                 "npc_role": scenario_data["npc_role"],
                 "scout_costume": scenario_data["scout_costume"],
                 "scout_pose": scenario_data["scout_pose"],
+                "script_language": str(scenario_data.get("script_language") or "en"),
+                "script_fallback": bool(scenario_data.get("script_fallback")),
                 "turn_count": len(steps),
                 "phrase_ids": phrase_ids,
             }
@@ -1742,7 +1784,7 @@ class LanguageCourse:
                 + COMPLETION_BONUS_XP,
                 "created_at": _now_iso(self.clock),
                 "phrasebook_reviewed_at": (
-                    phrasebook.REVIEWED_AT if code == "es" else ""
+                    phrasebook.REVIEWED_AT if code in ("es", "en") else ""
                 ),
                 "honesty": honesty_payload(code, current, base_key),
                 "mesh_text": _mesh_summary(code, current),
@@ -1784,7 +1826,7 @@ class LanguageCourse:
                 title = "Life First: %s" % name
             else:
                 title = "%s practice" % (group_info or {}).get("label", name)
-            reviewed_at = phrasebook.REVIEWED_AT if code == "es" else ""
+            reviewed_at = phrasebook.REVIEWED_AT if code in ("es", "en") else ""
             lesson = {
                 "lesson_id": lesson_id,
                 "kind": "language",
@@ -1830,7 +1872,11 @@ class LanguageCourse:
         course["active_lesson"] = active
         lang_state["courses"][code] = course
         lang_state["selected"] = code
-        lang_state["base"] = base_key
+        install_base = str(
+            language_packs.get_install_language(self.workspace_root) or "en"
+        ).strip().lower()
+        if str(base or "").strip() or base_key == install_base:
+            lang_state["base"] = base_key
         self._save(state, lang_state)
         out = copy.deepcopy(lesson)
         out["progress"] = self._progress_summary(
@@ -2192,7 +2238,6 @@ class LanguageCourse:
 
 __all__ = [
     "ALL_PHRASES",
-    "COURSE_ID",
     "COURSE_VERSION",
     "DAILY_GOAL",
     "DAILY_TARGET",

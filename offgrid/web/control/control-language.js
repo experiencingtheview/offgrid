@@ -233,13 +233,14 @@
     const statusLabels = {
       real: "real",
       partial: "partial",
-      "architecture-only": "architecture only"
+      "architecture-only": "architecture only",
+      "self-pair": "same language"
     };
     const statusLabel = languageTr(statusLabels[String(pair.status || "")] || String(pair.status || ""));
     let text = String(pair.base_name || pair.base || "") + " → " + String(pair.target_name || pair.target || "") +
       " · " + statusLabel + " (" + Number(pair.usable || 0) + " / " + Number(pair.total || 0) +
       " " + languageTr("phrases") + ")";
-    if (pair.note) text += " · " + String(pair.note);
+    if (pair.note) text += " · " + languageTr(String(pair.note));
     node.textContent = text;
   };
 
@@ -273,14 +274,17 @@
     clearNode(container);
     const life = info && info.life_first && typeof info.life_first === "object" ? info.life_first : null;
     const ids = life && Array.isArray(life.phrase_ids) ? life.phrase_ids : [];
+    const selfPair = Boolean(info && info.pair && info.pair.status === "self-pair");
     if (!life || !ids.length) {
       container.appendChild(make("p", {
         className: "empty-note",
-        text: languageTr("No language is loaded yet. Add a pack to open Life First.")
+        text: languageTr(selfPair
+          ? "Base and target are the same language. Choose a different base language or add another pack to learn this one."
+          : "No language is loaded yet. Add a pack to open Life First.")
       }));
       return;
     }
-    if (button) button.disabled = false;
+    if (button && !selfPair) button.disabled = false;
     const sourceText = life.source === "owner-profile"
       ? languageTr("Based on your saved local profile.")
       : languageTr("Using sensible off-grid and travel defaults. Add your local profile to tune this.");
@@ -704,12 +708,13 @@
       "language-daily",
       Number(daily.lessons_completed || 0) + " / " + Number(daily.target || 1)
     );
+    const selfPair = Boolean(info.pair && info.pair.status === "self-pair");
     const dailyBtn = byId("language-start-daily");
-    if (dailyBtn) dailyBtn.disabled = !hasLanguage;
+    if (dailyBtn) dailyBtn.disabled = !hasLanguage || selfPair;
     const reviewBtn = byId("language-start-review");
     if (reviewBtn) {
       const due = Number(mastery.due || 0);
-      reviewBtn.disabled = !hasLanguage || due <= 0;
+      reviewBtn.disabled = !hasLanguage || selfPair || due <= 0;
       reviewBtn.title = due > 0
         ? languageTr("Practice phrases due for review.")
         : languageTr("No phrases are due for review yet.");
@@ -721,7 +726,7 @@
     const pieces = [];
     if (!hasLanguage) {
       pieces.push(languageTr("No language selected."));
-    } else if (code === "es") {
+    } else if (code === "es" || code === "en") {
       pieces.push(languageTr("Source: the human-written OffGrid phrasebook."));
       pieces.push(String(phrasebook.phrases || 0) + " " + languageTr("phrases"));
       pieces.push(languageTr("reviewed") + " " + String(course.phrasebook_reviewed_at || phrasebook.reviewed_at || ""));
@@ -756,7 +761,7 @@
       state.languageLastResult = null;
       renderLanguageStep();
     }
-    if (!state.languageLesson && state.languageScoutMood !== "complete") {
+    if (!state.languageLesson) {
       if (!hasLanguage) {
         setLanguageScout("idle");
       } else if (daily && daily.done_today) {
@@ -831,6 +836,8 @@
     const costume = scenario
       ? String(scenario.scout_costume || languageScoutCostumes[String(scenario.register || "")] || "")
       : "";
+    const npcLang = String(step.npc_language || baseCode || "en").toLowerCase();
+    const npcDir = npcLang === "ar" || npcLang === "ur" ? "rtl" : "ltr";
     setLanguageScout("teaching", costume ? { costume } : null);
     panel.hidden = false;
     setText("language-lesson-title", languageLessonTitle(lesson));
@@ -840,9 +847,13 @@
     if (fill) {
       fill.style.width = Math.round(((index + 1) / Math.max(1, steps.length)) * 100) + "%";
     }
-    setText("language-prompt", languageTr(String(step.prompt || "")));
     const reading = skill === "reading";
     const scenarioReading = reading && Boolean(scenario && lesson.mode === "scenario");
+    let promptText = languageTr(String(step.prompt || ""));
+    if (scenarioReading && step.npc_fallback) {
+      promptText += " " + languageTr("The non-player line is in English because a base-language script is not available yet.");
+    }
+    setText("language-prompt", promptText);
     const sourceNode = byId("language-source");
     setText(
       "language-source",
@@ -851,8 +862,13 @@
         : (reading ? String(step.target_text || "") : String(step.source_text || ""))
     );
     if (sourceNode) {
-      sourceNode.setAttribute("dir", reading && !scenarioReading ? dir : baseDir);
-      sourceNode.setAttribute("lang", reading && !scenarioReading ? langCode : baseCode);
+      if (scenarioReading) {
+        sourceNode.setAttribute("dir", npcDir);
+        sourceNode.setAttribute("lang", npcLang);
+      } else {
+        sourceNode.setAttribute("dir", reading ? dir : baseDir);
+        sourceNode.setAttribute("lang", reading ? langCode : baseCode);
+      }
     }
     const sayNode = byId("language-say");
     setText(

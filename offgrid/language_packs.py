@@ -46,8 +46,6 @@ PACK_FORMAT = "offgrid.language-pack/1"
 PACK_VERSION = 1
 PACK_DIR_NAME = "language-packs"
 CHOICE_FILENAME = "language-choice.json"
-CORE_LANGUAGE = "es"
-TIER_UNSHIPPED_NOTE = "Only Tier 1 is shipped."
 # Tiers the Language lab can run as drills today.  Tier 2, 3 and 4 pack
 # sections are accepted by the format, but they are not advertised as
 # available until their drills and verified content exist.
@@ -917,8 +915,20 @@ def _scenario_counts_for_pack(pack: Mapping[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _count_js_strings(path: Path) -> int:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return 0
+    return len(re.findall(r'^    "[^"]+":', text, re.M))
+
+
 def ui_languages() -> List[Dict[str, Any]]:
     """Return honest interface translation coverage for the Language lab."""
+    web = Path(__file__).resolve().parent / "web"
+    control_count = _count_js_strings(web / "control" / "control-i18n.js")
+    setup_count = _count_js_strings(web / "setup-i18n.js")
+    total = control_count + setup_count
     return [
         {
             "code": "en",
@@ -931,11 +941,15 @@ def ui_languages() -> List[Dict[str, Any]]:
         {
             "code": "es",
             "name": "Spanish",
-            "translated_strings": 737,
+            "translated_strings": total,
             "coverage_percent": None,
             "language_lab_static_coverage_percent": 100.0,
             "fallback": "English for long help, dynamic server messages and untranslated interface strings",
-            "note": "645 Command Center interface strings (including the language lab) and 92 setup wizard strings are translated in control-i18n.js and setup-i18n.js.",
+            "note": (
+                "%d Command Center interface strings (including the language lab) and "
+                "%d setup wizard strings are translated in control-i18n.js and setup-i18n.js."
+                % (control_count, setup_count)
+            ),
         },
     ]
 
@@ -1166,14 +1180,12 @@ def describe(
 
 
 __all__ = [
-    "CORE_LANGUAGE",
     "CHOICE_FILENAME",
     "PACK_DIR_NAME",
     "PACK_FORMAT",
     "PACK_VERSION",
     "TIER2_VOCAB_TARGET",
     "TIER_INFO",
-    "TIER_UNSHIPPED_NOTE",
     "PackError",
     "RUNNABLE_TIERS",
     "apply_selection",

@@ -598,30 +598,40 @@ def _scenario_payload(
     base: str,
 ) -> Dict[str, Any]:
     register = str(blueprint.get("register") or "")
-    turns: List[Dict[str, str]] = []
+    base_code = str(base or "en").strip().lower() or "en"
+    # Scenario scripts exist in English and Spanish only.  Other base
+    # languages use the English script and say so honestly instead of
+    # labelling English text with the wrong language code.
+    script_language = "es" if base_code == "es" else "en"
+    script_fallback = script_language != base_code
+    turns: List[Dict[str, Any]] = []
     for turn in blueprint.get("turns") or ():
         phrase_id = str(turn.get("phrase_id") or "")
         row = by_id.get(phrase_id) or {}
         base_text = _text(row, "base_text") or _text(row, "en")
         turns.append(
             {
-                "npc": _pick(turn, base, "npc"),
+                "npc": _pick(turn, script_language, "npc"),
                 "phrase_id": phrase_id,
                 "target": _text(row, "target") or _text(row, "target_text"),
                 "say": _text(row, "say"),
                 "base_text": base_text,
+                "npc_language": script_language,
+                "npc_fallback": script_fallback,
             }
         )
     return {
         "id": str(blueprint.get("id") or ""),
         "register": register,
         "unlock_tier": int(blueprint.get("unlock_tier") or 1),
-        "title": _pick(blueprint, base, "title"),
+        "title": _pick(blueprint, script_language, "title"),
         "title_es": str(blueprint.get("title_es") or ""),
-        "summary": _pick(blueprint, base, "summary"),
+        "summary": _pick(blueprint, script_language, "summary"),
         "summary_es": str(blueprint.get("summary_es") or ""),
-        "learner_role": _pick(blueprint, base, "learner_role"),
-        "npc_role": _pick(blueprint, base, "npc_role"),
+        "learner_role": _pick(blueprint, script_language, "learner_role"),
+        "npc_role": _pick(blueprint, script_language, "npc_role"),
+        "script_language": script_language,
+        "script_fallback": script_fallback,
         "turn_count": len(turns),
         "scout_costume": _COSTUME_BY_REGISTER.get(register, "scout-costume-teacher.webp"),
         "scout_pose": str(

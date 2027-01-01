@@ -696,7 +696,12 @@
     "Hi, I'm Scout. Pick a mission and we'll learn together. No streaks, no pressure.":
       "Hola, soy Scout. Elige una misión y aprenderemos juntos. Sin rachas ni presión.",
     "Proud of you. Pick the next mission when you are ready.":
-      "Orgulloso de ti. Elige la próxima misión cuando quieras."
+      "Orgulloso de ti. Elige la próxima misión cuando quieras.",
+    "same language": "mismo idioma",
+    "Base and target are the same language. Choose a different base language or add another pack to learn this one.":
+      "El idioma base y el idioma de destino son el mismo. Elija otro idioma base o agregue otro paquete para aprender este.",
+    "The non-player line is in English because a base-language script is not available yet.":
+      "La línea del otro personaje está en inglés porque todavía no hay un guion en el idioma base."
   };
 
   const SUPPORTED = ["en", "es"];
