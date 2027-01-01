@@ -287,6 +287,27 @@ LANGUAGES: Tuple[Dict[str, Any], ...] = (
                  'speak-english': {'text': 'Parla inglese?',
                                    'say': 'PAR-lah een-GLEH-zeh',
                                    'note': 'Uses the polite Lei form.'}}},
+    {'code': 'ko',
+     'name': 'Korean',
+     'native_name': '한국어',
+     'direction': 'ltr',
+     'content_status': 'starter-set-dictionary-checked',
+     'review_note': 'Korean starter set checked against dictionaries and reference guides. Not reviewed by a '
+                    'native speaker; voice playback, speech recognition and model translation are unverified '
+                    'roadmap items.',
+     'phrases': {'help': {'text': '도와주세요!', 'say': 'doh-wah-joo-seh-yoh'},
+                 'i-need-help': {'text': '도움이 필요해요.', 'say': 'doh-oo-mee pee-ryo-heh-yoh'},
+                 'call-ambulance': {'text': '구급차를 불러 주세요.', 'say': 'koo-geup-chah-reul bool-luh joo-seh-yoh'},
+                 'doctor': {'text': '의사가 필요해요.', 'say': 'uee-sah-gah pee-ryo-heh-yoh'},
+                 'hospital': {'text': '병원이 어디예요?', 'say': 'byong-won-ee uh-dee-yeh-yoh'},
+                 'medicine': {'text': '약이 필요해요.', 'say': 'yah-gee pee-ryo-heh-yoh'},
+                 'food': {'text': '음식이 필요해요.', 'say': 'eum-shee-gee pee-ryo-heh-yoh'},
+                 'water': {'text': '마실 물은 어디서 구할 수 있나요?',
+                           'say': 'mah-shil moo-reun uh-dee-suh koo-hal ssoo in-nah-yoh'},
+                 'lost': {'text': '길을 잃었어요.', 'say': 'kee-reul ee-ruh-ssuh-yoh'},
+                 'careful': {'text': '조심하세요!', 'say': 'joh-sim-hah-seh-yoh'},
+                 'do-not-enter': {'text': '들어가지 마세요.', 'say': 'duh-ruh-gah-jee mah-seh-yoh'},
+                 'speak-english': {'text': '영어를 할 수 있어요?', 'say': 'yong-uh-reul hal ssoo ee-ssuh-yoh'}}},
 )
 
 _BY_CODE: Dict[str, Dict[str, Any]] = {item["code"]: item for item in LANGUAGES}
