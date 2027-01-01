@@ -393,10 +393,35 @@ daily goal, so language progress appears with the rest of Learning Center
 progress. It does not add a second progress store, model, account, cloud
 service, telemetry or browser storage.
 
+* **Optional language packs:** Spanish is the built-in core course. The 16
+  other languages ship as separate optional JSON data files in
+  `language-packs/` (format `offgrid.language-pack/1`). A language pack is
+  data + registration, not new code. The first-run setup page has a Language
+  packs picker and the Language lab has a Language packs list, so owners pick
+  only the languages they want and add or remove packs later without
+  reinstalling anything. Each pack shows its size in plain language (for
+  example "about 2 KB") before install. Installing copies only the pack file
+  into `<workspace>/.offgrid/language-packs/<code>.json`; removing deletes
+  only that file and never changes
+  `.offgrid/command-center/learning.json`, where progress stays keyed per
+  language under `courses`. Installing the pack again restores mastery, XP,
+  review dates and the active lesson. Spanish cannot be removed. The base
+  install contains no language pack: only Spanish is registered in the
+  Language lab until the owner chooses packs.
+* **Depth tiers:** each pack has three depth tiers so later material needs no
+  format change: Tier 1 is the survival phrasebook (emergency, medical,
+  travel, safety); Tier 2 is everyday vocabulary and sentence building; Tier 3
+  is grammar and conversation practice. Tier 1 is shipped for all 16
+  languages (12 phrases each). Tier 2 and Tier 3 have an explicit empty schema
+  and an honest note; no unverified content is added. The Language lab runs
+  Tier 1 drills and reports the available tiers per language (Tier 1 only for
+  all 17 languages today). Tier 2 or Tier 3 material can be added later by
+  filling the existing pack sections without restructuring the format or
+  engine.
 * **Source:** Spanish keeps all 33 phrases and every pronunciation guide from
   `offgrid/phrasebook.py` (reviewed 2026-12-30); the phrasebook stays the
   single owner of the English/Spanish pairs. Each other language has a
-  12-phrase starter set in `offgrid/language_catalog.py`: 3 phrases in each of
+  12-phrase starter set in `language-packs/<code>.json`: 3 phrases in each of
   the four mastery groups (Emergency help, Medical, Travel essentials,
   Safety), checked against dictionaries and reference guides. The 21 missing
   phrasebook phrases per language are reported as a coverage gap (12 of 33),
@@ -405,9 +430,12 @@ service, telemetry or browser storage.
 * **Progress state:** `state["language"]` stores `selected` and one entry per
   language under `courses`, each with its own records, skills, history, active
   lesson and daily goal. Older single-course Spanish state migrates to
-  `courses.es`; unknown language codes are dropped. XP, streak, review and
-  reset logic stay shared. The most recently started course is saved as
-  `selected`; a page reload resumes that course and its active lesson.
+  `courses.es`; unknown junk language codes are dropped, while courses for
+  known packs stay saved when a pack is not installed so reinstalling the pack
+  restores progress. XP, streak, review and reset logic stay shared. The most
+  recently started course is saved as `selected`; a page reload resumes that
+  course and its active lesson. If the selected or active course's pack is
+  removed, the lab falls back to Spanish without deleting saved progress.
 * **Short daily lessons:** the daily lesson has up to 6 phrases (about 5
   minutes) and mixes all four drill styles: reading, listening, writing and
   speaking. A short path splits the four groups into 9 lessons of up to 4
@@ -449,16 +477,27 @@ service, telemetry or browser storage.
   honesty notes have human-written Spanish entries in
   `offgrid/web/control/control-i18n.js`. Lesson prompts and phrase text stay
   in English and the target language as learning content.
-* **Files and routes:** `offgrid/language_catalog.py`,
-  `offgrid/language_course.py`, `offgrid/web/control/control-language.js`,
+* **Files and routes:** `offgrid/language_packs.py` (pack format, validation,
+  install/remove, plain sizes, tier metadata), `offgrid/language_catalog.py`
+  (built-in Spanish + installed pack registration), `language-packs/*.json`
+  (one optional data file per language), `offgrid/language_course.py`,
+  `offgrid/web/setup.{html,js,css}` (first-run pack picker),
+  `offgrid/web/control/control-language.js` (Language packs list),
   `GET /api/language?lang=<code>`, `POST /api/language/start` (accepts
-  `language`) and `POST /api/language/answer`. Reset and delete use the
-  existing Learning Center data controls, and export includes `language`.
+  `language`), `POST /api/language/answer` and `GET/POST /api/language-packs`
+  (POST body `{"selected": [codes]}` sets the installed optional packs).
+  Setup uses `POST /api/language-packs` too. Reset and delete use the existing
+  Learning Center data controls, and export includes `language` (including
+  saved courses for known packs that are not installed). Portable and full
+  bundles carry the pack files as separate optional data, not installed.
 * **Tests:** `tests/test_language_course.py` covers phrasebook coverage, the
   200-byte limit, daily lesson style mix, socket-blocked offline paths,
   accent-tolerant writing, script and RTL normalization, per-language
   progress isolation, state migration, honest per-language flags, streaks,
-  local storage, routes, UI wiring and docs.
+  local storage, pack validation and tier schema, plain sizes, install and
+  removal with progress kept in `learning.json` and reinstalled state
+  restored, data-only pack registration, routes, UI wiring and docs;
+  `tests/test_easy.py` covers the setup picker status and route.
 
 ## Where the content lives
 

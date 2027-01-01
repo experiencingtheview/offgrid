@@ -14,6 +14,9 @@
   const retry = document.getElementById("retry");
   const defer = document.getElementById("defer");
   const modelOptions = document.getElementById("model-options");
+  const languagePacks = document.getElementById("language-packs");
+  const languagePackOptions = document.getElementById("language-pack-options");
+  const languagePackStatus = document.getElementById("language-pack-status");
   const recheck = document.getElementById("recheck");
   const endpoint = document.getElementById("endpoint");
   const connect = document.getElementById("connect");
@@ -31,6 +34,8 @@
   let selectedModel = null;
   let modelChoices = [];
   let modelFingerprint = "";
+  let packFingerprint = "";
+  let packBusy = false;
   let lastPreflight = "";
   let lastStage = "";
   let copyTimer = 0;
@@ -190,6 +195,127 @@
     updateInstallLabel();
   }
 
+  function packTierLabel(pack) {
+    const tiers = Array.isArray(pack && pack.tiers) ? pack.tiers : [];
+    const labels = {
+      1: "Tier 1 · survival phrases",
+      2: "Tier 2 · vocabulary and sentence building",
+      3: "Tier 3 · grammar and conversation practice",
+    };
+    const available = tiers
+      .filter((item) => item && item.available)
+      .map((item) => labels[Number(item.id)] || ("Tier " + Number(item.id)));
+    const planned = tiers
+      .filter((item) => item && !item.available)
+      .map((item) => "Tier " + Number(item.id));
+    let text = available.join(" + ") || "No tier available yet";
+    if (planned.length) text += " · " + planned.join(" and ") + " not available yet";
+    return text;
+  }
+
+  async function updateLanguagePacks() {
+    if (packBusy) return null;
+    packBusy = true;
+    if (languagePackStatus) languagePackStatus.textContent = "Saving language packs…";
+    const inputs = Array.from(
+      languagePackOptions.querySelectorAll("input[name=language-pack]")
+    );
+    const selected = inputs
+      .filter((input) => input.checked)
+      .map((input) => String(input.value || ""));
+    inputs.forEach((input) => {
+      input.disabled = true;
+    });
+    try {
+      const next = await api("/api/language-packs", "POST", { selected });
+      packFingerprint = "";
+      return next;
+    } catch (error) {
+      packFingerprint = "";
+      throw error;
+    } finally {
+      packBusy = false;
+      if (languagePackStatus) languagePackStatus.textContent = "";
+    }
+  }
+
+  function renderLanguagePacks(status) {
+    if (!languagePacks || !languagePackOptions) return;
+    const payload = status && status.language_packs && typeof status.language_packs === "object"
+      ? status.language_packs
+      : null;
+    const packs = payload && Array.isArray(payload.packs) ? payload.packs : [];
+    const core = payload && payload.core && typeof payload.core === "object" ? payload.core : null;
+    if (!payload) {
+      languagePacks.hidden = true;
+      return;
+    }
+    const working = ["preparing", "engine", "downloading", "loading"].includes(status.stage);
+    languagePacks.hidden = Boolean(status.ready);
+    const fingerprint = JSON.stringify({
+      core: core ? [core.name, core.native_name, core.size_text] : null,
+      packs: packs.map((item) => [
+        item.code, item.name, item.native_name, item.size_text,
+        item.installed, item.tiers_available,
+      ]),
+    });
+    if (fingerprint !== packFingerprint && !packBusy) {
+      packFingerprint = fingerprint;
+      languagePackOptions.textContent = "";
+      if (core) {
+        const coreRow = document.createElement("p");
+        coreRow.className = "pack-core";
+        const strong = document.createElement("strong");
+        strong.textContent = core.name + (core.native_name && core.native_name !== core.name ? " (" + core.native_name + ")" : "");
+        const small = document.createElement("small");
+        small.textContent = " · included · Tier 1 · " + Number(core.phrase_count || 33) + " phrases";
+        coreRow.appendChild(strong);
+        coreRow.appendChild(small);
+        languagePackOptions.appendChild(coreRow);
+      }
+      packs.forEach((pack) => {
+        const label = document.createElement("label");
+        label.className = "pack-option";
+        label.setAttribute("data-pack-code", String(pack.code || ""));
+        const input = document.createElement("input");
+        input.type = "checkbox";
+        input.name = "language-pack";
+        input.value = String(pack.code || "");
+        input.checked = Boolean(pack.installed);
+        input.addEventListener("change", () => {
+          if (packBusy) return;
+          updateLanguagePacks()
+            .then((next) => {
+              if (next) render(next);
+            })
+            .catch((error) => {
+              if (languagePackStatus) {
+                languagePackStatus.textContent = String(error.message || error);
+              }
+              refresh();
+            });
+        });
+        const body = document.createElement("span");
+        const title = document.createElement("strong");
+        title.textContent = String(pack.name || pack.code) +
+          (pack.native_name && pack.native_name !== pack.name ? " (" + pack.native_name + ")" : "");
+        const detail = document.createElement("small");
+        detail.textContent = String(pack.size_text || "") + " · " + packTierLabel(pack);
+        body.appendChild(title);
+        body.appendChild(detail);
+        label.appendChild(input);
+        label.appendChild(body);
+        languagePackOptions.appendChild(label);
+      });
+    }
+    languagePackOptions.querySelectorAll("input[name=language-pack]").forEach((input) => {
+      const code = String(input.value || "");
+      const match = packs.find((item) => String(item.code || "") === code);
+      if (match && !packBusy) input.checked = Boolean(match.installed);
+      input.disabled = busy || packBusy || Boolean(status.ready) || working;
+    });
+  }
+
   function showError(error) {
     errorBox.hidden = false;
     errorBox.textContent = String(error.message || error);
@@ -205,6 +331,7 @@
     }
     if (status.workspace) workspace.textContent = status.workspace;
     renderModelChoices(status);
+    renderLanguagePacks(status);
     renderDiagnostics(status.preflight);
     if (status.stage === "preflight" && lastStage !== "preflight") {
       diagnostics.open = true;
@@ -269,6 +396,7 @@
       errorBox.textContent = "Close this page and run OffGrid again. The local setup service may have stopped.";
       install.hidden = true;
       modelOptions.hidden = true;
+      if (languagePacks) languagePacks.hidden = true;
       defer.hidden = true;
       retry.hidden = true;
       return null;

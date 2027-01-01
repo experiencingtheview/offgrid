@@ -259,11 +259,17 @@
               </div>
               <button id="language-refresh" type="button" class="button small secondary">Refresh</button>
             </div>
-            <p class="muted small">Learn practical phrases for emergencies, medical help, travel and safety in 17 languages from the offline phrasebook. No account, model or network is needed.</p>
+            <p class="muted small">Learn practical phrases for emergencies, medical help, travel and safety from the offline phrasebook. Spanish is always included; add or remove optional language packs below. No account, model or network is needed.</p>
             <div class="language-course-row">
               <label for="language-select">Course</label>
               <select id="language-select" autocomplete="off"></select>
             </div>
+            <details class="tool-section" id="language-packs-panel">
+              <summary>Language packs</summary>
+              <p class="muted small">Optional language packs are small data files. Spanish is always included. Removing a pack keeps your progress in learning.json; add it again to continue where you left off.</p>
+              <div id="language-pack-list" class="list-stack" aria-live="polite"></div>
+              <p id="language-pack-status" class="muted small" role="status" aria-live="polite"></p>
+            </details>
             <div class="learn-stats" aria-label="Language progress">
               <div class="stat-pill"><span class="label">Streak</span><strong id="language-streak">0 days</strong></div>
               <div class="stat-pill"><span class="label">Phrases mastered</span><strong id="language-mastered">0 / 33</strong></div>

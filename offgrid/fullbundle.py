@@ -1638,6 +1638,14 @@ def _run_main(argv: Optional[List[str]] = None) -> int:
             (target / "docs").mkdir(parents=True, exist_ok=True)
             shutil.copy2(docs, target / "docs" / docs.name)
             plan.append("docs/%s  local guide" % docs_name)
+    packs_source = bundle_assets / "language-packs"
+    if not packs_source.is_dir():
+        packs_source = source_root / "language-packs"
+    if packs_source.is_dir():
+        copy_tree(packs_source, target / "language-packs")
+        plan.append(
+            "language-packs/    optional language packs (not installed; choose in setup)"
+        )
 
     _restore_kept_downloads(staged, downloads)
 

@@ -559,3 +559,14 @@ summary:focus-visible {
   .actions .button { width: 100%; }
   .status { padding: 0.95rem; }
 }
+
+/* Optional language packs (first-run setup) */
+.language-packs { margin: 0.9rem 0 0.2rem; text-align: left; }
+.pack-heading { font-size: 0.95rem; margin: 0 0 0.25rem; }
+.pack-choices { display: grid; gap: 0.4rem; margin: 0.5rem 0; }
+.pack-core { margin: 0; font-size: 0.9rem; }
+.pack-core small { opacity: 0.8; }
+.pack-option { display: flex; gap: 0.55rem; align-items: flex-start; padding: 0.45rem 0.55rem; border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 8px; cursor: pointer; }
+.pack-option input { margin-top: 0.2rem; width: 1.05rem; height: 1.05rem; flex: none; }
+.pack-option span { display: grid; gap: 0.1rem; }
+.pack-option small { opacity: 0.8; }

@@ -1,0 +1,78 @@
+{
+  "format": "offgrid.language-pack/1",
+  "pack_version": 1,
+  "code": "zh",
+  "order": 3,
+  "name": "Mandarin Chinese",
+  "native_name": "中文",
+  "direction": "ltr",
+  "content_status": "starter-set-dictionary-checked",
+  "review_note": "Mandarin Chinese starter set checked against dictionaries and reference guides. Not reviewed by a native speaker; voice playback, speech recognition and model translation are unverified roadmap items.",
+  "tiers": {
+    "1": {
+      "title": "Survival phrases",
+      "phrases": {
+        "help": {
+          "text": "救命！",
+          "say": "jyoh-ming"
+        },
+        "i-need-help": {
+          "text": "我需要帮助。",
+          "say": "woh shyoo-yow bahng-joo"
+        },
+        "call-ambulance": {
+          "text": "叫救护车。",
+          "say": "jyow jyoh-hoo-chuh"
+        },
+        "doctor": {
+          "text": "我需要医生。",
+          "say": "woh shyoo-yow ee-shung"
+        },
+        "hospital": {
+          "text": "医院在哪里？",
+          "say": "ee-ywen dzai nah-lee"
+        },
+        "medicine": {
+          "text": "我需要药。",
+          "say": "woh shyoo-yow yow"
+        },
+        "food": {
+          "text": "我需要食物。",
+          "say": "woh shyoo-yow shir-woo"
+        },
+        "water": {
+          "text": "哪里可以找到饮用水？",
+          "say": "nah-lee kuh-yee jow-dow yeen-yong-shway"
+        },
+        "lost": {
+          "text": "我迷路了。",
+          "say": "woh mee-loo luh"
+        },
+        "careful": {
+          "text": "小心！",
+          "say": "shyow-shin"
+        },
+        "do-not-enter": {
+          "text": "不要进入。",
+          "say": "boo-yow jeen-roo"
+        },
+        "speak-english": {
+          "text": "你会说英语吗？",
+          "say": "nee hway shwaw ying-yoo mah"
+        }
+      }
+    },
+    "2": {
+      "title": "Everyday vocabulary and sentence building",
+      "vocabulary": [],
+      "sentence_building": [],
+      "note": "No verified Tier 2 content is available yet. Only Tier 1 is shipped."
+    },
+    "3": {
+      "title": "Grammar and conversation practice",
+      "grammar": [],
+      "conversation": [],
+      "note": "No verified Tier 3 content is available yet. Only Tier 1 is shipped."
+    }
+  }
+}

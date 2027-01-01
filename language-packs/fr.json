@@ -1,0 +1,79 @@
+{
+  "format": "offgrid.language-pack/1",
+  "pack_version": 1,
+  "code": "fr",
+  "order": 5,
+  "name": "French",
+  "native_name": "Français",
+  "direction": "ltr",
+  "content_status": "starter-set-dictionary-checked",
+  "review_note": "French starter set checked against dictionaries and reference guides. Not reviewed by a native speaker; voice playback, speech recognition and model translation are unverified roadmap items.",
+  "tiers": {
+    "1": {
+      "title": "Survival phrases",
+      "phrases": {
+        "help": {
+          "text": "Au secours !",
+          "say": "oh suh-KOOR"
+        },
+        "i-need-help": {
+          "text": "J'ai besoin d'aide.",
+          "say": "zhay buh-ZWAHN ded"
+        },
+        "call-ambulance": {
+          "text": "Appelez une ambulance.",
+          "say": "ah-play ewn ahm-bew-LAHNS"
+        },
+        "doctor": {
+          "text": "J'ai besoin d'un médecin.",
+          "say": "zhay buh-ZWAHN duhn mayd-SAHN"
+        },
+        "hospital": {
+          "text": "Où est l'hôpital ?",
+          "say": "oo eh loh-pee-TAHL"
+        },
+        "medicine": {
+          "text": "J'ai besoin de médicaments.",
+          "say": "zhay buh-ZWAHN duh may-dee-kah-MAHN"
+        },
+        "food": {
+          "text": "J'ai besoin de nourriture.",
+          "say": "zhay buh-ZWAHN duh noo-ree-TEWR"
+        },
+        "water": {
+          "text": "Où puis-je trouver de l'eau potable ?",
+          "say": "oo pwee-zhuh troo-VAY duh loh poh-TAH-bluh"
+        },
+        "lost": {
+          "text": "Je suis perdu.",
+          "say": "zhuh swee pehr-DEW",
+          "note": "Female speaker: Je suis perdue."
+        },
+        "careful": {
+          "text": "Attention !",
+          "say": "ah-tahn-SYOHN"
+        },
+        "do-not-enter": {
+          "text": "Ne pas entrer.",
+          "say": "nuh pahz ahn-TRAY"
+        },
+        "speak-english": {
+          "text": "Parlez-vous anglais ?",
+          "say": "par-lay-voo ahn-GLEH"
+        }
+      }
+    },
+    "2": {
+      "title": "Everyday vocabulary and sentence building",
+      "vocabulary": [],
+      "sentence_building": [],
+      "note": "No verified Tier 2 content is available yet. Only Tier 1 is shipped."
+    },
+    "3": {
+      "title": "Grammar and conversation practice",
+      "grammar": [],
+      "conversation": [],
+      "note": "No verified Tier 3 content is available yet. Only Tier 1 is shipped."
+    }
+  }
+}

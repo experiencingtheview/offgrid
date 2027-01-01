@@ -4894,16 +4894,23 @@ class LearningGame:
         return None
 
     def export_data(self) -> Dict[str, Any]:
+        from . import language_packs
+        from .language_catalog import build_catalog
         from .language_course import normalize_language_state
 
         state = self.store.load()
+        catalog = build_catalog(self.root)
         return {
             "schema": SCHEMA_VERSION,
             "exported_at": _now_iso(self.clock),
             "profile": copy.deepcopy(state["profile"]),
             "progress": copy.deepcopy(state["progress"]),
             "history": copy.deepcopy(state["history"]),
-            "language": normalize_language_state(state.get("language")),
+            "language": normalize_language_state(
+                state.get("language"),
+                catalog=catalog,
+                known_codes=language_packs.known_codes(self.root),
+            ),
             "active_lesson": copy.deepcopy(state["active_lesson"]),
         }
 

@@ -601,6 +601,10 @@ def build_bundle(
             "docs/WHATS_NEW.md",
         ):
             _copy_required(staging, assets, name)
+        if (assets / "language-packs").is_dir():
+            _copy_required(staging, assets, "language-packs")
+        elif (source / "language-packs").is_dir():
+            _copy_required(staging, source, "language-packs")
         if with_tests:
             _copy_required(staging, source, "tests")
         for launcher in BUNDLE_EXECUTABLE_PATHS:

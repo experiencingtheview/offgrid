@@ -1,0 +1,79 @@
+{
+  "format": "offgrid.language-pack/1",
+  "pack_version": 1,
+  "code": "ru",
+  "order": 9,
+  "name": "Russian",
+  "native_name": "Русский",
+  "direction": "ltr",
+  "content_status": "starter-set-dictionary-checked",
+  "review_note": "Russian starter set checked against dictionaries and reference guides. Not reviewed by a native speaker; voice playback, speech recognition and model translation are unverified roadmap items.",
+  "tiers": {
+    "1": {
+      "title": "Survival phrases",
+      "phrases": {
+        "help": {
+          "text": "Помогите!",
+          "say": "puh-muh-GEE-tye"
+        },
+        "i-need-help": {
+          "text": "Мне нужна помощь.",
+          "say": "mnye noozh-NAH POH-muhshch"
+        },
+        "call-ambulance": {
+          "text": "Вызовите скорую помощь!",
+          "say": "VY-zuh-vee-tye SKOH-roo-yoo POH-muhshch"
+        },
+        "doctor": {
+          "text": "Мне нужен врач.",
+          "say": "mnye NOO-zhen VRACH"
+        },
+        "hospital": {
+          "text": "Где больница?",
+          "say": "gdye bal'-NEE-tsah"
+        },
+        "medicine": {
+          "text": "Мне нужно лекарство.",
+          "say": "mnye NOOZH-nuh lee-KAR-stvuh"
+        },
+        "food": {
+          "text": "Мне нужна еда.",
+          "say": "mnye noozh-NAH yeh-DAH"
+        },
+        "water": {
+          "text": "Где можно взять питьевую воду?",
+          "say": "gdye MOHZH-nuh vzyat' peet'-YEH-voo-yoo VOH-doo"
+        },
+        "lost": {
+          "text": "Я заблудился.",
+          "say": "ya zuh-bloo-DEEL-sya",
+          "note": "Female speaker: Я заблудилась (ya zuh-bloo-DEE-las')."
+        },
+        "careful": {
+          "text": "Осторожно!",
+          "say": "uh-stuh-ROZH-nuh"
+        },
+        "do-not-enter": {
+          "text": "Не входить.",
+          "say": "nye fkhuh-DEET'"
+        },
+        "speak-english": {
+          "text": "Вы говорите по-английски?",
+          "say": "vy guh-vuh-REE-tye puh-uhn-GLEE-skee"
+        }
+      }
+    },
+    "2": {
+      "title": "Everyday vocabulary and sentence building",
+      "vocabulary": [],
+      "sentence_building": [],
+      "note": "No verified Tier 2 content is available yet. Only Tier 1 is shipped."
+    },
+    "3": {
+      "title": "Grammar and conversation practice",
+      "grammar": [],
+      "conversation": [],
+      "note": "No verified Tier 3 content is available yet. Only Tier 1 is shipped."
+    }
+  }
+}

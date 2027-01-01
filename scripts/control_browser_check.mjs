@@ -735,6 +735,64 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
     if (view === "learn") {
       await waitFor(
         cdp,
+        "document.querySelectorAll('#language-pack-list .language-pack-row').length === 17 && document.querySelectorAll('#language-groups > *').length === 4 && document.querySelectorAll('#language-mastery > *').length === 33 && document.querySelectorAll('#language-select option').length === 1",
+        "the Language lab overview and language pack list to load on the Learn view",
+        timeoutMs
+      );
+      const packPicker = await evaluate(
+        cdp,
+        `(async () => {
+          const list = document.getElementById('language-pack-list');
+          const select = document.getElementById('language-select');
+          if (!list || !select) return { ok: false, step: 'missing nodes' };
+          const waitUntil = async (test, label) => {
+            const deadline = Date.now() + 20000;
+            while (Date.now() < deadline) {
+              if (test()) return true;
+              await new Promise((resolve) => setTimeout(resolve, 100));
+            }
+            return label;
+          };
+          const findRow = (prefix) => Array.from(list.querySelectorAll('.language-pack-row')).find((row) => {
+            const strong = row.querySelector('strong');
+            return strong && new RegExp('^' + prefix).test(strong.textContent || '');
+          });
+          const frRow = findRow('French');
+          if (!frRow) return { ok: false, step: 'pack rows' };
+          const detail = String((frRow.querySelector('.item-detail') || {}).textContent || '');
+          const sizeOk = /about \\d+ (KB|MB)|\\d+ bytes/.test(detail);
+          const tierOk = detail.includes('Tier 1 only');
+          const codes = Array.from(list.querySelectorAll('button[data-pack-code]')).map((button) => button.getAttribute('data-pack-code') || '');
+          if (codes.length !== 16) return { ok: false, step: 'pack codes', count: codes.length };
+          const response = await fetch('/api/language-packs', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify({ selected: codes })
+          });
+          if (!response.ok) return { ok: false, step: 'install all', status: response.status };
+          const refresh = document.getElementById('language-refresh');
+          if (!refresh) return { ok: false, step: 'refresh missing' };
+          refresh.click();
+          const installed = await waitUntil(() => select.options.length === 17 && list.querySelectorAll('.language-pack-row').length === 17 && findRow('French') && findRow('French').querySelector('button[data-pack-action="remove"]'), 'install refresh');
+          if (installed !== true) return { ok: false, step: 'install wait', detail: installed };
+          const frRemove = findRow('French').querySelector('button[data-pack-action="remove"]');
+          if (!frRemove) return { ok: false, step: 'remove button missing' };
+          frRemove.click();
+          const removed = await waitUntil(() => select.options.length === 16 && findRow('French') && findRow('French').querySelector('button[data-pack-action="add"]'), 'remove refresh');
+          if (removed !== true) return { ok: false, step: 'remove wait', detail: removed };
+          const frAdd = findRow('French').querySelector('button[data-pack-action="add"]');
+          if (!frAdd) return { ok: false, step: 'add button missing' };
+          frAdd.click();
+          const restored = await waitUntil(() => select.options.length === 17 && findRow('French') && findRow('French').querySelector('button[data-pack-action="remove"]'), 'restore refresh');
+          if (restored !== true) return { ok: false, step: 'restore wait', detail: restored };
+          return { ok: true, sizeOk, tierOk, rows: list.querySelectorAll('.language-pack-row').length, options: select.options.length };
+        })()`
+      );
+      if (!packPicker || packPicker.ok !== true || packPicker.sizeOk !== true || packPicker.tierOk !== true) {
+        throw new Error("the Language lab language pack picker failed: " + JSON.stringify(packPicker || {}));
+      }
+      await waitFor(
+        cdp,
         "document.querySelectorAll('#language-groups > *').length === 4 && document.querySelectorAll('#language-mastery > *').length === 33 && document.querySelectorAll('#language-select option').length === 17",
         "the Language lab overview to load on the Learn view",
         timeoutMs

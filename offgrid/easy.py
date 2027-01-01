@@ -46,7 +46,7 @@ if os.name == "nt":
 else:
     import fcntl
 
-from . import __version__, hardware, preflight, replacement
+from . import __version__, hardware, language_packs, preflight, replacement
 from .config import Config
 from .downloads import DownloadError, download as download_asset, sha256_file
 from .fullbundle import (
@@ -619,6 +619,7 @@ class EasyController:
                 "disk_warning": self._disk_warning,
                 "deferred": self._deferred,
                 "models": models,
+                "language_packs": self.language_packs_status(),
                 "preflight": self._preflight.as_dict() if self._preflight else None,
                 "progress": {
                     "done": self._done,
@@ -627,6 +628,43 @@ class EasyController:
                     "label": _human_bytes(self._done) if self._done else "",
                 },
             }
+
+    # -- language packs --------------------------------------------------
+    def _language_pack_dirs(self) -> list:
+        return [self.app_root / language_packs.PACK_DIR_NAME]
+
+    def language_packs_status(self) -> Dict[str, Any]:
+        return language_packs.describe(
+            self.workspace_root, extra_dirs=self._language_pack_dirs()
+        )
+
+    def apply_language_packs(self, payload: Any) -> Dict[str, Any]:
+        """Install or remove optional language packs from the setup page."""
+        if not isinstance(payload, dict):
+            raise EasyError("Language pack request must be an object.")
+        allowed = {"selected"}
+        unknown = sorted(set(payload) - allowed)
+        if unknown:
+            raise EasyError("Unknown language pack field: " + ", ".join(unknown))
+        if "selected" not in payload:
+            raise EasyError("selected is required")
+        selected = payload.get("selected")
+        if not isinstance(selected, list):
+            raise EasyError("selected must be a list of pack codes.")
+        if len(selected) > 64:
+            raise EasyError("Too many language packs.")
+        if any(not isinstance(item, str) for item in selected):
+            raise EasyError("Pack codes must be text.")
+        with self._lock:
+            try:
+                language_packs.apply_selection(
+                    self.workspace_root,
+                    selected,
+                    extra_dirs=self._language_pack_dirs(),
+                )
+            except language_packs.PackError as exc:
+                raise EasyError(str(exc)) from None
+        return self.status()
 
     def _set(
         self,
@@ -1535,6 +1573,16 @@ class EasyServer:
                     handler,
                     202,
                     self.controller.start_install(payload.get("model")),
+                )
+            except EasyError as exc:
+                self._json(handler, 400, {"error": {"message": str(exc)}})
+            return
+        if path == "/api/language-packs":
+            try:
+                self._json(
+                    handler,
+                    200,
+                    self.controller.apply_language_packs(payload),
                 )
             except EasyError as exc:
                 self._json(handler, 400, {"error": {"message": str(exc)}})

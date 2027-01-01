@@ -24,7 +24,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from . import learning_content
+from . import language_packs, learning_content
 from .coding_workbench import CodingWorkbench, CodingWorkbenchError
 from .control_local_model import (
     LOCAL_ENDPOINT_FIELDS,
@@ -2375,6 +2375,8 @@ class ControlCenterApp:
             if route == "/api/language":
                 params = _single_query_params(query)
                 return 200, self.language.overview(params.get("lang", "") or None)
+            if route == "/api/language-packs":
+                return 200, {"ok": True, **language_packs.describe(self.root)}
             if route == "/api/learning/progress":
                 progress = self._learning_progress()
                 return 200, {"ok": True, "progress": progress, **progress}
@@ -2706,6 +2708,7 @@ class ControlCenterApp:
             "/api/system/field-pack/install": self._post_field_pack_install,
             "/api/language/start": self._post_language_start,
             "/api/language/answer": self._post_language_answer,
+            "/api/language-packs": self._post_language_packs,
             "/api/learning/profile": self._post_learning_profile,
             "/api/learning/topics": self._post_learning_topic,
             "/api/learning/order": self._post_learning_order,
@@ -4557,6 +4560,26 @@ class ControlCenterApp:
         if isinstance(result, dict):
             return 200, {"ok": True, **copy.deepcopy(result)}
         return 200, {"ok": True, "result": result}
+
+    def _post_language_packs(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"selected"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown language pack field: " + ", ".join(unknown))
+        if "selected" not in body:
+            raise RequestError("selected is required")
+        selected = body.get("selected")
+        if not isinstance(selected, list):
+            raise RequestError("selected must be a list of pack codes")
+        if len(selected) > 64:
+            raise RequestError("too many language packs")
+        if any(not isinstance(item, str) for item in selected):
+            raise RequestError("pack codes must be text")
+        try:
+            payload = language_packs.apply_selection(self.root, selected)
+        except language_packs.PackError as exc:
+            raise RequestError(str(exc)) from None
+        return 200, {"ok": True, **payload}
 
     # -- learning -------------------------------------------------------
     def _post_learning_profile(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:

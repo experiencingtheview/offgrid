@@ -13,6 +13,7 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from unittest.mock import patch
 
+from offgrid import language_packs
 from offgrid.config import Config
 from offgrid.easy import (
     PINNED_LLAMA,
@@ -37,6 +38,7 @@ class FakeController:
         self.connect_calls = []
         self.defer_calls = 0
         self.install_models = []
+        self.pack_calls = []
         self._status = {
             "ready": False,
             "stage": "needs-model",
@@ -67,6 +69,32 @@ class FakeController:
                     "selected": False,
                 },
             ],
+            "language_packs": {
+                "core": {
+                    "code": "es",
+                    "name": "Spanish",
+                    "native_name": "Español",
+                    "size_text": "included",
+                    "phrase_count": 33,
+                    "tiers_available": [1],
+                },
+                "packs": [
+                    {
+                        "code": "fr",
+                        "name": "French",
+                        "native_name": "Français",
+                        "size_text": "about 2 KB",
+                        "installed": False,
+                        "tiers_available": [1],
+                        "tiers": [
+                            {"id": 1, "available": True},
+                            {"id": 2, "available": False},
+                            {"id": 3, "available": False},
+                        ],
+                    }
+                ],
+                "installed": ["es"],
+            },
             "progress": {"done": 0, "total": 0, "percent": 0, "label": ""},
         }
 
@@ -107,6 +135,20 @@ class FakeController:
     def open_studio(self):
         self.open_calls += 1
         return "http://127.0.0.1:8099/"
+
+    def apply_language_packs(self, payload):
+        self.pack_calls.append(payload)
+        selected = payload.get("selected") if isinstance(payload, dict) else None
+        if not isinstance(selected, list):
+            raise EasyError("selected must be a list of pack codes.")
+        if "zz" in selected:
+            raise EasyError("unknown language pack: zz")
+        self._status["language_packs"]["installed"] = ["es"] + [
+            code for code in selected if code != "es"
+        ]
+        for pack in self._status["language_packs"]["packs"]:
+            pack["installed"] = pack["code"] in selected
+        return self.status()
 
 
 class OffGridHTTPServerTests(unittest.TestCase):
@@ -161,6 +203,9 @@ class EasyServerTests(unittest.TestCase):
             self.assertIn("Skip model for now", body)
             self.assertIn("Qwen2.5-Coder 0.5B", body)
             self.assertIn('id="model-options"', body)
+            self.assertIn('id="language-packs"', body)
+            self.assertIn('id="language-pack-options"', body)
+            self.assertIn("Language packs (optional)", body)
             self.assertIn('id="endpoint"', body)
             self.assertIn("Use this server", body)
             self.assertIn("Setup diagnostics", body)
@@ -178,6 +223,10 @@ class EasyServerTests(unittest.TestCase):
             script = response.read().decode("utf-8")
             self.assertIn("navigator.clipboard", script)
             self.assertIn("execCommand", script)
+            self.assertIn("/api/language-packs", script)
+            self.assertIn("language-pack-options", script)
+            self.assertIn("size_text", script)
+            self.assertIn("Tier 1", script)
 
     def test_status_is_local_and_not_cached(self):
         with self.request("/api/status") as response:
@@ -188,6 +237,40 @@ class EasyServerTests(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as caught:
             self.request("/api/status", headers={"Host": "rebind.example"})
         self.assertEqual(caught.exception.code, 403)
+
+    def test_status_lists_optional_language_packs_with_plain_sizes(self):
+        with self.request("/api/status") as response:
+            payload = json.loads(response.read())
+        packs = payload["language_packs"]
+        self.assertEqual(packs["core"]["code"], "es")
+        self.assertEqual(packs["installed"], ["es"])
+        self.assertEqual(packs["packs"][0]["code"], "fr")
+        self.assertEqual(packs["packs"][0]["size_text"], "about 2 KB")
+        self.assertEqual(packs["packs"][0]["tiers_available"], [1])
+
+    def test_language_pack_route_updates_controller_and_reports_errors(self):
+        body = json.dumps({"selected": ["fr"]}).encode("utf-8")
+        with self.request(
+            "/api/language-packs",
+            method="POST",
+            data=body,
+            headers={"Content-Type": "application/json"},
+        ) as response:
+            payload = json.loads(response.read())
+            self.assertEqual(response.status, 200)
+        self.assertEqual(self.controller.pack_calls, [{"selected": ["fr"]}])
+        self.assertEqual(payload["language_packs"]["installed"], ["es", "fr"])
+        bad = json.dumps({"selected": ["zz"]}).encode("utf-8")
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            self.request(
+                "/api/language-packs",
+                method="POST",
+                data=bad,
+                headers={"Content-Type": "application/json"},
+            )
+        self.assertEqual(caught.exception.code, 400)
+        error = json.loads(caught.exception.read().decode("utf-8"))
+        self.assertIn("unknown language pack", error["error"]["message"])
 
     def test_status_carries_the_copyable_preflight_report(self):
         self.controller._status["preflight"] = {
@@ -448,6 +531,54 @@ class TermuxEngineTests(unittest.TestCase):
             ],
         )
         browser.assert_not_called()
+
+
+class SetupLanguagePackTests(unittest.TestCase):
+    def test_controller_applies_and_removes_packs_without_touching_progress(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            app = root / "app"
+            app.mkdir()
+            app_packs = app / "language-packs"
+            app_packs.mkdir()
+            source = Path(__file__).resolve().parents[1] / "language-packs" / "fr.json"
+            (app_packs / "fr.json").write_bytes(source.read_bytes())
+            workspace = root / "work"
+            workspace.mkdir()
+            progress = workspace / ".offgrid" / "command-center" / "learning.json"
+            progress.parent.mkdir(parents=True)
+            progress.write_text('{"keep": true}', encoding="utf-8")
+            controller = EasyController(Config(), workspace)
+            controller.app_root = app
+            listed = {
+                item["code"]: item for item in controller.status()["language_packs"]["packs"]
+            }
+            self.assertIn("fr", listed)
+            self.assertEqual(
+                listed["fr"]["size_text"],
+                language_packs.plain_size(source.stat().st_size),
+            )
+            self.assertFalse(listed["fr"]["installed"])
+            updated = controller.apply_language_packs({"selected": ["fr"]})
+            self.assertEqual(updated["language_packs"]["installed"], ["es", "fr"])
+            self.assertTrue(
+                (language_packs.installed_dir(workspace) / "fr.json").is_file()
+            )
+            removed = controller.apply_language_packs({"selected": []})
+            self.assertEqual(removed["language_packs"]["installed"], ["es"])
+            self.assertFalse(
+                (language_packs.installed_dir(workspace) / "fr.json").exists()
+            )
+            self.assertEqual(progress.read_text(encoding="utf-8"), '{"keep": true}')
+            for bad in (
+                {"selected": ["zz"]},
+                {"selected": "fr"},
+                {"selected": ["fr"], "extra": 1},
+                {},
+                {"selected": [1]},
+            ):
+                with self.assertRaises(EasyError):
+                    controller.apply_language_packs(bad)
 
 
 class RuntimeReplaceTests(unittest.TestCase):

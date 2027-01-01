@@ -1,0 +1,78 @@
+{
+  "format": "offgrid.language-pack/1",
+  "pack_version": 1,
+  "code": "vi",
+  "order": 15,
+  "name": "Vietnamese",
+  "native_name": "Tiếng Việt",
+  "direction": "ltr",
+  "content_status": "starter-set-dictionary-checked",
+  "review_note": "Vietnamese starter set checked against dictionaries and reference guides. Not reviewed by a native speaker; voice playback, speech recognition and model translation are unverified roadmap items.",
+  "tiers": {
+    "1": {
+      "title": "Survival phrases",
+      "phrases": {
+        "help": {
+          "text": "Cứu tôi với!",
+          "say": "kew toy vuh-ee"
+        },
+        "i-need-help": {
+          "text": "Tôi cần giúp đỡ.",
+          "say": "toy kuhn zoop duh"
+        },
+        "call-ambulance": {
+          "text": "Gọi xe cấp cứu!",
+          "say": "goy seh kup kew"
+        },
+        "doctor": {
+          "text": "Tôi cần bác sĩ.",
+          "say": "toy kuhn bahk see"
+        },
+        "hospital": {
+          "text": "Bệnh viện ở đâu?",
+          "say": "ben vee-en uh dow"
+        },
+        "medicine": {
+          "text": "Tôi cần thuốc.",
+          "say": "toy kuhn thoo-ok"
+        },
+        "food": {
+          "text": "Tôi cần thức ăn.",
+          "say": "toy kuhn thuk an"
+        },
+        "water": {
+          "text": "Tôi có thể lấy nước uống ở đâu?",
+          "say": "toy kaw teh lay nuh-uk oo-ong uh dow"
+        },
+        "lost": {
+          "text": "Tôi bị lạc.",
+          "say": "toy bee lahk"
+        },
+        "careful": {
+          "text": "Cẩn thận!",
+          "say": "kuhn tuhn"
+        },
+        "do-not-enter": {
+          "text": "Không được vào.",
+          "say": "kawng duh-uk vow"
+        },
+        "speak-english": {
+          "text": "Bạn có nói tiếng Anh không?",
+          "say": "bahn kaw noy tee-eng ahn kawng"
+        }
+      }
+    },
+    "2": {
+      "title": "Everyday vocabulary and sentence building",
+      "vocabulary": [],
+      "sentence_building": [],
+      "note": "No verified Tier 2 content is available yet. Only Tier 1 is shipped."
+    },
+    "3": {
+      "title": "Grammar and conversation practice",
+      "grammar": [],
+      "conversation": [],
+      "note": "No verified Tier 3 content is available yet. Only Tier 1 is shipped."
+    }
+  }
+}

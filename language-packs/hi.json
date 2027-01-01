@@ -1,0 +1,81 @@
+{
+  "format": "offgrid.language-pack/1",
+  "pack_version": 1,
+  "code": "hi",
+  "order": 4,
+  "name": "Hindi",
+  "native_name": "हिन्दी",
+  "direction": "ltr",
+  "content_status": "starter-set-dictionary-checked",
+  "review_note": "Hindi starter set checked against dictionaries and reference guides. Not reviewed by a native speaker; voice playback, speech recognition and model translation are unverified roadmap items.",
+  "tiers": {
+    "1": {
+      "title": "Survival phrases",
+      "phrases": {
+        "help": {
+          "text": "बचाओ!",
+          "say": "buh-CHOW"
+        },
+        "i-need-help": {
+          "text": "मुझे मदद चाहिए।",
+          "say": "moo-jhay muh-dud chah-hee-ay"
+        },
+        "call-ambulance": {
+          "text": "एम्बुलेंस बुलाइए!",
+          "say": "em-boo-lens boo-lye-ay"
+        },
+        "doctor": {
+          "text": "मुझे डॉक्टर की ज़रूरत है।",
+          "say": "moo-jhay dok-tur kee zuh-roo-rut hai"
+        },
+        "hospital": {
+          "text": "अस्पताल कहाँ है?",
+          "say": "us-puh-taal kuh-haan hai"
+        },
+        "medicine": {
+          "text": "मुझे दवा चाहिए।",
+          "say": "moo-jhay duh-waa chah-hee-ay"
+        },
+        "food": {
+          "text": "मुझे खाना चाहिए।",
+          "say": "moo-jhay khaa-naa chah-hee-ay"
+        },
+        "water": {
+          "text": "पीने का पानी कहाँ मिलेगा?",
+          "say": "pee-nay kaa paa-nee kuh-haan mi-lay-gaa"
+        },
+        "lost": {
+          "text": "मैं खो गया हूँ।",
+          "say": "main kho guh-yaa hoon",
+          "note": "Female speaker: मैं खो गई हूँ (main kho guh-ee hoon)."
+        },
+        "careful": {
+          "text": "सावधान!",
+          "say": "saav-dhaan"
+        },
+        "do-not-enter": {
+          "text": "अंदर न जाएँ।",
+          "say": "un-dur nuh jaa-ain",
+          "note": "Sign form: प्रवेश न करें."
+        },
+        "speak-english": {
+          "text": "क्या आप अंग्रेज़ी बोलते हैं?",
+          "say": "kyaa aap un-gray-zee bol-tay hain",
+          "note": "To a woman: क्या आप अंग्रेज़ी बोलती हैं? (bol-tee hain)."
+        }
+      }
+    },
+    "2": {
+      "title": "Everyday vocabulary and sentence building",
+      "vocabulary": [],
+      "sentence_building": [],
+      "note": "No verified Tier 2 content is available yet. Only Tier 1 is shipped."
+    },
+    "3": {
+      "title": "Grammar and conversation practice",
+      "grammar": [],
+      "conversation": [],
+      "note": "No verified Tier 3 content is available yet. Only Tier 1 is shipped."
+    }
+  }
+}

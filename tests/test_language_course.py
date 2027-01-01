@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 import shutil
@@ -11,7 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from offgrid import language_catalog, language_course, phrasebook, translate
+from offgrid import language_catalog, language_course, language_packs, phrasebook, translate
 from offgrid.control_route_policy import ALLOWED_GET_PATHS, ALLOWED_POST_PATHS
 from offgrid.language_course import LanguageCourse, MESH_MAX_BYTES
 from offgrid.learning_game import LearningError, LearningGame, LearningStore
@@ -29,7 +30,9 @@ class LanguageCourseTests(unittest.TestCase):
         self.now = [1_700_000_000.0]
         self.clock = lambda: self.now[0]
         self.store = LearningStore(self.root, clock=self.clock)
+        language_packs.apply_selection(self.root, language_packs.available_codes())
         self.course = LanguageCourse(self.store, clock=self.clock)
+        self.catalog = self.course.catalog()
 
     def answer_all(self, lesson):
         results = []
@@ -327,14 +330,18 @@ class LanguageCourseTests(unittest.TestCase):
             "ur": ((0x0600, 0x06FF),),
         }
         expected_rtl = {"ar", "ur"}
-        self.assertEqual(language_catalog.language_codes()[0], "es")
-        for info in language_catalog.LANGUAGES:
+        self.assertEqual(self.catalog.codes()[0], "es")
+        for info in self.catalog.entries.values():
             code = info["code"]
             with self.subTest(language=code):
                 overview = self.course.overview(code)
-                self.assertIn(overview["selected_language"], language_catalog.language_codes())
+                self.assertIn(overview["selected_language"], self.catalog.codes())
                 self.assertEqual(overview["course"]["target_language"], code)
                 self.assertEqual(overview["course"]["direction"], "rtl" if code in expected_rtl else "ltr")
+                self.assertEqual(overview["course"]["tiers_available"], [1])
+                self.assertEqual([item["id"] for item in overview["course"]["tiers"]], [1, 2, 3])
+                self.assertEqual([item["available"] for item in overview["course"]["tiers"]], [True, False, False])
+                self.assertEqual(overview["honesty"]["tiers_available"], [1])
                 self.assertEqual(len(overview["groups"]), 4)
                 self.assertTrue(all(group["total"] > 0 for group in overview["groups"]))
                 rows = overview["records"]
@@ -411,7 +418,7 @@ class LanguageCourseTests(unittest.TestCase):
                 self.assertEqual(lesson["honesty"]["language"], code)
 
     def test_progress_is_separate_per_language_and_shares_xp_streak(self):
-        codes = [code for code in language_catalog.language_codes() if code != "es"]
+        codes = [code for code in self.catalog.codes() if code != "es"]
         if not codes:
             self.skipTest("only Spanish is registered yet")
         other = codes[0]
@@ -434,7 +441,7 @@ class LanguageCourseTests(unittest.TestCase):
         self.assertTrue(result["completed"])
         self.assertEqual(result["progress"]["xp"], 160)
         self.assertEqual(result["progress"]["streak_days"], 1)
-        self.assertEqual(result["progress"]["total"], len(language_course.phrases_for(other)))
+        self.assertEqual(result["progress"]["total"], len(self.catalog.phrases(other)))
         self.assertEqual(result["progress"]["daily"]["lessons_completed"], 1)
         self.assertEqual(result["progress"]["language_lessons"], 1)
 
@@ -522,7 +529,7 @@ class LanguageCourseTests(unittest.TestCase):
             "es", "zh", "hi", "fr", "ar", "bn", "pt", "ru",
             "de", "ja", "it", "ko", "tr", "vi", "id", "ur", "pl",
         )
-        self.assertEqual(language_catalog.language_codes(), expected)
+        self.assertEqual(self.catalog.codes(), expected)
         native_names = {
             "es": "Español", "zh": "中文", "hi": "हिन्दी", "fr": "Français",
             "ar": "العربية", "bn": "বাংলা", "pt": "Português", "ru": "Русский",
@@ -530,19 +537,24 @@ class LanguageCourseTests(unittest.TestCase):
             "tr": "Türkçe", "vi": "Tiếng Việt", "id": "Bahasa Indonesia",
             "ur": "اردو", "pl": "Polski",
         }
+        best = tuple(item["id"] for item in phrasebook.PHRASES)
         for code in expected:
-            info = language_catalog.language_info(code)
+            info = self.catalog.info(code)
             self.assertEqual(info["native_name"], native_names[code])
             self.assertEqual(info["direction"], "rtl" if code in {"ar", "ur"} else "ltr")
+            self.assertEqual(info["tiers_available"], [1])
             if code == "es":
+                self.assertTrue(info["is_core"])
                 self.assertEqual(info["content_status"], "phrasebook-reviewed")
-                self.assertEqual(len(language_course.phrases_for(code)), 33)
+                self.assertEqual(len(self.catalog.phrases(code)), 33)
             else:
+                self.assertFalse(info["is_core"])
                 self.assertEqual(info["content_status"], "starter-set-dictionary-checked")
-                self.assertEqual(len(language_course.phrases_for(code)), 12)
-                self.assertEqual(language_catalog.missing_phrase_ids(code, tuple(item["id"] for item in phrasebook.PHRASES)), [item["id"] for item in phrasebook.PHRASES if item["id"] not in language_catalog.STARTER_PHRASE_IDS])
-        self.assertIsNone(language_catalog.language_info("zz"))
-        self.assertEqual(sum(len(language_course.phrases_for(code)) for code in expected), 225)
+                self.assertEqual(info["pack_format"], language_packs.PACK_FORMAT)
+                self.assertEqual(len(self.catalog.phrases(code)), 12)
+                self.assertEqual(self.catalog.missing_ids(code, best), [item["id"] for item in phrasebook.PHRASES if item["id"] not in language_catalog.STARTER_PHRASE_IDS])
+        self.assertIsNone(self.catalog.info("zz"))
+        self.assertEqual(sum(len(self.catalog.phrases(code)) for code in expected), 225)
 
     def test_text_normalization_handles_scripts_and_rtl(self):
         norm = language_course._norm_text
@@ -555,9 +567,237 @@ class LanguageCourseTests(unittest.TestCase):
         self.assertEqual(norm("أَنا", "ar"), norm("انا", "ar"))
         self.assertEqual(norm("أنا", "ar"), norm("انا", "ar"))
         self.assertEqual(norm("مُدَد", "ur"), norm("مدد", "ur"))
-        for code in language_catalog.language_codes():
-            for row in language_course.phrases_for(code):
+        for code in self.catalog.codes():
+            for row in self.catalog.phrases(code):
                 self.assertTrue(norm(row["target"], code), (code, row["id"]))
+
+
+class LanguagePackTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="offgrid-packs-")
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name) / "workspace"
+        self.root.mkdir()
+        self.clock = lambda: 1_700_000_000.0
+        self.store = LearningStore(self.root, clock=self.clock)
+        self.course = LanguageCourse(self.store, clock=self.clock)
+
+    def test_base_install_keeps_languages_optional_until_chosen(self):
+        overview = self.course.overview()
+        self.assertEqual([item["code"] for item in overview["languages"]], ["es"])
+        payload = overview["language_packs"]
+        self.assertEqual(payload["core"]["code"], "es")
+        self.assertEqual(payload["core"]["tiers_available"], [1])
+        self.assertEqual(payload["installed"], ["es"])
+        self.assertEqual(len(payload["packs"]), 16)
+        for pack in payload["packs"]:
+            self.assertFalse(pack["installed"])
+            self.assertEqual(pack["tiers_available"], [1])
+            self.assertRegex(pack["size_text"], r"^(about \d+ KB|about \d+\.\d MB|\d+ bytes)$")
+            self.assertEqual([item["id"] for item in pack["tiers"]], [1, 2, 3])
+            self.assertEqual([item["available"] for item in pack["tiers"]], [True, False, False])
+            for tier in pack["tiers"][1:]:
+                self.assertIn("no verified tier", tier["note"].lower())
+            self.assertEqual(pack["content_status"], "starter-set-dictionary-checked")
+        self.assertFalse(language_packs.installed_dir(self.root).exists())
+        with self.assertRaises(LearningError) as caught:
+            self.course.overview("zh")
+        self.assertIn("not installed", str(caught.exception).lower())
+        with self.assertRaises(LearningError):
+            self.course.start_lesson("daily", language="zh")
+        self.assertNotIn("zh", language_packs.installed_codes(self.root))
+
+    def test_shipped_pack_files_are_data_only_with_empty_tier_two_and_three(self):
+        pack_dir = ROOT / "language-packs"
+        files = sorted(pack_dir.glob("*"))
+        self.assertEqual(len(files), 16)
+        self.assertTrue(all(path.suffix == ".json" for path in files))
+        order = []
+        for path in files:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            pack = language_packs.parse_pack(raw)
+            self.assertEqual(path.stem, pack["code"])
+            self.assertEqual(pack["format"], language_packs.PACK_FORMAT)
+            self.assertEqual(pack["tiers"]["1"]["title"], "Survival phrases")
+            self.assertEqual(
+                set(pack["tiers"]["1"]["phrases"]),
+                set(language_catalog.STARTER_PHRASE_IDS),
+            )
+            self.assertEqual(pack["tiers"]["2"]["vocabulary"], [])
+            self.assertEqual(pack["tiers"]["2"]["sentence_building"], [])
+            self.assertEqual(pack["tiers"]["3"]["grammar"], [])
+            self.assertEqual(pack["tiers"]["3"]["conversation"], [])
+            self.assertIn("no verified tier 2 content", pack["tiers"]["2"]["note"].lower())
+            self.assertIn("no verified tier 3 content", pack["tiers"]["3"]["note"].lower())
+            self.assertEqual(language_packs.tiers_available(pack), [1])
+            order.append((pack["order"], pack["code"]))
+        self.assertEqual(
+            [code for _order, code in sorted(order)],
+            [
+                "zh", "hi", "fr", "ar", "bn", "pt", "ru",
+                "de", "ja", "it", "ko", "tr", "vi", "id", "ur", "pl",
+            ],
+        )
+        catalog_source = (ROOT / "offgrid" / "language_catalog.py").read_text(encoding="utf-8")
+        for marker in ("Mandarin", "Bonjour", "救命", "مرحبا"):
+            self.assertNotIn(marker, catalog_source)
+
+    def test_pack_format_accepts_tier_two_and_three_content_without_restructuring(self):
+        raw = json.loads((ROOT / "language-packs" / "fr.json").read_text(encoding="utf-8"))
+        raw = copy.deepcopy(raw)
+        raw["code"] = "eo"
+        raw["order"] = 50
+        raw["name"] = "Esperanto"
+        raw["native_name"] = "Esperanto"
+        raw["tiers"]["2"] = {
+            "vocabulary": [{"term": "akvo", "translation": "water", "say": "AHK-voh"}],
+            "sentence_building": [
+                {
+                    "prompt": "I need water.",
+                    "target": "Mi bezonas akvon.",
+                    "pieces": ["Mi", "bezonas", "akvon."],
+                    "answer": "Mi bezonas akvon.",
+                }
+            ],
+        }
+        raw["tiers"]["3"] = {
+            "grammar": [
+                {
+                    "title": "Present tense",
+                    "explanation": "Verbs end in -as.",
+                    "examples": [{"target": "Mi parolas.", "en": "I speak."}],
+                }
+            ],
+            "conversation": [
+                {
+                    "title": "At the market",
+                    "turns": [
+                        {"role": "learner", "target": "Kiom kostas?", "en": "How much does it cost?"}
+                    ],
+                }
+            ],
+        }
+        pack = language_packs.parse_pack(raw)
+        self.assertEqual(language_packs.tiers_available(pack), [1, 2, 3])
+        statuses = language_packs.tier_status(pack)
+        self.assertEqual([item["available"] for item in statuses], [True, True, True])
+        bad = copy.deepcopy(raw)
+        bad["tiers"]["2"]["vocabulary"] = [{"term": "akvo"}]
+        with self.assertRaises(language_packs.PackError):
+            language_packs.parse_pack(bad)
+        bad = copy.deepcopy(raw)
+        bad["tiers"]["3"]["grammar"] = [{"title": "Only title"}]
+        with self.assertRaises(language_packs.PackError):
+            language_packs.parse_pack(bad)
+        bad = copy.deepcopy(raw)
+        bad["format"] = "offgrid.language-pack/9"
+        with self.assertRaises(language_packs.PackError):
+            language_packs.parse_pack(bad)
+        bad = copy.deepcopy(raw)
+        bad["code"] = "es"
+        with self.assertRaises(language_packs.PackError):
+            language_packs.parse_pack(bad)
+        bad = copy.deepcopy(raw)
+        bad["tiers"]["1"]["phrases"]["help"]["text"] = "x" * 250
+        with self.assertRaises(language_packs.PackError):
+            language_packs.parse_pack(bad)
+
+    def test_install_remove_reinstall_keeps_progress_and_active_lesson(self):
+        language_packs.apply_selection(self.root, ["fr"])
+        state_file = self.root / ".offgrid" / "command-center" / "learning.json"
+        lesson = self.course.start_lesson("daily", language="fr")
+        first = lesson["steps"][0]
+        answered = self.course.answer(lesson["lesson_id"], 0, first["answer"])
+        self.assertTrue(answered["correct"])
+        saved_before = json.loads(state_file.read_text(encoding="utf-8"))
+        fr_before = saved_before["language"]["courses"]["fr"]
+        self.assertTrue(fr_before["records"][first["phrase_id"]]["attempts"])
+        xp_before = saved_before["progress"]["xp"]
+        bytes_before = state_file.read_bytes()
+        removed = language_packs.apply_selection(self.root, [])
+        self.assertEqual(removed["installed"], ["es"])
+        self.assertEqual(state_file.read_bytes(), bytes_before)
+        self.assertFalse((language_packs.installed_dir(self.root) / "fr.json").exists())
+        fallback = self.course.overview()
+        self.assertEqual(fallback["course"]["target_language"], "es")
+        self.assertEqual([item["code"] for item in fallback["languages"]], ["es"])
+        with self.assertRaises(LearningError):
+            self.course.overview("fr")
+        es_lesson = self.course.start_lesson("daily", language="es")
+        self.course.answer(es_lesson["lesson_id"], 0, es_lesson["steps"][0]["answer"])
+        saved_mid = json.loads(state_file.read_text(encoding="utf-8"))
+        self.assertIn("fr", saved_mid["language"]["courses"])
+        fr_mid = saved_mid["language"]["courses"]["fr"]
+        self.assertEqual(
+            fr_mid["records"][first["phrase_id"]]["mastery"],
+            fr_before["records"][first["phrase_id"]]["mastery"],
+        )
+        self.assertEqual(fr_mid["active_lesson"]["lesson_id"], lesson["lesson_id"])
+        self.assertEqual(fr_mid["active_lesson"]["answers"]["0"]["correct"], True)
+        self.assertGreater(saved_mid["progress"]["xp"], xp_before)
+        reinstalled = language_packs.apply_selection(self.root, ["fr"])
+        self.assertEqual(reinstalled["installed"], ["es", "fr"])
+        overview = self.course.overview("fr")
+        self.assertEqual(overview["mastery"]["total"], 12)
+        self.assertEqual(overview["mastery"]["touched"], 1)
+        row = next(item for item in overview["records"] if item["id"] == first["phrase_id"])
+        self.assertEqual(row["mastery"], fr_before["records"][first["phrase_id"]]["mastery"])
+        self.assertEqual(overview["progress"]["xp"], saved_mid["progress"]["xp"])
+        self.assertIsNotNone(overview["active_lesson"])
+        self.assertEqual(overview["active_lesson"]["lesson_id"], lesson["lesson_id"])
+        active = self.course.active_lesson("fr")
+        self.assertEqual(active["lesson_id"], lesson["lesson_id"])
+
+    def test_export_keeps_progress_for_an_uninstalled_known_pack(self):
+        language_packs.apply_selection(self.root, ["fr"])
+        lesson = self.course.start_lesson("daily", language="fr")
+        self.course.answer(lesson["lesson_id"], 0, lesson["steps"][0]["answer"])
+        language_packs.apply_selection(self.root, [])
+        exported = LearningGame(self.root, clock=self.clock).export_data()
+        self.assertIn("fr", exported["language"]["courses"])
+        self.assertTrue(exported["language"]["courses"]["fr"]["records"])
+
+    def test_bundle_and_package_manifests_carry_optional_packs(self):
+        manifest = (ROOT / "MANIFEST.in").read_text(encoding="utf-8")
+        self.assertIn("recursive-include language-packs *.json", manifest)
+        pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        line = next(
+            item
+            for item in pyproject.splitlines()
+            if item.startswith('"share/offgrid/language-packs"')
+        )
+        for path in sorted((ROOT / "language-packs").glob("*.json")):
+            self.assertIn('"language-packs/%s"' % path.name, line)
+        self.assertNotIn('"language-packs/es.json"', line)
+        portable_source = (ROOT / "offgrid" / "portable.py").read_text(encoding="utf-8")
+        self.assertIn('"language-packs"', portable_source)
+        fullbundle_source = (ROOT / "offgrid" / "fullbundle.py").read_text(encoding="utf-8")
+        self.assertIn('"language-packs"', fullbundle_source)
+
+    def test_a_new_pack_file_registers_a_language_without_code_changes(self):
+        raw = json.loads((ROOT / "language-packs" / "fr.json").read_text(encoding="utf-8"))
+        raw["code"] = "eo"
+        raw["order"] = 50
+        raw["name"] = "Esperanto"
+        raw["native_name"] = "Esperanto"
+        raw["direction"] = "ltr"
+        raw["review_note"] = "Test-only pack data; not reviewed."
+        pack_dir = Path(self.tmp.name) / "extra-packs"
+        pack_dir.mkdir()
+        (pack_dir / "eo.json").write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+        with mock.patch.dict("os.environ", {"OFFGRID_LANGUAGE_PACKS_DIR": str(pack_dir)}):
+            overview = self.course.overview()
+            codes = [item["code"] for item in overview["language_packs"]["packs"]]
+            self.assertIn("eo", codes)
+            status = language_packs.apply_selection(self.root, ["eo"])
+            self.assertEqual(status["installed"], ["es", "eo"])
+            self.assertIn("eo", self.course.catalog().codes())
+            eo = self.course.overview("eo")
+            self.assertEqual(eo["course"]["target_language"], "eo")
+            self.assertEqual(eo["course"]["target_language_name"], "Esperanto")
+            self.assertEqual(eo["mastery"]["total"], 12)
+            lesson = self.course.start_lesson("daily", language="eo")
+            self.assertTrue(lesson["steps"])
 
 
 class LanguageControlRouteTests(FollowupCase):
@@ -565,6 +805,34 @@ class LanguageControlRouteTests(FollowupCase):
         self.assertIn("/api/language", ALLOWED_GET_PATHS)
         self.assertIn("/api/language/start", ALLOWED_POST_PATHS)
         self.assertIn("/api/language/answer", ALLOWED_POST_PATHS)
+        self.assertIn("/api/language-packs", ALLOWED_GET_PATHS)
+        self.assertIn("/api/language-packs", ALLOWED_POST_PATHS)
+        status, packs = _get(self.app, "/api/language-packs")
+        self.assertEqual(status, 200, packs)
+        self.assertEqual(packs["installed"], ["es"])
+        self.assertEqual(len(packs["packs"]), 16)
+        for pack in packs["packs"]:
+            self.assertFalse(pack["installed"])
+            self.assertRegex(pack["size_text"], r"^(about \d+ KB|about \d+\.\d MB|\d+ bytes)$")
+            self.assertEqual(pack["tiers_available"], [1])
+            self.assertEqual([item["available"] for item in pack["tiers"]], [True, False, False])
+        status, err = _get(self.app, "/api/language?lang=zh")
+        self.assertEqual(status, 400, err)
+        for body in (
+            {},
+            {"selected": "zh"},
+            {"selected": ["zz"]},
+            {"selected": ["es"]},
+            {"selected": [1]},
+            {"selected": ["zh"], "extra": True},
+        ):
+            status, err = _post(self.app, "/api/language-packs", body)
+            self.assertEqual(status, 400, (body, err))
+        status, installed = _post(
+            self.app, "/api/language-packs", {"selected": list(language_packs.available_codes())}
+        )
+        self.assertEqual(status, 200, installed)
+        self.assertEqual(len(installed["installed"]), 17)
         status, data = _get(self.app, "/api/language")
         self.assertEqual(status, 200, data)
         self.assertEqual(data["mastery"]["total"], 33)
@@ -593,13 +861,13 @@ class LanguageControlRouteTests(FollowupCase):
         self.assertEqual(status, 400, err)
         status, err = _post(self.app, "/api/language/start", {"mode": "daily", "language": 5})
         self.assertEqual(status, 400, err)
-        other_codes = [code for code in language_catalog.language_codes() if code != "es"]
+        other_codes = [code for code in language_packs.available_codes()]
         if other_codes:
             other = other_codes[0]
             status, other_overview = _get(self.app, "/api/language?lang=" + other)
             self.assertEqual(status, 200, other_overview)
             self.assertEqual(other_overview["course"]["target_language"], other)
-            self.assertEqual(other_overview["mastery"]["total"], len(language_course.phrases_for(other)))
+            self.assertEqual(other_overview["mastery"]["total"], len(self.app.language.catalog().phrases(other)))
             status, other_lesson = _post(
                 self.app, "/api/language/start", {"mode": "daily", "language": other}
             )
@@ -645,6 +913,47 @@ class LanguageControlRouteTests(FollowupCase):
         self.assertEqual(status, 200, data)
         self.assertEqual(data["mastery"]["touched"], 0)
 
+    def test_pack_removal_keeps_progress_and_reinstall_restores_it(self):
+        status, installed = _post(self.app, "/api/language-packs", {"selected": ["ar"]})
+        self.assertEqual(status, 200, installed)
+        self.assertEqual(installed["installed"], ["es", "ar"])
+        status, lesson = _post(
+            self.app, "/api/language/start", {"mode": "daily", "language": "ar"}
+        )
+        self.assertEqual(status, 200, lesson)
+        step = lesson["steps"][0]
+        phrase_id = step["phrase_id"]
+        status, answer = _post(
+            self.app,
+            "/api/language/answer",
+            {"lesson_id": lesson["lesson_id"], "step_index": 0, "response": step["answer"]},
+        )
+        self.assertEqual(status, 200, answer)
+        self.assertTrue(answer["correct"])
+        state_file = self.root / ".offgrid" / "command-center" / "learning.json"
+        before = json.loads(state_file.read_text(encoding="utf-8"))
+        ar_before = before["language"]["courses"]["ar"]
+        status, removed = _post(self.app, "/api/language-packs", {"selected": []})
+        self.assertEqual(status, 200, removed)
+        self.assertEqual(removed["installed"], ["es"])
+        after = json.loads(state_file.read_text(encoding="utf-8"))
+        self.assertEqual(after["language"]["courses"]["ar"], ar_before)
+        status, fallback = _get(self.app, "/api/language")
+        self.assertEqual(status, 200, fallback)
+        self.assertEqual(fallback["course"]["target_language"], "es")
+        status, err = _get(self.app, "/api/language?lang=ar")
+        self.assertEqual(status, 400, err)
+        status, restored = _post(self.app, "/api/language-packs", {"selected": ["ar"]})
+        self.assertEqual(status, 200, restored)
+        status, ar = _get(self.app, "/api/language?lang=ar")
+        self.assertEqual(status, 200, ar)
+        self.assertEqual(ar["mastery"]["touched"], 1)
+        row = next(item for item in ar["records"] if item["id"] == phrase_id)
+        self.assertEqual(row["mastery"], ar_before["records"][phrase_id]["mastery"])
+        self.assertIsNotNone(ar["active_lesson"])
+        self.assertEqual(ar["active_lesson"]["lesson_id"], lesson["lesson_id"])
+        self.assertEqual(ar["active_lesson"]["answers"]["0"]["correct"], True)
+
 
 class LanguageUiTests(unittest.TestCase):
     def test_language_panel_html_css_catalog_and_script_are_wired(self):
@@ -669,12 +978,23 @@ class LanguageUiTests(unittest.TestCase):
             "language-groups",
             "language-source-note",
             "language-select",
+            "language-packs-panel",
+            "language-pack-list",
+            "language-pack-status",
         ):
             self.assertIn('id="%s"' % ident, index)
         for marker in (
             "/api/language",
             "/api/language/start",
             "/api/language/answer",
+            "/api/language-packs",
+            "renderLanguagePacks",
+            "setLanguagePacks",
+            "languageTierLabel",
+            "size_text",
+            "dataset: { packCode",
+            "Remove pack",
+            "Add pack",
             "requestFieldSpeech",
             "loadLanguage",
             "bindLanguage",
@@ -712,6 +1032,12 @@ class LanguageUiTests(unittest.TestCase):
         self.assertIn('.language-options .language-option[dir="rtl"] { text-align: right; justify-content: flex-end; }', css)
         for key, value in {
             "Language lab": "Laboratorio de idiomas",
+            "Language packs": "Paquetes de idiomas",
+            "Add pack": "Agregar paquete",
+            "Remove pack": "Quitar paquete",
+            "Tier 1 only": "Solo Nivel 1",
+            "Installed": "Instalado",
+            "Not installed": "No instalado",
             "Start daily lesson": "Iniciar lección diaria",
             "Reading": "Lectura",
             "Listening": "Escuchar",
@@ -784,6 +1110,11 @@ class LanguageUiTests(unittest.TestCase):
             "phrasebook",
             "17 languages",
             "starter set",
+            "language pack",
+            "tier 1",
+            "tier 2",
+            "tier 3",
+            "learning.json",
             "verified_on_phone: false",
             'dir="rtl"',
             "courses",

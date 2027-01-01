@@ -85,6 +85,131 @@
     select.setAttribute("dir", "ltr");
   };
 
+  const languagePacksFor = (info) => {
+    const payload = info && info.language_packs && typeof info.language_packs === "object"
+      ? info.language_packs
+      : {};
+    return Array.isArray(payload.packs) ? payload.packs : [];
+  };
+
+  const languageTierLabel = (pack) => {
+    const tiers = Array.isArray(pack && pack.tiers) ? pack.tiers : [];
+    const available = tiers
+      .filter((item) => item && item.available)
+      .map((item) => Number(item.id));
+    if (available.length === 1 && available[0] === 1) {
+      return languageTr("Tier 1 only") + " (" + languageTr("Tier 2 and Tier 3 not available yet") + ")";
+    }
+    if (available.length) return languageTr("Tiers") + " " + available.join(", ");
+    return languageTr("No tier available yet");
+  };
+
+  const setLanguagePacks = async (code, install) => {
+    const info = state.language && typeof state.language === "object" ? state.language : {};
+    const packs = languagePacksFor(info);
+    const selected = packs
+      .filter((item) => Boolean(item.installed))
+      .map((item) => String(item.code || ""));
+    if (install) {
+      if (!selected.includes(code)) selected.push(code);
+    } else {
+      const index = selected.indexOf(code);
+      if (index >= 0) selected.splice(index, 1);
+    }
+    setError("language-error", "");
+    const status = byId("language-pack-status");
+    if (status) status.textContent = languageTr("Updating language packs…");
+    const currentCode = languageCourseCode();
+    try {
+      await request("/api/language-packs", { method: "POST", body: { selected } });
+      let wanted = currentCode;
+      if (!install && currentCode === code) {
+        resetLanguageLesson();
+        state.languageCode = "";
+        wanted = "";
+      }
+      await loadLanguage(wanted || undefined);
+      if (status) {
+        status.textContent = languageTr(
+          install ? "Language pack added." : "Language pack removed. Your progress is saved."
+        );
+      }
+    } catch (error) {
+      if (status) status.textContent = "";
+      setError("language-error", friendlyApiError(error, "Language packs could not update."));
+    }
+  };
+
+  const renderLanguagePacks = (info) => {
+    const container = byId("language-pack-list");
+    if (!container) return;
+    clearNode(container);
+    const payload = info && info.language_packs && typeof info.language_packs === "object"
+      ? info.language_packs
+      : {};
+    const core = payload.core && typeof payload.core === "object" ? payload.core : null;
+    const packs = languagePacksFor(info);
+    if (!core && !packs.length) {
+      container.appendChild(make("p", {
+        className: "empty-note",
+        text: languageTr("No language packs are available.")
+      }));
+      return;
+    }
+    if (core) {
+      container.appendChild(make("div", { className: "list-item language-pack-row" }, [
+        make("div", { className: "item-main" }, [
+          make("strong", {
+            text: String(core.name || "Spanish") +
+              (core.native_name ? " (" + String(core.native_name) + ")" : "")
+          }),
+          make("span", {
+            className: "item-detail",
+            text: [
+              languageTr("Core course"),
+              languageTr("Included"),
+              languageTr("Tier 1 only")
+            ].join(" · ")
+          })
+        ]),
+        make("span", { className: "badge info", text: languageTr("Installed") })
+      ]));
+    }
+    packs.forEach((pack) => {
+      const code = String(pack.code || "");
+      const installed = Boolean(pack.installed);
+      const row = make("div", { className: "list-item language-pack-row" }, [
+        make("div", { className: "item-main" }, [
+          make("strong", {
+            text: String(pack.name || code) +
+              (pack.native_name && pack.native_name !== pack.name
+                ? " (" + String(pack.native_name) + ")"
+                : ""),
+            dir: "ltr"
+          }),
+          make("span", {
+            className: "item-detail",
+            text: [
+              String(pack.size_text || ""),
+              languageTierLabel(pack),
+              installed ? languageTr("Installed") : languageTr("Not installed")
+            ].join(" · ")
+          })
+        ]),
+        make("div", { className: "item-actions" }, [
+          make("button", {
+            type: "button",
+            className: "button small " + (installed ? "secondary" : "primary"),
+            text: languageTr(installed ? "Remove pack" : "Add pack"),
+            dataset: { packCode: code, packAction: installed ? "remove" : "add" },
+            on: { click: () => setLanguagePacks(code, !installed) }
+          })
+        ])
+      ]);
+      container.appendChild(row);
+    });
+  };
+
   const renderLanguageGroups = (data) => {
     const container = byId("language-groups");
     if (!container) return;
@@ -183,6 +308,7 @@
     const code = String(course.target_language || info.selected_language || state.languageCode || "es");
     state.languageCode = code;
     renderLanguageSelector(info);
+    renderLanguagePacks(info);
     const progress = info.progress || {};
     const streak = Number(progress.streak_days || 0);
     setText("language-streak", streak + " " + languageTr(streak === 1 ? "day" : "days"));

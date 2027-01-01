@@ -605,3 +605,8 @@ input:focus:not(:focus-visible), select:focus:not(:focus-visible), textarea:focu
 .language-panel [dir="rtl"] { text-align: right; unicode-bidi: isolate; }
 .language-options .language-option[dir="rtl"] { text-align: right; justify-content: flex-end; }
 .language-panel input[dir="rtl"] { text-align: right; }
+
+/* Optional language packs */
+.language-pack-row { align-items: flex-start; gap: 0.5rem; }
+.language-pack-row .item-main { min-width: 0; }
+.language-pack-row .item-detail { display: block; margin-top: 0.15rem; }
